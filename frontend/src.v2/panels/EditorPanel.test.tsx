@@ -530,7 +530,7 @@ describe("EditorPanel", () => {
     await waitFor(() => {
       expect(editor.value).toBe("before after");
       expect(editorMocks.actions).toEqual(expect.arrayContaining([
-        expect.objectContaining({ id: "minicode.ask-about-selection" }),
+      expect.objectContaining({ id: "workbench.action.chat.attachSelection" }),
         expect.objectContaining({ id: "minicode.predict" }),
       ]));
     });
@@ -1272,7 +1272,7 @@ describe("EditorPanel", () => {
     editor.focus();
     editor.setSelectionRange(content.indexOf(selected), content.indexOf(selected) + selected.length);
     fireEvent.select(editor);
-    if (entry === "button") fireEvent.click(editorMocks.contentWidgets.find(widget => widget.getId() === "minicode.selection.question")!.getDomNode());
+    if (entry === "button") fireEvent.click(screen.getByRole("button", { name: /提问/ }));
     else fireEvent.keyDown(editor, { key: "K", shiftKey: true, metaKey: navigator.platform.startsWith("Mac"), ctrlKey: !navigator.platform.startsWith("Mac") });
 
     expect(useAppStore.getState().sideChats["side-A"]).toBe(first);
@@ -1726,9 +1726,29 @@ describe("EditorPanel", () => {
     fireEvent.click(screen.getByRole("tab", { name: "second.ts", exact: true }));
     act(() => editorMocks.actions[0].run({
       getSelection: () => ({ startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 14 }),
-      getModel: () => ({ getValueInRange: () => "selected code" }),
+      getModel: () => ({ uri: { path: "/C:/projects/demo/second.ts" }, getValueInRange: () => "selected code" }),
     }));
     expect(useAppStore.getState().sideChatPendingContext).toMatchObject({ text: "selected code", source: "second.ts" });
+  });
+
+  it.each(["csv", "tsv"])("opens Code %s files as native text without a custom table preview command", async extension => {
+    const path = `table.${extension}`; const text = "name,value\nfirst,second";
+    useAppStore.setState({ appMode: "code", editorTabs: [{ id: path, path, content: text, original: text, loading: false }], activeTabPath: path });
+    render(<EditorPanel />);
+    expect((await screen.findByTestId("monaco-editor") as HTMLTextAreaElement).value).toBe(text);
+    expect(screen.queryByTestId("csv-table-preview")).toBeNull();
+    expect(screen.queryByRole("button", { name: /表格预览|Table Preview/ })).toBeNull();
+  });
+
+  it("retires an inline edit session when its conversation changes at the same file and workspace", async () => {
+    const path = "owner.ts";
+    useAppStore.setState({ appMode: "code", conversationId: "inline-A", editorTabs: [{ id: path, path, content: "source", original: "source", loading: false }], activeTabPath: path });
+    const { container } = render(<EditorPanel />); const editor = await screen.findByTestId("monaco-editor");
+    fireEvent.keyDown(editor, { key: "i", ctrlKey: true });
+    expect(container.querySelector(".mc-inline-edit-bar")).toBeTruthy();
+    act(() => useAppStore.setState({ conversationId: "inline-B" }));
+    expect(container.querySelector(".mc-inline-edit-bar")).toBeNull();
+    expect(useAppStore.getState().editorTabs[0].content).toBe("source");
   });
 
   it("shows the workspace-relative path for a code file without exposing the workspace root", async () => {
@@ -3348,52 +3368,29 @@ describe("EditorPanel", () => {
     });
   });
 
-  it("matches the Monaco selection ask content widget shortcut label to the platform toolbar hint on macOS and Windows", async () => {
+  it.each(["MacIntel", "Win32"])("keeps the normal Code selection affordance off and its editor shortcuts native on %s", async (platform) => {
     const originalPlatform = Object.getOwnPropertyDescriptor(navigator, "platform");
+    Object.defineProperty(navigator, "platform", { configurable: true, value: platform });
     const code = "const widgetCheck = 42;";
-    const setPlatform = (value: string) => Object.defineProperty(navigator, "platform", { configurable: true, value });
-
     try {
-      setPlatform("MacIntel");
-      useAppStore.setState({
-        draft: "Keep main draft",
-        editorTabs: [{ id: "widget-mac", path: "src/widget.ts", content: code, original: code, loading: false }],
-        activeTabPath: "src/widget.ts",
-      });
-      const macView = render(<EditorPanel />);
-      const macEditor = await screen.findByTestId("monaco-editor") as HTMLTextAreaElement;
-      const macWidget = editorMocks.contentWidgets.find((widget) => widget.getId() === "minicode.selection.question")!;
-      expect(macWidget).toBeTruthy();
-      expect(macWidget.getPosition()).toBeNull();
-
-      act(() => macEditor.focus());
-      fireEvent.select(macEditor, { target: { selectionStart: 6, selectionEnd: 17 } });
-      expect(macWidget.getPosition()).toEqual({ position: { lineNumber: 1, column: 18 }, preference: [2, 1] });
-      expect(screen.getByRole("button", { name: "提问 · ⇧⌘K" })).toBeTruthy();
-      expect(macWidget.getDomNode().textContent).toBe("提问 · ⇧⌘K");
-
-      fireEvent.click(macWidget.getDomNode());
-      expect(useAppStore.getState().sideChatPendingContext).toEqual({
-        text: "widgetCheck",
-        source: "src/widget.ts",
-        workspaceRoot: "C:\\projects\\demo",
-        range: { startLineNumber: 1, startColumn: 7, endLineNumber: 1, endColumn: 18 },
-      });
+      useAppStore.setState({ appMode: "code", draft: "Keep main draft", editorTabs: [{ id: "code-native-selection", path: "src/widget.ts", content: code, original: code, loading: false }], activeTabPath: "src/widget.ts" });
+      const { container } = render(<EditorPanel />);
+      const editor = await screen.findByTestId("monaco-editor") as HTMLTextAreaElement;
+      act(() => editor.focus());
+      fireEvent.select(editor, { target: { selectionStart: 6, selectionEnd: 17 } });
+      expect(editorMocks.contentWidgets).toEqual([]);
+      expect(container.querySelector(".mc-editor-selection-action")).toBeNull();
+      const modifier = platform.startsWith("Mac") ? { metaKey: true } : { ctrlKey: true };
+      for (const shiftKey of [false, true]) {
+        const nativeKey = new KeyboardEvent("keydown", { key: "k", code: "KeyK", ...modifier, shiftKey, bubbles: true, cancelable: true });
+        act(() => editor.dispatchEvent(nativeKey));
+        expect(nativeKey.defaultPrevented).toBe(false);
+      }
+      expect(useAppStore.getState().sideChatPendingContext).toBeNull();
+      fireEvent.keyDown(editor, { key: "i", code: "KeyI", ...modifier });
+      expect(container.querySelector(".mc-inline-edit-bar")).toBeTruthy();
       expect(useAppStore.getState().draft).toBe("Keep main draft");
-      macView.unmount();
-
-      editorMocks.contentWidgets.length = 0;
-      setPlatform("Win32");
-      useAppStore.setState({ sideChatPendingContext: null });
-      render(<EditorPanel />);
-      const winEditor = await screen.findByTestId("monaco-editor") as HTMLTextAreaElement;
-      const winWidget = editorMocks.contentWidgets.find((widget) => widget.getId() === "minicode.selection.question")!;
-      expect(winWidget).toBeTruthy();
-      act(() => winEditor.focus());
-      fireEvent.select(winEditor, { target: { selectionStart: 6, selectionEnd: 17 } });
-      expect(winWidget.getPosition()).toEqual({ position: { lineNumber: 1, column: 18 }, preference: [2, 1] });
-      expect(screen.getByRole("button", { name: "提问 · Ctrl+Shift+K" })).toBeTruthy();
-      expect(winWidget.getDomNode().textContent).toBe("提问 · Ctrl+Shift+K");
+      expect(useAppStore.getState().editorTabs[0].content).toBe(code);
     } finally {
       if (originalPlatform) Object.defineProperty(navigator, "platform", originalPlatform);
       else Reflect.deleteProperty(navigator, "platform");
@@ -3460,7 +3457,7 @@ describe("EditorPanel", () => {
       // The Code title keeps primary commands inline and secondary commands in its menu.
       act(() => emitToolbarWidth(495));
       expect(toolbar.hasAttribute("data-compact")).toBe(false);
-      expect(within(toolbar).getByRole("button", { name: "提问 · Ctrl+Shift+K" })).toBeTruthy();
+      expect(within(toolbar).queryByRole("button", { name: /提问/ })).toBeNull();
       expect(within(toolbar).queryByRole("button", { name: "查找" })).toBeNull();
       expect(within(toolbar).getByRole("button", { name: "在右侧拆分编辑器" })).toBeTruthy();
       expect(within(toolbar).queryByRole("button", { name: "返回上一位置" })).toBeNull();
@@ -3473,7 +3470,7 @@ describe("EditorPanel", () => {
       act(() => emitToolbarWidth(340));
       await waitFor(() => expect(toolbar.getAttribute("data-compact")).toBe("true"));
       expect(within(toolbar).queryByRole("button", { name: "返回上一位置" })).toBeNull();
-      expect(within(toolbar).getByRole("button", { name: "提问" }).getAttribute("title")).toBe("将当前所选代码带入侧边对话 · Ctrl+Shift+K");
+      expect(within(toolbar).queryByRole("button", { name: /提问/ })).toBeNull();
       expect(within(toolbar).queryByRole("button", { name: "查找" })).toBeNull();
       expect(within(toolbar).queryByRole("button", { name: "跳转到行" })).toBeNull();
       expect(within(toolbar).queryByRole("button", { name: "自动换行" })).toBeNull();
@@ -3493,7 +3490,7 @@ describe("EditorPanel", () => {
       await waitFor(() => expect(toolbar.getAttribute("data-compact")).toBe("tight"));
       expect(within(toolbar).queryByRole("button", { name: "返回上一位置" })).toBeNull();
       expect(within(toolbar).queryByRole("button", { name: "前进到下一位置" })).toBeNull();
-      expect(within(toolbar).getByRole("button", { name: "提问" })).toBeTruthy();
+      expect(within(toolbar).queryByRole("button", { name: /提问/ })).toBeNull();
       expect(within(toolbar).queryByRole("button", { name: "查找" })).toBeNull();
 
       fireEvent.click(within(toolbar).getByRole("button", { name: "更多编辑器操作" }));
@@ -3507,7 +3504,7 @@ describe("EditorPanel", () => {
       // Restoring width keeps the same command grouping and restores the full fallback label.
       act(() => emitToolbarWidth(495));
       await waitFor(() => expect(toolbar.hasAttribute("data-compact")).toBe(false));
-      expect(within(toolbar).getByRole("button", { name: "提问 · Ctrl+Shift+K" })).toBeTruthy();
+      expect(within(toolbar).queryByRole("button", { name: /提问/ })).toBeNull();
       expect(within(toolbar).queryByRole("button", { name: "跳转到行" })).toBeNull();
       expect(within(toolbar).queryByRole("button", { name: "自动换行" })).toBeNull();
       expect(within(toolbar).queryByRole("button", { name: "文件大纲" })).toBeNull();
@@ -3766,18 +3763,22 @@ describe("EditorPanel", () => {
     } finally { useAppStore.setState({ workbenchPreferences: previousPreferences }); }
   });
 
-  it("shows the toolbar Ask fallback only when the native widget reports that it is not rendered", async () => {
-    useAppStore.setState({ editorTabs: [{ id: "ask-widget", path: "ask.ts", content: "const answer = 42;", original: "const answer = 42;", loading: false }], activeTabPath: "ask.ts" });
+  it("keeps Code selection actions in the native context menu with their current model owner", async () => {
+    const source = "const answer = 42;";
+    useAppStore.setState({ appMode: "code", draft: "KEEP_MAIN", editorTabs: [{ id: "ask-menu", path: "ask.ts", content: source, original: source, loading: false }], activeTabPath: "ask.ts" });
     const { container } = render(<EditorPanel />);
     const editor = await screen.findByTestId("monaco-editor") as HTMLTextAreaElement;
     fireEvent.select(editor, { target: { selectionStart: 6, selectionEnd: 12 } });
-    const widget = editorMocks.contentWidgets.find((item) => item.getId() === "minicode.selection.question")!;
-    expect(container.querySelector(".mc-editor-selection-action")).toBeTruthy();
-    act(() => widget.afterRender?.(2, { top: 10, left: 10 }));
+    const action = editorMocks.actions.find(item => item.id === "workbench.action.chat.attachSelection")!;
+    expect(action).toMatchObject({ precondition: "editorHasSelection", contextMenuGroupId: "1_chat" });
+    expect(editorMocks.contentWidgets).toEqual([]);
     expect(container.querySelector(".mc-editor-selection-action")).toBeNull();
-    act(() => widget.afterRender?.(null, null));
-    expect(container.querySelector(".mc-editor-selection-action")).toBeTruthy();
-    expect(widget.getDomNode().textContent).toBe("提问 · Ctrl+Shift+K");
+    const invoke = (modelPath: string) => action.run({ getSelection: () => ({ startLineNumber: 1, startColumn: 7, endLineNumber: 1, endColumn: 13 }), getModel: () => ({ uri: { path: modelPath }, getValueInRange: () => "answer" }) });
+    act(() => invoke("/another-workspace/ask.ts"));
+    expect(useAppStore.getState().sideChatPendingContext).toBeNull();
+    act(() => invoke("/C:/projects/demo/ask.ts"));
+    expect(useAppStore.getState().sideChatPendingContext).toMatchObject({ text: "answer", source: "ask.ts", workspaceRoot: "C:\\projects\\demo" });
+    expect(useAppStore.getState().draft).toBe("KEEP_MAIN");
   });
 
   it("activates the existing gotoLine command from the status and suppresses unsupported actions", async () => {
@@ -4255,7 +4256,7 @@ describe("EditorPanel", () => {
     it.each(["readOnly", "loading", "error", "largeFile"] as const)("does not offer a fake Save action for an unavailable dirty tab: %s", async (flag) => {
       editorMocks.realDialogs = true;
       if (flag === "loading") vi.mocked(readWorkspaceFile).mockImplementation(() => new Promise(() => {}));
-      const unavailable = tab("blocked.ts", { content: "recovery draft", [flag]: flag === "error" ? "load failed" : true });
+      const unavailable = tab("blocked.ts", { content: "recovery draft", draftRestorePending: flag === "loading", [flag]: flag === "error" ? "load failed" : true });
       useAppStore.setState({ workingDirectory: root, editorTabs: [unavailable], activeTabPath: unavailable.path, activeEditorPath: unavailable.path });
       render(<EditorPanel />);
       close("button", unavailable.path);
@@ -4522,6 +4523,81 @@ describe("EditorPanel", () => {
     });
   });
 
+  it("opens three Code groups with one shared dirty buffer, independent input selection and last-owner close protection", async () => {
+    const { waitEditorDraftRecovery } = await import("../stores");
+    useAppStore.setState({ workingDirectory: "/repo" });
+    await waitEditorDraftRecovery();
+    useAppStore.setState({ appMode: "code", workingDirectory: "/repo", editorExplorerOpen: false,
+      editorTabs: [
+        { id: "group-a", path: "a.ts", content: "const a = 1;", original: "const a = 1;", loading: false },
+        { id: "group-b", path: "b.ts", content: "const b = 2;", original: "const b = 2;", loading: false },
+      ], activeTabPath: "a.ts", activeEditorPath: "a.ts" });
+    const view = render(<EditorPanel />);
+    const first = await screen.findByTestId("monaco-editor", {}, { timeout: 5000 }) as HTMLTextAreaElement;
+    fireEvent.keyDown(first, { key: "\\", ctrlKey: true });
+    await waitFor(() => expect(screen.getAllByTestId("monaco-editor")).toHaveLength(2));
+    const secondGroup = view.container.querySelector<HTMLElement>('[data-editor-group="group-2"]')!;
+    const second = within(secondGroup).getByTestId("monaco-editor") as HTMLTextAreaElement;
+    expect(second.dataset.modelPath).toBe(first.dataset.modelPath);
+    expect(view.container.querySelector('[data-editor-group="primary"] [data-testid="monaco-editor"]')).toBe(first);
+    fireEvent.change(second, { target: { value: "const unsaved = 3;" } });
+    expect(first.value).toBe("const unsaved = 3;");
+    fireEvent.click(within(secondGroup).getByRole("button", { name: "更多编辑器操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "向下拆分编辑器" }));
+    await waitFor(() => expect(screen.getAllByTestId("monaco-editor")).toHaveLength(3));
+    const thirdGroup = view.container.querySelector<HTMLElement>('[data-editor-group="group-3"]')!;
+    const third = within(thirdGroup).getByTestId("monaco-editor") as HTMLTextAreaElement;
+    fireEvent.focus(third);
+    act(() => useAppStore.getState().openEditorFile("b.ts", undefined, { exact: true, preview: false }));
+    await waitFor(() => expect(third.dataset.modelPath).toContain("b.ts"));
+    expect(first.dataset.modelPath).toContain("a.ts");
+    expect(second.dataset.modelPath).toContain("a.ts");
+    expect(useAppStore.getState().activeTabPath).toBe("b.ts");
+    fireEvent.contextMenu(within(secondGroup).getByRole("tab", { name: "a.ts" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "关闭所有标签页", exact: true }));
+    await waitFor(() => expect(screen.getAllByTestId("monaco-editor")).toHaveLength(2));
+    expect(editorMocks.showChoice).not.toHaveBeenCalled();
+    expect(useAppStore.getState().editorTabs.find(tab => tab.id === "group-a")?.content).toBe("const unsaved = 3;");
+    // The third group still owns a.ts as well as b.ts; closing it drops only its reference.
+    fireEvent.click(within(thirdGroup).getByRole("button", { name: "关闭 a.ts" }));
+    expect(editorMocks.showChoice).not.toHaveBeenCalled();
+    editorMocks.showChoice.mockResolvedValue(null);
+    fireEvent.click(within(view.container.querySelector<HTMLElement>('[data-editor-group="primary"]')!).getByRole("button", { name: "关闭 a.ts" }));
+    await waitFor(() => expect(editorMocks.showChoice).toHaveBeenCalledOnce());
+    expect(useAppStore.getState().editorTabs.find(tab => tab.id === "group-a")?.content).toBe("const unsaved = 3;");
+    expect(first.isConnected).toBe(true);
+  });
+
+  it("restores each Code group's selected input after remount and keeps restored group ids unique", async () => {
+    const { waitEditorDraftRecovery } = await import("../stores");
+    useAppStore.setState({ workingDirectory: "/group-restore" });
+    await waitEditorDraftRecovery();
+    useAppStore.setState({ appMode: "code", editorExplorerOpen: false,
+      editorTabs: [
+        { id: "restore-a", path: "a.ts", content: "const a = 1;", original: "const a = 1;", loading: false },
+        { id: "restore-b", path: "b.ts", content: "const b = 2;", original: "const b = 2;", loading: false },
+      ], activeTabPath: "a.ts", activeEditorPath: "a.ts" });
+    const view = render(<EditorPanel />);
+    const first = await screen.findByTestId("monaco-editor") as HTMLTextAreaElement;
+    fireEvent.keyDown(first, { key: "\\", ctrlKey: true });
+    await waitFor(() => expect(screen.getAllByTestId("monaco-editor")).toHaveLength(2));
+    const group = view.container.querySelector<HTMLElement>('[data-editor-group="group-2"]')!;
+    fireEvent.focus(within(group).getByTestId("monaco-editor"));
+    act(() => useAppStore.getState().openEditorFile("b.ts", undefined, { exact: true, preview: false }));
+    await waitFor(() => expect((within(group).getByTestId("monaco-editor") as HTMLTextAreaElement).dataset.modelPath).toContain("b.ts"));
+    view.unmount();
+    act(() => useAppStore.setState(state => ({ editorTabs: state.editorTabs.map(tab => ({ ...tab, id: `recovered-${tab.id}` })) })));
+    const restored = render(<EditorPanel />);
+    await waitFor(() => expect(screen.getAllByTestId("monaco-editor")).toHaveLength(2));
+    const primary = restored.container.querySelector<HTMLTextAreaElement>('[data-editor-group="primary"] [data-testid="monaco-editor"]')!;
+    const secondary = restored.container.querySelector<HTMLTextAreaElement>('[data-editor-group="group-2"] [data-testid="monaco-editor"]')!;
+    expect(primary.dataset.modelPath).toContain("a.ts");
+    expect(secondary.dataset.modelPath).toContain("b.ts");
+    fireEvent.keyDown(secondary, { key: "\\", ctrlKey: true });
+    await waitFor(() => expect(restored.container.querySelector('[data-editor-group="group-3"]')).toBeTruthy());
+    expect(screen.getAllByTestId("monaco-editor")).toHaveLength(3);
+  });
+
   it("W10GATE-07: keeps the primary Monaco instance mounted across split open/close and always passes keepCurrentModel=true for shared non-TS/read-only models", async () => {
     await import("./EditorSplitPane");
     const { waitEditorDraftRecovery } = await import("../stores");
@@ -4594,5 +4670,44 @@ describe("EditorPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "关闭拆分编辑器" }));
     await waitFor(() => expect(screen.getAllByTestId("monaco-editor")).toHaveLength(1));
     expect(screen.getByTestId("monaco-editor")).toBe(primaryBeforeClose);
+  });
+
+  it("LIVE261206-ED-04: localizes Monaco context menu labels to Chinese when locale is zh-CN while preserving keybindings and en-US labels", async () => {
+    const { localizeMonacoContextMenuContainer } = await import("./EditorPanel");
+    const host = document.createElement("div");
+    host.className = "context-view monaco-menu-container";
+    host.innerHTML = [
+      '<div class="monaco-menu"><ul class="actions-container">',
+      '<li class="action-item"><a class="action-menu-item" aria-label="Go to Definition"><span class="action-label">Go to Definition</span><span class="keybinding">F12</span></a></li>',
+      '<li class="action-item"><a class="action-menu-item"><span class="action-label">Go to References</span><span class="keybinding">Shift+F12</span></a></li>',
+      '<li class="action-item"><a class="action-menu-item"><span class="action-label">Go to Symbol...</span></a></li>',
+      '<li class="action-item"><a class="action-menu-item"><span class="action-label">Peek</span></a></li>',
+      '<li class="action-item"><a class="action-menu-item"><span class="action-label">Rename Symbol</span><span class="keybinding">F2</span></a></li>',
+      '<li class="action-item"><a class="action-menu-item"><span class="action-label">Format Document</span></a></li>',
+      '<li class="action-item"><a class="action-menu-item"><span class="action-label">Cut</span><span class="keybinding">⌘X</span></a></li>',
+      '<li class="action-item"><a class="action-menu-item"><span class="action-label">Copy</span><span class="keybinding">⌘C</span></a></li>',
+      '<li class="action-item"><a class="action-menu-item"><span class="action-label">Paste</span><span class="keybinding">⌘V</span></a></li>',
+      '<li class="action-item"><a class="action-menu-item"><span class="action-label">Command Palette</span><span class="keybinding">F1</span></a></li>',
+      "</ul></div>",
+    ].join("");
+    expect(localizeMonacoContextMenuContainer(host, "en-US")).toBe(0);
+    expect(host.querySelector(".action-label")?.textContent).toBe("Go to Definition");
+
+    expect(localizeMonacoContextMenuContainer(host, "zh-CN")).toBe(10);
+    const labels = Array.from(host.querySelectorAll(".action-label")).map((el) => el.textContent);
+    expect(labels).toEqual([
+      "转到定义",
+      "转到引用",
+      "转到符号…",
+      "速览",
+      "重命名符号",
+      "格式化文档",
+      "剪切",
+      "复制",
+      "粘贴",
+      "命令面板",
+    ]);
+    expect(host.querySelector(".keybinding")?.textContent).toBe("F12");
+    expect(host.querySelector(".action-menu-item")?.getAttribute("aria-label")).toBe("转到定义");
   });
 });

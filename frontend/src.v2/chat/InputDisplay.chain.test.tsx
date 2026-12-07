@@ -186,7 +186,8 @@ describe("user input, model context and durable display", () => {
     useAppStore.setState({ messages: [user, assistant], conversationMessages: { A: [user, assistant] } });
     render(<AssistantMarkdownCell cell={{ kind: "assistant_markdown", id: "final", messageId: "assistant",
       markdownSource: "owned answer", phase: "final", copyable: false, createdAt: 2 }} conversationId="A" workspaceRoot="C:/A" />);
-    fireEvent.click(screen.getByRole("button", { name: "重新生成" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "重新生成" }));
     await waitFor(() => expect(mocks.send).toHaveBeenCalledWith(expect.objectContaining({
       type: "user_message", content: modelInput, display_content: input, quoted_message: quote, retry_from_message_id: "input-user",
     })));

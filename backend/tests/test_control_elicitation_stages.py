@@ -137,7 +137,7 @@ async def test_real_control_pipeline_persists_answers_and_reopens_journal(tmp_pa
     result = next(event for event in events if event.type == "tool_result")
     assert result.data["status"] == "success" and json.loads(result.data["summary"]) == {"answers": answers}
     assert result.data.get("artifact_id") is None
-    assert builder._enforce_per_message_tool_budget() == 0
+    assert "persisted-output" not in builder._history[-1].content
     journal = ExecutionJournal("input_run", base_dir=tmp_path / "journal")
     journal.append_tool_use(start.data)
     journal.append_tool_result(result.data, tool_name="request_user_input")

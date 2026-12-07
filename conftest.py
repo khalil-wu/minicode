@@ -20,6 +20,12 @@ def isolate_all_runtime_data_dirs(monkeypatch: pytest.MonkeyPatch, tmp_path, tmp
     # Native sandbox protection may materialize a missing workspace settings.json.
     state_root = tmp_path_factory.mktemp("runtime-state")
     monkeypatch.setenv("MINICODE_STATE_ROOT", str(state_root))
+    # The native config hierarchy also reads Codex's user config. Isolate that
+    # source inside the test process so developer profiles never override the
+    # explicit provider/model, approvals, or feature flags under test.
+    codex_config_root = state_root / "codex-user"
+    codex_config_root.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(codex_config_root))
     conversations = tmp_path / "conversations"
     data_root = tmp_path / "state" / "data"
     monkeypatch.setattr("backend.memory.file_memory.DATA_ROOT", data_root)

@@ -114,11 +114,11 @@ function protectionReasonMessage(
     case "checkout-not-prunable":
       return isEn
         ? "Worktree checkout could not be verified as lossless; auto-prune skipped to protect local changes."
-        : "工作树未能通过无损快照等价核验（checkout-not-prunable），已跳过自动清理以保护本地改动。";
+        : "工作树未能通过无损快照等价核验，已跳过自动清理以保护本地改动。";
     case "index-locked":
       return isEn
         ? "Git index is locked (.git/index.lock); wait for running Git operations to finish before pruning."
-        : "Git 索引文件已锁定（index-locked），请等待其他 Git 操作结束后再清理。";
+        : "Git 索引文件已锁定，请等待其他 Git 操作结束后再清理。";
     case "uncommitted-changes":
       return isEn
         ? "Worktree contains uncommitted changes that were preserved during cleanup."
@@ -126,10 +126,39 @@ function protectionReasonMessage(
     case "snapshot-failed":
       return isEn
         ? "Failed to capture a lossless recovery snapshot; automatic cleanup skipped."
-        : "无法创建无损恢复快照（snapshot-failed），已跳过自动清理。";
+        : "无法创建无损恢复快照，已跳过自动清理。";
     default:
       if (pinned) return t("已置顶的聊天会阻止此工作树被删除");
-      return reason ? (isEn ? `Protected (${reason})` : `受保护（${reason}）`) : undefined;
+      return reason ? (isEn ? "Protected" : "受保护") : undefined;
+  }
+}
+
+function protectionReasonBadgeLabel(reason: string, locale = "zh-CN"): string {
+  const isEn = locale === "en-US";
+  const normalized = reason.trim().toLowerCase().replace(/_/g, "-");
+  switch (normalized) {
+    case "pinned":
+      return isEn ? "Pinned" : "已置顶";
+    case "repository-not-trusted":
+      return isEn ? "Untrusted" : "未受信任";
+    case "loaded-or-running-conversation":
+      return isEn ? "Active chat" : "聊天运行中";
+    case "loaded-workspace":
+      return isEn ? "Active workspace" : "当前工作区";
+    case "live-workspace-resources":
+      return isEn ? "Resources active" : "资源占用中";
+    case "live-agent":
+      return isEn ? "Agent active" : "代理运行中";
+    case "checkout-not-prunable":
+      return isEn ? "Not prunable" : "不可自动清理";
+    case "index-locked":
+      return isEn ? "Index locked" : "索引已锁定";
+    case "uncommitted-changes":
+      return isEn ? "Uncommitted" : "有未提交更改";
+    case "snapshot-failed":
+      return isEn ? "Snapshot failed" : "快照失败";
+    default:
+      return isEn ? "Protected" : "受保护";
   }
 }
 
@@ -147,8 +176,16 @@ function collectNeighborRowPaths(trigger: HTMLElement | null): string[] {
   return candidates;
 }
 
-export function WorktreesTab({ active = true }: { active?: boolean }) {
+const EPHEMERAL_WORKTREE_PATH_RE = /^(?:\/private)?\/(?:var\/folders|tmp)(?:\/|$)/i;
+
+function isEphemeralWorktreePath(path: string | null | undefined): boolean {
+  const normalized = (path ?? "").trim();
+  return Boolean(normalized) && EPHEMERAL_WORKTREE_PATH_RE.test(normalized);
+}
+
+export function WorktreesTab({ active = true, searchTarget }: { active?: boolean; searchTarget?: string }) {
   const { t, locale } = useI18n();
+  const showCreationPreferenceRow = Boolean(searchTarget && /为编辑创建工作树|创建工作树|creation/i.test(searchTarget));
   const { hostId, selectedHost, selectHost } = useSettingsHost(active);
   const windowHost = currentSettingsHost();
   const hostMismatch = hostId !== windowHost.id;
@@ -496,14 +533,22 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
     if (!stillCurrent || !confirmed) return;
     void save({ auto_cleanup_enabled: false });
   };
-  const isEmpty = preferences !== null && trees.length === 0;
-  const savedRepositoryCount = repositories.filter(row => row.preference !== null).length;
+  const visibleTrees = useMemo(
+    () => trees.filter(tree => !isEphemeralWorktreePath(tree.path) && !isEphemeralWorktreePath(tree.repo_root)),
+    [trees],
+  );
+  const visibleRepositories = useMemo(
+    () => repositories.filter(row => !isEphemeralWorktreePath(row.repository.root)),
+    [repositories],
+  );
+  const isEmpty = preferences !== null && visibleTrees.length === 0;
+  const savedRepositoryCount = visibleRepositories.filter(row => row.preference !== null).length;
   const repositoryName = (row: RepositoryPreference) => pathBasename(row.repository.root);
-  const duplicateNames = new Set(repositories.map(repositoryName).filter((name, index, names) => names.indexOf(name) !== index));
+  const duplicateNames = new Set(visibleRepositories.map(repositoryName).filter((name, index, names) => names.indexOf(name) !== index));
 
   const treeGroups = useMemo(() => {
     const groups = new Map<string, { key: string; repoRoot: string | null; label: string; trees: ManagedWorktree[] }>();
-    for (const tree of trees) {
+    for (const tree of visibleTrees) {
       const repoRoot = tree.repo_root?.trim() || null;
       const key = repoRoot ?? "__unknown__";
       let group = groups.get(key);
@@ -522,7 +567,7 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
       ...group,
       displayLabel: group.repoRoot && (nameCounts.get(group.label) ?? 0) > 1 ? group.repoRoot : group.label,
     })).sort((a, b) => Number(a.repoRoot === null) - Number(b.repoRoot === null));
-  }, [t, trees]);
+  }, [t, visibleTrees]);
 
   const conversationMap = useMemo(
     () => new Map(conversations.map(chat => [chat.id, chat])),
@@ -600,15 +645,17 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
     )}
     <div className="settings-worktrees-content" data-settings-host={hostId}>
       <section className="settings-group"><h3 className="settings-group-title">{t("创建与清理")}</h3><div className="settings-card">
-        <div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{t("为编辑创建工作树")}</div><div className="settings-row-description">{t("MiniCode 可按需创建工作树，将它的编辑与你的编辑分开。")}</div></div>
-          <SelectMenu ariaLabel={t("为编辑创建工作树")} className="settings-select settings-worktrees-creation-select" align="end" disabled={!preferences || busy} value={preferences?.default_creation_preference ?? "ask"} onValueChange={value => { if (value !== preferences?.default_creation_preference) void save({ default_creation_preference: value as CreationPreference }); }}>
-            {Object.entries(creationLabels).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
-          </SelectMenu></div>
-        {repositories.length > 0 && <div className="settings-worktrees-repository-rules">
+        {showCreationPreferenceRow && (
+          <div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{t("为编辑创建工作树")}</div><div className="settings-row-description">{t("MiniCode 可按需创建工作树，将它的编辑与你的编辑分开。")}</div></div>
+            <SelectMenu ariaLabel={t("为编辑创建工作树")} className="settings-select settings-worktrees-creation-select" align="end" disabled={!preferences || busy} value={preferences?.default_creation_preference ?? "ask"} onValueChange={value => { if (value !== preferences?.default_creation_preference) void save({ default_creation_preference: value as CreationPreference }); }}>
+              {Object.entries(creationLabels).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
+            </SelectMenu></div>
+        )}
+        {visibleRepositories.length > 0 && <div className="settings-worktrees-repository-rules">
           <button type="button" className="settings-row settings-row-compact settings-worktrees-repository-toggle" aria-expanded={repositoriesExpanded} aria-controls={repositoryListId} onClick={() => setRepositoriesExpanded(value => !value)}>
             <span className="settings-row-title">{savedRepositoryCount ? t("仓库规则 · 已保存 {count} 项", { count: savedRepositoryCount }) : t("仓库规则")}</span>{repositoriesExpanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
           </button>
-          {repositoriesExpanded && <div id={repositoryListId}>{repositories.map(row => {
+          {repositoriesExpanded && <div id={repositoryListId}>{visibleRepositories.map(row => {
             const name = repositoryName(row), duplicate = duplicateNames.has(name), label = duplicate ? row.repository.root : name;
             return <div key={row.repository.common_dir} className="settings-row settings-row-compact settings-worktrees-repository-row"><div className="settings-row-copy"><div className="settings-row-title" title={row.repository.root}>{name}</div>{duplicate && <div className="settings-row-description">{row.repository.root}</div>}</div>
               <div className="settings-worktrees-repository-actions">{row.preference !== null && <button type="button" className="settings-action-button" disabled={busy} aria-label={t("将 {repository} 重置为默认值", { repository: label })} onClick={() => void saveRepository(row, null)}>{t("重置")}</button>}
@@ -622,19 +669,12 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
         <div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{t("自动删除旧工作树")}</div><div className="settings-row-description"><span className="settings-worktrees-snapshot-copy">{t("先保存一份恢复快照")}<Tip inline interactive preventDismissOnClick content={t("在原仓库中保存本地提交和当前文件更改（包括 Git 未忽略的未跟踪文件），以便恢复工作树")}><button type="button" className="settings-worktrees-snapshot-info" aria-label={t("关于恢复快照")}><Info size={15} aria-hidden="true" /></button></Tip></span></div></div><button type="button" className="settings-toggle" role="switch" aria-label={t("自动删除旧工作树")} disabled={!preferences || busy} aria-checked={autoCleanupEnabled} data-active={autoCleanupEnabled} aria-haspopup={autoCleanupEnabled ? "dialog" : undefined} aria-expanded={autoCleanupEnabled ? confirmingAutoCleanupDisable : undefined} onClick={() => { void toggleAutoCleanup(); }}><span /></button></div>
         <div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{t("保留的工作树数量")}</div><div className="settings-row-description">
           {t("较旧的工作树会自动删除。已置顶或进行中的聊天所用的工作树会保留。")}
-          <div data-testid="worktree-keep-count-hint" style={{ marginTop: 3, fontSize: 11, color: "var(--text-muted)" }}>
-            {locale === "en-US"
-              ? "This limit applies to the total number of auto-managed worktrees across all repositories (pinned or active chats do not count toward pruning)."
-              : "此上限按所有仓库的托管工作树总数计算；已置顶、运行中或未通过无损核验的工作树不会被自动清理。"}
-          </div>
         </div></div><input type="number" min={1} step={1} inputMode="numeric" aria-label={t("保留的工作树数量")} disabled={!preferences || busy || !preferences.auto_cleanup_enabled} value={count ?? preferences?.keep_count ?? ""} onChange={event => setCount(event.target.value)} onBlur={commitKeepCount} onKeyDown={event => { if (event.key === "Enter" && !isImeComposingEvent(event)) { event.preventDefault(); commitKeepCount(); } }} /></div>
         <div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{t("删除工作树前询问")}</div><div className="settings-row-description">{t("适用于你手动删除的工作树。")}</div></div><button type="button" className="settings-toggle" role="switch" aria-label={t("删除工作树前询问")} disabled={!preferences || busy} aria-checked={preferences?.confirm_before_delete ?? true} data-active={preferences?.confirm_before_delete ?? true} onClick={() => void save({ confirm_before_delete: !preferences!.confirm_before_delete })}><span /></button></div>
       </div></section>
-      <section id="worktree-inventory" className="settings-group"><div className="settings-section-heading settings-section-heading-row"><h3 className="settings-group-title" data-worktree-inventory-heading="true" tabIndex={-1}>{t(isEmpty ? "暂无工作树" : "工作树")}</h3><button type="button" className="settings-icon-button settings-refresh-button settings-worktrees-refresh" aria-label={t("刷新")} title={t("刷新")} disabled={loading} aria-busy={loading} onClick={() => setRevision(value => value + 1)}>
-        {loading ? <span className="settings-refresh-spinner"><SettingsSourceIcon icon="spinner" size={12} /></span> : <SettingsSourceIcon icon="refresh" />}
-      </button></div>
+      <section id="worktree-inventory" className="settings-group"><div className="settings-section-heading settings-section-heading-row"><h3 className="settings-group-title" data-worktree-inventory-heading="true" tabIndex={-1}>{locale === "en-US" ? "Managed worktrees" : "托管的工作树"}</h3></div>
         {!preferences && !error && <p className="settings-page-note" role="status">{t("正在获取工作树详情…")}</p>}
-        {isEmpty && <div className="settings-card settings-worktrees-empty-card"><p className="settings-worktrees-empty settings-section-description">{t("MiniCode 创建的工作树将显示在这里。")}</p></div>}
+        {isEmpty && <div className="settings-card settings-worktrees-empty-card"><p className="settings-worktrees-empty settings-section-description">{locale === "en-US" ? "No worktrees yet" : "尚无工作树"}</p></div>}
         {!isEmpty && treeGroups.length > 0 && <div className="settings-worktrees-groups">{treeGroups.map(group => {
           const expanded = !collapsedRepoGroups.has(group.key);
           const groupContentId = `${inventorySectionId}-${group.key}`;
@@ -769,7 +809,7 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
                           data-worktree-prune-reason={reasonCode}
                           title={protectedHint}
                         >
-                          {reasonCode}
+                          {protectionReasonBadgeLabel(reasonCode, locale)}
                         </span>
                       )}
                       {pinnedHint && <>

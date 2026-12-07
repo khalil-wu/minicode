@@ -427,10 +427,10 @@ async def test_thread_sample_enforces_memory_policy_and_workspace_scope(tmp_path
         assert "PROJECT_B_MEMORY_SENTINEL" not in rendered
         if policy == "enabled":
             assert "PROJECT_A_MEMORY_SENTINEL" in rendered
-            assert {"memory_list", "memory_read", "memory_search", "memory_add_ad_hoc_note"} <= schema_names
+            assert {"memories.list", "memories.read", "memories.search", "memories.add_ad_hoc_note"} <= schema_names
         else:
             assert "PROJECT_A_MEMORY_SENTINEL" not in rendered
-            assert not any(name.startswith("memory_") for name in schema_names)
+            assert not any(name.startswith("memories.") for name in schema_names)
     finally:
         await manager.shutdown(reason="sample-memory-test-complete")
         manager.reset_for_tests()

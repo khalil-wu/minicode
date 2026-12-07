@@ -68,7 +68,7 @@ async function ready() {
   await waitFor(() => expect(button("生成提交说明").disabled).toBe(false));
   fireEvent.click(screen.getByText("分支与推送", { selector: "summary" }));
   fireEvent.click(screen.getByText("创建草稿 PR", { selector: "summary" }));
-  change("提交说明", "Original commit draft"); change("新分支名称", "codex/proposed");
+  change("提交说明", "Original commit draft");
 }
 async function generate(pr = false) {
   const count = generations.length;
@@ -91,12 +91,11 @@ async function refresh(nextBranch: string, nextRegistration = registration) {
 }
 function recovered() {
   expect(screen.queryByRole("button", { name: "生成中…" })).toBeNull();
-  for (const name of ["生成提交说明", "提交已暂存的 2 个文件", "创建", "推送"]) expect(button(name).disabled).toBe(false);
+  for (const name of ["生成提交说明", "提交已暂存的 2 个文件", "切换 / 新建分支…", "推送"]) expect(button(name).disabled).toBe(false);
 }
 function drafts() {
-  expect(field("新分支名称").value).toBe("codex/proposed");
   const saved = JSON.parse(localStorage.getItem(`minicode.git.draft:${ROOT}`)!);
-  for (const [key, name] of [["message", "提交说明"], ["branch", "新分支名称"], ["title", "PR 标题"], ["body", "PR 说明"]]) expect(saved[key]).toBe(field(name).value);
+  for (const [key, name] of [["message", "提交说明"], ["title", "PR 标题"], ["body", "PR 说明"]]) expect(saved[key]).toBe(field(name).value);
 }
 async function settle(request: Generation, outcome: string, label = "Old A result") {
   await act(async () => {

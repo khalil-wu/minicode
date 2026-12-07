@@ -220,6 +220,14 @@ describe("AUDIT261205-FE-008/FE-010: file-viewer-extras & FileViewerLspReference
     expect(previewSpan.text).toBe("total = compute(total) + compute(1)");
     expect(previewSpan.text.slice(previewSpan.highlightStart, previewSpan.highlightEnd)).toBe("compute");
 
+    // Neither current-file source nor a server-supplied preview line implies semantic metadata.
+    const untypedPreviews = normalizeLspLocations([
+      { uri: "file:///ws/src/main.py", range: { start: { line: 0, character: 4 }, end: { line: 0, character: 17 } } },
+      { uri: "file:///ws/src/inline.py", range: { start: { line: 0, character: 0 }, end: { line: 0, character: 13 } }, lineText: "compute_total(items)" },
+    ], "/ws", "/ws/src/main.py", ["def compute_total(items):"], "compute_total");
+    expect(untypedPreviews.map(entry => entry.previewStatus)).toEqual(["ready", "ready"]);
+    expect(untypedPreviews.every(entry => entry.kind === undefined)).toBe(true);
+
     // Cross-file normalization does NOT fabricate `${relativePath}:${line}` or default kind to `read`
     const normalized = normalizeLspLocations(
       [
@@ -259,23 +267,24 @@ describe("AUDIT261205-FE-008/FE-010: file-viewer-extras & FileViewerLspReference
       symbolName: "compute_total",
     });
 
-    // Unique file batching: 3 locations in other.py -> only 1 read for other.py + 1 for unreadable.py
+    // Unique file batching: 3 locations in other.py -> only 1 read for other.py + 1 for unreadable.py.
+    // FE-035: when server omits `referenceType`, never fabricate kind via regex fallback!
     expect(previewMock).toHaveBeenCalledTimes(2);
     expect(hydrated[0]).toMatchObject({
       previewStatus: "ready",
-      kind: "definition",
       snippet: "def compute_total(items):",
     });
+    expect(hydrated[0].kind).toBeUndefined();
     expect(hydrated[1]).toMatchObject({
       previewStatus: "ready",
-      kind: "write",
       snippet: "compute_total = 0",
     });
+    expect(hydrated[1].kind).toBeUndefined();
     expect(hydrated[2]).toMatchObject({
       previewStatus: "ready",
-      kind: "calls",
       snippet: "return compute_total(items)",
     });
+    expect(hydrated[2].kind).toBeUndefined();
     expect(hydrated[3]).toMatchObject({
       previewStatus: "unavailable",
       snippet: "",
@@ -283,10 +292,11 @@ describe("AUDIT261205-FE-008/FE-010: file-viewer-extras & FileViewerLspReference
     });
     expect(hydrated[3].kind).toBeUndefined();
 
-    // Render FileViewerLspReferences and verify real highlights, accurate category tabs, and Preview unavailable (NOT Read!)
+    // Without server `referenceType`, filter tabs are NOT rendered; when >= 2 server kinds exist on `references`, tabs render,
+    // and on `definition` method, filter tabs are NEVER rendered even with server kinds!
     const onSelect = vi.fn();
     const onClose = vi.fn();
-    render(
+    const { rerender } = render(
       <FileViewerLspReferences
         method="references"
         symbolName="compute_total"
@@ -302,12 +312,7 @@ describe("AUDIT261205-FE-008/FE-010: file-viewer-extras & FileViewerLspReference
     );
 
     const panel = screen.getByTestId("file-viewer-lsp-panel");
-    expect(within(panel).getByRole("tab", { name: /全部 \(4\)/ })).toBeTruthy();
-    expect(within(panel).getByRole("tab", { name: /定义 \(1\)/ })).toBeTruthy();
-    expect(within(panel).getByRole("tab", { name: /写入 \(1\)/ })).toBeTruthy();
-    expect(within(panel).getByRole("tab", { name: /调用 \(1\)/ })).toBeTruthy();
-    // Unreadable file MUST NOT be falsely counted as Read!
-    expect(within(panel).getByRole("tab", { name: /读取 \(0\)/ })).toBeTruthy();
+    expect(within(panel).queryAllByRole("tab")).toHaveLength(0);
 
     // Unconfigured warning banner is displayed
     expect(within(panel).getByRole("status").textContent).toContain("未归属已配置的项目");
@@ -320,7 +325,50 @@ describe("AUDIT261205-FE-008/FE-010: file-viewer-extras & FileViewerLspReference
     expect(unavailableRow?.textContent).toContain("预览不可用");
     expect(unavailableRow?.querySelector(".mc-file-viewer-lsp-kind")).toBeNull();
 
-    // Clicking Calls tab filters cleanly to the external call row
+    // Server-provided referenceType on `definition` MUST NOT render filter tabs
+    const serverClassified = [
+      { ...hydrated[0], kind: "definition" as const },
+      { ...hydrated[1], kind: "write" as const },
+      { ...hydrated[2], kind: "calls" as const },
+      hydrated[3],
+    ];
+    rerender(
+      <FileViewerLspReferences
+        method="definition"
+        symbolName="compute_total"
+        language="python"
+        loading={false}
+        error=""
+        status="unconfigured"
+        locations={serverClassified}
+        onSelectLocation={onSelect}
+        onFixInChat={() => {}}
+        onClose={onClose}
+      />,
+    );
+    expect(within(panel).queryAllByRole("tab")).toHaveLength(0);
+
+    // Server-provided >= 2 referenceType kinds on `references` DOES render filter tabs and filters cleanly
+    rerender(
+      <FileViewerLspReferences
+        method="references"
+        symbolName="compute_total"
+        language="python"
+        loading={false}
+        error=""
+        status="unconfigured"
+        locations={serverClassified}
+        onSelectLocation={onSelect}
+        onFixInChat={() => {}}
+        onClose={onClose}
+      />,
+    );
+    expect(within(panel).getByRole("tab", { name: /全部 \(4\)/ })).toBeTruthy();
+    expect(within(panel).getByRole("tab", { name: /定义 \(1\)/ })).toBeTruthy();
+    expect(within(panel).getByRole("tab", { name: /写入 \(1\)/ })).toBeTruthy();
+    expect(within(panel).getByRole("tab", { name: /调用 \(1\)/ })).toBeTruthy();
+    expect(within(panel).queryByRole("tab", { name: /读取/ })).toBeNull();
+
     fireEvent.click(within(panel).getByRole("tab", { name: /调用 \(1\)/ }));
     const visibleRows = panel.querySelectorAll('[data-location-result="true"]');
     expect(visibleRows).toHaveLength(1);

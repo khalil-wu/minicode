@@ -132,9 +132,12 @@ def test_template_slash_expands_prompt_with_extra_context(tmp_path, monkeypatch)
     assert next_content.startswith(review_template)
     assert next_content.endswith("Please review my uncommitted changes\n\nfocus websocket runtime state")
     assert session.command_results[-1]["command"] == "review"
-    assert session.command_results[-1]["data"]["code_review"] == {
+    review = session.command_results[-1]["data"]["code_review"]
+    assert {key: review[key] for key in ("mode", "cwd", "gitRoot")} == {
         "mode": "uncommitted", "cwd": str(workspace), "gitRoot": str(workspace),
     }
+    assert review["isolated_review_policy"]["approval_policy"] == "never"
+    assert review["isolated_review_policy"]["disable_collab"] is True
 
 
 def test_skill_dir_token_expands_without_warning() -> None:
@@ -172,7 +175,7 @@ def test_plan_is_enabled_but_bypass_is_not_a_composer_command() -> None:
     assert "bypass" not in enabled_commands
 
 
-def test_effort_dispatches_reasoning_effort_config_command(tmp_path, monkeypatch) -> None:
+def test_retired_effort_slash_does_not_mutate_reasoning_configuration(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr("backend.config_helpers.SETTINGS_FILE", tmp_path / "settings.json")
     (tmp_path / "settings.json").write_text(
         json.dumps({
@@ -194,13 +197,13 @@ def test_effort_dispatches_reasoning_effort_config_command(tmp_path, monkeypatch
 
     handled, next_content = _dispatch_slash(session, "/effort", "max")
 
-    assert handled is True
-    assert next_content == ""
-    assert calls == [{"reasoning_effort": "max", "source": "slash:/effort"}]
+    assert handled is False
+    assert next_content == "max"
+    assert calls == []
     assert session.command_results == []  # The registered owner emits the outcome.
 
 
-def test_effort_warns_without_success_for_chat_provider(tmp_path, monkeypatch) -> None:
+def test_retired_effort_slash_does_not_invent_a_chat_provider_outcome(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr("backend.config_helpers.SETTINGS_FILE", tmp_path / "settings.json")
     (tmp_path / "settings.json").write_text(
         json.dumps({
@@ -222,9 +225,9 @@ def test_effort_warns_without_success_for_chat_provider(tmp_path, monkeypatch) -
 
     handled, next_content = _dispatch_slash(session, "/effort", "max")
 
-    assert handled is True
-    assert next_content == ""
-    assert calls == [{"reasoning_effort": "max", "source": "slash:/effort"}]
+    assert handled is False
+    assert next_content == "max"
+    assert calls == []
     assert session.command_results == []  # No outcome is invented by slash routing.
 
 
@@ -384,7 +387,7 @@ def _write_file_command(directory: Path, name: str, body: str) -> Path:
     return path
 
 
-def test_file_command_precedence_is_managed_then_user_then_closest_project(
+def test_legacy_file_command_roots_are_not_registered_as_native_slashes(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -417,14 +420,11 @@ def test_file_command_precedence_is_managed_then_user_then_closest_project(
         "root project command",
     )
 
-    assert get_file_command_catalog(nested)[0]["source_path"] == str(managed)
-    managed.unlink()
-    assert get_file_command_catalog(nested)[0]["source_path"] == str(user)
-    user.unlink()
-    assert get_file_command_catalog(nested)[0]["source_path"] == str(closest)
+    assert get_file_command_catalog(nested) == []
+    assert managed.exists() and user.exists() and closest.exists()
 
 
-def test_file_commands_deduplicate_hard_links_across_sources(
+def test_legacy_file_command_hard_links_do_not_publish_native_slashes(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -452,10 +452,11 @@ def test_file_commands_deduplicate_hard_links_across_sources(
 
     commands = get_file_command_catalog(None)
 
-    assert [entry["name"] for entry in commands] == ["managed-name"]
+    assert commands == []
+    assert original.samefile(user_commands / "user-name.md")
 
 
-def test_file_commands_fall_back_to_main_repo_from_worktree(
+def test_worktree_does_not_import_legacy_main_repo_slashes(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -487,6 +488,5 @@ def test_file_commands_fall_back_to_main_repo_from_worktree(
 
     commands = get_file_command_catalog(worktree)
 
-    assert len(commands) == 1
-    assert commands[0]["source"] == "project"
-    assert commands[0]["source_path"] == str(command)
+    assert commands == []
+    assert command.exists()

@@ -39,8 +39,8 @@ vi.mock("./SidebarRight", () => ({
 }));
 
 vi.mock("./MainSlots", () => ({
-  MainSlots: ({ forceChat, mode, rightSidebarInline, onCodeChatVisibilityChange }: {
-    forceChat?: boolean; mode?: "split" | "tabs"; rightSidebarInline?: boolean;
+  MainSlots: ({ forceChat, mode, bottomDock, rightSidebarInline, onCodeChatVisibilityChange }: {
+    forceChat?: boolean; mode?: "split" | "tabs"; bottomDock?: React.ReactNode; rightSidebarInline?: boolean;
     onCodeChatVisibilityChange?: (visibility: CodeMainChatVisibility) => void;
   }) => {
     workspaceRenders();
@@ -48,7 +48,7 @@ vi.mock("./MainSlots", () => ({
       onCodeChatVisibilityChange?.({ visible: Boolean(forceChat || mode === "split" && !rightSidebarInline),
         auxiliarySlotId: useAppStore.getState().panelSlots.find(slot => slot.kind === "editor")?.id });
     }, [forceChat, mode, onCodeChatVisibilityChange, rightSidebarInline]);
-    return <main>{forceChat ? "Chat" : "Code workspace"}<textarea data-composer-input aria-label="主对话输入" /></main>;
+    return <main>{forceChat ? "Chat" : "Code workspace"}<textarea data-composer-input aria-label="主对话输入" />{bottomDock}</main>;
   },
 }));
 vi.mock("../panels/SideChatPanel", () => ({ SideChatPanel: () => null }));
@@ -61,6 +61,7 @@ vi.mock("../protocol/api", async original => ({ ...await original<typeof import(
 
 import { useAppStore } from "../stores";
 import { HeaderBar } from "./HeaderBar";
+import { ChatActionsButton } from "./ChatActionsButton";
 import { WorkbenchShell } from "./WorkbenchShell";
 import { publishWorkbenchEditorStatus } from "./workbenchStatusStore";
 import { SettingsCenter } from "../overlays/SettingsCenter";
@@ -68,20 +69,16 @@ import { closeAutomations, getAutomationsPageState, openAutomations } from "../l
 
 const leftSidebar = () => document.querySelector<HTMLElement>(".mc-sidebar-left");
 const chooseMode = (name: "代码" | "协作") => {
+  const menuName = name === "代码" ? "Code" : "MiniCode";
   const modeToggle = screen.queryByRole("button", { name: "切换工作模式" });
   if (modeToggle) {
     fireEvent.click(modeToggle);
-    fireEvent.click(screen.getByRole("menuitem", { name, exact: true }));
-    return;
-  }
-  const switcher = screen.queryByTestId("code-mode-switcher");
-  if (switcher) {
-    fireEvent.click(within(switcher).getByRole("button", { name, exact: true }));
+    fireEvent.click(screen.getByRole("menuitem", { name: menuName, exact: true }));
     return;
   }
   fireEvent.click(screen.getByRole("button", { name: "打开左侧栏" }));
   fireEvent.click(screen.getByRole("button", { name: "切换工作模式" }));
-  fireEvent.click(screen.getByRole("menuitem", { name, exact: true }));
+  fireEvent.click(screen.getByRole("menuitem", { name: menuName, exact: true }));
 };
 
 var runtimeState: { runtimeToken: string; windowOwnerId?: string } | null = { runtimeToken: "test-token" };
@@ -96,6 +93,7 @@ var nativeDesktop: {
     setTitle?: (title: string) => Promise<string>;
     setAlwaysOnTop?: (flag: boolean) => Promise<boolean>;
     returnToMain?: (payload?: { conversationId?: string | null }) => Promise<boolean>;
+    openConversation?: (conversationId: string) => Promise<{ windowOwnerId: string; windowInstanceId: string }>;
     detachTarget?: (payload: { kind: "conversation"; conversationId: string }) => Promise<{ windowOwnerId: string; windowInstanceId: string }>;
   };
 } | null = null;
@@ -971,11 +969,12 @@ describe("WorkbenchShell narrow navigation", () => {
     expect(container.querySelector("header.mc-header")?.getAttribute("data-settings-open")).toBe("true");
   });
 
-  it("UI13-10: syncs dynamic window title and wires popout launch, always-on-top pin, and return-to-main controls", async () => {
+  it("UI13-10: syncs dynamic window title and opens a conversation from its action menu, with always-on-top pin and return-to-main controls", async () => {
     const setTitle = vi.fn(async (title: string) => title);
     const setAlwaysOnTop = vi.fn(async (flag: boolean) => flag);
     const returnToMain = vi.fn(async () => true);
     const detachTarget = vi.fn(async () => ({ windowOwnerId: "popout", windowInstanceId: "popout-1" }));
+    const openConversation = vi.fn(async () => ({ windowOwnerId: "popout", windowInstanceId: "popout-1" }));
     useAppStore.setState({
       conversationId: "conv-pop",
       workingDirectory: "/repo/minicode",
@@ -994,17 +993,21 @@ describe("WorkbenchShell narrow navigation", () => {
         setAlwaysOnTop,
         returnToMain,
         detachTarget,
+        openConversation,
       },
     };
     runtimeState = { runtimeToken: "test-token", windowOwnerId: "main" };
     const mainView = render(
-      <HeaderBar leftPanelAvailable={false} leftPanelOpen={false} rightPanelAvailable={false} rightPanelOpen={false}
-        onToggleLeftPanel={() => {}} onToggleRightPanel={() => {}} />,
+      <><HeaderBar leftPanelAvailable={false} leftPanelOpen={false} rightPanelAvailable={false} rightPanelOpen={false}
+        onToggleLeftPanel={() => {}} onToggleRightPanel={() => {}} /><ChatActionsButton /></>,
     );
     expect(document.title).toBe("Popout Spec — minicode — MiniCode");
     expect(setTitle).toHaveBeenCalledWith("Popout Spec — minicode — MiniCode");
-    fireEvent.click(screen.getByTestId("header-popout-conversation"));
-    expect(detachTarget).toHaveBeenCalledWith({ kind: "conversation", conversationId: "conv-pop" });
+    expect(screen.queryByTestId("header-popout-conversation")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "聊天操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "在新窗口中打开", exact: true }));
+    expect(openConversation).toHaveBeenCalledWith("conv-pop");
+    expect(detachTarget).not.toHaveBeenCalled();
     mainView.unmount();
 
     runtimeState = { runtimeToken: "test-token", windowOwnerId: "popout" };

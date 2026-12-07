@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime as RealDateTime, timezone
 from pathlib import Path
 import pytest
@@ -17,7 +18,6 @@ from backend.permissions.checker import PermissionChecker
 from backend.permissions.context import PermissionContext
 from backend.tools.registry import ToolRegistry
 from backend.tools.base import ToolResult
-from backend.tools.plan_tool import EnterPlanModeTool, ExitPlanModeTool
 
 
 class _CapturingLLM(LLMAdapter):
@@ -34,7 +34,7 @@ class _CapturingLLM(LLMAdapter):
         return "ok"
 
 
-class _PlanSwitchLLM(LLMAdapter):
+class _PlanQuestionLLM(LLMAdapter):
     def __init__(self) -> None:
         self.message_batches: list[list[LLMMessage]] = []
         self.tool_names: list[set[str]] = []
@@ -52,9 +52,11 @@ class _PlanSwitchLLM(LLMAdapter):
                 type=StreamEventType.TOOL_CALL,
                 tool_calls=[
                     ToolCallEvent(
-                        id="enter-plan",
-                        name="enter_plan_mode",
-                        arguments={"reason": "Need read-only planning."},
+                        id="plan-question",
+                        name="request_user_input",
+                        arguments={"questions": [{"id": "scope", "header": "Scope", "question": "Which scope?",
+                            "options": [{"label": "Small", "description": "Implement the small scope."},
+                                {"label": "Large", "description": "Implement the large scope."}]}]},
                     )
                 ],
             )
@@ -536,7 +538,7 @@ def test_context_snapshot_round_trip_keeps_large_provider_visible_messages_exact
     assert [item["content"] for item in after["history"]] == [
         item["content"] for item in before["history"]
     ]
-    assert after["history"][-1]["content"].endswith(tool_content + "\n</function_call_result>")
+    assert after["history"][-1]["content"] == tool_content
     assert "快照截断" not in str(after)
     assert "snapshot" not in str(after["history"])
 
@@ -592,14 +594,19 @@ def test_agent_loop_populates_plan_mode_environment_and_abort_blocks(tmp_path: P
     assert "say hi" in user
 
 
-def test_enter_plan_mode_updates_next_iteration_permissions(tmp_path: Path) -> None:
-    llm = _PlanSwitchLLM()
+@pytest.mark.parametrize("permission_mode,filesystem", [("plan", "read_only"), ("bypass", "unrestricted")])
+def test_plan_question_keeps_host_permissions_and_native_tools_on_next_iteration(tmp_path: Path, permission_mode, filesystem) -> None:
+    llm = _PlanQuestionLLM()
     registry = ToolRegistry()
-    registry.register(EnterPlanModeTool(workspace_root=tmp_path))
-    registry.register(ExitPlanModeTool(workspace_root=tmp_path))
+    answers = []
+    events = []
+
+    async def answer(call_id):
+        answers.append(call_id)
+        return {"answers": {"scope": {"answers": ["Small"]}}}
 
     async def run() -> None:
-        async for _event in run_agent_loop(
+        async for event in run_agent_loop(
             user_message="make a plan first",
             llm=llm,
             tool_registry=registry,
@@ -609,17 +616,19 @@ def test_enter_plan_mode_updates_next_iteration_permissions(tmp_path: Path) -> N
                 workspace_root=tmp_path,
             ),
             agent_settings=AgentSettings(max_iterations=2),
-            permission_context=PermissionContext(mode="bypass", source="unit"),
+            permission_context=PermissionContext(mode=permission_mode, source="unit"),
+            approval_handler=answer,
             session_context=AgentLoopSessionContext(
                 workspace_root=tmp_path,
                 session_id="session_plan_switch",
                 metadata={
                     "agent_runtime": AgentRuntime(),
                     "conversation_id": "conv_plan_switch",
+                    "agent_mode": "plan",
                 },
             ),
         ):
-            pass
+            events.append(event)
 
     asyncio.run(run())
 
@@ -629,11 +638,17 @@ def test_enter_plan_mode_updates_next_iteration_permissions(tmp_path: Path) -> N
         for message in llm.message_batches[1]
         if message.role in {"developer", "user"}
     )
-    assert 'permission_profile type="plan"' in second_runtime_system
-    assert 'file_system type="read_only"' in second_runtime_system
-    assert "# Collaboration Mode: Default" in second_runtime_system
-    assert "# Plan Mode (Conversational)" not in second_runtime_system
-    assert "exit_plan_mode" in llm.tool_names[1]
+    assert f'permission_profile type="{permission_mode}"' in second_runtime_system
+    assert f'file_system type="{filesystem}"' in second_runtime_system
+    assert "# Plan Mode (Conversational)" in second_runtime_system
+    assert "must not perform **mutating** actions" in second_runtime_system
+    assert "request_user_input" in llm.tool_names[1]
+    assert not ({"enter_plan_mode", "exit_plan_mode"} & set.union(*llm.tool_names))
+    assert answers == ["plan-question"]
+    request = next(event for event in events if event.type == "request_user_input")
+    assert request.data["isBlocking"] is True
+    response = next(message for message in llm.message_batches[1] if message.tool_call_id == "plan-question")
+    assert json.loads(response.content) == {"answers": {"scope": {"answers": ["Small"]}}}
 
 
 def test_session_timezone_is_an_iana_name_or_offset_never_localized_text() -> None:

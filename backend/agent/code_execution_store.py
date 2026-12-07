@@ -138,9 +138,15 @@ class CodeExecutionStore:
 
     async def aclose(self, *, release_host: bool = True) -> None:
         await asyncio.gather(*(runtime.aclose() for runtime in tuple(self.runtimes)))
-        pending = {task for runtime in self.runtimes for task in runtime.pending_tasks()}
-        if pending:
-            raise RuntimeError(f"Code cells still own {len(pending)} pending tool cleanup task(s)")
+        # A cell's bounded cancellation drain can finish before a concrete
+        # tool's finally block. Closing the session must join those borrowers
+        # without cancelling them a second time or releasing their host early.
+        cleanup_errors: list[Exception] = []
+        while pending := {task for runtime in self.runtimes for task in runtime.pending_tasks()}:
+            results = await asyncio.gather(*(asyncio.shield(task) for task in pending), return_exceptions=True)
+            cleanup_errors.extend(result for result in results if isinstance(result, Exception))
+        if cleanup_errors:
+            raise ExceptionGroup("Code tool cleanup failed", cleanup_errors)
         await asyncio.gather(*tuple(self.retirements.values()))
         self.runtimes.clear()
         if release_host:

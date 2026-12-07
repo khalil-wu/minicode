@@ -141,6 +141,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
   const [verifyingIds, setVerifyingIds] = useState<Record<string, boolean>>({});
   const [feedback, setFeedback] = useState<Record<string, VerifyFeedback>>({});
   const activeRef = useRef(active);
+  const activationSeqRef = useRef(0);
   const readOperation = useRef<AbortController>();
   const writeOperation = useRef<{ id: symbol; controller: AbortController }>();
   const readVersion = useRef(0);
@@ -180,6 +181,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
 
   useEffect(() => {
     activeRef.current = active;
+    activationSeqRef.current += 1;
     setBusy(null);
     writeOperation.current = undefined;
     pendingVerifications.current.clear();
@@ -190,6 +192,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
     }
     return () => {
       activeRef.current = false;
+      activationSeqRef.current += 1;
       ++readVersion.current;
       readOperation.current?.abort();
       writeOperation.current?.controller.abort();
@@ -423,6 +426,41 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
     }
   });
 
+  const saveEditorDraft = async (connection: OfficialAgentConnection, draft: Draft) => {
+    if (!activeRef.current || writeOperation.current) return;
+    const nextName = draft.name.trim();
+    if (!nextName) return;
+    const nextBinaryPath = draft.binary_path;
+    const prevBinaryPath = connection.binary_path || "";
+    const nextArgs = connection.provider === "acp"
+      ? draft.arguments.split(/\r?\n/).filter(value => value.length > 0)
+      : undefined;
+    const prevArgs = connection.arguments ?? [];
+    const binaryChanged = nextBinaryPath.trim() !== prevBinaryPath.trim();
+    const argsChanged = nextArgs !== undefined && (
+      nextArgs.length !== prevArgs.length || nextArgs.some((val, idx) => val !== prevArgs[idx])
+    );
+    const sensitiveChanged = binaryChanged || argsChanged;
+    if (sensitiveChanged) {
+      const seq = activationSeqRef.current;
+      const confirmed = await showConfirm({
+        title: tr("确认修改可执行程序配置？"),
+        message: tr("修改“{name}”的可执行文件路径或启动参数将更改智能体在本机运行的程序。请确认路径与参数来源可信。", { name: nextName }),
+        confirmLabel: tr("确认保存"),
+        danger: true,
+      });
+      if (!confirmed || !activeRef.current || seq !== activationSeqRef.current) return;
+    }
+    const endpoint = `/${encodeURIComponent(connection.id)}`;
+    const payload: Record<string, unknown> = { name: draft.name };
+    if (sensitiveChanged) {
+      payload.binary_path = nextBinaryPath;
+      if (nextArgs !== undefined) payload.arguments = nextArgs;
+      payload.confirm_sensitive_change = true;
+    }
+    await saveConnection(connection.id, endpoint, payload, "PUT", true);
+  };
+
   const saveEnvSecrets = async (connection: OfficialAgentConnection, envNames: string[]) => {
     const env: Record<string, string> = {};
     for (const envName of envNames) {
@@ -435,6 +473,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
       }
       return;
     }
+    const previousOpId = connection.operation?.id;
     await operate(connection.id, async (signal, current) => {
       setFeedback(prev => { const next = { ...prev }; delete next[connection.id]; return next; });
       const saved = await request<{ connection: OfficialAgentConnection }>(
@@ -448,18 +487,17 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
         for (const envName of envNames) delete next[`${connection.id}:${envName}`];
         return next;
       });
-      pushToast(tr("环境变量凭据已保存，正在验证…"), "info");
       setVerifyingIds(prev => ({ ...prev, [connection.id]: true }));
-      pendingVerifications.current.set(connection.id, { baselineOpId: saved.connection.operation?.id, seenPending: false });
-      const refreshed = await request<{ connection: OfficialAgentConnection }>(
-        `/${encodeURIComponent(connection.id)}/refresh`,
-        { method: "POST", signal },
-      );
-      if (current()) {
-        setConnections(rows => rows.map(row => row.id === refreshed.connection.id ? refreshed.connection : row));
-        settleVerificationIfTerminal(refreshed.connection);
-        notifyOfficialAgentsChanged();
+      pendingVerifications.current.set(connection.id, {
+        baselineOpId: previousOpId,
+        seenPending: saved.connection.operation?.status === "pending",
+      });
+      if (saved.connection.operation?.status === "pending") {
+        pushToast(tr("环境变量凭据已保存，正在验证…"), "info");
+      } else {
+        settleVerificationIfTerminal(saved.connection);
       }
+      notifyOfficialAgentsChanged();
     });
   };
 
@@ -806,10 +844,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
           })}
           {editor === connection.id && <form className="official-agent-editor" onSubmit={event => {
             event.preventDefault();
-            void saveConnection(connection.id, endpoint, {
-              name: draft.name, binary_path: draft.binary_path,
-              ...(connection.provider === "acp" ? { arguments: draft.arguments.split(/\r?\n/).filter(value => value.length > 0) } : {}),
-            }, "PUT", true);
+            void saveEditorDraft(connection, draft);
           }}>
             <label><span>{tr("名称")}</span><input className="settings-input" aria-label={tr("账号名称")} value={draft.name} disabled={locked} onChange={event => setDrafts(previous => ({ ...previous, [connection.id]: { ...draft, name: event.target.value } }))} /></label>
             <label><span>{tr("可执行文件路径")}</span><input className="settings-input" aria-label={tr("可执行文件路径")} placeholder={connection.runtime.path || providerName} value={draft.binary_path} disabled={locked} onChange={event => setDrafts(previous => ({ ...previous, [connection.id]: { ...draft, binary_path: event.target.value } }))} /></label>

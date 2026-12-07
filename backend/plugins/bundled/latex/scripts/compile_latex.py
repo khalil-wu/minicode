@@ -96,18 +96,95 @@ def resolve_tex_root(tex_file: Path) -> Path:
     return tex_file.resolve()
 
 
-def referenced_tex_file(current_file: Path, raw_path: str) -> Path | None:
+def _validate_safe_tex_name(path: Path) -> None:
+    if path.name.startswith("-") or path.stem.startswith("-") or "\x00" in path.name:
+        raise ValueError(f"Invalid LaTeX filename (must not start with '-'): {path.name}")
+
+
+_SAFE_LATEX_ENV_KEYS = frozenset({
+    "PATH",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+    "TZ",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "OSFONTDIR",
+    "FONTCONFIG_PATH",
+    "FONTCONFIG_FILE",
+})
+_SENSITIVE_ENV_FRAGMENTS = (
+    "KEY",
+    "TOKEN",
+    "SECRET",
+    "PASSWORD",
+    "PASSWD",
+    "CREDENTIAL",
+    "AUTH",
+    "COOKIE",
+    "PRIVATE",
+    "OPENAI",
+    "ANTHROPIC",
+    "GEMINI",
+    "DEEPSEEK",
+    "AWS_",
+    "AZURE_",
+    "GCP_",
+    "GOOGLE_",
+    "GITHUB_",
+    "GITLAB_",
+    "MINICODE_",
+    "CODEX_",
+    "LD_",
+    "DYLD_",
+    "BASH_ENV",
+    "NODE_OPTIONS",
+    "PYTHON",
+)
+
+
+def _sanitized_child_env(*, search_path: str | None = None) -> dict[str, str]:
+    """Build a minimal sanitized child environment stripped of API keys, tokens, and loader hooks."""
+    cleaned: dict[str, str] = {}
+    for key, val in os.environ.items():
+        upper = key.upper()
+        if not (upper in _SAFE_LATEX_ENV_KEYS or upper.startswith("LC_")):
+            continue
+        if any(frag in upper for frag in _SENSITIVE_ENV_FRAGMENTS):
+            continue
+        cleaned[key] = val
+    if search_path is not None:
+        cleaned["PATH"] = search_path
+    return cleaned
+
+
+def referenced_tex_file(
+    current_file: Path,
+    raw_path: str,
+    *,
+    workspace_root: Path | None = None,
+) -> Path | None:
     raw_path = raw_path.strip()
-    if not raw_path or raw_path.startswith("|"):
+    if not raw_path or raw_path.startswith("|") or "\x00" in raw_path:
         return None
     candidate = (current_file.parent / raw_path).expanduser()
     if candidate.suffix == "":
         candidate = candidate.with_suffix(".tex")
-    candidate = candidate.resolve()
+    try:
+        candidate = candidate.resolve()
+    except OSError:
+        return None
+    if workspace_root is not None:
+        resolved_root = workspace_root.resolve()
+        if candidate != resolved_root and resolved_root not in candidate.parents:
+            return None
     return candidate if candidate.is_file() else None
 
 
-def project_tex_files(root_file: Path) -> list[Path]:
+def project_tex_files(root_file: Path, *, workspace_root: Path | None = None) -> list[Path]:
     pending = [root_file.resolve()]
     seen: set[Path] = set()
     ordered: list[Path] = []
@@ -124,7 +201,7 @@ def project_tex_files(root_file: Path) -> list[Path]:
         except OSError:
             continue
         for match in INPUT_RE.finditer(text):
-            included = referenced_tex_file(current, match.group("path"))
+            included = referenced_tex_file(current, match.group("path"), workspace_root=workspace_root)
             if included is not None and included not in seen:
                 pending.append(included)
 
@@ -141,9 +218,9 @@ def package_names(text: str) -> set[str]:
     return names
 
 
-def tectonic_suitability(root_file: Path) -> dict[str, Any]:
+def tectonic_suitability(root_file: Path, *, workspace_root: Path | None = None) -> dict[str, Any]:
     reasons: list[str] = []
-    scanned_files = project_tex_files(root_file)
+    scanned_files = project_tex_files(root_file, workspace_root=workspace_root)
 
     for path in scanned_files:
         try:
@@ -182,10 +259,13 @@ def build_texlive_command(
     root_file: Path,
     use_relative_target: bool = False,
 ) -> list[str]:
+    _validate_safe_tex_name(root_file)
     commands = detection["commands"]
     latexmk = commands["latexmk"]["path"]
     engine_path = commands[engine]["path"]
     target_arg = root_file.name if use_relative_target else os.fspath(root_file)
+    if target_arg.startswith("-"):
+        raise ValueError(f"Invalid LaTeX target argument: {target_arg}")
     if latexmk:
         engine_flag = {
             "pdflatex": "-pdf",
@@ -206,7 +286,7 @@ def build_texlive_command(
         if engine_path:
             engine_cmd = (
                 f"{shlex.quote(engine_path)} -no-shell-escape -interaction=nonstopmode "
-                f"-halt-on-error -file-line-error %O %S"
+                f"-halt-on-error -file-line-error %O -- %S"
             )
             command.append(f"-{engine}={engine_cmd}")
         if output_directory is not None:
@@ -228,7 +308,7 @@ def build_texlive_command(
     ]
     if output_directory is not None:
         command.append(f"-output-directory={output_directory}")
-    command.append(target_arg)
+    command.extend(["--", target_arg])
     return command
 
 
@@ -238,6 +318,7 @@ def build_tectonic_command(
     root_file: Path,
     tectonic_path: str,
 ) -> list[str]:
+    _validate_safe_tex_name(root_file)
     return [
         tectonic_path,
         "-X",
@@ -248,6 +329,7 @@ def build_tectonic_command(
         "pdf",
         "--print",
         "--untrusted",
+        "--",
         root_file.name,
     ]
 
@@ -297,13 +379,13 @@ def _build_texlive_env(
     workspace_root: Path | None = None,
     private_dir: Path | None = None,
 ) -> dict[str, str]:
-    env = {**os.environ, "PATH": detection["searchPath"]}
+    env = _sanitized_child_env(search_path=detection["searchPath"])
     env["openout_any"] = "p"
+    env["openin_any"] = "p"
     env["shell_escape"] = "f"
     env["shell_escape_commands"] = ""
     effective_root = workspace_root.resolve() if workspace_root is not None else root_file.parent.resolve()
-    if root_file.parent.resolve() == effective_root:
-        env["openin_any"] = "p"
+    env["TEXINPUTS"] = f"{root_file.parent}{os.pathsep}{effective_root}{os.pathsep}"
     env["BIBINPUTS"] = f"{root_file.parent}{os.pathsep}{effective_root}{os.pathsep}"
     env["BSTINPUTS"] = f"{root_file.parent}{os.pathsep}{effective_root}{os.pathsep}"
     if private_dir is not None:
@@ -325,6 +407,44 @@ def _build_texlive_env(
             }
         )
     return env
+
+
+def _run_subprocess_standalone(
+    *,
+    command: list[str],
+    cwd: Path,
+    env: dict[str, str],
+    timeout_sec: float = 120.0,
+) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            command,
+            check=False,
+            cwd=os.fspath(cwd),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_sec,
+        )
+    except subprocess.TimeoutExpired as exc:
+        partial = exc.stdout if isinstance(exc.stdout, str) else (exc.stdout.decode("utf-8", errors="replace") if exc.stdout else "")
+        return subprocess.CompletedProcess(
+            command,
+            124,
+            f"{partial}\nLaTeX compilation timed out after {timeout_sec:g}s.".strip(),
+            "",
+        )
+    except OSError as exc:
+        return subprocess.CompletedProcess(
+            command,
+            127,
+            f"LaTeX compiler execution failed: {exc}",
+            "",
+        )
 
 
 def _run_subprocess_maybe_sandboxed(
@@ -408,15 +528,7 @@ def _run_subprocess_maybe_sandboxed(
             )
         combined = "\n".join(part for part in (out, err) if part)
         return subprocess.CompletedProcess(command, rc, combined, "")
-    return subprocess.run(
-        command,
-        check=False,
-        cwd=os.fspath(cwd),
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
+    return _run_subprocess_standalone(command=command, cwd=cwd, env=env)
 
 
 def run_compile_attempt(
@@ -430,13 +542,12 @@ def run_compile_attempt(
     writable_dirs: list[Path] | None = None,
     search_path: str = "",
 ) -> dict[str, Any]:
-    target_writable = list(writable_dirs or [pdf_path.parent])
     completed = _run_subprocess_maybe_sandboxed(
         command=command,
         cwd=cwd,
         env=env,
         workspace_root=workspace_root,
-        writable_dirs=target_writable,
+        writable_dirs=list(writable_dirs or [pdf_path.parent]),
         executable=command[0],
         search_path=search_path,
     )
@@ -545,7 +656,7 @@ def add_texlive_attempt(
                 aux_path = out_dir / f"{root_file.stem}.aux"
                 if bcf_path.is_file() and biber_path and bib_ran_for_aux != aux_hash:
                     _run_subprocess_maybe_sandboxed(
-                        command=[biber_path, root_file.stem],
+                        command=[biber_path, "--", root_file.stem],
                         cwd=out_dir,
                         env=env,
                         workspace_root=workspace_root,
@@ -562,7 +673,7 @@ def add_texlive_attempt(
                         aux_text = ""
                     if "\\bibdata{" in aux_text:
                         _run_subprocess_maybe_sandboxed(
-                            command=[bibtex_path, root_file.stem],
+                            command=[bibtex_path, "--", root_file.stem],
                             cwd=out_dir,
                             env=env,
                             workspace_root=workspace_root,
@@ -615,19 +726,32 @@ def add_tectonic_attempt(
         return None
 
     out_dir = output_directory if output_directory is not None else root_file.parent
-    attempt = run_compile_attempt(
-        command=build_tectonic_command(
-            output_directory=output_directory,
-            root_file=root_file,
-            tectonic_path=tectonic_path,
-        ),
-        compiler="tectonic",
-        cwd=root_file.parent,
-        env={**os.environ, "TECTONIC_UNTRUSTED_MODE": "1"},
-        pdf_path=pdf_path,
-        workspace_root=workspace_root,
-        writable_dirs=[out_dir],
-    )
+    with tempfile.TemporaryDirectory(prefix="minicode-plugin-tectonic-") as private_tmp:
+        private_dir = Path(private_tmp).resolve()
+        tex_cache = private_dir / "tex-cache"
+        tex_cache.mkdir(parents=True, exist_ok=True)
+        tectonic_env = _sanitized_child_env()
+        tectonic_env.update({
+            "TECTONIC_UNTRUSTED_MODE": "1",
+            "TECTONIC_CACHE_DIR": os.fspath(tex_cache),
+            "XDG_CACHE_HOME": os.fspath(tex_cache),
+            "TMPDIR": os.fspath(private_dir),
+            "TMP": os.fspath(private_dir),
+            "TEMP": os.fspath(private_dir),
+        })
+        attempt = run_compile_attempt(
+            command=build_tectonic_command(
+                output_directory=output_directory,
+                root_file=root_file,
+                tectonic_path=tectonic_path,
+            ),
+            compiler="tectonic",
+            cwd=root_file.parent,
+            env=tectonic_env,
+            pdf_path=pdf_path,
+            workspace_root=workspace_root,
+            writable_dirs=[private_dir, out_dir],
+        )
     attempts.append(attempt)
     return attempt if attempt_succeeded(attempt) else None
 
@@ -665,35 +789,70 @@ def main() -> int:
     parser.add_argument(
         "--engine",
         choices=["pdflatex", "xelatex", "lualatex"],
-        default="pdflatex",
+        default=None,
         help="TeX Live engine to use when compiling through latexmk or a direct engine.",
     )
     parser.add_argument("--output-directory", type=Path)
-    parser.add_argument("--workspace-root", type=Path)
+    parser.add_argument(
+        "--workspace-root",
+        type=Path,
+        default=None,
+        help="Optional workspace containment root (defaults to current working directory when containing tex_file, or tex_file's directory).",
+    )
     parser.add_argument("--json", action="store_true", help="Print machine-readable JSON.")
     args = parser.parse_args()
+    # An explicit engine chooses TeX Live; auto selection is only for callers
+    # that did not already select a compiler or engine.
+    if args.engine is not None and args.compiler == "auto":
+        args.compiler = "texlive"
+    args.engine = args.engine or "pdflatex"
 
     tex_file = args.tex_file.expanduser().resolve()
     if not tex_file.is_file():
         raise SystemExit(f"TeX file not found: {tex_file}")
 
-    workspace_root = args.workspace_root.expanduser().resolve() if args.workspace_root else None
-    if workspace_root is not None and tex_file != workspace_root and workspace_root not in tex_file.parents:
-        raise SystemExit(f"TeX file is outside workspace root: {tex_file}")
+    if args.workspace_root is not None:
+        workspace_root = args.workspace_root.expanduser().resolve()
+        if not workspace_root.is_dir():
+            raise SystemExit(f"Workspace root is not a directory: {workspace_root}")
+        if tex_file != workspace_root and workspace_root not in tex_file.parents:
+            raise SystemExit(f"TeX file is outside workspace root: {tex_file}")
+    else:
+        cwd_root = Path(os.getcwd()).expanduser().resolve()
+        env_ws = (os.environ.get("MINICODE_WORKSPACE_ROOT") or "").strip()
+        env_root = Path(env_ws).expanduser().resolve() if env_ws else None
+        if env_root is not None and env_root.is_dir() and (tex_file == env_root or env_root in tex_file.parents):
+            workspace_root = env_root
+        elif cwd_root.is_dir() and (tex_file == cwd_root or cwd_root in tex_file.parents):
+            workspace_root = cwd_root
+        else:
+            workspace_root = tex_file.parent.resolve()
+
+    try:
+        _validate_safe_tex_name(tex_file)
+    except ValueError as exc:
+        raise SystemExit(str(exc))
 
     root_file = resolve_tex_root(tex_file)
-    if workspace_root is not None and root_file != workspace_root and workspace_root not in root_file.parents:
+    if root_file != workspace_root and workspace_root not in root_file.parents:
         root_file = tex_file
+    try:
+        _validate_safe_tex_name(root_file)
+    except ValueError as exc:
+        raise SystemExit(str(exc))
+
     output_directory = (
         args.output_directory.expanduser().resolve() if args.output_directory else None
     )
     if output_directory is not None:
+        if output_directory != workspace_root and workspace_root not in output_directory.parents:
+            raise SystemExit(f"Output directory is outside workspace root: {output_directory}")
         output_directory.mkdir(parents=True, exist_ok=True)
     pdf_path = expected_pdf_path(root_file, output_directory)
 
     attempts: list[dict[str, Any]] = []
     selected_attempt: dict[str, Any] | None = None
-    suitability = tectonic_suitability(root_file)
+    suitability = tectonic_suitability(root_file, workspace_root=workspace_root)
     tectonic_detection = detect_tectonic()
     texlive_detection = detect_texlive() if args.compiler in {"auto", "texlive"} else None
 

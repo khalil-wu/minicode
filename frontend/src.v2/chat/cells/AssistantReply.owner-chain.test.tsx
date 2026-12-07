@@ -37,11 +37,16 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+const replyAction = (name: string) => {
+  fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+  return screen.getByRole("menuitem", { name });
+};
+
 describe("assistant reply actions", () => {
   it.each(["C:/A", ""])("forks by stable id with explicit conversation and workspace %s", (root) => {
     useAppStore.setState({ workingDirectory: root, conversations: [{ id: "A", title: "A", updatedAt: "", workspaceRoot: root }] });
     renderOwned(root);
-    fireEvent.click(screen.getByRole("button", { name: "从此处分支" }));
+    fireEvent.click(replyAction("从此处分支"));
     // The fork names the conversation's own root; a conversation without one sends no workspace_root.
     expect(mocks.send).toHaveBeenCalledWith({ type: "context.fork", conversation_id: "A", ...(root ? { workspace_root: root } : {}),
       message_id: "assistant", create_branch: true, activate: true });
@@ -61,7 +66,7 @@ describe("assistant reply actions", () => {
 
   it("quotes the exact owned answer through the existing composer store", () => {
     renderOwned();
-    fireEvent.click(screen.getByRole("button", { name: "引用回复" }));
+    fireEvent.click(replyAction("引用回复"));
     expect(useAppStore.getState().quotedMessage).toEqual({ id: "assistant", role: "assistant", content: "owned answer" });
   });
 
@@ -72,7 +77,7 @@ describe("assistant reply actions", () => {
     const composer = document.createElement("textarea");
     composer.dataset.composerInput = "";
     document.body.append(composer);
-    fireEvent.click(screen.getByRole("button", { name: "引用回复" }));
+    fireEvent.click(replyAction("引用回复"));
     act(() => { useAppStore.setState({ conversationId: "B", workingDirectory: "C:/B" }); frame(0); });
     expect(document.activeElement).not.toBe(composer);
     composer.remove();
@@ -82,7 +87,7 @@ describe("assistant reply actions", () => {
     let finish!: (approved: boolean) => void;
     mocks.confirm.mockReturnValueOnce(new Promise<boolean>((resolve) => { finish = resolve; }));
     renderOwned();
-    fireEvent.click(screen.getByRole("button", { name: "重新生成" }));
+    fireEvent.click(replyAction("重新生成"));
     await waitFor(() => expect(mocks.confirm).toHaveBeenCalledOnce());
     await act(async () => { useAppStore.setState({ workingDirectory: "C:/B" }); finish(true); });
     expect(mocks.chat).not.toHaveBeenCalled();
@@ -90,7 +95,7 @@ describe("assistant reply actions", () => {
 
   it("regenerates the owning user input and exact retry boundary after confirmation", async () => {
     renderOwned();
-    fireEvent.click(screen.getByRole("button", { name: "重新生成" }));
+    fireEvent.click(replyAction("重新生成"));
     await waitFor(() => expect(mocks.chat).toHaveBeenCalledWith(expect.objectContaining({
       conversationId: "A", displayContent: "owned question", backendContent: "owned question", retryFromMessageId: "user",
     })));

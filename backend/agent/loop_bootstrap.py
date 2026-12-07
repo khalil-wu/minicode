@@ -555,6 +555,12 @@ async def _bootstrap_agent_loop_impl(
         readable_roots = getattr(skill_manager, "readable_roots", None)
         if callable(readable_roots):
             skill_read_roots = [str(path) for path in readable_roots()]
+    if conversation_id:
+        from backend.attachments.materializer import conversation_uploads_dir
+
+        conv_uploads = conversation_uploads_dir(conversation_id)
+        if conv_uploads is not None and conv_uploads.is_dir():
+            skill_read_roots.append(str(conv_uploads))
 
     def _with_skill_read_roots(
         constraints: dict[str, list[str]],

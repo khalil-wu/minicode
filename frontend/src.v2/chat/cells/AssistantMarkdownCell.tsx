@@ -1,5 +1,5 @@
 import { useI18n } from "../../i18n";
-import { AlertTriangle, ChevronDown, ChevronUp, Copy, Download, LoadingIndicator, Maximize2, MoreHorizontal, PhotoSparkle, Quote, RefreshCw, X } from "../../lib/icons";
+import { AlertTriangle, ChevronDown, ChevronUp, Copy, Download, Maximize2, MoreHorizontal, PhotoSparkle, Quote, RefreshCw, X } from "../../lib/icons";
 import { fileIcon } from "../../lib/file-icons";
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -77,6 +77,7 @@ function formatAssistantSentAt(sentAtMs: number | undefined, locale: string, now
 export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
   cell,
   isTranscriptMode = false,
+  isLatestTurn = false,
   conversationId: ownerConversationId,
   turnId,
   sourceThreadId,
@@ -86,6 +87,7 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
 }: {
   cell: AssistantMarkdownCellState;
   isTranscriptMode?: boolean;
+  isLatestTurn?: boolean;
   /** Owner of this transcript; child/history views may differ from active chat. */
   conversationId?: string;
   turnId?: string;
@@ -127,8 +129,8 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
   const visibleSources = sourcesExpanded ? sources : sources.slice(0, 3);
   const hiddenSourceCount = Math.max(0, sources.length - visibleSources.length);
   // Attribute the reply's origin without diverging visually in this phase.
-  // "reply" marks an explicit BriefTool reply; "stream" (default) is
-  // final-answer text streamed after the tool work.
+  // Persisted explicit replies retain their source marker; streamed final
+  // answers use "stream" by default.
   const replySource = cell.source === "reply" ? "reply" : "stream";
   const sentAtInfo = useMemo(
     () => formatAssistantSentAt(cell.completedAt ?? cell.createdAt, locale),
@@ -220,6 +222,12 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
   const hasPendingImage = visibleImageProgress.some((progress) => progress.status !== "failed" && progress.status !== "partial"
     && !(progress.status === "completed" && progress.toolCallId && cell.terminalStatus));
   const isSettled = !cell.isStreaming && !hasPendingImage;
+  const canFork = Boolean(cell.messageId && canEditConversation);
+  const hasDiagnosticActions = Boolean(cell.turnDiagnostics && (
+    cell.turnDiagnostics.autoReviews.length || cell.turnDiagnostics.hooks.length
+    || cell.turnDiagnostics.memoryCitations.length || cell.turnDiagnostics.skills.length
+  ));
+  const hasMoreActions = canFork || hasDiagnosticActions;
 
   const copy = useCallback(async () => {
     if (copyingRef.current || copied) return;
@@ -311,7 +319,7 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
         retryFromMessageId: userMessage.id,
       });
     }
-  }, [cell.messageId, conversationId, workspaceRoot, tr, tr]);
+  }, [cell.messageId, conversationId, workspaceRoot, tr]);
 
   const forkConversation = useCallback(async () => {
     if (!cell.messageId || forking) return;
@@ -381,6 +389,7 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
       data-message-id={cell.messageId || cell.id}
       data-cell-id={cell.id}
       data-streaming={cell.isStreaming ? "true" : "false"}
+      data-latest-turn={isLatestTurn ? "true" : undefined}
       data-source={replySource}
     >
       <div className="assistant-cell-content md-prose" ref={contentRef} onCopy={(event) => {
@@ -538,116 +547,98 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
               <ReplyActionIcon name={copied ? "copied" : "copy"} size={16} />
             </button>
           )}
-          {cell.messageId && canEditConversation && (
-            <>
-            <button
-              type="button"
-              onClick={quoteReply}
-              title={tr("引用回复")}
-              aria-label={tr("引用回复")}
-              className="cell-action-btn"
-            >
-              <Quote size={16} />
-            </button>
-            <button
-              type="button"
-              onClick={regenerate}
-              title={tr("重新生成")}
-              aria-label={tr("重新生成")}
-              className="cell-action-btn"
-            >
-              <RefreshCw size={16} />
-            </button>
-            <button
-              type="button"
-              onClick={forkConversation}
-              title={tr("从此处分支")}
-              aria-label={tr("从此处分支")}
-              aria-busy={forking || undefined}
-              disabled={forking}
-              className="cell-action-btn"
-            >
-              {forking ? <LoadingIndicator size={16} className="animate-spin" /> : <ReplyActionIcon name="fork" size={16} />}
-            </button>
-            </>
-          )}
-          {cell.turnDiagnostics && (
-            cell.turnDiagnostics.autoReviews.length > 0
-            || cell.turnDiagnostics.hooks.length > 0
-            || cell.turnDiagnostics.memoryCitations.length > 0
-            || cell.turnDiagnostics.skills.length > 0
-          ) && (
-            <button
-              type="button"
-              className="cell-action-btn"
-              data-testid="assistant-more-actions-btn"
-              aria-label={pick("更多操作", "More actions")}
-              title={pick("更多操作", "More actions")}
-              aria-haspopup="menu"
-              aria-expanded={Boolean(moreActionsAnchor)}
-              onClick={(event) => {
-                event.stopPropagation();
-                setMoreActionsAnchor((current) => current ? null : event.currentTarget);
-              }}
-            >
-              <MoreHorizontal size={16} />
-            </button>
-          )}
-          {sentAtInfo && (
-            <time
-              className="assistant-cell-sent-at"
-              data-testid="assistant-sent-at"
-              dateTime={sentAtInfo.iso}
-              title={sentAtInfo.title}
-            >
-              {sentAtInfo.label}
-            </time>
-          )}
+          {hasMoreActions && <button
+            type="button"
+            className="cell-action-btn"
+            data-testid="assistant-more-actions-btn"
+            aria-label={pick("更多操作", "More actions")}
+            title={pick("更多操作", "More actions")}
+            aria-haspopup="menu"
+            aria-expanded={Boolean(moreActionsAnchor)}
+            onClick={(event) => {
+              event.stopPropagation();
+              const anchor = event.currentTarget;
+              setMoreActionsAnchor((current) => current ? null : anchor);
+            }}
+          >
+            <MoreHorizontal size={16} />
+          </button>}
+          {sentAtInfo && <time className="assistant-cell-sent-at" data-testid="assistant-sent-at"
+            dateTime={sentAtInfo.iso} title={sentAtInfo.title}>{sentAtInfo.label}</time>}
         </div>}
       </div>
       )}
-      {moreActionsAnchor && cell.turnDiagnostics && (
-        <ContextMenu
-          anchor={moreActionsAnchor}
-          position={{
-            x: moreActionsAnchor.getBoundingClientRect().left,
-            y: moreActionsAnchor.getBoundingClientRect().bottom + 4,
-          }}
-          align="start"
-          ariaLabel={pick("更多操作", "More actions")}
-          onClose={() => setMoreActionsAnchor(null)}
-          items={[
-            ...(cell.turnDiagnostics.autoReviews.length > 0 ? [{
-              label: pick(
-                `自动审阅统计 (${cell.turnDiagnostics.autoReviews.length})`,
-                `Auto-review stats (${cell.turnDiagnostics.autoReviews.length})`,
-              ),
-              onClick: () => setActiveDiagnosticPanel((current) => current === "autoReview" ? null : "autoReview"),
+      {moreActionsAnchor && (() => {
+        const primaryItems: ContextMenuItem[] = [
+          ...(canFork ? [
+            {
+              label: tr("从此处分支"),
+              icon: <ReplyActionIcon name="fork" size={14} />,
+              disabled: forking,
+              onClick: () => { void forkConversation(); },
+            },
+            ...(isChatMode ? [{
+              label: tr("重新生成"),
+              icon: <RefreshCw size={14} />,
+              onClick: () => { void regenerate(); },
+            },
+            {
+              label: tr("引用回复"),
+              icon: <Quote size={14} />,
+              onClick: quoteReply,
             }] : []),
-            ...(cell.turnDiagnostics.hooks.length > 0 ? [{
-              label: pick(
-                `Hook 统计 (${cell.turnDiagnostics.hooks.length})`,
-                `Hook stats (${cell.turnDiagnostics.hooks.length})`,
-              ),
-              onClick: () => setActiveDiagnosticPanel((current) => current === "hooks" ? null : "hooks"),
-            }] : []),
-            ...(cell.turnDiagnostics.memoryCitations.length > 0 ? [{
-              label: pick(
-                `${cell.turnDiagnostics.memoryCitations.length} 条记忆引用`,
-                `${cell.turnDiagnostics.memoryCitations.length} memory citations`,
-              ),
-              onClick: () => setActiveDiagnosticPanel((current) => current === "memory" ? null : "memory"),
-            }] : []),
-            ...(cell.turnDiagnostics.skills.length > 0 ? [{
-              label: pick(
-                `已用技能 (${cell.turnDiagnostics.skills.length})`,
-                `Skills (${cell.turnDiagnostics.skills.length})`,
-              ),
-              onClick: () => setActiveDiagnosticPanel((current) => current === "skills" ? null : "skills"),
-            }] : []),
-          ]}
-        />
-      )}
+          ] : []),
+        ];
+        const diagnosticItems: ContextMenuItem[] = cell.turnDiagnostics ? [
+          ...(cell.turnDiagnostics.autoReviews.length > 0 ? [{
+            label: pick(
+              `自动审阅统计 (${cell.turnDiagnostics.autoReviews.length})`,
+              `Auto-review stats (${cell.turnDiagnostics.autoReviews.length})`,
+            ),
+            onClick: () => setActiveDiagnosticPanel((current) => current === "autoReview" ? null : "autoReview"),
+          }] : []),
+          ...(cell.turnDiagnostics.hooks.length > 0 ? [{
+            label: pick(
+              `Hook 统计 (${cell.turnDiagnostics.hooks.length})`,
+              `Hook stats (${cell.turnDiagnostics.hooks.length})`,
+            ),
+            onClick: () => setActiveDiagnosticPanel((current) => current === "hooks" ? null : "hooks"),
+          }] : []),
+          ...(cell.turnDiagnostics.memoryCitations.length > 0 ? [{
+            label: pick(
+              `${cell.turnDiagnostics.memoryCitations.length} 条记忆引用`,
+              `${cell.turnDiagnostics.memoryCitations.length} memory citations`,
+            ),
+            onClick: () => setActiveDiagnosticPanel((current) => current === "memory" ? null : "memory"),
+          }] : []),
+          ...(cell.turnDiagnostics.skills.length > 0 ? [{
+            label: pick(
+              `已用技能 (${cell.turnDiagnostics.skills.length})`,
+              `Skills (${cell.turnDiagnostics.skills.length})`,
+            ),
+            onClick: () => setActiveDiagnosticPanel((current) => current === "skills" ? null : "skills"),
+          }] : []),
+        ] : [];
+        const menuItems: ContextMenuItem[] = [
+          ...primaryItems,
+          ...(primaryItems.length > 0 && diagnosticItems.length > 0 ? [{ label: "", separator: true }] : []),
+          ...diagnosticItems,
+        ];
+        if (menuItems.length === 0) return null;
+        return (
+          <ContextMenu
+            anchor={moreActionsAnchor}
+            position={{
+              x: moreActionsAnchor.getBoundingClientRect().left,
+              y: moreActionsAnchor.getBoundingClientRect().bottom + 4,
+            }}
+            align="start"
+            ariaLabel={pick("更多操作", "More actions")}
+            onClose={() => setMoreActionsAnchor(null)}
+            items={menuItems}
+          />
+        );
+      })()}
       {activeDiagnosticPanel === "hooks" && cell.turnDiagnostics && (
         <HookStatsDialogContent
           hooks={cell.turnDiagnostics.hooks}

@@ -25,7 +25,7 @@ def test_dependency_inventory_does_not_read_or_validate_unused_dependency_bodies
     (tmp_path / "src/main.ts").write_text('export const value = 1;', encoding="utf-8")
     dependency = tmp_path / "node_modules/library/index.d.ts"
     dependency.parent.mkdir(parents=True)
-    dependency.write_bytes(b"\xff\xfe")
+    dependency.write_bytes(b"\x89PNG\r\n\x1a\n\x00binary-data")
     service = WorkspaceService(lambda: tmp_path)
     original = service._read_indexed_file_snapshot
     reads = []

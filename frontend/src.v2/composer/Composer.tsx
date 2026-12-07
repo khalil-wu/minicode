@@ -1,12 +1,19 @@
 import { useI18n, type Translate } from "../i18n";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ComponentType } from "react";
-import { ShieldAlert, X } from "../lib/icons";
-import { isFullAccessWarningSnoozed, snoozeFullAccessWarningFor30Days } from "./fullAccessSafety";
 import { useCachedOfficialAgentSelection } from "../hooks/useOfficialAgentSelection";
 import { desktop, type EmbeddedBrowserState, type RemoteDesktopConnection } from "../desktop/runtime";
 import { apiBase, authHeaders } from "../protocol/api";
 import { buildApprovalResponseCommand } from "../protocol/prompt-responses";
 import { getDraftExtendedOptions, readSelectedLocalEnvironment } from "../stores/conversation-drafts";
+import {
+  clearConsumedIncludeUncommitted,
+  getDraftMemoryOverride,
+  migrateDraftMemoryToConversation,
+  PENDING_DRAFT_SLOT_ID,
+  readSelectedIncludeUncommitted,
+  recordMaterializedConversationMemoryState,
+  syncPendingOptionsIntoDraft,
+} from "./composerDraftOptionsState";
 import { getToolCallsFromMessage } from "../lib/content-blocks";
 import type {
   ComposerBrowserAccessPrompt,
@@ -80,6 +87,7 @@ import { toBackendPermissionMode } from "../protocol/permissions";
 import { fetchWorkspaceGitWorktree, switchWorkspaceGitWorktree } from "../protocol/workspace";
 import * as workspaceFolder from "../workspace/openWorkspaceFolder";
 import { handoffConversationWorktree } from "../lib/handoff-worktree";
+import { openFeedbackDiagnosticsModal } from "../lib/feedback-diagnostics-navigation";
 import { pushToast } from "../overlays/ToastContainer";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { buildContextNativeAttachments, buildContextPayload } from "./contextPayload";
@@ -306,16 +314,6 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   useEffect(installQueuedEditRecovery, []);
   useEffect(installRetainedInputEditRecovery, []);
   const { t: tr, locale } = useI18n();
-  const permissionMode = useAppStore((s) => s.permissionMode);
-  const [fullAccessWarningDismissed, setFullAccessWarningDismissed] = useState(false);
-  const [fullAccessWarningSnoozed, setFullAccessWarningSnoozed] = useState(() => isFullAccessWarningSnoozed());
-  useEffect(() => {
-    if (permissionMode === "bypass") {
-      setFullAccessWarningDismissed(false);
-      setFullAccessWarningSnoozed(isFullAccessWarningSnoozed());
-    }
-  }, [permissionMode]);
-  const showFullAccessWarning = !minimal && permissionMode === "bypass" && !fullAccessWarningDismissed && !fullAccessWarningSnoozed;
   const draft = useAppStore((s) => s.draft);
   const richDraft = useAppStore(s => s.richDraft);
   const setDraft = useAppStore((s) => s.setDraft);
@@ -505,7 +503,21 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
               );
               return;
             }
-            const selectedEnv = readSelectedLocalEnvironment(workspaceRoot);
+            const activeDraftExt = getDraftExtendedOptions(state.activeConversationDraftId) ?? getDraftExtendedOptions(PENDING_DRAFT_SLOT_ID);
+            const activeDraftOverride = getDraftMemoryOverride(state.activeConversationDraftId);
+            const selectedEnv = activeDraftExt?.environmentName || readSelectedLocalEnvironment(workspaceRoot);
+            const includeUncommitted = readSelectedIncludeUncommitted(workspaceRoot, state.activeConversationDraftId);
+            const effectiveMemoryMode = activeDraftExt?.ephemeral
+              ? "disabled"
+              : activeDraftExt?.memoryMode
+                ?? (typeof activeDraftOverride?.generateMemories === "boolean"
+                  ? (activeDraftOverride.generateMemories ? "enabled" : "disabled")
+                  : undefined);
+            const effectiveUseMemories = activeDraftExt?.ephemeral
+              ? false
+              : typeof activeDraftExt?.useMemories === "boolean"
+                ? activeDraftExt.useMemories
+                : activeDraftOverride?.useMemories;
             const created = await sendClientCommandAwaitResult(
               {
                 type: "conversation.create",
@@ -515,6 +527,9 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
                 permission_mode: toBackendPermissionMode(state.permissionMode),
                 ...(state.workspaceGit?.branch ? { base_branch: state.workspaceGit.branch } : {}),
                 ...(selectedEnv ? { environment_name: selectedEnv } : {}),
+                ...(includeUncommitted ? { include_uncommitted: true } : {}),
+                ...(effectiveMemoryMode ? { memory_mode: effectiveMemoryMode } : {}),
+                ...(typeof effectiveUseMemories === "boolean" ? { use_memories: effectiveUseMemories } : {}),
               },
               "conversation.create",
               { timeoutMs: LONG_COMMAND_RESULT_TIMEOUT_MS, silent: true },
@@ -526,6 +541,14 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
               );
               return;
             }
+            const createdConvId = typeof created.data?.conversation_id === "string" ? created.data.conversation_id : "";
+            if (createdConvId && (effectiveMemoryMode || typeof effectiveUseMemories === "boolean")) {
+              recordMaterializedConversationMemoryState(createdConvId, {
+                memoryMode: effectiveMemoryMode,
+                useMemories: effectiveUseMemories,
+              });
+            }
+            clearConsumedIncludeUncommitted(workspaceRoot);
             pushToast(isEn ? "Isolated worktree ready" : "已切换到新隔离 Worktree", "success");
             return;
           }
@@ -1021,17 +1044,60 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     const comments = cloneDiffComments(readDiffCommentState(getDiffCommentScope(
       owner || capturedState.activeConversationDraftId, capturedState.workingDirectory)).comments);
     let materializing: Promise<string | null> | undefined;
-    if (!owner && capturedState.activeConversationDraftId) {
+    let sourceDraftId = capturedState.activeConversationDraftId;
+    if (!owner && !sourceDraftId) {
+      const pendingExt = getDraftExtendedOptions(PENDING_DRAFT_SLOT_ID);
+      const pendingOverride = getDraftMemoryOverride(null);
+      const pendingInclude = readSelectedIncludeUncommitted(capturedState.workingDirectory, null);
+      const hasPendingDraftConfig = Boolean(
+        pendingExt?.memoryMode
+        || typeof pendingExt?.useMemories === "boolean"
+        || typeof pendingExt?.includeUncommitted === "boolean"
+        || typeof pendingOverride?.useMemories === "boolean"
+        || typeof pendingOverride?.generateMemories === "boolean"
+        || pendingInclude,
+      );
+      if (hasPendingDraftConfig && typeof capturedState.startConversationDraft === "function") {
+        sourceDraftId = capturedState.startConversationDraft({
+          bindWorkspace: Boolean(capturedState.workingDirectory),
+          workspaceRoot: capturedState.workingDirectory,
+          appMode: capturedState.appMode,
+        });
+      }
+    }
+    const preMaterializeExt = !owner && sourceDraftId
+      ? (() => {
+          syncPendingOptionsIntoDraft(sourceDraftId, capturedState.workingDirectory);
+          const ext = getDraftExtendedOptions(sourceDraftId);
+          return ext ? { ...ext } : undefined;
+        })()
+      : undefined;
+    if (!owner && sourceDraftId) {
       // Materialization captures the submitted body synchronously. The editor
       // can now accept the next draft while resource creation runs separately.
-      materializing = capturedState.materializeConversationDraft(capturedState.activeConversationDraftId);
+      materializing = useAppStore.getState().materializeConversationDraft(sourceDraftId);
     }
     // Context and attachment preparation can take time for existing chats too.
     // Capture their owner and context above, then release the submitted draft.
     options?.onPreparing?.();
     if (materializing) {
       owner = await materializing || "";
-      if (!owner) return false;
+      if (!owner) {
+        const draftErr = sourceDraftId ? useAppStore.getState().conversationDrafts[sourceDraftId]?.selectionError : "";
+        options?.onRejected?.(draftErr || (locale === "en-US" ? "Failed to create conversation. Please try again." : "无法创建会话，请重试。"));
+        return false;
+      }
+      const migratedMemory = migrateDraftMemoryToConversation(sourceDraftId, owner, preMaterializeExt);
+      clearConsumedIncludeUncommitted(capturedState.workingDirectory);
+      if (migratedMemory?.memoryMode === "disabled") {
+        useAppStore.setState((state) => ({
+          conversations: state.conversations.map((conv) =>
+            conv.id === owner && (!conv.memoryMode || conv.memoryMode === "enabled")
+              ? { ...conv, memoryMode: "disabled" }
+              : conv,
+          ),
+        }));
+      }
       options?.onConversationCreated?.(owner);
     }
     const expectedTurnId = options && Object.hasOwn(options, "expectedTurnId") ? options.expectedTurnId
@@ -1845,10 +1911,19 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       onPreparing: capturedComposer.queuedEdit ? undefined : consumeDraft,
       onPrepared: capturedComposer.queuedEdit ? undefined : backendContent => {
         submittedUserMessage.backendContent = backendContent;
-        useAppStore.setState(state => ({ retainedComposerInputs: { ...state.retainedComposerInputs,
-          [submittedUserMessageId]: { ...state.retainedComposerInputs[submittedUserMessageId],
-            message: { ...state.retainedComposerInputs[submittedUserMessageId].message, backendContent } },
-        } }));
+        useAppStore.setState(state => {
+          const existing = state.retainedComposerInputs[submittedUserMessageId];
+          if (!existing?.message) return {};
+          return {
+            retainedComposerInputs: {
+              ...state.retainedComposerInputs,
+              [submittedUserMessageId]: {
+                ...existing,
+                message: { ...existing.message, backendContent },
+              },
+            },
+          };
+        });
       },
       onAdmission: event => {
         accepted.result = event;
@@ -2061,7 +2136,45 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         openSketch();
         return;
       }
-      if (value === "/goal" && useAppStore.getState().slashCommands.some(command => command.name === "goal" && command.source === "builtin")) {
+      if (value === "/pet") {
+        setSelectedSlashCommand(null);
+        setDraft(draft.replace(/^\s*\/[\w-]+\s*/, ""));
+        closeSlashPanel(); setMenuFilter("");
+        const petsApi = desktop()?.pets;
+        if (petsApi) {
+          void petsApi.getState()
+            .then((petState) => petsApi.update({ petVisible: !petState.miniOpen }))
+            .catch((error) => pushToast(error instanceof Error ? error.message : String(error), "error"));
+        } else {
+          pushToast(
+            locale === "en-US" ? "Desktop companion is available in MiniCode Desktop." : "桌面智能伙伴仅可在 MiniCode 桌面端使用。",
+            "info",
+          );
+        }
+        return;
+      }
+      if (value === "/feedback") {
+        setSelectedSlashCommand(null);
+        setDraft(draft.replace(/^\s*\/[\w-]+\s*/, ""));
+        closeSlashPanel(); setMenuFilter("");
+        openFeedbackDiagnosticsModal();
+        return;
+      }
+      if (value === "/local") {
+        setSelectedSlashCommand(null);
+        setDraft(draft.replace(/^\s*\/[\w-]+\s*/, ""));
+        closeSlashPanel(); setMenuFilter("");
+        window.dispatchEvent(new CustomEvent("composer:open-project-picker"));
+        return;
+      }
+      if (value === "/plan") {
+        setSelectedSlashCommand(null);
+        setDraft(draft.replace(/^\s*\/[\w-]+\s*/, ""));
+        closeSlashPanel(); setMenuFilter("");
+        useAppStore.getState().setAgentMode("plan");
+        return;
+      }
+      if (value === "/goal") {
         if (!enterComposerGoalMode()) return;
         setSelectedSlashCommand(null);
         setDraft(draft.replace(/^\s*\/[\w-]+\s*/, ""));
@@ -2361,6 +2474,8 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       return;
     }
     const lowerDraft = draft.toLowerCase();
+    let activeController: AbortController | null = null;
+    const remotePredictEnabled = capabilityFeatureEnabled(runtimeCapabilities, "composer_predictions", false);
     const timer = window.setTimeout(() => {
       const history = readPromptHistory(historyScope);
       let localMatch = "";
@@ -2372,8 +2487,9 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         }
       }
       setGhostPrediction(localMatch);
-      if (isConnected && remoteGhostPredictSupported !== false && draft.trim().length >= 8) {
+      if (isConnected && remotePredictEnabled && remoteGhostPredictSupported !== false && draft.trim().length >= 8) {
         const controller = new AbortController();
+        activeController = controller;
         void fetch(new URL("/api/composer/predict", apiBase()).toString(), {
           method: "POST",
           headers: authHeaders({ "content-type": "application/json" }),
@@ -2385,6 +2501,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
           signal: controller.signal,
         })
           .then(async (res) => {
+            if (controller.signal.aborted) return;
             if (res.status === 404 || res.status === 405 || res.status === 501) {
               remoteGhostPredictSupported = false;
               return;
@@ -2392,6 +2509,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
             if (!res.ok) return;
             remoteGhostPredictSupported = true;
             const payload = await res.json().catch(() => null) as { prediction?: unknown } | null;
+            if (controller.signal.aborted) return;
             const prediction = typeof payload?.prediction === "string" ? payload.prediction : "";
             if (prediction.length > draft.length && prediction.toLowerCase().startsWith(lowerDraft)) {
               setGhostPrediction(`${draft}${prediction.slice(draft.length)}`);
@@ -2402,7 +2520,10 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
           });
       }
     }, 220);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      activeController?.abort();
+    };
   }, [
     contextSuggestion,
     conversationId,
@@ -2416,6 +2537,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     mentionPanelOpen,
     minimal,
     reviewOwner,
+    runtimeCapabilities,
     showMessagePredictions,
     skillPanelOpen,
     slashPanelOpen,
@@ -2475,6 +2597,12 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     return () => { active = false; };
   }, [envDetectedPlatformWin]);
 
+  const submitInBackgroundRef = useRef<() => void>(() => {});
+  submitInBackgroundRef.current = () => {
+    if (minimal || hasPendingApproval) return;
+    void runSubmission(() => submitCurrentDraft("queue"));
+  };
+
   useEffect(() => {
     const isEn = locale === "en-US";
     const onOpenSlashCard = (event: Event) => {
@@ -2494,8 +2622,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       else if (!detail.missing) setMissingWorkingDirRoot(null);
     };
     const onSubmitBackground = () => {
-      if (minimal || hasPendingApproval) return;
-      void runSubmission(() => submitCurrentDraft("queue"));
+      submitInBackgroundRef.current();
     };
     const onToggleDictation = () => {
       if (minimal) return;
@@ -2524,7 +2651,9 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     window.addEventListener("workspace:directory-missing", onDirMissing);
     window.addEventListener("composer:submit-in-background", onSubmitBackground);
     window.addEventListener("composer:toggle-dictation", onToggleDictation);
+    window.addEventListener("toggle-dictation", onToggleDictation);
     window.addEventListener("composer:start-voice-mode", onStartVoiceMode);
+    window.addEventListener("start-voice", onStartVoiceMode);
     window.addEventListener("composer:capture-region-screenshot", onCaptureRegion);
     return () => {
       window.removeEventListener("composer:open-slash-card", onOpenSlashCard);
@@ -2534,10 +2663,12 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       window.removeEventListener("workspace:directory-missing", onDirMissing);
       window.removeEventListener("composer:submit-in-background", onSubmitBackground);
       window.removeEventListener("composer:toggle-dictation", onToggleDictation);
+      window.removeEventListener("toggle-dictation", onToggleDictation);
       window.removeEventListener("composer:start-voice-mode", onStartVoiceMode);
+      window.removeEventListener("start-voice", onStartVoiceMode);
       window.removeEventListener("composer:capture-region-screenshot", onCaptureRegion);
     };
-  }, [hasPendingApproval, locale, minimal, openSketch, startOrStopAudioRecording, tr]);
+  }, [locale, minimal, openSketch, startOrStopAudioRecording, tr]);
 
   const activeRemoteHost = window.__MINICODE_RUNTIME__?.remoteHost;
   const matchedRemoteConnection = useMemo(() => {
@@ -2578,12 +2709,20 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     }
   }, [effectiveRemoteReconnect?.status, effectiveRemoteReconnect?.connectionId]);
 
+  const triggerRemoteReconnectRef = useRef<() => void>(() => {});
   useEffect(() => {
     if (!effectiveRemoteReconnect || remoteCountdown <= 0) return;
-    const timer = window.setInterval(() => {
-      setRemoteCountdown((prev) => (prev > 1 ? prev - 1 : 0));
+    const timer = window.setTimeout(() => {
+      if (remoteCountdown <= 1) {
+        setRemoteCountdown(0);
+        if (effectiveRemoteReconnect.status === "reconnecting") {
+          triggerRemoteReconnectRef.current();
+        }
+      } else {
+        setRemoteCountdown(remoteCountdown - 1);
+      }
     }, 1000);
-    return () => window.clearInterval(timer);
+    return () => window.clearTimeout(timer);
   }, [effectiveRemoteReconnect, remoteCountdown]);
 
   const effectiveWindowsSandbox = useMemo<ComposerWindowsSandboxNotice | null>(() => {
@@ -2826,6 +2965,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     }
     (getWebSocket() as { reconnect?: () => void } | null)?.reconnect?.();
   };
+  triggerRemoteReconnectRef.current = triggerRemoteReconnect;
 
   const retryWindowsSandboxSetup = () => {
     const isEn = locale === "en-US";
@@ -2990,46 +3130,6 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       )}
       <QueuedMessageList wide={wideMode} minimal={minimal} />
       <GoalBar hidden={hasPendingApproval || Boolean(planImplementation)} />
-      {showFullAccessWarning && (
-        <div
-          className="composer-full-access-warning-banner"
-          role="status"
-          data-testid="full-access-warning-banner"
-          style={{
-            width: wideMode ? "var(--chat-wide-axis-width)" : "var(--chat-composer-axis-width)",
-          }}
-        >
-          <span className="composer-full-access-warning-copy">
-            <ShieldAlert size={14} aria-hidden="true" />
-            <span>
-              {locale === "en-US"
-                ? "Full Access is enabled. Agent actions run without approval — keep sensitive directories protected."
-                : "Full Access 已开启：代理可直接读写文件、运行命令与联网，请注意保护敏感目录。"}
-            </span>
-          </span>
-          <span className="composer-full-access-warning-actions">
-            <button
-              type="button"
-              className="composer-full-access-warning-snooze"
-              onClick={() => {
-                snoozeFullAccessWarningFor30Days();
-                setFullAccessWarningSnoozed(true);
-              }}
-            >
-              {locale === "en-US" ? "Don't show for 30 days" : "30 天内不再提示"}
-            </button>
-            <button
-              type="button"
-              className="composer-full-access-warning-dismiss"
-              aria-label={locale === "en-US" ? "Dismiss Full Access warning" : "关闭完全访问警示"}
-              title={locale === "en-US" ? "Dismiss" : "关闭"}
-              onClick={() => setFullAccessWarningDismissed(true)}
-            >
-              <X size={13} aria-hidden="true" />
-            </button>
-          </span>
-        </div>
-      )}
       <div
         ref={containerRef}
         onDragOver={(e) => {
@@ -3063,7 +3163,16 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
           flexDirection: "column",
           width: minimal ? "100%" : wideMode ? "var(--chat-wide-axis-width)" : "var(--chat-composer-axis-width)",
           marginBottom: codeLayout ? "14px" : 0,
-          padding: codeLayout ? "0" : "8px 10px 10px",
+        }}
+      >
+      {!pendingConversationSwitchId && hasPendingPrompt && <Suspense fallback={null}><InlineAgentPrompt /></Suspense>}
+      {!hasPendingPrompt && planImplementation && <PlanImplementationPrompt key={`${conversationId}:${planImplementation.messageId}`} owner={conversationId!} plan={planImplementation} />}
+      {!minimal && emptyConversation && !isStreaming && !hasPendingApproval && !planImplementation && <ProjectScopePicker />}
+      <div
+        className="composer-surface-card"
+        hidden={hasPendingApproval || Boolean(planImplementation)}
+        style={{
+          padding: codeLayout ? "8px 10px 8px" : "12px 12px 8px",
         }}
       >
       {dragOverKind && (
@@ -3077,10 +3186,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
           </span>
         </div>
       )}
-      {!pendingConversationSwitchId && hasPendingPrompt && <Suspense fallback={null}><InlineAgentPrompt /></Suspense>}
-      {!hasPendingPrompt && planImplementation && <PlanImplementationPrompt key={`${conversationId}:${planImplementation.messageId}`} owner={conversationId!} plan={planImplementation} />}
       <div className="composer-input-region" hidden={hasPendingApproval || Boolean(planImplementation)}>
-      {!minimal && emptyConversation && !isStreaming && <ProjectScopePicker />}
       <ContextChipRegion />
       <AttachmentStrip />
       <ThreadReferenceStrip ownerKey={threadRefOwnerKey} isEphemeral={isEphemeralConversation} />
@@ -3202,6 +3308,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
           }}
         />
       )}
+      </div>
       </div>
       </div>
       {!minimal && (

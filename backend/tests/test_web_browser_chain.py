@@ -245,7 +245,7 @@ async def test_web_search_fetch_monitor_and_large_artifact_keep_untrusted_bounda
     assert hosted_res.content_preview == payload[:800]
     assert hosted_ctx.count("</untrusted_tool_result>") == 1
     assert hosted_ctx.count(marker) == 1
-    assert hosted_ctx.endswith(f"[evidence: candidate, extraction: ok]")
+    assert hosted_ctx == hosted_res.content
 
     # WebFetchTool: both extracted success and no-model/extraction-failure keep raw preview wrapped inside host bounds.
     fetch_response = lambda url: httpx.Response(

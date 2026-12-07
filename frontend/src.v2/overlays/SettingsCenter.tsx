@@ -2,10 +2,7 @@ import { useI18n } from "../i18n";
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   Bell,
-  Bug,
   CalendarCheck,
-  Clock,
-  Globe,
   Search,
   X,
 } from "../lib/icons";
@@ -67,10 +64,6 @@ const ConfigTab = lazy(() => import("./ConfigTab").then(m => ({ default: memo(m.
 const HooksTab = lazy(() => import("./HooksTab").then(m => ({ default: memo(m.HooksTab) })));
 const StorageTab = lazy(() => import("./StorageTab").then(m => ({ default: memo(m.StorageTab) })));
 const WorktreesTab = lazy(() => import("./WorktreesTab").then(m => ({ default: memo(m.WorktreesTab) })));
-const GatewaysSettingsTab = lazy(() => import("./GatewaysSettingsTab").then(m => ({ default: memo(m.GatewaysSettingsTab) })));
-const DebugSettingsTab = lazy(() => import("./DebugSettingsTab").then(m => ({ default: memo(m.DebugSettingsTab) })));
-const BrowserExtensionSettingsTab = lazy(() => import("./BrowserExtensionSettingsTab").then(m => ({ default: memo(m.BrowserExtensionSettingsTab) })));
-const ChronicleSettingsTab = lazy(() => import("./ChronicleSettingsTab").then(m => ({ default: memo(m.ChronicleSettingsTab) })));
 const McpExtensionSettingsPage = lazy(() => import("./McpExtensionSettingsPage").then(m => ({ default: memo(m.McpExtensionSettingsPage) })));
 const SourcePetsTab = lazy(() => import("./SourcePetsTab").then(m => ({ default: memo(m.SourcePetsTab) })));
 const ComputerUseSettings = lazy(() => import("./ComputerUseSettings").then(m => ({ default: memo(m.ComputerUseSettings) })));
@@ -80,14 +73,82 @@ const FeatureFlagsTab = memo(FeatureFlagsTabComponent);
 const PluginsTab = memo(PluginsTabComponent);
 const ImportSettingsTab = memo(ImportSettingsTabComponent);
 
+const VALID_SETTINGS_TABS = new Set<Tab>([
+  "general",
+  "appearance",
+  "notifications",
+  "voice",
+  "config",
+  "personalization",
+  "pets",
+  "shortcuts",
+  "provider",
+  "import",
+  "archived",
+  "storage",
+  "plugins",
+  "fileTypeHandlers",
+  "marketplace",
+  "skills",
+  "connectors",
+  "computerUse",
+  "appshots",
+  "browser",
+  "scheduler",
+  "hooks",
+  "connections",
+  "codeReview",
+  "workspaceGit",
+  "features",
+  "advanced",
+  "worktrees",
+]);
+
+const LEGACY_SETTINGS_TAB_ALIASES: Record<string, Tab> = {
+  mcp: "connectors",
+  "mcp-servers": "connectors",
+  "mcp-settings": "connectors",
+  environments: "advanced",
+  "local-environments": "advanced",
+  git: "workspaceGit",
+  "workspace-git": "workspaceGit",
+  "code-review": "codeReview",
+  "computer-use": "computerUse",
+  "file-type-handlers": "fileTypeHandlers",
+  "plugins-settings": "plugins",
+  "archived-chats": "archived",
+  "keyboard-shortcuts": "shortcuts",
+  voices: "voice",
+  "data-controls": "archived",
+  providers: "provider",
+  models: "provider",
+  "models-accounts": "provider",
+  gateways: "provider",
+  agent: "config",
+};
+
+function resolveSettingsTab(rawTab: string | null | undefined): { tab: Tab; normalized: boolean } {
+  const key = typeof rawTab === "string" ? rawTab.trim() : "";
+  if (VALID_SETTINGS_TABS.has(key as Tab)) {
+    return { tab: key as Tab, normalized: false };
+  }
+  const lower = key.toLowerCase();
+  const alias = LEGACY_SETTINGS_TAB_ALIASES[lower];
+  if (alias) {
+    return { tab: alias, normalized: true };
+  }
+  return { tab: "general", normalized: key !== "general" };
+}
+
 export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = false }: { withGlobalRail?: boolean }) {
   const { t: tr, locale } = useI18n();
   const settingsOpen = useAppStore((s) => s.settingsOpen);
   const { sidebarRef, contentTotalWidth: sidebarTotalWidth, resizeHandleProps } = useLeftSidebarResize({ withGlobalRail, collapsible: false });
   const toggleSettings = useAppStore((s) => s.toggleSettings);
   const pageRef = useRef<HTMLDivElement>(null);
-  useEscapeKey(toggleSettings, settingsOpen, pageRef);
-  const activeTab = useAppStore((s) => s.settingsTab);
+  const rawActiveTab = useAppStore((s) => s.settingsTab);
+  const resolvedActiveTab = useMemo(() => resolveSettingsTab(rawActiveTab), [rawActiveTab]);
+  const activeTab: Tab = resolvedActiveTab.tab;
   const integrationOpen = ["plugins", "skills", "connectors", "marketplace"].includes(activeTab);
   const [pendingReturnFocus, setPendingReturnFocus] = useState<SettingsReturnFocus | null>(null);
   useEffect(() => {
@@ -100,10 +161,10 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
       setPendingReturnFocus(returnFocus);
       return;
     }
-    const previous = document.activeElement as HTMLElement;
-    const page = pageRef.current!;
+    const previous = document.activeElement as HTMLElement | null;
+    const page = pageRef.current;
     const frame = requestAnimationFrame(() => {
-      if (document.activeElement === previous) page.querySelector<HTMLInputElement>(".settings-search input")!.focus();
+      if (document.activeElement === previous) page?.querySelector<HTMLInputElement>(".settings-search input")?.focus();
     });
     return () => {
       cancelAnimationFrame(frame);
@@ -218,8 +279,8 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
   const searchResultsId = useId();
   const [highlightedSearchIndex, setHighlightedSearchIndex] = useState(-1);
   const focusSettingsSearch = useCallback(() => {
-    settingsSearchRef.current!.focus();
-    settingsSearchRef.current!.select();
+    settingsSearchRef.current?.focus();
+    settingsSearchRef.current?.select();
   }, []);
   useEffect(() => {
     if (!settingsOpen) return;
@@ -229,6 +290,12 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
   const activeTabButtonRef = useRef<HTMLButtonElement>(null);
   const contentRef = useRef<HTMLElement>(null);
   const [toolbarHost, setToolbarHost] = useState<HTMLDivElement | null>(null);
+  const [petsSubtitleHost, setPetsSubtitleHost] = useState<HTMLDivElement | null>(null);
+  const dismissModelsOverlayIfOpen = useCallback(() => {
+    if (useAppStore.getState().modelsOpen) {
+      useAppStore.setState({ modelsOpen: false, settingsOpen: true });
+    }
+  }, []);
   const [integrationSearch, setIntegrationSearch] = useState("");
   const integrationSearchInput = useRef<HTMLInputElement>(null);
   const integrationTabsRef = useRef<HTMLElement>(null);
@@ -251,23 +318,59 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
   const [licensesOpen, setLicensesOpen] = useState(false);
   type ExtraSettingsSection =
     | null
-    | { kind: "gateways" }
-    | { kind: "debug" }
-    | { kind: "extension" }
-    | { kind: "chronicle" }
     | { kind: "mcp-extension"; server: string; toolName: string };
   const [extraSection, setExtraSection] = useState<ExtraSettingsSection>(null);
-  const [visitedExtraSections, setVisitedExtraSections] = useState<Set<string>>(() => new Set());
-  const gatewaysOpen = extraSection?.kind === "gateways";
-  const debugOpen = extraSection?.kind === "debug";
-  const extensionOpen = extraSection?.kind === "extension";
-  const chronicleOpen = extraSection?.kind === "chronicle";
-  const mcpExtensionOpen = extraSection?.kind === "mcp-extension" ? extraSection : null;
-  const hasExtraSection = extraSection !== null;
+  useEffect(() => {
+    if (!resolvedActiveTab.normalized) return;
+    if (rawActiveTab !== resolvedActiveTab.tab) {
+      setActiveTab(resolvedActiveTab.tab);
+    }
+  }, [rawActiveTab, resolvedActiveTab, setActiveTab]);
+  const effectiveExtraSection: ExtraSettingsSection = extraSection;
+  const mcpExtensionOpen = effectiveExtraSection?.kind === "mcp-extension" ? effectiveExtraSection : null;
+  const hasExtraSection = effectiveExtraSection !== null;
+  const handleSettingsEscape = useCallback(() => {
+    const root = pageRef.current;
+    if (activeTab === "general" && licensesOpen) {
+      setLicensesOpen(false);
+      return;
+    }
+    if (mcpExtensionOpen) {
+      setExtraSection(null);
+      return;
+    }
+    if (activeTab === "browser") {
+      if (useAppStore.getState().browserSettingsSection !== "general") {
+        useAppStore.getState().setBrowserSettingsSection("general");
+        return;
+      }
+      if (root?.querySelector('[data-browser-subpage="true"]')) {
+        window.dispatchEvent(new CustomEvent("settings:browser-subpage-back"));
+        return;
+      }
+    }
+    if (activeTab === "personalization" && root) {
+      const personalizationBack = root.querySelector<HTMLButtonElement>(".personalization-instructions-page .personalization-back:not(:disabled)");
+      if (personalizationBack) {
+        personalizationBack.click();
+        return;
+      }
+      if (root.querySelector(".personalization-instructions-page")) return;
+    }
+    if (activeTab === "computerUse" && root) {
+      const computerUseBack = root.querySelector<HTMLButtonElement>('[data-testid="computer-use-subpage-back"]:not(:disabled)');
+      if (computerUseBack) {
+        computerUseBack.click();
+        return;
+      }
+    }
+    toggleSettings();
+  }, [activeTab, licensesOpen, mcpExtensionOpen, toggleSettings]);
+  useEscapeKey(handleSettingsEscape, settingsOpen, pageRef);
   useEffect(() => {
     if (!extraSection) return;
-    setVisitedExtraSections((prev) => (prev.has(extraSection.kind) ? prev : new Set([...prev, extraSection.kind])));
-  }, [extraSection]);
+    dismissModelsOverlayIfOpen();
+  }, [extraSection, dismissModelsOverlayIfOpen]);
   const generalBeforeLicenses = useRef(0);
   const openLicenses = useCallback(() => { generalBeforeLicenses.current = contentRef.current?.scrollTop || 0; setLicensesOpen(true); }, []);
   const closeLicenses = useCallback(() => setLicensesOpen(false), []);
@@ -292,13 +395,8 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
       const sectionPath = (intent.sectionPath || "").trim().toLowerCase();
       const pluginExtMatch = rawSubpath.match(/^plugins\/([^/]+)\/([^/]+)$/i);
       if (subpath === "gateways" || sectionPath === "gateways") {
-        setExtraSection({ kind: "gateways" });
-      } else if (subpath === "debug" || sectionPath === "debug") {
-        setExtraSection({ kind: "debug" });
-      } else if (subpath === "extension" || sectionPath === "extension") {
-        setExtraSection({ kind: "extension" });
-      } else if (subpath === "chronicle" || sectionPath === "chronicle") {
-        setExtraSection({ kind: "chronicle" });
+        setExtraSection(null);
+        openModelsAccounts();
       } else if (pluginExtMatch) {
         setExtraSection({
           kind: "mcp-extension",
@@ -384,7 +482,7 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
       observer.disconnect();
     };
     const observer = new MutationObserver(locate);
-    observer.observe(pageRef.current!, { childList: true, subtree: true });
+    if (pageRef.current) observer.observe(pageRef.current, { childList: true, subtree: true });
     locate();
     return () => { observer.disconnect(); window.clearTimeout(clearHighlight); highlighted?.classList.remove("settings-search-highlight"); };
   }, [activeTab, licensesOpen, searchTarget, settingsOpen, pageRef]);
@@ -414,35 +512,36 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
     { id: "general" as const, group: tr("settings.nav.group.app"), label: tr("常规"), description: locale === "en-US" ? "Set your app language and other preferences" : "设置应用语言和其他偏好", keywords: "permissions composer terminal updates", icon: <SettingsSourceIcon icon="general" /> },
     { id: "appearance" as const, group: tr("settings.nav.group.app"), label: tr("外观"), description: tr("选择应用中显示的颜色和字体"), keywords: tr("系统 浅色 深色 紧凑 字号"), icon: <SettingsSourceIcon icon="appearance" /> },
     { id: "notifications" as const, group: tr("settings.nav.group.app"), label: tr("通知"), description: locale === "en-US" ? "Choose which notifications you get and how you get them" : "选择要接收的通知及接收方式", keywords: "notifications alert sound turn completion permission question dot 通知 提示音", icon: <Bell size={16} /> },
-    { id: "voice" as const, group: tr("settings.nav.group.app"), label: tr("语音"), description: tr("设置麦克风与听写服务，录音转成可编辑草稿。"), keywords: tr("听写 录音 转录 麦克风 词汇"), icon: <SettingsSourceIcon icon="voice" /> },
-    { id: "config" as const, group: tr("settings.nav.group.app"), label: tr("配置"), description: tr("为新聊天配置权限、网络访问和智能体回复。"), keywords: "config model permissions web search agent", icon: <SettingsSourceIcon icon="config" /> },
+    { id: "voice" as const, group: tr("settings.nav.group.app"), label: tr("语音"), description: locale === "en-US" ? "Set up voice chat and dictation" : "设置语音聊天和听写", keywords: tr("听写 录音 转录 麦克风 词汇"), icon: <SettingsSourceIcon icon="voice" /> },
+    { id: "config" as const, group: tr("settings.nav.group.app"), label: tr("配置"), description: locale === "en-US" ? "Configure permissions, web access, and agent responses for new chats" : "配置新聊天的权限、网页访问和智能体回复", keywords: "config model permissions web search agent", icon: <SettingsSourceIcon icon="config" /> },
     { id: "personalization" as const, group: tr("settings.nav.group.app"), label: tr("个性化"), description: tr("管理主机记忆与自定义指令。"), keywords: tr("INSTRUCTIONS.md AGENTS.md 摘要 偏好 规则"), icon: <SettingsSourceIcon icon="personalization" /> },
-    { id: "pets" as const, group: tr("settings.nav.group.app"), label: tr("Mini 与虚拟宠物"), description: tr("Mini 管理聊天并显示需要关注的事项"), keywords: "mini pets avatar sprite hatch", icon: <SourcePetIcon active={activeTab === "pets"} size={16} /> },
-    { id: "shortcuts" as const, group: tr("settings.nav.group.app"), label: tr("键盘快捷键"), description: tr("查看当前可用的键盘操作。"), keywords: tr("命令面板 终端 侧栏 发送 换行"), icon: <SettingsSourceIcon icon="shortcuts" /> },
+    { id: "pets" as const, group: tr("settings.nav.group.app"), label: tr("Mini 与虚拟宠物"), description: tr("Mini 管理聊天并显示需要关注的事项"), keywords: "mini pets avatar sprite hatch companion 迷你界面 智能伙伴", icon: <SourcePetIcon active={activeTab === "pets"} size={16} /> },
+    { id: "shortcuts" as const, group: tr("settings.nav.group.app"), label: tr("键盘快捷键"), description: locale === "en-US" ? "View and change keyboard shortcuts" : "查看并更改键盘快捷键", keywords: tr("命令面板 终端 侧栏 发送 换行"), icon: <SettingsSourceIcon icon="shortcuts" /> },
     { id: "provider" as const, group: tr("settings.nav.group.app"), label: tr("模型与账号"), description: tr("配置提供商、接口、认证与默认模型。"), keywords: tr("API 密钥 Base URL 推理 供应商"), icon: <SettingsSourceIcon icon="provider" /> },
     { id: "import" as const, group: tr("settings.nav.group.dataPrivacy"), label: tr("导入"), description: tr("将其他 AI 应用的设置、项目和聊天导入 MiniCode"), keywords: "Claude Code Cursor", icon: <SettingsSourceIcon icon="import" /> },
-    { id: "archived" as const, group: tr("settings.nav.group.dataPrivacy"), label: tr("已归档的聊天"), description: tr("存放已归档任务及消息，并可恢复到任务列表。"), keywords: tr("会话 消息 恢复 隐藏"), icon: <SettingsSourceIcon icon="archived" /> },
-    { id: "storage" as const, group: tr("settings.nav.group.dataPrivacy"), label: locale === "en-US" ? "Device storage" : "设备存储", description: tr("管理保存在这台电脑上的聊天和工作树。"), keywords: "disk storage cleanup device storage 设备存储 存储", icon: <SettingsSourceIcon icon="storage" /> },
+    { id: "archived" as const, group: tr("settings.nav.group.dataPrivacy"), label: tr("已归档的聊天"), description: locale === "en-US" ? "Find archived chats and restore the ones you want to continue" : "查找已归档的聊天，并恢复你想继续使用的聊天", keywords: tr("会话 消息 恢复 隐藏"), icon: <SettingsSourceIcon icon="archived" /> },
+    { id: "storage" as const, group: tr("settings.nav.group.dataPrivacy"), label: locale === "en-US" ? "Device storage" : "设备存储", description: locale === "en-US" ? "View storage usage on this computer and manage local files" : "查看此电脑的存储空间占用情况并管理本地文件", keywords: "disk storage cleanup device storage 设备存储 存储", icon: <SettingsSourceIcon icon="storage" /> },
     { id: "plugins" as const, group: tr("集成"), label: tr("插件"), description: tr("管理插件、技能和 MCP"), keywords: tr("导入 Zip 验证 打包 Hook App MCP 技能 服务"), icon: <SettingsSourceIcon icon="plugins" /> },
     { id: "fileTypeHandlers" as const, group: tr("集成"), label: tr("查看器"), description: tr("选择用于打开特定文件扩展名和 URL 来源的插件查看器。"), keywords: "viewers file type handlers extensions url origin plugin 查看器 文件类型 扩展名 插件 处理程序", icon: <SettingsSourceIcon icon="fileTypeHandlers" /> },
     { id: "marketplace" as const, group: tr("集成"), label: tr("插件市场"), description: tr("管理插件市场"), keywords: "marketplace git source upgrade", icon: <SettingsSourceIcon icon="plugins" /> },
     { id: "skills" as const, group: tr("集成"), label: tr("技能"), description: tr("查看任务工作流，并选择用于下一条消息。"), keywords: tr("SKILL.md 工作流 市场 安装"), icon: <SettingsSourceIcon icon="skills" /> },
     { id: "connectors" as const, group: tr("集成"), label: "MCP", description: tr("安装和管理外部工具服务、连接与认证状态。"), keywords: tr("stdio HTTP 服务 工具 市场"), icon: <SettingsSourceIcon icon="mcp" /> },
-    { id: "computerUse" as const, group: tr("集成"), label: tr("电脑操控"), description: tr("管理 MiniCode 如何使用电脑上的其他应用。"), keywords: "computer use apps approvals permissions 电脑 应用 授权", icon: <ComputerUseSourceIcon /> },
-    { id: "appshots" as const, group: tr("集成"), label: tr("应用快照"), description: tr("应用快照包含视觉和文本内容，包括滚动到屏幕外的文本。"), keywords: "appshot screenshot snapshot application 应用 截图 快照", icon: <AppshotsSourceIcon /> },
+    { id: "computerUse" as const, group: tr("集成"), label: tr("电脑操控"), description: locale === "en-US" ? "Manage how MiniCode uses other apps on your computer" : "管理 MiniCode 如何使用你电脑上的其他应用程序", keywords: "computer use apps approvals permissions 电脑 应用 授权", icon: <ComputerUseSourceIcon /> },
+    { id: "appshots" as const, group: tr("集成"), label: tr("应用快照"), description: locale === "en-US" ? "Choose when the app can capture your active window" : "选择何时允许应用截取当前活动窗口", keywords: "appshot screenshot snapshot application 应用 截图 快照", icon: <AppshotsSourceIcon /> },
     { id: "browser" as const, group: tr("集成"), label: tr("浏览器"), description: tr("管理内置浏览器页面、下载与站点权限。"), keywords: tr("控制台 网络 下载 数据 网站"), icon: <SettingsSourceIcon icon="browser" /> },
     { id: "scheduler" as const, group: tr("集成"), label: tr("已安排"), description: tr("管理自动运行的任务与最近记录。"), keywords: tr("计划 Cron 时区 Worktree 自动"), icon: <CalendarCheck size={16} /> },
-    { id: "hooks" as const, group: tr("编码"), label: tr("钩子"), description: tr("管理来自配置和已启用插件的生命周期钩子。"), keywords: "hooks lifecycle command", icon: <SettingsSourceIcon icon="hooks" /> },
+    { id: "hooks" as const, group: tr("编码"), label: tr("钩子"), description: locale === "en-US" ? "Manage lifecycle hooks from configuration and enabled plugins." : "通过配置和已启用的插件管理生命周期钩子。", keywords: "hooks lifecycle command", icon: <SettingsSourceIcon icon="hooks" /> },
     { id: "connections" as const, group: tr("编码"), label: tr("连接"), description: tr("连接到远程设备。"), keywords: tr("SSH WSL 远程 设备"), icon: <SettingsSourceIcon icon="connections" /> },
-    { id: "codeReview" as const, group: tr("编码"), label: tr("代码审查"), description: tr("管理代码导航的全局、项目与语言范围。"), keywords: "code review navigation lsp pyright clangd yaml definition references 代码审查 代码导航", icon: <SettingsSourceIcon icon="codeReview" /> },
+    { id: "codeReview" as const, group: tr("编码"), label: tr("代码审查"), description: locale === "en-US" ? "Choose how MiniCode reviews changes in your repositories" : "选择 MiniCode 如何审查你的代码仓库中的变更", keywords: "code review navigation lsp pyright clangd yaml definition references 代码审查 代码导航", icon: <SettingsSourceIcon icon="codeReview" /> },
     { id: "workspaceGit" as const, group: tr("编码"), label: "Git", description: tr("选择应用与你的 Git 代码仓库的交互方式"), keywords: tr("diff 状态 文件 提交"), icon: <SettingsSourceIcon icon="workspaceGit" /> },
     { id: "features" as const, group: tr("编码"), label: tr("实验功能"), description: tr("启用或停用当前运行时支持的实验能力。"), keywords: tr("开关 运行时 SDK 预览"), icon: <SettingsSourceIcon icon="features" /> },
-    { id: "advanced" as const, group: tr("编码"), label: tr("环境"), description: tr("本地环境用于配置项目工作树的设置脚本和操作。"), keywords: "environment setup cleanup actions worktree", icon: <SettingsSourceIcon icon="advanced" /> },
+    { id: "advanced" as const, group: tr("编码"), label: tr("环境"), description: locale === "en-US" ? "Local environments guide MiniCode on how to set up worktrees for your projects." : "本地环境用于指导 MiniCode 如何为项目设置工作树。", keywords: "environment setup cleanup actions worktree", icon: <SettingsSourceIcon icon="advanced" /> },
     { id: "worktrees" as const, group: tr("编码"), label: "Worktrees", description: tr("管理项目的独立工作副本"), keywords: "worktree root upstream cleanup", icon: <SettingsSourceIcon icon="worktrees" /> },
   ], [tr, locale, activeTab === "pets"]);
   useLayoutEffect(() => {
     if (!settingsOpen || !integrationOpen) return;
-    const tabs = integrationTabsRef.current!;
+    const tabs = integrationTabsRef.current;
+    if (!tabs) return;
     const keepSelectedVisible = () => {
       const selected = tabs.querySelector<HTMLButtonElement>('button[aria-pressed="true"]');
       if (!selected) return;
@@ -461,13 +560,15 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
   }, [settingsOpen, integrationOpen, activeTab, pluginsEnabled, pluginCount, mcpCount, skillCount, marketplaceCount]);
 
   useEffect(() => {
-    if (settingsOpen && ((pluginsEnabled === false && ["plugins", "skills", "marketplace"].includes(activeTab)) || (activeTab === "plugins" && pluginCount === 0) || (activeTab === "skills" && skillCount === 0) || (activeTab === "marketplace" && marketplaceCount === 0))) {
+    if (settingsOpen && ((pluginsEnabled === false && ["plugins", "skills", "marketplace"].includes(activeTab)) || (activeTab === "skills" && skillCount === 0) || (activeTab === "marketplace" && marketplaceCount === 0))) {
       setActiveTab("connectors");
     }
-  }, [activeTab, pluginCount, settingsOpen, setActiveTab, skillCount, marketplaceCount, pluginsEnabled]);
+  }, [activeTab, settingsOpen, setActiveTab, skillCount, marketplaceCount, pluginsEnabled]);
   const navigationTab = settingsPanelTab(activeTab);
+  const defaultTabMeta = tabs[0];
   const selectedTabMeta = tabs.find((tab) => tab.id === navigationTab);
-  const activeTabMeta = selectedTabMeta ?? tabs[0];
+  const activeTabMeta = selectedTabMeta ?? defaultTabMeta;
+  const currentTabMeta = tabs.find((tab) => tab.id === activeTab) ?? activeTabMeta;
   useEffect(() => {
     if (settingsOpen && !selectedTabMeta) setActiveTab("general");
   }, [settingsOpen, selectedTabMeta, setActiveTab]);
@@ -477,9 +578,9 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
   const isDifferentFromWindowHost = Boolean(selectedHost && selectedHost.id !== windowSettingsHost.id);
   const showGlobalHostSelector = settingsHosts.length > 1 || isRemoteSettingsHost;
   // Remote hosts support host-scoped settings (config/hooks/worktrees/storage/etc.) and window-host-scoped tabs
-  // (plugins/skills/connectors/advanced/archived/voice/gateways, protected by cross-host guard when viewing a different host).
+  // (plugins/skills/connectors/advanced/archived/voice, protected by cross-host guard when viewing a different host).
   const remoteSupportedTabs = useMemo(
-    () => new Set<Tab | "gateways">([
+    () => new Set<Tab>([
       "config",
       "personalization",
       "fileTypeHandlers",
@@ -494,29 +595,34 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
       "advanced",
       "archived",
       "voice",
-      "gateways",
     ]),
     [],
   );
   const crossHostWindowTabs = useMemo(
-    () => new Set<Tab | "gateways">(["plugins", "skills", "connectors", "advanced", "archived", "voice", "gateways"]),
+    () => new Set<Tab>(["plugins", "skills", "connectors", "advanced", "archived", "voice"]),
     [],
   );
   const activeCrossHostBlocked = Boolean(
     isDifferentFromWindowHost
     && selectedHost
-    && (gatewaysOpen || extensionOpen || crossHostWindowTabs.has(activeTab)),
+    && crossHostWindowTabs.has(activeTab),
   );
   useEffect(() => {
     if (settingsOpen && isRemoteSettingsHost && !hasExtraSection && !remoteSupportedTabs.has(activeTab)) {
       setActiveTab("config");
     }
   }, [settingsOpen, isRemoteSettingsHost, hasExtraSection, activeTab, remoteSupportedTabs, setActiveTab]);
-  const documentationHref = activeTab === "config" ? "https://developers.openai.com/codex/config-basic"
-    : activeTab === "hooks" ? "https://developers.openai.com/codex/hooks"
-    : activeTab === "advanced" ? "https://developers.openai.com/codex/app/local-environments" : null;
+  const documentationHref = !hasExtraSection && activeTab === "config" ? "https://developers.openai.com/codex/config-basic"
+    : !hasExtraSection && activeTab === "hooks" ? "https://developers.openai.com/codex/hooks"
+    : !hasExtraSection && activeTab === "advanced" ? "https://developers.openai.com/codex/app/local-environments" : null;
   const normalizedSettingsQuery = settingsQuery.trim().toLowerCase();
-  const availableTabs = tabs.filter(tab => (tab.id !== "computerUse" || computerUse.data?.navigation_visible)
+  const desktopPlatform = desktop()?.platformInfo?.platform;
+  const supportsDesktopComputerUse = isDesktop() && (!desktopPlatform || desktopPlatform === "darwin" || desktopPlatform === "win32");
+  const computerUseVisible = Boolean(
+    computerUse.data?.navigation_visible
+    || (supportsDesktopComputerUse && !isRemoteSettingsHost && !(computerUse.data?.provider_id === "installed-source" && computerUse.data?.status === "ready")),
+  );
+  const availableTabs = tabs.filter(tab => (tab.id !== "computerUse" || computerUseVisible)
     && (tab.id !== "appshots" || appshotsVisible)
     && (tab.id !== "fileTypeHandlers" || fileTypeHandlersVisible || activeTab === "fileTypeHandlers")
     && (!isRemoteSettingsHost || remoteSupportedTabs.has(tab.id)));
@@ -551,7 +657,7 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
   useEffect(() => { setHighlightedSearchIndex(-1); }, [settingsQuery, searchResultKeys]);
   useEffect(() => {
     if (highlightedSearchIndex < 0) return;
-    (searchResultsRef.current!.children[highlightedSearchIndex] as HTMLElement).scrollIntoView({ block: "nearest" });
+    (searchResultsRef.current?.children[highlightedSearchIndex] as HTMLElement | undefined)?.scrollIntoView?.({ block: "nearest" });
   }, [highlightedSearchIndex]);
   const selectSearchOption = (option: typeof matchingOptions[number]) => {
     setExtraSection(null);
@@ -560,6 +666,7 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
       return;
     }
     if (option.tab === "provider") { openModelsAccounts(option.target?.title); return; }
+    dismissModelsOverlayIfOpen();
     if (option.tab === "browser") useAppStore.getState().setBrowserSettingsSection("general");
     if (option.tab === "plugins" && (option.target?.sourceTitle === "插件来源" || option.target?.sourceTitle === "添加插件市场")) {
       setMarketplaceRequest(request => request + 1);
@@ -593,9 +700,27 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
     }
   };
 
+  const prevActiveTabRef = useRef<Tab>(activeTab);
+  useLayoutEffect(() => {
+    const prev = prevActiveTabRef.current;
+    prevActiveTabRef.current = activeTab;
+    if (prev !== activeTab && activeTab !== "provider") {
+      dismissModelsOverlayIfOpen();
+    }
+    if (prev === "browser" && activeTab !== "browser" && useAppStore.getState().browserSettingsSection !== "general") {
+      useAppStore.getState().setBrowserSettingsSection("general");
+    }
+  }, [activeTab, dismissModelsOverlayIfOpen]);
+
   useEffect(() => {
-    if (settingsOpen && activeTab === "computerUse" && computerUse.data && !computerUse.data.navigation_visible) setActiveTab("general");
-  }, [settingsOpen, activeTab, computerUse.data, setActiveTab]);
+    if (!settingsOpen && useAppStore.getState().browserSettingsSection !== "general") {
+      useAppStore.getState().setBrowserSettingsSection("general");
+    }
+  }, [settingsOpen]);
+
+  useEffect(() => {
+    if (settingsOpen && activeTab === "computerUse" && !computerUseVisible && (computerUse.data || !isDesktop())) setActiveTab("general");
+  }, [settingsOpen, activeTab, computerUseVisible, computerUse.data, setActiveTab]);
 
   useEffect(() => {
     if (settingsOpen && activeTab === "appshots" && (appshots.state?.supported === false || appshotsAvailability.allowed === false)) setActiveTab("general");
@@ -633,7 +758,7 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
             onChange={(event) => { setSettingsQuery(event.target.value); setSearchTarget(null); setHighlightedSearchIndex(-1); }}
             onKeyDown={navigateSearchResults} placeholder={tr("搜索")} aria-label={tr("搜索设置")} />
           {settingsQuery.length > 0 && <button type="button" className="settings-search-clear" aria-label={tr("清除搜索")}
-            onClick={() => { settingsSearchRef.current!.focus(); clearSettingsSearch(); }}><XmarkCircleFill size={16} aria-hidden="true" /></button>}
+            onClick={() => { settingsSearchRef.current?.focus(); clearSettingsSearch(); }}><XmarkCircleFill size={16} aria-hidden="true" /></button>}
         </div>
         {showGlobalHostSelector && (
           <div className="settings-global-host-selector" data-testid="settings-global-host-selector">
@@ -679,7 +804,7 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
               data-highlighted={highlightedSearchIndex === index || undefined}
               className={`settings-center-tab settings-search-result${option.label !== option.panelLabel ? " settings-search-result-detailed" : ""}`}
               onClick={() => selectSearchOption(option)}>
-              <span className="settings-center-tab-icon" aria-hidden="true">{tabs.find(tab => tab.id === option.panelTab)!.icon}</span>
+              <span className="settings-center-tab-icon" aria-hidden="true">{tabs.find(tab => tab.id === option.panelTab)?.icon}</span>
               <span className="settings-search-result-copy">
                 <span className="settings-center-tab-label">{option.label}</span>
                 {option.label !== option.panelLabel && <span className="settings-search-result-panel">{option.panelLabel}</span>}
@@ -701,74 +826,19 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
                     ref={navigationTab === tab.id ? activeTabButtonRef : undefined}
                     aria-label={tab.label}
                     aria-current={!hasExtraSection && navigationTab === tab.id ? "page" : undefined}
-                    onClick={() => { setExtraSection(null); setPendingReturnFocus(null); setSearchTarget(null); setActiveTab(tab.id); }}
+                    onClick={() => {
+                      dismissModelsOverlayIfOpen();
+                      if (tab.id === "browser") useAppStore.getState().setBrowserSettingsSection("general");
+                      setExtraSection(null);
+                      setPendingReturnFocus(null);
+                      setSearchTarget(null);
+                      setActiveTab(tab.id);
+                    }}
                   >
                     <span className="settings-center-tab-icon" aria-hidden="true">{tab.icon}</span>
                     <span className="settings-center-tab-label">{tab.label}</span>
                   </button>
                 ))}
-                {group === tr("settings.nav.group.dataPrivacy") && !isRemoteSettingsHost && (
-                  <button
-                    type="button"
-                    className="settings-center-tab"
-                    data-settings-panel="chronicle"
-                    key="chronicle"
-                    ref={chronicleOpen ? activeTabButtonRef : undefined}
-                    aria-label={locale === "en-US" ? "Chronicle" : "活动时间线"}
-                    aria-current={chronicleOpen ? "page" : undefined}
-                    onClick={() => { setPendingReturnFocus(null); setSearchTarget(null); setExtraSection({ kind: "chronicle" }); }}
-                  >
-                    <span className="settings-center-tab-icon" aria-hidden="true"><Clock size={16} /></span>
-                    <span className="settings-center-tab-label">{locale === "en-US" ? "Chronicle" : "活动时间线"}</span>
-                  </button>
-                )}
-                {group === tr("集成") && !isRemoteSettingsHost && (
-                  <button
-                    type="button"
-                    className="settings-center-tab"
-                    data-settings-panel="extension"
-                    key="extension"
-                    ref={extensionOpen ? activeTabButtonRef : undefined}
-                    aria-label={locale === "en-US" ? "Browser Extension" : "浏览器扩展"}
-                    aria-current={extensionOpen ? "page" : undefined}
-                    onClick={() => { setPendingReturnFocus(null); setSearchTarget(null); setExtraSection({ kind: "extension" }); }}
-                  >
-                    <span className="settings-center-tab-icon" aria-hidden="true"><Globe size={16} /></span>
-                    <span className="settings-center-tab-label">{locale === "en-US" ? "Browser Extension" : "浏览器扩展"}</span>
-                  </button>
-                )}
-                {group === tr("编码") && (
-                  <>
-                    <button
-                      type="button"
-                      className="settings-center-tab"
-                      data-settings-panel="gateways"
-                      key="gateways"
-                      ref={gatewaysOpen ? activeTabButtonRef : undefined}
-                      aria-label={locale === "en-US" ? "Model Providers & Gateways" : "模型提供商与网关"}
-                      aria-current={gatewaysOpen ? "page" : undefined}
-                      onClick={() => { setPendingReturnFocus(null); setSearchTarget(null); setExtraSection({ kind: "gateways" }); }}
-                    >
-                      <span className="settings-center-tab-icon" aria-hidden="true"><SettingsSourceIcon icon="provider" /></span>
-                      <span className="settings-center-tab-label">{locale === "en-US" ? "Model Providers & Gateways" : "模型提供商与网关"}</span>
-                    </button>
-                    {!isRemoteSettingsHost && (
-                      <button
-                        type="button"
-                        className="settings-center-tab"
-                        data-settings-panel="debug"
-                        key="debug"
-                        ref={debugOpen ? activeTabButtonRef : undefined}
-                        aria-label={locale === "en-US" ? "Debug" : "调试"}
-                        aria-current={debugOpen ? "page" : undefined}
-                        onClick={() => { setPendingReturnFocus(null); setSearchTarget(null); setExtraSection({ kind: "debug" }); }}
-                      >
-                        <span className="settings-center-tab-icon" aria-hidden="true"><Bug size={16} /></span>
-                        <span className="settings-center-tab-label">{locale === "en-US" ? "Debug" : "调试"}</span>
-                      </button>
-                    )}
-                  </>
-                )}
               </div>
             );
           })}
@@ -778,22 +848,16 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
         <LeftSidebarResizeHandle {...resizeHandleProps} />
       </aside>
 
-      <section className="settings-center-main" data-settings-panel={extraSection ? extraSection.kind : activeTab} ref={contentRef} onScroll={(event) => { if (!(activeTab === "general" && licensesOpen)) pagePositions.current.set(activeTab, event.currentTarget.scrollTop); }} aria-labelledby="settings-page-title">
+      <section className="settings-center-main" data-settings-panel={effectiveExtraSection ? effectiveExtraSection.kind : activeTab} ref={contentRef} onScroll={(event) => { if (!(activeTab === "general" && licensesOpen)) pagePositions.current.set(activeTab, event.currentTarget.scrollTop); }} aria-labelledby="settings-page-title">
             {!(activeTab === "general" && licensesOpen) && <div className="settings-page-header"><header className="settings-page-heading">
               <div className="settings-page-heading-copy">
               <div className="settings-page-heading-title-row">
                 <h1 id="settings-page-title">
-                  {gatewaysOpen
-                    ? (locale === "en-US" ? "Model Providers & Gateways" : "模型提供商与网关")
-                    : debugOpen
-                      ? (locale === "en-US" ? "Debug" : "调试")
-                      : extensionOpen
-                        ? (locale === "en-US" ? "Browser Extension" : "浏览器扩展")
-                        : chronicleOpen
-                          ? (locale === "en-US" ? "Chronicle" : "活动时间线")
-                          : mcpExtensionOpen
-                            ? (locale === "en-US" ? `Extension settings · ${mcpExtensionOpen.toolName}` : `扩展设置 · ${mcpExtensionOpen.toolName}`)
-                            : activeTabMeta.label}
+                  {mcpExtensionOpen
+                    ? (locale === "en-US" ? `Extension settings · ${mcpExtensionOpen.toolName}` : `扩展设置 · ${mcpExtensionOpen.toolName}`)
+                    : integrationOpen
+                      ? (activeTabMeta?.label ?? defaultTabMeta?.label ?? "")
+                      : (currentTabMeta?.label ?? activeTabMeta?.label ?? defaultTabMeta?.label ?? "")}
                 </h1>
                 {showGlobalHostSelector && selectedHost && (
                   <span
@@ -820,26 +884,28 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
                   </span>
                 )}
               </div>
-              {gatewaysOpen && <p>{locale === "en-US" ? "Configure Amazon Bedrock Runtime/Mantle, Google Cloud Vertex AI, and custom OpenAI-compatible gateways." : "配置 Amazon Bedrock Runtime/Mantle、Google Cloud Vertex AI 与自定义兼容网关。"}</p>}
-              {debugOpen && <p>{locale === "en-US" ? "Diagnose compositor tearing, backdrop blur, scroll masks, and Chrome debug pages." : "排查渲染合成撕裂、背景模糊、滚动遮罩与 Chrome 调试页面。"}</p>}
-              {extensionOpen && <p>{locale === "en-US" ? "Manage external browser extension permissions for history, WebMCP site tools, and Full CDP." : "管理外部浏览器扩展的历史访问、WebMCP 站点工具与完整 CDP 操控权限。"}</p>}
-              {chronicleOpen && <p>{locale === "en-US" ? "Privately organize local activity timelines, app/domain allowlists, and retention windows." : "管理本地活动时间线、应用与域名过滤规则及隐私清理周期。"}</p>}
               {mcpExtensionOpen && <p>{locale === "en-US" ? `Configure schema-backed parameters for ${mcpExtensionOpen.server}/${mcpExtensionOpen.toolName}.` : `管理 ${mcpExtensionOpen.server}/${mcpExtensionOpen.toolName} 的 Schema 扩展配置。`}</p>}
-              {!hasExtraSection && activeTab === "general" && <p>{activeTabMeta.description}</p>}
-              {activeTab === "import" && <p>{activeTabMeta.description}</p>}
-              {activeTab === "appearance" && <p>{activeTabMeta.description}</p>}
-              {activeTab === "notifications" && <p>{activeTabMeta.description}</p>}
-              {activeTab === "codeReview" && <p>{activeTabMeta.description}</p>}
-              {activeTab === "workspaceGit" && <p>{activeTabMeta.description}</p>}
-              {activeTab === "worktrees" && <p>{activeTabMeta.description}</p>}
-              {documentationHref && <p>{activeTabMeta.description}{" "}<a
+              {!hasExtraSection && activeTab === "general" && <p>{activeTabMeta?.description}</p>}
+              {!hasExtraSection && activeTab === "import" && <p>{activeTabMeta?.description}</p>}
+              {!hasExtraSection && activeTab === "appearance" && <p>{activeTabMeta?.description}</p>}
+              {!hasExtraSection && activeTab === "notifications" && <p>{activeTabMeta?.description}</p>}
+              {!hasExtraSection && activeTab === "voice" && <p>{activeTabMeta?.description}</p>}
+              {!hasExtraSection && activeTab === "shortcuts" && <p>{activeTabMeta?.description}</p>}
+              {!hasExtraSection && activeTab === "archived" && <p>{activeTabMeta?.description}</p>}
+              {!hasExtraSection && activeTab === "storage" && <p>{activeTabMeta?.description}</p>}
+              {!hasExtraSection && activeTab === "appshots" && <p>{activeTabMeta?.description}</p>}
+              {!hasExtraSection && activeTab === "codeReview" && <p>{activeTabMeta?.description}</p>}
+              {!hasExtraSection && activeTab === "workspaceGit" && <p>{activeTabMeta?.description}</p>}
+              {!hasExtraSection && activeTab === "worktrees" && <p>{activeTabMeta?.description}</p>}
+              {!hasExtraSection && activeTab === "features" && <p>{currentTabMeta?.description}</p>}
+              {documentationHref && <p>{activeTabMeta?.description}{" "}<a
                 className="settings-learn-more" href={documentationHref} target="_blank" rel="noreferrer"
                 onClick={event => { event.preventDefault(); void import("../lib/open-preferred-target").then(({ openPreferredWebLink }) => openPreferredWebLink(documentationHref)); }}
               >{tr("了解更多")}</a></p>}
-              {integrationOpen && <p>{tr("管理插件、技能和 MCP")}</p>}
-              {activeTab === "computerUse" && <p>{tr("管理 MiniCode 如何使用电脑上的其他应用。")}</p>}
-              {activeTab === "pets" && <p>{tr("Mini 管理聊天并显示需要关注的事项")}</p>}
-              {activeTab === "browser" && browserSettingsSection === "general" && <p>{tr("管理你的 Browser Use 偏好设置和网站访问权限。")}</p>}
+              {!hasExtraSection && integrationOpen && <p>{tr("管理插件、技能和 MCP")}</p>}
+              {!hasExtraSection && activeTab === "computerUse" && <p>{activeTabMeta?.description}</p>}
+              {!hasExtraSection && activeTab === "pets" && <div ref={setPetsSubtitleHost} className="settings-pets-subtitle-slot" />}
+              {!hasExtraSection && activeTab === "browser" && browserSettingsSection === "general" && <p>{tr("管理你的 Browser Use 偏好设置和网站访问权限。")}</p>}
               </div>
               <div ref={setToolbarHost} className="settings-page-heading-actions">
                 {integrationOpen && !activeCrossHostBlocked && <PluginSettingsToolbar
@@ -870,7 +936,7 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
                 { id: "connectors", label: "MCP", name: tr("MCP 服务"), count: mcpCount },
                 { id: "skills", label: tr("技能"), name: tr("已安装技能"), count: skillCount },
                 { id: "marketplace", label: tr("市场"), name: tr("插件市场"), count: marketplaceCount },
-              ] as const).filter(item => item.id === "connectors" || (pluginsEnabled !== false && item.count !== undefined && item.count > 0)).map(item => <button key={item.id} type="button" aria-label={item.name} aria-pressed={activeTab === item.id}
+              ] as const).filter(item => item.id === "connectors" || (pluginsEnabled !== false && (item.id === activeTab || (item.count !== undefined && item.count > 0)))).map(item => <button key={item.id} type="button" aria-label={item.name} aria-pressed={activeTab === item.id}
                 onClick={() => { setSearchTarget(null); setActiveTab(item.id); }}>{item.label}{item.count !== undefined && <span>{item.count}</span>}</button>)}
             </nav>
             <label className="settings-search settings-integration-search">
@@ -888,41 +954,9 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
                   selectedHost={selectedHost}
                   windowHost={windowSettingsHost}
                   locale={locale}
-                  sectionLabel={gatewaysOpen
-                    ? (locale === "en-US" ? "model providers & gateways" : "模型提供商与网关")
-                    : extensionOpen
-                      ? (locale === "en-US" ? "browser extension settings" : "浏览器扩展设置")
-                      : activeTabMeta.label}
+                  sectionLabel={activeTabMeta?.label ?? defaultTabMeta?.label ?? ""}
                   onSelectHost={selectSettingsHost}
                 />
-              )}
-              {(gatewaysOpen || visitedExtraSections.has("gateways")) && !isDifferentFromWindowHost && (
-                <div className="settings-tab-pane" data-settings-tab="gateways" hidden={!gatewaysOpen}>
-                  <Suspense fallback={<div className="settings-load-state" role="status" aria-label={tr("正在加载设置")}><span className="settings-load-state-spinner" aria-hidden="true" /></div>}>
-                    <GatewaysSettingsTab active={settingsOpen && gatewaysOpen && !isDifferentFromWindowHost} />
-                  </Suspense>
-                </div>
-              )}
-              {(debugOpen || visitedExtraSections.has("debug")) && (
-                <div className="settings-tab-pane" data-settings-tab="debug" hidden={!debugOpen}>
-                  <Suspense fallback={<div className="settings-load-state" role="status" aria-label={tr("正在加载设置")}><span className="settings-load-state-spinner" aria-hidden="true" /></div>}>
-                    <DebugSettingsTab active={settingsOpen && debugOpen} />
-                  </Suspense>
-                </div>
-              )}
-              {(extensionOpen || visitedExtraSections.has("extension")) && !isDifferentFromWindowHost && (
-                <div className="settings-tab-pane" data-settings-tab="extension" hidden={!extensionOpen}>
-                  <Suspense fallback={<div className="settings-load-state" role="status" aria-label={tr("正在加载设置")}><span className="settings-load-state-spinner" aria-hidden="true" /></div>}>
-                    <BrowserExtensionSettingsTab active={settingsOpen && extensionOpen && !isDifferentFromWindowHost} />
-                  </Suspense>
-                </div>
-              )}
-              {(chronicleOpen || visitedExtraSections.has("chronicle")) && (
-                <div className="settings-tab-pane" data-settings-tab="chronicle" hidden={!chronicleOpen}>
-                  <Suspense fallback={<div className="settings-load-state" role="status" aria-label={tr("正在加载设置")}><span className="settings-load-state-spinner" aria-hidden="true" /></div>}>
-                    <ChronicleSettingsTab active={settingsOpen && chronicleOpen} />
-                  </Suspense>
-                </div>
               )}
               {mcpExtensionOpen && (
                 <div className="settings-tab-pane" data-settings-tab="mcp-extension">
@@ -940,13 +974,13 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
               <Suspense fallback={<div className="settings-load-state" role="status" aria-label={tr("正在加载设置")}><span className="settings-load-state-spinner" aria-hidden="true" /></div>}>
               {tab === "appearance" && <AppearanceTab active={settingsOpen && tab === activeTab} />}
               {tab === "notifications" && <NotificationsTab active={settingsOpen && tab === activeTab} />}
-              {tab === "import" && <ImportSettingsTab active={settingsOpen && tab === activeTab} />}
-              {tab === "codeReview" && <CodeNavigationTab active={settingsOpen && tab === activeTab} />}
+              {tab === "import" && <ImportSettingsTab active={settingsOpen && tab === activeTab} searchTarget={searchTarget?.tab === "import" ? searchTarget.sourceTitle ?? searchTarget.title : undefined} />}
+              {tab === "codeReview" && <CodeNavigationTab active={settingsOpen && tab === activeTab} searchTarget={searchTarget?.tab === "codeReview" ? searchTarget.sourceTitle ?? searchTarget.title : undefined} />}
               {tab === "fileTypeHandlers" && <FileTypeHandlersTab active={settingsOpen && tab === activeTab} />}
               {tab === "config" && <ConfigTab active={settingsOpen && tab === activeTab} />}
               {tab === "hooks" && <HooksTab active={settingsOpen && tab === activeTab} toolbarHost={toolbarHost} />}
               {tab === "storage" && <StorageTab active={settingsOpen && tab === activeTab} />}
-              {tab === "worktrees" && <WorktreesTab active={settingsOpen && tab === activeTab} />}
+              {tab === "worktrees" && <WorktreesTab active={settingsOpen && tab === activeTab} searchTarget={searchTarget?.tab === "worktrees" ? searchTarget.sourceTitle ?? searchTarget.title : undefined} />}
               {tab === "personalization" && <PersonalizationTab active={settingsOpen && tab === activeTab} />}
               {tab === "shortcuts" && <ShortcutsTab active={settingsOpen && tab === activeTab} toolbarHost={toolbarHost} searchTarget={searchTarget?.tab === "shortcuts" ? searchTarget.title : undefined} />}
               {tab === "general" && (
@@ -963,7 +997,7 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
               {tab === "connections" && <ConnectionsTab active={settingsOpen && tab === activeTab} deepLinkIntent={connectionsDeepLink} onDeepLinkHandled={() => setConnectionsDeepLink(null)} />}
               {tab === "browser" && <BrowserIntegrationTab active={settingsOpen && tab === activeTab} bookmarksDeepLinkSeq={browserBookmarksDeepLinkSeq} />}
               {tab === "scheduler" && <SchedulerTab active={settingsOpen && tab === activeTab} title={tr("定时任务")} description={tr("自动运行的任务和最近结果。")} />}
-              {tab === "workspaceGit" && <WorkspaceGitTab active={settingsOpen && tab === activeTab} />}
+              {tab === "workspaceGit" && <WorkspaceGitTab active={settingsOpen && tab === activeTab} searchTarget={searchTarget?.tab === "workspaceGit" ? searchTarget.sourceTitle ?? searchTarget.title : undefined} />}
               {tab === "features" && <FeatureFlagsTab active={settingsOpen && tab === activeTab} searchTarget={searchTarget?.tab === "features" ? searchTarget.title : undefined} />}
               {tab === "plugins" && <PluginsTab managedToolbar search={integrationSearch} marketplaceRequest={marketplaceRequest} importRequest={pluginImportRequest}
                 onPluginsChange={setPluginCount} onMarketplacesChange={setMarketplaceCount} managedView={activeTab === "marketplace" ? "marketplaces" : "plugins"}
@@ -971,7 +1005,7 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
                 searchTarget={searchTarget?.tab === "plugins" ? searchTarget.sourceTitle ?? searchTarget.title : undefined}
                 onMarketplaceDialogClose={() => setSearchTarget(previous => previous?.tab === "plugins" ? null : previous)} />}
               {tab === "advanced" && <SourceEnvironmentsTab active={settingsOpen && tab === activeTab && !isDifferentFromWindowHost} hideIntroDescription deepLinkIntent={environmentsDeepLink} onDeepLinkHandled={() => setEnvironmentsDeepLink(null)} />}
-              {tab === "pets" && <SourcePetsTab active={settingsOpen && tab === activeTab} onCreatePet={createPetChat} toolbarHost={toolbarHost} />}
+              {tab === "pets" && <SourcePetsTab active={settingsOpen && tab === activeTab} onCreatePet={createPetChat} toolbarHost={toolbarHost} subtitleHost={petsSubtitleHost} />}
               {tab === "archived" && <ArchivedTab toolbarHost={toolbarHost} active={settingsOpen && tab === activeTab && !isDifferentFromWindowHost} />}
               </Suspense>
               </div>)}

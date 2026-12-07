@@ -2,7 +2,7 @@ import { useI18n } from "../i18n";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, Check, Code2, Columns2, Folder, History, List, Maximize2, MessageCircle, Minimize2, Plus, Search, SlidersHorizontal, PanelRightOpen, X } from "../lib/icons";
+import { ArrowLeft, Check, Code2, Columns2, Folder, History, List, Maximize2, MessageCircle, Minimize2, MoreHorizontal, Plus, Search, SlidersHorizontal, PanelRightOpen, X } from "../lib/icons";
 import { useAppStore } from "../stores";
 import type { PanelSlot } from "../stores/types";
 import { ChatPane } from "../chat/ChatPane";
@@ -21,6 +21,7 @@ import { fileWorkspaceScope } from "../protocol/file-workspace";
 import { isCompactWorkbenchViewport } from "../stores/shared-helpers";
 import { PanelVisibilityContext, usePanelVisible } from "./panelVisibility";
 import { setCodeMainChatVisible, type CodeMainChatVisibility } from "./code-main-chat";
+import { CodeActivityBar } from "./CodeActivityBar";
 
 const loadEditorPanel = () => import("../panels/EditorPanel").then((module) => ({ default: module.EditorPanel }));
 
@@ -35,6 +36,8 @@ const COMPACT_MAIN_WIDTH = 900;
 interface MainSlotsProps {
   mode?: "split" | "tabs";
   forceChat?: boolean;
+  floating?: boolean;
+  bottomDock?: React.ReactNode;
   titlebarActions?: HTMLDivElement | null;
   rightSidebarInline?: boolean;
   onCodeChatVisibilityChange?: (visibility: CodeMainChatVisibility) => void;
@@ -43,6 +46,8 @@ interface MainSlotsProps {
 export const MainSlots = ({
   mode = "split",
   forceChat: requestedForceChat = false,
+  floating: floatingProp,
+  bottomDock,
   titlebarActions,
   rightSidebarInline: rightSidebarInlineProp,
   onCodeChatVisibilityChange,
@@ -51,7 +56,9 @@ export const MainSlots = ({
   const isEn = locale === "en-US";
   const parentVisible = usePanelVisible();
   const nativeTitlebar = titlebarActions !== undefined;
-  const floating = useAppStore((s) => s.rightPanelExpanded && s.rightPanelOpen);
+  const storeFloating = useAppStore((s) => s.rightPanelExpanded && s.rightPanelOpen);
+  const floating = floatingProp ?? storeFloating;
+  const editorExplorerOpen = useAppStore((s) => s.editorExplorerOpen);
   const forceChat = requestedForceChat || floating;
   const allPanelSlots = useAppStore((s) => s.panelSlots);
   const fileTabs = useAppStore((s) => s.workspaceFileTabs);
@@ -136,10 +143,34 @@ export const MainSlots = ({
     if (tabbed || compact || rightToolSidebarInline || !auxiliarySlot) return [activeSlot];
     return [auxiliarySlot, chatSlot];
   }, [activeSlot, auxiliarySlot, chatSlot, compact, effectiveMaximizedSlot, forceChat, rightToolSidebarInline, tabbed]);
+  const dockTargetSlotId = useMemo(() => {
+    if (!bottomDock) return null;
+    const visibleEditorSlot = visibleSlots.find((slot) => slot.kind === "editor");
+    const visibleAuxiliarySlot = auxiliarySlot
+      ? visibleSlots.find((slot) => slot.id === auxiliarySlot.id)
+      : undefined;
+    if (appMode === "code") {
+      return visibleEditorSlot?.id ?? visibleAuxiliarySlot?.id ?? visibleSlots[0]?.id ?? null;
+    }
+    return visibleAuxiliarySlot?.id ?? null;
+  }, [appMode, auxiliarySlot, bottomDock, visibleSlots]);
   const chatVisible = visibleSlots.some(slot => slot.kind === "chat");
   useLayoutEffect(() => {
     onCodeChatVisibilityChange?.({ visible: chatVisible, auxiliarySlotId: auxiliarySlot?.id });
   }, [auxiliarySlot?.id, chatVisible, onCodeChatVisibilityChange]);
+  const previousAppModeRef = useRef(appMode);
+  useLayoutEffect(() => {
+    const prevMode = previousAppModeRef.current;
+    previousAppModeRef.current = appMode;
+    if (prevMode !== "code" && appMode === "code") {
+      if (rightPanelOpen && !floating) {
+        useAppStore.getState().setRightPanelOpen(false);
+      }
+      if (tabbed) {
+        setCodeMainChatVisible(true, { auxiliarySlotId: auxiliarySlot?.id, preserveFocus: true });
+      }
+    }
+  }, [appMode, auxiliarySlot?.id, floating, rightPanelOpen, tabbed]);
   const editorVisited = useRef(false);
   if (visibleSlots.some((slot) => slot.kind === "editor")) editorVisited.current = true;
   const keepEditorMounted = hasOpenEditor || editorVisited.current;
@@ -312,6 +343,7 @@ export const MainSlots = ({
     <div
       ref={surfaceRef}
       className="mc-main-surface"
+      data-app-mode={appMode}
       data-home={home || undefined}
       style={{ ...mainCanvasStyle, position: "relative", background: "var(--surface-base)" }}
     >
@@ -341,11 +373,12 @@ export const MainSlots = ({
             <LazyWorkspaceFileTabs pane="left" activeTabId={auxiliarySlot?.kind === "file" ? auxiliarySlot.fileTabId : undefined} />
           </Suspense>
         )}
-        <div ref={slotDeckRef} style={slotDeckStyle}>
+        <div ref={slotDeckRef} className="mc-slot-deck" data-code-islands={codeWorkspaceClean ? "true" : undefined} style={slotDeckStyle}>
           {mountedSlots.map((slot) => {
             const visibleIndex = visibleSlots.findIndex((candidate) => candidate.id === slot.id);
             const visible = visibleIndex >= 0;
             const neighborSlot = visible ? visibleSlots[visibleIndex + 1] : undefined;
+            const isAuxiliarySlot = Boolean(auxiliarySlot && slot.id === auxiliarySlot.id);
             const focusSlot = () => floating && slot.kind === "chat"
               ? focusPanel(slot.id, { preserveRightPanelExpanded: true })
               : focusPanel(slot.id);
@@ -356,6 +389,7 @@ export const MainSlots = ({
                 id={slot.kind === "chat" ? "workbench-main-chat" : undefined}
                 data-panel-slot-id={slot.id}
                 data-panel-slot-kind={slot.kind}
+                data-slot-visible={visible ? "true" : "false"}
                 style={{
                   ...slotFrameStyle,
                   display: visible ? "flex" : "none",
@@ -363,18 +397,21 @@ export const MainSlots = ({
                   flex: visibleSlots.length === 1
                     ? "1 1 0px"
                     : `${Math.max(slot.size ?? 1, 0.45)} 1 0px`,
-                  borderRight: !tabbed && visible && visibleIndex < visibleSlots.length - 1
+                  borderRight: !codeWorkspaceClean && !tabbed && visible && visibleIndex < visibleSlots.length - 1
                     ? "1px solid var(--border-subtle)"
                     : "0",
                 }}
                 onMouseDown={focusSlot}
                 onFocusCapture={() => { if (!slot.focused) focusSlot(); }}
               >
+                {appMode === "code" && isAuxiliarySlot && slot.kind === "editor" && !editorExplorerOpen && (
+                  <CodeActivityBar className="mc-code-collapsed-activity-bar" />
+                )}
                 {appMode === "code" && showEditorLayout && slot.kind === "chat" && (
                   <div className="mc-code-chat-header">
-                    <span className="mc-code-chat-title" title={conversationTitle?.trim() || (isEn ? "New chat" : tr("新聊天"))}>
-                      <MessageCircle size={14} aria-hidden="true" />
-                      <span>{conversationTitle?.trim() || (isEn ? "New chat" : tr("新聊天"))}</span>
+                    <span className="mc-code-chat-title mc-code-chat-tab" title={conversationTitle?.trim() || (isEn ? "Chat" : "聊天")}>
+                      <span className="mc-code-chat-tab-label">{isEn ? "Chat" : "聊天"}</span>
+                      {conversationTitle?.trim() && <span className="sr-only">{conversationTitle.trim()}</span>}
                     </span>
                     <div className="mc-code-chat-actions">
                       {retainedToolLabel && (
@@ -419,17 +456,33 @@ export const MainSlots = ({
                           onClose={() => setCodeChatHistoryOpen(false)}
                         />
                       )}
-                      {conversationId && (
+                      {conversationId ? (
                         <Suspense fallback={null}>
                           <LazyChatActionsButton />
                         </Suspense>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn-ghost mc-icon-button"
+                          aria-label={isEn ? "More actions" : "更多操作"}
+                          title={isEn ? "More actions" : "更多操作"}
+                          onClick={() => setCodeChatHistoryOpen((open) => !open)}
+                        ><MoreHorizontal size={14} aria-hidden="true" /></button>
                       )}
+                      <button
+                        type="button"
+                        className="btn-ghost mc-icon-button"
+                        aria-label={effectiveMaximizedSlot?.id === slot.id ? (isEn ? "Restore Chat" : "还原聊天栏") : (isEn ? "Maximize Chat" : "最大化聊天栏")}
+                        title={effectiveMaximizedSlot?.id === slot.id ? (isEn ? "Restore Chat" : "还原聊天栏") : (isEn ? "Maximize Chat" : "最大化聊天栏")}
+                        aria-pressed={effectiveMaximizedSlot?.id === slot.id}
+                        onClick={() => togglePanelMaximized(slot.id)}
+                      >{effectiveMaximizedSlot?.id === slot.id ? <Minimize2 size={13} aria-hidden="true" /> : <Maximize2 size={13} aria-hidden="true" />}</button>
                       {!compact && (
                         <button
                           type="button"
                           className="btn-ghost mc-icon-button"
                           aria-label={tr("关闭主聊天")}
-                          title={tr("关闭主聊天")}
+                          title={isEn ? "Hide Secondary Side Bar" : "关闭辅助侧栏"}
                           onClick={() => setCodeMainChatVisible(false, { auxiliarySlotId: auxiliarySlot?.id })}
                         ><X size={14} aria-hidden="true" /></button>
                       )}
@@ -439,6 +492,9 @@ export const MainSlots = ({
                 <PanelVisibilityContext.Provider value={parentVisible && visible}>
                   <PanelContent slot={slot} active={visible} />
                 </PanelVisibilityContext.Provider>
+                {Boolean(bottomDock && dockTargetSlotId === slot.id && visible) && (
+                  <div className="mc-code-slot-dock">{bottomDock}</div>
+                )}
                 {!tabbed && visible && visibleIndex < visibleSlots.length - 1 && (
                   <ResizeHandle
                     slotId={slot.id}
@@ -464,6 +520,7 @@ export const MainSlots = ({
             );
           })}
         </div>
+        {Boolean(bottomDock && !dockTargetSlotId) && bottomDock}
       </main>
       <Suspense fallback={null}>
         <LazyImagePreviewOverlayHost />
@@ -579,7 +636,7 @@ const ResizeHandle = ({
 const PanelContent = ({ slot, active }: { slot: PanelSlot; active: boolean }) => {
   const { t: tr } = useI18n();
   return (
-  <div key={slot.id} className="anim-fade-in" style={mainCanvasStyle}>
+  <div key={slot.id} className="mc-slot-content anim-fade-in">
     {slot.kind === "chat" && (
       <SafeBoundary fallback={<ChatErrorFallback />}>
         <ChatPane active={active} />

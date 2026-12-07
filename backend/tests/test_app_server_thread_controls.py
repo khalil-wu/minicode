@@ -64,7 +64,7 @@ class _RpcHarness:
         self._task = asyncio.create_task(self.session.serve_forever())
 
     async def init(self) -> None:
-        await self.rpc(1, "initialize", {"clientInfo": {"name": "test", "version": "1.0"}})
+        await self.rpc(1, "initialize", {"clientInfo": {"name": "test", "version": "1.0"}, "capabilities": {"experimentalApi": True}})
         await self.transport.incoming.put(
             json.dumps({"jsonrpc": "2.0", "method": "initialized", "params": {}})
         )
@@ -140,7 +140,7 @@ def test_thread_settings_effort_persists_across_restart_and_drives_turn(tmp_path
 
         resumed = await h2.rpc(4, "thread/resume", {"threadId": tid})
         assert resumed["reasoningEffort"] == "high"
-        assert resumed["thread"]["modelSelection"]["reasoning_effort"] == "high"
+        assert repo2.get_conversation(tid).model_selection["reasoning_effort"] == "high"
         assert resumed["cwd"] == str(ws_b.resolve())
 
         # Start a turn without per-turn effort override -> must use "high".

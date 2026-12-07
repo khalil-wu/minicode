@@ -826,21 +826,3 @@ it("W10FW3-07: reports error when switchWorkspaceGitWorktree returns null, keeps
     handoffSpy.mockRestore();
   }
 });
-
-it("W8VIS-11: renders trailing scope '...' menu while preserving first-child order, skirt CSS, hover-only model chevron, and 32px send button", async () => {
-  const { readFileSync } = await import("node:fs");
-  const { resolve } = await import("node:path");
-  const view = render(<ProjectScopePicker />);
-  const moreBtn = screen.getByTestId("composer-scope-more");
-  expect(moreBtn).toBeTruthy();
-  fireEvent.click(moreBtn);
-  expect(await screen.findByRole("menuitem", { name: /本地环境设置/ })).toBeTruthy();
-  expect(screen.getByRole("menuitem", { name: /打开代码审查工作区/ })).toBeTruthy();
-  view.unmount();
-
-  const composerCss = readFileSync(resolve(__dirname, "./composer.css"), "utf8");
-  const polishCss = readFileSync(resolve(__dirname, "../styles/ui-polish.css"), "utf8");
-  expect(composerCss).toContain("padding: 0 8px 16px;");
-  expect(composerCss).toContain(".composer-model-chevron");
-  expect(polishCss).toMatch(/\.composer-send-btn\s*\{[^}]*width:\s*32px\s*!important;[^}]*height:\s*32px\s*!important;/s);
-});

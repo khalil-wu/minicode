@@ -2630,6 +2630,8 @@ export const embeddedBrowserClose = (conversationId: string, id: string) =>
   desktop()?.embeddedBrowser.close({ id, conversationId });
 export const embeddedBrowserCloseConversation = (conversationId: string) =>
   desktop()?.embeddedBrowser.closeConversation(conversationId);
+export const onEmbeddedBrowserTeardownRequest = (callback: (payload: BrowserTeardownRequestPayload) => void) =>
+  desktop()?.embeddedBrowser?.onTeardownRequest?.(callback);
 export const onEmbeddedBrowserEvent = (callback: (payload: EmbeddedBrowserState) => void) =>
   desktop()?.embeddedBrowser.onEvent(callback);
 

@@ -105,13 +105,6 @@ def test_tool_registry_freezes_workspace_and_config_snapshot(monkeypatch, tmp_pa
     assert task_tool._resolve_agent_settings() is config.agent
     assert task_tool._resolve_token_budget() is config.token_budget
     assert task_tool._schema_workspace_root == workspace.resolve()
-    legacy_registry = build_tool_registry(
-        ArtifactStore(storage_dir=tmp_path / "legacy-artifacts"),
-        workspace_root=workspace, config=config, include_legacy_tools=True,
-    )
-    assert legacy_registry.get_tool("fuzzy_search").workspace_root == workspace.resolve()
-    assert legacy_registry.get_tool("git_status")._workspace_root == workspace.resolve()
-    assert legacy_registry.get_tool("preview_server")._workspace_root == str(workspace.resolve())
 
 
 @pytest.mark.parametrize("version", ["v1", "v2"])

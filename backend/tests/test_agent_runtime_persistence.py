@@ -893,6 +893,7 @@ def test_runtime_review_unknown_owner_and_legacy_child_cannot_be_cleaned(tmp_pat
         pid=123, started_at=1, timeout_ms=1000, status="running",
         owner_task_id="review-owner", owner_pid=456, owner_start_time=10, process_start_time=20,
     )
+    persistence.get_tasks_dir("runtime-review", tmp_path, create=True)
     with patch.object(persistence.psutil, "Process", side_effect=psutil.AccessDenied(123)), \
          patch.object(persistence, "list_persisted_tasks", return_value=[task]), \
          patch.object(persistence, "save_task") as save, \

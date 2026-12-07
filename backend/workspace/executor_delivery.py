@@ -13,9 +13,12 @@ from backend.workspace.executor_service import executor_registration_id
 from backend.sandbox.policy import SandboxEnforcement
 from backend.services.git_settings_service import get_git_preferences
 from backend.workspace.delivery import (
+    delivery_sync_target,
+    parse_delivery_worktree_status,
     parse_stash_list_output,
     validate_git_commit_ref,
     validate_git_rebase_target,
+    validate_git_switch_target,
     validate_git_tag_name,
     validate_stash_ref,
 )
@@ -64,7 +67,7 @@ async def executor_delivery_status(service, *, include_github=True, programs=Non
     if code:
         return {"is_git_repo": False, "error": error, "registration_id": executor_registration_id(service.context),
             "preferences": get_git_preferences().model_dump(), **service.identity()}
-    branch, remotes, upstream, log, stashes, rebase_in_progress, cherry_pick_in_progress = await asyncio.gather(
+    branch, remotes, upstream, log, stashes, rebase_in_progress, cherry_pick_in_progress, worktree, merge = await asyncio.gather(
         _git(service, "branch", "--show-current"),
         _git(service, "remote"),
         _git(service, "rev-parse", "--abbrev-ref", "@{upstream}", allow_failure=True),
@@ -72,11 +75,21 @@ async def executor_delivery_status(service, *, include_github=True, programs=Non
         _git(service, "stash", "list", "--format=%gd%x09%gs", allow_failure=True),
         _executor_rebase_in_progress(service),
         _executor_cherry_pick_in_progress(service),
+        _git(service, "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"),
+        _git(service, "rev-parse", "--verify", "-q", "MERGE_HEAD", allow_failure=True),
     )
+    tracking_remote, tracking_branch = await asyncio.gather(
+        _git(service, "config", "--get", f"branch.{branch[0]}.remote", allow_failure=True),
+        _git(service, "config", "--get", f"branch.{branch[0]}.merge", allow_failure=True),
+    ) if branch[0] else (("", 1, ""), ("", 1, ""))
     result = {"is_git_repo": True, "repo_root": root, "branch": branch[0], "remotes": remotes[0].splitlines(),
         "upstream": upstream[0] if upstream[1] == 0 else "", "detached": not branch[0],
+        "upstream_remote": tracking_remote[0] if tracking_remote[1] == 0 else "",
+        "upstream_branch": tracking_branch[0].removeprefix("refs/heads/") if tracking_branch[1] == 0 else "",
+        **parse_delivery_worktree_status(worktree[0]),
         "rebase_in_progress": rebase_in_progress,
         "cherry_pick_in_progress": cherry_pick_in_progress,
+        "merge_in_progress": merge[1] == 0,
         "commits": [{"hash": row.split("\t", 1)[0], "subject": row.split("\t", 1)[1]} for row in log[0].splitlines()],
         "stashes": parse_stash_list_output(stashes[0]) if stashes[1] == 0 else [],
         "registration_id": executor_registration_id(service.context), "preferences": get_git_preferences().model_dump(), **service.identity()}
@@ -128,6 +141,7 @@ async def executor_delivery_action(service, request):
         raise HTTPException(409, "当前分支已经变化，请刷新后再操作。")
     worktree_mutating_actions = {
         "branch",
+        "switch",
         "commit",
         "stash_push",
         "stash_apply",
@@ -140,6 +154,9 @@ async def executor_delivery_action(service, request):
         "rebase_abort",
         "rebase_skip",
         "reset",
+        "pull",
+        "sync",
+        "merge_continue",
     }
     scope = await executor_git_write_scope(
         service,
@@ -149,9 +166,43 @@ async def executor_delivery_action(service, request):
         programs = {**programs, "__temp__": service.resolve(scope.cwd_uri).native}
     input_text = None
     if request.action == "branch":
-        await _git(service, "check-ref-format", "--branch", request.branch)
-        argv = [programs["git"], "switch", "-c", request.branch]
+        target = validate_git_switch_target(request.branch)
+        await _git(service, "check-ref-format", "--branch", target)
+        argv = [programs["git"], "switch", "-c", target]
+    elif request.action == "switch":
+        target = validate_git_switch_target(request.branch)
+        await _git(service, "check-ref-format", "--branch", target)
+        _, local_code, _ = await _git(service, "show-ref", "--verify", "--quiet", f"refs/heads/{target}", allow_failure=True)
+        argv = [programs["git"], "switch", "--", target]
+        if local_code != 0:
+            known_remotes = sorted(
+                (r for r in status.get("remotes", []) if isinstance(r, str) and r),
+                key=len,
+                reverse=True,
+            )
+            for remote_name in known_remotes:
+                prefix = f"{remote_name}/"
+                if not target.startswith(prefix):
+                    continue
+                local_branch = target[len(prefix):]
+                if not local_branch:
+                    continue
+                _, remote_code, _ = await _git(service, "show-ref", "--verify", "--quiet", f"refs/remotes/{target}", allow_failure=True)
+                if remote_code == 0:
+                    _, tracked_local_code, _ = await _git(service, "show-ref", "--verify", "--quiet", f"refs/heads/{local_branch}", allow_failure=True)
+                    if tracked_local_code == 0:
+                        argv = [programs["git"], "switch", "--", local_branch]
+                    else:
+                        argv = [programs["git"], "switch", "--track", "--", target]
+                    break
     elif request.action == "commit":
+        if request.stage_all:
+            if not request.message.strip() and not request.amend:
+                raise HTTPException(422, "请填写提交说明。")
+            if status.get("conflicts"):
+                raise HTTPException(409, "请先解决冲突再暂存并提交。")
+            await run_workbench_command(service, [programs["git"], "add", "--all"],
+                env=environment, shell_policy=policy, permission_scope=scope, programs=programs)
         if request.amend:
             if request.message.strip():
                 argv, input_text = [programs["git"], "commit", "--amend", "--file"], request.message
@@ -213,7 +264,27 @@ async def executor_delivery_action(service, request):
             "rebase_skip": "--skip",
         }[request.action]
         argv = [programs["git"], "-c", "core.editor=true", "rebase", flag]
-    elif request.action == "push":
+    elif request.action in {"pull", "sync"}:
+        remote, branch = delivery_sync_target(status)
+        pulled = await run_workbench_command(service,
+            [programs["git"], "pull", "--no-edit", "--", remote, branch],
+            env=environment, shell_policy=policy, permission_scope=scope, programs=programs)
+        output = pulled.stdout.strip()
+        if request.action == "sync":
+            require_workspace_registration(service, request.expected_registration_id)
+            current = await executor_delivery_status(service, include_github=False, programs=programs)
+            if current.get("branch") != request.expected_branch or delivery_sync_target(current) != (remote, branch):
+                raise HTTPException(409, "同步期间当前分支或上游已变化，请刷新后再操作。")
+            pushed = await run_workbench_command(service,
+                [programs["git"], "push", "--", remote, f"HEAD:refs/heads/{branch}"],
+                env=environment, shell_policy=policy, permission_scope=scope, programs=programs)
+            output = "\n".join(value for value in (output, pushed.stdout.strip()) if value)
+        return {"message": output, "url": "", **service.identity()}
+    elif request.action == "merge_continue":
+        if not status.get("merge_in_progress") or status.get("conflicts"):
+            raise HTTPException(409, "当前没有可继续的合并，请先解决冲突。")
+        argv = [programs["git"], "-c", "core.editor=true", "merge", "--continue"]
+    elif request.action in {"push", "publish"}:
         if not status["branch"] or request.remote not in status["remotes"]:
             raise HTTPException(422, "请选择当前仓库的远端，并切换到一个分支。")
         argv = [programs["git"], "push", *(["--force-with-lease"] if request.force_with_lease else []),

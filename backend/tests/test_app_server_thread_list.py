@@ -100,7 +100,7 @@ async def test_thread_list_default_archived_and_transitions(tmp_path: Path) -> N
         assert {row["id"] for row in explicit_null["data"]} == {t1, t3}
         assert {row["id"] for row in explicit_false["data"]} == {t1, t3}
         assert [row["id"] for row in explicit_true["data"]] == [t2]
-        assert explicit_true["data"][0]["archived"] is True
+        assert _repo.get_conversation(t2).archived is True
 
         await rpc.rpc("thread/unarchive", {"threadId": t2})
         after_unarchive_active = await rpc.rpc("thread/list", {})
@@ -350,7 +350,7 @@ async def test_thread_list_row_schema_for_desktop_search_rendering(tmp_path: Pat
         # Named thread
         named_row = by_id[named_id]
         assert named_row["name"] == "Release Audit"
-        assert named_row["title"] == "Release Audit"
+        assert "title" not in named_row
         assert isinstance(named_row["preview"], str)
         assert isinstance(named_row["createdAt"], int) and named_row["createdAt"] > 1_000_000_000
         assert isinstance(named_row["updatedAt"], int) and named_row["updatedAt"] > 1_000_000_000

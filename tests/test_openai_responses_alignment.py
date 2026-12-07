@@ -2060,6 +2060,7 @@ def test_installed_openai_response_stream_union_is_explicitly_classified() -> No
         "response.error",
         "response.metadata",
         "codex.response.metadata",
+        "codex.rate_limits",
         "responsesapi.websocket_timing",
     }
 

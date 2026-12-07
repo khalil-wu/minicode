@@ -22,7 +22,13 @@ import { isMacDesktop } from "../desktop/platform";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { getConnectionPresentation } from "./connectionPresentation";
-import { toggleAutomationsSidebar, useAutomationsPageState } from "../lib/automations-navigation";
+import { toggleAutomationsSidebar, useAutomationsPageState, useThreadAutomationEditors } from "../lib/automations-navigation";
+import { capabilityFeatureEnabled } from "../protocol/capabilities";
+import { mcpAppTabId, useMcpAppSurfaces } from "../chat/mcp-apps/app-surfaces";
+import { listOwnedSideChatThreads } from "../chat/openSideChat";
+import { hasFocusedInspectorRecord } from "../stores/inspector-slice";
+import { allowDebugMenu } from "../lib/desktop-debug";
+import { usePlanSidePanels } from "../lib/plan-side-panel";
 import { PanelVisibilityContext } from "./panelVisibility";
 import { setCodeMainChatVisible, type CodeMainChatVisibility } from "./code-main-chat";
 import { isCodeWorkbenchPage } from "./workbench-page";
@@ -133,11 +139,15 @@ const ChatModeShell = () => (
 
 const WorkbenchModeShell = ({
   mode,
+  floating,
+  bottomDock,
   titlebarActions,
   rightSidebarInline = false,
   onCodeChatVisibilityChange,
 }: {
   mode: "cowork" | "code";
+  floating?: boolean;
+  bottomDock?: ReactNode;
   titlebarActions?: HTMLDivElement | null;
   rightSidebarInline?: boolean;
   onCodeChatVisibilityChange?: (visibility: CodeMainChatVisibility) => void;
@@ -156,6 +166,8 @@ const WorkbenchModeShell = ({
         <MainSlots
           mode={mode === "cowork" ? "tabs" : workbenchLayout}
           forceChat={mode === "cowork"}
+          floating={floating}
+          bottomDock={bottomDock}
           titlebarActions={titlebarActions}
           rightSidebarInline={rightSidebarInline}
           onCodeChatVisibilityChange={onCodeChatVisibilityChange}
@@ -195,10 +207,11 @@ const NarrowSidebarDrawer = ({
         inset: 0,
         zIndex: "var(--z-drawer)",
         display: open ? "flex" : "none",
+        pointerEvents: open ? "auto" : "none",
         justifyContent: side === "left" ? "flex-start" : "flex-end",
         background: "var(--backdrop-subtle)",
         padding: 8,
-      } : { display: open ? "contents" : "none" }}
+      } : { display: open ? "contents" : "none", pointerEvents: open ? undefined : "none" }}
     >
       <div
         className={modal && open ? "mc-narrow-drawer-surface" : undefined}
@@ -274,6 +287,42 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
   const setRightPanelExpanded = useAppStore((s) => s.setRightPanelExpanded);
   const editorOpenRequestId = useAppStore((s) => s.activeEditorOpenRequestId);
   const rightStackTab = useAppStore((s) => s.rightStackTab);
+  const conversationId = useAppStore((s) => s.conversationId);
+  const mcpAppEntries = useMcpAppSurfaces((s) => s.entries);
+  const automationEditors = useThreadAutomationEditors();
+  const planSidePanels = usePlanSidePanels();
+  const storeRightTabRenderable = useAppStore((s) => {
+    const tab = s.rightStackTab;
+    if (tab === "sidechat") {
+      return s.sideChatOpen || listOwnedSideChatThreads(s, s.workingDirectory, s.conversationId ?? undefined).length > 0;
+    }
+    if (tab === "goal") {
+      return capabilityFeatureEnabled(s.runtimeCapabilities, "goals");
+    }
+    if (tab === "diagnostics") {
+      return allowDebugMenu();
+    }
+    if (tab === "inspector") {
+      return allowDebugMenu() || Boolean(s.inspectorFocus && hasFocusedInspectorRecord(s.inspectorFocus, s.inspectorEntries, s.messages, s.conversationId));
+    }
+    if (tab.startsWith("file:")) {
+      return s.workspaceFileTabs.some((fileTab) => fileTab.open && fileTab.pane === "right" && `file:${fileTab.id}` === tab);
+    }
+    return true;
+  });
+  const hasRenderableRightTab = (() => {
+    if (!storeRightTabRenderable) return false;
+    if (rightStackTab.startsWith("automation:")) {
+      return automationEditors.some((editor) => editor.open && editor.owner.id === conversationId && `automation:${editor.id}` === rightStackTab);
+    }
+    if (rightStackTab.startsWith("mcp-app:")) {
+      return mcpAppEntries.some((entry) => entry.scopeId === conversationId && entry.panelOpen && mcpAppTabId(entry.app.id) === rightStackTab);
+    }
+    if (rightStackTab.startsWith("plan:")) {
+      return planSidePanels.some((entry) => entry.open && (entry.conversationId ? Boolean(conversationId) && entry.conversationId === conversationId : !conversationId) && entry.tabId === rightStackTab);
+    }
+    return true;
+  })();
   const toggleLeftSidebar = useAppStore((s) => s.toggleLeftSidebar);
   const toggleRightPanel = useAppStore((s) => s.toggleRightPanel);
   const nativeTitlebar = isMacDesktop();
@@ -294,7 +343,12 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
   );
   const leftPanelAvailable = skillsMarketplaceOpen || appMode === "cowork" || (appMode === "code" && !codePanelMaximized);
   const rightPanelAvailable = !automationsOpen && !projectsOpen && !skillsMarketplaceOpen && (rightPanelExpanded || sideChatOpen || appMode !== "code" || !codePanelMaximized);
-  const expandedRight = rightPanelExpanded && rightPanelOpen && rightPanelAvailable;
+  const expandedRight = rightPanelExpanded && rightPanelOpen && rightPanelAvailable && hasRenderableRightTab;
+  useEffect(() => {
+    if (rightPanelExpanded && (!rightPanelOpen || !rightPanelAvailable || !hasRenderableRightTab)) {
+      setRightPanelExpanded(false);
+    }
+  }, [hasRenderableRightTab, rightPanelAvailable, rightPanelExpanded, rightPanelOpen, setRightPanelExpanded]);
   const rightSidebarInline = !compact && !expandedRight && rightPanelOpen && rightPanelAvailable;
   const [codeChatVisibility, setCodeChatVisibility] = useState<CodeMainChatVisibility>({ visible: false });
   const onCodeChatVisibilityChange = useCallback((next: CodeMainChatVisibility) => {
@@ -313,11 +367,37 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
   }, [desktopPreferences?.showBottomPanel]);
   const bottomPanelAllowed = showBottomPanel && (desktopPreferences?.showBottomPanel !== false);
   const bottomVisible = bottomPanelAllowed && !automationsOpen && !codePanelMaximized && !settingsOpen && !projectsOpen && !skillsMarketplaceOpen && !expandedRight;
+  const bottomDockNode = (
+    <div hidden={!bottomVisible} style={{ display: bottomVisible ? "contents" : "none" }}>
+      {(bottomDockVisited || bottomDockOpen) && (
+        <Suspense fallback={null}>
+          <LazyBottomDock visible={bottomVisible} />
+        </Suspense>
+      )}
+    </div>
+  );
+  const dockInsideCodeEditor = appMode === "code" && !expandedRight;
   const showConversationTitle = !automationsOpen && !settingsOpen && !projectsOpen && !skillsMarketplaceOpen && appMode !== "chat";
   const compactPageGutter = !codeIdeShell && !settingsOpen && !compact && leftPanelAvailable && !automationsOpen && !projectsOpen && leftSidebarWidth > 0;
   const [rightTabsTitlebar, setRightTabsTitlebar] = useState<HTMLDivElement | null>(null);
   const headerLeadingWidth = !compact && !codeIdeShell && leftPanelAvailable && !automationsOpen && !projectsOpen && !settingsOpen
     ? effectiveLeftSidebarWidth(leftSidebarWidth, shellWidth, LEFT_SIDEBAR_RAIL_MIN_WIDTH, { rightPanelOpen, rightPanelExpanded }) : 0;
+
+  useEffect(() => {
+    if (typeof document === "undefined" || typeof MutationObserver === "undefined") return;
+    const root = document.documentElement;
+    const syncThemeFromDom = () => {
+      const attr = root.getAttribute("data-theme");
+      if (attr !== "dark" && attr !== "light") return;
+      const state = useAppStore.getState();
+      if (state.resolvedTheme !== attr) {
+        state.setThemeMode(attr);
+      }
+    };
+    const observer = new MutationObserver(syncThemeFromDom);
+    observer.observe(root, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     if (!compact) setCompactPanel(null);
@@ -432,7 +512,7 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
         showConversationTitle={showConversationTitle}
         chatActionsRef={setTitlebarActions}
         rightTabsRef={nativeTitlebar ? setRightTabsTitlebar : undefined}
-        leftPanelControls={compact && !automationsOpen ? "left-sidebar-drawer" : undefined}
+        leftPanelControls={compact && !automationsOpen ? "left-sidebar-drawer" : codeIdeShell ? "workbench-code-explorer" : undefined}
         leftPanelAvailable={leftPanelControlsAvailable}
         leftPanelOpen={leftPanelIsOpen}
         rightPanelControls={appMode === "code" && !rightPanelOpen ? "workbench-main-chat"
@@ -458,18 +538,14 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
               <PanelVisibilityContext.Provider value={!settingsOpen && !automationsOpen && !skillsMarketplaceOpen && !projectsOpen}>
                 <div className="workbench-content" style={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", overflow: "hidden" }}>
                   {appMode === "chat" ? <ChatModeShell /> : <WorkbenchModeShell mode={appMode === "code" ? "code" : "cowork"}
+                    floating={expandedRight}
+                    bottomDock={dockInsideCodeEditor ? bottomDockNode : undefined}
                     rightSidebarInline={rightSidebarInline}
                     onCodeChatVisibilityChange={onCodeChatVisibilityChange}
                     titlebarActions={nativeTitlebar ? showConversationTitle ? titlebarActions : null : undefined} />}
                 </div>
               </PanelVisibilityContext.Provider>
-              <div hidden={!bottomVisible} style={{ display: bottomVisible ? "contents" : "none" }}>
-                {(bottomDockVisited || bottomDockOpen) && (
-                  <Suspense fallback={null}>
-                    <LazyBottomDock visible={bottomVisible} />
-                  </Suspense>
-                )}
-              </div>
+              {!dockInsideCodeEditor && bottomDockNode}
             </div>
             {projectsOpen && <Suspense fallback={null}><ProjectsPage /></Suspense>}
             <div hidden={!skillsMarketplaceOpen || projectsOpen} style={{ display: skillsMarketplaceOpen && !projectsOpen ? "flex" : "none", flex: 1, minWidth: 0 }}>
@@ -479,11 +555,11 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
             </div>
             <NarrowSidebarDrawer
               id="right-panel-drawer" label={tr("右侧面板")} side="right"
-              modal={compact && !expandedRight} open={!settingsOpen && rightPanelAvailable && (expandedRight || !compact || compactPanel === "right")}
+              modal={compact && !expandedRight} open={!settingsOpen && rightPanelAvailable && (expandedRight || (!compact && rightPanelOpen) || compactPanel === "right")}
               onClose={() => setCompactPanel(null)}
             >
-              <SidebarRight embedded={compact && !expandedRight} closeInTitlebar={nativeTitlebar}
-                titlebar={nativeTitlebar && !compact && !expandedRight ? rightTabsTitlebar : null}
+              <SidebarRight embedded={compact && !expandedRight} closeInTitlebar={nativeTitlebar && !codeIdeShell}
+                titlebar={nativeTitlebar && !codeIdeShell && !compact && !expandedRight ? rightTabsTitlebar : null}
                 visible={!settingsOpen && rightPanelAvailable && (expandedRight || (compact ? compactPanel === "right" : rightPanelOpen))} />
             </NarrowSidebarDrawer>
           </div>

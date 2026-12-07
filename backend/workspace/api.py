@@ -1878,6 +1878,8 @@ def create_workspace_router() -> APIRouter:
             ))
         )
 
+    from .commit_editor_api import register_commit_editor_routes
+    register_commit_editor_routes(router, _request_service)
     return router
 
 

@@ -83,7 +83,8 @@ def test_projectless_registry_exposes_mcp_resource_bridge_without_active_project
     registry = build_tool_registry(ArtifactStore(), workspace_root=None)
     names = set(registry.list_tools())
     assert not any(name.startswith("mcp__") for name in names)
-    assert {"list_mcp_resources", "read_mcp_resource", "read_terminal"} <= names
+    assert {"list_mcp_resources", "read_mcp_resource", "exec_command", "write_stdin"} <= names
+    assert "read_terminal" not in names
 
 
 def test_agent_message_uses_started_delta_completed_lifecycle(monkeypatch) -> None:

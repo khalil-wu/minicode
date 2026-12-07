@@ -63,10 +63,10 @@ def test_dedicated_memory_tools_replace_full_file_overwrite_protocol(tmp_path: P
         MemorySearchTool(memory),
     ]
     assert [tool.name for tool in tools] == [
-        "memory_add_ad_hoc_note",
-        "memory_list",
-        "memory_read",
-        "memory_search",
+        "memories.add_ad_hoc_note",
+        "memories.list",
+        "memories.read",
+        "memories.search",
     ]
     read_result = asyncio.run(tools[2].execute({"path": "MEMORY.md"}))
     assert json.loads(read_result.content)["content"] == "needle\n"

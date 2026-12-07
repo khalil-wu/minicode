@@ -1316,6 +1316,7 @@ def test_terminal_exec_confirm_mode_does_not_run_when_rejected(monkeypatch, tmp_
                         "response": {
                             "action": "reject",
                             "guidance": "not now",
+                            "request_digest": (approval.get("request_digest") or (approval.get("request") or {}).get("request_digest")),
                         },
                     },
                 },

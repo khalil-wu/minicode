@@ -15,7 +15,7 @@ export interface AppearanceCodeThemePickerProps {
   active?: boolean;
 }
 
-function CodeThemePreview({ id, label, variant, colors }: {
+export function CodeThemePreview({ id, label, variant, colors }: {
   id: CodeThemeId;
   label: string;
   variant: AppearanceVariant;

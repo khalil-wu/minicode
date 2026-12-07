@@ -144,6 +144,9 @@ export function SidebarSectionFrame({ label, collapsed, onToggle, actions, child
   sectionId?: string;
   dropTarget?: boolean;
 }) {
+  const { t } = useI18n();
+  const isRecentsSection = className.split(/\s+/).includes("mc-sidebar-recents");
+  // The same persisted collapsed flag owns rendering and keyboard navigation.
   const { mounted, element } = useProcessDisclosure(!collapsed, true);
   return <section
     aria-label={label}
@@ -161,7 +164,22 @@ export function SidebarSectionFrame({ label, collapsed, onToggle, actions, child
             fill="currentColor" stroke="currentColor" strokeWidth={0.6} />
         </svg>
       </button>
-      {!overlay && actions && <div className="mc-sidebar-section-actions">{actions}</div>}
+      {!overlay && (actions || isRecentsSection) && (
+        <div className="mc-sidebar-section-actions">
+          {actions}
+          {isRecentsSection && (
+            <button
+              type="button"
+              className="btn-ghost mc-icon-button"
+              aria-label={t("新聊天")}
+              title={t("新聊天")}
+              onClick={() => window.dispatchEvent(new Event("new-conversation"))}
+            >
+              <SquarePen size={15} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      )}
     </div>
     {!overlay && mounted && <div ref={element} className="mc-sidebar-section-body" aria-hidden={collapsed}>
       <div className="mc-sidebar-section-list">{children}</div>

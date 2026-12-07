@@ -145,10 +145,29 @@ def _resolve_path(
     candidate = (workspace_root / path) if (not path.is_absolute() and workspace_root) else path
     resolved = candidate.resolve()
 
+    from backend.attachments.materializer import (
+        is_conversation_upload_path,
+        is_conversation_upload_storage_path,
+    )
     from backend.services.goal_attachment_service import (
         is_goal_attachment_path,
         is_goal_attachment_storage_path,
     )
+
+    if is_conversation_upload_storage_path(resolved):
+        conv_id = str(getattr(context, "conversation_id", "") or "")
+        if (
+            (allow_tool_result_root or allow_declared_read_root or allow_workspace_escape)
+            and not candidate.expanduser().is_symlink()
+            and is_conversation_upload_path(
+                resolved,
+                conversation_id=conv_id,
+            )
+        ):
+            return resolved
+        raise PathTraversalError(
+            f"Conversation upload path requires matching conversation ownership: {path_str}"
+        )
 
     if is_goal_attachment_storage_path(resolved):
         conv_id = str(getattr(context, "conversation_id", "") or "")
@@ -189,6 +208,9 @@ def _resolve_path(
                     resolved,
                     conversation_id=conv_id,
                     workspace_root=ws_root,
+                ) or is_conversation_upload_path(
+                    resolved,
+                    conversation_id=conv_id,
                 ):
                     return resolved
             raise PathTraversalError(

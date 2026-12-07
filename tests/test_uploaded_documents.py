@@ -434,7 +434,8 @@ def test_ingested_pdf_attachment_reaches_context_as_native_document(monkeypatch)
             "file_name": "paper.pdf",
         }
     ]
-    assert "extracted text is available via read_artifact" in user_message.content
+    assert "original PDF is retained" in user_message.content
+    assert "read_artifact" not in user_message.content
 
 
 def test_pdf_reference_recovers_native_body_from_attachment_store(tmp_path) -> None:
@@ -609,6 +610,9 @@ def test_pdf_attachment_uses_text_fallback_for_openai_chat_wire_api(monkeypatch)
     )
     state = AgentState(user_message="summarize this pdf")
     state.attachments = [result.attachment.to_dict()]
+    attachments = AttachmentStore()
+    attachments.save(artifact_id=result.artifact_id, content=result.full_text,
+        native_data=result.attachment.data, metadata={"attachment": result.attachment.to_dict()})
     llm = OpenAIAdapter(
         settings=LLMSettings(
             api_key="test",
@@ -618,12 +622,15 @@ def test_pdf_attachment_uses_text_fallback_for_openai_chat_wire_api(monkeypatch)
         )
     )
 
-    messages = asyncio.run(ContextBuilder(llm=llm).build(state.user_message, state))
+    builder = ContextBuilder(llm=llm)
+    builder._attachment_store = attachments
+    messages = asyncio.run(builder.build(state.user_message, state))
     user_message = messages[-1]
 
     assert user_message.documents == []
     assert "active API format does not accept native PDF input" in user_message.content
-    assert "read_artifact" in user_message.content
+    assert "Extracted text" in user_message.content
+    assert "read_artifact" not in user_message.content
 
 
 def test_non_pdf_document_attachment_uses_parsed_artifact_not_native_payload() -> None:
@@ -634,13 +641,19 @@ def test_non_pdf_document_attachment_uses_parsed_artifact_not_native_payload() -
     )
     state = AgentState(user_message="summarize this")
     state.attachments = [result.attachment.to_dict()]
+    attachments = AttachmentStore()
+    attachments.save(artifact_id=result.artifact_id, content=result.full_text,
+        metadata={"attachment": result.attachment.to_dict()})
 
-    messages = asyncio.run(ContextBuilder().build(state.user_message, state))
+    builder = ContextBuilder()
+    builder._attachment_store = attachments
+    messages = asyncio.run(builder.build(state.user_message, state))
     user_message = messages[-1]
 
     assert user_message.images == []
     assert user_message.documents == []
-    assert "read_artifact" in user_message.content
+    assert "# Title\\n\\nbody text" in user_message.content
+    assert "read_artifact" not in user_message.content
 
 
 def test_read_artifact_accepts_uploaded_document_doc_id(monkeypatch) -> None:

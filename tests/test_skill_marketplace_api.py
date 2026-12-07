@@ -34,13 +34,14 @@ def _write_skill(root, name: str, description: str) -> None:
     )
 
 
-def test_skill_loader_discovers_minicode_project_and_user_locations(monkeypatch, tmp_path) -> None:
-    project_skills = tmp_path / ".minicode" / "skills"
+def test_skill_loader_discovers_native_project_and_user_locations(monkeypatch, tmp_path) -> None:
+    project_skills = tmp_path / ".agents" / "skills"
     user_home = tmp_path / "user-minicode"
     _write_skill(project_skills, "project-review", "project review description")
     _write_skill(user_home / "skills", "user-review", "user review description")
 
     monkeypatch.setenv("MINICODE_CONFIG_DIR", str(user_home))
+    monkeypatch.setattr("backend.workspace.trust.is_workspace_trusted", lambda root: Path(root).resolve() == tmp_path.resolve())
     loader = SkillLoader(project_root=tmp_path)
     loader.discover()
 
@@ -66,6 +67,7 @@ def test_skill_loader_discovers_managed_minicode_skills_before_user(
         lambda: managed_root,
     )
     monkeypatch.setenv("MINICODE_CONFIG_DIR", str(user_home))
+    monkeypatch.setattr("backend.workspace.trust.is_workspace_trusted", lambda root: Path(root).resolve() == tmp_path.resolve())
     loader = SkillLoader(project_root=tmp_path)
     loader.discover()
 
@@ -146,9 +148,10 @@ def test_skill_with_invalid_frontmatter_is_rejected(monkeypatch, tmp_path) -> No
 def test_duplicate_skill_name_requires_explicit_source_path(monkeypatch, tmp_path) -> None:
     user_home = tmp_path / "user-minicode"
     _write_skill(user_home / "skills", "same-name", "user skill")
-    _write_skill(tmp_path / ".minicode" / "skills", "same-name", "project skill")
+    _write_skill(tmp_path / ".agents" / "skills", "same-name", "project skill")
 
     monkeypatch.setenv("MINICODE_CONFIG_DIR", str(user_home))
+    monkeypatch.setattr("backend.workspace.trust.is_workspace_trusted", lambda root: Path(root).resolve() == tmp_path.resolve())
     loader = SkillLoader(project_root=tmp_path)
     loader.discover()
 
@@ -424,7 +427,7 @@ def test_marketplace_skill_validation_precedes_activation(monkeypatch, tmp_path)
     assert not (tmp_path / "skills" / "missing-manifest").exists()
 
 
-def test_extensions_marketplace_api_exposes_unified_payload(monkeypatch) -> None:
+def test_retired_extensions_marketplace_api_is_not_exposed(monkeypatch) -> None:
     async def fake_marketplace(installed_names=None, **_kwargs):
         return {
             "skills": [],
@@ -441,8 +444,4 @@ def test_extensions_marketplace_api_exposes_unified_payload(monkeypatch) -> None
     with TestClient(app) as client:
         response = client.get("/api/extensions/marketplace")
 
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["skills"] == []
-    assert payload["mcp"] == []
-    assert "source_status" in payload
+    assert response.status_code == 404

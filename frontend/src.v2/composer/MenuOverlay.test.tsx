@@ -62,7 +62,7 @@ describe("MenuOverlay mentions", () => {
   });
 
   it.each([
-    { kind: "slash" as const, filter: "/mcp", name: "/mcp", description: "Inspect MCP servers" },
+    { kind: "slash" as const, filter: "/mcp", name: "MCP", description: "显示 MCP 服务器状态" },
     { kind: "skill" as const, filter: "$writer", name: "Writer", description: "Write documents" },
     { kind: "mention" as const, filter: "@helper", name: "@helper", description: "Use helper tools" },
   ])("keeps the $kind title and ordinary description in one compact row without an invented Enter hint", async ({ kind, filter, name, description }) => {
@@ -89,12 +89,11 @@ describe("MenuOverlay mentions", () => {
       { name: "init", command: "init", label: "/init", type: "template", source: "builtin", description: "Initialize instructions" },
     ] });
     render(<MenuOverlay open kind="slash" filter="/" onSelect={onSelect} />);
-    const mcp = screen.getByRole("option", { name: /\/mcp MCP command/ });
-    const init = screen.getByRole("option", { name: /\/init Initialize instructions/ });
-    expect(mcp.querySelector(source === "builtin" ? '[data-source-icon="paperclip-light-16"]' : '[data-source-icon="document-text-light-16"]')).toBeTruthy();
-    expect(init.querySelector('[data-source-icon="document-light-16"]')).toBeTruthy();
+    const mcp = screen.getByRole("option", { name: source === "builtin" ? /MCP 显示 MCP 服务器状态/ : /\/mcp MCP command/ });
+    const init = screen.getByRole("option", { name: /初始化 创建包含 MiniCode 指令的 AGENTS.md 文件/ });
+    expect(mcp.querySelector(source === "builtin" ? '.lucide-plug-zap' : '[data-source-icon="document-text-light-16"]')).toBeTruthy();
+    expect(init.querySelector('[data-source-icon="document-text-light-16"]')).toBeTruthy();
     expect(mcp.querySelector(".lucide-command")).toBeNull();
-    expect(init.querySelector('[data-source-icon="document-text-light-16"]')).toBeNull();
     fireEvent.keyDown(document, { key: "Enter" });
     expect(onSelect).toHaveBeenCalledWith("/mcp");
   });
@@ -513,7 +512,7 @@ describe("MenuOverlay mentions", () => {
     expect(screen.getByText("技能")).toBeTruthy();
     expect(screen.getByRole("option", { name: /browser/ })).toBeTruthy();
     expect(screen.getByRole("option", { name: /openai-docs/ })).toBeTruthy();
-    expect(screen.queryByRole("option", { name: /cmd-29/ })).toBeNull();
+    expect(screen.getByRole("option", { name: /cmd-29/ })).toBeTruthy();
   });
 });
 
@@ -697,10 +696,10 @@ describe("composer native surfaces after the production stylesheet chain", () =>
       expect(getComputedStyle(menu).right).toBe("auto");
       expect(getComputedStyle(menu).minWidth).toBe("260px");
       expect(getComputedStyle(menu).maxWidth).toBe(`${window.innerWidth - 16}px`);
-      expect(getComputedStyle(menu).backdropFilter).toBe("blur(8px)");
+      expect(getComputedStyle(menu).backdropFilter).toBe("blur(16px)");
       expect(getComputedStyle(menu).borderTopWidth).toBe("0px");
-      expect(composerLength(menu, "border-radius")).toBe(20);
-      expect(composerLength(row, "border-radius")).toBe(15);
+      expect(composerLength(menu, "border-radius")).toBe(16);
+      expect(composerLength(row, "border-radius")).toBe(10);
       expect(composerLength(row, "font-size")).toBe(13);
       expect(composerLength(row, "line-height")).toBeCloseTo(13 * 1.25 / .875, 4);
       expect(getComputedStyle(row).padding).toBe("5px 8px");
@@ -794,20 +793,12 @@ describe("composer native surfaces after the production stylesheet chain", () =>
       expect(document.querySelectorAll(".composer-add-menu")).toHaveLength(1);
       expect(getComputedStyle(menu).position).toBe("relative");
       expect(getComputedStyle(menu.parentElement!).position).toBe("absolute");
-      expect(getComputedStyle(menu).boxShadow).toBe("none");
-      expect(getComputedStyle(menu).backdropFilter).toBe("none");
-      // JSDOM cannot expand a border shorthand that includes a custom color.
-      // Read the final matched CSSOM declaration; Chromium checks its geometry.
-      const borders = Array.from(style.sheet!.cssRules).flatMap(rule => {
-        const candidate = rule as CSSStyleRule;
-        if (!candidate.selectorText) return [];
-        const border = candidate.style.getPropertyValue("border");
-        if (!border) return [];
-        try { return menu.matches(candidate.selectorText) ? [border] : []; }
-        catch { return []; } // Browser pseudo-element rules cannot match this element.
-      });
-      expect(borders.at(-1)).toBe("1px solid var(--codex-border-default)");
-      expect(composerLength(menu, "border-radius")).toBe(20);
+      expect(getComputedStyle(menu).backdropFilter).toBe("blur(16px)");
+      expect(getComputedStyle(menu).boxShadow).toMatch(/0(?:px)? 8px 16px -4px/);
+      expect(["0px", "medium"]).toContain(getComputedStyle(menu).borderTopWidth);
+      expect(getComputedStyle(menu).borderTopStyle).toBe("none");
+      expect(getComputedStyle(menu).minWidth).toBe("220px");
+      expect(composerLength(menu, "border-radius")).toBe(16);
       expect(screen.queryByText("添加", { selector: ".composer-menu-section-label" })).toBeNull();
       const goal = screen.getByRole("menuitem", { name: /目标/ });
       const plan = screen.getByRole("menuitem", { name: /计划模式/ });
@@ -819,7 +810,7 @@ describe("composer native surfaces after the production stylesheet chain", () =>
       }
       expect(Number(getComputedStyle(goal).opacity)).toBe(.5);
       expect(Number(getComputedStyle(plan).opacity)).toBe(.75);
-      expect(composerLength(plan, "border-radius")).toBe(15);
+      expect(composerLength(plan, "border-radius")).toBe(10);
       fireEvent.mouseEnter(plan);
       expect(getComputedStyle(plan).opacity).toBe("1");
       expect(getComputedStyle(plan).background).toBe("var(--composer-ghost-hover)");
@@ -842,8 +833,8 @@ describe("composer native surfaces after the production stylesheet chain", () =>
       fireEvent.click(trigger);
       const menu = screen.getByRole("listbox", { name: "更改权限" });
       expect(getComputedStyle(picker).position).toBe(width <= 480 ? "static" : "relative");
-      expect(getComputedStyle(trigger).height).toBe("28px");
-      expect(screen.getAllByRole("option").map(option => option.getAttribute("aria-label"))).toEqual(["请求批准", "完全访问"]);
+      expect(getComputedStyle(trigger).height).toBe("26px");
+      expect(screen.getAllByRole("option").map(option => option.getAttribute("aria-label"))).toEqual(["请求批准", "帮我批准"]);
       expect(menu.textContent).toContain("编辑外部文件和使用互联网时始终询问");
       expect(composerComputedValue(menu, "min-width")).toBe(width <= 480 ? "0px" : "320px");
       fireEvent.keyDown(menu, { key: "Escape" });

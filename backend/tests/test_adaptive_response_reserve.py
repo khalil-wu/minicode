@@ -67,10 +67,8 @@ def test_explicit_reserve_is_preserved_on_model_switch(reserve):
 
 @pytest.mark.parametrize("settings, expected", [({}, 3_600), ({"response_reserve": None}, 3_600), ({"response_reserve": 0}, 0), ({"response_reserve": 2_048}, 2_048)])
 def test_config_projection_retains_auto_and_explicit_reserves(monkeypatch, settings, expected):
-    stack = SimpleNamespace(
-        effective_config=lambda: {"token_budget": {"total": 36_000, **settings}},
-        requirements=SimpleNamespace(feature_requirements={}),
-    )
+    from backend.config_layers import ConfigLayer, ConfigLayerSource, ConfigLayerStack
+    stack = ConfigLayerStack((ConfigLayer(ConfigLayerSource("user"), {"token_budget": {"total": 36_000, **settings}}),))
     monkeypatch.setattr(config_module, "load_config_layer_stack", lambda **_: stack)
     monkeypatch.setattr(config_module, "load_llm_settings", lambda _: LLMSettings(api_key=""))
     budget = config_module.load_config().token_budget

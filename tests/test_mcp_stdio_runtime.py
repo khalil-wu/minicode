@@ -18,7 +18,8 @@ def test_stdio_mcp_delegates_transport_and_session_lifecycle_to_official_sdk(mon
     captured: dict[str, object] = {}
 
     @asynccontextmanager
-    async def fake_stdio_client(parameters):
+    async def fake_stdio_client(parameters, **transport_kwargs):
+        captured["transport_kwargs"] = transport_kwargs
         captured["parameters"] = parameters
         yield object(), object()
 
@@ -58,13 +59,15 @@ def test_stdio_mcp_delegates_transport_and_session_lifecycle_to_official_sdk(mon
         assert client.server_capabilities.tools
         await client.close()
 
-    monkeypatch.setattr("backend.mcp.client.stdio_client", fake_stdio_client)
+    monkeypatch.setattr("backend.mcp.client.bounded_local_stdio_client", fake_stdio_client)
     monkeypatch.setattr("backend.mcp.client._LifecycleClientSession", _FakeSession)
     asyncio.run(run())
 
     parameters = captured["parameters"]
     assert parameters.command
     assert parameters.args == ["server.py"]
+    assert captured["transport_kwargs"]["max_line_bytes"] > 0
+    assert captured["transport_kwargs"]["sandbox_executable"].command == parameters.command
     assert captured["session_closed"] is True
 
 
@@ -76,7 +79,7 @@ def test_original_mcp_close_error_is_not_a_successful_transport_acknowledgement(
     close_order: list[str] = []
 
     @asynccontextmanager
-    async def controlled_transport(_parameters):
+    async def controlled_transport(_parameters, **_transport_kwargs):
         yield object(), object()
         if failure_phase == "transport":
             raise original
@@ -115,7 +118,7 @@ def test_original_mcp_close_error_is_not_a_successful_transport_acknowledgement(
         assert client._cleanup_completed_at is None
         assert client._lifecycle_task is not None and client._close_event is not None
 
-    monkeypatch.setattr("backend.mcp.client.stdio_client", controlled_transport)
+    monkeypatch.setattr("backend.mcp.client.bounded_local_stdio_client", controlled_transport)
     monkeypatch.setattr("backend.mcp.client._LifecycleClientSession", ControlledSession)
     asyncio.run(run())
 

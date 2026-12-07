@@ -124,6 +124,10 @@ export const useKeyboardShortcuts = () => {
         && (completedAction !== undefined ? completedAction === action
           : s.shortcutBindings[action].some(binding => matchesShortcut(e, binding) && shortcutBindingAllowedInContext(e, binding)));
       const editorFocused = isEditorTextFocused();
+      // Monaco owns Code's chord prefix and Delete Line.
+      if (!completedAction && s.appMode === "code" && editorFocused
+        && !(e.target instanceof Element && e.target.closest(".live-markdown-editor"))
+        && (matchesShortcut(e, "Mod+K") || matchesShortcut(e, "Mod+Shift+K"))) return;
       if (editorFocused && (match("saveFile") || match("saveAllFiles"))) {
         e.preventDefault();
         window.dispatchEvent(new Event(match("saveAllFiles") ? "editor:save-all" : "editor:save"));

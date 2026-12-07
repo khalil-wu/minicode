@@ -145,7 +145,7 @@ export type ShortcutActionId = typeof SHORTCUT_DEFINITIONS[number]["id"];
 export type ShortcutBindings = Record<ShortcutActionId, string[]>;
 
 /** Cursor/VS Code aligned editor-local AI shortcuts (code mode). */
-export const EDITOR_INLINE_AI_EDIT_SHORTCUT = "Mod+K";
+export const EDITOR_INLINE_AI_EDIT_SHORTCUT = "Mod+I";
 export const EDITOR_ASK_SELECTION_SHORTCUT = "Mod+Shift+K";
 
 const COMPOSER_SHORTCUT_EN_DESCRIPTIONS: Partial<Record<ShortcutActionId, string>> = {

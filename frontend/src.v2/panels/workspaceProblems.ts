@@ -1,9 +1,9 @@
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import type * as TS from 'typescript'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useAppStore } from '../stores'
 import { readWorkspaceFile } from '../protocol/workspace'
-import { normalizeWorkspacePath, workspaceFilePathsEqual, workspacePathWithin, workspaceRootsEqual } from '../lib/workspace-path'
+import { normalizeWorkspacePath, workspaceFilePathComparisonKey, workspaceFilePathsEqual, workspacePathWithin, workspaceRootsEqual } from '../lib/workspace-path'
 import { configureMiniCodeMonacoWorkers, editorModelUri, getWorkspaceTypeScriptWorker, loadMiniCodeLanguageServices } from './monacoLanguageServices'
 import { useWorkspaceModelIndex } from './useWorkspaceModelIndex'
 import { isDependencyIndexPath } from './workspaceModelIndex'
@@ -29,6 +29,111 @@ export interface WorkspaceProblemsState {
   phase: 'idle' | 'loading' | 'ready' | 'partial' | 'error'
   items: WorkspaceProblem[]
   issues: Array<{ path: string; message: string }>
+}
+
+export interface WorkspaceDiagnosticCount {
+  errors: number
+  warnings: number
+}
+
+export function aggregateWorkspaceDiagnosticCounts(
+  items: readonly WorkspaceProblem[],
+  workspaceRoot: string,
+): Map<string, WorkspaceDiagnosticCount> {
+  const counts = new Map<string, WorkspaceDiagnosticCount>()
+  if (!workspaceRoot || items.length === 0) return counts
+  const bump = (key: string, isError: boolean) => {
+    if (!key) return
+    const current = counts.get(key)
+    if (current) {
+      if (isError) current.errors += 1
+      else current.warnings += 1
+    } else {
+      counts.set(key, { errors: isError ? 1 : 0, warnings: isError ? 0 : 1 })
+    }
+  }
+  for (const item of items) {
+    if (item.severity !== 'error' && item.severity !== 'warning') continue
+    const isError = item.severity === 'error'
+    const key = workspaceFilePathComparisonKey(item.path, workspaceRoot)
+    if (!key) continue
+    bump(key, isError)
+    const parts = key.split('/')
+    for (let index = 1; index < parts.length; index += 1) {
+      bump(parts.slice(0, index).join('/'), isError)
+    }
+  }
+  return counts
+}
+
+const EMPTY_DIAGNOSTIC_COUNTS: ReadonlyMap<string, WorkspaceDiagnosticCount> = new Map()
+let latestDiagnosticCountsSnapshot: { workspaceRoot: string; counts: ReadonlyMap<string, WorkspaceDiagnosticCount> } = {
+  workspaceRoot: '',
+  counts: EMPTY_DIAGNOSTIC_COUNTS,
+}
+const diagnosticCountsListeners = new Set<() => void>()
+
+export function publishWorkspaceDiagnosticCounts(
+  workspaceRoot: string,
+  items: readonly WorkspaceProblem[],
+): ReadonlyMap<string, WorkspaceDiagnosticCount> {
+  const nextCounts = aggregateWorkspaceDiagnosticCounts(items, workspaceRoot)
+  latestDiagnosticCountsSnapshot = { workspaceRoot, counts: nextCounts }
+  diagnosticCountsListeners.forEach((listener) => listener())
+  return nextCounts
+}
+
+export function publishWorkspaceFileDiagnosticCounts(
+  workspaceRoot: string,
+  byFileKey: ReadonlyMap<string, WorkspaceDiagnosticCount>,
+): ReadonlyMap<string, WorkspaceDiagnosticCount> {
+  const nextCounts = new Map<string, WorkspaceDiagnosticCount>()
+  if (workspaceRoot && byFileKey.size > 0) {
+    const bump = (key: string, errors: number, warnings: number) => {
+      if (!key || (errors <= 0 && warnings <= 0)) return
+      const existing = nextCounts.get(key)
+      if (existing) {
+        existing.errors += errors
+        existing.warnings += warnings
+      } else {
+        nextCounts.set(key, { errors, warnings })
+      }
+    }
+    for (const [rawKey, entry] of byFileKey.entries()) {
+      const key = rawKey.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+      if (!key) continue
+      bump(key, entry.errors, entry.warnings)
+      const parts = key.split('/')
+      for (let index = 1; index < parts.length; index += 1) {
+        bump(parts.slice(0, index).join('/'), entry.errors, entry.warnings)
+      }
+    }
+  }
+  latestDiagnosticCountsSnapshot = { workspaceRoot, counts: nextCounts }
+  diagnosticCountsListeners.forEach((listener) => listener())
+  return nextCounts
+}
+
+export function getWorkspaceDiagnosticCounts(workspaceRoot: string): ReadonlyMap<string, WorkspaceDiagnosticCount> {
+  if (!workspaceRoot || !workspaceRootsEqual(latestDiagnosticCountsSnapshot.workspaceRoot, workspaceRoot)) {
+    return EMPTY_DIAGNOSTIC_COUNTS
+  }
+  return latestDiagnosticCountsSnapshot.counts
+}
+
+export function subscribeWorkspaceDiagnosticCounts(listener: () => void): () => void {
+  diagnosticCountsListeners.add(listener)
+  return () => {
+    diagnosticCountsListeners.delete(listener)
+  }
+}
+
+export function useWorkspaceDiagnosticCounts(workspaceRoot: string): ReadonlyMap<string, WorkspaceDiagnosticCount> {
+  return useSyncExternalStore(
+    subscribeWorkspaceDiagnosticCounts,
+    () => getWorkspaceDiagnosticCounts(workspaceRoot),
+    () => EMPTY_DIAGNOSTIC_COUNTS,
+  )
 }
 
 const flattenMessage = (message: string | TS.DiagnosticMessageChain): string => typeof message === 'string'
@@ -127,7 +232,15 @@ export function useWorkspaceProblems(workspaceRoot: string, visible: boolean) {
   const [scanEpoch, setScanEpoch] = useState(0)
   const [snapshot, setSnapshot] = useState<{ workspaceRoot: string; state: WorkspaceProblemsState }>({ workspaceRoot, state: { phase: 'idle', items: [], issues: [] } })
   const state = workspaceRootsEqual(snapshot.workspaceRoot, workspaceRoot) ? snapshot.state : { phase: visible && workspaceRoot ? 'loading' as const : 'idle' as const, items: [], issues: [] }
-  const setState = (next: WorkspaceProblemsState) => setSnapshot({ workspaceRoot, state: next })
+  const setState = (next: WorkspaceProblemsState) => {
+    setSnapshot({ workspaceRoot, state: next })
+    // Preserve last known workspace diagnostics when the Problems panel is hidden
+    // (phase === 'idle') or hits a transient error so FileTree & Editor tab badges
+    // stay visible instead of being wiped to zero.
+    if (next.phase === 'ready' || next.phase === 'partial') {
+      publishWorkspaceDiagnosticCounts(workspaceRoot, next.items)
+    }
+  }
   useEffect(() => {
     monacoRef.current = null
     initializationPhase.current = 'idle'

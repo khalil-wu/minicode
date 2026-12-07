@@ -28,9 +28,19 @@
 #root {
   font-family: var(--font-ui);
   font-size: var(--mc-font-body);
+  font-weight: var(--font-ui-weight, 430);
   font-synthesis: none;
   letter-spacing: 0;
   color: var(--text-primary);
+}
+
+/* Override Tailwind Preflight's #e5e7eb fallback border with zero extra specificity. */
+html :where(*, *::before, *::after) {
+  border-color: var(--color-border, var(--border-subtle));
+}
+
+.mc-editor-breadcrumbs {
+  border-color: var(--mc-code-border, var(--color-border, var(--border-subtle)));
 }
 
 html[data-pointer-cursors="false"] :where(button, a[href], [role="button"], [role="menuitem"], [role="option"], [role="radio"], [role="switch"], [role="tab"], label:has(input[type="checkbox"]), .cursor-pointer) {
@@ -199,8 +209,8 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 }
 
 .header-bar {
-  min-height: var(--height-toolbar-sm) !important;
-  height: var(--height-toolbar-sm) !important;
+  min-height: var(--app-shell-header-height, var(--height-toolbar-sm)) !important;
+  height: var(--app-shell-header-height, var(--height-toolbar-sm)) !important;
   padding-inline: var(--titlebar-padding-start, 6px) 8px !important;
   background: var(--native-titlebar-background, var(--native-shell-background, var(--desktop-shell-background))) !important;
   border-bottom: 0 !important;
@@ -387,8 +397,8 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 }
 
 .mc-sidebar-right[data-expanded="false"]:not([data-embedded="true"]) > .mc-sidebar-right-content {
-  border-top: 1px solid var(--border-subtle);
-  border-left: 1px solid var(--border-subtle);
+  border-top: 0.5px solid var(--color-border, var(--border-subtle));
+  border-left: 0.5px solid var(--color-border, var(--border-subtle));
 }
 .mc-sidebar-right[data-open="false"]:not([data-embedded="true"]) > .mc-sidebar-right-content {
   border-left-width: 0;
@@ -414,40 +424,44 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 .mc-sidebar-right-header {
   height: var(--chat-toolbar-height);
   min-height: var(--chat-toolbar-height) !important;
-  padding: 0 6px 0 8px !important;
-  border-bottom: 1px solid var(--border-subtle) !important;
+  padding: 0 8px !important;
+  border-bottom: 0.5px solid var(--color-border, var(--border-subtle)) !important;
   background: var(--surface-base) !important;
 }
 
 .mc-header-right-tabs > .mc-sidebar-right-header {
   position: relative;
-  height: var(--height-toolbar-sm);
-  min-height: var(--height-toolbar-sm) !important;
-  padding-inline: 8px 0 !important;
+  height: var(--app-shell-header-height, var(--height-toolbar-sm));
+  min-height: var(--app-shell-header-height, var(--height-toolbar-sm)) !important;
+  padding-inline: 8px 6px !important;
   overflow: hidden;
   border: 0 !important;
-  background: transparent !important;
+  background: var(--surface-base) !important;
   transition: width var(--transition-panel);
 }
 
 .mc-header-right-tabs > .mc-sidebar-right-header::before {
   content: "";
   position: absolute;
+  inset-block: 0;
   inset-inline-start: 0;
-  height: 16px;
-  border-inline-start: 1px solid var(--border-subtle);
+  border-inline-start: 0.5px solid var(--color-border, var(--border-subtle));
 }
 
 .mc-header-right-tabs > .mc-sidebar-right-header[data-collapsed] {
   padding-inline: 0 !important;
   visibility: hidden;
 }
-.mc-header-right-tabs .mc-sidebar-right-action { --mc-icon-button-size: 28px; }
+.mc-header-right-tabs .mc-sidebar-right-action {
+  --mc-icon-button-size: 28px;
+  border-radius: 999px !important;
+}
 
 .mc-sidebar-right-tab-frame {
   position: relative;
-  height: 32px !important;
-  border-radius: 10px !important;
+  height: 28px !important;
+  padding-inline: 2px;
+  border-radius: 999px !important;
   border-color: transparent !important;
   background: transparent !important;
   box-shadow: none !important;
@@ -457,7 +471,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   content: "";
   position: absolute;
   inset: 0;
-  border-radius: 8px;
+  border-radius: 999px;
   pointer-events: none;
   background: transparent;
 }
@@ -474,7 +488,62 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 
 [data-theme="light"] .mc-sidebar-right-tab-frame:hover::before,
 [data-theme="light"] .mc-sidebar-right-tab-frame[data-active="true"]::before {
-  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  background: rgba(26, 28, 31, 0.055);
+}
+
+/* Codex 26.1201 right-panel file & diff toolbar pill controls */
+.mc-sidebar-right .mc-file-browser-header {
+  min-height: 42px;
+  padding: 5px 10px;
+  border-bottom: 0.5px solid var(--color-border, var(--border-subtle));
+}
+
+.mc-sidebar-right .mc-file-viewer-toolbar {
+  gap: 5px;
+}
+
+.mc-sidebar-right .mc-file-viewer-toolbar > .mc-tip > button,
+.mc-sidebar-right .mc-file-browser-toolbar > .mc-tip > button {
+  min-width: 28px;
+  height: 28px;
+  padding: 0 7px;
+  border: 0.5px solid var(--color-border, var(--border-subtle));
+  border-radius: 999px;
+  background: var(--surface-base);
+  color: var(--text-secondary);
+}
+
+.mc-sidebar-right .mc-file-viewer-toolbar > .mc-tip > button:hover,
+.mc-sidebar-right .mc-file-browser-toolbar > .mc-tip > button:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.mc-sidebar-right .mc-file-viewer-change-nav,
+.mc-sidebar-right .mc-file-viewer-open {
+  min-height: 28px;
+  border: 0.5px solid var(--color-border, var(--border-subtle));
+  border-radius: 999px;
+  background: var(--surface-base);
+}
+
+.mc-sidebar-right .mc-file-viewer-open > .mc-tip > button {
+  min-height: 27px;
+  padding: 0 8px;
+  font-size: var(--text-xs);
+}
+
+.mc-sidebar-right .mc-file-viewer-path-segment:last-child button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 26px;
+  padding: 0 8px;
+  border-radius: 999px;
+  transition: background-color var(--transition-fast);
+}
+
+.mc-sidebar-right .mc-file-viewer-path-segment:last-child button:hover {
+  background: var(--surface-hover);
 }
 
 .mc-sidebar-browser-tab-host .mc-browser-tab[data-active="true"] {
@@ -578,27 +647,27 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 
 .assistant-cell-content,
 .user-cell-content,
-.thinking-cell,
 .md-prose {
-  font-family: var(--font-prose) !important;
-  font-size: var(--mc-font-reading) !important;
-  line-height: 1.625 !important;
-  letter-spacing: 0 !important;
+  font-family: var(--font-prose);
+  font-size: var(--mc-font-reading);
+  line-height: 1.625;
+  letter-spacing: 0;
 }
 
 .thinking-cell {
-  color: var(--text-primary);
+  font-family: var(--font-prose);
+  color: var(--text-secondary);
 }
 
 /* User bubble — neutral, theme-relative surface, visually separate from assistant prose. */
 .user-cell-bubble {
-  padding: 10px 16px !important;
-  border: 0 !important;
-  border-radius: calc(var(--spacing-1) * 5.5) !important;
+  padding: 10px 16px;
+  border: 0;
+  border-radius: calc(var(--spacing-1) * 5.5);
   corner-shape: var(--codex-corner-shape);
-  background: var(--message-user-bg) !important;
-  color: var(--text-primary) !important;
-  box-shadow: none !important;
+  background: var(--message-user-bg);
+  color: var(--text-primary);
+  box-shadow: none;
 }
 
 .agent-loop-work-area,
@@ -651,13 +720,14 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   border: 0;
   border-radius: var(--radius-composer);
   background: color-mix(in oklab, var(--composer-background, var(--surface-base)) 95%, transparent);
+  -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
   box-shadow: var(--composer-shadow);
 }
 
 #root .chat-pane .composer-container[data-layout-mode="code"] {
-  width: var(--chat-code-composer-width);
-  max-width: var(--chat-code-composer-width);
+  width: min(var(--mc-chat-width), calc(100% - 32px));
+  max-width: min(var(--mc-chat-width), calc(100% - 32px));
 }
 
 #root .chat-pane .composer-container:has(.composer-attachment-strip),
@@ -718,30 +788,30 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 }
 
 #root .composer-container::before {
-  content: none !important;
-  display: none !important;
+  content: none;
+  display: none;
 }
 
 #root .composer-container[data-command-mode="true"]:focus-within {
-  border-color: var(--border-focus) !important;
-  box-shadow: 0 0 0 2px var(--accent-soft) !important;
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 #root .composer-textarea {
   field-sizing: content;
-  min-height: 44px !important;
+  min-height: 44px;
   max-height: 260px;
-  padding: 0 !important;
-  border: 0 !important;
-  background: transparent !important;
-  color: var(--text-primary) !important;
+  padding: 4px 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
   caret-color: var(--color-codex-editor-cursor, var(--text-primary));
-  font-family: var(--font-prose) !important;
-  font-size: var(--mc-font-reading) !important;
-  font-weight: var(--font-ui-weight) !important;
-  line-height: 20px !important;
-  outline: none !important;
-  box-shadow: none !important;
+  font-family: var(--font-prose);
+  font-size: var(--mc-font-reading);
+  font-weight: var(--font-ui-weight);
+  line-height: 20px;
+  outline: none;
+  box-shadow: none;
 }
 
 .chat-pane-message-transition {
@@ -796,20 +866,20 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 
 #root .composer-textarea:focus,
 #root .composer-textarea:focus-visible {
-  border: 0 !important;
-  outline: none !important;
-  box-shadow: none !important;
+  border: 0;
+  outline: none;
+  box-shadow: none;
 }
 
 .composer-textarea::placeholder {
-  color: var(--text-muted) !important;
+  color: var(--text-muted);
   opacity: 1;
 }
 
 .composer-footer {
-  min-height: 28px !important;
-  border-top: 0 !important;
-  background: transparent !important;
+  min-height: 28px;
+  border-top: 0;
+  background: transparent;
 }
 
 .composer-model-select,
@@ -820,7 +890,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   border-radius: var(--mc-control-radius) !important;
   background: transparent !important;
   color: var(--text-secondary) !important;
-  box-shadow: none !important;
+  box-shadow: none;
 }
 
 .composer-attach-btn:hover,
@@ -831,26 +901,35 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   color: var(--text-primary) !important;
 }
 
+.composer-attach-btn:focus-visible,
+.composer-model-select:focus-visible,
+.composer-workspace-pill:focus-visible,
+.composer-send-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  box-shadow: var(--shadow-refined-focus);
+}
+
 .composer-send-btn {
-  width: 32px !important;
-  height: 32px !important;
-  min-width: 32px !important;
-  min-height: 32px !important;
-  border-radius: 50% !important;
-  background: var(--text-primary) !important;
-  color: var(--surface-base) !important;
-  box-shadow: none !important;
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  min-height: 32px;
+  border-radius: 50%;
+  background: var(--text-primary);
+  color: var(--surface-base);
+  box-shadow: none;
 }
 
 .composer-send-btn:hover:not(:disabled) {
   opacity: .9;
-  transform: none !important;
+  transform: none;
 }
 
 .composer-send-btn:disabled {
-  background: var(--workbench-active) !important;
-  color: var(--text-muted) !important;
-  opacity: 1 !important;
+  background: var(--workbench-active);
+  color: var(--text-muted);
+  opacity: 1;
 }
 
 .composer-menu-list .composer-menu-item:is([data-active="true"], :hover, :focus) {
@@ -872,6 +951,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   border: 0;
   border-radius: var(--radius-lg);
   background: var(--menu-background-color, color-mix(in oklab, var(--codex-surface-elevated-secondary) 90%, transparent));
+  -webkit-backdrop-filter: var(--menu-backdrop-filter, blur(8px));
   backdrop-filter: var(--menu-backdrop-filter, blur(8px));
   box-shadow: 0 0 0 .5px var(--codex-border-default), var(--codex-shadow-xl);
 }
@@ -889,13 +969,17 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   border-radius: var(--radius-md);
 }
 
-/* Shared desktop popup surface for menus and flyouts. */
+/* Shared desktop popup surface for menus and flyouts (Codex 26.1201 elevation). */
 .context-menu-surface {
   min-width: min(180px, calc(100vw - 16px));
   border: 0;
-  border-radius: var(--radius-lg);
-  background: var(--menu-surface);
-  box-shadow: var(--menu-shadow);
+  border-radius: 16px;
+  background: light-dark(rgba(255, 255, 255, 0.92), rgba(32, 34, 38, 0.92));
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  box-shadow:
+    0 0 0 0.5px light-dark(rgba(26, 28, 31, 0.08), rgba(255, 255, 255, 0.12)),
+    0 8px 16px -4px rgba(0, 0, 0, 0.12);
 }
 
 .context-menu-surface .mc-menu-item {
@@ -918,13 +1002,18 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   --composer-ghost-hover: var(--app-color-background-button-secondary-hover, rgb(from var(--codex-base-ink) r g b / .055));
 }
 
-.mc-dropdown-menu.composer-project-menu {
+.mc-dropdown-menu.composer-project-menu,
+.mc-dropdown-menu.composer-add-menu,
+.mc-dropdown-menu.composer-menu-list {
   border: 0;
-  border-radius: var(--radius-2xl);
-  background: color-mix(in oklab, var(--codex-surface-elevated-secondary) 90%, transparent);
+  border-radius: 16px;
+  background: light-dark(rgba(255, 255, 255, 0.92), rgba(32, 34, 38, 0.92));
   color: var(--text-primary);
-  box-shadow: 0 0 0 .5px var(--codex-border-default), var(--codex-shadow-xl);
-  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  box-shadow:
+    0 0 0 0.5px light-dark(rgba(26, 28, 31, 0.08), rgba(255, 255, 255, 0.12)),
+    0 8px 16px -4px rgba(0, 0, 0, 0.12);
   font-family: var(--font-ui);
   font-size: var(--text-sm);
   font-weight: var(--font-ui-weight);
@@ -934,16 +1023,6 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 .mc-dropdown-menu.composer-add-menu,
 .mc-dropdown-menu.composer-menu-list {
   padding: 4px;
-  border: 1px solid var(--codex-border-default);
-  border-radius: var(--radius-2xl);
-  background: var(--codex-surface-elevated-secondary);
-  color: var(--text-primary);
-  box-shadow: none;
-  backdrop-filter: none;
-  font-family: var(--font-ui);
-  font-size: var(--text-sm);
-  font-weight: var(--font-ui-weight);
-  line-height: calc(1.25 / .875);
 }
 
 .composer-add-menu > button {
@@ -966,9 +1045,9 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   .context-menu-surface:not(.mc-editor-menu-surface), .mc-dropdown-menu.composer-add-menu { border-radius: 20px; corner-shape: superellipse(1.5); }
   .context-menu-surface:not(.mc-editor-menu-surface) .mc-menu-item, .composer-add-menu > button { border-radius: 15px; corner-shape: superellipse(1.5); }
   .mc-dropdown-menu.composer-menu-list,
-  .mc-dropdown-menu.composer-project-menu { border-radius: calc(var(--radius-2xl) * var(--corner-radius-scale)); corner-shape: var(--codex-corner-shape); }
+  .mc-dropdown-menu.composer-project-menu { border-radius: var(--radius-2xl); corner-shape: var(--codex-corner-shape); }
   .composer-menu-list .composer-menu-item,
-  .composer-project-menu button { border-radius: calc(var(--radius-xl) * var(--corner-radius-scale)); corner-shape: var(--codex-corner-shape); }
+  .composer-project-menu button { border-radius: var(--radius-xl); corner-shape: var(--codex-corner-shape); }
 }
 @media (forced-colors: active) {
   .context-menu-surface .mc-menu-item, .composer-add-menu > button { outline-offset: 2px; outline: 2px solid transparent; }
@@ -1159,10 +1238,10 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace.set
 }
 
 .settings-center-main .provider-settings-detail {
-  border: 0 !important;
-  border-radius: 0 !important;
-  background: var(--surface-base) !important;
-  box-shadow: none !important;
+  border: 0;
+  border-radius: 0;
+  background: var(--surface-base);
+  box-shadow: none;
 }
 
 /* Workbench tools and overlays */
@@ -1394,10 +1473,10 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace.set
   flex: 0 0 auto;
   max-width: 48%;
   overflow: hidden;
-  padding: 0 !important;
-  border-radius: 0 !important;
-  background: transparent !important;
-  font-family: var(--font-ui) !important;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  font-family: var(--font-ui);
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1405,6 +1484,10 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace.set
 
 .command-palette-option {
   transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+html[data-reduced-motion="true"] {
+  --decorative-animation-play-state: paused;
 }
 
 html[data-reduced-motion="true"] *,
@@ -1422,11 +1505,16 @@ html[data-reduced-motion="true"] :where(
   .animate-ping,
   .animate-bounce,
   .thinking-mini-dot,
+  .mc-loading-indicator,
+  .mc-connection-status-spinner,
   .mc-select-trigger-loading,
   .mc-account-spin,
   .settings-spin,
+  .generated-image-loading-aura,
+  .assistant-image-placeholder-spinner,
   .process-shimmer[data-sweeping] > .process-shimmer-sweep,
-  .process-shimmer[data-sweeping] > .process-shimmer-sweep > .process-shimmer-highlight
+  .process-shimmer[data-sweeping] > .process-shimmer-sweep > .process-shimmer-highlight,
+  .cell-shimmer-sweep > span
 ) {
   animation: none !important;
 }
@@ -1584,9 +1672,24 @@ html[data-debug-disable-css-motion="true"] *::after {
   transition-property: none;
 }
 
+/* Sidebar approval status pill uses amber/warning (not green success). */
+.mc-session-status-pill[data-waiting-kind="approval"] {
+  background: color-mix(in oklab, var(--state-warning) 16%, transparent);
+  color: var(--state-warning);
+}
+
+/* Keep top toast notifications cleanly below header bars without colliding with status chrome. */
+.toast-container {
+  top: calc(var(--app-shell-header-height, var(--header-height)) + 12px);
+}
+
+body:has(.mc-connection-banner) .toast-container {
+  top: calc(var(--app-shell-header-height, var(--header-height)) + 48px);
+}
+
 html[data-debug-force-opaque-background="true"],
 html[data-debug-force-opaque-background="true"] body,
 html[data-debug-force-opaque-background="true"] #root {
-  background-color: var(--bg-primary, #121212);
+  background-color: var(--surface-base);
   opacity: 1;
 }

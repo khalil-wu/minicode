@@ -1023,7 +1023,6 @@ describe("SettingsCenter reasoning effort visibility", () => {
     useAppStore.setState({ conversationId: "draft-owner", workingDirectory: "C:/draft-project", isConnected: true });
     render(<SettingsCenter />);
     fireEvent.click(screen.getByRole("button", { name: "插件", exact: true }));
-    fireEvent.click(screen.getByRole("button", { name: "MCP 服务", exact: true }));
     fireEvent.click(screen.getByRole("button", { name: "添加", exact: true }));
     fireEvent.click(screen.getByRole("menuitem", { name: "添加 MCP 服务器" }));
     fireEvent.change(await screen.findByLabelText("服务名称"), { target: { value: "未保存的服务" } });
@@ -1312,7 +1311,8 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(within(navigation).queryByRole("button", { name: "MCP", exact: true })).toBeNull();
     expect(within(navigation).queryByRole("button", { name: "技能", exact: true })).toBeNull();
     fireEvent.click(within(navigation).getByRole("button", { name: "插件", exact: true }));
-    fireEvent.click(screen.getByRole("button", { name: "MCP 服务", exact: true }));
+    act(() => useAppStore.setState({ settingsTab: "connectors" }));
+    expect(screen.getByRole("button", { name: "MCP 服务", exact: true })).toBeTruthy();
     expect(screen.getByText("node_repl")).toBeTruthy();
     expect(screen.queryByText("7 个工具")).toBeNull();
     fireEvent.change(screen.getByRole("textbox", { name: "搜索 MCP 服务器" }), { target: { value: "node" } });
@@ -1323,7 +1323,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
   it("keeps MCP permanent and shows only counted installed extension types", async () => {
     skillsSettingsRequest.mockImplementation(async () => new Response(JSON.stringify({ skills: [{ name: "disabled-user", path: "C:/skills/user/SKILL.md", description: "User workflow", source_level: "user", enabled: false }], plugin_skills: [], available_skills: [], workspace_root: "" }), { status: 200 }));
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ plugins: [], marketplaces: [] }), { status: 200 })));
-    useAppStore.setState({ settingsTab: "plugins" });
+    useAppStore.setState({ settingsTab: "connectors" });
     render(<SettingsCenter />);
     const controls = screen.getByRole("group", { name: "能力" });
     await waitFor(() => expect(within(controls).getByRole("button", { name: "已安装技能" })).toBeTruthy());
@@ -3031,7 +3031,7 @@ it("waits for fresh inventory when returning after installing a plugin in the di
   vi.stubGlobal("fetch", fetchMock);
   useAppStore.setState({settingsOpen: true, settingsTab: "plugins"});
   render(<SettingsCenter />);
-  await waitFor(() => expect(useAppStore.getState().settingsTab).toBe("connectors"));
+  expect(useAppStore.getState().settingsTab).toBe("plugins");
   act(() => useAppStore.setState({settingsOpen: false}));
   installed = true;
   act(() => useAppStore.setState({settingsOpen: true, settingsTab: "plugins"}));
@@ -3039,7 +3039,7 @@ it("waits for fresh inventory when returning after installing a plugin in the di
   expect(useAppStore.getState().settingsTab).toBe("plugins");
   await act(async () => release(Response.json({plugins: [{id: "new@local", name: "new", path: "/plugins/new", enabled: true}]})));
   expect(useAppStore.getState().settingsTab).toBe("plugins");
-  expect(await screen.findByRole("button", {name: "已安装插件"})).toBeTruthy();
+  expect(await screen.findByText("new")).toBeTruthy();
   cleanup();
 });
 
@@ -3165,6 +3165,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       urlOpenTarget: "external-browser", localUrlOpenTarget: "in-app-browser", showFullUrl: false, annotationScreenshotsMode: "always",
     };
     pluginsFeature.enabled = true;
+    computerUseFixture.sessionId = null;
     computerUseFixture.data = null;
     appshotsNative.api = null;
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
@@ -3208,10 +3209,10 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       "general", "appearance", "notifications", "voice", "config", "personalization", "pets", "shortcuts",
     ]);
     expect(Array.from(groupNodes[1].querySelectorAll("button[data-settings-panel]")).map((b) => b.dataset.settingsPanel)).toEqual([
-      "import", "archived", "storage", "chronicle",
+      "import", "archived", "storage",
     ]);
     expect(Array.from(groupNodes[3].querySelectorAll("button[data-settings-panel]")).map((b) => b.dataset.settingsPanel)).toEqual([
-      "hooks", "connections", "codeReview", "workspaceGit", "advanced", "worktrees", "gateways", "debug",
+      "hooks", "connections", "codeReview", "workspaceGit", "advanced", "worktrees",
     ]);
 
     // GeneralTab no longer embeds Notification switches/selects
@@ -4085,6 +4086,7 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
     cleanup();
     desktopModeMock.mockReturnValue(true);
     pluginsFeature.enabled = true;
+    computerUseFixture.sessionId = null;
     computerUseFixture.data = null;
     appshotsNative.api = null;
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
@@ -4501,7 +4503,7 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
       expect(screen.getByTestId("gateways-restart-banner")).toBeTruthy();
 
       // Deleting currently active provider opens mandatory replacement dialog
-      fireEvent.click(screen.getByRole("button", { name: "删除 Google Cloud Vertex AI" }));
+      fireEvent.click(screen.getByRole("button", { name: "删除 Google Cloud (demo-gcp-42)" }));
       const replaceDialog = screen.getByRole("dialog", { name: "删除当前激活提供商" });
       expect(within(replaceDialog).getByRole("combobox", { name: "替代提供商" })).toBeTruthy();
       fireEvent.click(within(replaceDialog).getByRole("button", { name: "切换并删除" }));
@@ -4552,17 +4554,18 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
       expect(screen.getByRole("button", { name: /Amazon Bedrock Runtime/ })).toHaveProperty("disabled", true);
       expect(screen.getByRole("button", { name: "查看" })).toBeTruthy();
 
-      // W10FW7-07: Cold-opening SettingsCenter after publishSettingsDeepLink lands directly on gateways panel
+      // The legacy gateways deep link now opens the retained Models & Accounts page.
       const { openSettings, publishSettingsDeepLink } = await import("../lib/settings-navigation");
       act(() => {
         useAppStore.setState({ settingsOpen: false, settingsTab: "general" });
         publishSettingsDeepLink({ section: "general", subpath: "gateways" });
         openSettings("general");
       });
-      render(<SettingsCenter />);
-      await waitFor(() => {
-        expect(document.querySelector('section.settings-center-main[data-settings-panel="gateways"]')).toBeTruthy();
-      });
+      fetchLLMSettingsMock.mockResolvedValue({ provider: "custom", provider_profiles: {}, custom: { model: "fixture-model", base_url: "https://models.invalid/v1" } });
+      const linkedView = render(<SettingsCenter />);
+      await waitFor(() => expect(useAppStore.getState().modelsOpen).toBe(true));
+      expect(screen.getByRole("main", { name: "模型与账号" })).toBeTruthy();
+      linkedView.unmount();
     } finally {
       fetchSpy.mockRestore();
       useAppStore.setState({ isStreaming: false, conversationStreaming: {} });
@@ -4579,7 +4582,7 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
     const settingsCss = readFileSync(resolve(process.cwd(), "src.v2/overlays/SettingsCenter.css"), "utf8");
     const appearanceColorsCss = readFileSync(resolve(process.cwd(), "src.v2/overlays/AppearanceColors.css"), "utf8");
 
-    expect(settingsCss).toMatch(/\.settings-workspace\s+\.settings-search\s*\{[^}]*height:\s*32px;[^}]*gap:\s*8px;[^}]*padding:\s*0 12px;[^}]*border:\s*1px solid var\(--app-color-border-heavy,[^;]+;[^}]*background:\s*transparent;/s);
+    expect(settingsCss).toMatch(/\.settings-workspace\s+\.settings-search,\s*\.settings-workspace-search\s*\{[^}]*height:\s*32px;[^}]*gap:\s*8px;[^}]*padding:\s*0 12px;[^}]*border:\s*1px solid var\(--app-color-border-heavy,[^;]+;[^}]*background:\s*transparent;/s);
     expect(settingsCss).not.toMatch(/\.settings-workspace\s+\.settings-search:focus-within|\.settings-workspace\s+\.settings-search:has\(input/);
     expect(settingsCss).toMatch(/\.settings-workspace:not\(\.models-accounts-workspace\)\s*>\s*\.settings-center-main\s*>\s*\.settings-center-content\s*\{[^}]*width:\s*min\(48rem,\s*100%\);[^}]*padding:\s*var\(--padding-panel\);/s);
     expect(settingsCss).toMatch(/\.settings-workspace:not\(\.models-accounts-workspace\)\s*>\s*\.settings-center-main\s*>\s*\.settings-page-header\s*\{[^}]*padding-top:\s*16px;[^}]*margin-bottom:\s*8px;/s);
@@ -4619,8 +4622,8 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
       fireEvent.click(screen.getByTestId("settings-cross-host-open-window"));
       await waitFor(() => expect(connectionsOpenMock).toHaveBeenCalledWith("ssh-prod"));
 
-      // Clicking gateways sidebar tab on mismatched host also shows cross-host guard (0 local /api/llm/settings fetch)
-      fireEvent.click(screen.getByRole("button", { name: "模型提供商与网关" }));
+      // A second window-owned settings destination keeps the same remote guard.
+      fireEvent.click(screen.getByRole("button", { name: "语音", exact: true }));
       expect(await screen.findByTestId("settings-cross-host-guard")).toBeTruthy();
       expect(fetchSpy.mock.calls.some(([input]) => String(input).includes("/api/llm/settings"))).toBe(false);
 

@@ -87,7 +87,7 @@ def test_source_explorer_is_not_a_private_read_only_prompt():
     assert normalize_agent_type(None) == "default"
     assert build_subagent_prompt("explorer", "Find the entry point") == "Find the entry point"
     assert build_subagent_prompt("worker", "Change one file") == "Change one file"
-    assert "READ-ONLY" in build_subagent_prompt("explore", "Legacy investigation")
+    assert build_subagent_prompt("explore", "Legacy investigation") == "Legacy investigation"
     role = SourceAgentRole("worker", "Configured worker", overrides={"model": "locked", "model_reasoning_effort": "high"})
     guidance = agent_type_description(["worker"], get_custom_agent=lambda name: role)
     assert "Configured worker" in guidance and "locked" in guidance and "cannot be changed" in guidance
@@ -211,14 +211,16 @@ def test_role_skills_filter_child_snapshot_and_refresh_without_changing_parent(t
         (directory / "SKILL.md").write_text(f'---\nname: {name}\ndescription: {name} skill\n---\nInstructions\n', encoding="utf-8")
         roots.append((level, directory))
     monkeypatch.setattr(SkillLoader, "_search_dirs", lambda self: roots)
+    def fixture_names(catalog):
+        return {meta.name for meta in catalog.list_metas() if meta.source_path.parent in {root for _, root in roots}}
     manager = SkillManager(SkillLoader(tmp_path))
     manager.discover()
     child = manager.snapshot(tmp_path, role_config={"bundled": {"enabled": False}, "config": [{"path": str(tmp_path / "disabled"), "enabled": False}]})
-    assert {meta.name for meta in child.list_metas()} == {"keep"}
-    assert {meta.name for meta in manager.list_metas()} == {"disabled", "keep", "bundled"}
-    assert {meta.name for meta in child.snapshot(tmp_path).list_metas()} == {"keep"}
+    assert fixture_names(child) == {"keep"}
+    assert fixture_names(manager) == {"disabled", "keep", "bundled"}
+    assert fixture_names(child.snapshot(tmp_path)) == {"keep"}
     named = manager.snapshot(tmp_path, role_config={"config": [{"name": "keep", "enabled": False}]})
-    assert {meta.name for meta in named.list_metas()} == {"disabled", "bundled"}
+    assert fixture_names(named) == {"disabled", "bundled"}
     builder = ContextBuilder(skill_manager=child, workspace_root=tmp_path, developer_instructions="Specific role instructions", include_skill_instructions=False)
     messages = builder._render_prompt_messages(AgentState(user_message="Hello"), tmp_path)
     assert messages[1].role == "developer" and messages[1].content == "Specific role instructions"
@@ -251,12 +253,11 @@ def test_legacy_markdown_named_worker_does_not_replace_source_builtin(tmp_path, 
     assert "Old instructions" in build_subagent_prompt("legacy:worker", "Implement", get_custom_agent=names.get)
 
 
-@pytest.mark.parametrize("restricted", [False, True])
-def test_execution_catalog_uses_captured_requirements_without_reloading_host_config(tmp_path, monkeypatch, restricted):
+@pytest.mark.parametrize("trusted", [False, True])
+def test_execution_catalog_uses_captured_trust_without_reloading_host_config(tmp_path, monkeypatch, trusted):
     from unittest.mock import Mock
     from backend.agents import loader
     from backend.agents.source_roles import discover_execution_agents
-    from backend.config_requirements import ConfigRequirements
 
     workspace = tmp_path / "workspace"
     project_agents = workspace / ".minicode" / "agents"
@@ -269,17 +270,17 @@ def test_execution_catalog_uses_captured_requirements_without_reloading_host_con
     monkeypatch.setenv("MINICODE_CONFIG_DIR", str(tmp_path / "user"))
     config = role_stack(tmp_path / "config", {})
     config = replace(config, config_layer_stack=replace(config.config_layer_stack,
-        requirements=ConfigRequirements(raw={"strict_plugin_only_customization": ["agents"] if restricted else []})))
+        project_trusted=trusted))
     reload = Mock(side_effect=AssertionError("An admitted catalog already owns its config"))
     monkeypatch.setattr("backend.config.load_config_layer_stack", reload)
     names = discover_execution_agents(workspace, config=config)
     reload.assert_not_called()
-    assert ("custom" in names) is not restricted
+    assert ("custom" in names) is trusted
     assert "admin" in names
     # A later admitted configuration can narrow the same on-disk catalog.
-    restrictive = replace(config, config_layer_stack=replace(config.config_layer_stack,
-        requirements=ConfigRequirements(raw={"strict_plugin_only_customization": ["agents"]})))
-    assert "custom" not in discover_execution_agents(workspace, config=restrictive)
+    untrusted = replace(config, config_layer_stack=replace(config.config_layer_stack,
+        project_trusted=False))
+    assert "custom" not in discover_execution_agents(workspace, config=untrusted)
 
 
 @pytest.mark.asyncio

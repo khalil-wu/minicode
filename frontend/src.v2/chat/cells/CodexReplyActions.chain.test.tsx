@@ -31,46 +31,60 @@ const settle = async (command: ClientCommand, level = "success") => act(async ()
     conversation_id: "owner", level, message: level === "error" ? "Actual fork failure" : "", data: { parent_conversation_id: "owner", branch_conversation_id: "real-branch" } });
 });
 
-describe("actual Codex Ax reply actions", () => {
-  it("offers Copy, Quote, Regenerate, and Fork on a settled work reply and retains literal clipboard contents", async () => {
-    const { container } = view();
-    expect(container.querySelectorAll(".assistant-cell-action-buttons button")).toHaveLength(4);
-    expect(screen.getByRole("button", { name: "引用回复" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "重新生成" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "从此处分支" })).toBeTruthy();
+const openActions = () => {
+  fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+  return screen.getByRole("menuitem", { name: "从此处分支" }) as HTMLButtonElement;
+};
+
+describe("Codex reply actions", () => {
+  it("copies the answer and keeps only native work actions in the overflow menu", async () => {
+    view();
+    expect(screen.getAllByRole("button")).toHaveLength(2);
     fireEvent.click(screen.getByRole("button", { name: "复制回复" }));
     await waitFor(() => expect(mocks.clipboard).toHaveBeenCalledWith("Literal answer"));
     expect(await screen.findByRole("button", { name: "已复制" })).toBeTruthy();
-    expect(container.querySelector('.assistant-cell-action-buttons button [data-reply-action-icon="copied"]')).toBeTruthy();
+    openActions();
+    expect(screen.getAllByRole("menuitem")).toHaveLength(1);
+    expect(screen.queryByRole("menuitem", { name: "重新生成" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "引用回复" })).toBeNull();
   });
 
-  it("keeps the fork disabled until the actual semantic result, independent of transport receipt", async () => {
-    const { container } = view(); const fork = screen.getByRole("button", { name: "从此处分支" });
-    fireEvent.click(fork); fireEvent.click(fork);
+  it("keeps the fork disabled until its semantic result, independent of transport receipt", async () => {
+    view();
+    fireEvent.click(openActions());
     expect(commands).toHaveLength(1);
     expect(commands[0]).toMatchObject({ type: "context.fork", conversation_id: "owner", workspace_root: "C:/project", message_id: "answer", create_branch: true, activate: true });
-    expect((fork as HTMLButtonElement).disabled).toBe(true); expect(fork.getAttribute("aria-busy")).toBe("true");
-    expect(container.querySelector('[data-source-icon="loading-indicator-24"]')).toBeTruthy();
+    const pending = openActions();
+    expect(pending.disabled).toBe(true);
+    fireEvent.click(pending);
+    expect(commands).toHaveLength(1);
     act(() => notifyClientCommandReceived(commands[0].client_command_id!));
-    expect((fork as HTMLButtonElement).disabled).toBe(true);
+    expect(pending.disabled).toBe(true);
     await settle(commands[0]);
-    expect((fork as HTMLButtonElement).disabled).toBe(false); expect(fork.getAttribute("aria-busy")).toBeNull();
+    expect(screen.getByRole("menuitem", { name: "从此处分支" }).getAttribute("disabled")).toBeNull();
   });
 
-  it("reports the real failed fork and allows a new request without claiming a branch was created", async () => {
-    view(); const fork = screen.getByRole("button", { name: "从此处分支" }); fireEvent.click(fork);
+  it("reports a failed fork and permits retry without claiming a branch was created", async () => {
+    view(); fireEvent.click(openActions());
     await settle(commands[0], "error");
     expect(mocks.toast).toHaveBeenCalledWith("Actual fork failure", "error");
     expect(useAppStore.getState().conversationId).toBe("owner");
-    expect((fork as HTMLButtonElement).disabled).toBe(false);
-    fireEvent.click(fork); expect(commands).toHaveLength(2);
+    const retry = openActions();
+    expect(retry.disabled).toBe(false);
+    fireEvent.click(retry); expect(commands).toHaveLength(2);
     expect(commands[1].client_command_id).not.toBe(commands[0].client_command_id);
     await settle(commands[1]);
   });
 
-  it("retains the separate legacy chat actions while the Codex work row remains concise", () => {
-    useAppStore.setState({ appMode: "chat" }); view();
-    expect(screen.getByRole("button", { name: "引用回复" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "重新生成" })).toBeTruthy();
+  it("offers the existing chat retry and quotation actions only in chat mode", () => {
+    useAppStore.setState({ appMode: "chat" }); view(); openActions();
+    expect(screen.getByRole("menuitem", { name: "引用回复" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "重新生成" })).toBeTruthy();
+  });
+
+  it("does not render an empty overflow trigger for a readonly answer", () => {
+    useAppStore.setState({ conversationId: "other" }); view();
+    expect(screen.getByRole("button", { name: "复制回复" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "更多操作" })).toBeNull();
   });
 });

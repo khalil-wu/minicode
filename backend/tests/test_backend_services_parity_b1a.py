@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -160,6 +162,59 @@ def test_svc001_bundled_compile_latex_script_enforces_sandbox(tmp_path: Path):
     assert token not in (proc.stdout + proc.stderr + log_text)
 
 
+@pytest.mark.skipif(sys.platform == "win32" or not _has_pdflatex(), reason="Host POSIX TeX tools required")
+def test_bundled_bibliography_pass_keeps_workspace_sandbox(tmp_path: Path):
+    script = Path(__file__).resolve().parents[1] / "plugins" / "bundled" / "latex" / "scripts" / "compile_latex.py"
+    spec = importlib.util.spec_from_file_location("bundled_compile_latex", script)
+    assert spec is not None and spec.loader is not None
+    compiler = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(compiler)
+    detection = compiler.detect_texlive()
+    bibtex = shutil.which("bibtex", path=detection["searchPath"])
+    if not bibtex:
+        pytest.skip("Host bibtex not installed")
+    detection["commands"]["latexmk"]["path"] = None
+    workspace = tmp_path / "workspace"
+    out_dir = workspace / "out"
+    out_dir.mkdir(parents=True)
+    tools_dir = tmp_path / "tools"
+    tools_dir.mkdir()
+    private_dir = tmp_path / "private"
+    private_dir.mkdir()
+    canary = private_dir / "outside-secret.txt"
+    canary.write_text("BIBLIOGRAPHY_OUTSIDE_CANARY", encoding="utf-8")
+    probe = out_dir / "sandbox-probe"
+    wrapper = tools_dir / "bibtex"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        f"if /bin/cat {shlex.quote(str(canary))} > {shlex.quote(str(probe))} 2>/dev/null; "
+        f"then :; else echo denied > {shlex.quote(str(probe))}; fi\n"
+        f'exec {shlex.quote(bibtex)} "$@"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    detection["searchPath"] = str(tools_dir) + os.pathsep + detection["searchPath"]
+    tex = workspace / "paper.tex"
+    tex.write_text(
+        "\\documentclass{article}\n"
+        "\\begin{document}\\cite{sample}\\bibliographystyle{plain}"
+        "\\bibliography{refs}\\end{document}\n", encoding="utf-8",
+    )
+    (workspace / "refs.bib").write_text(
+        "@book{sample,author={Example Author},title={Actual Bibliography},year={2026}}\n",
+        encoding="utf-8",
+    )
+    result = compiler.add_texlive_attempt(
+        attempts=[], detection=detection, engine="pdflatex", output_directory=out_dir,
+        pdf_path=out_dir / "paper.pdf", root_file=tex, workspace_root=workspace,
+    )
+    assert result is not None, "The real bibliography document must compile successfully"
+    assert result["passes"] >= 2
+    assert (out_dir / "paper.pdf").is_file()
+    assert "Actual Bibliography" in (out_dir / "paper.bbl").read_text(encoding="utf-8")
+    assert probe.read_text(encoding="utf-8").strip() == "denied"
+
+
 @pytest.mark.asyncio
 @pytest.mark.skipif(not _has_pdflatex(), reason="Host pdflatex not installed")
 async def test_svc002_latex_multipass_resolves_cross_references_and_rejects_stale_pdf(tmp_path: Path, monkeypatch):
@@ -205,6 +260,9 @@ async def test_svc002_latex_multipass_resolves_cross_references_and_rejects_stal
     assert "There were undefined references" not in res_direct["log"]
 
     # 3. App-tool entry (`compile_latex_document`) uses the same multi-pass sandboxed compiler
+    from backend.workspace import trust
+    monkeypatch.setattr(trust, "TRUSTED_WORKSPACES_FILE", tmp_path / "trusted-workspaces.json")
+    trust.trust_created_task_directory(workspace)
     app_res = await execute_codex_app_tool(
         "compile_latex_document",
         {"filePath": "refs.tex", "workspaceRoot": str(workspace)},

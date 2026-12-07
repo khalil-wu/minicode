@@ -30,6 +30,7 @@ async def test_untrusted_workspace_dir_is_rejected_by_guidelines_route(monkeypat
 
 @pytest.mark.asyncio
 async def test_trusted_workspace_root_still_lists_agents(monkeypatch, tmp_path):
+    monkeypatch.setenv("MINICODE_FEATURE_AGENT_EDITOR", "1")
     monkeypatch.setattr("backend.workspace.trust.is_workspace_trusted", lambda _root: True)
     payload = await routes_agents.list_agents_api(Response(), workspace_root=str(tmp_path))
     assert isinstance(payload["agents"], list) and payload["model_catalog"] == []

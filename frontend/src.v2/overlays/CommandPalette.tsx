@@ -1,4 +1,8 @@
 import { useI18n } from "../i18n";
+import { Check, ChevronRight, Moon, Sun } from "../lib/icons";
+import { codeThemesForVariant } from "../lib/code-themes";
+import { defaultAppearanceColors, effectiveAppearanceColors } from "../lib/appearance-colors";
+import { CodeThemePreview } from "./AppearanceCodeThemePicker";
 import { Fragment, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { useAppStore } from "../stores";
 import { sendClientCommand } from "../protocol/ws-outbox";
@@ -96,6 +100,10 @@ interface PaletteAction {
   preview?: string;
   keywords?: string;
   codeOnly?: boolean;
+  keepOpen?: boolean;
+  leading?: ReactNode;
+  trailing?: ReactNode;
+  groupLabel?: string | false;
   group: "最近会话" | "导航" | "工作区" | "命令";
   run: () => void | Promise<void>;
 }
@@ -213,7 +221,12 @@ const CommandPaletteActions = ({
   const appMode = useAppStore((s) => s.appMode);
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const activeTabPath = useAppStore((s) => s.activeTabPath);
-  const themeMode = useAppStore((s) => s.themeMode);
+  const themeVariant = useAppStore((s) => s.resolvedTheme);
+  const appearanceThemes = useAppStore((s) => s.appearanceThemes);
+  const setCodeThemeId = useAppStore((s) => s.setCodeThemeId);
+  const themeChoices = codeThemesForVariant(themeVariant);
+  const currentThemeId = appearanceThemes[themeVariant]?.codeThemeId ?? "codex";
+  const currentTheme = themeChoices.find(theme => theme.id === currentThemeId) ?? themeChoices.find(theme => theme.id === "codex")!;
   const shortcuts = useAppStore((s) => s.shortcutBindings);
   const primaryNumberShortcutTarget = useAppStore((s) => s.primaryNumberShortcutTarget);
   const queueHistory = useSyncExternalStore(subscribeQueuedMessageHistory, queuedMessageHistorySnapshot);
@@ -237,7 +250,9 @@ const CommandPaletteActions = ({
   const globalSearchEnabled = capabilityFeatureEnabled(runtimeCapabilities, "global_search", true);
   const agentEditorEnabled = capabilityFeatureEnabled(runtimeCapabilities, "agent_editor", true);
   const [query, setQuery] = useState("");
+  const [themePage, setThemePage] = useState(false);
   const [paletteScope, setPaletteScope] = useState<CommandPaletteScope>("all");
+  const themePageActive = themePage && (paletteScope === "all" || paletteScope === "actions");
   const [recentSearches, setRecentSearches] = useState<string[]>(() => readRecentSearches());
   const [fileMask, setFileMask] = useState("");
   const [maskHistory, setMaskHistory] = useState<string[]>(() => readFileMaskHistory());
@@ -344,10 +359,17 @@ const CommandPaletteActions = ({
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const paneFocusRef = useRef<{ kind: "chat" | "editor"; slotId: string; scope: string } | null>(null);
   const pendingEditorCommandRef = useRef<{ scope: string; workspaceRoot: string; path: string; commandId: string; slotId: string | null } | null>(null);
-  const bodySearch = useConversationSearch({ query, enabled: commandPaletteOpen && globalSearchEnabled, includeCrossHost: true });
+  const bodySearch = useConversationSearch({ query, enabled: commandPaletteOpen && globalSearchEnabled && !themePageActive, includeCrossHost: true });
   // Closing the palette never dismisses a pending approval; the approval lives
   // in the composer. Esc and outside clicks must return to it.
   const closePaletteIfIdle = () => {
+    if (themePageActive) {
+      setThemePage(false);
+      setQuery("");
+      setActiveIdx(0);
+      inputRef.current?.focus();
+      return;
+    }
     toggleCommandPalette();
   };
 
@@ -358,6 +380,7 @@ const CommandPaletteActions = ({
       selectionSourceRef.current = "reset";
       keyboardNavigatingRef.current = false;
       lastPointerRef.current = null;
+      setThemePage(false);
       setQuery(commandPaletteInitialQuery || "");
       setActiveIdx(0);
       sendClientCommand({ type: "commands.list" });
@@ -625,15 +648,15 @@ const CommandPaletteActions = ({
       },
     },
     {
-      id: "theme.cycle",
-      codeOnly: true,
-      label: tr("切换主题"),
-      hint: tr("当前：{v0}", { v0: themeMode }),
+      id: "theme",
+      label: locale === "en-US" ? "Theme" : "主题",
+      preview: currentTheme.label,
+      keywords: "theme appearance color preset dark light night 主题 外观 配色",
       group: "导航",
-      run: () => {
-        const next = themeMode === "dark" ? "light" : themeMode === "light" ? "system" : "dark";
-        document.startViewTransition(() => setThemeMode(next));
-      },
+      leading: themeVariant === "dark" ? <Moon size={16} /> : <Sun size={16} />,
+      trailing: <ChevronRight size={16} />,
+      keepOpen: true,
+      run: () => { setThemePage(true); setQuery(""); setActiveIdx(0); inputRef.current?.focus(); },
     },
     {
       id: "settings",
@@ -1163,8 +1186,35 @@ const CommandPaletteActions = ({
       }));
   })();
 
+  const themeActions: PaletteAction[] = themePageActive ? [
+    {
+      id: "switch-theme",
+      label: themeVariant === "dark" ? (locale === "en-US" ? "Switch to light theme" : "切换为浅色主题")
+        : (locale === "en-US" ? "Switch to dark theme" : "切换为深色主题"),
+      keywords: "toggle switch appearance dark light night",
+      leading: themeVariant === "dark" ? <Sun size={16} /> : <Moon size={16} />,
+      group: "导航", groupLabel: false,
+      run: () => setThemeMode(themeVariant === "dark" ? "light" : "dark"),
+    },
+    ...themeChoices.map(theme => ({
+      id: `theme-preset.${theme.id}`, label: theme.label,
+      preview: themeVariant === "dark" ? (locale === "en-US" ? "Dark color theme" : "深色配色主题")
+        : (locale === "en-US" ? "Light color theme" : "浅色配色主题"),
+      keywords: "theme color appearance preset", group: "命令" as const,
+      groupLabel: locale === "en-US" ? "Color themes" : "配色主题",
+      trailing: <><CodeThemePreview id={theme.id} label={theme.label} variant={themeVariant}
+        colors={effectiveAppearanceColors() ?? defaultAppearanceColors[themeVariant]} />
+        {theme.id === currentTheme.id && <Check size={16} />}</>,
+      run: () => { void setCodeThemeId(themeVariant, theme.id).catch(error => {
+        console.error("Code theme selection failed", error);
+        pushToast(locale === "en-US" ? "Unable to apply color theme" : "无法应用配色主题", "error");
+      }); },
+    })),
+  ] : [];
   const filtered = !commandPaletteOpen
     ? []
+    : themePageActive
+      ? themeActions.filter(action => !trimmedQuery || `${action.label} ${action.keywords ?? ""}`.toLowerCase().includes(trimmedQuery))
     : paletteScope === "files" || paletteScope === "text" || paletteScope === "code" || paletteScope === "images" || paletteScope === "browser" || paletteScope === "skills"
       ? scopedExtraActions
       : paletteScope === "chats"
@@ -1203,7 +1253,7 @@ const CommandPaletteActions = ({
         });
       }
       filtered[idx].run();
-      useAppStore.setState({ commandPaletteOpen: false, commandPaletteInitialQuery: "" });
+      if (!filtered[idx].keepOpen) useAppStore.setState({ commandPaletteOpen: false, commandPaletteInitialQuery: "" });
     }
   };
 
@@ -1311,7 +1361,7 @@ const CommandPaletteActions = ({
               runAction(clampedActiveIdx);
             }
           }}
-          placeholder={tr("搜索命令或会话…")}
+          placeholder={themePageActive ? (locale === "en-US" ? "Search themes…" : "搜索主题…") : tr("搜索命令或会话…")}
         />
         <div
           ref={scopeTabsRef}
@@ -1340,7 +1390,7 @@ const CommandPaletteActions = ({
             );
           })}
         </div>
-        {recentSearches.length > 0 && !trimmedQuery && (
+        {!themePageActive && recentSearches.length > 0 && !trimmedQuery && (
           <div className="command-palette-scope-options" data-testid="command-palette-recent-searches">
             <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
               {locale === "en-US" ? "Recent searches:" : "最近搜索："}
@@ -1437,7 +1487,7 @@ const CommandPaletteActions = ({
           ) : (
             filtered.map((a, i) => (
               <Fragment key={a.id}>
-                {(i === 0 || filtered[i - 1]?.group !== a.group) && (
+                {a.groupLabel !== false && (i === 0 || filtered[i - 1]?.group !== a.group) && (
                   <div
                     aria-hidden="true"
                     data-palette-group={a.group}
@@ -1446,7 +1496,7 @@ const CommandPaletteActions = ({
                       padding: i === 0 ? "8px 16px 4px" : "12px 16px 4px",
                     }}
                   >
-                    {tr(a.group)}
+                    {a.groupLabel || tr(a.group)}
                   </div>
                 )}
                 <button
@@ -1473,10 +1523,12 @@ const CommandPaletteActions = ({
                   setActiveIdx(i);
                 }}
               >
+                {a.leading && <span aria-hidden="true">{a.leading}</span>}
                 <span style={{ flex: 1, minWidth: 0, display: "grid", gap: 3 }}>
                   <span>{highlightMatch(a.label, query)}</span>
                   {a.preview && <span className="command-palette-preview">{highlightMatch(a.preview, query)}</span>}
                 </span>
+                {a.trailing && <span aria-hidden="true" style={{ display: "flex", alignItems: "center", gap: 8 }}>{a.trailing}</span>}
                 {a.hint && (
                   <kbd
                     className="mc-kbd"

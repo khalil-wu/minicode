@@ -19,12 +19,8 @@ import {
 import { desktop, type RemoteDesktopConnection } from "../desktop/runtime";
 import { dictationController } from "../composer/dictation-controller";
 import { startExtendedConversationDraft } from "../stores/conversation-drafts";
-import { projectSourceFolders } from "../lib/project-registry";
 import { getGlobalBrowserMediaActivities, subscribeGlobalBrowserMediaActivities, type BrowserMediaActivityEntry } from "../stores/browser-workbench";
 
-const SidebarProjectHoverCard = lazy(() =>
-  import("./SidebarSecondaryOverlays").then((m) => ({ default: m.SidebarProjectHoverCard })),
-);
 const SidebarRemoteHostEditorModal = lazy(() =>
   import("./SidebarSecondaryOverlays").then((m) => ({ default: m.SidebarRemoteHostEditorModal })),
 );
@@ -87,7 +83,16 @@ const runMenuCommand = async (command: ClientCommand): Promise<CommandResultEven
 };
 
 const REMOTE_HOST_APPEARANCE_KEY = "minicode:remote-host-appearance:v1";
-const REMOTE_HOST_COLOR_SWATCHES = ["#339cff", "#40c977", "#f59e0b", "#ef4444", "#a855f7", "#ec4899", "#14b8a6", "#64748b"] as const;
+const REMOTE_HOST_COLOR_SWATCHES = [
+  "var(--accent-primary)",
+  "var(--state-success)",
+  "var(--state-warning)",
+  "var(--state-danger)",
+  "var(--app-color-accent-purple)",
+  "var(--agent-identity-rose)",
+  "var(--agent-identity-teal)",
+  "var(--text-muted)",
+] as const;
 const ARCHIVE_SUGGESTION_WINDOW_MS = 120_000;
 const ARCHIVE_SUGGESTION_THRESHOLD = 3;
 
@@ -406,11 +411,6 @@ export const ConversationsTab = memo(function ConversationsTab({
   useEffect(() => subscribeGlobalBrowserMediaActivities(() => {
     setBrowserMediaEntries(getGlobalBrowserMediaActivities());
   }), []);
-  const [projectHoverCard, setProjectHoverCard] = useState<{ projectKey: string; path: string; left: number; top: number } | null>(null);
-  const [projectHoverRenaming, setProjectHoverRenaming] = useState(false);
-  const [projectHoverRenameValue, setProjectHoverRenameValue] = useState("");
-  const projectHoverTimerRef = useRef<number | null>(null);
-  const projectHoverCloseTimerRef = useRef<number | null>(null);
   const archiveStreakRef = useRef<{ groupKey: string; groupLabel: string; timestamps: number[] }>({ groupKey: "", groupLabel: "", timestamps: [] });
   const [archiveSuggestion, setArchiveSuggestion] = useState<{ groupKey: string; groupLabel: string; remainingIds: string[] } | null>(null);
   const selectOrganizeMode = useCallback((mode: SidebarOrganizeMode) => {
@@ -832,11 +832,21 @@ export const ConversationsTab = memo(function ConversationsTab({
     () => new Map(recentWorkspaces.map((workspace) => [workspaceGroupIdentity(workspace.path), workspace.appearance ?? null])),
     [recentWorkspaces],
   );
+  const projectDisplayedThreadIds = useMemo(() => {
+    if (organizeMode !== "project") return new Set<string>();
+    const ids = new Set<string>();
+    for (const group of allProjectGroups.values()) {
+      for (const item of group.items) ids.add(item.id);
+    }
+    return ids;
+  }, [organizeMode, allProjectGroups]);
   const recentConversations = useMemo(() => {
-    const recent = filtered.filter(conversation => !conversation.pinned && !sectionByThread.has(conversation.id)).sort(compareConversationsBySortMode);
+    const recent = filtered
+      .filter(conversation => !conversation.pinned && !sectionByThread.has(conversation.id) && !projectDisplayedThreadIds.has(conversation.id))
+      .sort(compareConversationsBySortMode);
     return (sidebarSortMode === "manual" ? orderSidebarItems(recent, sidebarOrder?.recent_thread_ids ?? [], item => item.id) : recent)
       .slice(0, recentLimit).map((conversation) => ({ ...conversation, treeDepth: 0 }));
-  }, [filtered, recentLimit, sidebarOrder, sidebarSortMode, sectionByThread, compareConversationsBySortMode]);
+  }, [filtered, recentLimit, sidebarOrder, sidebarSortMode, sectionByThread, projectDisplayedThreadIds, compareConversationsBySortMode]);
   const [activityOptions, setActivityOptions] = useState(readActivityViewOptions);
   // Codex keeps an activity snapshot: chats that were priority stay there after being read
   // until "清除已读聊天" (or reopening the view) drops the ones that no longer need attention.
@@ -1569,46 +1579,9 @@ export const ConversationsTab = memo(function ConversationsTab({
       }))} />;
   };
   const projectExpanded = (projectKey: string, _group: WorkspaceConversationGroup) => !collapsedGroups.has(projectKey);
-  const scheduleProjectHoverOpen = (projectKey: string, path: string, el: HTMLElement) => {
-    if (projectHoverCloseTimerRef.current !== null) {
-      window.clearTimeout(projectHoverCloseTimerRef.current);
-      projectHoverCloseTimerRef.current = null;
-    }
-    if (projectHoverTimerRef.current !== null) window.clearTimeout(projectHoverTimerRef.current);
-    projectHoverTimerRef.current = window.setTimeout(() => {
-      projectHoverTimerRef.current = null;
-      const rect = el.getBoundingClientRect();
-      const vw = window.innerWidth || 1280;
-      const vh = window.innerHeight || 800;
-      const left = Math.max(8, Math.min(rect.right + 8, vw - 296));
-      const top = Math.max(8, Math.min(rect.top, vh - 210));
-      setProjectHoverRenaming(false);
-      setProjectHoverCard({ projectKey, path, left, top });
-    }, 350);
-  };
-  const scheduleProjectHoverClose = () => {
-    if (projectHoverTimerRef.current !== null) {
-      window.clearTimeout(projectHoverTimerRef.current);
-      projectHoverTimerRef.current = null;
-    }
-    if (projectHoverCloseTimerRef.current !== null) window.clearTimeout(projectHoverCloseTimerRef.current);
-    projectHoverCloseTimerRef.current = window.setTimeout(() => {
-      projectHoverCloseTimerRef.current = null;
-      setProjectHoverCard(null);
-      setProjectHoverRenaming(false);
-    }, 150);
-  };
-  const keepProjectHoverOpen = () => {
-    if (projectHoverCloseTimerRef.current !== null) {
-      window.clearTimeout(projectHoverCloseTimerRef.current);
-      projectHoverCloseTimerRef.current = null;
-    }
-  };
   const renderWorkspaceHeader = (projectKey: string, group: WorkspaceConversationGroup, binding?: SidebarDragBinding, overlay = false) => (
     <div className="mc-workspace-group-header" data-active={!(pendingConversationSwitchId || conversationId) && workspaceGroupIdentity(group.path) === workspaceGroupIdentity(workingDirectory) ? "true" : undefined}
-      onMouseEnter={overlay ? undefined : event => scheduleProjectHoverOpen(projectKey, group.path, event.currentTarget)}
-      onMouseLeave={overlay ? undefined : scheduleProjectHoverClose}
-      onContextMenu={overlay ? undefined : event => { event.preventDefault(); setProjectHoverCard(null); setWorkspaceMenu({ path: group.path, x: event.clientX, y: event.clientY }); }}>
+      onContextMenu={overlay ? undefined : event => { event.preventDefault(); setWorkspaceMenu({ path: group.path, x: event.clientX, y: event.clientY }); }}>
       <button type="button" ref={binding?.dragActivatorRef} {...binding?.dragAttributes} aria-label={group.label}
         aria-expanded={projectExpanded(projectKey, group)} onClick={() => toggleGroup(projectKey)}
         className="mc-workspace-group-toggle" style={taskSectionHeaderStyle}>
@@ -1742,7 +1715,7 @@ export const ConversationsTab = memo(function ConversationsTab({
           connectionId: matchedConn?.id || (isCurrentRuntimeRemote ? activeRuntimeHost?.id : undefined),
           label: custom?.label?.trim() || matchedConn?.displayName || (isRemote ? defaultLabel : (locale === "en-US" ? "Local" : "本机")),
           isRemote,
-          color: custom?.color || (isRemote ? "#339cff" : "#40c977"),
+          color: custom?.color || (isRemote ? "var(--accent-primary)" : "var(--state-success)"),
           status: remoteStatus,
           disconnectReason: matchedConn?.disconnectReason,
           workspaceRoot: itemWorkspaceRoot || undefined,
@@ -2141,39 +2114,6 @@ export const ConversationsTab = memo(function ConversationsTab({
         </SidebarSectionFrame>}
       </div>
       {workspaceMenu && workspaceMenuGroup && <ProjectContextMenu path={workspaceMenu.path} chats={workspaceMenuGroup.items} loadAllChats={() => loadProjectThreads(workspaceMenu.path)} position={workspaceMenu} anchor={workspaceMenu.anchor} onClose={() => setWorkspaceMenu(null)} />}
-      {projectHoverCard && !workspaceMenu && (() => {
-        const group = allProjectGroups.get(projectHoverCard.projectKey);
-        const project = recentWorkspaces.find(w => w.path === projectHoverCard.path);
-        if (!group) return null;
-        const activeCount = group.items.filter(item => item.rowSessionStatus === "running").length;
-        const waitingCount = group.items.filter(item => item.rowSessionStatus === "waiting").length;
-        const unreadCount = group.items.filter(item => item.hasUnreadTurn || dotUnreadConversationIds.has(item.id)).length;
-        const folders = project ? projectSourceFolders(project) : [group.path];
-        return (
-          <Suspense fallback={null}>
-            <SidebarProjectHoverCard
-              left={projectHoverCard.left}
-              top={projectHoverCard.top}
-              label={group.label}
-              path={group.path}
-              totalCount={group.items.length}
-              activeCount={activeCount}
-              unreadCount={unreadCount}
-              waitingCount={waitingCount}
-              primaryFolder={folders[0]}
-              pinned={project?.pinned !== false}
-              renaming={projectHoverRenaming}
-              renameValue={projectHoverRenameValue}
-              onRenameValueChange={setProjectHoverRenameValue}
-              onStartRename={() => { setProjectHoverRenameValue(group.label); setProjectHoverRenaming(true); }}
-              onCancelRename={() => setProjectHoverRenaming(false)}
-              onKeepOpen={keepProjectHoverOpen}
-              onScheduleClose={scheduleProjectHoverClose}
-              onClose={() => setProjectHoverCard(null)}
-            />
-          </Suspense>
-        );
-      })()}
       {editingRemoteHost && (
         <Suspense fallback={null}>
           <SidebarRemoteHostEditorModal

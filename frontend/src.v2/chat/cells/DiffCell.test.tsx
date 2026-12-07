@@ -59,7 +59,7 @@ describe("DiffCell", () => {
     expect(container.querySelectorAll(".diff-cell-hover-anchor")).toHaveLength(1);
     expect(container.querySelector(".diff-cell-header-stats .diff-cell-added")?.textContent).toBe("+1,234");
     expect(container.querySelector(".diff-cell-header-stats .diff-cell-removed")?.textContent).toBe("-1,000");
-    fireEvent.click(screen.getByRole("button", { name: "查看这一轮的变更" }));
+    fireEvent.click(screen.getByRole("button", { name: "View changes from this turn" }));
     expect(useAppStore.getState().diffReview).toMatchObject({ conversationId: "owner", workspaceRoot: "/review-workspace",
       selectedPath: "src/nested/a.ts", diff: single.files[0].patch, mode: "view" });
   });

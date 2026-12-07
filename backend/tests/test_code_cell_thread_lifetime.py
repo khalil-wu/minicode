@@ -251,3 +251,31 @@ def test_session_close_owns_a_real_process_while_its_cancel_cleanup_is_gated(tmp
             await session.aclose()
             runtime.close(release_lease=True)
     asyncio.run(scenario())
+
+
+def test_store_close_waits_for_owned_cleanup_and_surfaces_its_failure():
+    async def scenario():
+        release = asyncio.Event()
+        entered = asyncio.Event()
+        async def cleanup():
+            entered.set()
+            await release.wait()
+            raise RuntimeError("owned process cleanup failed")
+        task = asyncio.create_task(cleanup())
+        class Runtime:
+            async def aclose(self):
+                return False
+            def pending_tasks(self):
+                return {task} if not task.done() else set()
+        store = CodeExecutionStore()
+        store.runtimes.add(Runtime())
+        closing = asyncio.create_task(store.aclose())
+        await entered.wait()
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(asyncio.shield(closing), 0.02)
+        assert task.cancelling() == 0
+        release.set()
+        with pytest.raises(ExceptionGroup, match="Code tool cleanup failed") as error:
+            await closing
+        assert str(error.value.exceptions[0]) == "owned process cleanup failed"
+    asyncio.run(scenario())

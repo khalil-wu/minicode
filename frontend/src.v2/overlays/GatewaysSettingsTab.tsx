@@ -20,6 +20,7 @@ import { useSettingsHost } from "../hooks/useSettingsHost";
 import { openModelsAccounts } from "../lib/settings-navigation";
 import { desktop, isDesktop } from "../desktop/runtime";
 import { currentSettingsHost } from "../protocol/settings-host";
+import { sendClientCommand } from "../protocol/ws-outbox";
 import { RemoteHostMismatchCard, type LLMSettingsPayload, type ProviderHistoryEntry } from "./settingsShared";
 import "./GatewaysSettingsTab.css";
 
@@ -525,15 +526,13 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
         const discovered = normalizeBedrockDiscovery(await bedrockRes.json());
         if (!signal?.aborted) {
           setBedrockDiscovery(discovered);
-          if (discovered.defaultRegion) {
-            setAwsRegion((current) => current || discovered.defaultRegion);
+          const preferredRegion = discovered.profiles[0]?.region || discovered.defaultRegion;
+          if (preferredRegion) {
+            setAwsRegion((current) => (current && current !== "us-east-1" ? current : preferredRegion));
           }
           if (discovered.profiles.length > 0) {
             const first = discovered.profiles[0];
             setAwsProfile((current) => (current && current !== "default" ? current : first.name));
-            if (first.region) {
-              setAwsRegion((current) => (current && current !== "us-east-1" ? current : first.region!));
-            }
           }
         }
       }
@@ -572,12 +571,52 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
   const rows = useMemo<GatewayRowItem[]>(() => {
     if (!payload) return [];
     const items: GatewayRowItem[] = [];
+    const rawEntries: Array<{ key: string; entry: ProviderHistoryEntry }> = [];
     const seen = new Set<string>();
-    const activeProviderId = payload.active_provider_id || payload.active_custom_provider_id || payload.provider || "";
-
-    const pushEntry = (key: string, entry: ProviderHistoryEntry) => {
+    const activeProviderId = payload.active_provider_id || payload.active_custom_provider_id || "";
+    const collectEntry = (key: string, entry: ProviderHistoryEntry) => {
       if (seen.has(key)) return;
       seen.add(key);
+      rawEntries.push({ key, entry });
+    };
+
+    if (payload.provider_profiles) {
+      for (const [profileKey, section] of Object.entries(payload.provider_profiles)) {
+        collectEntry(profileKey, { ...section, profile_id: section.profile_id || profileKey });
+      }
+    }
+    for (const entry of payload.provider_history ?? []) {
+      const key = entry.profile_id || entry.provider_id || `${entry.provider || "custom"}:${entry.base_url || ""}:${entry.model || ""}`;
+      collectEntry(key, entry);
+    }
+    const gcpSection = (payload as LLMSettingsPayload & { gcp?: Record<string, unknown> }).gcp;
+    if (gcpSection && typeof gcpSection === "object" && (gcpSection.base_url || gcpSection.project_id)) {
+      collectEntry("gcp", {
+        provider: "gcp",
+        profile_id: "gcp",
+        provider_id: "gcp",
+        display_name: typeof gcpSection.display_name === "string" && gcpSection.display_name.trim()
+          ? gcpSection.display_name.trim()
+          : "Google Cloud Vertex AI",
+        base_url: typeof gcpSection.base_url === "string" ? gcpSection.base_url : "",
+        model: typeof gcpSection.model === "string" ? gcpSection.model : GCP_MODELS[0],
+        wire_api: "responses",
+      });
+    }
+    if (rawEntries.length === 0 && payload.custom?.base_url) {
+      collectEntry(payload.custom.profile_id || "custom-default", { ...payload.custom, provider: "custom" });
+    }
+
+    const hasExactActiveMatch = Boolean(
+      activeProviderId
+      && rawEntries.some(({ key, entry }) => {
+        const pid = entry.profile_id || entry.provider_id || key;
+        return pid === activeProviderId || entry.provider_id === activeProviderId;
+      }),
+    );
+    let fallbackActiveAssigned = false;
+
+    for (const { key, entry } of rawEntries) {
       const kind = inferGatewayKind(entry);
       const kindLabel =
         kind === "bedrock_runtime" ? "Amazon Bedrock Runtime"
@@ -585,11 +624,27 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
             : kind === "gcp_vertex" ? "Google Cloud Vertex AI"
               : (entry.display_name || entry.name || entry.provider || "Custom Gateway");
       const profileId = entry.profile_id || entry.provider_id || key;
-      const isActive = Boolean(
-        (profileId && activeProviderId && (profileId === activeProviderId || entry.provider_id === activeProviderId))
-        || (entry.provider === payload.provider && entry.base_url && entry.base_url === payload.custom?.base_url)
-        || (entry.provider === payload.provider && (entry.provider === "openai" || entry.provider === "anthropic" || entry.provider === "gcp") && !activeProviderId),
+      let isActive = Boolean(
+        activeProviderId && (profileId === activeProviderId || entry.provider_id === activeProviderId),
       );
+      if (!isActive && !hasExactActiveMatch && !fallbackActiveAssigned) {
+        const matchesCustomFallback = Boolean(
+          entry.provider === payload.provider
+          && entry.base_url
+          && entry.base_url === payload.custom?.base_url
+          && (!payload.custom?.model || !entry.model || entry.model === payload.custom.model)
+          && (!payload.custom?.wire_api || !entry.wire_api || entry.wire_api === payload.custom.wire_api),
+        );
+        const matchesNamedProvider = Boolean(
+          entry.provider === payload.provider
+          && (entry.provider === "openai" || entry.provider === "anthropic" || entry.provider === "gcp")
+          && (!activeProviderId || activeProviderId === payload.provider),
+        );
+        if (matchesCustomFallback || matchesNamedProvider) {
+          isActive = true;
+          fallbackActiveAssigned = true;
+        }
+      }
       items.push({
         id: profileId,
         provider: entry.provider || "custom",
@@ -610,33 +665,6 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
         active: isActive,
         entry,
       });
-    };
-
-    if (payload.provider_profiles) {
-      for (const [profileKey, section] of Object.entries(payload.provider_profiles)) {
-        pushEntry(profileKey, { ...section, profile_id: section.profile_id || profileKey });
-      }
-    }
-    for (const entry of payload.provider_history ?? []) {
-      const key = entry.profile_id || entry.provider_id || `${entry.provider || "custom"}:${entry.base_url || ""}:${entry.model || ""}`;
-      pushEntry(key, entry);
-    }
-    const gcpSection = (payload as LLMSettingsPayload & { gcp?: Record<string, unknown> }).gcp;
-    if (gcpSection && typeof gcpSection === "object" && (gcpSection.base_url || gcpSection.project_id)) {
-      pushEntry("gcp", {
-        provider: "gcp",
-        profile_id: "gcp",
-        provider_id: "gcp",
-        display_name: typeof gcpSection.display_name === "string" && gcpSection.display_name.trim()
-          ? gcpSection.display_name.trim()
-          : "Google Cloud Vertex AI",
-        base_url: typeof gcpSection.base_url === "string" ? gcpSection.base_url : "",
-        model: typeof gcpSection.model === "string" ? gcpSection.model : GCP_MODELS[0],
-        wire_api: "responses",
-      });
-    }
-    if (items.length === 0 && payload.custom?.base_url) {
-      pushEntry(payload.custom.profile_id || "custom-default", { ...payload.custom, provider: "custom" });
     }
     return items;
   }, [payload, isEn]);
@@ -736,6 +764,30 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
       setError(isEn ? "Finish running chats before changing sign-in or adding a provider." : "请先完成当前运行中的聊天，再新增或切换模型提供商。");
       return;
     }
+    // Reset all draft fields cleanly so viewing an existing row never leaks stale config into Add wizard.
+    const defaultAwsProfile = bedrockDiscovery?.profiles[0]?.name || "default";
+    const defaultAwsRegion = bedrockDiscovery?.profiles[0]?.region || bedrockDiscovery?.defaultRegion || "us-east-1";
+    setAwsAuthMode("profile");
+    setAwsRegion(defaultAwsRegion);
+    setAwsProfile(defaultAwsProfile);
+    setAwsProfileFilter("");
+    setAwsApiKey("");
+    setAwsAccessKeyId("");
+    setAwsSecretAccessKey("");
+    setAwsSessionToken("");
+    setGcpName("");
+    setGcpProjectId(gcpDiscovery?.projectId || "");
+    setGcpLocation(gcpDiscovery?.location || "global");
+    setGcpAuthMode("adc");
+    setGcpCredentialFile(gcpDiscovery?.credentialsPath || "");
+    setGcpModel(GCP_MODELS[0]);
+    setCustomName("");
+    setCustomBaseUrl("");
+    setCustomAuthMode("api_key");
+    setCustomApiKey("");
+    setCustomModel("gpt-5");
+    setCustomWireApi("responses");
+
     setWizardReadOnly(false);
     setWizardKind(kind);
     setWizardError("");
@@ -962,7 +1014,7 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
       setRestartRequired(true);
     } catch (reason) {
       const msg = reason instanceof Error ? reason.message : String(reason);
-      if (deleteTarget) setDeleteError(msg);
+      if (row.active) setDeleteError(msg);
       else setError(msg);
     } finally {
       setDeleteBusy(false);
@@ -1013,6 +1065,32 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
         <span>{labelMap[status.state]}</span>
       </span>
     );
+  };
+
+  const applyAndRefreshGateways = async () => {
+    setError("");
+    try {
+      sendClientCommand({ type: "runtime.capabilities.inspect", source: "settings.gateways.apply" }, { silent: true });
+      const activeRow = rows.find((item) => item.active);
+      if (activeRow && !isRemoteHost) {
+        await fetchWithTimeout(new URL("/api/llm/models/refresh", apiBase()), {
+          method: "POST",
+          headers: authHeaders({ "content-type": "application/json" }),
+          body: JSON.stringify(buildGatewaySettingsBody(activeRow, { mode: "refresh", confirmSensitiveChange: false })),
+        }).catch(() => null);
+      }
+      await loadAll();
+      setStatuses((current) => {
+        const next: Record<string, { state: GatewayConnectionStatus; detail?: string }> = {};
+        for (const [id, entry] of Object.entries(current)) {
+          if (entry.state !== "pending_restart") next[id] = entry;
+        }
+        return next;
+      });
+      setRestartRequired(false);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
   };
 
   const replacementChoices = deleteTarget ? rows.filter((item) => item.id !== deleteTarget.id) : [];
@@ -1082,12 +1160,10 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
           <button
             type="button"
             className="settings-action-button"
-            onClick={() => {
-              setRestartRequired(false);
-              void loadAll();
-            }}
+            disabled={loading}
+            onClick={() => { void applyAndRefreshGateways(); }}
           >
-            <RefreshCw size={13} aria-hidden="true" />
+            <RefreshCw size={13} className={loading ? "animate-spin" : undefined} aria-hidden="true" />
             <span>{isEn ? "Apply & Refresh" : "应用并刷新"}</span>
           </button>
         </div>
@@ -1240,6 +1316,13 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
                     : (isEn ? "Custom Gateway" : "自定义模型网关")
             }
             onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && !wizardBusy && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                event.preventDefault();
+                event.stopPropagation();
+                setWizardOpen(false);
+              }
+            }}
             onSubmit={(event) => {
               event.preventDefault();
               void submitWizard();
@@ -1252,7 +1335,7 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
                     : wizardKind === "gcp_vertex" ? "Google Cloud Vertex AI"
                       : (isEn ? "Gateway or custom provider" : "配置自定义模型网关")}
               </h3>
-              <button type="button" className="mc-gateway-close-btn" aria-label={isEn ? "Close" : "关闭"} onClick={() => setWizardOpen(false)}>
+              <button type="button" className="mc-gateway-close-btn" disabled={wizardBusy} aria-label={isEn ? "Close" : "关闭"} onClick={() => setWizardOpen(false)}>
                 <X size={15} aria-hidden="true" />
               </button>
             </header>
@@ -1299,8 +1382,10 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
                               key={profile.name}
                               type="button"
                               className="mc-gateway-chip"
+                              disabled={wizardReadOnly}
                               data-active={awsProfile === profile.name ? "true" : undefined}
                               onClick={() => {
+                                if (wizardReadOnly) return;
                                 setAwsProfile(profile.name);
                                 if (profile.region) setAwsRegion(profile.region);
                               }}

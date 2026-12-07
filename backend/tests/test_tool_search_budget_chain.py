@@ -3,11 +3,9 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 import json
-from pathlib import Path
 
 import pytest
 
-from backend.agent import context as context_module
 from backend.agent import tool_result_persistence as persistence
 from backend.agent.context import ContextBuilder
 from backend.agent.state import AgentState
@@ -83,33 +81,30 @@ async def test_six_native_search_results_keep_schemas_and_pairing_after_budget_a
 
 
 @pytest.mark.asyncio
-async def test_native_search_under_budget_and_failed_plain_persistence_keep_the_original_results(tmp_path, monkeypatch):
+async def test_native_search_schemas_and_plain_text_have_separate_history_budgets(tmp_path, monkeypatch):
     builder, _, expected, originals, _ = await search_history(tmp_path, monkeypatch, count=5)
     assert sum(map(len, originals)) < 200_000
     assert [m.tool_search_output for m in builder._history if m.role == 'tool'] == expected
-    monkeypatch.setattr(context_module, 'persist_tool_result', lambda *args, **kwargs: None)
     call = ToolCallEvent(id='plain-failure', name='fixture', arguments={})
     builder.append_assistant_tool_calls([call])
     builder.append_tool_result(call.id, call.name, ToolResult(content='ordinary-text' * 3_500))
-    assert 'ordinary-text' * 3_500 in builder._history[-1].content
+    assert 'ordinary-text' in builder._history[-1].content
+    assert 'chars truncated' in builder._history[-1].content
     assert builder._history[-1].tool_search_output is None
 
 
-def test_ordinary_text_budget_still_persists_full_content_under_its_owner(tmp_path, monkeypatch):
+def test_ordinary_text_uses_the_model_history_budget_without_externalizing(tmp_path, monkeypatch):
     monkeypatch.setattr(persistence, 'TOOL_RESULT_DATA_DIR', tmp_path / 'results')
-    workspace = tmp_path / 'workspace'
-    workspace.mkdir()
-    builder = ContextBuilder(token_budget=TokenBudget(total=2_000, response_reserve=0), workspace_root=workspace)
+    builder = ContextBuilder(token_budget=TokenBudget(total=100_000, response_reserve=0), workspace_root=tmp_path)
     builder.append_user('inspect')
     call = ToolCallEvent(id='plain-budget', name='fixture', arguments={})
     builder.append_assistant_tool_calls([call])
     content = 'FULL_RESULT_SENTINEL\n' * 1_000
-    builder.append_tool_result(call.id, call.name, ToolResult(content=content), conversation_id='budget-owner', workspace_root=workspace)
-    saved = list((tmp_path / 'results').glob('*.txt'))
-    assert len(saved) == 1 and content in saved[0].read_text()
-    assert '<persisted-output>' in builder._history[-1].content
-    assert persistence.is_tool_result_path(saved[0], conversation_id='budget-owner', workspace_root=workspace)
-    assert not persistence.is_tool_result_path(saved[0], conversation_id='other-owner', workspace_root=workspace)
+    builder.append_tool_result(call.id, call.name, ToolResult(content=content), conversation_id='budget-owner', workspace_root=tmp_path)
+    live = builder._history[-1].content
+    assert 'FULL_RESULT_SENTINEL' in live and 'chars truncated' in live
+    assert '<persisted-output>' not in live
+    assert not (tmp_path / 'results').exists()
 
 
 @pytest.mark.asyncio

@@ -91,9 +91,21 @@ export function FileViewerLspReferences({
     return map;
   }, [locations]);
 
+  const availableKinds = useMemo(
+    () => (["definition", "read", "write", "calls"] as const).filter((kind) => counts[kind] > 0),
+    [counts],
+  );
+  const showFilterBar = method === "references" && availableKinds.length > 1;
+  const visibleTabs = useMemo<readonly LspReferenceFilter[]>(
+    () => (showFilterBar ? ["all", ...availableKinds] : []),
+    [showFilterBar, availableKinds],
+  );
+  const activeFilter: LspReferenceFilter =
+    showFilterBar && (filter === "all" || availableKinds.includes(filter)) ? filter : "all";
+
   const filtered = useMemo(
-    () => (filter === "all" ? locations : locations.filter((loc) => loc.kind === filter)),
-    [locations, filter],
+    () => (activeFilter === "all" ? locations : locations.filter((loc) => loc.kind === activeFilter)),
+    [locations, activeFilter],
   );
 
   const statusNotice = !error ? localizedStatusNotice(status, warning, isEn) : "";
@@ -139,10 +151,10 @@ export function FileViewerLspReferences({
       data-testid="file-viewer-lsp-panel"
       data-lsp-query-status={status}
       onKeyDown={(event) => {
-        if (event.key === "Tab") {
+        if (event.key === "Tab" && showFilterBar && visibleTabs.length > 0) {
           event.preventDefault();
-          const idx = FILTERS.indexOf(filter);
-          setFilter(FILTERS[(idx + (event.shiftKey ? -1 : 1) + FILTERS.length) % FILTERS.length]);
+          const idx = Math.max(0, visibleTabs.indexOf(activeFilter));
+          setFilter(visibleTabs[(idx + (event.shiftKey ? -1 : 1) + visibleTabs.length) % visibleTabs.length]);
         } else if (event.key === "Escape") {
           event.stopPropagation();
           onClose();
@@ -184,21 +196,23 @@ export function FileViewerLspReferences({
             </div>
           )}
 
-          <div className="mc-file-viewer-lsp-filters" role="tablist" aria-label={isEn ? "Reference filter" : "引用分类筛选"}>
-            {FILTERS.map((kind) => (
-              <button
-                key={kind}
-                type="button"
-                role="tab"
-                aria-selected={filter === kind}
-                className="mc-file-viewer-lsp-filter-btn"
-                data-active={filter === kind ? "true" : undefined}
-                onClick={() => setFilter(kind)}
-              >
-                {filterLabel(kind)} ({counts[kind]})
-              </button>
-            ))}
-          </div>
+          {showFilterBar && (
+            <div className="mc-file-viewer-lsp-filters" role="tablist" aria-label={isEn ? "Reference filter" : "引用分类筛选"}>
+              {visibleTabs.map((kind) => (
+                <button
+                  key={kind}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeFilter === kind}
+                  className="mc-file-viewer-lsp-filter-btn"
+                  data-active={activeFilter === kind ? "true" : undefined}
+                  onClick={() => setFilter(kind)}
+                >
+                  {filterLabel(kind)} ({counts[kind]})
+                </button>
+              ))}
+            </div>
+          )}
 
           <div className="mc-file-viewer-lsp-list">
             {loading && <div className="mc-file-viewer-lsp-state" role="status">{isEn ? "Querying language server…" : "正在查询语言服务器…"}</div>}

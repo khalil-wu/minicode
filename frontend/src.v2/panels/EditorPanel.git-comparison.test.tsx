@@ -9,13 +9,14 @@ import { bindWorkspaceOwnerRuntime } from "../protocol/workspace-owner";
 import { useWorkbenchStatusStore } from "../shell/workbenchStatusStore";
 import { ApiError } from "../protocol/api";
 import { EditorPanel } from "./EditorPanel";
+import { editorModelUri } from "./monacoLanguageServices";
 
 const mocks = vi.hoisted(() => ({ read: vi.fn(), fileRead: vi.fn(), toast: vi.fn(), callbacks: [] as Array<((value: string) => void) | undefined> }));
 vi.mock("@monaco-editor/react", () => ({ default: ({ value, onChange }: { value: string; onChange?: (value: string) => void }) =>
   <textarea data-testid="scm-buffer" value={value ?? ""} onChange={event => onChange?.(event.target.value)} /> }));
-vi.mock("../components/MonacoDiffView", () => ({ MonacoDiffView: ({ originalContent, modifiedContent, readOnly, onChangeModified }: {
-  originalContent: string; modifiedContent: string; readOnly: boolean; onChangeModified?: (value: string) => void;
-}) => { mocks.callbacks.push(onChangeModified); return <div data-testid="scm-diff">
+vi.mock("../components/MonacoDiffView", () => ({ MonacoDiffView: ({ originalContent, modifiedContent, readOnly, onChangeModified, modifiedModelPath }: {
+  originalContent: string; modifiedContent: string; readOnly: boolean; onChangeModified?: (value: string) => void; modifiedModelPath?: string;
+}) => { mocks.callbacks.push(onChangeModified); return <div data-testid="scm-diff" data-modified-model={modifiedModelPath}>
   <pre data-testid="scm-original">{originalContent}</pre><textarea data-testid="scm-modified" value={modifiedContent} readOnly={readOnly}
     onChange={event => onChangeModified?.(event.target.value)} />
 </div>; } }));
@@ -65,6 +66,7 @@ describe("central SCM Diff ownership and sides", () => {
     expect((await screen.findByTestId("scm-original")).textContent).toBe("HEAD A");
     expect((screen.getByTestId("scm-modified") as HTMLTextAreaElement).value).toBe("index B");
     expect(screen.getByTestId("scm-modified").hasAttribute("readonly")).toBe(true);
+    expect(screen.getByTestId("scm-diff").hasAttribute("data-modified-model")).toBe(false);
     expect(mocks.callbacks.at(-1)).toBeUndefined(); expect(latest().content).toBe("buffer C");
     expect(metadata(latest())).toEqual(before);
     expect(mocks.read.mock.calls.map(call => call.slice(0, 6))).toEqual([
@@ -78,6 +80,7 @@ describe("central SCM Diff ownership and sides", () => {
     await act(async () => read.resolve({ content: "index B" }));
     expect((await screen.findByTestId("scm-original")).textContent).toBe("index B");
     expect((screen.getByTestId("scm-modified") as HTMLTextAreaElement).value).toBe("newest buffer C");
+    expect(screen.getByTestId("scm-diff").getAttribute("data-modified-model")).toBe(editorModelUri("file.txt", ROOT));
     fireEvent.change(screen.getByTestId("scm-modified"), { target: { value: "edited buffer C" } });
     expect(latest().content).toBe("edited buffer C"); expect(metadata(latest())).toEqual(before);
   });

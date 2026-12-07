@@ -15,6 +15,17 @@ from backend.tools.html_sanitizer import assess_extraction, sanitize_html
 from backend.permissions.context import PermissionContext, ToolExecutionContext
 
 
+def _live_search_context(llm=None, *, direct=False):
+    from backend.agent.model_execution import ModelExecutionSnapshot
+    from backend.config import AppConfig, LLMSettings
+    from backend.feature_flags import FeatureFlags
+    config = AppConfig(llm=LLMSettings(api_key=""),
+                       feature_flags=FeatureFlags({"web_search_request": True}),
+                       client_search_provider="tavily" if direct else None)
+    return ToolExecutionContext(PermissionContext(mode="bypass"), llm=llm,
+        model_execution=ModelExecutionSnapshot(config=config, llm=llm, provider="openai", model="fixture-search"))
+
+
 @pytest.mark.parametrize("failure, kind, summary", [
     (httpx.ReadTimeout(""), "web_fetch_timeout", "网页读取超时"),
     (httpx.ConnectError("connection interrupted"), "web_fetch_network", "网络连接"),
@@ -231,11 +242,12 @@ def test_tool_result_context_string_with_web_fields() -> None:
         artifact_id="art_123",
     )
     ctx = result.to_context_string()
-    assert "[evidence: fetched, extraction: ok]" in ctx
+    assert result.evidence_type == "fetched" and result.extraction_status == "ok"
+    assert "[evidence:" not in ctx
     assert "Source: https://example.com/weather" in ctx
     assert "--- content preview ---" in ctx
     assert "北京 18.3℃" in ctx
-    assert "art_123" in ctx
+    assert result.artifact_id == "art_123" and "read_artifact" not in ctx
 
 
 def test_tool_result_context_string_failed_extraction() -> None:
@@ -247,9 +259,8 @@ def test_tool_result_context_string_failed_extraction() -> None:
         evidence_type="fetched",
     )
     ctx = result.to_context_string()
-    assert "status: error" in ctx
-    assert "evidence: fetched" in ctx
-    assert "extraction: failed" in ctx
+    assert "抓取失败: timeout" in ctx
+    assert result.is_error and result.evidence_type == "fetched" and result.extraction_status == "failed"
     assert "Source: https://example.com/broken" in ctx
 
 
@@ -370,7 +381,7 @@ def test_configured_tavily_precedes_context_native_search_and_exposes_its_domain
     for schema in [tool.get_schema(), tool.model_schema()]:
         assert "blocked_domains" in schema.parameters["properties"]
     result = asyncio.run(tool.execute({"query": "Current news", "blocked_domains": ["excluded.test"]},
-        ToolExecutionContext(PermissionContext(mode="bypass"), llm=native)))
+        _live_search_context(native, direct=True)))
     assert not result.is_error and result.provider == "tavily"
     assert len(requests) == 1 and requests[0][1] == "https://api.tavily.com/search"
     assert requests[0][2]["json"]["exclude_domains"] == ["excluded.test"]
@@ -387,7 +398,7 @@ def test_configured_tavily_failure_does_not_retry_through_native_search(monkeypa
     failure = httpx.HTTPStatusError("Tavily 429", request=request, response=httpx.Response(429, request=request))
     tool._direct_search = AsyncMock(side_effect=failure)
     with pytest.raises(httpx.HTTPStatusError, match="Tavily 429"):
-        asyncio.run(tool.execute({"query": "Current news"}, ToolExecutionContext(PermissionContext(mode="bypass"), llm=native)))
+        asyncio.run(tool.execute({"query": "Current news"}, _live_search_context(native, direct=True)))
     tool._direct_search.assert_awaited_once()
     assert native.calls == []
 
@@ -703,7 +714,8 @@ def test_web_search_uses_exact_hosted_side_query_contract() -> None:
     llm = _HostedSearchLLM()
     result = asyncio.run(
         WebSearchTool(llm).execute(
-            {"query": "current release", "allowed_domains": ["example.com"]}
+            {"query": "current release", "allowed_domains": ["example.com"]},
+            _live_search_context(llm),
         )
     )
 
@@ -732,7 +744,8 @@ def test_web_search_rejects_unsupported_or_conflicting_domain_filters() -> None:
     openai_llm = _HostedSearchLLM(blocked_domains=False)
     blocked = asyncio.run(
         WebSearchTool(openai_llm).execute(
-            {"query": "release", "blocked_domains": ["example.com"]}
+            {"query": "release", "blocked_domains": ["example.com"]},
+            _live_search_context(openai_llm),
         )
     )
     conflicting = asyncio.run(
@@ -741,7 +754,7 @@ def test_web_search_rejects_unsupported_or_conflicting_domain_filters() -> None:
                 "query": "release",
                 "allowed_domains": ["example.com"],
                 "blocked_domains": ["blocked.example"],
-            }
+            }, _live_search_context()
         )
     )
 
@@ -757,7 +770,7 @@ def test_web_search_provider_failure_does_not_fall_back_to_scraping() -> None:
 
     result = asyncio.run(
         WebSearchTool(_HostedSearchLLM(error=RuntimeError("provider unavailable"))).execute(
-            {"query": "current release"}
+            {"query": "current release"}, _live_search_context(),
         )
     )
 
@@ -786,7 +799,7 @@ def test_web_search_uses_configured_search_api_with_request_domain_filters(monke
     monkeypatch.setattr(tool, "_search_api_key", lambda: "fixture-search-key")
     monkeypatch.setattr("backend.tools.web_tools.assess_network_url", lambda _url: type("A", (), {"allowed": True})())
 
-    result = asyncio.run(tool.execute({"query": "Agent Python LangGraph", "allowed_domains": ["zhipin.com"]}))
+    result = asyncio.run(tool.execute({"query": "Agent Python LangGraph", "allowed_domains": ["zhipin.com"]}, _live_search_context(direct=True)))
 
     assert not result.is_error
     assert result.extraction_status == "ok"

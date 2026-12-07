@@ -1,5 +1,5 @@
 .settings-font-preview { padding: 16px; border-top: 1px solid var(--border-subtle); }
-.settings-font-preview p { margin: 0 0 10px; font-family: var(--font-prose); font-size: var(--prose-font-size); }
+.settings-font-preview p { margin: 0 0 10px; font-family: var(--font-prose); font-size: var(--prose-font-size, var(--text-base)); }
 .settings-font-preview code { font-family: var(--editor-font-family); font-size: var(--editor-font-size); }
 .settings-snippet-form { display: grid; gap: 8px; padding-block: 12px; }
 .settings-snippet-form textarea { font-family: var(--editor-font-family); min-height: 84px; padding-block: 8px; resize: vertical; }
@@ -30,6 +30,8 @@
 /* ── 页面骨架 ─────────────────────────────────────────────────────────── */
 
 .settings-workspace.settings-center {
+  --settings-hairline-border: rgba(26, 28, 31, 0.078);
+  --codex-border-default: rgba(26, 28, 31, 0.08);
   width: auto;
   height: auto;
   display: grid;
@@ -40,6 +42,11 @@
   color: var(--text-primary);
   font-family: var(--font-ui);
   font-synthesis: none;
+}
+
+:is(html[data-theme="dark"], html.dark) .settings-workspace.settings-center {
+  --settings-hairline-border: rgba(255, 255, 255, 0.08);
+  --codex-border-default: rgba(255, 255, 255, 0.08);
 }
 
 .settings-workspace.settings-center[hidden], .settings-tab-pane[hidden] { display: none; }
@@ -71,8 +78,9 @@
 .settings-workspace-sidebar {
   grid-column: 1;
   grid-row: 1;
+  width: 100%;
   min-width: 0;
-  max-width: min(33.333%, 275px);
+  max-width: 275px;
   min-height: 0;
   position: relative;
   overflow: visible;
@@ -93,7 +101,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace-sid
   padding-top: var(--header-height);
 }
 
-.settings-navigation-heading { display: flex; flex: 0 0 var(--sidebar-navigation-header-height); align-items: center; gap: 8px; min-height: var(--sidebar-navigation-header-height); margin-left: 8px; }
+.settings-navigation-heading { display: flex; flex: 0 0 34px; align-items: center; gap: 8px; min-height: 34px; margin: 0 0 4px 8px; }
 .settings-integration-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 40px; }
 .settings-integration-tabs { position: relative; display: inline-flex; flex: 0 1 auto; min-width: 0; max-width: 100%; align-items: center; gap: 2px; margin: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .settings-integration-tabs::-webkit-scrollbar { display: none; }
@@ -119,11 +127,15 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace-sid
   padding: 0;
   overflow-y: auto;
   scrollbar-gutter: stable;
-  border-inline-start: 0.5px solid var(--border-subtle);
+  border-top-left-radius: 12px;
+  border-bottom-left-radius: 12px;
+  border-inline-start: 0.5px solid var(--settings-hairline-border);
+  border-top: 0.5px solid var(--settings-hairline-border);
 }
 
 html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-center-main {
-  border-top-left-radius: 10px;
+  border-top-left-radius: 12px;
+  border-bottom-left-radius: 12px;
 }
 
 .settings-center-content {
@@ -140,14 +152,15 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-center-main {
 
 /* ── 侧栏：返回 / 搜索 / 分类导航 ─────────────────────────────────────── */
 
-.settings-workspace .settings-search {
+.settings-workspace .settings-search,
+.settings-workspace-search {
   width: 100%;
   height: 32px;
   flex: 0 0 32px;
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
   padding: 0 12px;
   box-sizing: border-box;
   border: 1px solid var(--app-color-border-heavy, light-dark(color-mix(in oklab, var(--text-primary) 12%, transparent), color-mix(in oklab, #fff 16%, transparent)));
@@ -184,8 +197,8 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-center-main {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 16px;
-  padding: 4px 0 8px;
+  gap: 13px;
+  padding: 2px 0 8px;
   overflow-y: auto;
 }
 
@@ -197,35 +210,45 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-center-main {
 .settings-nav-group-label {
   display: flex;
   align-items: center;
-  min-height: 30px;
-  margin-bottom: 3px;
-  padding: 0 8px;
+  min-height: 20px;
+  height: 20px;
+  margin-bottom: 2px;
+  padding: 0 10px;
   color: var(--text-muted);
-  font-size: var(--text-base);
+  font-size: calc(12px * var(--app-text-scale));
   font-weight: var(--fw-medium);
-  line-height: 1.5;
+  line-height: 18px;
   letter-spacing: 0;
 }
 
-/* 高度 / 圆角 / 字号 / 选中底色由 ui-polish 接管。 */
-.settings-center-tab {
+/* Codex 26.1201 settings sidebar rows: compact 25-26px height, 10px radius, 13px font, rgba(26,28,31,0.055) active fill */
+:root #root .settings-center-tab {
   width: 100%;
+  height: 25px !important;
+  min-height: 25px !important;
   display: flex;
   align-items: center;
   justify-content: flex-start;
   gap: 8px;
-  padding: 0 8px;
+  padding: 0 10px !important;
   border: 0;
+  border-radius: 10px !important;
   background: transparent;
   color: var(--text-primary);
   cursor: pointer;
   font: inherit;
+  font-size: calc(13px * var(--app-text-scale)) !important;
   font-weight: var(--fw-regular);
-  line-height: 1.5;
+  line-height: 20px !important;
   text-align: left;
 }
 
-.settings-center-tab[aria-current="page"] {
+:root #root .settings-center-tab:hover:not([aria-current="page"]) {
+  background: light-dark(rgba(26, 28, 31, 0.04), rgba(255, 255, 255, 0.055)) !important;
+}
+
+:root #root .settings-center-tab[aria-current="page"] {
+  background: light-dark(rgba(26, 28, 31, 0.055), rgba(255, 255, 255, 0.08)) !important;
   color: var(--text-primary);
   font-weight: var(--fw-regular);
 }
@@ -424,8 +447,8 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   content: "";
   position: absolute;
   inset: auto 16px 0;
-  height: 1px;
-  background: color-mix(in oklab, var(--border-subtle) 65%, transparent);
+  height: 0.5px;
+  background: var(--settings-hairline-border);
   pointer-events: none;
 }
 
@@ -580,7 +603,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   justify-content: center;
   line-height: 1;
   contain: layout paint style;
-  animation: spin 2s steps(60, end) infinite;
+  animation: spin calc(var(--duration-spin) * 2) steps(60, end) infinite;
 }
 @media (prefers-reduced-motion: reduce) {
   html:not([data-reduced-motion="false"]) .settings-refresh-spinner { animation: none; }
@@ -599,6 +622,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
 :root:has(.settings-workspace .settings-select[data-open="true"]) .mc-select-popover[data-settings-select="true"] {
   background: color-mix(in oklab, var(--menu-surface) 90%, transparent);
   box-shadow: 0 0 0 .5px var(--border-subtle), 0 8px 16px -4px rgb(0 0 0 / 12%);
+  -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
 }
 
@@ -2128,6 +2152,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
     grid-row: 2;
     width: 100%;
     padding-right: 0;
+    border-top-left-radius: 0;
   }
 
   .settings-center-content {
@@ -2525,7 +2550,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
 }
 
 .settings-active-host-badge[data-remote="true"] {
-  border-color: var(--border-default);
+  border-color: var(--border-default, var(--border-subtle));
   color: var(--text-primary);
 }
 
@@ -2542,7 +2567,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
 
 .settings-active-host-switch-local:hover {
   color: var(--text-primary);
-  border-color: var(--border-default);
+  border-color: var(--border-default, var(--border-subtle));
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2566,6 +2591,7 @@ html[data-reduced-motion="true"] .settings-browser-history-day-toggle svg {
   place-items: center;
   padding: 24px;
   background: var(--dialog-overlay, #0002);
+  -webkit-backdrop-filter: blur(4px);
   backdrop-filter: blur(4px);
 }
 

@@ -190,34 +190,8 @@ class ToolResult:
         return preview
 
     def to_context_string(self) -> str:
-        """Return the compact representation injected into model context.
-
-        Includes quality metadata and timing so the model can make informed decisions.
-        """
+        """Return the tool's content and explicit content previews for the model."""
         parts: list[str] = [self.content]
-        # Metadata line — quality signals + timing
-        meta_parts: list[str] = []
-        if self.is_error:
-            meta_parts.append("status: error")
-        if self.evidence_type:
-            meta_parts.append(f"evidence: {self.evidence_type}")
-        if self.extraction_status:
-            meta_parts.append(f"extraction: {self.extraction_status}")
-        if self.duration_ms is not None:
-            if self.duration_ms >= 1000:
-                meta_parts.append(f"wall_time: {self.duration_ms / 1000:.1f}s")
-            else:
-                meta_parts.append(f"wall_time: {self.duration_ms}ms")
-        if self.status and self.status not in ("success", "completed"):
-            meta_parts.append(f"status: {self.status}")
-        cleanup = self.cleanup_receipt if isinstance(self.cleanup_receipt, dict) else {}
-        if cleanup:
-            if cleanup.get("pending") or cleanup.get("manual_recovery_required"):
-                meta_parts.append("cleanup: pending/manual recovery required")
-            elif cleanup.get("completed"):
-                meta_parts.append("cleanup: completed")
-        if meta_parts:
-            parts.append(f"[{', '.join(meta_parts)}]")
         if self.source_url and self.evidence_type == "fetched":
             parts.append(f"Source: {self.source_url}")
         if self.content_preview and not self.content_preview_is_ui_only and not self._preview_contained_in_content(self.content_preview):
@@ -226,12 +200,6 @@ class ToolResult:
         elif self.artifact_preview and not self._preview_contained_in_content(self.artifact_preview):
             rendered_preview = self._format_preview_for_context(self.artifact_preview)
             parts.append(f"--- artifact preview ---\n{rendered_preview}")
-        if self.artifact_id:
-            rendered = "\n".join(parts)
-            if f"read_artifact('{self.artifact_id}')" not in rendered and f'read_artifact("{self.artifact_id}")' not in rendered:
-                parts.append(
-                    f"Full result saved as artifact. Use read_artifact('{self.artifact_id}') if more detail is needed."
-                )
         return "\n".join(parts)
 
 

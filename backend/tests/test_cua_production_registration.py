@@ -25,7 +25,7 @@ PLUGIN_ID = "computer-use@minicode-bundled"
 COMPUTER_CASES = {"stock_union", "stock_computer", "manual_computer"}
 CASES = ("default_browser", "default_code_mode", "stock_union", "stock_computer", "disabled_plugin", "disabled_server",
     "browser_disabled", "bridge_unavailable", "policy_deny", "strict_policy", "manual_browser",
-    "manual_computer", "ordinary_canonical", "explicit_browser_tool", "explicit_browser_group", "explicit_browser_capability",
+    "manual_computer", "ordinary_canonical",
     "cua_unavailable", "native_js_disabled")
 
 
@@ -94,7 +94,7 @@ async def _production_worker(case, directory):
     from backend.services.tool_registry_factory import build_tool_registry
     from backend.tests.test_cua_browser_runtime_contract import _Desktop, _PNG, _Wire
     from backend.tools.tool_search import DeferredToolCatalog
-    from backend.tools.toolsets import SESSION_TOOLSET_POLICY_METADATA_KEY, ToolAvailabilityFilter, ToolsetPolicy
+
     from backend.workspace.executor_local import LocalExecutionEnvironmentBackend
 
     state, workspace = directory / "state", directory / "workspace"
@@ -201,17 +201,10 @@ async def _production_worker(case, directory):
         feature_flags=flags, config_layer_stack=stack)
     run = RunContext(agent_runtime=agent, mcp_manager=source, window_binding_token="production-binding")
     session_metadata = {"conversation_id": "production-thread", "window_instance_id": "production-window"}
-    if case.startswith("explicit_browser_"):
-        explicit = (ToolsetPolicy(enabled_tools=frozenset({"browser_control"})) if case == "explicit_browser_tool" else
-            ToolsetPolicy(enabled_toolsets=frozenset({"*", "browser"})) if case == "explicit_browser_group" else
-            ToolsetPolicy(availability_filters=(ToolAvailabilityFilter(toolsets=frozenset({"mcp"}),
-                capabilities=frozenset({"browser.cdp"})),)))
-        session_metadata[SESSION_TOOLSET_POLICY_METADATA_KEY] = explicit
     registry = build_tool_registry(artifacts, workspace_root=workspace, config=config, mcp_manager=source)
-    assert registry.get_tool("browser_control") is not None
+    assert registry.get_tool("browser_control") is None
     snapshots, clients = [], []
-    browser_cases = {"default_browser", "default_code_mode", "stock_union", "disabled_plugin", "manual_browser",
-        "explicit_browser_tool", "explicit_browser_group", "explicit_browser_capability"}
+    browser_cases = {"default_browser", "default_code_mode", "stock_union", "disabled_plugin", "manual_browser"}
     computer_cases = {"stock_union", "stock_computer", "manual_computer"}
 
     class Model(LLMAdapter):
@@ -273,12 +266,9 @@ async def _production_worker(case, directory):
             assert snapshots
             first = snapshots[0]
             for snapshot in snapshots:
-                if case in browser_cases and not case.startswith("explicit_browser_"):
-                    assert "browser_control" not in snapshot["direct"] + snapshot["deferred"] + snapshot["nested"], snapshot
-                else:
-                    assert "browser_control" in snapshot["direct"] + snapshot["deferred"] + snapshot["nested"], snapshot
+                assert "browser_control" not in snapshot["direct"] + snapshot["deferred"] + snapshot["nested"], snapshot
             selected = first["selected"]
-            if case in {"default_browser", "default_code_mode", "disabled_plugin"} or case.startswith("explicit_browser_"):
+            if case in {"default_browser", "default_code_mode", "disabled_plugin"}:
                 assert selected["source"] == SOURCE and selected["plugin_id"] is None and selected["env"]["CUA_REPL_ENABLED_SURFACES"] == "browser"
             if case == "default_code_mode":
                 assert first["code_mode_only"] and "mcp__cua_repl__js" in first["direct"], first

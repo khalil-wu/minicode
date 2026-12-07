@@ -1,20 +1,21 @@
 import { useI18n, type Translate } from "../i18n";
-import { Archive, AtSign, BarChart3, Bot, Brain, Bug, Code2, Cpu, DollarSign, Download, File, FileText, Folder,
-  Gauge, GitBranch, Globe, History, Info, Laptop, Layers, ListChecks, MessageCircle, MessageCirclePlus, Paperclip,
-  Plugin, RefreshCw, Server, ShieldAlert, ShieldCheck, Skills, Target, Trash2, Zap } from "../lib/icons";
+import { Archive, AtSign, BarChart3, Bot, Brain, Bug, ChevronRight, Code2, Cpu, DollarSign, Download, FileText, Folder,
+  Gauge, GitBranch, Globe, History, Info, Layers, ListChecks, MessageCircle, MessageCirclePlus, Palette,
+  PlugZap, Plugin, RefreshCw, Server, ShieldAlert, ShieldCheck, Skills, Smile, Target, Trash2, Zap } from "../lib/icons";
+import { SourcePetIcon } from "../pets/SourcePetIcon";
 import { chatFileIcon } from "../lib/chat-file-icons";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { isDesktop, fsListTree, fsSearchFiles } from "../desktop/runtime";
 import { useAppStore } from "../stores";
 import { listWorkspaceTree, searchWorkspaceFiles } from "../protocol/workspace";
 import { fuzzyFilter } from "../lib/fuzzy-match";
-import { buildRuntimeSlashArgMenuItems, buildRuntimeSlashMenuItems, isRuntimeSlashSkillPicker, mergeFrontendContextSlashCommands } from "../lib/runtime-commands";
+import { buildRuntimeSlashArgMenuItems, buildRuntimeSlashMenuItems, isRuntimeSlashSkillPicker } from "../lib/runtime-commands";
 import { mentionSearchCache, mentionTreeCache, type MentionFileItem } from "./mentionCache";
 import { workspaceFilePathComparisonKey } from "../lib/workspace-path";
 import { useComposerPlugins } from "./useComposerPlugins";
-import { recentGuardianDenials, useGuardianApprovalState } from "../chat/guardianApprovalState";
 import { ComposerReferenceIcon } from "./ComposerReferenceIcon";
-import { composerPluginReference, type InlineComposerReference } from "./composer-references";
+import { composerPluginReference, localizeComposerPluginDescription, type InlineComposerReference } from "./composer-references";
+import { workspaceDisplayName } from "../lib/workspace-display";
 import type { ConversationMeta, FileContextRef, McpServerStatus, SlashCommand, SubagentState } from "../stores/types";
 
 const workbenchContextReference = (source: "problems" | "git" | "terminal" | "codebase", name: string) => ({
@@ -77,18 +78,124 @@ interface MenuItem {
   reference?: InlineComposerReference;
   leading?: ComposerMenuLeadingItem;
   menuKey?: string;
+  hasSubmenu?: boolean;
 }
 
 const MENTION_SEARCH_DEBOUNCE_MS = 150;
 const MENTION_CACHE_LIMIT = 80;
-const SLASH_MENU_LIMIT = 18;
-const ROOT_SLASH_SKILL_PREVIEW_LIMIT = 6;
-const NO_GUARDIAN_MESSAGES = [] as const;
 const NO_CONVERSATIONS: ConversationMeta[] = [];
 const NO_MENTIONS: FileContextRef[] = [];
 const NO_SUBAGENTS: SubagentState[] = [];
 const NO_MCP_SERVERS: McpServerStatus[] = [];
 const MAX_BROWSER_TAB_CONTEXTS = 5;
+
+const HIDDEN_VCS_OR_SYSTEM_NAMES = new Set([".git", ".hg", ".svn", ".ds_store", "node_modules", "__pycache__"]);
+
+const CODEX_CORE_SLASH_ITEMS: ReadonlyArray<{
+  name: string;
+  labelZh: string;
+  labelEn: string;
+  descZh: string;
+  descEn: string;
+  keywords: string[];
+  hasSubmenu?: boolean;
+}> = [
+  { name: "/mcp", labelZh: "MCP", labelEn: "MCP", descZh: "显示 MCP 服务器状态", descEn: "Show MCP server status", keywords: ["mcp", "connector", "连接器", "服务器"], hasSubmenu: true },
+  { name: "/init", labelZh: "初始化", labelEn: "Init", descZh: "创建包含 MiniCode 指令的 AGENTS.md 文件", descEn: "Create an AGENTS.md file with MiniCode instructions", keywords: ["init", "agents", "初始化"] },
+  { name: "/feedback", labelZh: "反馈", labelEn: "Feedback", descZh: "发送有关此聊天的反馈", descEn: "Send feedback about this chat", keywords: ["feedback", "反馈", "日志"] },
+  { name: "/local", labelZh: "在项目中使用 Work", labelEn: "Work in a project", descZh: "为新聊天选择项目", descEn: "Choose a project for a new chat", keywords: ["work", "local", "project", "项目"], hasSubmenu: true },
+  { name: "/pet", labelZh: "智能伙伴", labelEn: "Companion", descZh: "唤醒或收起桌面智能伙伴", descEn: "Show or hide desktop companion", keywords: ["pet", "companion", "mini", "智能伙伴", "宠物"] },
+  { name: "/status", labelZh: "状态", labelEn: "Status", descZh: "显示聊天 ID、上下文用量和速率限制", descEn: "Show chat ID, context usage, and rate limits", keywords: ["status", "状态", "usage", "速率"] },
+  { name: "/goal", labelZh: "目标", labelEn: "Goal", descZh: "设置要持续追求的目标", descEn: "Set an ongoing goal to pursue", keywords: ["goal", "目标"] },
+  { name: "/sketch", labelZh: "绘图", labelEn: "Sketch", descZh: "绘制草图", descEn: "Draw a sketch", keywords: ["sketch", "draw", "绘图", "草图"] },
+  { name: "/chat", labelZh: "聊天", labelEn: "Chat", descZh: "不要在项目中工作", descEn: "Don't work in a project", keywords: ["chat", "聊天", "对话"] },
+  { name: "/plan", labelZh: "计划模式", labelEn: "Plan mode", descZh: "开启计划模式", descEn: "Turn on Plan mode", keywords: ["plan", "计划", "计划模式"] },
+];
+
+function stripMacPrivatePrefix(pathStr: string): string {
+  if (pathStr.startsWith("/private/var/")) return pathStr.slice("/private".length);
+  if (pathStr.startsWith("/private/tmp/")) return pathStr.slice("/private".length);
+  if (pathStr.startsWith("/private/etc/")) return pathStr.slice("/private".length);
+  return pathStr;
+}
+
+function normalizeComparableWorkspacePath(pathStr: string): string {
+  const normalized = stripMacPrivatePrefix(pathStr.replace(/\\/g, "/").replace(/\/+$/, ""));
+  // Normalize ~/foo and /Users/<user>/foo or /home/<user>/foo so tilde roots match absolute paths.
+  return normalized.replace(/^~\//, "/").replace(/^\/(?:Users|home)\/[^/]+\//i, "/");
+}
+
+function relativeWorkspaceSubpath(rawPath: string, workspaceRoot: string): string {
+  const normPath = rawPath.replace(/\\/g, "/").replace(/\/+$/, "");
+  const normRoot = (workspaceRoot || "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  const cmpPath = stripMacPrivatePrefix(normPath);
+  const cmpRoot = stripMacPrivatePrefix(normRoot);
+  if (cmpRoot && (cmpPath === cmpRoot || cmpPath.toLowerCase() === cmpRoot.toLowerCase())) {
+    return "";
+  }
+  if (cmpRoot && cmpPath.toLowerCase().startsWith(`${cmpRoot.toLowerCase()}/`)) {
+    return cmpPath.slice(cmpRoot.length + 1);
+  }
+  if (normRoot) {
+    const homeNormPath = normalizeComparableWorkspacePath(normPath);
+    const homeNormRoot = normalizeComparableWorkspacePath(normRoot);
+    if (homeNormRoot && homeNormPath.toLowerCase().startsWith(`${homeNormRoot.toLowerCase()}/`)) {
+      return homeNormPath.slice(homeNormRoot.length + 1);
+    }
+  }
+  // Managed worktree paths like ~/.codex/worktrees/<id>/... should strip up to the worktree root.
+  const worktreeMatch = cmpPath.match(/\/\.codex\/worktrees\/[^/]+\/(.+)$/i);
+  if (worktreeMatch?.[1]) {
+    return worktreeMatch[1];
+  }
+  // If rawPath is already relative, return it cleanly; if it's an unmatched absolute
+  // temp/host path, strip leading temp folders so raw host temp paths never leak.
+  if (cmpRoot && (normPath.startsWith("/") || normPath.startsWith("~/") || /^[a-zA-Z]:\//.test(normPath))) {
+    const rootBase = cmpRoot.split("/").filter(Boolean).pop();
+    if (rootBase) {
+      const marker = `/${rootBase}/`;
+      const idx = cmpPath.toLowerCase().lastIndexOf(marker.toLowerCase());
+      if (idx >= 0) return cmpPath.slice(idx + marker.length);
+    }
+  }
+  return normPath;
+}
+
+function isHiddenSuggestionEntry(name: string, rawPath: string, isFolder: boolean, workspaceRoot: string, query: string): boolean {
+  const rel = relativeWorkspaceSubpath(rawPath || name, workspaceRoot);
+  // Only inspect segments inside the workspace (never ancestor folders like ~/.codex/worktrees or /private/var).
+  const isUnresolvedAbsolute = rel.startsWith("/") || rel.startsWith("~/") || /^[a-zA-Z]:\//.test(rel);
+  const cleanName = (name || "").replace(/\\/g, "/").replace(/\/+$/, "");
+  const cleanRaw = (rawPath || "").replace(/\\/g, "/").replace(/\/+$/, "");
+  const fallbackBase = cleanName.split("/").filter(Boolean).pop() || cleanRaw.split("/").filter(Boolean).pop() || "";
+  const segments = isUnresolvedAbsolute
+    ? (fallbackBase ? [fallbackBase] : [])
+    : (rel || cleanName).split("/").filter(Boolean);
+  const base = (fallbackBase || segments[segments.length - 1] || "").trim();
+  if (!base) return true;
+  if (HIDDEN_VCS_OR_SYSTEM_NAMES.has(base.toLowerCase())) return true;
+  if (segments.some((seg) => HIDDEN_VCS_OR_SYSTEM_NAMES.has(seg.toLowerCase()))) return true;
+  if (isFolder && (base.startsWith(".") || segments.some((seg) => seg.startsWith(".")))) return true;
+  const allowDotFiles = query.trim().startsWith(".");
+  if (!allowDotFiles && (base.startsWith(".") || segments.some((seg) => seg.startsWith(".")))) return true;
+  return false;
+}
+
+function formatWorkspaceParentDirectory(rawPath: string, workspaceRoot: string): string {
+  const rel = relativeWorkspaceSubpath(rawPath, workspaceRoot);
+  if (!rel) return "";
+  if (rel.startsWith("/") || /^[a-zA-Z]:\//.test(rel)) {
+    // Never leak raw host temp/absolute paths in the @ mention row subtitle.
+    return "";
+  }
+  const idx = rel.lastIndexOf("/");
+  if (idx <= 0) return "";
+  const parent = rel.slice(0, idx);
+  if (parent.startsWith("/private/var/folders/") || parent.startsWith("/var/folders/") || parent.startsWith("/tmp/")) {
+    return "";
+  }
+  return parent;
+}
 
 const rememberMentionResults = (cache: Map<string, FileItem[]>, key: string, results: FileItem[]) => {
   if (!cache.has(key) && cache.size >= MENTION_CACHE_LIMIT) {
@@ -111,9 +218,6 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
   const storeCommands = useAppStore((s) => s.slashCommands);
   const guardianOwner = useAppStore(s => s.conversationId ?? "");
   const appMode = useAppStore(s => s.appMode);
-  const guardianMessages = useAppStore(s => open ? s.messages : NO_GUARDIAN_MESSAGES);
-  const guardianState = useGuardianApprovalState(guardianOwner);
-  const hasGuardianDenials = guardianMessages.length > 0 && recentGuardianDenials(guardianOwner, guardianState.approved).length > 0;
   const availableSkills = useAppStore((s) => s.availableSkills);
   const selectedSkills = useAppStore((s) => s.selectedSkills);
   const selectedMentions = useAppStore((s) => open && kind === "mention" ? s.selectedMentions : NO_MENTIONS);
@@ -129,26 +233,27 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
   const { plugins: pluginResults, loading: pluginLoading, error: pluginLoadError, refresh: refreshPlugins } = useComposerPlugins(pluginSourceOpen, workingDirectory);
   const fileTreeVersion = useAppStore((s) => s.fileTreeVersion);
   const slashFilter = filter ?? "";
-  const menuGap = placement === "above" && kind !== "mention" ? 8 : 4;
-  const emptyReviewComposer = useAppStore(s => !s.draft.trim() || /^\s*\/[^/\r\n]*\s*$/.test(s.draft));
+  const menuGap = placement === "above" ? 10 : 6;
   const skillKey = (path: string | undefined, name: string): string => path
     ? `path:${workspaceFilePathComparisonKey(path, workingDirectory)}`
     : `name:${name}`;
   const selectedSkillKeys = new Set(selectedSkills.map((skill) => skillKey(skill.path, skill.name)));
 
-  // Slash commands and explicit skill picker
-  const mergedCommands = mergeFrontendContextSlashCommands(storeCommands);
-  const slashBaseItems: MenuItem[] = buildRuntimeSlashMenuItems(mergedCommands)
-    .filter(item => item.name !== "/approve" || hasGuardianDenials || storeCommands.find(command => command.name === "approve")?.source !== "builtin")
-    .filter(item => item.name !== "/review" || emptyReviewComposer || !storeCommands.some(command => command.name === "review" && command.source === "builtin"))
-    .map((item) => ({
-    ...item,
-    description: item.name === "/approve" && storeCommands.find(command => command.name === "approve")?.source === "builtin"
-      ? tr("批准最近一次自动审查驳回") : item.description,
-    type: "command" as const,
-    section: item.section ?? tr("命令"),
-    path: item.name,
-  }));
+  // Native commands are registered by their current surface and host. Keep the
+  // authoritative catalog (including custom prompts) and merge skills by id.
+  const slashBaseItems: MenuItem[] = buildRuntimeSlashMenuItems(storeCommands).map((item) => {
+    const command = storeCommands.find(command => (command.label?.startsWith("/") ? command.label : `/${command.command}`) === item.name);
+    const native = command?.source === "builtin" ? CODEX_CORE_SLASH_ITEMS.find(entry => entry.name === item.name) : undefined;
+    return {
+      ...item,
+      displayName: native ? (isEn ? native.labelEn : native.labelZh) : undefined,
+      description: native ? (isEn ? native.descEn : native.descZh) : item.description,
+      type: "command" as const,
+      path: item.name,
+      hasSubmenu: native?.hasSubmenu,
+      section: command?.source && command.source !== "builtin" ? tr("命令") : undefined,
+    };
+  });
   const slashSkillItems: MenuItem[] = availableSkills
     .filter((skill) => skill.user_invocable !== false)
     .map((skill) => ({
@@ -192,16 +297,15 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
       ? fuzzyFilter(
           [...slashBaseItems, ...slashSkillItems],
           slashFilter.replace(/^\//, ""),
-          (c) => [c.name, c.description, c.section, ...(c.keywords ?? [])].filter(Boolean).join(" "),
+          (c) => [c.name, c.displayName, c.description, ...(c.keywords ?? [])].filter(Boolean).join(" "),
         )
-      : balancedRootSlashItems(slashBaseItems, slashSkillItems);
-  const slashItems = prioritizeExactSlashCommand(slashCommandItems, slashFilter)
-    .slice(0, SLASH_MENU_LIMIT);
+      : [...slashBaseItems, ...slashSkillItems];
+  const slashItems = prioritizeExactSlashCommand(slashCommandItems, slashFilter);
 
   // Mention mode: extract query from @<query>
   const mentionQuery = kind === "mention" ? (variant === "add" ? filter ?? "" : (filter ?? "").replace(/^@/, "")).trim() : "";
   const mentionSearchQuery = stripLineAnchor(mentionQuery);
-  const fileResultKey = `${isDesktop() ? "desktop" : "web"}:${workingDirectory}:revision:${fileTreeVersion}:${ownerKey ?? guardianOwner}:${source ?? "root"}:${mentionSearchQuery}`;
+  const fileResultKey = `${isDesktop() ? "desktop" : "web"}:${locale}:${workingDirectory}:revision:${fileTreeVersion}:${ownerKey ?? guardianOwner}:${source ?? "root"}:${mentionSearchQuery}`;
   const fileResults = fileState.key === fileResultKey ? fileState.items : [];
   const searching = fileState.key === fileResultKey && fileState.searching;
   const fileSearchError = fileState.key === fileResultKey ? fileState.error : "";
@@ -233,30 +337,35 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
       ).slice(0, 18)
     : [];
 
+  const isRootAddMenu = variant === "add" && !mentionSearchQuery && !source;
   const mentionPluginItems: MenuItem[] = pluginSourceOpen
     ? pluginResults
           .filter((plugin) => plugin.enabled)
           .map((plugin) => {
-            const reference = composerPluginReference(plugin, { computerUse: tr("电脑") });
+            const reference = composerPluginReference(plugin, { computerUse: tr("电脑"), isEn });
+            const localizedDesc = localizeComposerPluginDescription(plugin.shortDescription || plugin.description, isEn);
+            const resolvedDesc = localizedDesc && localizedDesc.trim() !== reference.name.trim()
+              ? localizedDesc
+              : (!localizedDesc ? [
+                  plugin.skill_count ? tr("{count} 个技能", { count: plugin.skill_count }) : "",
+                  plugin.mcp_server_count ? tr("{count} 个 MCP 服务", { count: plugin.mcp_server_count }) : "",
+                ].filter(Boolean).join(" · ") || "" : "");
             return {
             name: variant === "add" ? reference.name : `@${reference.name}`,
             displayName: reference.name,
-            description: plugin.shortDescription || plugin.description || [
-              plugin.skill_count ? tr("{count} 个技能", { count: plugin.skill_count }) : "",
-              plugin.mcp_server_count ? tr("{count} 个 MCP 服务", { count: plugin.mcp_server_count }) : "",
-            ].filter(Boolean).join(" · ") || tr("插件"),
+            description: resolvedDesc,
             type: "plugin" as const,
             path: `plugin:${encodeURIComponent(plugin.id)}`,
             marketplace: plugin.marketplace,
             section: tr("插件"),
-            keywords: [plugin.name],
+            keywords: [plugin.name, plugin.displayName || "", plugin.shortDescription || "", reference.name].filter(Boolean),
             reference,
             menuKey: plugin.id,
           }; })
     : [];
-  const mentionConversationItems: MenuItem[] = kind === "mention" ? conversations
+  const mentionConversationItems: MenuItem[] = kind === "mention" && !isRootAddMenu ? conversations
     .filter(conversation => conversation.id !== guardianOwner && !conversation.archived)
-    .map(conversation => ({ name: conversation.title, description: conversation.workspaceRoot || "", type: "conversation" as const,
+    .map(conversation => ({ name: conversation.title, description: conversation.workspaceRoot ? workspaceDisplayName(conversation.workspaceRoot) : "", type: "conversation" as const,
       section: tr("聊天"), path: `conversation:${conversation.id}`, reference: { kind: "url" as const, name: conversation.title,
         path: `minicode://conversation?conversation_id=${encodeURIComponent(conversation.id)}` } })) : [];
   const normalizedWorkbenchQuery = mentionSearchQuery.trim().toLowerCase();
@@ -303,12 +412,12 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
     },
   ];
   const explicitMentionPrefix = (filter ?? "").startsWith("@");
-  const mentionWorkbenchItems: MenuItem[] = kind === "mention" && !source
+  const mentionWorkbenchItems: MenuItem[] = kind === "mention" && !source && !isRootAddMenu
     ? (normalizedWorkbenchQuery
         ? allWorkbenchItems.filter((item) =>
             [item.displayName ?? item.name, ...(item.keywords ?? [])]
               .some((term) => term.toLowerCase().includes(normalizedWorkbenchQuery)))
-        : (explicitMentionPrefix || variant === "add")
+        : explicitMentionPrefix
           ? allWorkbenchItems
           : [])
     : [];
@@ -402,9 +511,9 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
     setActiveSelection({ scope: selectionScope, index: 0, key: null });
   }, [selectionScope]);
 
-  // File search effect for @ mentions
+  // File search effect for @ mentions (root `+` menu stays clean until user types a filter or opens a source)
   useEffect(() => {
-    if (!open || kind !== "mention" || source && source !== "files" || variant === "add" && !workingDirectory) {
+    if (!open || kind !== "mention" || isRootAddMenu || (source && source !== "files") || !workingDirectory.trim()) {
       searchSequenceRef.current += 1;
       setSearching(false);
       setFileSearchError("");
@@ -415,7 +524,7 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
     const invalidate = () => { searchSequenceRef.current += 1; };
     const desktopMode = isDesktop();
     const root = workingDirectory || "";
-    const cacheScope = `${desktopMode ? "desktop" : "web"}:${root}:revision:${fileTreeVersion}`;
+    const cacheScope = `${desktopMode ? "desktop" : "web"}:${locale}:${root}:revision:${fileTreeVersion}`;
     setFileSearchError("");
     setFileResults([]);
 
@@ -432,16 +541,19 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
         Promise.resolve(fsListTree(workingDirectory))
           .then((entries) => {
             if (searchId !== searchSequenceRef.current) return; // Stale result
-            const results = (entries ?? []).slice(0, 8).map((entry) => {
-              const type = entry.isDirectory ? "folder" as const : "file" as const;
-              return {
-                name: entry.name || entry.path,
-                description: entry.path.replace(/[\\/][^\\/]*$/, ""),
-                type,
-                section: tr("文件"),
-                path: `${type}:${entry.path}`,
-              };
-            });
+            const results = (entries ?? [])
+              .filter((entry) => !isHiddenSuggestionEntry(entry.name || "", entry.path || "", Boolean(entry.isDirectory), root, ""))
+              .slice(0, 8)
+              .map((entry) => {
+                const type = entry.isDirectory ? "folder" as const : "file" as const;
+                return {
+                  name: entry.name || entry.path,
+                  description: formatWorkspaceParentDirectory(entry.path, root),
+                  type,
+                  section: tr("文件"),
+                  path: `${type}:${entry.path}`,
+                };
+              });
             rememberMentionResults(mentionTreeCache, cacheKey, results);
             setFileResults(results);
           })
@@ -460,13 +572,16 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
         .then((tree) => {
           if (searchId !== searchSequenceRef.current) return; // Stale result
           const children = tree?.children ?? [];
-          const results = children.slice(0, 8).map((node) => ({
-            name: node.name || node.path,
-            description: node.path,
-            type: node.is_dir ? "folder" as const : "file" as const,
-            section: tr("文件"),
-            path: `${node.is_dir ? "folder" : "file"}:${node.path}`,
-          }));
+          const results = children
+            .filter((node) => !isHiddenSuggestionEntry(node.name || "", node.path || "", Boolean(node.is_dir), root, ""))
+            .slice(0, 8)
+            .map((node) => ({
+              name: node.name || node.path,
+              description: formatWorkspaceParentDirectory(node.path, root),
+              type: node.is_dir ? "folder" as const : "file" as const,
+              section: tr("文件"),
+              path: `${node.is_dir ? "folder" : "file"}:${node.path}`,
+            }));
           rememberMentionResults(mentionTreeCache, cacheKey, results);
           setFileResults(results);
         })
@@ -499,10 +614,15 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
         fsSearchFiles(workingDirectory || "", mentionSearchQuery, 10, "all")
           .then((files) => {
             if (searchId !== searchSequenceRef.current) return; // Stale result
-            const results = files.map((f) => {
-              const type = f.kind === "folder" || f.path.endsWith("/") || f.path.endsWith("\\") ? "folder" as const : "file" as const;
-              return { name: f.name || f.path, description: f.path.replace(/[\\/][^\\/]*$/, ""), type, section: tr("文件"), path: `${type}:${f.path}` };
-            });
+            const results = files
+              .filter((f) => {
+                const isFolder = f.kind === "folder" || f.path.endsWith("/") || f.path.endsWith("\\");
+                return !isHiddenSuggestionEntry(f.name || "", f.path || "", isFolder, root, mentionSearchQuery);
+              })
+              .map((f) => {
+                const type = f.kind === "folder" || f.path.endsWith("/") || f.path.endsWith("\\") ? "folder" as const : "file" as const;
+                return { name: f.name || f.path, description: formatWorkspaceParentDirectory(f.path, root), type, section: tr("文件"), path: `${type}:${f.path}` };
+              });
             rememberMentionResults(mentionSearchCache, cacheKey, results);
             setFileResults(results);
           })
@@ -519,13 +639,15 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
         searchWorkspaceFiles(workingDirectory, mentionSearchQuery, 10, "all")
           .then((files) => {
             if (searchId !== searchSequenceRef.current) return; // Stale result
-            const results = files.map((f) => ({
-              name: f.name || f.path,
-              description: f.path.replace(/[\\/][^\\/]*$/, ""),
-              type: f.kind === "folder" ? "folder" as const : "file" as const,
-              section: tr("文件"),
-              path: `${f.kind === "folder" ? "folder" : "file"}:${f.path}`,
-            }));
+            const results = files
+              .filter((f) => !isHiddenSuggestionEntry(f.name || "", f.path || "", f.kind === "folder", root, mentionSearchQuery))
+              .map((f) => ({
+                name: f.name || f.path,
+                description: formatWorkspaceParentDirectory(f.path, root),
+                type: f.kind === "folder" ? "folder" as const : "file" as const,
+                section: tr("文件"),
+                path: `${f.kind === "folder" ? "folder" : "file"}:${f.path}`,
+              }));
             rememberMentionResults(mentionSearchCache, cacheKey, results);
             setFileResults(results);
           })
@@ -542,7 +664,7 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
     }, MENTION_SEARCH_DEBOUNCE_MS);
 
     return () => { window.clearTimeout(timer); invalidate(); };
-  }, [open, kind, mentionSearchQuery, workingDirectory, fileTreeVersion, source, ownerKey, guardianOwner]);
+  }, [open, kind, isRootAddMenu, mentionSearchQuery, workingDirectory, fileTreeVersion, source, ownerKey, guardianOwner, locale]);
 
   const candidate = (item: MenuItem): ComposerSuggestionCandidate<MenuItem> => ({
     key: item.path ?? item.name, label: item.displayName ?? item.name.replace(/^@/, ""), detail: item.description,
@@ -572,7 +694,7 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
     section: section.showTitle === false ? undefined : section.title })));
   const items: MenuItem[] =
     kind === "slash"
-      ? slashItems.slice(0, SLASH_MENU_LIMIT)
+      ? slashItems
       : kind === "skill"
         ? explicitSkillItems
       : mentionItems.slice(0, 18);
@@ -603,7 +725,7 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
 
   const handleKeyDown = useCallback(
     (e: KeyboardEvent) => {
-      if (!open || composing || e.isComposing || e.keyCode === 229) return;
+      if (!open || composing || e.isComposing || e.keyCode === 229 || e.key === "Process") return;
       const owner = listRef.current?.closest(".composer-container, .user-cell-editor-shell, [data-completion-menu-owner]");
       const target = e.target instanceof Node ? e.target : null;
       if (owner) {
@@ -626,13 +748,12 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
       ) {
         return;
       }
-      if (e.key !== "Escape" && target && listRef.current?.contains(target)) return;
+      if (e.key !== "Escape" && target instanceof Element && listRef.current?.contains(target)
+        && target.closest("button, input, select, textarea")
+        && !target.closest('[role="option"], [role="menuitem"]')) return;
       if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
       // E9M9 → R2HH → OOvA leaves selectOnTab at its false default.
       if (variant === "add" && e.key === "Tab") return;
-      if (["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) {
-        e.stopPropagation();
-      }
       if (e.key === "Tab" && kind === "mention" && variant !== "add" && !source) {
         e.preventDefault();
         e.stopPropagation();
@@ -640,30 +761,40 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
         return;
       }
       if (enabledIndices.length === 0) {
-        if (e.key === "Enter" || e.key === "Tab") e.preventDefault();
+        if (e.key === "Enter" || e.key === "Tab") {
+          e.preventDefault();
+          e.stopPropagation();
+        }
         if (e.key === "Escape") {
           e.preventDefault();
+          e.stopPropagation();
           onSelect("");
         }
         return;
       }
+      if (["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) {
+        e.stopPropagation();
+      }
       if (e.key === "ArrowDown") {
         e.preventDefault();
-        setActiveIndex(enabledIndices[(enabledIndices.indexOf(activeIndex) + 1) % enabledIndices.length]);
+        const curPos = enabledIndices.indexOf(activeIndex);
+        setActiveIndex(enabledIndices[curPos < 0 ? 0 : (curPos + 1) % enabledIndices.length]);
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
-        setActiveIndex(enabledIndices[(enabledIndices.indexOf(activeIndex) - 1 + enabledIndices.length) % enabledIndices.length]);
+        const curPos = enabledIndices.indexOf(activeIndex);
+        setActiveIndex(enabledIndices[curPos < 0 ? enabledIndices.length - 1 : (curPos - 1 + enabledIndices.length) % enabledIndices.length]);
       } else if (e.key === "Enter" || e.key === "Tab") {
         e.preventDefault();
-        if (items[activeIndex]) {
-          selectItem(items[activeIndex]);
+        const selected = items[activeIndex];
+        if (selected && !selected.disabled && !selected.leading?.disabled) {
+          selectItem(selected);
         }
       } else if (e.key === "Escape") {
         e.preventDefault();
         onSelect("");
       }
     },
-    [open, items, activeIndex, onSelect, composing, selectionScope, onLeadingItemSelect, variant, kind, source],
+    [open, items, enabledIndices, activeIndex, onSelect, composing, selectionScope, onLeadingItemSelect, variant, kind, source],
   );
 
   useEffect(() => {
@@ -681,9 +812,11 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
         bottom: placement === "above" ? `calc(100% + ${menuGap}px)` : undefined,
         top: placement === "below" ? `calc(100% + ${menuGap}px)` : undefined,
         left: 0,
-        right: 0,
+        right: variant === "add" ? "auto" : 0,
+        width: variant === "add" ? "max-content" : undefined,
+        minWidth: variant === "add" ? "220px" : undefined,
         zIndex: "var(--z-dropdown)",
-        maxWidth: "calc(100vw - 32px)",
+        maxWidth: variant === "add" ? "min(280px, calc(100vw - 32px))" : "calc(100vw - 32px)",
       }}
     >
       <div
@@ -697,8 +830,8 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
         data-source={source ?? "root"}
         data-ranking-context={rankingContext}
         data-skills-picker={skillsPickerActive || explicitSkillPickerActive ? "true" : "false"}
-        style={menuListStyle}
-        onMouseDown={event => { if ((event.target as Element).closest('[role="menuitem"], [role="option"], [role="tab"]')) event.preventDefault(); }}
+        style={variant === "add" ? addMenuListStyle : menuListStyle}
+        onMouseDown={event => { if (event.target instanceof Element && event.target.closest('[role="menuitem"], [role="option"], [role="tab"]')) event.preventDefault(); }}
       >
         {kind === "mention" && variant !== "add" && !source && (
           <div
@@ -787,11 +920,12 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
                   ref={(el: HTMLButtonElement | HTMLDivElement | null) => { itemRefs.current[i] = el; }}
                   type={variant === "add" ? "button" : undefined}
                   role={variant === "add" ? "menuitem" : "option"}
-                  disabled={variant === "add" ? it.leading?.disabled : undefined}
+                  disabled={variant === "add" ? Boolean(it.leading?.disabled || it.disabled) : undefined}
+                  aria-disabled={(it.leading?.disabled || it.disabled) ? true : undefined}
                   aria-selected={variant === "add" ? undefined : i === activeIndex}
                   aria-current={variant === "add" && i === activeIndex ? true : undefined}
-                  onMouseEnter={() => { if (!it.leading?.disabled) setActiveIndex(i); }}
-                  onMouseMove={() => { if (!it.leading?.disabled) setActiveIndex(i); }}
+                  onMouseEnter={() => { if (!it.leading?.disabled && !it.disabled) setActiveIndex(i); }}
+                  onMouseMove={() => { if (!it.leading?.disabled && !it.disabled) setActiveIndex(i); }}
                   onClick={() => selectItem(it)}
                   className="composer-menu-item"
                   data-active={i === activeIndex ? "true" : "false"}
@@ -805,7 +939,7 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
                   {icon && <span className="composer-menu-icon" style={menuIconStyle} aria-hidden="true">{icon}</span>}
                   <span style={menuBodyStyle}>
                     <span className="composer-menu-row-main" style={menuMainRowStyle}>
-                      <span style={{ ...menuTitleRowStyle, maxWidth: it.description ? "60%" : undefined, flex: it.description ? "none" : "1 1 auto" }}>
+                      <span style={{ ...menuTitleRowStyle, maxWidth: variant === "add" ? undefined : (it.description ? "60%" : undefined), flex: variant === "add" ? "0 0 auto" : (it.description ? "none" : "1 1 auto") }}>
                         <span className="composer-menu-name" style={menuNameStyle}>{displayName}</span>
                         {it.active && <span style={activeBadgeStyle}>{tr("已启用")}</span>}
                       </span>
@@ -814,6 +948,13 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
                     {skillPolicyLabel && <span style={menuTriggerStyle}>{skillPolicyLabel}</span>}
                   </span>
                   {sourceLabel && <span style={sourceBadgeStyle}>{sourceLabel}</span>}
+                  {it.hasSubmenu && (
+                    <ChevronRight
+                      size={14}
+                      aria-hidden="true"
+                      style={{ color: "var(--text-muted)", flexShrink: 0, marginLeft: 4 }}
+                    />
+                  )}
                 </Row>
               </div>
             );
@@ -828,11 +969,19 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
 
 const menuListStyle: React.CSSProperties = {
   width: "100%",
-  padding: "var(--spacing-1)",
-  maxHeight: "min(320px, calc(100vh - 230px))",
+  padding: "6px",
+  maxHeight: "min(296px, calc(100vh - 280px))",
   overflowY: "auto",
   overflowX: "hidden",
   overscrollBehavior: "contain",
+  scrollPaddingBlock: "6px",
+};
+
+const addMenuListStyle: React.CSSProperties = {
+  ...menuListStyle,
+  width: "max-content",
+  minWidth: "220px",
+  maxWidth: "min(280px, calc(100vw - 32px))",
 };
 
 const emptyMenuStyle: React.CSSProperties = {
@@ -951,6 +1100,16 @@ function renderMenuIcon(item: MenuItem, workspaceRoot: string, command?: SlashCo
   if (item.type === "skill") return <ComposerReferenceIcon reference={{ kind: "skill", name: item.name, icon: item.icon }} workspaceRoot={workspaceRoot} size={16} />;
   if (item.reference) return <ComposerReferenceIcon reference={item.reference} workspaceRoot={workspaceRoot} size={16} />;
   if (item.type === "argument") return <AtSign size={14} />;
+  if (item.type === "command") {
+    if (command?.source && command.source !== "builtin") return <FileText size={16} />;
+    const cmdName = (command?.command || item.name.replace(/^\//, "")).toLowerCase();
+    if (cmdName === "pet") return <SourcePetIcon active={false} size={16} />;
+    if (cmdName === "compact") return <CompactCommandIcon />;
+    const Icon = commandIcons[cmdName];
+    if (Icon) return <Icon size={16} />;
+    if (command?.source && command.source !== "builtin") return <FileText size={16} />;
+    return <FileText size={16} />;
+  }
   if (command?.source && command.source !== "builtin") return <FileText size={16} />;
   if (command?.source !== "builtin") return null;
   if (command.command === "compact") return <CompactCommandIcon />;
@@ -959,12 +1118,12 @@ function renderMenuIcon(item: MenuItem, workspaceRoot: string, command?: SlashCo
 }
 
 const commandIcons: Record<string, typeof Archive> = {
-  review: Bug, mcp: Paperclip, init: File, new: MessageCirclePlus,
+  review: Bug, mcp: PlugZap, init: FileText, feedback: Smile, new: MessageCirclePlus,
   archive: Archive, unarchive: Archive, status: Gauge, model: Cpu,
   plan: ListChecks, effort: Brain, permissions: ShieldCheck, bypass: ShieldAlert, approve: ShieldCheck,
-  skill: Skills, skills: Skills, plugins: Plugin, goal: Target, memory: Brain, memories: Brain, tasks: ListChecks,
+  skill: Skills, skills: Skills, plugins: Plugin, goal: Target, sketch: Palette, memory: Brain, memories: Brain, tasks: ListChecks,
   usage: BarChart3, context: Layers, cost: DollarSign, clear: Trash2, export: Download, help: Info, resume: History,
-  local: Laptop, worktree: GitBranch, project: Folder, chat: MessageCircle, ide: Code2, fast: Zap,
+  local: Folder, worktree: GitBranch, project: Folder, chat: MessageCircle, ide: Code2, fast: Zap,
 };
 
 function CompactCommandIcon() {
@@ -974,6 +1133,7 @@ function CompactCommandIcon() {
 
 function displayMenuName(item: MenuItem, skillsPickerActive: boolean): string {
   if (skillsPickerActive && item.type === "skill") return item.displayName || item.name.replace(/^[/$]/, "");
+  if (item.type === "command" && item.displayName) return item.displayName;
   return item.name;
 }
 
@@ -997,16 +1157,6 @@ function formatSourceLevel(level: string | undefined, tr: Translate): string {
 
 function stripLineAnchor(value: string): string {
   return value.replace(/#L?\d+(?:-L?\d+)?$/i, "");
-}
-
-function balancedRootSlashItems(commands: MenuItem[], skills: MenuItem[]): MenuItem[] {
-  if (skills.length === 0) return commands;
-  const skillCount = Math.min(ROOT_SLASH_SKILL_PREVIEW_LIMIT, skills.length);
-  const commandCount = Math.max(0, SLASH_MENU_LIMIT - skillCount);
-  return [
-    ...commands.slice(0, commandCount),
-    ...skills.slice(0, skillCount),
-  ];
 }
 
 function prioritizeExactSlashCommand(items: MenuItem[], filter: string): MenuItem[] {

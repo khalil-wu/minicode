@@ -7,6 +7,7 @@ import { defineMiniCodeMonacoTheme, miniCodeMonacoThemeName } from "../panels/mo
 import { loadMiniCodeEditorFeatures } from "../panels/monacoEditorFeatures";
 import { useOwnedDiffModelCleanup } from "./useOwnedDiffModelCleanup";
 import { codeFontFamily, THEME_FONTS_READY } from "../lib/theme-fonts";
+import { useNativeDiffLayout } from "./useNativeDiffLayout";
 
 const MonacoDiffEditor = lazy(async () => {
   const monaco = await import("../panels/monacoRuntime");
@@ -133,6 +134,8 @@ interface MonacoDiffViewProps {
   readOnly?: boolean;
   /** Called whenever the modified pane content changes while editable. */
   onChangeModified?: (value: string) => void;
+  /** Editable full-file comparisons reuse the file's native model and undo stack. */
+  modifiedModelPath?: string;
 }
 
 export function MonacoDiffView({
@@ -146,10 +149,12 @@ export function MonacoDiffView({
   presentation = "card",
   readOnly = true,
   onChangeModified,
+  modifiedModelPath,
 }: MonacoDiffViewProps) {
   const { t: tr } = useI18n();
   const monacoRef = useRef<typeof Monaco | null>(null);
   const diffEditorRef = useRef<Monaco.editor.IStandaloneDiffEditor | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
   const onChangeModifiedRef = useRef(onChangeModified);
@@ -165,6 +170,7 @@ export function MonacoDiffView({
   }, [readOnly]);
   const instanceId = useId();
   const theme = useAppStore((state) => state.resolvedTheme);
+  const isCodeWorkbench = useAppStore((state) => state.appMode === "code");
   const appearanceColors = useAppStore((state) => state.appearanceColors);
   const appearanceThemes = useAppStore((state) => state.appearanceThemes);
   const codeTextScale = useAppStore((state) => state.codeTextScale);
@@ -174,7 +180,7 @@ export function MonacoDiffView({
     // The shared theme owns both TextMate colors and the distinct Diff line /
     // word palette, so another editor cannot reset these keys behind this view.
     if (monacoRef.current) defineMiniCodeMonacoTheme(monacoRef.current, theme);
-  }, [theme, appearanceColors, appearanceThemes]);
+  }, [theme, appearanceColors, appearanceThemes, isCodeWorkbench]);
   useEffect(() => {
     const update = () => {
       if (!monacoRef.current || !diffEditorRef.current) return;
@@ -218,19 +224,28 @@ export function MonacoDiffView({
     if (!model || model.getValue() === modified) return;
     suppressOnChangeRef.current = true;
     try {
-      model.setValue(modified);
+      if (modifiedModelPath && !readOnlyRef.current) {
+        model.pushStackElement();
+        model.pushEditOperations(null, [{ range: model.getFullModelRange(), text: modified }], () => null);
+        model.pushStackElement();
+      } else model.setValue(modified);
     } finally {
       suppressOnChangeRef.current = false;
     }
-  }, [modified]);
-  const viewPath = `minicode-diff://preview/${encodeURIComponent(instanceId)}/${encodeURIComponent(filePath || (language === "typescript" ? "preview.ts" : language === "javascript" ? "preview.js" : "preview"))}`;
-  const onOwnedMount = useOwnedDiffModelCleanup(viewPath);
+  }, [modified, modifiedModelPath]);
+  const viewPath = `minicode-diff://preview/${encodeURIComponent(instanceId)}/${modifiedModelPath ? "working" : "snapshot"}/${encodeURIComponent(filePath || (language === "typescript" ? "preview.ts" : language === "javascript" ? "preview.js" : "preview"))}`;
+  const onOwnedMount = useOwnedDiffModelCleanup(viewPath, Boolean(modifiedModelPath));
+  const renderSideBySide = useNativeDiffLayout(containerRef, viewPath, () => {
+    const option = monacoRef.current?.editor.EditorOption.accessibilitySupport;
+    return option !== undefined && diffEditorRef.current?.getModifiedEditor().getOption(option) === 2;
+  });
   const scriptExtension = /(?:\.d)?\.[cm]?[jt]sx?$/i.exec(filePath)?.[0] ?? (language === "typescript" ? ".ts" : language === "javascript" ? ".js" : "");
   const onlyEolChanged = original.includes("\r\n") !== modified.includes("\r\n")
     && original.replace(/\r\n/g, "\n") === modified.replace(/\r\n/g, "\n");
 
   return (
     <div
+      ref={containerRef}
       style={{
         height,
         minHeight: 0,
@@ -288,11 +303,12 @@ export function MonacoDiffView({
           original={original}
           modified={modified}
           originalModelPath={`${viewPath}/original${scriptExtension}`}
-          modifiedModelPath={`${viewPath}/modified${scriptExtension}`}
+          modifiedModelPath={modifiedModelPath ?? `${viewPath}/modified${scriptExtension}`}
+          keepCurrentModifiedModel={Boolean(modifiedModelPath)}
           theme={miniCodeMonacoThemeName(theme)}
           options={{
             readOnly,
-            renderSideBySide: true,
+            renderSideBySide,
             minimap: { enabled: false },
             scrollBeyondLastLine: false,
             fontFamily: codeFontFamily(),

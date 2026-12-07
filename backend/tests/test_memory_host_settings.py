@@ -156,7 +156,7 @@ def test_real_run_captures_host_policy_for_injection_tools_startup_and_external_
     _run_session_scenario(session, run_sequence())
     assert observations[0]["policy"] == memory_policy_snapshot(config)
     assert ("Existing memory summary" in observations[0]["memory"]) is (feature and use)
-    assert ("memory_read" in observations[0]["tools"]) is (feature and use)
+    assert ("memories.read" in observations[0]["tools"]) is (feature and use)
     assert bool(startup) is feature
     result = session.conversation_repo.get_conversation("conv_runnerdone")
     assert result.memory_mode == ("polluted" if external else mode)
@@ -165,7 +165,7 @@ def test_real_run_captures_host_policy_for_injection_tools_startup_and_external_
     if feature and generate and use and external:
         assert observations[1]["policy"] == memory_policy_snapshot(next_config)
         assert observations[1]["memory"] == ""
-        assert "memory_read" not in observations[1]["tools"]
+        assert "memories.read" not in observations[1]["tools"]
     assert (memory.memory_dir / "memory_summary.md").read_text(encoding="utf-8") == "v1\nExisting memory summary"
 
 

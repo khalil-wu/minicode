@@ -28,7 +28,6 @@ from backend.agents.source_roles import (
     source_agent_nickname_candidates,
 )
 from backend.agent.agent_registry import DEFAULT_AGENT_NICKNAMES
-from backend.artifact.store import ArtifactStore
 from backend.config import (
     AppConfig,
     load_config,
@@ -49,12 +48,10 @@ from backend.tools.agent_control_plane import (
     normalize_agent_fork_turns,
     normalize_agent_task_name,
 )
-from backend.tools.base import MAX_TOOL_RESULT_BYTES
 from backend.tools.subagent_catalog import (
     BUILTIN_AGENT_TYPES,
     available_agent_types,
 )
-from backend.tools.subagent_result import compact_subagent_result
 from backend.tools.toolset_runtime import restore_toolset_policy
 from backend.tools.toolsets import (
     ACTIVE_TOOLSET_POLICY_METADATA_KEY,
@@ -87,10 +84,6 @@ MAX_PARALLEL_TASKS = 8
 MAX_PARALLEL_CONCURRENCY = 4
 _MODEL_FAMILY_ALIASES = frozenset({"opus", "sonnet", "haiku", "fable"})
 # Keep the subagent transport on the same inline contract as every other tool.
-# The result pipeline owns persistence/truncation; this helper only provides a
-# recoverable artifact for direct TaskTool callers that bypass that pipeline.
-_SUBAGENT_RESULT_ARTIFACT_THRESHOLD_BYTES = MAX_TOOL_RESULT_BYTES
-
 _PUBLIC_PERMISSION_MODE_TO_INTERNAL = {
     "confirm": "confirm",
     "auto": "auto",
@@ -131,42 +124,6 @@ def _format_teammate_message(
         f"{str(content or '')}\n"
         "</teammate-message>"
     )
-
-def _externalize_large_subagent_result(
-    artifact_store: ArtifactStore,
-    *,
-    subagent_id: str,
-    content: str,
-    conversation_id: str,
-    workspace_root: str,
-) -> tuple[str, str]:
-    """Keep large delegated reports out of the parent model context."""
-
-    text = str(content or "")
-    if len(text.encode("utf-8")) <= _SUBAGENT_RESULT_ARTIFACT_THRESHOLD_BYTES:
-        return text, ""
-    artifact_id = artifact_store.save(
-        content=text,
-        source=f"subagent:{subagent_id}",
-        type="subagent_result",
-        conversation_id=conversation_id,
-        workspace_root=workspace_root,
-    )
-    compact, _ = compact_subagent_result(text)
-    return (
-        "\n".join(
-            (
-                compact,
-                "",
-                "Full delegated result stored as artifact.",
-                f"artifact_id: {artifact_id}",
-                f"original_chars: {len(text)}",
-                "Use read_artifact with this artifact_id only if the retained summary is insufficient.",
-            )
-        ).strip(),
-        artifact_id,
-    )
-
 
 def _custom_agent_deny_rules(
     agent_type: str,

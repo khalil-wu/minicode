@@ -20,6 +20,7 @@ export interface BrowserWorkbenchTab {
   browserStorageId?: string;
   isSuspended?: boolean;
   sessionState?: "live-presented" | "live-detached" | "restoring" | "suspended";
+  committedUrl?: string;
   canGoBack?: boolean;
   canGoForward?: boolean;
   navigation?: {
@@ -122,6 +123,7 @@ export const projectBrowserWorkbenchEvent = (event: EmbeddedBrowserState): void 
     ...(browserStorageId ? { browserStorageId } : {}),
     ...(typeof isSuspended === "boolean" ? { isSuspended } : {}),
     ...(sessionState ? { sessionState } : {}),
+    ...(snapshot?.committedUrl ?? existing?.committedUrl ? { committedUrl: snapshot?.committedUrl ?? existing?.committedUrl } : {}),
     ...(typeof canGoBack === "boolean" ? { canGoBack } : {}),
     ...(typeof canGoForward === "boolean" ? { canGoForward } : {}),
     ...(navigation ? { navigation } : {}),
@@ -189,6 +191,7 @@ export const reconcilePersistedBrowserWorkbench = async (owner: string): Promise
           browserStorageId: outcome.browserStorageId || tab.browserStorageId,
           isSuspended: false,
           sessionState: outcome.snapshot.sessionState ?? "live-detached",
+          ...(liveUrl ? { committedUrl: liveUrl } : {}),
           canGoBack: outcome.snapshot.canGoBack,
           canGoForward: outcome.snapshot.canGoForward,
         };
@@ -206,6 +209,7 @@ export const reconcilePersistedBrowserWorkbench = async (owner: string): Promise
           browserStorageId: outcome.browserStorageId || tab.browserStorageId,
           isSuspended: true,
           sessionState: "suspended" as const,
+          committedUrl: snap.committedUrl || snapUrl || tab.committedUrl,
           canGoBack: snap.canGoBack,
           canGoForward: snap.canGoForward,
           navigation: {
@@ -216,7 +220,7 @@ export const reconcilePersistedBrowserWorkbench = async (owner: string): Promise
       }
       case "missing": {
         changed = true;
-        const { browserStorageId: _dropId, navigation: _dropNav, ...rest } = tab;
+        const { browserStorageId: _dropId, navigation: _dropNav, committedUrl: _dropCommitted, ...rest } = tab;
         return {
           ...rest,
           isSuspended: false,
@@ -301,6 +305,65 @@ export const restoreBrowserWorkbenchTab = async (
   return { restored: Boolean(result?.restored), ...(result ?? {}) };
 };
 
+export interface BrowserTeardownAckResult {
+  finalized: boolean;
+  suspended?: boolean;
+  cancelled?: boolean;
+  reason?: string;
+  browserStorageId?: string;
+  snapshot?: BrowserPageRestoredSnapshotSummary;
+}
+
+const inFlightTeardownAcks = new Map<string, Promise<BrowserTeardownAckResult | null>>();
+
+export const handleHostBrowserTeardownRequest = (
+  payload: BrowserTeardownRequestPayload,
+): Promise<BrowserTeardownAckResult | null> => {
+  const tabId = payload?.browserTabId || payload?.id;
+  if (!payload || !payload.teardownId || !tabId) {
+    return Promise.resolve(null);
+  }
+  const existing = inFlightTeardownAcks.get(payload.teardownId);
+  if (existing) return existing;
+  const api = desktop()?.embeddedBrowser;
+  if (typeof api?.acknowledgeTeardown !== "function") {
+    return Promise.resolve(null);
+  }
+  const task = api.acknowledgeTeardown({
+    id: payload.id || tabId,
+    browserTabId: tabId,
+    conversationId: payload.conversationId,
+    teardownId: payload.teardownId,
+    mountGeneration: payload.mountGeneration,
+  }).then((ack) => {
+    if (ack?.finalized && ack.suspended && payload.conversationId) {
+      projectBrowserWorkbenchEvent({
+        id: tabId,
+        conversationId: payload.conversationId,
+        type: "suspended",
+        url: ack.snapshot?.url ?? "",
+        title: ack.snapshot?.title ?? "",
+        faviconUrl: ack.snapshot?.faviconUrl ?? undefined,
+        loading: false,
+        browserStorageId: ack.browserStorageId || payload.browserStorageId,
+        isSuspended: true,
+        sessionState: "suspended",
+        canGoBack: Boolean(ack.snapshot?.canGoBack),
+        canGoForward: Boolean(ack.snapshot?.canGoForward),
+        snapshot: ack.snapshot,
+      });
+    }
+    return ack ?? null;
+  }).catch((error) => {
+    console.warn("[browser-workbench] teardown ack failed", error);
+    return null;
+  }).finally(() => {
+    inFlightTeardownAcks.delete(payload.teardownId);
+  });
+  inFlightTeardownAcks.set(payload.teardownId, task);
+  return task;
+};
+
 /**
  * Subscribe to host-initiated renderer budget teardown requests (`minicode:embeddedBrowser:teardownRequest`)
  * and lifecycle events (`suspended`/`restored`), acknowledging teardown with generation checks and
@@ -312,35 +375,7 @@ export const startBrowserTabLifecycleBridge = (): (() => void) => {
   const cleanups: Array<() => void> = [];
   if (typeof api.onTeardownRequest === "function") {
     const offTeardown = api.onTeardownRequest((payload: BrowserTeardownRequestPayload) => {
-      if (!payload || !payload.teardownId || !payload.browserTabId) return;
-      if (typeof api.acknowledgeTeardown !== "function") return;
-      void api.acknowledgeTeardown({
-        id: payload.id || payload.browserTabId,
-        browserTabId: payload.browserTabId,
-        conversationId: payload.conversationId,
-        teardownId: payload.teardownId,
-        mountGeneration: payload.mountGeneration,
-      }).then((ack) => {
-        if (ack?.finalized && ack.suspended && payload.conversationId) {
-          projectBrowserWorkbenchEvent({
-            id: payload.browserTabId,
-            conversationId: payload.conversationId,
-            type: "suspended",
-            url: ack.snapshot?.url ?? "",
-            title: ack.snapshot?.title ?? "",
-            faviconUrl: ack.snapshot?.faviconUrl ?? undefined,
-            loading: false,
-            browserStorageId: ack.browserStorageId || payload.browserStorageId,
-            isSuspended: true,
-            sessionState: "suspended",
-            canGoBack: Boolean(ack.snapshot?.canGoBack),
-            canGoForward: Boolean(ack.snapshot?.canGoForward),
-            snapshot: ack.snapshot,
-          });
-        }
-      }).catch((error) => {
-        console.warn("[browser-workbench] teardown ack failed", error);
-      });
+      void handleHostBrowserTeardownRequest(payload);
     });
     if (typeof offTeardown === "function") cleanups.push(offTeardown);
   }

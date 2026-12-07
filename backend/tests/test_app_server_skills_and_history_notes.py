@@ -84,6 +84,7 @@ def _patch_skill_dirs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[s
     for d in (fake_home, user_dir, builtin_dir, managed_dir):
         d.mkdir(parents=True, exist_ok=True)
 
+    monkeypatch.setattr("backend.workspace.trust.is_workspace_trusted", lambda root: Path(root).resolve().is_relative_to(tmp_path.resolve()))
     monkeypatch.setattr("backend.skills.loader.PROJECT_ROOT", project_root)
     monkeypatch.setattr("backend.skills.loader.get_minicode_config_home_dir", lambda: config_home)
     monkeypatch.setattr("backend.skills.loader._get_managed_minicode_dir", lambda: managed_home)
@@ -213,12 +214,12 @@ def test_skills_list_file_diagnostics_scoped_to_broken_workspace(
     res = asyncio.run(service.handle_skills_list({"cwds": [str(ws_broken), str(ws_clean)]}, session))
 
     broken_entry, clean_entry = res["data"][0], res["data"][1]
-    assert [s["name"] for s in broken_entry["skills"]] == ["good-skill"]
+    assert [s["name"] for s in broken_entry["skills"] if s["scope"] == "repo"] == ["good-skill"]
     assert len(broken_entry["errors"]) == 1
     assert Path(broken_entry["errors"][0]["path"]).resolve() == bad_file.resolve()
     assert "description" in broken_entry["errors"][0]["message"].lower()
 
-    assert [s["name"] for s in clean_entry["skills"]] == ["clean-skill"]
+    assert [s["name"] for s in clean_entry["skills"] if s["scope"] == "repo"] == ["clean-skill"]
     assert clean_entry["errors"] == []
 
     # Fix the broken file and forceReload -> error disappears and skill is discovered.
@@ -232,7 +233,7 @@ def test_skills_list_file_diagnostics_scoped_to_broken_workspace(
         service.handle_skills_list({"cwds": [str(ws_broken), str(ws_clean)], "forceReload": True}, session)
     )
     assert res_fixed["data"][0]["errors"] == []
-    assert sorted(s["name"] for s in res_fixed["data"][0]["skills"]) == ["broken-skill", "good-skill"]
+    assert sorted(s["name"] for s in res_fixed["data"][0]["skills"] if s["scope"] == "repo") == ["broken-skill", "good-skill"]
 
 
 def test_skills_list_reload_cache_and_invalidation(
@@ -250,7 +251,7 @@ def test_skills_list_reload_cache_and_invalidation(
     session = _RpcSessionRecorder()
 
     first = asyncio.run(service.handle_skills_list({"cwds": [str(ws)], "forceReload": False}, session))
-    assert [s["name"] for s in first["data"][0]["skills"]] == ["initial-skill"]
+    assert [s["name"] for s in first["data"][0]["skills"] if s["scope"] == "repo"] == ["initial-skill"]
 
     # Add a new skill on disk and perform a non-skill config/batchWrite (changing only model).
     _write_skill(ws / ".agents" / "skills", "late-orchard", name="late-orchard", description="Added later.")
@@ -264,21 +265,21 @@ def test_skills_list_reload_cache_and_invalidation(
 
     # Normal read retains cached snapshot.
     cached = asyncio.run(service.handle_skills_list({"cwds": [str(ws)], "forceReload": False}, session))
-    assert [s["name"] for s in cached["data"][0]["skills"]] == ["initial-skill"]
+    assert [s["name"] for s in cached["data"][0]["skills"] if s["scope"] == "repo"] == ["initial-skill"]
 
     # forceReload rescans disk and picks up late-orchard.
     reloaded = asyncio.run(service.handle_skills_list({"cwds": [str(ws)], "forceReload": True}, session))
-    assert sorted(s["name"] for s in reloaded["data"][0]["skills"]) == ["initial-skill", "late-orchard"]
+    assert sorted(s["name"] for s in reloaded["data"][0]["skills"] if s["scope"] == "repo") == ["initial-skill", "late-orchard"]
 
     # Next normal read reuses the refreshed snapshot (even if another skill is added on disk).
     _write_skill(ws / ".agents" / "skills", "third-skill", name="third-skill", description="Added third.")
     reused = asyncio.run(service.handle_skills_list({"cwds": [str(ws)], "forceReload": False}, session))
-    assert sorted(s["name"] for s in reused["data"][0]["skills"]) == ["initial-skill", "late-orchard"]
+    assert sorted(s["name"] for s in reused["data"][0]["skills"] if s["scope"] == "repo") == ["initial-skill", "late-orchard"]
 
     # Explicit mutation (skills/extraRoots/set) invalidates cache so forceReload=False rescans.
     asyncio.run(service.handle_skills_extra_roots_set({"roots": []}, session))
     after_invalidation = asyncio.run(service.handle_skills_list({"cwds": [str(ws)], "forceReload": False}, session))
-    assert sorted(s["name"] for s in after_invalidation["data"][0]["skills"]) == [
+    assert sorted(s["name"] for s in after_invalidation["data"][0]["skills"] if s["scope"] == "repo") == [
         "initial-skill",
         "late-orchard",
         "third-skill",

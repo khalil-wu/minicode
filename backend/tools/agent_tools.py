@@ -75,11 +75,10 @@ from backend.tools.agent_control_plane import (
     normalize_agent_fork_turns,
     normalize_agent_task_name,
 )
-from backend.tools.base import MAX_TOOL_RESULT_BYTES, BaseTool, PermissionLevel, ToolResult, ToolSchema, artifact_owner_workspace_root
+from backend.tools.base import BaseTool, PermissionLevel, ToolResult, ToolSchema, artifact_owner_workspace_root
 from backend.tools.registry import ToolRegistry, get_task_tool_delegate
 from backend.tools.agent_artifact_tools import ReadArtifactTool as ReadArtifactTool
 from backend.tools.agent_user_tools import RequestUserInputTool as RequestUserInputTool
-from backend.tools.agent_user_tools import BriefTool as BriefTool
 from backend.tools.subagent_control_tools import TaskStatusTool as TaskStatusTool
 from backend.tools.subagent_control_tools import TaskStopTool as TaskStopTool
 from backend.tools.subagent_catalog import (
@@ -103,7 +102,6 @@ from backend.tools.subagent_runtime import (
     metadata_from_context,
     require_runtime_from_context,
 )
-from backend.tools.subagent_result import compact_subagent_result
 from backend.tools.toolsets import (
     ACTIVE_TOOLSET_POLICY_METADATA_KEY,
     SESSION_TOOLSET_POLICY_METADATA_KEY,
@@ -169,7 +167,6 @@ from backend.tools.subagent_support import (
     _MODEL_FAMILY_ALIASES,
     _PUBLIC_PERMISSION_MODE_TO_INTERNAL,
     _SUBAGENT_CAPACITY_MESSAGE,
-    _SUBAGENT_RESULT_ARTIFACT_THRESHOLD_BYTES,
     _SubagentLifecycleOwner,
     _SubagentLLMResolution,
     _adapter_provider_model,
@@ -181,7 +178,6 @@ from backend.tools.subagent_support import (
     _custom_agent_deny_rules,
     _admit_subagent_workspace,
     _exclusive_parallel_task_scopes,
-    _externalize_large_subagent_result,
     _fork_snapshot_for_child,
     _format_teammate_message,
     _hook_veto,
@@ -4616,13 +4612,6 @@ class TaskTool(BaseTool):
             if worktree_note:
                 result_text += f"\n\n{worktree_note}"
                 full_result_text = result_text
-            result_text, result_artifact_id = _externalize_large_subagent_result(
-                self._artifact_store,
-                subagent_id=subagent_id,
-                content=result_text,
-                conversation_id=context.conversation_id,
-                workspace_root=artifact_owner_workspace,
-            )
             result_record = None
             completed_record = None
             if runtime is not None:
@@ -4630,7 +4619,6 @@ class TaskTool(BaseTool):
                     subagent_id,
                     status=result_status,
                     content=full_result_text,
-                    artifact_id=result_artifact_id,
                     duration_ms=elapsed_ms,
                     iterations=cumulative_iterations,
                     tool_call_count=tool_call_count,
@@ -4677,8 +4665,6 @@ class TaskTool(BaseTool):
                         reason=terminal_reason,
                     )
                 )
-                if result_artifact_id:
-                    done_event.data["artifact_id"] = result_artifact_id
                 if completed_record is not None:
                     done_event.data["record"] = completed_record.public_dict()
                 prompt_cache_fork = _current_prompt_cache_fork_diagnostic()
@@ -4696,7 +4682,6 @@ class TaskTool(BaseTool):
                 display_summary=f"Subagent ({agent_type}): {description[:60]}",
                 result_kind="subagent",
                 status=result_status,
-                artifact_id=result_artifact_id or None,
             )
         except SubagentResourceOwnershipError:
             raise

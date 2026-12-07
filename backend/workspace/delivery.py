@@ -69,6 +69,26 @@ def validate_git_rebase_target(ref: str) -> str:
     return candidate
 
 
+def validate_git_switch_target(branch: str) -> str:
+    """Validate a target local or remote-tracking branch name for `git switch`."""
+    candidate = branch.strip()
+    if (
+        not candidate
+        or candidate.startswith("-")
+        or candidate.startswith("/")
+        or candidate.startswith(".")
+        or candidate.endswith("/")
+        or candidate.endswith(".")
+        or candidate.endswith(".lock")
+        or ".." in candidate
+        or "//" in candidate
+        or "@{" in candidate
+        or _TAG_DISALLOWED_CHARS.search(candidate)
+    ):
+        raise HTTPException(status_code=422, detail="无效的分支名称。")
+    return candidate
+
+
 def parse_git_log_graph_output(output: str) -> list[dict[str, Any]]:
     """Parse `--format=%H%x1f%h%x1f%P%x1f%an%x1f%ar%x1f%s%x1f%D%x1f#end#%x1e` output."""
     if not output:
@@ -236,9 +256,14 @@ class GitDeliveryRequest(BaseModel):
     action: Literal[
         "commit",
         "push",
+        "publish",
+        "pull",
+        "sync",
+        "merge_continue",
         "draft_pr",
         "create_pr",
         "branch",
+        "switch",
         "init",
         "stash_push",
         "stash_pop",
@@ -264,6 +289,7 @@ class GitDeliveryRequest(BaseModel):
     expected_registration_id: str = ""
     force_with_lease: bool = False
     amend: bool = False
+    stage_all: bool = False
     stash_ref: str = ""
     include_untracked: bool = False
     tag_name: str = ""
@@ -346,13 +372,54 @@ async def _is_cherry_pick_in_progress(root: Path) -> bool:
     return resolved.exists()
 
 
+def parse_delivery_worktree_status(output: str) -> dict[str, Any]:
+    """Read Git's NUL-delimited porcelain-v2 records, including rename pairs."""
+    result: dict[str, Any] = {
+        "ahead": 0, "behind": 0, "staged_count": 0, "modified_count": 0,
+        "untracked_count": 0, "conflicts": [], "has_changes": False,
+    }
+    records = iter(output.split("\0"))
+    for record in records:
+        if record.startswith("# branch.ab "):
+            ahead, behind = record[len("# branch.ab "):].split()
+            result.update(ahead=int(ahead.removeprefix("+")), behind=int(behind.removeprefix("-")))
+        elif record.startswith("? "):
+            result["untracked_count"] += 1
+        elif record.startswith("u "):
+            result["conflicts"].append(record.split(" ", 10)[10])
+        elif record.startswith(("1 ", "2 ")):
+            xy = record.split(" ", 2)[1]
+            result["staged_count"] += int(xy[0] != ".")
+            result["modified_count"] += int(xy[1] != ".")
+            if record.startswith("2 "):
+                next(records, None)  # Original path is a separate NUL record, not a change.
+    result["has_changes"] = bool(result["staged_count"] or result["modified_count"]
+                                  or result["untracked_count"] or result["conflicts"])
+    return result
+
+
+def delivery_sync_target(status: dict[str, Any]) -> tuple[str, str]:
+    """Resolve the tracked upstream, without treating a selected push remote as it."""
+    if not status.get("branch") or not status.get("upstream"):
+        raise HTTPException(409, "当前分支没有上游分支，请先发布分支。")
+    if status.get("conflicts") or any(status.get(key) for key in (
+        "merge_in_progress", "rebase_in_progress", "cherry_pick_in_progress",
+    )):
+        raise HTTPException(409, "请先解决冲突并完成当前 Git 操作。")
+    remote = str(status.get("upstream_remote") or "")
+    branch = str(status.get("upstream_branch") or "")
+    if remote not in {*status.get("remotes", []), "."} or not branch:
+        raise HTTPException(409, "上游分支配置已变化，请刷新后再操作。")
+    return remote, validate_git_switch_target(branch)
+
+
 async def git_delivery_status(root: Path, *, include_github: bool = True):
     repo, status, error = await run_delivery_command(
         root, ["git", "rev-parse", "--show-toplevel"], allow_failure=True
     )
     if status:
         return {"is_git_repo": False, "error": error, "preferences": get_git_preferences().model_dump()}
-    branch, remotes, upstream, log, stashes, rebase_in_progress, cherry_pick_in_progress = await asyncio.gather(
+    branch, remotes, upstream, log, stashes, rebase_in_progress, cherry_pick_in_progress, worktree, merge = await asyncio.gather(
         run_delivery_command(root, ["git", "branch", "--show-current"]),
         run_delivery_command(root, ["git", "remote"]),
         run_delivery_command(
@@ -368,13 +435,22 @@ async def git_delivery_status(root: Path, *, include_github: bool = True):
         ),
         _is_rebase_in_progress(root),
         _is_cherry_pick_in_progress(root),
+        run_delivery_command(root, ["git", "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"]),
+        run_delivery_command(root, ["git", "rev-parse", "--verify", "-q", "MERGE_HEAD"], allow_failure=True),
     )
+    tracking_remote, tracking_branch = await asyncio.gather(
+        run_delivery_command(root, ["git", "config", "--get", f"branch.{branch[0]}.remote"], allow_failure=True),
+        run_delivery_command(root, ["git", "config", "--get", f"branch.{branch[0]}.merge"], allow_failure=True),
+    ) if branch[0] else (("", 1, ""), ("", 1, ""))
     result = {
         "is_git_repo": True,
         "repo_root": repo,
         "branch": branch[0],
         "remotes": remotes[0].splitlines(),
         "upstream": upstream[0] if upstream[1] == 0 else "",
+        "upstream_remote": tracking_remote[0] if tracking_remote[1] == 0 else "",
+        "upstream_branch": tracking_branch[0].removeprefix("refs/heads/") if tracking_branch[1] == 0 else "",
+        **parse_delivery_worktree_status(worktree[0]),
         "commits": [
             {"hash": line.split("\t", 1)[0], "subject": line.split("\t", 1)[1]}
             for line in log[0].splitlines()
@@ -383,6 +459,7 @@ async def git_delivery_status(root: Path, *, include_github: bool = True):
         "detached": not branch[0],
         "rebase_in_progress": rebase_in_progress,
         "cherry_pick_in_progress": cherry_pick_in_progress,
+        "merge_in_progress": merge[1] == 0,
         "preferences": get_git_preferences().model_dump(),
     }
     if include_github:
@@ -411,13 +488,55 @@ async def git_delivery_action(root: Path, request: GitDeliveryRequest):
             status_code=409, detail="当前分支已经变化，请刷新后再操作。"
         )
     if request.action == "branch":
+        target = validate_git_switch_target(request.branch)
         await run_delivery_command(
-            root, ["git", "check-ref-format", "--branch", request.branch]
+            root, ["git", "check-ref-format", "--branch", target]
         )
         output, _, _ = await run_delivery_command(
-            root, ["git", "switch", "-c", request.branch]
+            root, ["git", "switch", "-c", target]
         )
+    elif request.action == "switch":
+        target = validate_git_switch_target(request.branch)
+        await run_delivery_command(
+            root, ["git", "check-ref-format", "--branch", target]
+        )
+        _, local_code, _ = await run_delivery_command(
+            root, ["git", "show-ref", "--verify", "--quiet", f"refs/heads/{target}"], allow_failure=True
+        )
+        switch_cmd = ["git", "switch", "--", target]
+        if local_code != 0:
+            known_remotes = sorted(
+                (r for r in status.get("remotes", []) if isinstance(r, str) and r),
+                key=len,
+                reverse=True,
+            )
+            for remote_name in known_remotes:
+                prefix = f"{remote_name}/"
+                if not target.startswith(prefix):
+                    continue
+                local_branch = target[len(prefix):]
+                if not local_branch:
+                    continue
+                _, remote_code, _ = await run_delivery_command(
+                    root, ["git", "show-ref", "--verify", "--quiet", f"refs/remotes/{target}"], allow_failure=True
+                )
+                if remote_code == 0:
+                    _, tracked_local_code, _ = await run_delivery_command(
+                        root, ["git", "show-ref", "--verify", "--quiet", f"refs/heads/{local_branch}"], allow_failure=True
+                    )
+                    if tracked_local_code == 0:
+                        switch_cmd = ["git", "switch", "--", local_branch]
+                    else:
+                        switch_cmd = ["git", "switch", "--track", "--", target]
+                    break
+        output, _, _ = await run_delivery_command(root, switch_cmd)
     elif request.action == "commit":
+        if request.stage_all:
+            if not request.message.strip() and not request.amend:
+                raise HTTPException(status_code=422, detail="请填写提交说明。")
+            if status.get("conflicts"):
+                raise HTTPException(status_code=409, detail="请先解决冲突再暂存并提交。")
+            await run_delivery_command(root, ["git", "add", "--all"])
         if request.amend:
             if request.message.strip():
                 output, _, _ = await run_delivery_command(
@@ -500,7 +619,20 @@ async def git_delivery_action(root: Path, request: GitDeliveryRequest):
         output, _, _ = await run_delivery_command(
             root, ["git", "-c", "core.editor=true", "rebase", flag]
         )
-    elif request.action == "push":
+    elif request.action in {"pull", "sync"}:
+        remote, branch = delivery_sync_target(status)
+        output, _, _ = await run_delivery_command(root, ["git", "pull", "--no-edit", "--", remote, branch])
+        if request.action == "sync":
+            current = await git_delivery_status(root, include_github=False)
+            if current.get("branch") != request.expected_branch or delivery_sync_target(current) != (remote, branch):
+                raise HTTPException(409, "同步期间当前分支或上游已变化，请刷新后再操作。")
+            pushed, _, _ = await run_delivery_command(root, ["git", "push", "--", remote, f"HEAD:refs/heads/{branch}"])
+            output = "\n".join(value for value in (output, pushed) if value)
+    elif request.action == "merge_continue":
+        if not status.get("merge_in_progress") or status.get("conflicts"):
+            raise HTTPException(409, "当前没有可继续的合并，请先解决冲突。")
+        output, _, _ = await run_delivery_command(root, ["git", "-c", "core.editor=true", "merge", "--continue"])
+    elif request.action in {"push", "publish"}:
         if not status["branch"] or request.remote not in status["remotes"]:
             raise HTTPException(
                 status_code=422, detail="请选择当前仓库的远端，并切换到一个分支。"

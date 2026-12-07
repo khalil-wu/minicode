@@ -160,6 +160,22 @@ describe("workspace model indexing and real editor-buffer adoption", () => {
     expect(latestPublication()[1]).toEqual([{ filePath: uri(source.path).toString(), content: source.content }]);
   });
 
+  it.each([false, true])("preserves a pending codec conversion when an indexed disk update is oversized=%s", async (oversized) => {
+    const owner = createOwner();
+    const source = file("src/codec.ts", "export const value = 1;");
+    await apply(owner, [source]);
+    open(source);
+    useAppStore.setState({ editorTabs: [{ ...tab(source.path), encoding: "windows1252", diskEncoding: "utf16le",
+      byteHash: "original-bytes", encodingDirty: true, encodingVersion: 1 }] });
+    const opened = model(source.path);
+    await apply(owner, [file(source.path, oversized ? "\n".repeat(20_000) : "export const external = 2;")]);
+    expect(opened.isDisposed()).toBe(false);
+    expect(opened.getValue()).toBe(source.content);
+    expect(tab(source.path)).toMatchObject({ content: source.content, original: source.content, contentHash: source.content_hash,
+      encoding: "windows1252", diskEncoding: "utf16le", encodingDirty: true, encodingVersion: 1,
+      byteHash: "original-bytes", externalChanged: true });
+  });
+
   it("preserves an existing read-only tab when a new index snapshot refreshes its baseline", async () => {
     const owner = createOwner();
     const source = file("src/generated.ts", "export const value = 1;");

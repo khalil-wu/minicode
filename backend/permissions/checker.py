@@ -1859,19 +1859,27 @@ class PermissionChecker:
         context: PermissionContext | None = None,
     ) -> bool:
         from backend.agent.tool_result_persistence import is_tool_result_path
+        from backend.attachments.materializer import is_conversation_upload_path
         from backend.services.goal_attachment_service import is_goal_attachment_path
 
         conv_id = str(getattr(context, "conversation_id", "") or "")
         workspace_root = getattr(context, "workspace_root", None) if context is not None else None
         effective_root = workspace_root or self._workspace_root
-        return is_tool_result_path(
-            file_path,
-            conversation_id=conv_id,
-            workspace_root=effective_root,
-        ) or is_goal_attachment_path(
-            file_path,
-            conversation_id=conv_id,
-            workspace_root=effective_root,
+        return (
+            is_tool_result_path(
+                file_path,
+                conversation_id=conv_id,
+                workspace_root=effective_root,
+            )
+            or is_goal_attachment_path(
+                file_path,
+                conversation_id=conv_id,
+                workspace_root=effective_root,
+            )
+            or is_conversation_upload_path(
+                file_path,
+                conversation_id=conv_id,
+            )
         )
 
     def validate_file_operation(
@@ -1945,6 +1953,10 @@ class PermissionChecker:
         if operation == "read":
             if self._is_owner_allowed_tool_result_path(path, context=context):
                 return True, ""
+            from backend.attachments.materializer import is_conversation_upload_storage_path
+
+            if is_conversation_upload_storage_path(path):
+                return False, f"Conversation upload path requires matching conversation ownership: {file_path}"
             constraints = context.filesystem_constraints if context is not None else {}
             for raw_root in constraints.get("readable_roots", []):
                 try:
@@ -1954,8 +1966,11 @@ class PermissionChecker:
                     return True, ""
                 except (OSError, ValueError):
                     continue
+        from backend.attachments.materializer import is_conversation_upload_storage_path
         from backend.services.goal_attachment_service import is_goal_attachment_storage_path
 
+        if is_conversation_upload_storage_path(path):
+            return False, f"Conversation upload path requires matching conversation ownership: {file_path}"
         if is_goal_attachment_storage_path(path):
             return False, f"Goal attachment path requires matching conversation ownership: {file_path}"
         if effective_root is None:

@@ -19,7 +19,7 @@ import { MaskedEmail, OfficialQuotaMeter } from "../components/OfficialQuotaMete
 import { formatQuotaInlineChip, useQuotaDisplayMode } from "../lib/official-quota";
 import { useOfficialAccounts } from "../hooks/useOfficialAccounts";
 import { useOfficialAgentSelection } from "../hooks/useOfficialAgentSelection";
-import { isImeComposingEvent } from "../hooks/useFocusTrap";
+import { isImeComposingEvent, useFocusTrap } from "../hooks/useFocusTrap";
 import {
   formatManagedSize,
   isOfficialAccountReady,
@@ -41,6 +41,8 @@ import {
   MINICODE_QUICKSTART_GUIDE,
   type WhatsNewEntry,
 } from "../lib/whats-new";
+import { openFeedbackDiagnosticsModal } from "../lib/feedback-diagnostics-navigation";
+import { sendClientCommand } from "../protocol/ws-outbox";
 import { pushToast } from "../overlays/ToastContainer";
 import { SourcePetIcon } from "../pets/SourcePetIcon";
 import { useAppStore } from "../stores";
@@ -56,6 +58,7 @@ function WhatsNewDialog({
 }) {
   const { locale } = useI18n();
   const isEn = locale === "en-US";
+  const dialogRef = useFocusTrap(true);
   const entries = initialVersion
     ? [
         ...MINICODE_CHANGELOG.filter((item) => item.version === initialVersion),
@@ -82,7 +85,7 @@ function WhatsNewDialog({
       style={{
         position: "fixed",
         inset: 0,
-        zIndex: 1200,
+        zIndex: "var(--z-dialog-service, 1200)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
@@ -91,6 +94,8 @@ function WhatsNewDialog({
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={isEn ? "What's new in MiniCode" : "MiniCode 更新日志"}
@@ -165,6 +170,7 @@ function WhatsNewDialog({
 function QuickstartGuideDialog({ onClose }: { onClose: () => void }) {
   const { locale } = useI18n();
   const isEn = locale === "en-US";
+  const dialogRef = useFocusTrap(true);
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -184,7 +190,7 @@ function QuickstartGuideDialog({ onClose }: { onClose: () => void }) {
       style={{
         position: "fixed",
         inset: 0,
-        zIndex: 1200,
+        zIndex: "var(--z-dialog-service, 1200)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
@@ -193,6 +199,8 @@ function QuickstartGuideDialog({ onClose }: { onClose: () => void }) {
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={isEn ? "MiniCode Quickstart Guide" : "MiniCode 使用指南"}
@@ -446,6 +454,26 @@ export function ProfileAccountMenu({
   const isEn = locale === "en-US";
   const visible = usePanelVisible();
   const settingsShortcut = useAppStore(state => state.shortcutBindings.settings);
+  const currentProvider = useAppStore(state => state.currentProvider);
+  const resolvedPets = pets ?? desktop()?.pets;
+  const [internalPetState, setInternalPetState] = useState<DesktopPetState | undefined>(petState);
+  useEffect(() => {
+    if (petState !== undefined || !resolvedPets) return;
+    let current = true;
+    let receivedState = false;
+    const unsubscribe = resolvedPets.onStateChanged(state => {
+      receivedState = true;
+      if (current) setInternalPetState(state);
+    });
+    void resolvedPets.getState().then(state => {
+      if (current && !receivedState) setInternalPetState(state);
+    }).catch(() => {});
+    return () => {
+      current = false;
+      unsubscribe();
+    };
+  }, [petState, resolvedPets]);
+  const effectivePetState = petState ?? internalPetState;
   const {
     connections,
     providers,
@@ -479,7 +507,7 @@ export function ProfileAccountMenu({
   const closingRef = useRef(false);
   const triggerRef = useRef(returnFocusTo ?? (document.activeElement as HTMLElement | null));
   const pendingFocusRef = useRef<"first" | "surface" | { entryKey: string } | { rootItem: "accounts" | "help" }>("surface");
-  const pendingVerifyRef = useRef<Map<string, { baselineOpId?: string; seenPending: boolean }>>(new Map());
+  const pendingVerifyRef = useRef<Map<string, { baselineOpId?: string; seenPending: boolean; timerId: number }>>(new Map());
 
   const [view, setView] = useState<MenuView>({ kind: "root" });
   const [placed, setPlaced] = useState(position);
@@ -553,12 +581,22 @@ export function ProfileAccountMenu({
 
   const entries = useMemo(() => buildAccountEntries(providers, connections), [providers, connections]);
 
-  // Settle tracked connection verifications once polling delivers the final status.
+  // Clear any active verification timeout timers on unmount.
+  useEffect(() => () => {
+    for (const tracker of pendingVerifyRef.current.values()) {
+      window.clearTimeout(tracker.timerId);
+    }
+    pendingVerifyRef.current.clear();
+  }, []);
+
+  // Settle tracked connection verifications once polling delivers the final status
+  // or when the backend clears conn.operation upon completion.
   useEffect(() => {
     if (pendingVerifyRef.current.size === 0) return;
     for (const [connId, tracker] of Array.from(pendingVerifyRef.current.entries())) {
       const conn = connections.find(item => item.id === connId);
       if (!conn) {
+        window.clearTimeout(tracker.timerId);
         pendingVerifyRef.current.delete(connId);
         setVerifyingIds(prev => { const next = { ...prev }; delete next[connId]; return next; });
         continue;
@@ -568,7 +606,10 @@ export function ProfileAccountMenu({
         tracker.seenPending = true;
         continue;
       }
-      if (op && (op.id !== tracker.baselineOpId || tracker.seenPending) && op.status !== "pending") {
+      const operationClearedAfterPending = !op && tracker.seenPending;
+      const operationSettled = Boolean(op && (op.id !== tracker.baselineOpId || tracker.seenPending) && op.status !== "pending");
+      if (operationClearedAfterPending || operationSettled) {
+        window.clearTimeout(tracker.timerId);
         pendingVerifyRef.current.delete(connId);
         setVerifyingIds(prev => { const next = { ...prev }; delete next[connId]; return next; });
         const result = summarizeConnectionResult(conn, t);
@@ -693,10 +734,21 @@ export function ProfileAccountMenu({
 
   const triggerVerify = async (conn: OfficialAgentConnection) => {
     clearVerifyFeedback(conn.id);
+    const prevTracker = pendingVerifyRef.current.get(conn.id);
+    if (prevTracker) window.clearTimeout(prevTracker.timerId);
     setVerifyingIds(prev => ({ ...prev, [conn.id]: true }));
-    pendingVerifyRef.current.set(conn.id, { baselineOpId: conn.operation?.id, seenPending: false });
+    const timerId = window.setTimeout(() => {
+      if (!pendingVerifyRef.current.has(conn.id)) return;
+      pendingVerifyRef.current.delete(conn.id);
+      setVerifyingIds(prev => { const next = { ...prev }; delete next[conn.id]; return next; });
+      const timeoutMsg = isEn ? "Verification timed out. Please retry." : "账号验证超时，请重试。";
+      setVerifyFeedback(prev => ({ ...prev, [conn.id]: { tone: "warn", text: timeoutMsg } }));
+      pushToast(timeoutMsg, "warning");
+    }, 25_000);
+    pendingVerifyRef.current.set(conn.id, { baselineOpId: conn.operation?.id, seenPending: false, timerId });
     const latest = await verify(conn.id);
     if (!latest) {
+      window.clearTimeout(timerId);
       pendingVerifyRef.current.delete(conn.id);
       setVerifyingIds(prev => { const next = { ...prev }; delete next[conn.id]; return next; });
       const liveError = getLatestError?.() || accountsError;
@@ -704,12 +756,27 @@ export function ProfileAccountMenu({
       setVerifyFeedback(prev => ({ ...prev, [conn.id]: { tone: "error", text: fallback } }));
       pushToast(fallback, "error");
     } else if (!latest.operation || latest.operation.status !== "pending") {
+      window.clearTimeout(timerId);
       pendingVerifyRef.current.delete(conn.id);
       setVerifyingIds(prev => { const next = { ...prev }; delete next[conn.id]; return next; });
       const result = summarizeConnectionResult(latest, t);
       setVerifyFeedback(prev => ({ ...prev, [conn.id]: result }));
       pushToast(result.text, result.tone === "ok" ? "success" : result.tone === "error" ? "error" : "warning");
     }
+  };
+
+  const handleRemoveConnection = async (connection: OfficialAgentConnection, displayName: string) => {
+    const confirmed = await showConfirm({
+      title: isEn ? "Remove connection?" : "移除账号连接？",
+      message: isEn
+        ? `Remove "${displayName}"? Saved credentials for this connection will be cleared.`
+        : `确定要移除“${displayName}”连接吗？此操作将清除该连接保存的凭据。`,
+      confirmLabel: t("移除连接"),
+      danger: true,
+    });
+    if (!confirmed) return;
+    const ok = await remove(connection.id);
+    if (ok) goBack();
   };
 
   const handleInstallRuntime = async (providerId: string, connection?: OfficialAgentConnection) => {
@@ -848,7 +915,19 @@ export function ProfileAccountMenu({
 
   const renderSeparator = (key: string) => <div key={key} role="separator" className="mc-account-separator" />;
 
-  const renderRoot = () => (
+  const renderRoot = () => {
+    const activeAccountIdentity = (
+      activeConnection?.auth.label
+      || activeConnection?.name
+      || ""
+    ).trim();
+    const companionLabel = effectivePetState
+      ? (isEn
+        ? (effectivePetState.miniOpen ? "Hide companion" : "Show companion")
+        : (effectivePetState.miniOpen ? "隐藏智能伙伴" : "显示智能伙伴"))
+      : "";
+    const companionShortcut = formatShortcutForDisplay(["Alt+Space"]);
+    return (
     <>
       <button type="button" tabIndex={-1} role="menuitem" data-root-item="accounts" aria-label={t("订阅账号")} className="mc-menu-item mc-account-nav-row"
         onClick={() => enterAccounts(true)}>
@@ -858,14 +937,16 @@ export function ProfileAccountMenu({
               ? <span className="mc-account-rail-avatar"><OfficialAccountIcon provider={activeConnection.provider} agentId={activeConnection.registry_agent_id} name={activeConnection.name} size={16} /></span>
               : <UserRound size={16} />}
           </span>
-          <span className="flex-fill truncate">{t("订阅账号")}</span>
+          <span className="flex-fill truncate">
+            {activeAccountIdentity || t("订阅账号")}
+          </span>
         </span>
-        {readyConnections.length > 0 && (
+        {!activeAccountIdentity && readyConnections.length > 0 && (
           <span className="mc-account-count-pill">{t("{count} 已登录", { count: readyConnections.length })}</span>
         )}
         <MenuSourceIcon kind="submenu" />
       </button>
-      <button type="button" tabIndex={-1} role="menuitem" data-root-item="models" className="mc-menu-item mc-account-nav-row"
+      <button type="button" tabIndex={-1} role="menuitem" data-root-item="models" aria-label={t("模型与账号")} className="mc-menu-item mc-account-nav-row"
         onClick={openModelsPage}>
         <span className="mc-menu-content">
           <span aria-hidden="true" className="mc-menu-leading-icon shrink-0" style={{ display: "inline-flex", width: 16, alignItems: "center", justifyContent: "center" }}>
@@ -875,21 +956,27 @@ export function ProfileAccountMenu({
         </span>
       </button>
       {renderSeparator("sep-root-1")}
-      {pets && petState && (
-        <button type="button" tabIndex={-1} role="menuitem" className="mc-menu-item mc-account-nav-row"
+      {resolvedPets && effectivePetState && (
+        <button type="button" tabIndex={-1} role="menuitem" aria-label={companionLabel} className="mc-menu-item mc-account-nav-row"
           onClick={() => {
             closeMenu(false);
-            void pets.update({ petVisible: !petState.miniOpen }).catch(error => pushToast(String(error), "error"));
+            void resolvedPets.update({ petVisible: !effectivePetState.miniOpen }).catch(error => pushToast(String(error), "error"));
           }}>
           <span className="mc-menu-content">
             <span aria-hidden="true" className="mc-menu-leading-icon shrink-0" style={{ display: "inline-flex", width: 16, alignItems: "center", justifyContent: "center" }}>
-              <SourcePetIcon active={petState.miniOpen} />
+              <SourcePetIcon active={effectivePetState.miniOpen} />
             </span>
-            <span className="flex-fill truncate">{t(petState.miniOpen ? "隐藏虚拟宠物" : "显示虚拟宠物")}</span>
+            <span className="flex-fill truncate">{companionLabel}</span>
           </span>
+          {companionShortcut && (
+            <span aria-hidden="true" className="mc-menu-shortcut shrink-0"
+              style={{ color: "var(--text-muted)", marginLeft: 8, fontFamily: "var(--font-ui)", fontSize: "var(--mc-font-caption)" }}>
+              {companionShortcut}
+            </span>
+          )}
         </button>
       )}
-      <button type="button" tabIndex={-1} role="menuitem" className="mc-menu-item mc-account-nav-row"
+      <button type="button" tabIndex={-1} role="menuitem" aria-label={t("设置")} className="mc-menu-item mc-account-nav-row"
         onClick={() => { closeMenu(false); onOpenSettings(); }}>
         <span className="mc-menu-content">
           <span aria-hidden="true" className="mc-menu-leading-icon shrink-0" style={{ display: "inline-flex", width: 16, alignItems: "center", justifyContent: "center" }}>
@@ -905,7 +992,7 @@ export function ProfileAccountMenu({
         )}
       </button>
       {renderSeparator("sep-root-2")}
-      <button type="button" tabIndex={-1} role="menuitem" data-root-item="help" aria-haspopup="menu" className="mc-menu-item mc-account-nav-row"
+      <button type="button" tabIndex={-1} role="menuitem" data-root-item="help" aria-label={t("帮助")} aria-haspopup="menu" className="mc-menu-item mc-account-nav-row"
         onClick={() => enterHelp(true)}>
         <span className="mc-menu-content">
           <span aria-hidden="true" className="mc-menu-leading-icon shrink-0" style={{ display: "inline-flex", width: 16, alignItems: "center", justifyContent: "center" }}>
@@ -916,7 +1003,8 @@ export function ProfileAccountMenu({
         <MenuSourceIcon kind="submenu" />
       </button>
     </>
-  );
+    );
+  };
 
   const renderHelp = () => {
     const recentEntries = getRecentChangelogEntries(3);
@@ -1410,7 +1498,7 @@ export function ProfileAccountMenu({
               )}
               {renderUninstallRow()}
               <button type="button" role="menuitem" className="mc-menu-item mc-account-nav-row" style={{ color: "var(--state-danger)" }}
-                disabled={busy} onClick={() => void remove(connection.id).then(ok => { if (ok) goBack(); })}>
+                disabled={busy} onClick={() => void handleRemoveConnection(connection, name)}>
                 <span className="mc-menu-content">
                   <span aria-hidden="true" className="mc-menu-leading-icon shrink-0"><Trash2 size={15} /></span>
                   <span className="flex-fill truncate">{t("移除连接")}</span>
@@ -1457,7 +1545,7 @@ export function ProfileAccountMenu({
               {renderUninstallRow()}
               {connection && (
                 <button type="button" role="menuitem" className="mc-menu-item mc-account-nav-row" style={{ color: "var(--state-danger)" }}
-                  disabled={busy} onClick={() => void remove(connection.id).then(ok => { if (ok) goBack(); })}>
+                  disabled={busy} onClick={() => void handleRemoveConnection(connection, name)}>
                   <span className="mc-menu-content">
                     <span aria-hidden="true" className="mc-menu-leading-icon shrink-0"><Trash2 size={15} /></span>
                     <span className="flex-fill truncate">{t("移除连接")}</span>
@@ -1690,7 +1778,7 @@ export function ProfileAccountMenu({
                   {renderUninstallRow()}
                   {connection && (
                     <button type="button" role="menuitem" className="mc-menu-item mc-account-nav-row" style={{ color: "var(--state-danger)" }}
-                      disabled={busy} onClick={() => void remove(connection.id).then(ok => { if (ok) goBack(); })}>
+                      disabled={busy} onClick={() => void handleRemoveConnection(connection, name)}>
                       <span className="mc-menu-content">
                         <span aria-hidden="true" className="mc-menu-leading-icon shrink-0"><Trash2 size={15} /></span>
                         <span className="flex-fill truncate">{t("移除连接")}</span>

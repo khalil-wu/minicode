@@ -18,6 +18,7 @@ import { guessLanguageFromPath } from "../lib/monaco-colorize";
 import { useOwnedDiffModelCleanup } from "../components/useOwnedDiffModelCleanup";
 import type { WorkspaceFileSearchTarget } from "../stores/types";
 import { FileContentSearch } from "./FileContentSearch";
+import { isUntrustedWorkspaceError, WorkspaceTrustCard } from "../shell/WorkspaceTrustCard";
 import "./WorkspaceSearchPanel.css";
 
 const NativeDiff = lazy(async () => {
@@ -41,11 +42,12 @@ const initialSession = (): SearchSession => ({ options: { query: "", regex: fals
 
 function ReplacementDiff({ file, theme, scale }: { file: { path: string; before: string; after: string }; theme: "light" | "dark"; scale: number }) {
   const monacoRef = useRef<typeof Monaco | null>(null);
+  const isCodeWorkbench = useAppStore(state => state.appMode === "code");
   const appearanceColors = useAppStore(state => state.appearanceColors);
   const appearanceThemes = useAppStore(state => state.appearanceThemes);
   useLayoutEffect(() => {
     if (monacoRef.current) defineMiniCodeMonacoTheme(monacoRef.current, theme);
-  }, [theme, appearanceColors, appearanceThemes]);
+  }, [theme, appearanceColors, appearanceThemes, isCodeWorkbench]);
   const onMount = useOwnedDiffModelCleanup();
   return <NativeDiff height="100%" original={file.before} modified={file.after} language={guessLanguageFromPath(file.path)} theme={miniCodeMonacoThemeName(theme)}
     beforeMount={(monaco) => { monacoRef.current = monaco; defineMiniCodeMonacoTheme(monaco, useAppStore.getState().resolvedTheme); }} onMount={onMount}
@@ -95,12 +97,33 @@ function renderHighlightedSnippet(
       : snippet.toLocaleLowerCase().indexOf(needle.toLocaleLowerCase());
   }
   if (start < 0) return snippet;
-  const end = start + needle.length;
+
+  // Trim leading indentation when the match starts after it so narrow sidebars don't clip the keyword.
+  const leadingWhitespace = snippet.match(/^\s+/)?.[0].length ?? 0;
+  let visibleSnippet = snippet;
+  let matchStart = start;
+  if (leadingWhitespace > 0 && matchStart >= leadingWhitespace) {
+    visibleSnippet = snippet.slice(leadingWhitespace);
+    matchStart -= leadingWhitespace;
+  }
+
+  let leadingEllipsis = "";
+  if (matchStart > 24) {
+    const windowStart = Math.max(0, matchStart - 20);
+    visibleSnippet = visibleSnippet.slice(windowStart);
+    matchStart -= windowStart;
+    leadingEllipsis = "…";
+  }
+
+  const matchEnd = matchStart + needle.length;
+  const before = `${leadingEllipsis}${visibleSnippet.slice(0, matchStart)}`;
+  const matched = visibleSnippet.slice(matchStart, matchEnd);
+  const after = visibleSnippet.slice(matchEnd);
   return (
     <>
-      {snippet.slice(0, start)}
-      <mark className="workspace-search-highlight">{snippet.slice(start, end)}</mark>
-      {snippet.slice(end)}
+      {before && <span className="workspace-search-context-before">{before}</span>}
+      <mark className="workspace-search-highlight workspace-search-match-highlight">{matched}</mark>
+      {after && <span className="workspace-search-context-after">{after}</span>}
     </>
   );
 }
@@ -274,7 +297,9 @@ function SearchWorkspace({ workspace, sessionKey: key, onNavigate }: { workspace
         <button type="button" disabled={busy || !replacements.length || applied} onClick={() => { setPreviewPath(replacements[0].path); setPreview(true); }}>{tr("预览选中替换 ·") + " "}{replacements.length} {tr("个文件")}</button>
       </details>
     </form>
-    {error && <p role="alert" className="workspace-search-error">{error}</p>}
+    {error && (isUntrustedWorkspaceError(error)
+      ? <WorkspaceTrustCard compact workspacePath={workspace} onTrusted={() => { setError(""); void search(); }} />
+      : <p role="alert" className="workspace-search-error">{error}</p>)}
     {applied && <p role="status" className="workspace-search-notice">{tr("已修改编辑缓冲区。可在编辑器撤销；保存仍需手动。")}<button type="button" onClick={() => void search()}>{tr("重新搜索")}</button></p>}
     {session.result && <div className="workspace-search-count">{tr("已显示") + " "}{session.result.match_count} {tr("处匹配 ·")}{files.length} {tr("个文件")}{session.result.truncated && <strong> {tr("· 结果已截断，仅可替换显示的匹配")}</strong>}</div>}
     {!workspace && <p className="workspace-search-notice">{tr("打开项目后可搜索文件正文。")}</p>}
@@ -355,7 +380,9 @@ function SearchWorkspace({ workspace, sessionKey: key, onNavigate }: { workspace
       <header><strong>{tr("替换预览 ·") + " "}{replacements.length} {tr("个文件")}</strong><button type="button" className="mc-icon-button" aria-label={tr("关闭替换预览")} onClick={() => setPreview(false)}><X size={16} /></button></header>
       <div className="workspace-replacement-body"><nav aria-label={tr("待替换文件")}>{replacements.map((file) => <button key={file.path} type="button" aria-current={file === currentPreview ? "page" : undefined} onClick={() => setPreviewPath(file.path)}>{file.path}<small>{file.edits.length} {tr("处")}</small></button>)}</nav>
         <div className="workspace-replacement-diff">{currentPreview && <Suspense fallback={<p>{tr("正在载入差异…")}</p>}><ReplacementDiff file={currentPreview} theme={theme} scale={codeTextScale} /></Suspense>}</div></div>
-      {error && <p role="alert" className="workspace-search-error">{error}</p>}<footer><span>{tr("仅应用选中的匹配；源文件保持未保存状态。")}</span><button type="button" onClick={() => setPreview(false)} disabled={busy}>{tr("取消")}</button><button type="button" onClick={() => void apply()} disabled={busy || !replacements.length}>{busy ? tr("正在应用…") : tr("应用到编辑缓冲区")}</button></footer>
+      {error && (isUntrustedWorkspaceError(error)
+      ? <WorkspaceTrustCard compact workspacePath={workspace} onTrusted={() => { setError(""); void search(); }} />
+      : <p role="alert" className="workspace-search-error">{error}</p>)}<footer><span>{tr("仅应用选中的匹配；源文件保持未保存状态。")}</span><button type="button" onClick={() => setPreview(false)} disabled={busy}>{tr("取消")}</button><button type="button" onClick={() => void apply()} disabled={busy || !replacements.length}>{busy ? tr("正在应用…") : tr("应用到编辑缓冲区")}</button></footer>
     </section></div>, document.body)}
   </section>;
 }

@@ -344,7 +344,7 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
   const card = (
     <div className="diff-cell">
       <div className="diff-cell-header-row">
-        {showActions && <button type="button" className="diff-cell-header-review-hit" aria-label="查看这一轮的变更"
+        {showActions && <button type="button" className="diff-cell-header-review-hit" aria-label={pick("查看这一轮的变更", "View changes from this turn")}
           onClick={() => void openDiffReview()}
           disabled={loadingDiff || (!cell.deferredDiff && !files.some(file => Boolean(file.patch)))} />}
         <div className="diff-cell-header-button diff-cell-header-static">

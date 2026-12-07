@@ -68,7 +68,7 @@ LINE_TEXT: /[^\r\n]+/
 
 class ApplyPatchTool(BaseTool):
     requires_execution_environment = True
-    """Apply a MiniCode-style patch envelope across one or more files."""
+    """Apply the Codex patch envelope across one or more files."""
 
     name = "apply_patch"
     mutates_workspace = True
@@ -78,8 +78,7 @@ class ApplyPatchTool(BaseTool):
     search_hint = "patch diff apply_patch edit multi-file rename"
     stream_partial_string_preview = True
     description = (
-        "Apply a MiniCode patch envelope to add, update, delete, or rename files in one call. "
-        "Prefer for multi-file edits/renames; use edit_file for one targeted replacement and write_file for whole new files.\n\n"
+        "Apply a patch to add, update, delete, or rename files.\n\n"
         "patch must be one string starting with '*** Begin Patch' and ending with '*** End Patch'. "
         "Use hunks like '*** Add File:', '*** Update File:', optional '*** Move to:', and '*** Delete File:'. "
         "In update hunks, prefix context with space, removals with '-', additions with '+'. "
@@ -155,10 +154,8 @@ class ApplyPatchTool(BaseTool):
             freeform={
                 "input_field": "patch",
                 "description": (
-                    "Apply a patch to add, update, delete, or rename workspace files. "
-                    "Send the raw *** Begin Patch ... *** End Patch envelope with actual newlines. "
-                    "Do not wrap it in JSON or Markdown fences. Read existing files first so context matches. "
-                    "Edits are atomic per file; on partial failure re-read the reported changed files before retrying."
+                    "The `apply_patch` tool can be used to edit files. "
+                    "This is a FREEFORM tool, so do not wrap the patch in JSON."
                 ),
                 "format": {"type": "grammar", "syntax": "lark", "definition": APPLY_PATCH_GRAMMAR},
             },

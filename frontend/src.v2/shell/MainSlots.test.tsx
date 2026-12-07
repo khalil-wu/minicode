@@ -42,11 +42,11 @@ import { __resetOpenWebInBrowserForTests, subscribeBrowserRequests } from "../ch
 
 const chooseMode = (name: "代码" | "协作") => {
   fireEvent.click(screen.getByRole("button", { name: "切换工作模式" }));
-  fireEvent.click(screen.getByRole("menuitem", { name, exact: true }));
+  fireEvent.click(screen.getByRole("menuitem", { name: name === "代码" ? "Code" : "MiniCode", exact: true }));
 };
 const expectCodeSelected = () => {
   fireEvent.click(screen.getByRole("button", { name: "切换工作模式" }));
-  expect(screen.getByRole("menuitem", { name: "代码", exact: true }).getAttribute("aria-current")).toBe("true");
+  expect(screen.getByRole("menuitem", { name: "Code", exact: true }).getAttribute("aria-current")).toBe("true");
   fireEvent.keyDown(screen.getByRole("menu", { name: "工作模式" }), { key: "Escape" });
 };
 const LayoutFixture = () => {
@@ -409,7 +409,7 @@ describe("MainSlots", () => {
 
     const editorPane = await screen.findByText("Editor pane");
     expect(editorPane.closest<HTMLElement>('[data-panel-slot-kind="editor"]')?.style.display).toBe("flex");
-    expect(chatPane.closest<HTMLElement>('[data-panel-slot-kind="chat"]')?.style.display).toBe("none");
+    expect(chatPane.closest<HTMLElement>('[data-panel-slot-kind="chat"]')?.style.display).toBe("flex");
     expect(screen.getByText("Chat pane")).toBe(chatPane);
     expect(useAppStore.getState().appMode).toBe("code");
     expect(chatPane.getAttribute("data-conversation-owner")).toBe("retained-owner");
@@ -583,7 +583,7 @@ describe("MainSlots", () => {
     chooseMode("代码");
     await screen.findByText("Editor pane");
     expect(screen.getByText("Chat pane")).toBe(chat);
-    expect(chat.closest<HTMLElement>('[data-panel-slot-kind="chat"]')!.style.display).toBe("none");
+    expect(chat.closest<HTMLElement>('[data-panel-slot-kind="chat"]')!.style.display).toBe("flex");
     chooseMode("协作");
     expect(screen.getByText("Chat pane")).toBe(chat);
     expect(chat.closest<HTMLElement>('[data-panel-slot-kind="chat"]')!.style.display).toBe("flex");

@@ -2098,6 +2098,7 @@ def test_run_discovers_captured_workspace_skills_off_loop_while_runtime_prepares
     other = tmp_path / "other"
     install(workspace, "original-only")
     install(other, "other-only")
+    monkeypatch.setattr("backend.workspace.trust.is_workspace_trusted", lambda root: Path(root).resolve() in {workspace.resolve(), other.resolve()})
     extra_old, extra_new = tmp_path / "old-roots", tmp_path / "new-roots"
     for root, name in ((extra_old, "original-extra"), (extra_new, "later-extra")):
         directory = root / name

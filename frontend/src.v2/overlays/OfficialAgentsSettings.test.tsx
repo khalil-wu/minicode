@@ -189,8 +189,12 @@ it("preserves custom ACP launch arguments as literal lines through editing", asy
   expect(argumentsInput).toHaveProperty("value", "--stdio");
   fireEvent.change(argumentsInput, { target: { value: "acp\n--stdio\npath with spaces\n$(literal)" } });
   fireEvent.click(screen.getByRole("button", { name: "保存", exact: true }));
+  const confirmation = await screen.findByRole("dialog", { name: "确认修改可执行程序配置？" });
+  expect(writes()).toHaveLength(0);
+  fireEvent.click(within(confirmation).getByRole("button", { name: "确认保存" }));
   await waitFor(() => expect(writes()).toHaveLength(1));
   expect(JSON.parse(writes()[0][1].body).arguments).toEqual(["acp", "--stdio", "path with spaces", "$(literal)"]);
+  expect(JSON.parse(writes()[0][1].body).confirm_sensitive_change).toBe(true);
 });
 
 it("uses declared native auth methods and keeps terminal and environment setup explicit", async () => {
@@ -512,7 +516,6 @@ describe("OfficialAgentsSettings env credential IME composition guard", () => {
     fireEvent.keyDown(first, { key: "Enter" });
     await waitFor(() => expect(writes().map(([u]) => u.pathname)).toEqual([
       "/api/official-agents/audit-env-account/env",
-      "/api/official-agents/audit-env-account/refresh",
     ]));
     expect(JSON.parse(String(writes()[0][1].body))).toEqual({
       env: { AUDIT_PRIMARY_TOKEN: "first-ime-draft", AUDIT_SECONDARY_TOKEN: "second-pending-draft" },

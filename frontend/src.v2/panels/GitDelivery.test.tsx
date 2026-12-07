@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GitDelivery } from "./GitDelivery";
@@ -364,7 +365,9 @@ it("W10UX-04: shows Detached HEAD Work here branch guidance and GitBranchSwitche
   try {
     useAppStore.setState({ conversationId: "conv-git-ux", workingDirectory: "C:/project" });
     const deliveryView = render(<GitDelivery workspaceRoot="C:/project" stagedCount={0} onChanged={() => {}} />);
-    const workHereInput = await screen.findByRole("textbox", { name: "在此创建分支名称" });
+    fireEvent.click(screen.getByText("分支与推送", { selector: "summary" }));
+    fireEvent.click(await screen.findByRole("button", { name: "在此创建分支…" }));
+    const workHereInput = await screen.findByRole("textbox", { name: "新分支名称" });
     fireEvent.change(workHereInput, { target: { value: "codex/worktree-rescue" } });
     fireEvent.click(screen.getByRole("button", { name: "在此创建分支" }));
     await waitFor(() => expect(postedActions).toContainEqual(expect.objectContaining({
@@ -402,6 +405,7 @@ it("W10UX-04: shows Detached HEAD Work here branch guidance and GitBranchSwitche
       source: "unstaged",
       snapshot_generation: "standalone",
       workspace: "C:/project",
+      workspace_root: "C:/project",
     }, "diff.git_stage_all", { silent: true }));
     await waitFor(() => expect(postedActions).toContainEqual(expect.objectContaining({
       action: "commit",
@@ -422,6 +426,8 @@ it("W10FW4-02: aborts commit-and-switch when standalone staging fails (even with
   } as never);
   const postedActions: Array<Record<string, unknown>> = [];
   const statusRoots: string[] = [];
+  let finishWorktreeRefresh!: () => void;
+  const pendingWorktreeRefresh = new Promise<void>((resolve) => { finishWorktreeRefresh = resolve; });
 
   vi.mocked(fetch).mockImplementation(async (input, init) => {
     const url = new URL(String(input));
@@ -449,6 +455,7 @@ it("W10FW4-02: aborts commit-and-switch when standalone staging fails (even with
     if (pathname.endsWith("/api/workspace/git/status")) {
       const root = url.searchParams.get("workspace_root") || "";
       statusRoots.push(root);
+      if (root === "C:/project-wt-feature") await pendingWorktreeRefresh;
       return new Response(JSON.stringify({
         is_git_repo: true,
         branch: root === "C:/project-wt-feature" ? "feature/wt" : "main",
@@ -475,24 +482,43 @@ it("W10FW4-02: aborts commit-and-switch when standalone staging fails (even with
       source: "unstaged",
       snapshot_generation: "standalone",
       workspace: "C:/project",
+      workspace_root: "C:/project",
     }, "diff.git_stage_all", { silent: true }));
     expect((await screen.findByRole("alert")).textContent).toContain("index.lock exists");
     expect(postedActions).toHaveLength(0);
     expect(onClose).not.toHaveBeenCalled();
     view1.unmount();
 
-    // Switching to linked worktree branch refreshes git status using the NEW worktree root.
-    const onClose2 = vi.fn();
-    render(<GitBranchSwitcherModal workspaceRoot="C:/project" initialMode="switch" onClose={onClose2} />);
+    // The owner can reopen the switcher while Git status for the new worktree is still loading.
+    const onWorktreeSwitcherClose = vi.fn();
+    function SwitcherOwner() {
+      const [open, setOpen] = useState(true);
+      const directory = useAppStore(state => state.workingDirectory);
+      return <>
+        <button type="button" onClick={() => setOpen(true)}>打开分支切换</button>
+        {open && <GitBranchSwitcherModal workspaceRoot={directory} onClose={() => {
+          onWorktreeSwitcherClose();
+          setOpen(false);
+        }} />}
+      </>;
+    }
+    render(<SwitcherOwner />);
     fireEvent.click(await screen.findByRole("option", { name: /feature\/wt/ }));
-    await waitFor(() => expect(onClose2).toHaveBeenCalledOnce());
-    expect(statusRoots.at(-1)).toBe("C:/project-wt-feature");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "切换 Git 分支" })).toBeNull());
+    await waitFor(() => expect(statusRoots.at(-1)).toBe("C:/project-wt-feature"));
     expect(useAppStore.getState().workingDirectory).toBe("C:/project-wt-feature");
-    expect(useAppStore.getState().workspaceGit).toMatchObject({
+
+    fireEvent.click(screen.getByRole("button", { name: "打开分支切换" }));
+    await screen.findByRole("dialog", { name: "切换 Git 分支" });
+    await act(async () => { finishWorktreeRefresh(); });
+    await waitFor(() => expect(useAppStore.getState().workspaceGit).toMatchObject({
       branch: "feature/wt",
       currentPath: "C:/project-wt-feature",
-    });
+    }));
+    expect(screen.getByRole("dialog", { name: "切换 Git 分支" })).toBeTruthy();
+    expect(onWorktreeSwitcherClose).toHaveBeenCalledOnce();
   } finally {
+    finishWorktreeRefresh();
     stageSpy.mockRestore();
   }
 });

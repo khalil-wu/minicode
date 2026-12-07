@@ -18,6 +18,7 @@ import { normalizeWorkspaceRoot, workspaceFilePathsEqual, workspaceRootsEqual } 
 import { activateWorkspaceFolder } from "../workspace/openWorkspaceFolder";
 import { captureWorkspaceGitRefreshOwner, isWorkspaceGitRefreshCurrent } from "../lib/refreshWorkspaceGitSnapshot";
 import { EmptyState } from "../components/EmptyState";
+import { isUntrustedWorkspaceError, WorkspaceTrustCard } from "../shell/WorkspaceTrustCard";
 import "./GitPanel.css";
 import { GitDelivery } from "./GitDelivery";
 
@@ -66,6 +67,7 @@ export const GitPanel = ({ onEditorOpened, active = true }: { onEditorOpened?: (
 const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { workingDirectory: string; onEditorOpened?: () => void; active: boolean }) => {
   const { t: tr, locale } = useI18n();
   const isEn = locale === "en-US";
+  const isCode = useAppStore(s => s.appMode === "code");
   const activeBottomTab = useAppStore((s) => s.activeBottomTab);
   const workspaceGit = useAppStore((s) => s.workspaceGit);
   const gitOverviewVersion = useAppStore((s) =>
@@ -84,6 +86,7 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
   const [stagedExpanded, setStagedExpanded] = useState(true);
   const [changesExpanded, setChangesExpanded] = useState(true);
   const [worktreesExpanded, setWorktreesExpanded] = useState(true);
+  const [worktreesVisible, setWorktreesVisible] = useState(false);
   const [inlineDiff, setInlineDiff] = useState<{ path: string; section: GitFileRow["section"]; text: string; loading: boolean; error: string } | null>(null);
   const refresh = () => setRefreshVersion((version) => version + 1);
 
@@ -362,10 +365,20 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
     );
   }
 
+  const untrustedError = isUntrustedWorkspaceError(repoError) || isUntrustedWorkspaceError(status?.error);
+
+  if (untrustedError) {
+    return (
+      <div className="h-full overflow-auto">
+        <WorkspaceTrustCard compact workspacePath={workingDirectory} onTrusted={refresh} />
+      </div>
+    );
+  }
+
   return (
-    <div className="mc-git-overview h-full grid min-h-0" style={{ gridTemplateColumns: "minmax(220px, 320px) minmax(0, 1fr)" }}>
-      <aside className="border-r overflow-auto p-2.5" style={{ borderColor: "var(--border-subtle)", fontSize: "var(--text-sm)" }}>
-        <div className="flex items-center gap-2 mb-2.5">
+    <div className="mc-git-overview h-full grid min-h-0" data-workbench={isCode ? "code" : undefined} data-worktrees-visible={worktreesVisible || undefined} style={{ gridTemplateColumns: "minmax(220px, 320px) minmax(0, 1fr)" }}>
+      <aside className="mc-git-sidebar-aside border-r overflow-auto p-2.5" style={{ borderColor: "var(--border-subtle)", fontSize: "var(--text-sm)" }}>
+        {!isCode && <div className="mc-git-sidebar-header flex items-center gap-2 mb-1">
           <GitBranch size={15} color="var(--accent-primary)" />
           <span title={branch} className="flex-1 min-w-0 overflow-hidden truncate whitespace-nowrap font-mono" style={{ fontFamily: "var(--font-mono)", color: "var(--text-primary)" }}>
             {branch}
@@ -373,17 +386,17 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
           <button type="button" onClick={() => void refresh()} disabled={loading} title={tr("刷新 Git 状态")} aria-label={tr("刷新 Git 状态")} className="w-6 h-6 border rounded inline-flex items-center justify-center p-0 bg-transparent cursor-pointer" style={{ borderColor: "var(--border-subtle)", borderRadius: "var(--radius-sm)", color: "var(--text-muted)" }}>
             <RefreshCw size={14} />
           </button>
-        </div>
+        </div>}
 
         {status?.error && (
-          <GitErrorDetails message={status.error} />
+          <div className="mc-git-error-banner"><GitErrorDetails message={status.error} /></div>
         )}
-        {repoError && <GitErrorDetails message={repoError} />}
+        {repoError && <div className="mc-git-error-banner"><GitErrorDetails message={repoError} /></div>}
 
-        <GitDelivery workspaceRoot={workingDirectory} active={active} stagedCount={status?.staged.length ?? 0} onChanged={refresh} refreshKey={refreshVersion + gitOverviewVersion} />
+        <GitDelivery workspaceRoot={workingDirectory} active={active} stagedCount={status?.staged.length ?? 0} onChanged={refresh} refreshKey={refreshVersion + gitOverviewVersion} onToggleWorktrees={() => setWorktreesVisible(value => !value)} />
 
         {fileRows.length === 0 ? (
-          <div className="mc-git-section">
+          <div className="mc-git-section" data-git-section="changes">
             <SectionToggle
               label={tr("变更")}
               count={0}

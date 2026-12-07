@@ -521,8 +521,6 @@ button.mc-editor-status-cursor:focus-visible { outline: 1px solid var(--accent-p
   .editor-tab-close { opacity: 1; }
   .mc-editor-tabs::-webkit-scrollbar-thumb { background: var(--mc-scrollbar-color); }
 }
-.mc-editor-selection-trigger { padding: 5px 9px; white-space: nowrap; color: var(--text-secondary); background: var(--surface-raised); border: 1px solid var(--border-subtle); border-radius: 6px; box-shadow: var(--shadow-sm); cursor: pointer; font: var(--text-xs) var(--font-ui); }
-.mc-editor-selection-trigger:hover { background: var(--surface-hover); color: var(--text-primary); }
 
 /* Connected tab geometry follows Microsoft VS Code (MIT), fd90a6d,
  * src/vs/workbench/contrib/modernUI/browser/media/connectedEditorTabs.css. */
@@ -1014,7 +1012,7 @@ button.mc-editor-status-cursor:focus-visible { outline: 1px solid var(--accent-p
 .mc-editor-document:has(.agent-edit-review-bar) .mc-next-edit-banner,
 .mc-editor-panel:has(.agent-edit-review-bar) .mc-next-edit-banner { bottom: 64px; }
 
-/* Cursor-style compact floating anchored inline AI edit card (Cmd+K) without document reflow. */
+/* Legacy embedded editor presentation; Code uses Monaco's native view zone. */
 .mc-inline-edit-bar {
   position: absolute;
   top: var(--mc-inline-edit-top, 12px);
@@ -1051,6 +1049,9 @@ button.mc-editor-status-cursor:focus-visible { outline: 1px solid var(--accent-p
 .mc-inline-edit-diff-heading { font-family: var(--font-ui); font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.8; margin-bottom: 2px; }
 .mc-inline-edit-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .mc-inline-edit-kbd { font-family: var(--font-mono); font-size: 10px; opacity: 0.78; }
+
+.mc-inline-zone .mc-inline-zone-content { box-sizing: border-box; padding: 6px 12px; background: var(--mc-code-editor-bg); border-color: var(--mc-code-border-strong) !important; }
+.mc-inline-zone .mc-inline-edit-bar { position: static; width: 100%; max-width: none; max-height: none; margin: 0; border: 0; border-radius: 0; box-shadow: none; padding: 0; background: transparent; }
 .mc-next-edit-header { display: flex; align-items: center; gap: 8px; }
 .mc-next-edit-diff { max-height: 140px; overflow: auto; border: 1px solid var(--border-subtle); border-radius: 4px; background: var(--surface-base); font-family: var(--font-mono); font-size: 11px; line-height: 1.45; }
 .mc-next-edit-diff-del { padding: 0 6px; color: var(--diff-del-text, #ef4444); background: color-mix(in oklch, var(--diff-del-text, #ef4444) 10%, transparent); white-space: pre; }
@@ -1066,3 +1067,68 @@ button.mc-editor-status-cursor:focus-visible { outline: 1px solid var(--accent-p
 .mc-debug-breakpoint::before { content: ""; display: block; width: 9px; height: 9px; border-radius: 9999px; background: var(--state-danger, #ef4444); box-sizing: border-box; }
 .mc-debug-stopped-line { background: color-mix(in oklch, var(--accent-primary) 18%, transparent); }
 .mc-debug-stopped-glyph::before { content: ""; display: block; width: 0; height: 0; margin-left: 3px; border-top: 5px solid transparent; border-bottom: 5px solid transparent; border-left: 8px solid var(--accent-primary); }
+
+/* ED-03: Editor tab diagnostic count & Git status badges + unified 8px panel card styling */
+.editor-tab[data-diagnostic="error"] > [role="tab"] > span:nth-child(2) {
+  color: var(--state-danger, #dc2626);
+}
+.editor-tab[data-diagnostic="warning"]:not([data-diagnostic="error"]) > [role="tab"] > span:nth-child(2) {
+  color: var(--state-warning, #d97706);
+}
+.editor-tab-diag-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 9999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.editor-tab-diag-badge[data-severity="error"] {
+  color: var(--state-danger, #dc2626);
+  background: color-mix(in oklch, var(--state-danger, #dc2626) 14%, transparent);
+}
+.editor-tab-diag-badge[data-severity="warning"] {
+  color: var(--state-warning, #d97706);
+  background: color-mix(in oklch, var(--state-warning, #d97706) 15%, transparent);
+}
+.editor-tab-git-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1;
+  flex-shrink: 0;
+  opacity: 0.9;
+}
+.editor-tab-git-badge[data-status="M"] { color: light-dark(#b45309, #e2c08d); }
+.editor-tab-git-badge[data-status="U"],
+.editor-tab-git-badge[data-status="A"] { color: light-dark(#15803d, #73c991); }
+.editor-tab-git-badge[data-status="D"] { color: var(--state-danger, #dc2626); }
+
+/* ED-04: Unified Monaco context menu rounded radius, 0.5px border, and soft popover shadow */
+.monaco-editor .context-view.monaco-menu-container,
+.context-view.monaco-menu-container,
+.context-view .monaco-menu-container {
+  border-radius: 10px !important;
+  padding: 4px !important;
+  border: 0.5px solid var(--mc-code-border-strong, var(--border-subtle)) !important;
+  background: var(--mc-code-widget-bg, var(--surface-raised)) !important;
+  box-shadow: 0 8px 16px -4px rgba(0, 0, 0, 0.12), 0 2px 6px -1px rgba(0, 0, 0, 0.06) !important;
+  overflow: hidden;
+}
+.context-view .monaco-menu .monaco-action-bar.vertical .actions-container {
+  gap: 1px;
+}
+.context-view .monaco-menu .monaco-action-bar.vertical .action-item {
+  border-radius: 6px;
+}
+.context-view .monaco-menu .monaco-action-bar.vertical .action-menu-item {
+  border-radius: 6px !important;
+}

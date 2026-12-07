@@ -14,7 +14,7 @@ from backend.tools.base import PermissionLevel
 from backend.tools.command_tool import RunCommandTool
 from backend.tools.edit_file import EditFileTool
 from backend.tools.git_support import _is_denied_path
-from backend.tools.agent_user_tools import BriefTool
+from backend.tools.view_image import ViewImageTool
 from backend.tools.read_file import ReadFileTool
 from backend.tools.registry import CapabilityRegistry
 from backend.tools.write_file import WriteFileTool
@@ -137,13 +137,13 @@ def test_auto_approval_rechecks_capability_boundary_for_outside_path(tmp_path: P
     assert runtime._pending_tool_payload_is_auto_allowed(inside_payload) is True
 
 
-def test_reply_attachment_paths_use_the_active_filesystem_policy(tmp_path: Path) -> None:
+def test_view_image_paths_use_the_active_filesystem_policy(tmp_path: Path) -> None:
     allowed_root = tmp_path / "allowed"
     denied_root = tmp_path / "denied"
     allowed_root.mkdir()
     denied_root.mkdir()
-    allowed_file = allowed_root / "report.txt"
-    denied_file = denied_root / "private.txt"
+    allowed_file = allowed_root / "report.png"
+    denied_file = denied_root / "private.png"
     allowed_file.write_text("ok", encoding="utf-8")
     denied_file.write_text("private", encoding="utf-8")
 
@@ -154,21 +154,21 @@ def test_reply_attachment_paths_use_the_active_filesystem_policy(tmp_path: Path)
         filesystem_constraints={"allowlist": ["allowed"]},
     )
     decision = checker.evaluate(
-        "reply",
-        {"message": "See this", "attachments": [str(denied_file)]},
+        "view_image",
+        {"path": str(denied_file)},
         context=context,
-        tool=BriefTool(),
+        tool=ViewImageTool(),
     )
 
     assert decision.decision == "deny"
     assert decision.capability_allowed is False
     allowed_decision = checker.evaluate(
-        "reply",
-        {"message": "See this", "attachments": [str(allowed_file)]},
+        "view_image",
+        {"path": str(allowed_file)},
         context=context,
-        tool=BriefTool(),
+        tool=ViewImageTool(),
     )
-    assert allowed_decision.decision == "ask"
+    assert allowed_decision.decision == "allow"
     assert allowed_decision.capability_allowed is True
 
 

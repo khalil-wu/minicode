@@ -221,6 +221,15 @@ class QueryJournalRecorder:
                     body = getattr(message, field)
                     if body is not None:
                         data[field] = deepcopy(body)
+                if message.native_tool_output is not None:
+                    completed = next((record for record in reversed(self.state.tool_calls)
+                        if record.tool_call_id == call_id), None)
+                    original = completed.result_payload.get("native_tool_output") if completed is not None else None
+                    if original is not None and original != message.native_tool_output:
+                        # Keep the original completed payload as the rollout
+                        # fact and its bounded model body as a replay projection.
+                        data["native_tool_output"] = deepcopy(original)
+                        data["model_native_tool_output"] = deepcopy(message.native_tool_output)
             tool_name = self.tool_names.get(call_id) or str(
                 data.get("name") or data.get("tool_name") or ""
             ).strip()

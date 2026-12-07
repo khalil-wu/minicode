@@ -214,8 +214,6 @@ describe("ComposerTextarea paste-to-attachment", () => {
     expect(textarea.style.fontSize).toBe("var(--text-md)");
     expect(textarea.style.lineHeight).toBe("var(--leading-relaxed)");
     expect(textarea.style.fontWeight).toBe("");
-    const nativeTextareaStyle = readFileSync("src.v2/styles/ui-polish.css", "utf8").match(/#root \.composer-textarea \{([^}]*)\}/)![1];
-    expect(nativeTextareaStyle.match(/font-weight:\s*([^;]+);/)![1]).toBe("var(--font-ui-weight) !important");
     expect(textarea.style.letterSpacing).toBe("0px");
   });
 

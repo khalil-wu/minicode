@@ -485,9 +485,9 @@ async def test_agent_editor_endpoints_and_slash_command_enforce_capability_gate(
     app = FastAPI()
     app.include_router(routes_agents.router)
 
-    # Enabled: slash catalog includes /agent-editor and execution emits open_agent_editor
+    # Agent CRUD remains capability-gated; its legacy editor slash is not published.
     enabled_catalog = get_enabled_composer_command_catalog(scopes.workspace, resolve_active_workspace=False)
-    assert any(entry["command"] == "agent-editor" for entry in enabled_catalog)
+    assert all(entry["command"] != "agent-editor" for entry in enabled_catalog)
 
     emitted: list[dict[str, object]] = []
 

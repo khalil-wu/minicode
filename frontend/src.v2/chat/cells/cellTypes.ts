@@ -244,7 +244,7 @@ export interface AssistantMarkdownCellState {
   /** Origin of the reply text. Used for data-source attribution, not for
    * visual divergence in this phase. */
   source?: "reply" | "stream" | "partial";
-  /** Attachments carried by a BriefTool (send_message) reply. Rendered as a
+  /** Attachments carried by a persisted assistant reply. Rendered as a
    * compact chip list below the answer; image attachments are previewable. */
   attachments?: AssistantReplyAttachment[];
   /** Validated artifacts attached to this assistant message. */

@@ -1,15 +1,7 @@
 import { useI18n, type Translate, type TranslationKey } from "../i18n";
-import { ArrowUp, Check, Folder, GitBranch, Globe, Laptop, ListChecks, ShieldAlert, SlidersHorizontal, StopFill, TerminalSquare, X, Zap } from "../lib/icons";
-import { lazy, memo, Suspense, useEffect, useId, useMemo, useRef, useState, type ComponentProps, type ComponentType } from "react";
-import type { GitBranchSwitcherMode } from "../overlays/GitBranchSwitcherModal";
+import { ArrowUp, Check, Folder, Globe, ListChecks, ShieldAlert, Smile, StopFill, TerminalSquare, X, Zap } from "../lib/icons";
+import { memo, useEffect, useId, useMemo, useRef, useState, type ComponentProps, type ComponentType } from "react";
 import type { EffortOption, ModelPickerMenuProps, ModelPickerView } from "./ModelPickerMenu";
-
-const GitBranchSwitcherModal = lazy(() =>
-  import("../overlays/GitBranchSwitcherModal").then((m) => ({ default: m.GitBranchSwitcherModal })),
-);
-const WorktreeEnvPopover = lazy(() =>
-  import("./ComposerExtendedModals").then((m) => ({ default: m.WorktreeEnvPopover })),
-);
 
 type ModelPickerMenuComponent = ComponentType<ModelPickerMenuProps>;
 type ComposerAddMenuProps = ComponentProps<typeof import("./ComposerAddMenu").ComposerAddMenu>;
@@ -70,9 +62,9 @@ import { isOfficialAccountReady, type OfficialAgentConnection, type OfficialAgen
 import { sendClientCommand } from "../protocol/ws-outbox";
 import { addPickedComposerAttachments, uploadComposerFiles, uploadComposerRemoteFiles } from "./uploads";
 import type { EffortLevel, PermissionMode } from "../stores/types";
-import { formatModelLabel } from "../lib/model-label";
+import { formatModelLabel, resolveModelDisplayLabel } from "../lib/model-label";
 import { reasoningEffortEnabled, reasoningEffortLabel } from "../lib/reasoning-effort-label";
-import { UsageRing } from "../shell/UsageRing";
+import { ContextUsageGlyph, UsageRing } from "../shell/UsageRing";
 import { openSettings } from "../lib/settings-navigation";
 import { selectableModelsForProvider } from "../lib/provider-models";
 import { workspaceRootsEqual } from "../lib/workspace-path";
@@ -114,10 +106,39 @@ interface Props {
   };
 }
 
-const PERMISSION_MODES = [
-  { id: "auto", label: "请求批准", icon: <PromptSourceIcon icon="approval-hand" size={18} />, description: "编辑外部文件和使用互联网时始终询问" },
-  { id: "bypass", label: "完全访问", icon: <ShieldAlert size={18} />, description: "可不受限制地访问互联网和你电脑上的任何文件" },
-] as const;
+const PERMISSION_MODES: ReadonlyArray<{
+  id: "confirm" | "auto" | "bypass";
+  labelZh: string;
+  labelEn: string;
+  icon: React.ReactNode;
+  descZh: string;
+  descEn: string;
+}> = [
+  {
+    id: "confirm",
+    labelZh: "请求批准",
+    labelEn: "Ask for approval",
+    icon: <PromptSourceIcon icon="approval-hand" size={18} />,
+    descZh: "编辑外部文件和使用互联网时始终询问",
+    descEn: "Always ask when editing external files or using the internet",
+  },
+  {
+    id: "auto",
+    labelZh: "帮我批准",
+    labelEn: "Approve for me",
+    icon: <Smile size={18} />,
+    descZh: "仅对检测到的风险操作请求批准",
+    descEn: "Only ask for approval on detected risky actions",
+  },
+  {
+    id: "bypass",
+    labelZh: "完全访问权限",
+    labelEn: "Full access",
+    icon: <ShieldAlert size={18} />,
+    descZh: "可不受限制地访问互联网和你电脑上的任何文件",
+    descEn: "Unrestricted access to the internet and any file on your computer",
+  },
+];
 const PERMISSIONS_HELP_URL = "https://developers.openai.com/codex/concepts/sandboxing#how-you-control-it";
 const openPermissionsHelp = () => isDesktop() ? openExternal(PERMISSIONS_HELP_URL) : window.open(PERMISSIONS_HELP_URL, "_blank", "noopener,noreferrer");
 
@@ -130,7 +151,6 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
   const { t: tr, locale } = useI18n();
   const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
   const { preferences } = useDesktopPreferences();
-  const showCustomPermissions = useAppStore((s) => s.workbenchPreferences.showCustomPermissions);
   const permissionMode = useAppStore((s) => s.permissionMode);
   const agentMode = useAppStore((s) => s.agentMode);
   const goalMode = useAppStore((s) => s.goalMode && capabilityFeatureEnabled(s.runtimeCapabilities, "goals"));
@@ -211,18 +231,6 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
   const [modelView, setModelView] = useState<ModelPickerView>("simple");
   const [permissionOpen, setPermissionOpen] = useState(false);
   const [localAddOpen, setLocalAddOpen] = useState(false);
-  const [branchSwitcherMode, setBranchSwitcherMode] = useState<GitBranchSwitcherMode | null>(null);
-  const [worktreeEnvOpen, setWorktreeEnvOpen] = useState(false);
-  const workspaceGit = useAppStore((s) => s.workspaceGit);
-  const isMultiRootWorkspace = useAppStore((s) => {
-    const roots = new Set<string>();
-    if (s.workingDirectory) roots.add(s.workingDirectory);
-    for (const c of s.conversations) {
-      if (c.workspaceRoot) roots.add(c.workspaceRoot);
-      if (roots.size > 1) return true;
-    }
-    return false;
-  });
   const contextSuggestionsRef = useRef(contextSuggestions);
   contextSuggestionsRef.current = contextSuggestions;
   const addOpen = contextSuggestions ? Boolean(contextSuggestions.state) : localAddOpen;
@@ -235,7 +243,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
     else bridge.close(false);
   };
   const footerRef = useRef<HTMLDivElement>(null);
-  useEffect(() => { setAddOpen(false); setModelOpen(false); setModelView("simple"); setPermissionOpen(false); setWorktreeEnvOpen(false); }, [conversationId, activeDraftId, workingDirectory, pendingConversationSwitchId]);
+  useEffect(() => { setAddOpen(false); setModelOpen(false); setModelView("simple"); setPermissionOpen(false); }, [conversationId, activeDraftId, workingDirectory, pendingConversationSwitchId]);
   useEffect(() => {
     if (modelOpen) return;
     const timer = window.setTimeout(() => setModelView("simple"), 350);
@@ -244,20 +252,11 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
   useEffect(() => {
     const openAddMenu = () => { window.dispatchEvent(new Event("composer:focus")); setAddOpen(true); setModelOpen(false); setPermissionOpen(false); };
     const onAddFiles = () => { void openFilePicker(); };
-    const onCreateBranch = (event: Event) => {
-      if (minimal || event.defaultPrevented) return;
-      if (useAppStore.getState().workingDirectory) {
-        event.preventDefault();
-        setBranchSwitcherMode("create");
-      }
-    };
     window.addEventListener("composer:open-add-menu", openAddMenu);
     window.addEventListener("composer:add-files", onAddFiles);
-    window.addEventListener("git:create-branch", onCreateBranch);
     return () => {
       window.removeEventListener("composer:open-add-menu", openAddMenu);
       window.removeEventListener("composer:add-files", onAddFiles);
-      window.removeEventListener("git:create-branch", onCreateBranch);
     };
   }, [minimal]);
   const activeOfficialBinding = !conversationId && draftContext?.officialAccount
@@ -279,13 +278,14 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
   const activeOfficialModel = activeOfficialBinding
     ? officialAvailableModels.find(item => item.id === activeOfficialBinding.model) ?? null
     : null;
+  const officialBindingEffort = normalizeCapabilityEffortLevels(
+    activeOfficialBinding?.reasoning_effort ? [activeOfficialBinding.reasoning_effort] : [],
+  )[0];
   const officialDeclaredEffortLevels = normalizeCapabilityEffortLevels(activeOfficialModel?.reasoning_efforts);
   const officialDefaultEffort = normalizeCapabilityEffortLevels(
     activeOfficialModel?.default_reasoning_effort ? [activeOfficialModel.default_reasoning_effort] : [],
   )[0];
-  const officialCurrentEffort = (normalizeCapabilityEffortLevels(
-    activeOfficialBinding?.reasoning_effort ? [activeOfficialBinding.reasoning_effort] : [],
-  )[0] || officialDefaultEffort || officialDeclaredEffortLevels[0] || "off") as EffortLevel;
+  const officialCurrentEffort = (officialBindingEffort || officialDefaultEffort || officialDeclaredEffortLevels[0] || "off") as EffortLevel;
   const activeModelKey = activeOfficialBinding
     ? `official:${activeOfficialBinding.connection_id}:${activeOfficialBinding.model}`
     : currentModel;
@@ -602,9 +602,12 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
       : normalizeCapabilityEffortLevels(capabilities?.reasoning_effort_levels);
     const visibleLevels = selectedLevels.filter(level => preferences?.enabledReasoningEfforts === undefined
       || reasoningEffortEnabled(preferences.enabledReasoningEfforts, level));
+    const effortMatchesVisible = visibleLevels.includes(current.effortLevel)
+      || (current.effortLevel === "off" && visibleLevels.includes("none"))
+      || (current.effortLevel === "none" && visibleLevels.includes("off"));
     const hasEffort = (capabilities?.model === undefined || capabilities.model === current.currentModel)
       && capabilityBool(capabilities?.reasoning_effort_supported ?? capabilities?.reasoning_effort)
-      && visibleLevels.length > 1 && visibleLevels.includes(current.effortLevel);
+      && visibleLevels.length > 1 && effortMatchesVisible;
     setModelView(hasEffort ? "simple" : "advanced");
   };
 
@@ -723,6 +726,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
 
   const switchPermissionMode = async (mode: PermissionMode) => {
     const owner = useAppStore.getState();
+    if (!owner.runtimeCapabilities?.permission?.available_modes?.includes(mode)) return;
     if (mode === "bypass") {
       setPermissionOpen(false);
       const { showConfirm } = await import("../overlays/DialogService");
@@ -743,6 +747,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
       pushToast(tr("会话或工作区已切换，未应用原完全访问确认；请重新选择权限。"), "warning");
       return;
     }
+    if (!current.runtimeCapabilities?.permission?.available_modes?.includes(mode)) return;
     await setPermissionMode(mode);
     setPermissionOpen(false);
     queueMicrotask(() => permissionRef.current?.querySelector<HTMLButtonElement>(':scope > button')?.focus());
@@ -781,9 +786,17 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
     });
   };
 
+  const selectedCatalogOption = availableModelOptions.find((option) => option.model === currentModel) as
+    | (typeof availableModelOptions[number] & { displayName?: string; label?: string })
+    | undefined;
+  const effectiveModelLabels = useMemo(() => {
+    const extraName = selectedCatalogOption?.displayName?.trim() || selectedCatalogOption?.label?.trim();
+    if (!extraName || !currentModel || availableModelLabels[currentModel]) return availableModelLabels;
+    return { ...availableModelLabels, [currentModel]: extraName };
+  }, [availableModelLabels, currentModel, selectedCatalogOption?.displayName, selectedCatalogOption?.label]);
   const modelLabel = activeOfficialBinding
     ? formatModelLabel(activeOfficialModel?.name || activeOfficialBinding.model || activeOfficialBinding.label || tr("默认模型"))
-    : formatModelLabel(availableModelLabels[currentModel] || currentModel, tr("选择模型"));
+    : resolveModelDisplayLabel(currentModel, effectiveModelLabels, tr("选择模型"));
   const activeOfficialSourceLabel = activeOfficialBinding ? (activeOfficialConnection?.name || activeOfficialBinding.label) : "";
   const modelBaseTitle = activeOfficialSourceLabel
     ? `${activeOfficialSourceLabel} · ${activeOfficialModel?.name || activeOfficialBinding?.model || modelLabel}`
@@ -797,11 +810,13 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
   const unavailableMessage = officialUnavailableReason ? officialAgentUnavailableMessage(officialUnavailableReason) : "";
   const disabledReason = sendState === "disabled" && !currentModel.trim() && !activeOfficialBinding ? tr("请先选择模型再发送") : undefined;
 
-  const permLabel = permissionLabel(permissionMode, tr);
-  const permissionIcon = permissionMode === "bypass" ? <ShieldAlert size={16} /> : <PromptSourceIcon icon="hand-light-16" />;
+  const permLabel = permissionLabel(permissionMode, tr, locale === "en-US");
+  const permissionIcon = permissionMode === "bypass"
+    ? <ShieldAlert size={16} />
+    : permissionMode === "auto"
+      ? <Smile size={16} />
+      : <PromptSourceIcon icon="hand-light-16" />;
   const availablePermissionModes = runtimeCapabilities?.permission?.available_modes;
-  const defaultPermissionMode = permissionMode !== "bypass" && availablePermissionModes?.includes(permissionMode)
-    ? permissionMode : availablePermissionModes?.find(mode => mode !== "bypass");
   const providerCapabilities = runtimeCapabilities?.provider_capabilities;
   const capabilityEffortLevels = normalizeCapabilityEffortLevels(
     providerCapabilities?.reasoning_effort_levels,
@@ -816,12 +831,20 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
     : selectedModelOption
       ? normalizeCapabilityEffortLevels(selectedModelOption.reasoningEffortLevels)
       : capabilityEffortLevels;
+  const providerExplicitlyDisablesEffort = providerCapabilities?.model === currentModel
+    && (providerCapabilities?.reasoning_effort_supported === false || providerCapabilities?.reasoning_effort === false);
+  const catalogDeclaresEffort = Boolean(selectedModelOption && modelEffortLevels.length > 0 && !providerExplicitlyDisablesEffort);
   const supportsReasoningEffort = activeOfficialBinding
-    ? officialDeclaredEffortLevels.length > 0
-    : (providerCapabilities?.model === undefined || providerCapabilities.model === currentModel)
-      && capabilityBool(
-      providerCapabilities?.reasoning_effort_supported ?? providerCapabilities?.reasoning_effort,
-    ) && modelEffortLevels.length > 0;
+    ? (officialDeclaredEffortLevels.length > 0 || Boolean(officialBindingEffort))
+    : (
+        catalogDeclaresEffort
+        || (
+          (providerCapabilities?.model === undefined || providerCapabilities.model === currentModel)
+          && capabilityBool(
+            providerCapabilities?.reasoning_effort_supported ?? providerCapabilities?.reasoning_effort,
+          )
+        )
+      ) && modelEffortLevels.length > 0;
   const visibleReasoningEfforts = preferences?.enabledReasoningEfforts;
   const composerEffortLevels = modelEffortLevels.filter(level => visibleReasoningEfforts === undefined
     || reasoningEffortEnabled(visibleReasoningEfforts, level));
@@ -834,14 +857,43 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
         : option;
     })
     : [];
-  // The pill must show the level the user is actually on. Substituting a
-  // declared default (the old `?? medium` fallback) reported 中 for a session
-  // configured at `minimal`, put the checkmark on the wrong row, and left the
-  // real level unreachable from the menu.
-  const effortIsDeclared = modelEffortLevels.includes(displayedEffort);
-  const showReasoningEffort = supportsReasoningEffort && effortIsDeclared && composerEffortLevels.length > 1;
-  const selectedEffort = effortOptions.find((option) => option.id === displayedEffort)
-    ?? effortOption(displayedEffort, tr);
+  // The pill must show the level the user is actually on, while resolving initial
+  // home draft "off" state to the model/provider default effort so Home displays
+  // e.g. "6.1 Sol 高" immediately without waiting for a turn.
+  const resolvedDisplayedEffort: EffortLevel = (() => {
+    if (activeOfficialBinding && !modelEffortLevels.length && officialBindingEffort) {
+      return officialBindingEffort;
+    }
+    if (modelEffortLevels.includes(displayedEffort)) return displayedEffort;
+    if (displayedEffort === "off" && modelEffortLevels.includes("none")) return "none";
+    if (displayedEffort === "none" && modelEffortLevels.includes("off")) return "off";
+    if (
+      displayedEffort === "off"
+      && !conversationId
+      && !draftContext?.modelSelection.effort
+      && modelEffortLevels.length > 0
+    ) {
+      const capabilityEffective = normalizeCapabilityEffortLevels(
+        providerCapabilities?.effective_reasoning_effort
+          ? [providerCapabilities.effective_reasoning_effort]
+          : providerCapabilities?.configured_reasoning_effort
+            ? [providerCapabilities.configured_reasoning_effort]
+            : [],
+      )[0];
+      const fallback = (capabilityEffective && modelEffortLevels.includes(capabilityEffective) ? capabilityEffective : undefined)
+        ?? selectedModelOption?.defaultReasoningEffort
+        ?? defaultModelSelection?.reasoningEffort
+        ?? (modelEffortLevels.includes("high") ? "high" : modelEffortLevels.includes("medium") ? "medium" : modelEffortLevels[0]);
+      if (fallback && modelEffortLevels.includes(fallback)) return fallback;
+    }
+    return displayedEffort;
+  })();
+  const effortIsDeclared = modelEffortLevels.includes(resolvedDisplayedEffort)
+    || Boolean(activeOfficialBinding && !modelEffortLevels.length && officialBindingEffort && resolvedDisplayedEffort === officialBindingEffort);
+  const showReasoningEffort = supportsReasoningEffort && effortIsDeclared
+    && (composerEffortLevels.length > 1 || Boolean(activeOfficialBinding && !modelEffortLevels.length && officialBindingEffort));
+  const selectedEffort = effortOptions.find((option) => option.id === resolvedDisplayedEffort)
+    ?? effortOption(resolvedDisplayedEffort, tr);
   const effortTitle = tr("选择推理强度");
   const effortLabel = selectedEffort.label;
   const canShowEffortPanel = supportsReasoningEffort && effortIsDeclared && modelEffortLevels.length > 1 && effortOptions.length > 0;
@@ -856,14 +908,14 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
     toggleFastMode,
     stepEffort: (direction: number, wrap: boolean) => {
       if (!supportsReasoningEffort || composerEffortLevels.length < 2) return;
-      const index = composerEffortLevels.indexOf(displayedEffort);
+      const index = composerEffortLevels.indexOf(resolvedDisplayedEffort);
       const current = index >= 0 ? index : 0;
       const rawNext = current + direction;
       const nextIndex = wrap
         ? (rawNext + composerEffortLevels.length) % composerEffortLevels.length
         : Math.max(0, Math.min(composerEffortLevels.length - 1, rawNext));
       const nextLevel = composerEffortLevels[nextIndex];
-      if (nextLevel && nextLevel !== displayedEffort) {
+      if (nextLevel && nextLevel !== resolvedDisplayedEffort) {
         void switchEffort(nextLevel);
       }
     },
@@ -912,20 +964,19 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
       }
     })().catch((error) => pushToast(error instanceof Error ? error.message : String(error), "error"));
   };
+  const appshotMenuAvailable = isDesktop() && typeof desktop()?.appshots?.capture === "function";
   const audioRecordingAvailable = !minimal && typeof navigator !== "undefined"
     && typeof navigator.mediaDevices?.getUserMedia === "function" && typeof MediaRecorder !== "undefined";
-  const appshotMenuAvailable = isDesktop() && typeof desktop()?.appshots?.capture === "function";
 
   return (
     <div ref={footerRef} className="flex flex-col gap-0" style={{ position: "relative" }}>
       {addOpen && <LazyComposerAddMenu key={contextSuggestions?.ownerKey} workspaceRoot={workingDirectory} planMode={agentMode === "plan"} planAvailable={!modeControlsBusy}
         showGoal={capabilityFeatureEnabled(runtimeCapabilities, "goals")} goalAvailable={!modeControlsBusy}
         onFiles={openFilePicker}
-        onSketch={() => window.dispatchEvent(new Event("composer:open-sketch"))}
         onRecordAudio={audioRecordingAvailable ? () => window.dispatchEvent(new Event("composer:toggle-audio-record")) : undefined}
+        onSketch={() => window.dispatchEvent(new Event("composer:open-sketch"))}
         onRemoteFiles={remoteHost ? () => void openRemoteFilePicker() : undefined}
         onCaptureAppshot={appshotMenuAvailable ? captureAppshotFromMenu : undefined}
-        onReferenceThread={() => window.dispatchEvent(new Event("composer:open-thread-reference-picker"))}
         onGoal={() => void editGoal()} onPlan={togglePlanMode}
         onPlugin={reference => useAppStore.getState().addSelectedMention(reference)}
         query={contextSuggestions?.state?.query} source={contextSuggestions?.state?.source}
@@ -1010,33 +1061,29 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
             warning={permissionMode === "bypass"}
           >
             <div className="composer-permission-heading"><span>{tr("应如何批准操作？")}</span><button type="button" onClick={openPermissionsHelp}>{tr("了解更多")}</button></div>
-            {PERMISSION_MODES.filter(mode => mode.id !== "bypass" || preferences?.showFullAccess !== false).map((mode) => (
-              <MenuChoice
-                key={mode.id}
-                active={mode.id === "bypass" ? permissionMode === "bypass" : permissionMode !== "bypass"}
-                label={tr(mode.label)}
-                icon={mode.icon}
-                description={mode.id === "bypass" && !availablePermissionModes?.includes("bypass") ? tr("被 requirements.toml 禁用") : tr(mode.description)}
-                disabled={mode.id === "bypass" ? !availablePermissionModes?.includes("bypass") : !defaultPermissionMode}
-                warning={mode.id === "bypass"}
-                onClick={() => {
-                  void switchPermissionMode(mode.id === "bypass" ? "bypass" : defaultPermissionMode!);
-                }}
-              />
-            ))}
-            {showCustomPermissions && (
-              <MenuChoice
-                key="custom"
-                active={false}
-                label={pick("自定义权限…", "Custom permissions…")}
-                icon={<SlidersHorizontal size={18} />}
-                description={pick("在智能体配置（config.toml）中自定义审批策略与沙箱规则", "Configure granular approval policy and sandbox rules in config.toml")}
-                onClick={() => {
-                  setPermissionOpen(false);
-                  openSettings("config");
-                }}
-              />
-            )}
+            {PERMISSION_MODES.filter(mode => mode.id !== "bypass" || preferences?.showFullAccess === true).map((mode) => {
+              const modeAllowed = Boolean(availablePermissionModes?.includes(mode.id));
+              const isSelected = mode.id === "confirm"
+                ? (permissionMode === "confirm" || permissionMode === "plan")
+                : permissionMode === mode.id;
+              const desc = !modeAllowed
+                ? (mode.id === "bypass" ? tr("被 requirements.toml 禁用") : pick("当前策略未启用此模式", "Disabled by current policy"))
+                : pick(mode.descZh, mode.descEn);
+              return (
+                <MenuChoice
+                  key={mode.id}
+                  active={isSelected}
+                  label={pick(mode.labelZh, mode.labelEn)}
+                  icon={mode.icon}
+                  description={desc}
+                  disabled={!modeAllowed}
+                  warning={mode.id === "bypass"}
+                  onClick={() => {
+                    void switchPermissionMode(mode.id);
+                  }}
+                />
+              );
+            })}
           </Picker>
 
           {agentMode === "plan" && <button type="button" className="composer-plan-chip" disabled={modeControlsBusy} aria-label={tr("关闭计划模式")} title={tr("计划模式")} onClick={() => setAgentMode("build")}><ListChecks size={15} /><span>{tr("计划")}</span><X size={13} /></button>}
@@ -1057,41 +1104,6 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
               <span>{serviceTierLabel}</span>
               <X size={13} />
             </button>
-          )}
-          {!minimal && Boolean(workingDirectory) && Boolean(workspaceGit?.branch || workspaceGit?.isWorktree) && (
-            <>
-              <button
-                type="button"
-                className="composer-plan-chip"
-                data-testid="composer-branch-switcher"
-                disabled={Boolean(pendingConversationSwitchId)}
-                aria-label={workspaceGit?.branch
-                  ? pick(`切换 Git 分支（当前 ${workspaceGit.branch}）`, `Switch Git branch (current ${workspaceGit.branch})`)
-                  : pick("游离 HEAD：在此创建分支", "Detached HEAD: Work here")}
-                title={workspaceGit?.branch
-                  ? pick(`当前分支：${workspaceGit.branch}（点击切换或新建）`, `Current branch: ${workspaceGit.branch} (click to switch or create)`)
-                  : pick("当前 Worktree 处于游离 HEAD，点击在此创建分支", "Detached HEAD worktree — click to create a branch here")}
-                onClick={() => setBranchSwitcherMode(workspaceGit?.branch ? "switch" : "work-here")}
-              >
-                <GitBranch size={13} />
-                <span>{workspaceGit?.branch || pick("在此创建分支", "Work here")}</span>
-              </button>
-              <button
-                type="button"
-                className="composer-plan-chip"
-                data-testid="composer-worktree-env-trigger"
-                disabled={Boolean(pendingConversationSwitchId)}
-                aria-expanded={worktreeEnvOpen}
-                aria-label={pick("Worktree 起始分支与本地环境", "Worktree start branch and local environment")}
-                title={isMultiRootWorkspace
-                  ? pick("Worktree 起始分支与本地环境（多根目录项目将针对主 Git 仓库创建）", "Worktree start branch & local environment (multi-root applies to primary Git root)")
-                  : pick("配置 Worktree 起始分支与本地环境 (.codex/environments)", "Configure worktree start branch & local environment")}
-                onClick={() => { setWorktreeEnvOpen((prev) => !prev); setModelOpen(false); setPermissionOpen(false); setAddOpen(false); }}
-              >
-                <Laptop size={13} />
-                <span>{workspaceGit?.isWorktree ? "Worktree" : pick("环境", "Env")}</span>
-              </button>
-            </>
           )}
 
         </div>
@@ -1125,8 +1137,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
             title={unavailableMessage ? tr(unavailableMessage) : showReasoningEffort ? effortTitle : modelBaseTitle}
           >
             <span className="composer-model-trigger-stack">
-              <span className="composer-model-trigger-copy" aria-hidden={modelOpen && activeModelView === "simple" || undefined}
-                data-placeholder={modelOpen && activeModelView === "simple"}>
+              <span className="composer-model-trigger-copy" data-placeholder={modelOpen && activeModelView === "simple"}>
                 {activeOfficialBinding && (
                   <OfficialAccountIcon
                     provider={activeOfficialBinding.provider}
@@ -1137,12 +1148,9 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
                   />
                 )}
                 <span className="composer-model-trigger-label">{modelLabel}</span>
-                {showReasoningEffort && <span className="composer-model-trigger-effort" data-effort={displayedEffort}>{effortLabel}</span>}
+                {showReasoningEffort && <span className="composer-model-trigger-effort" data-effort={resolvedDisplayedEffort}>{effortLabel}</span>}
               </span>
-              {modelOpen && activeModelView === "simple" && <span className="composer-model-open-label">{effortTitle}</span>}
-            </span>
-            <span className="composer-model-chevron" aria-hidden="true">
-              <PromptSourceIcon icon="model-chevron-down" />
+              {modelOpen && activeModelView === "simple" && <span className="composer-model-open-label" aria-hidden="true">{effortTitle}</span>}
             </span>
           </button>
           {modelOpen && <LazyModelPickerMenu
@@ -1154,7 +1162,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
             activeOfficialBinding={activeOfficialBinding}
             defaultAvailable={Boolean(defaultModelSelection)}
             models={selectableModels}
-            labels={availableModelLabels}
+            labels={effectiveModelLabels}
             effortOptions={effortOptions}
             selectedEffort={selectedEffort}
             canSlide={canShowEffortPanel}
@@ -1195,25 +1203,6 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
         ) : null}
          <RealtimeComposerActions sendButton={<SendIconBtn sendState={sendState} isStopping={isStopping} onSend={onSend} disabledReason={disabledReason} />} />
       </div>
-      {worktreeEnvOpen && workingDirectory && (
-        <Suspense fallback={null}>
-          <WorktreeEnvPopover
-            workspaceRoot={workingDirectory}
-            currentBranch={workspaceGit?.branch || ""}
-            isMultiRoot={isMultiRootWorkspace}
-            onClose={() => setWorktreeEnvOpen(false)}
-          />
-        </Suspense>
-      )}
-      {branchSwitcherMode && workingDirectory && (
-        <Suspense fallback={null}>
-          <GitBranchSwitcherModal
-            workspaceRoot={workingDirectory}
-            initialMode={branchSwitcherMode}
-            onClose={() => setBranchSwitcherMode(null)}
-          />
-        </Suspense>
-      )}
     </div>
   );
 });
@@ -1266,7 +1255,7 @@ const Picker = ({
       aria-label={title}
       title={title}
     >
-      {icon}
+      {icon && <span className="composer-permission-icon" aria-hidden="true">{icon}</span>}
       <span className="composer-control-label">{label}</span>
     </button>
     {open && <div className="mc-dropdown-menu composer-picker-menu composer-permission-menu" role={menuRole} tabIndex={-1} aria-label={title} style={dropdownStyle(align)}>{children}</div>}
@@ -1370,6 +1359,19 @@ const ContextUsageRing = memo(({
     });
   }, [appMode, conversationId, currentModel, ownerReady, hydration?.updatedAt]);
 
+  const hasAuthoritativeUsage = Boolean(
+    (contextUsage && contextUsage.limit > 0 && contextUsage.used >= 0)
+    || (officialQuota?.windows && officialQuota.windows.length > 0),
+  );
+  if (!hasAuthoritativeUsage) {
+    if (!conversationId || hydration?.isHydrating) return null;
+    return (
+      <span aria-hidden="true" className="mc-usage-ring-indicator mc-usage-ring-idle">
+        <ContextUsageGlyph percent={10} size={16} strokeWidth={1.75} />
+      </span>
+    );
+  }
+
   return <UsageRing contextUsage={contextUsage} officialQuota={officialQuota} officialAccountLabel={officialAccountLabel} />;
 });
 ContextUsageRing.displayName = "ContextUsageRing";
@@ -1392,8 +1394,9 @@ const ToggleChip = ({ label, active, onClick, disabled = false }: { label: strin
   </button>
 );
 
-const permissionLabel = (mode: PermissionMode, tr: Translate): string => {
-  if (mode === "bypass") return tr("完全访问");
+const permissionLabel = (mode: PermissionMode, tr: Translate, isEn = false): string => {
+  if (mode === "bypass") return isEn ? "Full access" : "完全访问";
+  if (mode === "auto") return isEn ? "Approve for me" : "帮我批准";
   return tr("请求批准");
 };
 
@@ -1489,16 +1492,20 @@ const SendIconBtn = memo(({ sendState, isStopping, onSend, disabledReason }: { s
          : tr("发送");
   return (
     <Button variant="ghost" onClick={onSend} disabled={disabled} loading={loading} aria-disabled={disabled || loading || undefined}
-      title={disabledReason || label} aria-label={label} className="btn-send composer-send-btn w-7 h-7 border-0 inline-flex items-center justify-center" style={sendIconButtonStyle(sendState, disabled)}
-      icon={sendState === "stop" ? <StopFill size={14} className="anim-icon-swap" /> : <ArrowUp size={16} strokeWidth={1.8} className="anim-icon-swap" />} />
+      title={disabledReason || label} aria-label={label} className="btn-send composer-send-btn border-0 inline-flex items-center justify-center" style={sendIconButtonStyle(sendState, disabled)}
+      icon={sendState === "stop" ? <StopFill size={13} className="anim-icon-swap" /> : <ArrowUp size={15} strokeWidth={2} className="anim-icon-swap" />} />
   );
 });
 SendIconBtn.displayName = "SendIconBtn";
 
-const sendIconButtonStyle = (sendState: SendButtonState, disabled: boolean): React.CSSProperties => ({
+const sendIconButtonStyle = (_sendState: SendButtonState, disabled: boolean): React.CSSProperties => ({
+  width: 26,
+  height: 26,
+  minWidth: 26,
+  minHeight: 26,
   padding: 0,
   borderRadius: "var(--radius-full)",
-  background: sendState === "stop" ? "var(--text-primary)" : disabled ? "var(--surface-active)" : "var(--accent-primary)",
-  color: disabled ? "var(--text-muted)" : "var(--text-on-accent)",
+  background: disabled ? "light-dark(#8e8e93, rgba(255, 255, 255, 0.24))" : "light-dark(#1a1c1f, #ffffff)",
+  color: disabled ? "#ffffff" : "light-dark(#ffffff, #1a1c1f)",
   cursor: disabled ? "not-allowed" : "pointer",
 });

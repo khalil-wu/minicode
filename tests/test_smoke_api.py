@@ -166,11 +166,9 @@ def test_status_endpoint_exposes_capability_snapshot() -> None:
         "permissions",
         "memory",
         "archive",
-        "unarchive",
-        "tasks",
         "status",
-        "help",
     } <= composer_command_names
+    assert not {"unarchive", "tasks", "help"} & composer_command_names
 
 
 def test_doctor_endpoint_exposes_agent_capability_summary() -> None:
@@ -451,37 +449,19 @@ def test_upload_document_stays_draft_until_user_message_is_sent(monkeypatch, tmp
             )
 
 
-def test_rest_chat_streams_agent_loop_events_into_response(monkeypatch) -> None:
-    monkeypatch.setattr("backend.main._create_session_llm", lambda config, model_override=None, **_kwargs: _StubLLM())
-    # The REST route delegates to QueryEngine, which resolves the loop from its
-    # own module global; that is the single seam a run passes through.
-    monkeypatch.setattr("backend.agent.query_engine.run_agent_loop", _fake_agent_loop)
+def test_retired_rest_chat_does_not_start_an_unowned_turn(monkeypatch) -> None:
+    calls = []
 
+    async def forbidden_loop(*args, **kwargs):
+        calls.append((args, kwargs))
+        if False:
+            yield None
+
+    monkeypatch.setattr("backend.agent.query_engine.run_agent_loop", forbidden_loop)
     with TestClient(app) as client:
         response = client.post("/api/chat", json={"message": "hello", "max_iterations": 3})
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["reply"] == "stub reply"
-    assert payload["stopped_reason"] == "completed"
-    assert payload["status"] == "completed"
-    assert payload["errors"] == []
-    assert payload["iterations"] == 0
-
-
-def test_rest_chat_keeps_recoverable_errors_separate_from_final_reply(monkeypatch) -> None:
-    monkeypatch.setattr("backend.main._create_session_llm", lambda config, model_override=None, **_kwargs: _StubLLM())
-    monkeypatch.setattr("backend.agent.query_engine.run_agent_loop", _fake_recovered_agent_loop)
-
-    with TestClient(app) as client:
-        response = client.post("/api/chat", json={"message": "hello", "max_iterations": 3})
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["reply"] == "recovered reply"
-    assert "temporary provider failure" not in payload["reply"]
-    assert payload["errors"] == ["temporary provider failure"]
-    assert payload["status"] == "completed"
+    assert response.status_code == 404
+    assert calls == []
 
 
 def test_windows_entrypoint_does_not_force_reload() -> None:

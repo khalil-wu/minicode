@@ -1,4 +1,5 @@
 import { useI18n } from "../i18n";
+import { captureWorkspaceGitRefreshOwner, isWorkspaceGitRefreshCurrent } from "../lib/refreshWorkspaceGitSnapshot";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useState, useCallback, useRef } from "react";
 import {
   Bug,
@@ -26,8 +27,11 @@ import {
   createWorkspaceDirectory,
   deleteWorkspacePath,
   searchWorkspaceFiles,
+  fetchWorkspaceGitStatus,
+  type WorkspaceGitStatusResponse,
   type WorkspaceTreeNode,
 } from "../protocol/workspace";
+import { SymbolKindIcon } from "../panels/EditorBreadcrumbs";
 import { useAppStore } from "../stores";
 import { useWorkbenchStatusStore } from "./workbenchStatusStore";
 import { apiBase, authHeaders, fetchWithTimeout } from "../protocol/api";
@@ -102,23 +106,35 @@ import {
   workspaceFilePathComparisonKey,
   workspaceRootsEqual,
 } from "../lib/workspace-path";
-import { useCodeSidebarStore, setCodeSidebarView, type CodeSidebarView } from "./codeSidebarStore";
+import { useCodeSidebarStore, setCodeSidebarView } from "./codeSidebarStore";
+import { CodeActivityBar } from "./CodeActivityBar";
+export { CodeActivityBar };
 import { PanelSkeleton } from "./PanelSkeleton";
+import { isUntrustedWorkspaceError, WorkspaceTrustCard } from "./WorkspaceTrustCard";
+import * as workspaceProblemsModule from "../panels/workspaceProblems";
+
+type DiagnosticCountEntry = { errors: number; warnings: number };
+const EMPTY_DIAGNOSTIC_MAP: ReadonlyMap<string, DiagnosticCountEntry> = new Map();
+const useOptionalWorkspaceDiagnosticCounts: (workspaceRoot: string) => ReadonlyMap<string, DiagnosticCountEntry> = (
+  (workspaceProblemsModule as unknown as {
+    useWorkspaceDiagnosticCounts?: (workspaceRoot: string) => ReadonlyMap<string, DiagnosticCountEntry>;
+  }).useWorkspaceDiagnosticCounts
+  ?? (() => EMPTY_DIAGNOSTIC_MAP)
+);
 
 const LazyGitPanel = lazy(() =>
   import("../panels/GitPanel").then((module) => ({ default: module.GitPanel })),
+);
+const LazyDapDebugPanel = lazy(() =>
+  import("../panels/DapDebugPanel").then((module) => ({ default: module.DapDebugPanel })),
 );
 const LazyTestExplorerPanel = lazy(() =>
   import("../overlays/TestExplorerModal").then((module) => ({ default: module.TestExplorerPanel })),
 );
 
-const LazyDapDebugPanel = lazy(() =>
-  import("../panels/DapDebugPanel").then((module) => ({ default: module.DapDebugPanel })),
-);
-
 const CODE_EXPLORER_WIDTH_KEY = "minicode.code.explorerWidth";
-const CODE_EXPLORER_WIDTH_DEFAULT = 240;
-const CODE_EXPLORER_WIDTH_MIN = 170;
+const CODE_EXPLORER_WIDTH_DEFAULT = 264;
+const CODE_EXPLORER_WIDTH_MIN = 214;
 const CODE_EXPLORER_WIDTH_MAX = 480;
 
 function clampExplorerWidth(width: number): number {
@@ -165,109 +181,6 @@ function writeTreeBoolPreference(key: string, value: boolean): void {
   }
 }
 
-export const CodeActivityBar = () => {
-  const { t: tr, locale } = useI18n();
-  const appMode = useAppStore(state => state.appMode);
-  const codeSidebarView = useCodeSidebarStore(state => state.activeView);
-  const workspaceSearchOpen = useAppStore(state => state.workspaceSearchOpen);
-  const explorerOpen = useAppStore(state => state.editorExplorerOpen !== false);
-  const globalSearchEnabled = useAppStore(state => capabilityFeatureEnabled(state.runtimeCapabilities, "global_search", true));
-  const workspaceSearchBindings = useAppStore(state => state.shortcutBindings.workspaceSearch);
-  const workspaceSearchShortcut = formatShortcutForDisplay(workspaceSearchBindings.filter(Boolean));
-  const gitChanges = useAppStore(state => state.gitChanges);
-  const gitChangeCount = gitChanges.workingTree.length + gitChanges.staged.length + gitChanges.untracked.length;
-  const effectiveCodeView = workspaceSearchOpen ? "search" : codeSidebarView;
-  const activateSidebarView = (view: CodeSidebarView) => {
-    const store = useAppStore.getState();
-    const activeView = store.workspaceSearchOpen ? "search" : useCodeSidebarStore.getState().activeView;
-    if (store.editorExplorerOpen !== false && activeView === view) {
-      store.setEditorExplorerOpen(false);
-      return;
-    }
-    setCodeSidebarView(view);
-  };
-  if (appMode !== "code") return null;
-  const filesActive = explorerOpen && effectiveCodeView === "files";
-  const searchActive = explorerOpen && effectiveCodeView === "search";
-  const gitActive = explorerOpen && effectiveCodeView === "git";
-  const debugActive = explorerOpen && effectiveCodeView === "debug";
-  const testingActive = explorerOpen && effectiveCodeView === "testing";
-  return (
-    <div
-      className="file-tree-activity-bar"
-      role="toolbar"
-      aria-orientation="vertical"
-      aria-label={locale === "en-US" ? "Workbench views" : "工作台视图"}
-    >
-      <button
-        type="button"
-        className="file-tree-activity-btn"
-        aria-label={locale === "en-US" ? "Explorer view" : "资源管理器视图"}
-        title={locale === "en-US" ? "Explorer" : "资源管理器"}
-        aria-pressed={filesActive}
-        onClick={() => activateSidebarView("files")}
-      >
-        <Files size={24} />
-      </button>
-      <button
-        type="button"
-        className="file-tree-activity-btn"
-        aria-label={locale === "en-US" ? "Global search view" : "全局搜索视图"}
-        title={workspaceSearchShortcut ? `${tr("搜索项目内容")} · ${workspaceSearchShortcut}` : tr("搜索项目内容")}
-        aria-pressed={searchActive}
-        disabled={!globalSearchEnabled}
-        onClick={() => activateSidebarView("search")}
-      >
-        <Search size={24} />
-      </button>
-      <button
-        type="button"
-        className="file-tree-activity-btn"
-        aria-label={locale === "en-US" ? "Source control view" : "源代码管理视图"}
-        title={locale === "en-US" ? "Source Control" : "源代码管理"}
-        aria-pressed={gitActive}
-        onClick={() => activateSidebarView("git")}
-      >
-        <GitBranch size={24} />
-        {gitChangeCount > 0 && (
-          <span className="file-tree-activity-badge" aria-hidden="true">
-            {gitChangeCount > 99 ? "99+" : gitChangeCount}
-          </span>
-        )}
-      </button>
-      <button
-        type="button"
-        className="file-tree-activity-btn"
-        aria-label={locale === "en-US" ? "Debug view" : "运行与调试视图"}
-        title={locale === "en-US" ? "Run and Debug" : "运行与调试"}
-        aria-pressed={debugActive}
-        onClick={() => activateSidebarView("debug")}
-      >
-        <Bug size={24} />
-      </button>
-      <button
-        type="button"
-        className="file-tree-activity-btn"
-        aria-label={locale === "en-US" ? "Testing view" : "测试资源管理器视图"}
-        title={locale === "en-US" ? "Testing" : "测试"}
-        aria-pressed={testingActive}
-        onClick={() => activateSidebarView("testing")}
-      >
-        <FlaskConical size={24} />
-      </button>
-      <button
-        type="button"
-        className="file-tree-activity-btn file-tree-activity-settings"
-        aria-label={tr("设置")}
-        title={tr("设置")}
-        onClick={() => useAppStore.getState().toggleSettings()}
-      >
-        <Settings size={24} />
-      </button>
-    </div>
-  );
-};
-
 export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
   const { t: tr, locale } = useI18n();
   const appMode = useAppStore((s) => s.appMode);
@@ -305,6 +218,44 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
   const toolbarTriggerRef = useRef<HTMLButtonElement | null>(null);
   const density = "compact" as const;
   const workingDirectory = useAppStore((s) => s.workingDirectory);
+  const isConnected = useAppStore((s) => s.isConnected);
+  const rawDiagnosticCounts = useOptionalWorkspaceDiagnosticCounts(workingDirectory);
+  const diagnosticCounts = useMemo(() => {
+    if (!workingDirectory || rawDiagnosticCounts.size === 0) return rawDiagnosticCounts;
+    const rootKey = workspaceFilePathComparisonKey(workingDirectory, workingDirectory);
+    const rootHasLeadingSlash = rootKey.startsWith("/");
+    const normalized = new Map<string, DiagnosticCountEntry>();
+    const mergeEntry = (key: string, entry: DiagnosticCountEntry) => {
+      if (!key) return;
+      const existing = normalized.get(key);
+      if (!existing) {
+        normalized.set(key, { errors: entry.errors, warnings: entry.warnings });
+        return;
+      }
+      normalized.set(key, {
+        errors: Math.max(existing.errors, entry.errors),
+        warnings: Math.max(existing.warnings, entry.warnings),
+      });
+    };
+    for (const [rawKey, entry] of rawDiagnosticCounts.entries()) {
+      if (entry.errors <= 0 && entry.warnings <= 0) continue;
+      const slashNorm = rawKey.replace(/\\/g, "/");
+      let canonicalKey: string;
+      if (rootHasLeadingSlash && !slashNorm.startsWith("/") && !/^[A-Za-z]:\//.test(slashNorm)) {
+        const withLeadingSlash = `/${slashNorm}`;
+        canonicalKey = withLeadingSlash === rootKey || withLeadingSlash.startsWith(`${rootKey}/`)
+          ? workspaceFilePathComparisonKey(withLeadingSlash, workingDirectory)
+          : workspaceFilePathComparisonKey(slashNorm, workingDirectory);
+      } else {
+        canonicalKey = workspaceFilePathComparisonKey(slashNorm, workingDirectory);
+      }
+      mergeEntry(canonicalKey, entry);
+      if (rawKey !== canonicalKey) {
+        mergeEntry(rawKey, entry);
+      }
+    }
+    return normalized;
+  }, [rawDiagnosticCounts, workingDirectory]);
   const conversationId = useAppStore((s) => s.conversationId);
   const pendingConversationSwitchId = useAppStore((s) => s.pendingConversationSwitchId);
   const pendingConversationCreateId = useAppStore((s) => s.pendingConversationCreateId);
@@ -381,43 +332,147 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
   });
   const fileChanges = useAppStore((s) => s.fileChanges);
   const gitChanges = useAppStore((s) => s.gitChanges);
+  const gitOverviewVersion = useAppStore((s) => (
+    workspaceRootsEqual(s.gitOverviewInvalidation.workspaceRoot, workingDirectory)
+      ? s.gitOverviewInvalidation.version
+      : 0
+  ));
   const requestGitChanges = useAppStore((s) => s.requestGitChanges);
   const lastChangeSequence = useRef(0);
   const pendingChangesRef = useRef<{ path: string; event: string; timestamp: number }[]>([]);
   const refreshEpochRef = useRef(0);
   const directoryRequests = useRef(new Map<string, number>());
   const searchEpochRef = useRef(0);
+  const [workspaceGitStatus, setWorkspaceGitStatus] = useState<WorkspaceGitStatusResponse | null>(null);
+  const [gitRefreshEpoch, setGitRefreshEpoch] = useState(0);
+  const pendingFindInFolderRef = useRef<string | null>(null);
+  const [findInFolderEpoch, setFindInFolderEpoch] = useState(0);
+
+  useEffect(() => {
+    setWorkspaceGitStatus(null);
+  }, [workingDirectory]);
+
+  useEffect(() => {
+    const onFocus = () => {
+      if (useAppStore.getState().workingDirectory) {
+        setGitRefreshEpoch((epoch) => epoch + 1);
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, []);
+
+  useEffect(() => {
+    const onFindInFolder = (event: Event) => {
+      const detail = (event as CustomEvent<{ folderGlob?: string; workspaceRoot?: string }>).detail;
+      if (!detail || typeof detail.folderGlob !== "string") return;
+      if (detail.workspaceRoot && !workspaceRootsEqual(detail.workspaceRoot, workingDirectory)) return;
+      pendingFindInFolderRef.current = detail.folderGlob;
+      setCodeSidebarView("search");
+      setFindInFolderEpoch((epoch) => epoch + 1);
+    };
+    window.addEventListener("filetree:find-in-folder", onFindInFolder);
+    return () => window.removeEventListener("filetree:find-in-folder", onFindInFolder);
+  }, [workingDirectory]);
+
+  useEffect(() => {
+    if (!workingDirectory) {
+      setWorkspaceGitStatus(null);
+      return;
+    }
+    let cancelled = false;
+    let retryTimer: number | null = null;
+    const directory = workingDirectory;
+    const captured = captureWorkspaceGitRefreshOwner(directory);
+    const loadGitStatus = (allowRetry: boolean) => {
+      if (!isWorkspaceGitRefreshCurrent(captured)) return;
+      void fetchWorkspaceGitStatus(directory, "", captured.owner)
+        .then((result) => {
+          if (cancelled || !isWorkspaceGitRefreshCurrent(captured)) return;
+          if (result && !result.error) {
+            setWorkspaceGitStatus(result);
+          } else if (result?.is_git_repo === false) {
+            setWorkspaceGitStatus(null);
+          } else if (allowRetry) {
+            retryTimer = window.setTimeout(() => loadGitStatus(false), 1200);
+          }
+        })
+        .catch(() => {
+          if (cancelled || !isWorkspaceGitRefreshCurrent(captured)) return;
+          if (allowRetry) {
+            retryTimer = window.setTimeout(() => loadGitStatus(false), 1200);
+          }
+        });
+    };
+    const timer = window.setTimeout(() => loadGitStatus(true), 120);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+    };
+  }, [workingDirectory, conversationId, isConnected, appMode, fileTreeVersion, gitOverviewVersion, gitRefreshEpoch, gitChanges.workingTree.length, gitChanges.staged.length, gitChanges.untracked.length, fileChanges.length]);
+
   const gitMap = useMemo(() => {
     const next = new Map<string, GitStatus>();
-    const treePath = (path: string) => workspaceFilePathComparisonKey(
-      isDesktop() ? joinWorkspacePath(workingDirectory, path) : path,
-      workingDirectory,
-    );
+    const treePath = (rawPath: string) => {
+      const cleaned = String(rawPath || "").replace(/^\.\/+/, "").replace(/\/+$/, "");
+      if (!cleaned) return "";
+      return workspaceFilePathComparisonKey(
+        isDesktop() ? joinWorkspacePath(workingDirectory, cleaned) : cleaned,
+        workingDirectory,
+      );
+    };
+    if (workspaceGitStatus && workspaceGitStatus.is_git_repo !== false) {
+      const deletedList = (workspaceGitStatus as WorkspaceGitStatusResponse & { deleted?: string[] }).deleted ?? [];
+      for (const path of workspaceGitStatus.untracked ?? []) {
+        const key = treePath(path);
+        if (key) next.set(key, "untracked");
+      }
+      for (const path of workspaceGitStatus.staged ?? []) {
+        const key = treePath(path);
+        if (key) next.set(key, "added");
+      }
+      for (const path of workspaceGitStatus.modified ?? []) {
+        const key = treePath(path);
+        if (key) next.set(key, "modified");
+      }
+      for (const path of deletedList) {
+        const key = treePath(path);
+        if (key) next.set(key, "deleted");
+      }
+    }
     for (const file of gitChanges.workingTree) {
       const patch = file.patch ?? "";
-      const status: GitStatus = patch.includes("deleted file mode")
+      const rawStatus = String((file as { status?: string }).status ?? "").trim().toUpperCase();
+      const status: GitStatus = patch.includes("deleted file mode") || rawStatus.startsWith("D")
         ? "deleted"
-        : patch.includes("rename from ")
+        : patch.includes("rename from ") || rawStatus.startsWith("R")
           ? "renamed"
-          : patch.includes("new file mode")
+          : patch.includes("new file mode") || rawStatus.startsWith("A")
             ? "added"
             : "modified";
-      next.set(treePath(file.path), status);
+      const key = treePath(file.path);
+      if (key) next.set(key, status);
     }
-    for (const path of gitChanges.untracked) next.set(treePath(path), "untracked");
+    for (const path of gitChanges.untracked) {
+      const key = treePath(path);
+      if (key) next.set(key, "untracked");
+    }
     for (const file of gitChanges.staged) {
       const patch = file.patch ?? "";
-      const status: GitStatus = patch.includes("deleted file mode")
+      const rawStatus = String((file as { status?: string }).status ?? "").trim().toUpperCase();
+      const status: GitStatus = patch.includes("deleted file mode") || rawStatus.startsWith("D")
         ? "deleted"
-        : patch.includes("rename from ")
+        : patch.includes("rename from ") || rawStatus.startsWith("R")
           ? "renamed"
-          : patch.includes("new file mode")
+          : patch.includes("new file mode") || rawStatus.startsWith("A")
             ? "added"
-            : "staged";
-      next.set(treePath(file.path), status);
+            : "modified";
+      const key = treePath(file.path);
+      if (key) next.set(key, status);
     }
     return next;
-  }, [gitChanges, workingDirectory]);
+  }, [gitChanges, workspaceGitStatus, workingDirectory]);
 
   const folderGitMap = useMemo(() => {
     const next = new Map<string, GitStatus>();
@@ -452,6 +507,11 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
     }
     return next;
   }, [activeEditorPath, workingDirectory]);
+
+  const gitChangeCount = Math.max(
+    gitChanges.workingTree.length + gitChanges.staged.length + gitChanges.untracked.length,
+    gitMap.size,
+  );
 
   useLayoutEffect(() => {
     if (appMode !== "code") return;
@@ -1008,6 +1068,44 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
     ? (workspaceSearchOpen ? "search" : codeSidebarView)
     : "files";
 
+  useEffect(() => {
+    if (effectiveCodeView !== "search" && !workspaceSearchOpen) return;
+    const folderGlob = pendingFindInFolderRef.current;
+    if (folderGlob === null) return;
+    pendingFindInFolderRef.current = null;
+    const applyInclude = (attempt: number) => {
+      const root = rootRef.current;
+      if (!root) return;
+      const includeSelector = `.workspace-search-details input:first-of-type`;
+      let includeInput = root.querySelector<HTMLInputElement>(includeSelector);
+      if (!includeInput) {
+        const toggleBtn = root.querySelector<HTMLButtonElement>('.workspace-search-details-toggle[aria-expanded="false"]');
+        if (toggleBtn) {
+          toggleBtn.click();
+          if (attempt < 4) {
+            window.requestAnimationFrame(() => applyInclude(attempt + 1));
+          }
+          return;
+        }
+        if (attempt < 4) {
+          window.requestAnimationFrame(() => applyInclude(attempt + 1));
+        }
+        return;
+      }
+      const valueSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+      if (valueSetter) {
+        valueSetter.call(includeInput, folderGlob);
+      } else {
+        includeInput.value = folderGlob;
+      }
+      includeInput.dispatchEvent(new Event("input", { bubbles: true }));
+      const queryEl = root.querySelector<HTMLInputElement>(".workspace-search-input input");
+      queryEl?.focus();
+    };
+    const raf = window.requestAnimationFrame(() => applyInclude(0));
+    return () => window.cancelAnimationFrame(raf);
+  }, [effectiveCodeView, workspaceSearchOpen, findInFolderEpoch]);
+
   const renderCodeResizeSash = () => (
     appMode === "code" ? (
       <div
@@ -1022,51 +1120,63 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
     ) : null
   );
 
-  if (effectiveCodeView === "search" || workspaceSearchOpen) {
+  const renderExplorerShell = (body: React.ReactNode, testId?: string) => {
+    if (appMode !== "code") {
+      return (
+        <div ref={rootRef} style={fileTreeRootStyle} data-testid={testId}>
+          {body}
+        </div>
+      );
+    }
     return (
-      <div ref={rootRef} style={fileTreeRootStyle}>
-        <WorkspaceSearchPanel onNavigate={onNavigate} />
-        {renderCodeResizeSash()}
-      </div>
-    );
-  }
-
-  if (effectiveCodeView === "git") {
-    return (
-      <div ref={rootRef} style={fileTreeRootStyle} data-testid="code-source-control-sidebar">
-        <div className="file-tree-embedded-view">
-          <Suspense fallback={<PanelSkeleton kind="inspector" />}>
-            <LazyGitPanel active />
-          </Suspense>
+      <div
+        ref={rootRef}
+        className="file-tree-code-root"
+        data-testid={testId}
+        style={{ ...fileTreeRootStyle, flexDirection: "row", minWidth: 0 }}
+      >
+        <CodeActivityBar />
+        <div className="file-tree-code-pane">
+          {body}
         </div>
         {renderCodeResizeSash()}
       </div>
+    );
+  };
+
+  if (effectiveCodeView === "search" || workspaceSearchOpen) {
+    return renderExplorerShell(<WorkspaceSearchPanel onNavigate={onNavigate} />);
+  }
+
+  if (effectiveCodeView === "git") {
+    return renderExplorerShell(
+      <div className="file-tree-embedded-view">
+        <Suspense fallback={<PanelSkeleton kind="inspector" />}>
+          <LazyGitPanel active />
+        </Suspense>
+      </div>,
+      "code-source-control-sidebar",
     );
   }
 
   if (effectiveCodeView === "debug") {
-    return (
-      <div ref={rootRef} style={fileTreeRootStyle} data-testid="code-debug-sidebar">
-        <div className="file-tree-embedded-view">
-          <Suspense fallback={<PanelSkeleton kind="inspector" />}>
-            <LazyDapDebugPanel />
-          </Suspense>
-        </div>
-        {renderCodeResizeSash()}
-      </div>
+    return renderExplorerShell(
+      <div className="file-tree-embedded-view">
+        <Suspense fallback={<PanelSkeleton kind="inspector" />}>
+          <LazyDapDebugPanel />
+        </Suspense>
+      </div>,
+      "code-debug-sidebar",
     );
   }
 
   if (effectiveCodeView === "testing") {
-    return (
-      <div ref={rootRef} style={fileTreeRootStyle}>
-        <div className="file-tree-embedded-view">
-          <Suspense fallback={<PanelSkeleton kind="inspector" />}>
-            <LazyTestExplorerPanel active embedded />
-          </Suspense>
-        </div>
-        {renderCodeResizeSash()}
-      </div>
+    return renderExplorerShell(
+      <div className="file-tree-embedded-view">
+        <Suspense fallback={<PanelSkeleton kind="inspector" />}>
+          <LazyTestExplorerPanel active embedded />
+        </Suspense>
+      </div>,
     );
   }
 
@@ -1087,19 +1197,16 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
       </div>
     );
     if (appMode === "code") {
-      return (
-        <div ref={rootRef} style={fileTreeRootStyle}>
-            <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>{loadingBody}</div>
-          {renderCodeResizeSash()}
-        </div>
-      );
+      return renderExplorerShell(<div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>{loadingBody}</div>);
     }
     return loadingBody;
   }
 
   if (error && !tree) {
     const isMissingWorkspace = /workspace folder is missing|工作区文件夹不存在/i.test(error);
-    const errorBody = (
+    const errorBody = isUntrustedWorkspaceError(error) ? (
+      <WorkspaceTrustCard compact workspacePath={workingDirectory} onTrusted={() => void refresh()} />
+    ) : (
       <div style={{ padding: 12, fontSize: "var(--text-sm)" }}>
         <div role="alert" style={{ color: "var(--text-muted)", marginBottom: 8 }}>{error}</div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -1109,30 +1216,22 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
       </div>
     );
     if (appMode === "code") {
-      return (
-        <div ref={rootRef} style={fileTreeRootStyle}>
-            <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>{errorBody}</div>
-          {renderCodeResizeSash()}
-        </div>
-      );
+      return renderExplorerShell(<div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>{errorBody}</div>);
     }
     return errorBody;
   }
 
   if (!tree) {
     if (appMode === "code") {
-      return (
-        <div ref={rootRef} style={fileTreeRootStyle}>
-            <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
-            <div style={fileTreeEmptyStyle}>
-              {workingDirectory ? tr("工作区为空") : tr("打开一个工作区文件夹以浏览文件。")}
-              {!workingDirectory && isDesktop() && (
-                <button type="button" onClick={() => void openWorkspaceFolder()} style={openWorkspaceButtonStyle}>{tr("打开文件夹")}</button>
-              )}
-            </div>
+      return renderExplorerShell(
+        <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
+          <div style={fileTreeEmptyStyle}>
+            {workingDirectory ? tr("工作区为空") : tr("打开一个工作区文件夹以浏览文件。")}
+            {!workingDirectory && isDesktop() && (
+              <button type="button" onClick={() => void openWorkspaceFolder()} style={openWorkspaceButtonStyle}>{tr("打开文件夹")}</button>
+            )}
           </div>
-          {renderCodeResizeSash()}
-        </div>
+        </div>,
       );
     }
     return null;
@@ -1420,6 +1519,23 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
       icon: <FolderPlus size={14} />,
       onClick: () => { void createFolder(); },
     },
+    { id: "sep-find", label: "", separator: true },
+    {
+      id: "find-in-tree",
+      label: tr("在树中查找文件"),
+      icon: <ListFilter size={14} />,
+      onClick: () => {
+        if (treeFindVisible) closeTreeFind(true);
+        else openTreeFind();
+      },
+    },
+    {
+      id: "workspace-search",
+      label: tr("搜索项目内容"),
+      icon: <Search size={14} />,
+      disabled: !globalSearchEnabled,
+      onClick: () => useAppStore.getState().openWorkspaceSearch(),
+    },
     { id: "sep-nav", label: "", separator: true },
     {
       id: "reveal-active",
@@ -1507,14 +1623,14 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
     openEditorLabelCounts.set(label, (openEditorLabelCounts.get(label) ?? 0) + 1);
   }
 
-  return (
-    <div ref={rootRef} style={fileTreeRootStyle}>
+  return renderExplorerShell(
+    <>
       <div className="file-tree-part-header">
         <span className="file-tree-part-title">{tr("资源管理器")}</span>
         <div className="file-tree-part-actions">
           <button
             type="button"
-            className="mc-icon-button mc-icon-button-compact file-tree-action"
+            className="mc-icon-button mc-icon-button-compact file-tree-action file-tree-part-extra-action"
             aria-label={tr("在树中查找文件")}
             title={tr("在树中查找文件")}
             aria-expanded={treeFindVisible}
@@ -1527,7 +1643,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
           </button>
           <button
             type="button"
-            className="mc-icon-button mc-icon-button-compact file-tree-action"
+            className="mc-icon-button mc-icon-button-compact file-tree-action file-tree-part-extra-action"
             aria-label={tr("搜索项目内容")}
             title={workspaceSearchShortcut ? `${tr("搜索项目内容")} · ${workspaceSearchShortcut}` : tr("搜索项目内容")}
             disabled={!globalSearchEnabled}
@@ -1539,9 +1655,9 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
             type="button"
             title={tr("刷新文件")}
             aria-label={tr("刷新文件")}
-            onClick={() => { void refresh(); setSearchVersion((version) => version + 1); }}
+            onClick={() => { void refresh(); setSearchVersion((version) => version + 1); setGitRefreshEpoch((epoch) => epoch + 1); }}
             disabled={loading}
-            className="mc-icon-button mc-icon-button-compact file-tree-action"
+            className="mc-icon-button mc-icon-button-compact file-tree-action file-tree-part-extra-action"
           >
             <RefreshCw size={14} className={loading ? "animate-spin" : undefined} />
           </button>
@@ -1781,12 +1897,14 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
           </div>
         </div>
       )}
-      {error && (
+      {error && (isUntrustedWorkspaceError(error) ? (
+        <WorkspaceTrustCard compact workspacePath={workingDirectory} onTrusted={() => void refresh()} />
+      ) : (
         <div role="alert" style={{ padding: "8px 12px", fontSize: "var(--text-xs)", color: "var(--state-danger)", overflowWrap: "anywhere" }}>
           <div>{error}</div>
           <button type="button" onClick={() => void refresh()} disabled={loading} style={refreshBtn}>{tr("重试")}</button>
         </div>
-      )}
+      ))}
       <div
         ref={listRef}
         role="tree"
@@ -1887,10 +2005,14 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
         searchLoading ? (
           <div style={fileTreeEmptyStyle}>{tr("正在搜索工作区…")}</div>
         ) : searchError ? (
-          <div role="alert" style={{ ...fileTreeEmptyStyle, color: "var(--state-danger)" }}>
-            <div>{searchError}</div>
-            <button type="button" onClick={() => setSearchVersion((version) => version + 1)} style={refreshBtn}>{tr("重试搜索")}</button>
-          </div>
+          isUntrustedWorkspaceError(searchError) ? (
+            <WorkspaceTrustCard compact workspacePath={workingDirectory} onTrusted={() => setSearchVersion((version) => version + 1)} />
+          ) : (
+            <div role="alert" style={{ ...fileTreeEmptyStyle, color: "var(--state-danger)" }}>
+              <div>{searchError}</div>
+              <button type="button" onClick={() => setSearchVersion((version) => version + 1)} style={refreshBtn}>{tr("重试搜索")}</button>
+            </div>
+          )
         ) : searchResults.length > 0 ? (
           searchResults.map((result) => (
             <SearchResultRow
@@ -1914,6 +2036,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
             depth={0}
             gitMap={gitMap}
             folderGitMap={folderGitMap}
+            diagnosticCounts={diagnosticCounts}
             activeAncestors={activeAncestors}
             loadingPaths={loadingPaths}
             expandedPaths={expandedPaths}
@@ -1964,23 +2087,8 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
           onNavigate={onNavigate}
         />
       )}
-      {renderCodeResizeSash()}
-    </div>
+    </>,
   );
-};
-
-const OUTLINE_KIND_TAG: Record<number, string> = {
-  4: "cls",
-  5: "mtd",
-  6: "prop",
-  7: "fld",
-  8: "ctor",
-  9: "enum",
-  10: "if",
-  11: "fn",
-  12: "var",
-  13: "cst",
-  22: "type",
 };
 
 interface ExplorerTimelineSnapshot {
@@ -2069,7 +2177,7 @@ const ExplorerBottomViewPanes = ({
           <span className="file-tree-section-chevron" data-expanded={outlineOpen ? "true" : "false"} aria-hidden="true">
             <ChevronRight size={12} />
           </span>
-          <span>{isEn ? "OUTLINE" : "大纲"}</span>
+          <span>{isEn ? "Outline" : "大纲"}</span>
           {symbols.length > 0 && <span className="file-tree-viewpane-count">{symbols.length}</span>}
         </button>
         {outlineOpen && (
@@ -2096,10 +2204,13 @@ const ExplorerBottomViewPanes = ({
                     onNavigate?.();
                   }}
                 >
-                  <span className="file-tree-viewpane-badge" aria-hidden="true">
-                    {OUTLINE_KIND_TAG[symbol.kind] ?? "sym"}
+                  <span className="file-tree-viewpane-symbol-icon" aria-hidden="true">
+                    <SymbolKindIcon kind={symbol.kind} size={13} />
                   </span>
                   <span className="file-tree-viewpane-name">{symbol.name}</span>
+                  {symbol.detail && (
+                    <span className="file-tree-viewpane-container">{symbol.detail}</span>
+                  )}
                   <span className="file-tree-viewpane-meta">:{symbol.line}</span>
                 </button>
               ))
@@ -2118,7 +2229,7 @@ const ExplorerBottomViewPanes = ({
           <span className="file-tree-section-chevron" data-expanded={timelineOpen ? "true" : "false"} aria-hidden="true">
             <ChevronRight size={12} />
           </span>
-          <span>{isEn ? "TIMELINE" : "时间线"}</span>
+          <span>{isEn ? "Timeline" : "时间线"}</span>
           {timelineSnapshots.length > 0 && <span className="file-tree-viewpane-count">{timelineSnapshots.length}</span>}
         </button>
         {timelineOpen && (
