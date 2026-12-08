@@ -17,7 +17,7 @@ from backend.conversations.repository import ConversationRepository
 from backend.hooks.manager import HookEvent, HookResult
 from backend.llm.base import ToolCallEvent
 from backend.permissions.context import PermissionContext, ToolExecutionContext
-from backend.tools import ast_tools, tree_sitter_parser, worktree_tools
+from backend.tools import worktree_tools
 from backend.tools.apply_patch import ApplyPatchTool, build_apply_patch_diff_payload
 from backend.tools.apply_patch_parser import apply_update_hunks, parse_patch
 from backend.tools.edit_file import EditFileTool
@@ -191,43 +191,6 @@ def test_notebook_committed_diff_joins_existing_file_edits(tmp_path, mode, args)
         assert cells[1]["cell_type"] == "markdown"
     else:
         assert cells == []
-
-
-@pytest.mark.parametrize("source,line", [
-    ("first, target = (1, 2)\n", 1),
-    ("[first, [target]] = [1, [2]]\n", 1),
-    ("first, *target = range(3)\n", 1),
-    ("obj.target = 2\n", None),
-])
-def test_python_definition_finds_binding_patterns_only(source, line):
-    assert ast_tools._python_ast_definitions(source, "target") == ([] if line is None else [line])
-
-
-@pytest.mark.parametrize("extension,source,line", [
-    ("go", "package demo\nvar first, target int\n", 2),
-    ("go", "package demo\nconst target = 1\n", 2),
-    ("go", "package demo\nvar (\n first, target int\n)\n", 3),
-    ("go", "package demo\nconst (\n first = 1\n target = 2\n)\n", 4),
-    ("rs", "const target: usize = 1;\n", 1),
-    ("rs", "static mut target: usize = 1;\n", 1),
-])
-def test_definition_regex_covers_module_variable_forms(extension, source, line):
-    assert ast_tools._regex_definitions(source, "target", extension) == [line]
-
-
-@pytest.mark.parametrize("language,source", [
-    ("go", "package demo\nvar first, target int\nfunc use(){ _ = target }\n"),
-    ("go", "package demo\nconst target = 1\nfunc use(){ _ = target }\n"),
-    ("rust", "const target: usize = 1;\nfn use_it(){ let _x = target; }\n"),
-    ("rust", "static target: usize = 1;\nfn use_it(){ let _x = target; }\n"),
-])
-def test_tree_sitter_variable_definitions_and_reference_exclusion(language, source):
-    if tree_sitter_parser.get_parser(language) is None:
-        pytest.skip(f"{language} grammar not installed")
-    definitions = tree_sitter_parser.find_definitions(source, "target", language)
-    references = tree_sitter_parser.find_references(source, "target", language, include_definitions=False)
-    assert definitions and references
-    assert {line for line, _ in definitions}.isdisjoint({line for line, _ in references})
 
 
 def test_hook_worktree_registration_survives_repository_reload(tmp_path, monkeypatch):

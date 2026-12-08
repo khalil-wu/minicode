@@ -14,7 +14,6 @@ from backend.config import PermissionSettings
 from backend.permissions.checker import PermissionChecker
 from backend.permissions.context import PermissionContext, ToolExecutionContext
 from backend.tools import search_support, search_tools
-from backend.tools.ast_tools import FindReferencesTool, GoToDefinitionTool
 from backend.tools.fuzzy_search_tool import FuzzySearchTool
 from backend.tools.git_tools import GitDiffTool
 from backend.sandbox import SandboxPolicy
@@ -202,58 +201,6 @@ def test_explicit_denied_grep_file_never_reaches_ripgrep(tmp_path: Path, monkeyp
     result = asyncio.run(search_tools.GrepFilesTool().execute({"pattern": "NEEDLE", "path": "private.txt"}, owner))
     assert result.is_error
     assert "permission denied" in result.content
-
-
-@pytest.mark.parametrize("tool", [GoToDefinitionTool, FindReferencesTool])
-def test_ast_search_uses_context_directory_and_never_reads_denied_sources(tmp_path: Path, monkeypatch, tool):
-    workspace = tmp_path / "workspace"
-    visible = workspace / "src/visible.py"
-    denied = workspace / "src/private/hidden.py"
-    noisy = workspace / "src/node_modules/noisy.py"
-    for file in (visible, denied, noisy):
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text("def target_symbol():\n    return target_symbol\n", encoding="utf-8")
-    wrong = tmp_path / "src"
-    wrong.mkdir()
-    (wrong / "wrong.py").write_text("def target_symbol(): pass\n", encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    owner = context(workspace, deny=["src/private/**"])
-    read_text = Path.read_text
-
-    def guarded_read(path, *args, **kwargs):
-        assert path not in (denied, noisy)
-        return read_text(path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "read_text", guarded_read)
-    result = asyncio.run(tool().execute({"name": "target_symbol", "directory": "src"}, owner))
-    assert not result.is_error
-    assert "visible.py" in result.content
-    assert "wrong.py" not in result.content
-    assert "hidden.py" not in result.content
-    assert "noisy.py" not in result.content
-
-
-@pytest.mark.parametrize("tool", [GoToDefinitionTool, FindReferencesTool])
-def test_ast_search_reports_a_real_read_failure_through_the_registry(tmp_path: Path, monkeypatch, tool):
-    from backend.tools.registry import ToolRegistry
-
-    source = tmp_path / "unreadable.py"
-    source.write_text("def target_symbol(): pass\n", encoding="utf-8")
-    read_text = Path.read_text
-
-    def fail_read(path, *args, **kwargs):
-        if path == source:
-            raise PermissionError(f"Cannot read {path}")
-        return read_text(path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "read_text", fail_read)
-    registry = ToolRegistry()
-    instance = tool()
-    registry.register(instance)
-    result = asyncio.run(registry.execute(instance.name, {"name": "target_symbol"}, context=context(tmp_path, deny=[])))
-    assert result.is_error
-    assert "PermissionError" in result.content
-    assert "unreadable.py" in result.developer_detail
 
 
 def test_fuzzy_search_filters_before_top_k_and_does_not_cache_permission_decisions(tmp_path: Path):

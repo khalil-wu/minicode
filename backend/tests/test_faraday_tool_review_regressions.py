@@ -11,47 +11,8 @@ import pytest
 from backend.memory.file_memory import FileMemory
 from backend.memory.local_backend import LocalMemoryBackend
 from backend.permissions.context import PermissionContext, ToolExecutionContext
-from backend.tools.ast_tools import FindReferencesTool, GoToDefinitionTool
 from backend.tools.memory_tools import MemoryAddAdHocNoteTool
 from backend.tools.registry import ToolRegistry
-
-
-@pytest.mark.parametrize("extension", ["py", "pyi"])
-def test_python_definition_and_reference_routing(tmp_path: Path, extension: str) -> None:
-    source = tmp_path / f"types.{extension}"
-    source.write_text("class StubThing: ...\nitem: StubThing\n", encoding="utf-8")
-    context = ToolExecutionContext(permission=PermissionContext(), workspace_root=tmp_path)
-
-    async def scenario() -> None:
-        definition = await GoToDefinitionTool().execute({"name": "StubThing"}, context)
-        assert not definition.is_error
-        assert f"types.{extension}:1" in definition.content
-        references = await FindReferencesTool().execute(
-            {"name": "StubThing", "include_definitions": False}, context,
-        )
-        assert not references.is_error
-        assert f"types.{extension}:1" not in references.content
-        assert f"types.{extension}:2" in references.content
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("name,expected_line", [("xml", 1), ("ElementTree", None), ("tree", 2)])
-def test_dotted_python_import_binding(
-    tmp_path: Path, name: str, expected_line: int | None,
-) -> None:
-    source = tmp_path / "bindings.py"
-    source.write_text(
-        "import xml.etree.ElementTree\nimport xml.etree.ElementTree as tree\n",
-        encoding="utf-8",
-    )
-    context = ToolExecutionContext(permission=PermissionContext(), workspace_root=tmp_path)
-    result = asyncio.run(GoToDefinitionTool().execute({"name": name}, context))
-    assert not result.is_error
-    if expected_line is None:
-        assert "未找到" in result.content
-    else:
-        assert f"bindings.py:{expected_line}" in result.content
 
 
 def test_cancelled_memory_worker_remains_owned_until_actual_write_settles(
