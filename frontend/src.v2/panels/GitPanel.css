@@ -216,6 +216,31 @@
   background: var(--mc-code-list-hover, var(--surface-hover));
   color: var(--text-primary);
 }
+.mc-git-section-main {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mc-git-section-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  opacity: 0;
+}
+.mc-git-section-header:hover .mc-git-section-actions,
+.mc-git-section-header:focus-within .mc-git-section-actions { opacity: 1; }
 .mc-git-section-chevron {
   display: inline-flex;
   align-items: center;

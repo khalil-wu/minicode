@@ -307,7 +307,7 @@ describe("GitPanel workspace workflows", () => {
     });
 
     // Inline unstage button sends diff.git_unstage_file with source="staged"
-    fireEvent.click(screen.getByRole("button", { name: "取消暂存 src/staged.ts" }));
+    fireEvent.click(screen.getByRole("button", { name: "取消暂存更改 src/staged.ts" }));
     await waitFor(() => {
       expect(mocks.command).toHaveBeenCalledWith(
         expect.objectContaining({

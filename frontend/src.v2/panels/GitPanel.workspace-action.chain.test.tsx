@@ -104,7 +104,7 @@ it("keeps the row busy through ACK and action, then refreshes on the real parsed
   expect(mocks.status).toHaveBeenCalledTimes(reads);
   staged = true;
   await act(async () => receive(result(command)));
-  expect(await screen.findByRole("button", { name: "取消暂存 tracked.txt" })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "取消暂存更改 tracked.txt" })).toBeTruthy();
   expect(mocks.status.mock.calls.length).toBeGreaterThan(reads);
   expect(mocks.toast).not.toHaveBeenCalled();
 });

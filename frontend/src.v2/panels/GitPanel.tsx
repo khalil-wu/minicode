@@ -1,6 +1,7 @@
 import { useI18n } from "../i18n";
 import { useEffect, useMemo, useState } from "react";
-import { ChevronRight, ExternalLink, GitBranch, GitCompare, Minus, Plus, RefreshCw, RotateCcw, Trash2 } from "../lib/icons";
+import type { KeyboardEvent, MouseEvent } from "react";
+import { ChevronRight, ExternalLink, GitBranch, GitCompare, RefreshCw, Trash2 } from "../lib/icons";
 import { fileIcon } from "../lib/file-icons";
 import { useAppStore } from "../stores";
 import {
@@ -14,14 +15,17 @@ import { commandResultSucceeded, getWebSocketSender, sendClientCommandAwaitResul
 import { runWithGitBasedReviewBypass } from "../protocol/git-preferences";
 import { pushToast } from "../overlays/ToastContainer";
 import { branchDisplayName, workspaceDisplayName } from "../lib/workspace-display";
-import { normalizeWorkspaceRoot, workspaceFilePathsEqual, workspaceRootsEqual } from "../lib/workspace-path";
+import { isAbsoluteWorkspacePath, normalizeWorkspacePath, normalizeWorkspaceRoot, workspaceFilePathsEqual, workspaceRootsEqual } from "../lib/workspace-path";
 import { activateWorkspaceFolder } from "../workspace/openWorkspaceFolder";
-import { captureWorkspaceGitRefreshOwner, isWorkspaceGitRefreshCurrent } from "../lib/refreshWorkspaceGitSnapshot";
+import { captureWorkspaceGitRefreshOwner, isWorkspaceGitRefreshCurrent, type WorkspaceGitRefreshOwner } from "../lib/refreshWorkspaceGitSnapshot";
 import { EmptyState } from "../components/EmptyState";
+import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
+import { desktop, isDesktop, revealPath, runtime } from "../desktop/runtime";
 import { isUntrustedWorkspaceError, WorkspaceTrustCard } from "../shell/WorkspaceTrustCard";
 import "./GitPanel.css";
 import { GitDelivery } from "./GitDelivery";
 import type { EditorScmOpenRequest, EditorScmRequestWindow } from "./editorScmComparison";
+import { resolveSourceScmMenu, sourceScmMenuLabel, type SourceScmContext, type SourceScmMenuAction } from "./sourceScmResourceMenus";
 
 interface GitStatus {
   is_git_repo?: boolean;
@@ -39,6 +43,19 @@ interface GitFileRow {
   letter: "A" | "M" | "U";
   color: string;
 }
+
+type GitActionType = "diff.git_stage_file" | "diff.git_unstage_file" | "diff.git_revert_file"
+  | "diff.git_stage_all" | "diff.git_unstage_all";
+type GitMenuTarget = { kind: "resource"; file: GitFileRow } | { kind: "group"; section: "staged" | "working" };
+const resourceCommands = new Set(["git.openChange", "git.openFile", "git.openFile2", "git.stage", "git.unstage", "git.clean", "git.revealInExplorer"]);
+// cleanAll needs native tracked/all choice and Trash; group view needs the central MultiDiff editor.
+const groupCommands = new Set(["git.stageAll", "git.unstageAll"]);
+const osRevealCommands = ["git.revealFileInOS.mac", "git.revealFileInOS.linux", "git.revealFileInOS.windows"];
+
+const scmActionIcon = (action: SourceScmMenuAction) => {
+  const name = action.commandDefinition.icon?.match(/^\$\((.+)\)$/)?.[1];
+  return name ? <span className={`mc-scm-codicon codicon codicon-${name}`} aria-hidden="true" /> : null;
+};
 
 const toFileRows = (status: GitStatus | null): GitFileRow[] => {
   if (!status) return [];
@@ -84,6 +101,7 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [worktreeAction, setWorktreeAction] = useState("");
   const [rowActionPath, setRowActionPath] = useState("");
+  const [contextMenu, setContextMenu] = useState<{ target: GitMenuTarget; position: { x: number; y: number }; anchor: HTMLElement; owner: WorkspaceGitRefreshOwner } | null>(null);
   const [stagedExpanded, setStagedExpanded] = useState(true);
   const [changesExpanded, setChangesExpanded] = useState(true);
   const [worktreesExpanded, setWorktreesExpanded] = useState(true);
@@ -230,14 +248,14 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
     });
   };
 
-  const runGitFileAction = async (
-    type: "diff.git_stage_file" | "diff.git_unstage_file" | "diff.git_revert_file",
-    file: GitFileRow,
+  const runGitAction = async (
+    type: GitActionType,
+    target: { section: GitFileRow["section"]; path?: string },
   ) => {
     if (rowActionPath) return;
     const captured = captureWorkspaceGitRefreshOwner(workingDirectory);
     const sender = getWebSocketSender();
-    const source: "staged" | "unstaged" = file.section === "staged" ? "staged" : "unstaged";
+    const source: "staged" | "unstaged" = target.section === "staged" ? "staged" : "unstaged";
     const isRemoteExecutorUri = workingDirectory.startsWith("file:");
     let environment: { environmentId?: string; cwdUri?: string } | undefined;
     const isCurrent = () => {
@@ -248,7 +266,7 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
       return snapshot?.environmentId === environment.environmentId && snapshot?.cwdUri === environment.cwdUri;
     };
     if (!isCurrent()) return;
-    setRowActionPath(`${file.section}:${file.path}`);
+    setRowActionPath(`${target.section}:${target.path ?? "*"}`);
     let retired = false;
     const unsubscribe = useAppStore.subscribe(() => {
       if (!retired && !isCurrent()) { retired = true; setRowActionPath(""); unsubscribe(); }
@@ -259,7 +277,7 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
         if (!isCurrent()) return;
         const ok = await showConfirm({
           title: tr("放弃更改"),
-          message: tr("确定放弃 {v0} 的本地更改吗？此操作无法撤销。", { v0: file.path }),
+          message: tr("确定放弃 {v0} 的本地更改吗？此操作无法撤销。", { v0: target.path ?? "" }),
           confirmLabel: tr("放弃"), cancelLabel: tr("取消"), danger: true,
         });
         if (!ok || !isCurrent()) return;
@@ -276,7 +294,7 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
         environment = { environmentId: liveSnapshot.environmentId, cwdUri: liveSnapshot.cwdUri };
         payload = {
           type,
-          path: file.path,
+          ...(target.path !== undefined ? { path: target.path } : {}),
           source,
           snapshot_generation: liveSnapshot.generation,
           conversation_id: activeConversationId,
@@ -289,7 +307,7 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
       } else {
         payload = {
           type,
-          path: file.path,
+          ...(target.path !== undefined ? { path: target.path } : {}),
           source,
           snapshot_generation: "standalone",
           confirmed: type === "diff.git_revert_file" ? true : undefined,
@@ -318,6 +336,80 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
       if (!retired) setRowActionPath("");
     }
   };
+
+  const scmContext = (target: GitMenuTarget): SourceScmContext => {
+    const section = target.kind === "resource" ? target.file.section : target.section;
+    const platform = desktop()?.platformInfo?.platform ?? navigator.platform;
+    return {
+      scmProvider: "git",
+      scmResourceGroup: section === "staged" ? "index" : "workingTree",
+      remoteName: runtime()?.remoteHost?.id ?? (workingDirectory.startsWith("file:") ? "executor" : ""),
+      isMac: /mac|darwin/i.test(platform), isWindows: /win/i.test(platform), isLinux: /linux/i.test(platform),
+      operationInProgress: Boolean(rowActionPath),
+      "config.git.untrackedChanges": "mixed",
+      "config.git.showInlineOpenFileAction": true,
+      "config.git.openDiffOnClick": true,
+    };
+  };
+  const availableCommands = (target: GitMenuTarget) => {
+    if (target.kind === "group") return groupCommands;
+    const commands = new Set(resourceCommands);
+    if (target.file.section === "untracked") commands.delete("git.clean");
+    if (isDesktop()) osRevealCommands.forEach(command => commands.add(command));
+    return commands;
+  };
+  const menuActions = (target: GitMenuTarget, placement: "context" | "inline") =>
+    resolveSourceScmMenu(target.kind, scmContext(target), placement, availableCommands(target));
+  const dispatchScmAction = (command: string, target: GitMenuTarget, owner?: WorkspaceGitRefreshOwner) => {
+    if (owner && !isWorkspaceGitRefreshCurrent(owner)) return;
+    if (!workspaceRootsEqual(workingDirectory, useAppStore.getState().workingDirectory)) return;
+    if (target.kind === "group") {
+      if (command === "git.stageAll") void runGitAction("diff.git_stage_all", target);
+      if (command === "git.unstageAll") void runGitAction("diff.git_unstage_all", target);
+      return;
+    }
+    const file = target.file;
+    const store = useAppStore.getState();
+    const absolutePath = normalizeWorkspacePath(isAbsoluteWorkspacePath(file.path) ? file.path : `${workingDirectory}/${file.path}`);
+    switch (command) {
+      case "git.openChange": openReview(file); break;
+      case "git.openFile":
+      case "git.openFile2":
+        store.openEditorFile(file.path, splitDisplayPath(file.path).fileName, { exact: true, preview: true });
+        onEditorOpened?.();
+        break;
+      case "git.stage": void runGitAction("diff.git_stage_file", file); break;
+      case "git.unstage": void runGitAction("diff.git_unstage_file", file); break;
+      case "git.clean": void runGitAction("diff.git_revert_file", file); break;
+      case "git.revealInExplorer":
+        store.setEditorExplorerOpen(true);
+        store.requestFileTreeReveal(absolutePath);
+        break;
+      case "git.revealFileInOS.mac":
+      case "git.revealFileInOS.linux":
+      case "git.revealFileInOS.windows": void revealPath(absolutePath); break;
+    }
+  };
+  const openScmMenu = (target: GitMenuTarget, event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) => {
+    if ("key" in event && !(event.key === "ContextMenu" || event.key === "F10" && event.shiftKey)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (target.kind === "resource") setSelected(target.file);
+    const anchor = event.currentTarget.querySelector<HTMLElement>(target.kind === "resource" ? ".mc-git-file-main" : ".mc-git-section-main") ?? event.currentTarget;
+    const bounds = anchor.getBoundingClientRect();
+    const position = "clientX" in event ? { x: event.clientX, y: event.clientY } : { x: bounds.left, y: bounds.bottom };
+    setContextMenu({ target, position, anchor, owner: captureWorkspaceGitRefreshOwner(workingDirectory) });
+  };
+  const contextItems: ContextMenuItem[] = [];
+  if (contextMenu) {
+    let previousGroup: string | undefined;
+    for (const action of menuActions(contextMenu.target, "context")) {
+      if (previousGroup !== undefined && previousGroup !== action.menuGroup) contextItems.push({ separator: true, label: "" });
+      contextItems.push({ id: action.command, label: sourceScmMenuLabel(action, isEn), disabled: !action.enabled,
+        onClick: () => dispatchScmAction(action.command, contextMenu.target, contextMenu.owner) });
+      previousGroup = action.menuGroup;
+    }
+  }
 
   const switchWorktree = async (path: string) => {
     setWorktreeAction(path);
@@ -420,6 +512,10 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
                   count={stagedRows.length}
                   expanded={stagedExpanded}
                   onToggle={() => setStagedExpanded((prev) => !prev)}
+                  onContextMenu={event => openScmMenu({ kind: "group", section: "staged" }, event)}
+                  onKeyDown={event => openScmMenu({ kind: "group", section: "staged" }, event)}
+                  actions={menuActions({ kind: "group", section: "staged" }, "inline")}
+                  onAction={command => dispatchScmAction(command, { kind: "group", section: "staged" })}
                 />
                 {stagedExpanded && (
                   <div className="mc-git-file-list">
@@ -430,7 +526,10 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
                         selected={Boolean(selected && selected.section === row.section && workspaceFilePathsEqual(selected.path, row.path, workingDirectory))}
                         busy={Boolean(rowActionPath)}
                         onOpen={() => openReview(row)}
-                        onUnstage={() => void runGitFileAction("diff.git_unstage_file", row)}
+                        actions={menuActions({ kind: "resource", file: row }, "inline")}
+                        onAction={command => dispatchScmAction(command, { kind: "resource", file: row })}
+                        onContextMenu={event => openScmMenu({ kind: "resource", file: row }, event)}
+                        onKeyDown={event => openScmMenu({ kind: "resource", file: row }, event)}
                       />
                     ))}
                   </div>
@@ -443,6 +542,10 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
                 count={workingRows.length}
                 expanded={changesExpanded}
                 onToggle={() => setChangesExpanded((prev) => !prev)}
+                onContextMenu={event => openScmMenu({ kind: "group", section: "working" }, event)}
+                onKeyDown={event => openScmMenu({ kind: "group", section: "working" }, event)}
+                actions={workingRows.length ? menuActions({ kind: "group", section: "working" }, "inline") : []}
+                onAction={command => dispatchScmAction(command, { kind: "group", section: "working" })}
               />
               {changesExpanded && (
                 workingRows.length === 0 ? (
@@ -458,8 +561,10 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
                         selected={Boolean(selected && selected.section === row.section && workspaceFilePathsEqual(selected.path, row.path, workingDirectory))}
                         busy={Boolean(rowActionPath)}
                         onOpen={() => openReview(row)}
-                        onStage={() => void runGitFileAction("diff.git_stage_file", row)}
-                        onDiscard={row.section === "working" ? () => void runGitFileAction("diff.git_revert_file", row) : undefined}
+                        actions={menuActions({ kind: "resource", file: row }, "inline")}
+                        onAction={command => dispatchScmAction(command, { kind: "resource", file: row })}
+                        onContextMenu={event => openScmMenu({ kind: "resource", file: row }, event)}
+                        onKeyDown={event => openScmMenu({ kind: "resource", file: row }, event)}
                       />
                     ))}
                   </div>
@@ -538,6 +643,15 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
           )}
         </div>
       </aside>
+      {contextMenu && contextItems.length > 0 && <ContextMenu
+        items={contextItems}
+        position={contextMenu.position}
+        returnFocusTo={contextMenu.anchor}
+        onClose={() => setContextMenu(null)}
+        ariaLabel={isEn ? "Source Control" : "源代码管理"}
+        className="mc-scm-resource-menu"
+        focusFirst
+      />}
 
       <main className="min-w-0 min-h-0 flex flex-col">
         <div
@@ -635,23 +749,26 @@ const GitChangeRow = ({
   selected,
   busy,
   onOpen,
-  onStage,
-  onUnstage,
-  onDiscard,
+  actions,
+  onAction,
+  onContextMenu,
+  onKeyDown,
 }: {
   row: GitFileRow;
   selected: boolean;
   busy: boolean;
   onOpen: () => void;
-  onStage?: () => void;
-  onUnstage?: () => void;
-  onDiscard?: () => void;
+  actions: SourceScmMenuAction[];
+  onAction: (command: string) => void;
+  onContextMenu: (event: MouseEvent<HTMLElement>) => void;
+  onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
 }) => {
   const { t: tr, locale } = useI18n();
   const isEn = locale === "en-US";
   const { fileName, dirPath } = splitDisplayPath(row.path);
   return (
-    <div className="mc-git-file-row" data-selected={selected ? "true" : undefined} data-git-section={row.section}>
+    <div className="mc-git-file-row" data-selected={selected ? "true" : undefined} data-git-section={row.section}
+      onContextMenu={onContextMenu} onKeyDown={onKeyDown}>
       <button
         type="button"
         className="mc-git-file-main"
@@ -666,51 +783,23 @@ const GitChangeRow = ({
         {dirPath && <span className="mc-git-file-dir">{dirPath}</span>}
       </button>
       <span className="mc-git-file-actions">
-        {onDiscard && (
+        {actions.map(action => (
           <button
+            key={action.command}
             type="button"
             className="mc-git-row-action"
-            disabled={busy}
-            title={isEn ? "Discard changes" : tr("放弃更改")}
-            aria-label={`${isEn ? "Discard changes" : tr("放弃更改")} ${row.path}`}
+            data-source-command={action.command}
+            disabled={!action.enabled}
+            title={sourceScmMenuLabel(action, isEn)}
+            aria-label={`${sourceScmMenuLabel(action, isEn)} ${row.path}`}
             onClick={(event) => {
               event.stopPropagation();
-              onDiscard();
+              onAction(action.command);
             }}
           >
-            <RotateCcw size={12} aria-hidden="true" />
+            {scmActionIcon(action)}
           </button>
-        )}
-        {onStage && (
-          <button
-            type="button"
-            className="mc-git-row-action"
-            disabled={busy}
-            title={isEn ? "Stage changes" : "暂存更改"}
-            aria-label={`${isEn ? "Stage changes" : "暂存更改"} ${row.path}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              onStage();
-            }}
-          >
-            <Plus size={12} aria-hidden="true" />
-          </button>
-        )}
-        {onUnstage && (
-          <button
-            type="button"
-            className="mc-git-row-action"
-            disabled={busy}
-            title={isEn ? "Unstage changes" : "取消暂存"}
-            aria-label={`${isEn ? "Unstage changes" : "取消暂存"} ${row.path}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              onUnstage();
-            }}
-          >
-            <Minus size={12} aria-hidden="true" />
-          </button>
-        )}
+        ))}
       </span>
       <span className="mc-git-file-badge" style={{ color: row.color }} aria-hidden="true">
         {row.letter}
@@ -724,25 +813,37 @@ const SectionToggle = ({
   count,
   expanded,
   onToggle,
+  actions = [],
+  onAction,
+  onContextMenu,
+  onKeyDown,
 }: {
   label: string;
   count: number;
   expanded: boolean;
   onToggle: () => void;
-}) => (
-  <button
-    type="button"
-    className="mc-git-section-header"
-    aria-expanded={expanded}
-    onClick={onToggle}
-  >
-    <span className="mc-git-section-chevron" data-expanded={expanded ? "true" : "false"} aria-hidden="true">
-      <ChevronRight size={12} />
-    </span>
-    <span>{label}</span>
-    <span className="mc-git-section-count">{count}</span>
-  </button>
-);
+  actions?: SourceScmMenuAction[];
+  onAction?: (command: string) => void;
+  onContextMenu?: (event: MouseEvent<HTMLElement>) => void;
+  onKeyDown?: (event: KeyboardEvent<HTMLElement>) => void;
+}) => {
+  const { locale } = useI18n();
+  return <div className="mc-git-section-header" onContextMenu={onContextMenu} onKeyDown={onKeyDown}>
+    <button type="button" className="mc-git-section-main" aria-expanded={expanded} onClick={onToggle}>
+      <span className="mc-git-section-chevron" data-expanded={expanded ? "true" : "false"} aria-hidden="true">
+        <ChevronRight size={12} />
+      </span>
+      <span>{label}</span>
+      <span className="mc-git-section-count">{count}</span>
+    </button>
+    {actions.length > 0 && <span className="mc-git-section-actions">
+      {actions.map(action => <button key={action.command} type="button" className="mc-git-row-action"
+        data-source-command={action.command} disabled={!action.enabled}
+        title={sourceScmMenuLabel(action, locale === "en-US")} aria-label={sourceScmMenuLabel(action, locale === "en-US")}
+        onClick={() => onAction?.(action.command)}>{scmActionIcon(action)}</button>)}
+    </span>}
+  </div>;
+};
 
 const GitErrorDetails = ({ message }: { message: string }) => {
   const { t: tr } = useI18n();
