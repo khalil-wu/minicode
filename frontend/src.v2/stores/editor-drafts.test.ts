@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "./index";
-import { cachedEditorDrafts, cachedEditorWorkspaceIndex, flushEditorDrafts, loadEditorDrafts, resetEditorDraftStorageForTests } from "./editor-drafts";
+import { cachedEditorDrafts, cachedEditorWorkspaceIndex, flushEditorDrafts, loadEditorDrafts, persistEditorDrafts, readEditorDraftMigrationReceipt, readEditorDraftMigrationReceipts, reserveEditorDraftMigration, resetEditorDraftStorageForTests, updateEditorDraftMigrationReceipt } from "./editor-drafts";
 import { cacheEditorStateForWorkspace, clearEditorWorkspaceBufferCacheForTests, dirtyEditorFiles, editorStateForWorkspace, loadEditorViewState, loadPersistedEditorTabs, persistEditorTabs, persistEditorViewState, restoreWorkspaceEditorDrafts } from "./shared-helpers";
 import { nativeTextFileWorkingCopies } from "./nativeTextFileWorkingCopies";
 
@@ -21,6 +21,138 @@ const restart = async () => {
   await resetEditorDraftStorageForTests(true);
   clearEditorWorkspaceBufferCacheForTests();
 };
+
+describe("original owner transaction for source draft migration", () => {
+  const fingerprint = "a".repeat(64);
+  const seed = async () => {
+    persistEditorTabs([{ ...authoredTab(), encoding: "utf8", language: "typescript", workspaceOwner: { session_id: "session", conversation_id: "conversation" } }], root);
+    await flushEditorDrafts();
+    return structuredClone(cachedEditorDrafts(key)!.get("app.ts")!);
+  };
+
+  it("atomically gives one first permission to concurrent reservations and preserves the complete cold snapshot", async () => {
+    const tab = await seed();
+    const results = await Promise.all([
+      reserveEditorDraftMigration(key, tab.path, JSON.stringify(tab), "attempt-1", fingerprint),
+      reserveEditorDraftMigration(key, tab.path, JSON.stringify(tab), "attempt-2", fingerprint),
+    ]);
+    expect(results.filter(result => result.newlyReserved)).toHaveLength(1);
+    expect(results[0].receipt).toEqual(results[1].receipt);
+    expect(results[0].receipt.originalSnapshot).toEqual(tab);
+    await restart();
+    const receipt = await readEditorDraftMigrationReceipt(key, tab.path);
+    expect(receipt).toEqual(results[0].receipt);
+    expect((await reserveEditorDraftMigration(key, tab.path, JSON.stringify(tab), "new-process", fingerprint)).newlyReserved).toBe(false);
+    expect((await loadEditorDrafts(key, [], "unused")).get(tab.path)).toEqual(tab);
+  });
+
+  it("keeps receipts and full old bodies through clean/closed rows and caller empty or older receipt maps", async () => {
+    const tab = await seed();
+    const admitted = await reserveEditorDraftMigration(key, tab.path, JSON.stringify(tab), "attempt", fingerprint);
+    expect(await updateEditorDraftMigrationReceipt(key, tab.path, "attempt", fingerprint, "owned")).toBe(true);
+    for (const sourceMigrations of [{}, { [tab.path]: admitted.receipt }]) {
+      persistEditorDrafts(key, [], [], "unused", { workspace: key, windowOwnerId: "primary", paths: [], metadata: {}, activeTabPath: null, activeEditorPath: null, sourceMigrations });
+      await flushEditorDrafts();
+      expect(cachedEditorDrafts(key)?.has(tab.path)).toBe(false);
+      expect(await readEditorDraftMigrationReceipt(key, tab.path)).toMatchObject({ state: "owned", originalSnapshot: tab });
+    }
+    await restart();
+    expect((await loadEditorDrafts(key, [], "unused")).size).toBe(0);
+    expect(await reserveEditorDraftMigration(key, tab.path, JSON.stringify(tab), "retry-closed", fingerprint)).toMatchObject({ newlyReserved: false, receipt: { state: "owned", originalSnapshot: tab } });
+  });
+
+  it("a normal writer queued inside reservation cannot drop its receipt or grant the older body permission", async () => {
+    const tab = await seed(), newer = { ...tab, content: "newer authored body", language: "cpp" };
+    const originalPut = IDBObjectStore.prototype.put;
+    let injected = false;
+    const put = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (this: IDBObjectStore, value, ...args) {
+      const result = originalPut.apply(this, [value, ...args]);
+      if (!injected && this.name === "workspaces" && value.sourceMigrations?.[tab.path]) {
+        injected = true;
+        persistEditorTabs([newer], root);
+      }
+      return result;
+    });
+    try {
+      const result = await reserveEditorDraftMigration(key, tab.path, JSON.stringify(tab), "race", fingerprint);
+      expect(result.newlyReserved).toBe(false);
+      await flushEditorDrafts();
+      expect(cachedEditorDrafts(key)?.get(tab.path)).toEqual(newer);
+      expect(await readEditorDraftMigrationReceipt(key, tab.path)).toMatchObject({ attemptId: "race", originalSnapshot: tab });
+      await restart();
+      expect((await loadEditorDrafts(key, [], "unused")).get(tab.path)).toEqual(newer);
+      expect(await readEditorDraftMigrationReceipt(key, tab.path)).toMatchObject({ originalSnapshot: tab });
+    } finally { put.mockRestore(); }
+  });
+
+  it("persists metadata-only changes and refuses a reservation of the older full snapshot", async () => {
+    const tab = await seed(), newer = { ...tab, language: "cpp", pinned: true };
+    persistEditorTabs([newer], root); await flushEditorDrafts();
+    expect(cachedEditorDrafts(key)?.get(tab.path)).toEqual(newer);
+    await expect(reserveEditorDraftMigration(key, tab.path, JSON.stringify(tab), "stale-metadata", fingerprint)).rejects.toThrow("snapshot changed");
+    expect(await readEditorDraftMigrationReceipt(key, tab.path)).toBeUndefined();
+    await restart(); expect((await loadEditorDrafts(key, [], "unused")).get(tab.path)).toEqual(newer);
+  });
+
+  it("a failed atomic commit grants no source permission and leaves the original body cold recoverable", async () => {
+    const tab = await seed(), originalPut = IDBObjectStore.prototype.put;
+    const put = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (this: IDBObjectStore, value, ...args) {
+      if (this.name === "workspaces" && value.sourceMigrations?.[tab.path]) {
+        this.transaction.abort(); throw new DOMException("receipt commit failed", "QuotaExceededError");
+      }
+      return originalPut.apply(this, [value, ...args]);
+    });
+    try { await expect(reserveEditorDraftMigration(key, tab.path, JSON.stringify(tab), "failed", fingerprint)).rejects.toThrow("receipt commit failed"); }
+    finally { put.mockRestore(); }
+    await restart();
+    expect(await readEditorDraftMigrationReceipt(key, tab.path)).toBeUndefined();
+    expect((await loadEditorDrafts(key, [], "unused")).get(tab.path)).toEqual(tab);
+    expect((await reserveEditorDraftMigration(key, tab.path, JSON.stringify(tab), "committed", fingerprint)).newlyReserved).toBe(true);
+  });
+
+  it("readonly receipt lookup uses the existing owner store without claiming an old localStorage draft", async () => {
+    localStorage.setItem("minicode.editor.drafts:" + key, JSON.stringify([authoredTab("legacy.ts")]));
+    const before = localStorage.getItem("minicode.editor.drafts:" + key);
+    const transactions = vi.spyOn(IDBDatabase.prototype, "transaction");
+    expect(await readEditorDraftMigrationReceipts(key)).toEqual({});
+    // Initial database creation has its original schema upgrade transaction.
+    // The receipt consumer itself performs no writable/legacy-claim request.
+    expect(transactions.mock.calls.filter(call => call[1] !== "versionchange")).toEqual([["workspaces", "readonly"]]);
+    expect(localStorage.getItem("minicode.editor.drafts:" + key)).toBe(before);
+    expect(cachedEditorDrafts(key)).toBeUndefined();
+    transactions.mockRestore();
+  });
+
+  it("rejects late owners and invalid identities without modifying either window's receipt or draft", async () => {
+    const tab = await seed();
+    const reserving = reserveEditorDraftMigration(key, tab.path, JSON.stringify(tab), "late", fingerprint, "primary");
+    window.__MINICODE_RUNTIME__ = { windowOwnerId: "secondary-1" };
+    await expect(reserving).rejects.toThrow("owner changed");
+    expect(await readEditorDraftMigrationReceipts(key)).toEqual({});
+    window.__MINICODE_RUNTIME__ = { windowOwnerId: "primary" };
+    expect(await readEditorDraftMigrationReceipt(key, tab.path)).toBeUndefined();
+    await expect(reserveEditorDraftMigration(key, tab.path, JSON.stringify(tab), "", fingerprint)).rejects.toThrow("identity");
+    await expect(reserveEditorDraftMigration(key, tab.path, JSON.stringify(tab), "invalid", "not-a-hash")).rejects.toThrow("identity");
+    expect(cachedEditorDrafts(key)?.get(tab.path)).toEqual(tab);
+  });
+
+  it("late attempt acknowledgements and terminal regression cannot overwrite receipt state or snapshot", async () => {
+    const tab = await seed();
+    await reserveEditorDraftMigration(key, tab.path, JSON.stringify(tab), "attempt", fingerprint);
+    expect(await updateEditorDraftMigrationReceipt(key, tab.path, "other-attempt", fingerprint, "owned")).toBe(false);
+    expect(await updateEditorDraftMigrationReceipt(key, tab.path, "attempt", "b".repeat(64), "owned")).toBe(false);
+    expect(await updateEditorDraftMigrationReceipt(key, tab.path, "attempt", fingerprint, "owned")).toBe(true);
+    expect(await updateEditorDraftMigrationReceipt(key, tab.path, "attempt", fingerprint, "reserved")).toBe(false);
+    expect(await updateEditorDraftMigrationReceipt(key, tab.path, "attempt", fingerprint, "reverted")).toBe(true);
+    expect(await updateEditorDraftMigrationReceipt(key, tab.path, "attempt", fingerprint, "owned")).toBe(false);
+    const updating = updateEditorDraftMigrationReceipt(key, tab.path, "attempt", fingerprint, "saved", "primary");
+    window.__MINICODE_RUNTIME__ = { windowOwnerId: "secondary-1" };
+    await expect(updating).rejects.toThrow("owner changed");
+    window.__MINICODE_RUNTIME__ = { windowOwnerId: "primary" };
+    await restart();
+    expect(await readEditorDraftMigrationReceipt(key, tab.path)).toMatchObject({ attemptId: "attempt", state: "reverted", originalSnapshot: tab });
+  });
+});
 
 describe("durable editor drafts", () => {
   it("persists the independent native save-error dirty state and cold restores the same saved buffer", async () => {

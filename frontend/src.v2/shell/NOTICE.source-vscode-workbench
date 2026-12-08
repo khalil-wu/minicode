@@ -78,6 +78,18 @@ preserved through the existing persistEditorTabs/flushEditorDrafts IndexedDB
 chain. Existing drafts, history, preferences and old consumers remain intact;
 their migration and cleanup require separate source-consumer acceptance.
 
+The legacy draft admission receipt uses only editor-drafts.ts's existing
+windowDraftWorkspaceKey owner, drafts/workspaces stores and atomic commit
+consumer. The complete original EditorTab is retained in that same workspace
+index. Only a committed first reservation permits source apply; existing
+reserved/owned/terminal receipts never grant automatic replay. The normal
+writer reads its authoritative saved receipt map in the same transaction,
+so a concurrent reservation or a caller empty/stale map cannot remove it.
+Readonly receipt lookup never invokes legacy claim or removes localStorage.
+Owner, attempt, fingerprint and immutable snapshot checks guard admission
+and acknowledgement. Source edit, backup and terminal event consumers remain
+separate acceptance requirements until the actual bridge is verified.
+
 This integration alone does not establish complete UI, marketplace,
 extension-installation, extension-host or recovery parity. Actual source
 workbench interactions and process evidence are required before acceptance.

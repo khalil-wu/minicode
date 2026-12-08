@@ -4,10 +4,21 @@ import { canClaimLegacyEditorDrafts, draftWindowOwnerId, windowDraftWorkspaceKey
 import { editorTabHasChanges } from "../lib/editor-encoding";
 
 type DraftRecord = { workspace: string; path: string; tab: EditorTab };
+export type SourceDraftMigrationReceipt = {
+  version: 1;
+  attemptId: string;
+  fingerprint: string;
+  ownerId: string;
+  workspace: string;
+  path: string;
+  state: "reserved" | "owned" | "saved" | "reverted" | "unregistered" | "cancelled-before-apply";
+  originalSnapshot: EditorTab;
+};
 export type EditorWorkspaceIndex = {
   workspace: string;
   windowOwnerId?: string;
   legacyClaimOwnerId?: string;
+  sourceMigrations?: Record<string, SourceDraftMigrationReceipt>;
   paths: string[];
   workingCopyPaths?: string[];
   metadata: Record<string, Pick<EditorTab, "pinned" | "preview" | "lastActivated" | "language" | "recoveryPath" | "encoding">>;
@@ -89,7 +100,7 @@ function result<T>(request: IDBRequest<T>) {
 
 function mergedIndex(saved: EditorWorkspaceIndex, snapshot: DraftSnapshot): EditorWorkspaceIndex {
   const paths = [...snapshot.index.paths, ...saved.paths.filter(path => !snapshot.index.paths.includes(path) && !snapshot.closed.has(path))];
-  return { ...saved, ...snapshot.index, paths,
+  return { ...saved, ...snapshot.index, sourceMigrations: saved.sourceMigrations, paths,
     metadata: Object.fromEntries(paths.map(path => [path, snapshot.index.metadata[path] ?? saved.metadata[path]])),
   };
 }
@@ -231,13 +242,9 @@ function startWriting() {
           const changes = latest.tabs.filter(tab => !tab.recoveryPending).filter(tab => {
             const previous = saved.get(tab.path);
             if (tab.readOnly || tab.largeFile || !editorTabHasChanges(tab)) return Boolean(previous);
-            return tab.content !== previous?.content || tab.original !== previous?.original
-              || tab.contentHash !== previous?.contentHash || tab.workspaceOwner !== previous?.workspaceOwner
-              || tab.encoding !== previous?.encoding || tab.diskEncoding !== previous?.diskEncoding
-              || tab.byteHash !== previous?.byteHash || tab.diskContent !== previous?.diskContent
-              || tab.encodingDirty !== previous?.encodingDirty || tab.encodingVersion !== previous?.encodingVersion
-              || tab.nativeDirty !== previous?.nativeDirty
-              || tab.pendingBufferTransactions !== previous?.pendingBufferTransactions;
+            // A migration freezes the complete tab, including metadata. The
+            // durable writer must not silently keep an older metadata snapshot.
+            return JSON.stringify(tab) !== JSON.stringify(previous);
           });
           const removed = [...saved.keys()].filter(path => !paths.has(path));
           const indexChanged = JSON.stringify(index) !== JSON.stringify(savedIndex);
@@ -248,8 +255,18 @@ function startWriting() {
             break;
           }
           const transaction = db.transaction(["drafts", "workspaces"], "readwrite");
+          const done = committed(transaction);
+          void done.catch(() => {}); // Keep an early failed request from becoming an unhandled commit rejection.
           const records = transaction.objectStore("drafts");
-          transaction.objectStore("workspaces").put({ ...index, workspace: key, windowOwnerId: latest.ownerId });
+          const workspaceStore = transaction.objectStore("workspaces");
+          // Read the authoritative receipt map in this same owner transaction.
+          // A reservation can commit after the cached index was inspected.
+          const currentIndex = await result<EditorWorkspaceIndex | undefined>(workspaceStore.get(key));
+          if (currentIndex?.windowOwnerId && currentIndex.windowOwnerId !== latest.ownerId) {
+            transaction.abort(); await done.catch(() => {}); throw new Error("Original editor draft owner changed");
+          }
+          const committedIndex = { ...index, sourceMigrations: currentIndex?.sourceMigrations ?? savedIndex.sourceMigrations };
+          workspaceStore.put({ ...committedIndex, workspace: key, windowOwnerId: latest.ownerId });
           for (const path of removed) records.delete([key, path]);
           for (const tab of changes) {
             if (!tab.readOnly && !tab.largeFile && editorTabHasChanges(tab)) records.put({ workspace: key, path: tab.path, tab });
@@ -257,7 +274,7 @@ function startWriting() {
           }
           // Update memory only after commit; a failed commit retains the authored
           // snapshot and propagates to flush instead of claiming it is saved.
-          await committed(transaction);
+          await done;
           failures.delete(key);
           if (generation === dbGeneration) {
             for (const path of removed) saved.delete(path);
@@ -265,7 +282,7 @@ function startWriting() {
               if (!tab.readOnly && !tab.largeFile && editorTabHasChanges(tab)) saved.set(tab.path, tab);
               else saved.delete(tab.path);
             }
-            indexes.set(key, index);
+            indexes.set(key, committedIndex);
           }
           if (pending.get(key) === latest) pending.delete(key);
           notifyPendingEditorDrafts();
@@ -312,6 +329,112 @@ export async function flushEditorDrafts() {
   if (firstFailure !== undefined) throw firstFailure;
   const rejected = loaded.find(result => result.status === "rejected");
   if (rejected?.status === "rejected") throw rejected.reason;
+}
+
+const migrationStates = new Set<SourceDraftMigrationReceipt["state"]>(["reserved", "owned", "saved", "reverted", "unregistered", "cancelled-before-apply"]);
+function assertMigrationIdentity(workspace: string, path: string, attemptId: string, fingerprint: string, ownerId: string) {
+  if (!workspace || !path || !ownerId || !attemptId || attemptId.length > 256 || attemptId.trim() !== attemptId || !/^[a-f0-9]{64}$/.test(fingerprint)) {
+    throw new TypeError("Invalid source draft migration identity");
+  }
+  if (draftWindowOwnerId() !== ownerId) throw new Error("Source draft migration owner changed");
+}
+function assertMigrationReceipt(receipt: SourceDraftMigrationReceipt, workspace: string, path: string, ownerId: string) {
+  if (!receipt || receipt.version !== 1 || receipt.workspace !== workspace || receipt.path !== path || receipt.ownerId !== ownerId
+    || receipt.originalSnapshot?.path !== path || !migrationStates.has(receipt.state)) throw new Error("Source draft migration receipt identity changed");
+  assertMigrationIdentity(workspace, path, receipt.attemptId, receipt.fingerprint, ownerId);
+}
+function currentAdmissionSnapshot(key: string, path: string, expectedTabJson: string) {
+  const latest = pending.get(key);
+  if (latest) {
+    if (latest.closed.has(path)) return false;
+    const tab = latest.tabs.find(tab => tab.path === path);
+    if (tab && JSON.stringify(tab) !== expectedTabJson) return false;
+  }
+  const cached = drafts.get(key)?.get(path);
+  return !cached || JSON.stringify(cached) === expectedTabJson;
+}
+
+/** Reserve in the existing owner transaction; only its actual commit permits first apply. */
+export async function reserveEditorDraftMigration(workspace: string, path: string, expectedTabJson: string, attemptId: string, fingerprint: string, ownerId = draftWindowOwnerId()) {
+  assertMigrationIdentity(workspace, path, attemptId, fingerprint, ownerId);
+  await flushEditorDrafts();
+  assertMigrationIdentity(workspace, path, attemptId, fingerprint, ownerId);
+  const key = windowDraftWorkspaceKey(workspace, ownerId), generation = dbGeneration;
+  const db = await openDatabase(), transaction = db.transaction(["drafts", "workspaces"], "readwrite");
+  const done = committed(transaction);
+  try {
+    const [record, index] = await Promise.all([
+      result<DraftRecord | undefined>(transaction.objectStore("drafts").get([key, path])),
+      result<EditorWorkspaceIndex | undefined>(transaction.objectStore("workspaces").get(key)),
+    ]);
+    assertMigrationIdentity(workspace, path, attemptId, fingerprint, ownerId);
+    if (generation !== dbGeneration || !index || index.windowOwnerId !== ownerId) throw new Error("Original legacy owner changed");
+    const previous = index.sourceMigrations?.[path];
+    if (previous) {
+      assertMigrationReceipt(previous, workspace, path, ownerId);
+      await done;
+      return { newlyReserved: false, receipt: previous };
+    }
+    if (!record || record.workspace !== key || record.path !== path || JSON.stringify(record.tab) !== expectedTabJson
+      || record.tab.path !== path || !currentAdmissionSnapshot(key, path, expectedTabJson)) throw new Error("Original legacy snapshot changed");
+    const receipt: SourceDraftMigrationReceipt = { version: 1, attemptId, fingerprint, ownerId, workspace, path, state: "reserved", originalSnapshot: structuredClone(record.tab) };
+    const next = { ...index, sourceMigrations: { ...index.sourceMigrations, [path]: receipt } };
+    transaction.objectStore("workspaces").put(next);
+    await done;
+    if (generation === dbGeneration) indexes.set(key, { ...structuredClone(next), workspace });
+    // A newer pending snapshot or late owner cannot acquire a first permission.
+    const newlyReserved = generation === dbGeneration && draftWindowOwnerId() === ownerId && currentAdmissionSnapshot(key, path, expectedTabJson);
+    return { newlyReserved, receipt: structuredClone(receipt) };
+  } catch (error) {
+    try { transaction.abort(); } catch { /* The failed transaction may already be closed. */ }
+    await done.catch(() => {});
+    throw error;
+  }
+}
+
+/** Original readonly owner lookup; it never claims or imports legacy records. */
+export async function readEditorDraftMigrationReceipts(workspace: string, ownerId = draftWindowOwnerId()) {
+  if (!workspace || !ownerId || draftWindowOwnerId() !== ownerId) throw new Error("Source draft migration owner changed");
+  const db = await openDatabase(), transaction = db.transaction("workspaces", "readonly"), done = committed(transaction);
+  void done.catch(() => {});
+  const index = await result<EditorWorkspaceIndex | undefined>(transaction.objectStore("workspaces").get(windowDraftWorkspaceKey(workspace, ownerId)));
+  await done;
+  if (draftWindowOwnerId() !== ownerId) throw new Error("Source draft migration owner changed");
+  if (!index) return {} as Record<string, SourceDraftMigrationReceipt>;
+  if (index.windowOwnerId !== ownerId) throw new Error("Source draft migration receipt owner changed");
+  for (const [path, receipt] of Object.entries(index.sourceMigrations ?? {})) assertMigrationReceipt(receipt, workspace, path, ownerId);
+  return index.sourceMigrations ?? {};
+}
+export async function readEditorDraftMigrationReceipt(workspace: string, path: string, ownerId = draftWindowOwnerId()) {
+  return (await readEditorDraftMigrationReceipts(workspace, ownerId))[path];
+}
+
+/** Acknowledgements retain the immutable body and cannot cross owner/attempt identity. */
+export async function updateEditorDraftMigrationReceipt(workspace: string, path: string, attemptId: string, fingerprint: string, state: SourceDraftMigrationReceipt["state"], ownerId = draftWindowOwnerId()) {
+  assertMigrationIdentity(workspace, path, attemptId, fingerprint, ownerId);
+  if (!migrationStates.has(state)) throw new TypeError("Invalid source draft migration state");
+  await flushEditorDrafts();
+  assertMigrationIdentity(workspace, path, attemptId, fingerprint, ownerId);
+  const generation = dbGeneration, key = windowDraftWorkspaceKey(workspace, ownerId);
+  const db = await openDatabase(), transaction = db.transaction("workspaces", "readwrite"), done = committed(transaction);
+  try {
+    const store = transaction.objectStore("workspaces"), index = await result<EditorWorkspaceIndex | undefined>(store.get(key));
+    assertMigrationIdentity(workspace, path, attemptId, fingerprint, ownerId);
+    const previous = index?.sourceMigrations?.[path];
+    if (generation !== dbGeneration || !index || index.windowOwnerId !== ownerId || !previous) { await done; return false; }
+    assertMigrationReceipt(previous, workspace, path, ownerId);
+    const terminal = previous.state !== "reserved" && previous.state !== "owned";
+    if (previous.attemptId !== attemptId || previous.fingerprint !== fingerprint || (terminal && state !== previous.state)
+      || (previous.state === "owned" && (state === "reserved" || state === "cancelled-before-apply"))) { await done; return false; }
+    const next = { ...index, sourceMigrations: { ...index.sourceMigrations, [path]: { ...previous, state } } };
+    store.put(next); await done;
+    if (generation === dbGeneration) indexes.set(key, { ...next, workspace });
+    return generation === dbGeneration && draftWindowOwnerId() === ownerId;
+  } catch (error) {
+    try { transaction.abort(); } catch { /* The failed transaction may already be closed. */ }
+    await done.catch(() => {});
+    throw error;
+  }
 }
 
 export async function resetEditorDraftStorageForTests(preserveDatabase = false) {
