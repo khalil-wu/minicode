@@ -268,6 +268,7 @@ class PreparedEnvironmentCapabilities:
     turn_id: str
     discovered_plugin_apps: dict[str, tuple[dict[str, str | None], ...]] = field(default_factory=dict)
     executor_hook_sources: tuple[Any, ...] = ()
+    plugins_available: bool = False
 
     def validate_required_skills(self) -> None:
         if self.runtime is not None and self.runtime.snapshot is not None:
@@ -362,7 +363,12 @@ async def prepare_environment_capabilities(*, turn_environments, host_skill_mana
     del session_source  # The owner supplies explicit isolation/subagent/product facts.
     skills = host_skill_manager.clone_host_catalog() if host_skill_manager is not None else SkillManager()
     if turn_environments is None:
-        return PreparedEnvironmentCapabilities(host_mcp_manager, skills, (), (), None, False, thread_id, turn_id)
+        prepared = PreparedEnvironmentCapabilities(host_mcp_manager, skills, (), (), None, False, thread_id, turn_id)
+        if host_mcp_manager is not None:
+            host_mcp_manager.capture_plugin_runtime(host_mcp_manager, skills,
+                disabled_plugin_ids=disabled_plugin_ids, mcp_disabled=mcp_disabled)
+            prepared.plugins_available = host_mcp_manager.plugins_available()
+        return prepared
     runtime = MCPEnvironmentRuntime(environment_manager, turn_environments, local_cwd=local_cwd,
         connection_pool=connection_pool)
     prepared = PreparedEnvironmentCapabilities(None, skills, (), (), runtime, False, thread_id, turn_id)
@@ -443,15 +449,25 @@ async def prepare_environment_capabilities(*, turn_environments, host_skill_mana
         source = host_mcp_manager
         from backend.config import load_config_layer_stack
 
+        loader = skills._loader
+        captured_skill_stack = getattr(loader, "_discovery_config_stack", None) if skills._discovered else None
         source_stack = (
             config_stack
             if config_stack is not None
+            else captured_skill_stack
+            if captured_skill_stack is not None
             else load_config_layer_stack(
                 cwd=source.workspace_root if source is not None else None,
                 requirements_path=source._requirements_path if source is not None else None,
                 managed_settings_dir=source._managed_settings_dir if source is not None else None,
             )
         )
+        if (not skills._discovered
+            or getattr(loader, "_discovery_config_fingerprint", None) != source_stack.fingerprint):
+            loader._config_stack = source_stack
+            skills.discover()
+        prepared.skill_manager = skills
+        host_plugin_snapshot = getattr(loader, "_plugin_snapshot", None)
         startup_policy = _resolve_mcp_startup_policy(
             is_subagent=is_subagent,
             feature_flags=feature_flags,
@@ -472,7 +488,8 @@ async def prepare_environment_capabilities(*, turn_environments, host_skill_mana
         prepared.owns_mcp_manager = True
         # Dynamic kernels are admitted only after this step captures its
         # model/network scope and receiving owner; they are not host config.
-        configs = {config.name: deepcopy(config) for config in source.load_config(config_stack=source_stack)
+        configs = {config.name: deepcopy(config) for config in source.load_config(config_stack=source_stack,
+            **({"plugin_snapshot": host_plugin_snapshot} if host_plugin_snapshot is not None else {}))
             if not config.source.startswith((NODE_COMPANION_SOURCE, CUA_COMPANION_SOURCE))} if source is not None else {}
         warnings = [*resolution_warnings, *catalog.warnings]
         plugin_apps: dict[str, list[dict[str, str | None]]] = {}
@@ -574,6 +591,14 @@ async def prepare_environment_capabilities(*, turn_environments, host_skill_mana
             selected_cua = await select_cua_config(configs, runtime=runtime, policy=policy, warnings=warnings)
             if selected_cua is not None:
                 configs[selected_cua.name] = selected_cua
+        selected_plugin_ids = tuple(discovery.root.id for discovery in discoveries
+            if discovery.root.id not in disabled_roots
+            and discovery.bundle.get("error") is None and discovery.bundle.get("plugin") is not None)
+        manager.capture_plugin_runtime(source if source is not None else manager, skills,
+            config_stack=source_stack, selected_plugin_ids=selected_plugin_ids,
+            selected_plugin_apps=prepared.discovered_plugin_apps,
+            disabled_plugin_ids=disabled_plugin_ids, mcp_disabled=mcp_disabled)
+        prepared.plugins_available = manager.plugins_available()
         manager._runtime_configs = tuple(configs.values())
         if connection_pool is not None:
             connection_pool.reconcile({config.name for config in configs.values() if config.enabled})

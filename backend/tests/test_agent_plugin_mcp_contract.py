@@ -221,7 +221,7 @@ async def test_canonical_root_is_the_single_manifest_for_inventory_execution_and
     loader = SkillLoader()
     loader._config_stack = stack()
     skills = SkillManager(loader).snapshot(config_stack=stack())
-    assert {skill.name for skill in skills.discover() if skill.source_level == "plugin"} == {"root-wins@local:direct"}
+    assert {skill.name for skill in skills.discover() if skill.source_level == "plugin"} == {"root-wins:direct"}
     manager = MCPServerManager(config_path=tmp_path / "absent.json", workspace_root=None, runtime_configs=())
     assert [server.name for server in manager._load_plugin_configs(config_stack=stack())] == ["plugin:root-wins@local:canonical"]
 

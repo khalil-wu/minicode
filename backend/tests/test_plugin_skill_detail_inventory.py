@@ -71,7 +71,7 @@ async def test_disabled_plugin_keeps_exact_readable_settings_inventory_without_a
     assert payload["plugin_skills"][0]["plugin_enabled"] is False
     snapshot = fixture.manager.snapshot()
     assert snapshot.readable_roots() == []
-    assert snapshot.load_skill_payload("docs@local:review", path) is None
+    assert snapshot.load_skill_payload("docs:review", path) is None
     detail = await routes_skills.get_skill_detail_api(Response(), skill_path=str(path))
     assert detail["raw_content"] == path.read_bytes().decode("utf8")
     assert detail["plugin_enabled"] is False
@@ -79,9 +79,9 @@ async def test_disabled_plugin_keeps_exact_readable_settings_inventory_without_a
     changed = await routes_skills.update_skill_settings_api(routes_skills.SkillEnabledRequest(path=str(path), enabled=True), Response())
     assert changed["plugin_skills"][0]["enabled"] is True
     assert changed["available_skills"] == []
-    assert admitted.load_skill_payload("docs@local:review", path) is not None
+    assert admitted.load_skill_payload("docs:review", path) is not None
     fixture.settings["plugins"]["docs@local"]["enabled"] = True
-    assert fixture.manager.snapshot().load_skill_payload("docs@local:review", path) is not None
+    assert fixture.manager.snapshot().load_skill_payload("docs:review", path) is not None
     assert snapshot.readable_roots() == []
 
 
@@ -165,7 +165,7 @@ def test_next_turn_skill_snapshot_sees_edits_removals_installs_and_new_config(pl
     assert fixture.manager.snapshot(config_stack=fixture.stack()).list_metas() == []
     fixture.skill("skills/new", "installed")
     installed = fixture.manager.snapshot(config_stack=fixture.stack())
-    assert [meta.name for meta in installed.list_metas()] == ["docs@local:installed"]
+    assert [meta.name for meta in installed.list_metas()] == ["docs:installed"]
     fixture.settings["features"] = {"plugin_skills": False}
     assert fixture.manager.snapshot(config_stack=fixture.stack()).list_metas() == []
-    assert [meta.name for meta in installed.list_metas()] == ["docs@local:installed"]
+    assert [meta.name for meta in installed.list_metas()] == ["docs:installed"]

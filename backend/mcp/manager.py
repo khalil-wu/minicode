@@ -642,6 +642,13 @@ class MCPServerManager:
         self._reload_lock = asyncio.Lock()
         self._shutting_down = False
         self._last_config_stack: Any | None = None
+        self._plugin_snapshot: Any | None = None
+        self._plugin_inventory: tuple[dict[str, Any], ...] = ()
+        self._loaded_plugin_inventory: tuple[dict[str, Any], ...] = ()
+        self._plugin_capability_summaries: dict[str, dict[str, Any]] = {}
+        self._selected_plugin_apps: dict[str, tuple[dict[str, Any], ...]] = {}
+        self._disabled_plugin_ids: frozenset[str] = frozenset()
+        self._plugins_available = False
         # OAuth tokens for HTTP MCP servers, persisted alongside the MCP config.
         from backend.mcp.oauth import TokenStore
 
@@ -674,20 +681,13 @@ class MCPServerManager:
         filtered = _filter_mcp_tools(config, tools)
         if config.name != "codex_apps" or not filtered:
             return filtered
-        from backend.plugins.app_connectors import (
-            AppToolPolicyEvaluator,
-            connector_tool_is_synthetic,
-        )
-        from backend.services.plugin_settings_service import build_connector_snapshot
-
+        from backend.plugins.app_connectors import AppToolPolicyEvaluator
         stack = self._last_config_stack
-        connector_snapshot = build_connector_snapshot(config_stack=stack)
+        connector_snapshot = self._captured_connector_snapshot()
         evaluator = AppToolPolicyEvaluator(stack)
         selected: list[MCPToolDef] = []
         for tool in filtered:
             meta = tool.meta if isinstance(tool.meta, Mapping) else {}
-            if connector_tool_is_synthetic(meta):
-                continue
             raw_cid = meta.get("connector_id")
             connector_id = raw_cid.strip() if isinstance(raw_cid, str) else ""
             if not connector_id or connector_id in connector_snapshot.disabled_connector_ids:
@@ -709,6 +709,112 @@ class MCPServerManager:
             ).enabled:
                 selected.append(tool)
         return selected
+
+    def _capture_host_plugin_inventory(self, config_stack: Any, snapshot: Any = None) -> tuple[dict[str, Any], ...]:
+        from backend.plugins.manager import PluginManager
+
+        snapshot = snapshot if snapshot is not None else PluginManager(config_stack=config_stack).snapshot()
+        self._plugin_snapshot = deepcopy(snapshot)
+        self._plugin_inventory = deepcopy(tuple(dict(plugin) for plugin in snapshot.plugins))
+        self._loaded_plugin_inventory = deepcopy(tuple(dict(plugin) for plugin in snapshot.enabled_plugins))
+        self._plugin_capability_summaries = {}
+        self._selected_plugin_apps = {}
+        self._disabled_plugin_ids = frozenset()
+        # Enabled Skills are supplied by the same captured SkillManager below.
+        self._plugins_available = any(self._plugin_has_declared_tools(plugin)
+            for plugin in self._loaded_plugin_inventory)
+        return self._loaded_plugin_inventory
+
+    @staticmethod
+    def _plugin_has_declared_tools(plugin: Mapping[str, Any]) -> bool:
+        support = plugin.get("runtime_support")
+        support = support if isinstance(support, Mapping) else {}
+        return bool((support.get("mcp_servers") is not False and plugin.get("mcp_server_names")) or (
+            support.get("apps") is not False and plugin.get("app_connector_ids")))
+
+    def capture_plugin_runtime(self, source: "MCPServerManager", skill_manager: Any, *,
+            config_stack: Any = None, selected_plugin_ids: Iterable[str] = (),
+            selected_plugin_apps: Mapping[str, Iterable[Mapping[str, Any]]] | None = None,
+            disabled_plugin_ids: Iterable[str] = (), mcp_disabled: bool = False) -> None:
+        """Freeze the same inventory used to assemble this receiving MCP view."""
+        self._last_config_stack = deepcopy(config_stack if config_stack is not None else source._last_config_stack)
+        self._plugin_snapshot = deepcopy(source._plugin_snapshot)
+        self._plugin_inventory = deepcopy(source._plugin_inventory)
+        self._loaded_plugin_inventory = deepcopy(source._loaded_plugin_inventory)
+        self._selected_plugin_apps = deepcopy({pid: tuple(dict(app) for app in apps)
+            for pid, apps in (selected_plugin_apps or {}).items()})
+        self._disabled_plugin_ids = frozenset(disabled_plugin_ids)
+        metas = tuple(getattr(getattr(skill_manager, "_loader", None), "_catalog", ()))
+        def has_skills(plugin: Mapping[str, Any]) -> bool:
+            if not plugin.get("path"):
+                return False
+            root = Path(str(plugin["path"])).resolve()
+            return any(getattr(meta, "source_level", None) == "plugin"
+                and getattr(meta, "plugin_id", None) == str(plugin.get("id") or plugin.get("name") or "")
+                and getattr(meta, "plugin_enabled", True)
+                and Path(str(getattr(meta, "canonical_path", None) or getattr(meta, "source_path", ""))).is_relative_to(root)
+                for meta in metas)
+        self._plugin_capability_summaries = {}
+        for plugin in self._loaded_plugin_inventory:
+            pid = str(plugin.get("id") or plugin.get("name") or "")
+            enabled_skills = has_skills(plugin)
+            if pid in self._disabled_plugin_ids or not (self._plugin_has_declared_tools(plugin) or enabled_skills):
+                continue
+            support = plugin.get("runtime_support")
+            support = support if isinstance(support, Mapping) else {}
+            self._plugin_capability_summaries[pid] = {
+                "config_name": pid,
+                "display_name": str(plugin.get("displayName") or plugin.get("name") or pid),
+                "plugin_namespace": str(plugin.get("name") or "") or None,
+                "has_skills": enabled_skills,
+                "app_connector_ids": tuple(plugin.get("app_connector_ids") or ()) if support.get("apps") is not False else (),
+            }
+        host_available = bool(self._plugin_capability_summaries)
+        selected_available = any(pid not in self._disabled_plugin_ids for pid in selected_plugin_ids)
+        self._plugins_available = not mcp_disabled and (host_available or selected_available)
+
+    def plugins_available(self) -> bool:
+        return self._plugins_available
+
+    def plugin_instruction_capabilities(self, plugin_id: str) -> dict[str, Any] | None:
+        summary = self._plugin_capability_summaries.get(plugin_id)
+        if summary is None:
+            return None
+        from backend.plugins.app_connectors import AppToolPolicyEvaluator, CODEX_APPS_MCP_SERVER_NAME
+
+        tools = self.get_all_tools()
+        servers = sorted(name for name, rows in tools.items() if rows and name != CODEX_APPS_MCP_SERVER_NAME
+            and (config := self.get_server_config(name)) is not None and config.plugin_id == plugin_id)
+        evaluator = AppToolPolicyEvaluator(self._last_config_stack)
+        apps = set()
+        for tool in tools.get(CODEX_APPS_MCP_SERVER_NAME, ()):
+            meta = tool.meta if isinstance(tool.meta, Mapping) else {}
+            cid = meta.get("connector_id")
+            if cid in summary["app_connector_ids"] and evaluator.app_enabled(cid):
+                apps.add(str(meta.get("connector_name") or cid))
+        return {**deepcopy(summary), "mcp_server_names": servers, "available_apps": sorted(apps)}
+
+    def _captured_connector_snapshot(self):
+        from backend.plugins.app_connectors import AppToolPolicyEvaluator, ConnectorSnapshot, PluginConnectorSource
+
+        active_ids = {str(plugin.get("id") or plugin.get("name") or "") for plugin in self._loaded_plugin_inventory}
+        sources = []
+        disabled = set(self._disabled_plugin_ids)
+        for plugin in self._plugin_inventory:
+            pid = str(plugin.get("id") or plugin.get("name") or "")
+            ids = plugin.get("app_connector_ids") or ()
+            if ids:
+                sources.append(PluginConnectorSource.from_connector_ids(pid,
+                    str(plugin.get("displayName") or plugin.get("name") or pid), ids))
+            if pid not in active_ids:
+                disabled.add(pid)
+        for pid, apps in self._selected_plugin_apps.items():
+            sources.append(PluginConnectorSource.from_connector_ids(pid, pid,
+                (str(app.get("connector_id") or "") for app in apps)))
+        evaluator = AppToolPolicyEvaluator(self._last_config_stack)
+        ids = {cid for source in sources for cid in source.connector_ids}
+        return ConnectorSnapshot.from_plugin_sources(sources, disabled_plugin_ids=disabled,
+            canonical_disabled_connector_ids={cid for cid in ids if not evaluator.app_enabled(cid)})
 
     def _tool_catalog(self, name: str) -> MCPToolCatalog | None:
         view = self._connection_view(name)
@@ -828,7 +934,7 @@ class MCPServerManager:
             return self._workspace_root
         return get_explicit_active_workspace_root()
 
-    def load_config(self, *, config_stack: Any | None = None) -> list[MCPServerConfig]:
+    def load_config(self, *, config_stack: Any | None = None, plugin_snapshot: Any = None) -> list[MCPServerConfig]:
         if self._runtime_configs is not None:
             if self.environment_runtime is None:
                 # A host configuration catalog has no receiving attachment.
@@ -845,19 +951,21 @@ class MCPServerManager:
                 requirements_path=self._requirements_path,
                 managed_settings_dir=self._managed_settings_dir,
             )
-        self._last_config_stack = config_stack
+        self._last_config_stack = deepcopy(config_stack)
         policy = load_mcp_policy(
             managed_settings_dir=self._managed_settings_dir,
             config_stack=config_stack,
         )
         enterprise_exists, enterprise_configs = self._load_enterprise_configs()
         if enterprise_exists:
+            self._capture_host_plugin_inventory(config_stack, plugin_snapshot)
             return self._apply_mcp_policies(
                 enterprise_configs,
                 policy=policy,
             )
 
-        plugin_configs = self._load_plugin_configs(config_stack=config_stack)
+        plugin_configs = self._load_plugin_configs(config_stack=config_stack,
+            **({"plugin_snapshot": plugin_snapshot} if plugin_snapshot is not None else {}))
         stack_user_configs, stack_project_configs = self._load_config_stack_mcp_configs(config_stack)
         user_configs = [*stack_user_configs, *self._load_local_configs()]
         project_configs = [*stack_project_configs, *self._load_project_configs()]
@@ -983,22 +1091,22 @@ class MCPServerManager:
         return allowed
 
     def _load_plugin_configs(self, *, config_stack: Any | None = None,
-            plugins: Iterable[Mapping[str, Any]] | None = None) -> list[MCPServerConfig]:
+            plugins: Iterable[Mapping[str, Any]] | None = None, plugin_snapshot: Any = None) -> list[MCPServerConfig]:
         if config_stack is None:
             from backend.config import load_config_layer_stack
 
             config_stack = load_config_layer_stack(cwd=self.workspace_root)
-        try:
-            from backend.plugins.manager import PluginManager
-        except Exception as exc:
-            raise RuntimeError("Plugin MCP discovery is unavailable") from exc
-
         configs: list[MCPServerConfig] = []
         if plugins is None:
             try:
-                plugins = PluginManager(config_stack=config_stack).snapshot().enabled_plugins
+                plugins = self._capture_host_plugin_inventory(config_stack, plugin_snapshot)
             except Exception as exc:
                 raise RuntimeError("Unified plugin snapshot unavailable for MCP") from exc
+            plugin_snapshot = self._plugin_snapshot
+        snapshot_payload = plugin_snapshot.payload if plugin_snapshot is not None else None
+        captured_manifests = getattr(snapshot_payload, "capability_manifests", None)
+        captured_servers = getattr(snapshot_payload, "capability_mcp_servers", None)
+        captured_apps = getattr(snapshot_payload, "capability_apps", None)
         for plugin_order, plugin in enumerate(plugins):
             plugin_root = Path(str(plugin.get("path") or ""))
             plugin_name = str(plugin.get("name") or plugin_root.name)
@@ -1013,7 +1121,8 @@ class MCPServerManager:
                 try:
                     from backend.plugins.manifest import _load_plugin_manifest
 
-                    loaded = _load_plugin_manifest(manifest_path)
+                    loaded = (captured_manifests.get(manifest_path.expanduser().absolute())
+                        if captured_manifests is not None else _load_plugin_manifest(manifest_path))
                 except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
                     raise RuntimeError(
                         f"Failed to read plugin manifest {manifest_path}: {exc}"
@@ -1026,12 +1135,15 @@ class MCPServerManager:
 
                 declaration = manifest.get("mcp_servers")
                 server_maps: list[Mapping[str, Any]] = []
+                captured = (captured_servers.get(manifest_path.expanduser().absolute())
+                    if captured_servers is not None else None)
                 if agent_plugin:
                     from backend.mcp.agent_plugin_config import load_agent_plugin_mcp_config
                     from backend.plugins.layout import agent_plugin_data_root
 
                     data_root = agent_plugin_data_root(plugin_id)
-                    servers = load_agent_plugin_mcp_config(plugin_root, data_root).servers
+                    servers = (deepcopy(captured) if isinstance(captured, Mapping)
+                        else load_agent_plugin_mcp_config(plugin_root, data_root).servers)
                     if any(server["transport"] == "stdio" for server in servers.values()):
                         try:
                             data_root.mkdir(parents=True, exist_ok=True)
@@ -1040,6 +1152,8 @@ class MCPServerManager:
                             servers = {name: server for name, server in servers.items() if server["transport"] != "stdio"}
                     self._apply_agent_plugin_env_overlay(plugin_root, servers)
                     server_maps.append(servers)
+                elif isinstance(captured, Mapping):
+                    server_maps.append(deepcopy(captured))
                 elif isinstance(declaration, Mapping):
                     server_maps.append(declaration.get("mcpServers", declaration) if codex_plugin else declaration)
                 else:
@@ -1085,7 +1199,13 @@ class MCPServerManager:
                     )
 
                     apps_route_ok, _ = resolve_codex_apps_gateway(config_stack)
-                    app_decls = load_plugin_app_declarations(plugin_root, manifest.get("apps"))
+                    if captured_apps is not None:
+                        from backend.plugins.app_connectors import AppDeclaration
+
+                        app_decls = [AppDeclaration(**decl) for decl in
+                            captured_apps.get(manifest_path.expanduser().absolute(), ())]
+                    else:
+                        app_decls = load_plugin_app_declarations(plugin_root, manifest.get("apps"))
                     if app_decls:
                         routed_maps: list[Mapping[str, Any]] = []
                         for raw_map in server_maps:

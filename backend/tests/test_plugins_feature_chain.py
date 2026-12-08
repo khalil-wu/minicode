@@ -74,7 +74,7 @@ def test_global_plugins_flag_reaches_later_skill_hook_extension_instruction_and_
         }
     enabled = consumers()
     assert all(enabled.values())
-    assert {skill.name for skill in enabled["skills"]} == {"docs@local:lookup"}
+    assert {skill.name for skill in enabled["skills"]} == {"docs:lookup"}
     assert {server.name for server in enabled["mcp"]} == {"plugin:docs@local:lookup"}
     assert enabled["instructions"][0]["mcp_server_names"] == ["plugin:docs@local:lookup"]
     hooks = []

@@ -53,6 +53,7 @@ class SkillMeta:
     alias_root: Path | None = None
     agent_plugin: bool = False
     plugin_enabled: bool = True
+    plugin_id: str | None = None
 
     def to_layer1_summary(self) -> str:
         """Render MiniCode's absolute-path catalog line."""
@@ -158,8 +159,11 @@ class SkillLoader:
         self._direct_skill_roots: set[str] = set()
         self._disabled_plugin_roots: set[str] = set()
         self._plugin_roots_by_skills_dir: dict[str, Path] = {}
+        self._plugin_ids_by_skills_dir: dict[str, str] = {}
         self._config_stack = None
+        self._plugin_snapshot = None
         self._discovery_config_fingerprint: str | None = None
+        self._discovery_config_stack = None
         self._extra_roots: tuple[Path, ...] = ()
         self._discovery_errors: list[dict[str, str]] = []
 
@@ -343,9 +347,10 @@ class SkillLoader:
                 stack.effective_config(),
                 managed_requirements=stack.requirements.feature_requirements,
             )
+            snapshot = PluginManager(config_stack=stack).snapshot()
+            self._plugin_snapshot = snapshot
             if not flags.enabled("plugin_skills"):
                 return []
-            snapshot = PluginManager(config_stack=stack).snapshot()
         except Exception:
             logger.warning("Unified plugin snapshot unavailable for Skills", exc_info=True)
             return []
@@ -371,12 +376,14 @@ class SkillLoader:
             from backend.plugins.manifest import plugin_skill_sources
 
             skills_dirs, direct_children = plugin_skill_sources(plugin_dir,
-                [Path(str(path)) for path in plugin.get("manifest_paths", [])] or None)
+                [Path(str(path)) for path in plugin.get("manifest_paths", [])] or None,
+                loaded_manifests=getattr(snapshot.payload, "capability_manifests", None))
             for skills_dir in skills_dirs:
                 if skills_dir.is_dir():
                     skills_key = self._path_key(skills_dir)
-                    dirs.append((f"plugin:{plugin.get('id') or plugin_name}", skills_dir))
+                    dirs.append((f"plugin:{plugin_name}", skills_dir))
                     self._plugin_roots_by_skills_dir[skills_key] = resolved_plugin_dir
+                    self._plugin_ids_by_skills_dir[skills_key] = str(plugin.get("id") or plugin_name)
                     if direct_children:
                         self._direct_skill_roots.add(skills_key)
                     if self._path_key(plugin_dir) not in enabled_paths:
@@ -404,6 +411,8 @@ class SkillLoader:
         self._direct_skill_roots.clear()
         self._disabled_plugin_roots.clear()
         self._plugin_roots_by_skills_dir.clear()
+        self._plugin_ids_by_skills_dir.clear()
+        self._plugin_snapshot = None
 
         # Search roots are already ordered from nearest workspace scope to
         # user/system fallbacks. Keep same-name skills as distinct catalog
@@ -438,6 +447,9 @@ class SkillLoader:
                     meta.alias_root = base_dir
                     meta.agent_plugin = agent_plugin
                     meta.plugin_enabled = plugin_enabled
+                    # The manifest owns the namespace; the captured inventory
+                    # separately owns canonical plugin identity and enablement.
+                    meta.plugin_id = self._plugin_ids_by_skills_dir.get(root_key)
                     if meta.products and "codex" not in meta.products:
                         continue
                     path_key = self._path_key(meta.source_path)
@@ -469,6 +481,7 @@ class SkillLoader:
         self._discovery_errors = discovery_errors
         self._discovered = True
         self._discovery_config_fingerprint = stack.fingerprint
+        self._discovery_config_stack = stack
         self._path_cache = {path_key: meta for meta, path_key in catalog}
         self._logical_path_cache = {}
         for meta, path_key in catalog:
@@ -546,11 +559,6 @@ class SkillLoader:
             return True
         if meta.original_name and meta.original_name.casefold() == target and ":" not in target:
             return True
-        if ":" in target and ":" in meta.name:
-            prefix, _, rest = target.partition(":")
-            meta_prefix, _, meta_rest = meta.name.casefold().partition(":")
-            if prefix and "@" not in prefix and meta_prefix.partition("@")[0] == prefix and meta_rest == rest:
-                return True
         return False
 
     def load_full(self, skill_name: str, source_path: str | Path | None = None) -> SkillFull | None:
@@ -670,21 +678,7 @@ class SkillLoader:
         if not self._discovered:
             self.discover()
         target = skill_name.casefold()
-        exact = [meta for meta in self._catalog if meta.name.casefold() == target]
-        if exact or ":" not in target:
-            return exact
-        prefix, _, rest = target.partition(":")
-        if not prefix or "@" in prefix or not rest:
-            return exact
-        return [
-            meta
-            for meta in self._catalog
-            if (
-                ":" in meta.name
-                and meta.name.casefold().partition(":")[0].partition("@")[0] == prefix
-                and meta.name.casefold().partition(":")[2] == rest
-            )
-        ]
+        return [meta for meta in self._catalog if meta.name.casefold() == target]
 
     def get_unambiguous_meta(self, skill_name: str) -> SkillMeta | None:
         matches = self.get_metas(skill_name)

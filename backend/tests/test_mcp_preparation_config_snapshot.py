@@ -40,8 +40,9 @@ async def test_environment_preparation_captures_host_layers_once_and_refreshes_t
                 previous=prepared[-1] if prepared else None)
             prepared.append(current)
             assert load_stack.call_count == index + 1
-        plugins.assert_any_call(config_stack=allowed)
-        plugins.assert_any_call(config_stack=denied)
+        assert [call.kwargs["config_stack"] for call in plugins.call_args_list] == [allowed, denied]
+        assert [call.kwargs["plugin_snapshot"] for call in plugins.call_args_list] == [
+            item.skill_manager._loader._plugin_snapshot for item in prepared]
         assert prepared[0].mcp_manager._runtime_configs[0].enabled is True
         assert prepared[1].mcp_manager._runtime_configs[0].enabled is False
         assert prepared[1].mcp_manager._runtime_configs[0].disabled_reason == "Blocked by MiniCode MCP policy"

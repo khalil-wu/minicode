@@ -178,6 +178,7 @@ def test_ordinary_child_honors_explicit_narrower_permission(requested):
 def test_plugin_checkpoint_restores_canonical_ids_against_current_inventory(tmp_path, monkeypatch):
     inventory = [
         {"id": f"demo@{market}", "name": "demo", "displayName": "Demo UI", "enabled": True,
+         "plugin_namespace": "demo",
          "skill_count": 1, "mcp_server_names": ["server"]}
         for market in ("one", "two")
     ]
@@ -206,7 +207,7 @@ def test_plugin_checkpoint_restores_canonical_ids_against_current_inventory(tmp_
     assert recovered.restored
     assert [item["config_name"] for item in restored.prompt_context["plugin_injections"]] == ["demo@one"]
     instructions = ContextBuilder()._build_plugin_instructions(restored)
-    assert "`demo@one:`" in instructions
+    assert "`demo:`" in instructions
     assert "plugin:demo@one:server" in instructions
     assert roots == [tmp_path, tmp_path]
 
@@ -232,7 +233,8 @@ def test_nested_instruction_order_and_patch_observed_path(tmp_path, monkeypatch)
     record_file_hash(context, target, "observed")
     state = AgentState("audit", workspace_root=tmp_path)
     prompt = builder._build_prompt_parts(state, tmp_path).render_user_instructions()
-    assert prompt.index("ROOT_INSTRUCTION") < prompt.index("ROOT_RULE") < prompt.index("NESTED_INSTRUCTION")
+    assert prompt.index("ROOT_INSTRUCTION") < prompt.index("NESTED_INSTRUCTION")
+    assert "ROOT_RULE" not in prompt  # Native AGENTS discovery has no implicit rules directory.
 
 
 def test_metadata_failure_is_not_classified_as_safe_to_retry():

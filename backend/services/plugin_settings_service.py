@@ -4,6 +4,7 @@ import json
 import hashlib
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -267,9 +268,15 @@ def _clear_user_plugin_enablement(settings_data: dict[str, Any], plugin_id: str)
 
 
 class PluginInventory(dict[str, Any]):
-    def __init__(self, payload: dict[str, Any], runtime_manifests: Mapping[Path, Any]) -> None:
+    def __init__(self, payload: dict[str, Any], runtime_manifests: Mapping[Path, Any], *,
+            capability_manifests: Mapping[Path, Any] | None = None,
+            capability_mcp_servers: Mapping[Path, Any] | None = None,
+            capability_apps: Mapping[Path, Any] | None = None) -> None:
         super().__init__(payload)
         self.runtime_manifests = dict(runtime_manifests)
+        self.capability_manifests = deepcopy(dict(capability_manifests or {}))
+        self.capability_mcp_servers = deepcopy(dict(capability_mcp_servers or {}))
+        self.capability_apps = deepcopy(dict(capability_apps or {}))
 
 
 def get_plugin_settings(
@@ -319,6 +326,8 @@ def get_plugin_settings(
     plugins_enabled = feature_flags.enabled("plugins")
     inventory: dict[str, dict[str, Any]] = {}
     loaded_manifests = {}
+    capability_mcp_servers = {}
+    capability_apps = {}
 
     for manifest_path in _iter_plugin_manifests(roots):
         plugin_dir = plugin_directory_for_manifest(manifest_path)
@@ -420,6 +429,8 @@ def get_plugin_settings(
 
         servers = _manifest_mcp_servers(manifest_path, loaded, plugin_id=plugin_id)
         app_declarations = _manifest_app_declarations(manifest_path, loaded=loaded)
+        capability_mcp_servers[manifest_path.expanduser().absolute()] = servers
+        capability_apps[manifest_path.expanduser().absolute()] = app_declarations
         counts = _manifest_component_counts(manifest_path, plugin_id=plugin_id, loaded=loaded, servers=servers)
         entry["mcp_server_count"] += counts["mcp_server_count"]
         entry["mcp_server_names"] = sorted({
@@ -595,7 +606,8 @@ def get_plugin_settings(
         "dependency_errors": dependency_error_payload,
         "snapshot_version": 2,
         "fingerprint": fingerprint,
-    }, runtime_manifests)
+    }, runtime_manifests, capability_manifests=loaded_manifests,
+        capability_mcp_servers=capability_mcp_servers, capability_apps=capability_apps)
 
 
 def _plugin_inventory_fingerprint(
@@ -1646,6 +1658,7 @@ def resolve_enabled_plugin_mentions(
         resolved.append({
             "config_name": str(plugin["id"]),
             "display_name": str(plugin.get("displayName") or plugin.get("name") or config_name),
+            "plugin_namespace": str(plugin.get("name") or "") or None,
             "description": str(plugin.get("shortDescription") or plugin.get("description") or ""),
             "has_skills": int(plugin.get("skill_count") or 0) > 0,
             "mcp_server_names": sorted(declared_servers & connected, key=str.casefold),

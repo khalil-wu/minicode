@@ -29,6 +29,7 @@ def test_plugin_mentions_use_enabled_local_inventory_and_connected_mcp(monkeypat
     assert resolved == [{
         "config_name": "docs@local",
         "display_name": "Official Docs",
+        "plugin_namespace": "docs",
         "description": "Trusted local summary",
         "has_skills": True,
         "mcp_server_names": ["plugin:docs@local:docs-search"],

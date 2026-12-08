@@ -151,7 +151,7 @@ MODEL_CONTEXT_SNAPSHOT_KEYS = frozenset({
     "inactive_context_windows", "history_notes_hint",
     "context_sampling_usage",
     "token_usage_info",
-    "reference_context_item", "turn_context_items",
+    "reference_context_item", "turn_context_items", "world_state",
     "previous_turn_settings", "prefix_model_slug", "last_announced_model_slug",
     "prefix_tool_runtime_context", "last_emitted_tool_runtime_context",
     "prefix_collaboration_mode", "last_emitted_collaboration_mode",
@@ -280,6 +280,7 @@ def clone_context_builder(builder: "ContextBuilder", *, copy_history: bool = Tru
         "_context_window_input_preferences",
         "_latest_rate_limits",
         "_token_count_info",
+        "_usage_instruction_world_state",
     ):
         if hasattr(builder, name):
             setattr(cloned, name, deepcopy(getattr(builder, name)))
@@ -1051,6 +1052,8 @@ class ContextBuilder:
         self._context_window_source_config: Any = None
         self._context_window_input_preferences = None
         self._context_window_model_info: Any = None
+        self._prompt_model_execution: Any = None
+        self._usage_instruction_world_state: dict[str, Any] = {}
         self._context_window_state = ContextWindowState()
         self._inactive_context_windows: list[dict[str, Any]] = []
         self._last_pre_compaction_snapshot: dict[str, Any] | None = None
@@ -1189,6 +1192,7 @@ class ContextBuilder:
         else:
             prepared = replace(snapshot, config=config_for_model_switch(self._context_window_source_config, snapshot.config))
         self._context_window_source_config = prepared.config
+        self._prompt_model_execution = prepared
         self._context_window_input_preferences = preferences
         self._context_window_model_info = prepared.model_info
         self.configure_context_window(resolve_context_window_config(prepared.config, prepared.model_info))
@@ -1642,17 +1646,27 @@ class ContextBuilder:
             if self._project_instructions_trusted
             else ()
         )
-        if self._use_inherited_user_instructions:
-            bundle = instruction_discovery.load_project_guideline_bundle(
-                resolved_workspace,
-                additional_directories=effective_additional_dirs,
+        def load_host_bundle(*, include_user_instructions: bool):
+            options = dict(
                 load_reason=reason,
                 project_root_markers=self._project_root_markers,
                 project_doc_fallback_filenames=self._project_doc_fallback_filenames,
                 project_doc_max_bytes=self._project_doc_max_bytes,
-                include_user_instructions=False,
+                include_user_instructions=include_user_instructions,
                 hook_manager=self._hook_manager,
             )
+            try:
+                return instruction_discovery.load_project_guideline_bundle(
+                    resolved_workspace, additional_directories=effective_additional_dirs, **options)
+            except OSError as error:
+                # agents_md.rs's unsandboxed environment owner drops that
+                # environment's complete project contribution. Global and
+                # inherited instructions are assembled independently.
+                logger.error("error trying to find AGENTS.md docs in environment `local`: %s", error)
+                return instruction_discovery.load_project_guideline_bundle(None, **options)
+
+        if self._use_inherited_user_instructions:
+            bundle = load_host_bundle(include_user_instructions=False)
             if consume_load_reason:
                 warnings = tuple(getattr(bundle, "warnings", ()) or ())
                 max_bytes = instruction_discovery._normalize_project_doc_max_bytes(self._project_doc_max_bytes)
@@ -1669,24 +1683,20 @@ class ContextBuilder:
             return inherited_user or project_text
 
         if getattr(instruction_discovery.load_project_guidelines, "__module__", "") != instruction_discovery.__name__:
-            return instruction_discovery.load_project_guidelines(
-                resolved_workspace,
-                additional_directories=effective_additional_dirs,
-                load_reason=reason,
-                project_root_markers=self._project_root_markers,
-                project_doc_fallback_filenames=self._project_doc_fallback_filenames,
-                project_doc_max_bytes=self._project_doc_max_bytes,
-                hook_manager=self._hook_manager,
-            )
-        bundle = instruction_discovery.load_project_guideline_bundle(
-            resolved_workspace,
-            additional_directories=effective_additional_dirs,
-            load_reason=reason,
-            project_root_markers=self._project_root_markers,
-            project_doc_fallback_filenames=self._project_doc_fallback_filenames,
-            project_doc_max_bytes=self._project_doc_max_bytes,
-            hook_manager=self._hook_manager,
-        )
+            try:
+                return instruction_discovery.load_project_guidelines(
+                    resolved_workspace,
+                    additional_directories=effective_additional_dirs,
+                    load_reason=reason,
+                    project_root_markers=self._project_root_markers,
+                    project_doc_fallback_filenames=self._project_doc_fallback_filenames,
+                    project_doc_max_bytes=self._project_doc_max_bytes,
+                    hook_manager=self._hook_manager,
+                )
+            except OSError as error:
+                logger.error("error trying to find AGENTS.md docs in environment `local`: %s", error)
+                return load_host_bundle(include_user_instructions=True).rendered_markdown
+        bundle = load_host_bundle(include_user_instructions=True)
         user_blocks = [
             block for block in getattr(bundle, "blocks", ())
             if getattr(block, "source_kind", "") == "user_instruction"
@@ -1854,9 +1864,9 @@ class ContextBuilder:
         return self._context_window_model_info
 
     def _captured_prompt_model_messages(self) -> tuple[Any, bool]:
-        context = self._tool_execution_context
-        if context is not None and context.model_execution is not None and context.model_execution.model_info is not None:
-            return context.model_execution.model_info.model_messages, True
+        model_info = self._captured_prompt_model_info()
+        if model_info is not None:
+            return model_info.model_messages, True
         settings = getattr(self._llm, "_settings", None)
         messages = getattr(settings, "model_messages", None)
         return messages, messages is not None
@@ -2104,6 +2114,7 @@ class ContextBuilder:
         self._sync_realtime_world_state()
         self._sync_model_switch_world_state(active_state)
         self._sync_world_state_deltas(active_state)
+        self._sync_usage_instruction_world_state(active_state)
         self._sync_model_catalog(active_state)
         messages = self._render_prompt_messages(active_state, workspace_root, prompt_parts)
         self._commit_emitted_world_state_baselines()
@@ -2378,6 +2389,68 @@ class ContextBuilder:
                 )
                 self._last_emitted_permissions_instructions = current_perms
 
+    def _apps_turn_enabled(self) -> bool:
+        context = self._tool_execution_context
+        run = context.run_context if context is not None else None
+        if run is None or run.mcp_servers_disabled:
+            return False
+        execution = context.model_execution if context.model_execution is not None else self._prompt_model_execution
+        if execution is None or execution.model_runtime is None:
+            return False
+        if not execution.config.feature_flags.enabled("apps", True):
+            return False
+        credential = execution.model_runtime._stored_credential(execution.provider)
+        return bool(credential is not None and credential.get("type") == "oauth"
+            and credential.get("auth_mode") in {"chatgpt", "chatgptAuthTokens", "headers",
+                "agentIdentity", "personalAccessToken"})
+
+    def _usage_instruction_state_and_updates(self, state: AgentState) -> tuple[dict[str, Any], list[LLMMessage]]:
+        from backend.agent.plugin_instructions import (
+            APPS_CONTENT_KIND, APPS_SECTION, PLUGINS_CONTENT_KIND, PLUGINS_RETIRED_SECTION,
+            PLUGINS_SECTION, render_apps_usage_transition, render_plugins_usage_transition,
+            resolve_generic_plugin_messages,
+        )
+        from backend.plugins.app_connectors import AppToolPolicyEvaluator
+
+        context = self._tool_execution_context
+        run = context.run_context if context is not None else None
+        manager = run.mcp_manager if run is not None and not run.mcp_servers_disabled else None
+        model_info = self._captured_prompt_model_info()
+        extra = model_info.extra if model_info is not None else {}
+        apps_available = False
+        if (manager is not None and self._apps_turn_enabled()
+            and self._prompt_config_flag("include_apps_instructions", state, default=True)
+            and extra.get("include_apps_usage_instructions", True) is True):
+            evaluator = AppToolPolicyEvaluator(manager._last_config_stack)
+            for tool in manager.get_all_tools().get("codex_apps", ()):
+                meta = tool.meta if isinstance(tool.meta, Mapping) else {}
+                cid = meta.get("connector_id")
+                if isinstance(cid, str) and cid and evaluator.app_enabled(cid):
+                    apps_available = True
+                    break
+        plugins_available = bool(manager is not None and manager.plugins_available()
+            and extra.get("include_plugin_usage_instructions", False) is True)
+        previous = self._usage_instruction_world_state
+        apps_snapshot, apps_update = render_apps_usage_transition(apps_available, previous, self._history)
+        model_messages, _ = self._captured_prompt_model_messages()
+        plugins_snapshot, plugins_update = render_plugins_usage_transition(plugins_available,
+            resolve_generic_plugin_messages(model_messages), previous, self._history)
+        current = deepcopy(previous)
+        current[APPS_SECTION] = apps_snapshot
+        current.pop(PLUGINS_SECTION, None)
+        current.pop(PLUGINS_RETIRED_SECTION, None)
+        current.update(plugins_snapshot)
+        updates = [LLMMessage(role="developer", content=text, content_kind=kind, private_model_only=True)
+            for text, kind in ((apps_update, APPS_CONTENT_KIND), (plugins_update, PLUGINS_CONTENT_KIND))
+            if text is not None]
+        return current, updates
+
+    def _sync_usage_instruction_world_state(self, state: AgentState) -> None:
+        current, updates = self._usage_instruction_state_and_updates(state)
+        for message in updates:
+            self._history_store.append(message, raw_content=message.content)
+        self._usage_instruction_world_state = current
+
     def _commit_emitted_world_state_baselines(self) -> None:
         if self._pending_prefix_permissions_instructions is not None:
             if self._prefix_permissions_instructions is None:
@@ -2619,7 +2692,7 @@ class ContextBuilder:
         system_content = prompt_parts.render_system()
         if self._extension_system_prompt_override is not None:
             system_content = self._extension_system_prompt_override
-        plugin_instructions = self._build_plugin_instructions(state)
+        plugin_instructions = self._build_plugin_instruction_fragments(state)
         if self._history_frozen_count > 0 and self._prefix_tool_runtime_context is not None:
             tool_runtime_instructions = self._prefix_tool_runtime_context
         else:
@@ -2894,12 +2967,9 @@ class ContextBuilder:
             messages.append(message)
         if side_emit_messages and not side_fragments_inserted:
             messages.extend(side_emit_messages)
-        if plugin_instructions.strip():
-            # Emit turn-scoped plugin selection after history so it enters API
-            # input without mutating leading cached instructions.
-            messages.append(
-                LLMMessage(role="developer", content=plugin_instructions.strip())
-            )
+        messages.extend(self._usage_instruction_state_and_updates(state)[1])
+        messages.extend(LLMMessage(role="developer", content=text, content_kind="plugins.instructions")
+            for text in plugin_instructions)
         pending_rules = self._pending_turn_conditional_rules.strip()
         if pending_rules:
             messages.append(LLMMessage(role="user", content=pending_rules))
@@ -3894,39 +3964,41 @@ class ContextBuilder:
         return "\n\n".join(block for block in (env_xml, non_env) if block.strip())
 
     def _build_plugin_instructions(self, state: AgentState) -> str:
+        return "\n\n".join(self._build_plugin_instruction_fragments(state))
+
+    def _build_plugin_instruction_fragments(self, state: AgentState) -> list[str]:
+        from backend.agent.plugin_instructions import render_explicit_plugin_instructions
+
         prompt_context = ContextBuilder._prompt_context(state)
         plugins = prompt_context.get("plugin_injections")
         if not isinstance(plugins, list):
-            return ""
-        include_apps = self._prompt_config_flag("include_apps_instructions", state, default=True)
+            return []
+        context = self._tool_execution_context
+        run = context.run_context if context is not None else None
+        manager = run.mcp_manager if run is not None and not run.mcp_servers_disabled else None
+        model_messages, _ = self._captured_prompt_model_messages()
+        execution = context.model_execution if context is not None and context.model_execution is not None else self._prompt_model_execution
+        flags = execution.config.feature_flags if execution is not None else self._active_feature_flags
         rendered: list[str] = []
         for plugin in plugins:
             if not isinstance(plugin, dict):
                 continue
+            if manager is not None:
+                plugin = manager.plugin_instruction_capabilities(str(plugin.get("config_name") or ""))
+                if plugin is None:
+                    continue
             display_name = str(
                 plugin.get("display_name") or plugin.get("config_name") or ""
             ).strip()
             if not display_name:
                 continue
-            lines = [f"Capabilities from the `{display_name}` plugin:"]
-            if bool(plugin.get("has_skills")):
-                lines.append(
-                    f"- Skills from this plugin are prefixed with `{plugin['config_name']}:`."
-                )
             servers = sorted(
                 {
                     str(name).strip()
                     for name in (plugin.get("mcp_server_names") or [])
                     if str(name).strip()
                 },
-                key=str.casefold,
             )
-            if servers:
-                lines.append(
-                    "- MCP servers from this plugin available in this session: "
-                    + ", ".join(f"`{name}`" for name in servers)
-                    + "."
-                )
             apps = (
                 sorted(
                     {
@@ -3934,24 +4006,16 @@ class ContextBuilder:
                         for name in (plugin.get("available_apps") or [])
                         if str(name).strip()
                     },
-                    key=str.casefold,
                 )
-                if include_apps
+                if self._apps_turn_enabled()
                 else []
             )
-            if apps:
-                lines.append(
-                    "- Apps from this plugin available in this session: "
-                    + ", ".join(f"`{name}`" for name in apps)
-                    + "."
-                )
-            if len(lines) == 1:
-                continue
-            lines.append(
-                "Use these plugin-associated capabilities to help solve the task."
-            )
-            rendered.append("\n".join(lines))
-        return "\n\n".join(rendered)
+            body = render_explicit_plugin_instructions({**plugin, "display_name": display_name}, servers, apps,
+                simplified_selection_hints=bool(flags is not None and flags.enabled("simplified_selection_hints", False)),
+                model_messages=model_messages)
+            if body is not None:
+                rendered.append(body)
+        return rendered
 
     @staticmethod
     def _build_task_status_block(state: AgentState) -> str:
@@ -5313,7 +5377,7 @@ class ContextBuilder:
                 system_tokens += tokens
             elif message.role == "developer":
                 developer_tokens += tokens
-                if plugin_instructions and message.content == plugin_instructions:
+                if message.content_kind == "plugins.instructions" or (plugin_instructions and message.content == plugin_instructions):
                     plugin_tokens += tokens
             else:
                 history_tokens += tokens
@@ -6719,6 +6783,8 @@ class ContextBuilder:
         self._context_window_state = ContextWindowState()
         self._context_window_source_config = None
         self._context_window_model_info = None
+        self._prompt_model_execution = None
+        self._usage_instruction_world_state = {}
         self._context_window_input_preferences = None
         self._inactive_context_windows.clear()
         self._history_notes_backend = None
@@ -6918,6 +6984,7 @@ class ContextBuilder:
             **({"sampled_through_timestamp_ms": int(self._sampled_through_timestamp_ms)} if self._sampled_through_timestamp_ms > 0 else {}),
             **({"turn_admissions": admissions} if admissions else {}),
             "reference_context_item": deepcopy(self._reference_context_item),
+            **({"world_state": deepcopy(self._usage_instruction_world_state)} if self._usage_instruction_world_state else {}),
             "turn_context_items": turn_context_items,
             **({"previous_turn_settings": deepcopy(self._previous_turn_settings)} if self._previous_turn_settings is not None else {}),
             **({"prefix_model_slug": self._prefix_model_slug} if self._prefix_model_slug is not None else {}),
@@ -7329,6 +7396,7 @@ class ContextBuilder:
             raise ValueError("Unsupported context snapshot schema version")
         self._turn_admissions = {str(key): dict(value) for key, value in snapshot.get("turn_admissions", {}).items()}
         self._reference_context_item = deepcopy(snapshot.get("reference_context_item"))
+        self._usage_instruction_world_state = deepcopy(snapshot.get("world_state", {}))
         self._turn_context_items = deepcopy(snapshot.get("turn_context_items", []))
         raw_prev_turn = snapshot.get("previous_turn_settings")
         self._previous_turn_settings = deepcopy(raw_prev_turn) if isinstance(raw_prev_turn, dict) else None

@@ -488,6 +488,7 @@ class SkillManager:
             "level": meta.source_level,
             "source_level": meta.source_level,
             "plugin_enabled": meta.plugin_enabled,
+            "plugin_id": meta.plugin_id,
             "mcp_dependencies": meta.mcp_dependencies,
             "allow_implicit_invocation": meta.allow_implicit_invocation,
             "user_invocable": meta.user_invocable,
