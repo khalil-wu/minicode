@@ -1,3 +1,7 @@
+/*---------------------------------------------------------------------------------------------
+ * Copyright (c) Microsoft Corporation. All rights reserved.
+ * Licensed under the MIT License. See NOTICE.source-code-quick-input-styles.
+ *--------------------------------------------------------------------------------------------*/
 import { StandaloneServices, StandaloneCommandService, StandaloneKeybindingService } from "monaco-editor/editor/standalone/browser/standaloneServices.js";
 import { IInstantiationService } from "monaco-editor/platform/instantiation/common/instantiation.js";
 import { IContextKeyService } from "monaco-editor/platform/contextkey/common/contextkey.js";
@@ -24,6 +28,28 @@ let serviceCollection: ServiceCollection | undefined;
 let previousFocus: HTMLElement | null = null;
 let instantiation: { createInstance<T>(constructor: new (...args: any[]) => T, ...args: any[]): T };
 
+/** Installed QuickInputService.computeStyles, main.js offset 8533330.
+ * Keep the shipped service and restore its newer selection-state mappings.
+ * These fields use the same native quickInputList colors as focused rows.
+ */
+export class NativeCodeQuickInputService extends QuickInputService {
+  override computeStyles() {
+    const styles = super.computeStyles();
+    const list = styles.list;
+    return {
+      ...styles,
+      list: {
+        ...list,
+        listActiveSelectionBackground: list.listFocusBackground,
+        listActiveSelectionForeground: list.listFocusForeground,
+        listActiveSelectionIconForeground: list.listInactiveSelectionIconForeground,
+        listFocusAndSelectionBackground: list.listFocusBackground,
+        listFocusAndSelectionForeground: list.listFocusForeground,
+      },
+    };
+  }
+}
+
 async function nativeService() {
   // Register the editor services before resolving native QuickInput dependencies.
   await import("./monacoRuntime");
@@ -35,7 +61,7 @@ async function nativeService() {
   bindNativeWorkbenchHoverDelegateFactory();
   if (!service) {
     const host = document.createElement("div");
-    host.className = "monaco-component mc-code-quick-input-host";
+    host.className = "monaco-component monaco-workbench mc-code-quick-input-host";
     document.body.append(host);
     const changed = new Emitter<{ width: number; height: number }>();
     const containerChanged = new Emitter<{ container: HTMLElement; dimension: { width: number; height: number } }>();
@@ -61,7 +87,7 @@ async function nativeService() {
     serviceCollection = collection;
     const scoped = StandaloneServices.get<{ createChild(collection: ServiceCollection): unknown }>(IInstantiationService).createChild(collection);
     instantiation = scoped as typeof instantiation;
-    service = new QuickInputService(scoped, StandaloneServices.get(IContextKeyService),
+    service = new NativeCodeQuickInputService(scoped, StandaloneServices.get(IContextKeyService),
       StandaloneServices.get(IThemeService), layout, StandaloneServices.get(IConfigurationService));
     collection.set(IQuickInputService, service);
     const commands = new StandaloneCommandService(scoped);

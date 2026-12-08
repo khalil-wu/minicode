@@ -135,6 +135,21 @@ export function defineMiniCodeMonacoTheme(monaco: { editor: { defineTheme: (name
       "list.hoverBackground": color("--editor-line-highlight"),
       "list.activeSelectionBackground": color("--editor-widget-selection"),
       "list.activeSelectionForeground": color("--editor-foreground"),
+      // Installed Light Modern / Dark Modern QuickInput and InputBox colors.
+      // Keep quickInputList independent of the editor's generic list palette.
+      ...(useCodeDefaults ? {
+        "quickInput.background": isLight ? "#F8F8F8" : "#222222",
+        "quickInput.foreground": isLight ? "#3B3B3B" : "#CCCCCC",
+        "quickInputList.focusBackground": isLight ? "#005FB8" : "#04395E",
+        "quickInputList.focusForeground": "#FFFFFF",
+        "quickInputList.focusIconForeground": "#FFFFFF",
+        "quickInputList.focusHighlightForeground": isLight ? "#FFFFFF" : "#2AAAFF",
+        "focusBorder": isLight ? "#005FB8" : "#0078D4",
+        "input.background": isLight ? "#FFFFFF" : "#313131",
+        "input.foreground": isLight ? "#3B3B3B" : "#CCCCCC",
+        "input.border": isLight ? "#CECECE" : "#3C3C3C",
+        "input.placeholderForeground": isLight ? "#767676" : "#989898",
+      } : {}),
       "menu.background": color("--editor-widget"),
       "menu.foreground": color("--editor-foreground"),
       "menu.border": color("--editor-border"),

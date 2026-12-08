@@ -1,0 +1,49 @@
+Copyright (c) Microsoft Corporation. All rights reserved.
+Licensed under the MIT License. The complete Microsoft MIT notice is retained
+in NOTICE.source-code-quick-input.
+
+NativeCodeQuickInputService adapts the five selection-state mappings from the
+installed Visual Studio Code 1.149.0 QuickInputService.computeStyles, commit
+fd90a6deb021003d28f232fd2199a70348aa3d28:
+out/vs/workbench/workbench.desktop.main.js, character offsets 8533330-8534143.
+The shipped Monaco service already computes native quickInputList focus and
+inactive colors. The installed service additionally maps active selection and
+focus-and-selection states to those same QuickInput colors; the subclass adds
+these fields without replacing its controller, picker, list or owner lifetime.
+
+NativeCodeQuickInput.css scopes the Workbench synthetic-focus rules from
+workbench.desktop.main.css offsets 2232061 and 2233820 to the existing native
+Code host, and the modern list corner rule at 1926522. Source InputBox places
+the focus outline on its parent and uses a child with no radius or shadow.
+MiniCode's app .input:focus otherwise adds a 3px shadow to that native child.
+The scoped exclusion removes this app pollution and keeps shipped input
+padding, border and validation behavior. Actual installed Workbench captures
+confirm a 4px InputBox and list corner, a 1px parent outline at offset -1px,
+and no child shadow.
+
+The installed Modern UI row rules at main.css offsets 1919403-1920044 are
+scoped to this same host: 4px entry padding, zero trailing keybinding/action
+margin, and 4px leading last-action/separator margin. This removes the shipped
+older QuickInput's 2px text inset difference. The installed Workbench
+input/textarea placeholder rules (input rule at offset 2230041) preserve
+--vscode-input-placeholderForeground instead of app .input::placeholder's
+--text-muted. The native input keeps caret-color: auto so its caret follows
+the native input foreground instead of the app's globally inherited cursor.
+The host also keeps the Workbench's default auto text rendering
+and font smoothing instead of inheriting the app body's antialiased and
+optimizeLegibility overrides. These differences were identified from the
+actual DPR-2 screenshots and replay of their saved DOM with the original CSS;
+the native application was not modified.
+
+monacoTheme.ts uses light_modern.json / dark_modern.json QuickInput and input
+colors only on the existing Code-default path. Dark Modern does not explicitly
+set quickInputList.focusBackground; the registered quickpickColors default
+resolves via list.activeSelectionBackground to #04395E. Foreground and icon
+foreground resolve to #FFFFFF; focused match highlight resolves to #2AAAFF.
+Previously captured installed-application evidence uses the same long.ts LF
+fixture, 1440x900 and 900x900 viewports at actual devicePixelRatio 2. This
+continuation reuses those captures and launches only isolated MiniCode windows.
+
+This change does not close full Explorer, extension host, status menu or every
+QuickInput state/pixel parity item. Existing Code QuickInput host and abort
+ownership remain in use.

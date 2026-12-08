@@ -44,6 +44,7 @@ declare module "monaco-editor/platform/quickinput/browser/quickInputService.js" 
   }
   export class QuickInputService {
     constructor(instantiation: unknown, contextKey: unknown, theme: unknown, host: unknown, configuration: unknown);
+    computeStyles(): { list: Record<string, string | undefined>; [part: string]: unknown };
     input(options: { placeHolder?: string; prompt?: string; value?: string; ignoreFocusLost?: boolean; validateInput?: (value: string) => string | undefined | Promise<string | undefined> }, token?: unknown): Promise<string | undefined>;
     pick<T extends { label: string; description?: string; detail?: string; type?: string }>(items: T[], options: { placeHolder?: string; ignoreFocusLost?: boolean; canPickMany?: false; matchOnDescription?: boolean; activeItem?: T }, token?: unknown): Promise<T | undefined>;
     readonly quickAccess: { show(value?: string, options?: unknown): void };
