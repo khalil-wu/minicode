@@ -5077,6 +5077,7 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
         ctx = ContextBuilder(token_budget=execution.config.token_budget, agent_settings=execution.config.agent,
             llm=execution.llm, conversation_id=conversation_id, workspace_root=workspace_root,
             developer_instructions=execution.config.developer_instructions)
+        thread_runtime = None
         if session.__dict__.get("ws_manager") is not None:
             thread_runtime = session.ws_manager.execution_contexts.thread_runtime(
                 session.conversation_repo.store_instance_id(), conversation_id)
@@ -5095,13 +5096,16 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
             state.prompt_context = dict(state.prompt_context)
             state.retrieved_chunks = list(state.retrieved_chunks)
         budget_state = state or AgentState(user_message="", conversation_id=conversation_id, workspace_root=workspace_root)
-        before_ledger = context_ledger_snapshot(ctx)
-        before_budget = ctx.get_budget_snapshot(state=budget_state, tool_schemas=target_schemas)
         from uuid import uuid4
         import time
-        operation_turn_id = "compact-turn-" + uuid4().hex
+        from backend.agent.run_context import RunContext
 
-        async def run_compaction_operation() -> bool:
+        operation_turn_id = "compact-turn-" + uuid4().hex
+        manual_run_context = RunContext(context_builder=ctx, model_execution=execution,
+            active_model_execution=execution, llm_turn_context=manual_llm_turn_context,
+            environment_thread_runtime=thread_runtime, turn_kind="compact")
+
+        async def run_compaction_body() -> bool:
             started = False
             completed = False
             projection_error = None
@@ -5113,7 +5117,6 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
             from backend.agent.context_compaction_hooks import (
                 ContextCompactionStopped, context_compaction_hook_events, run_context_compaction_hook,
             )
-            from backend.agent.run_context import RunContext
             from backend.hooks.manager import HookEvent, load_hook_manager_for_workspace, register_hook_manager_for_session
             from backend.permissions.context import ToolExecutionContext
 
@@ -5124,25 +5127,32 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
             async def emit_hook_event(event_type: str, event_data: dict[str, Any]) -> None:
                 await publish_hook_event(AgentEvent(event_type, event_data))
 
-            hook_manager = load_hook_manager_for_workspace(workspace_root,
-                config_layer_stack=execution.config.config_layer_stack,
-                session_id=conversation_id, owner_session_id=session.session_id)
-            hook_context = ToolExecutionContext(
-                permission=session.permission_context_for_conversation(current, source="context.compact"),
-                session_id=session.session_id, conversation_id=conversation_id, workspace_root=workspace_root,
-                turn_id=operation_turn_id,
-                llm=target_adapter, emit_event=emit_hook_event,
-                run_context=RunContext(context_builder=ctx, hook_manager=hook_manager, model_execution=execution,
-                    active_model_execution=execution, llm_turn_context=manual_llm_turn_context),
-                metadata={"hook_session_id": conversation_id, "conversation_id": conversation_id,
-                    "turn_id": operation_turn_id, "run_id": operation_turn_id, "model": execution.model},
-            )
-            hook_registry = session._conversation_tool_registry(conversation_id) if (
-                hook_manager.has_hooks(HookEvent.PRE_COMPACT) or hook_manager.has_hooks(HookEvent.POST_COMPACT)
-            ) else None
-            hook_manager.bind_runtime(llm=target_adapter, tool_registry=hook_registry, tool_context=hook_context)
-            ctx.bind_hook_manager(hook_manager)
-            register_hook_manager_for_session(conversation_id, hook_manager, owner_session_id=session.session_id)
+            try:
+                hook_manager = load_hook_manager_for_workspace(workspace_root,
+                    config_layer_stack=execution.config.config_layer_stack,
+                    session_id=conversation_id, owner_session_id=session.session_id)
+                manual_run_context.hook_manager = hook_manager
+                hook_context = ToolExecutionContext(
+                    permission=session.permission_context_for_conversation(current, source="context.compact"),
+                    session_id=session.session_id, conversation_id=conversation_id, workspace_root=workspace_root,
+                    turn_id=operation_turn_id,
+                    llm=target_adapter, emit_event=emit_hook_event,
+                    run_context=manual_run_context,
+                    metadata={"hook_session_id": conversation_id, "conversation_id": conversation_id,
+                        "turn_id": operation_turn_id, "run_id": operation_turn_id, "model": execution.model},
+                )
+                hook_registry = session._conversation_tool_registry(conversation_id) if (
+                    hook_manager.has_hooks(HookEvent.PRE_COMPACT) or hook_manager.has_hooks(HookEvent.POST_COMPACT)
+                ) else None
+                hook_manager.bind_runtime(llm=target_adapter, tool_registry=hook_registry, tool_context=hook_context)
+                ctx.bind_hook_manager(hook_manager)
+                ctx.bind_tool_context(hook_context)
+                register_hook_manager_for_session(conversation_id, hook_manager, owner_session_id=session.session_id)
+                await ctx._ensure_environment_project_instructions()
+                before_ledger = context_ledger_snapshot(ctx)
+                before_budget = ctx.get_budget_snapshot(state=budget_state, tool_schemas=target_schemas)
+            except Exception as exc:  # noqa: BLE001 - preparation failures use the canonical command error path
+                return await publish_compaction_error(exc)
 
             async def publish_item(item: dict[str, Any], event_type: str) -> None:
                 await session.send_event(AgentEvent(event_type, {"conversation_id": conversation_id,
@@ -5301,6 +5311,35 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
                 )
             )
             return True
+
+        async def run_compaction_operation() -> bool:
+            from backend.agent.environment_selection import TurnEnvironmentSnapshot
+
+            try:
+                try:
+                    # Source CompactTask captures the thread's current environments;
+                    # neither an idle builder nor persisted prompt text owns a lease.
+                    manual_run_context.thread_environments = (
+                        thread_runtime.thread_environments if thread_runtime is not None else None)
+                    if manual_run_context.thread_environments is not None:
+                        await manual_run_context.capture_turn_environments()
+                    else:
+                        captured = TurnEnvironmentSnapshot()
+                        manual_run_context.initial_turn_environments = captured
+                        manual_run_context.turn_environments = captured
+                except Exception as exc:  # noqa: BLE001 - snapshot preparation failures use the canonical command error path
+                    return await publish_compaction_error(exc)
+                return await run_compaction_body()
+            finally:
+                # The real side query/commit owns this capture. A cancelled WS
+                # waiter cannot release it while the operation is still live.
+                close_task = asyncio.create_task(manual_run_context.close_environment_snapshots())
+                while not close_task.done():
+                    try:
+                        await asyncio.shield(close_task)
+                    except asyncio.CancelledError:
+                        pass
+                close_task.result()
 
         if admission is not None and admission.interrupted:
             raise asyncio.CancelledError()

@@ -283,9 +283,16 @@ async def compact_conversation(
                 expected_revision = max(0, int(getattr(current, "revision", 0) or 0))
                 tx_async_compaction: _TransactionalAsyncCompaction | None = None
                 load_snapshot = getattr(context_builder, "load_snapshot", None)
+                admitted_tool_context = getattr(context_builder, "_tool_execution_context", None)
                 if callable(load_snapshot):
                     transaction_builder = clone_context_builder(context_builder)
                     transaction_builder.load_snapshot(previous_snapshot)
+                    if admitted_tool_context is not None:
+                        # A durable snapshot never owns process-local authority.
+                        # Reattach this operation's captured StepContext after
+                        # decoding, as the source foreground compactor does.
+                        transaction_builder.bind_tool_context(admitted_tool_context)
+                        await transaction_builder._ensure_environment_project_instructions()
                     live_async_compaction = getattr(context_builder, "_async_compaction", None)
                     if live_async_compaction is not None:
                         tx_async_compaction = _TransactionalAsyncCompaction(live_async_compaction)
@@ -295,6 +302,16 @@ async def compact_conversation(
                     )
                 else:
                     transaction_builder = context_builder
+                if admitted_tool_context is not None:
+                    from backend.agent.state import AgentState
+
+                    compact_state = restore_state or AgentState(user_message="", conversation_id=clean_id,
+                        workspace_root=admitted_tool_context.workspace_root)
+                    # CompactTask builds World State with new_window=true. Use
+                    # the captured environment's existing context consumer and
+                    # add a separate trusted item, preserving user input bytes.
+                    transaction_builder._needs_post_compaction_environment_context = True
+                    transaction_builder._refresh_active_user_runtime_context(compact_state)
                 outcome = await run_context_compaction_hook(transaction_builder, HookEvent.PRE_COMPACT, trigger="manual")
                 for event in context_compaction_hook_events(outcome):
                     event.data["conversation_id"] = clean_id
@@ -367,6 +384,8 @@ async def compact_conversation(
                         context_builder=context_builder,
                         snapshot=saved_snapshot,
                     )
+                    if admitted_tool_context is not None:
+                        context_builder.bind_tool_context(admitted_tool_context)
                     if projection_builder is not context_builder:
                         _publish_snapshot_to_live_builder(session, conversation_id=clean_id,
                             context_builder=projection_builder, snapshot=saved_snapshot)

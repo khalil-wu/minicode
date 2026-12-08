@@ -2725,6 +2725,7 @@ class ContextBuilder:
         if (
             self._execution_environment_snapshot() is not None
             and self._prompt_config_flag("include_environment_context", state, default=True)
+            and self._feature_flag_enabled("deferred_executor")
         ):
             from backend.agent.environment_prompt import ENVIRONMENTS_INSTRUCTIONS
 
@@ -3677,7 +3678,7 @@ class ContextBuilder:
         return f"{reminder}\n\n{user_message}" if user_message.strip() else reminder
 
     def _post_compaction_insertion_index(self) -> int | None:
-        """Codex parity (compact.rs:665-714): insert initial context before last real user or summary, never before an atomic native compaction carrier."""
+        """Insert before the last real user, summary or opaque-only checkpoint (compact.rs:661-716)."""
         last_real_user_index: int | None = None
         last_user_or_summary_index: int | None = None
         last_compaction_index: int | None = None
@@ -3701,10 +3702,14 @@ class ContextBuilder:
         if last_user_or_summary_index is not None:
             return last_user_or_summary_index
         if last_compaction_index is not None:
-            # Provider-native compaction carriers are opaque prefix bundles whose
-            # trailing compaction checkpoint supersedes anything placed before
-            # them; re-injected post-compaction environment context must follow
-            # the native carrier so the prefix stays intact and model-visible.
+            # Source compact.rs keeps the opaque checkpoint last when no real
+            # user, retained output or summary remains in replacement history.
+            windows = native_compaction_windows(self._history[last_compaction_index])
+            if all(item["type"] in {"compaction", "context_compaction"}
+                    for window in windows for item in window["output"]):
+                return last_compaction_index
+            # Composite windows retain their existing atomic placement until
+            # source retained-output classification and installation are closed.
             return last_compaction_index + 1
         return None
 

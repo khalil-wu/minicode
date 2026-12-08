@@ -37,6 +37,10 @@ def _capture_compaction_fixture(monkeypatch, session):
     builder.bind_llm_turn_context = lambda _context: None
     builder.hook_manager = None
     builder.bind_hook_manager = lambda manager: setattr(builder, "hook_manager", manager)
+    builder._tool_execution_context = None
+    builder.bind_tool_context = lambda context: setattr(builder, "_tool_execution_context", context)
+    builder._ensure_environment_project_instructions = AsyncMock()
+    builder._refresh_active_user_runtime_context = lambda _state: False
     builder.bind_context_window_model = lambda snapshot, **_kwargs: snapshot
     session.context_builder.load_snapshot = lambda snapshot: setattr(session.context_builder, "compacted", bool(snapshot.get("compaction_count")))
     session.cleanup_tasks = set()

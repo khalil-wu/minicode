@@ -151,3 +151,34 @@ that check. The complete source fallback remains unclosed: the shared cached
 `AuthManager` consumer, Cyber program equality and typed source-error ownership
 require their real production owners. Actual localhost failure/fallback and
 durable snapshot/cold-request chains cover the provider gate independently.
+
+Manual compaction environment ownership follows
+`core/src/tasks/compact.rs::CompactTask::run` and
+`core/src/session/mod.rs::capture_step_context_inner` at revision
+`37103d7f01e82162472c6fba7b4088d5a1303321`. The admitted store/thread runtime
+supplies the existing `ThreadEnvironments` snapshot to the real compaction
+operation's `RunContext`. The transaction clone rebinds this process-local
+authority after decoding durable history, and uses the existing environment
+context refresh for the source task's `new_window=true` preparation. No controller
+OS, shell or project fallback replaces an empty captured environment. The real
+operation releases the snapshot after request, commit and projection consumers
+finish; cancelling only its WebSocket waiter does not release it early.
+
+The opaque-only fallback context insertion follows
+`core/src/compact.rs::insert_initial_context_before_last_real_user_or_summary`:
+canonical context precedes the last compaction item. Composite provider-native
+windows, complete initial-context installation, retained output classification
+and full World State metadata remain unclosed. Generic environment guidance
+uses the source `include_environment_context && Feature::DeferredExecutor` gate
+in `core/src/session/world_state.rs`; `DeferredExecutor` defaults to false in
+`features/src/lib.rs`. The lifecycle test fixture explicitly disables the two
+source-supported environment context flags and retains its exact wire assertions;
+real selected and empty environment owners are checked with default-on flags,
+actual localhost HTTP, durable cold history and request/cancellation lifetimes.
+The original environment rendering, fragment grouping and opaque-only insertion
+functions have been compiled with minimal carriers; this is not a differential
+run of the complete Rust Session, AuthManager or provider runtime.
+Actual captured environment fields match the isolated source renderer inputs,
+but the current XML still has a `system-reminder` wrapper, a `platform` element
+and different filesystem formatting. These text and metadata differences remain
+unclosed alongside complete initial-context installation.

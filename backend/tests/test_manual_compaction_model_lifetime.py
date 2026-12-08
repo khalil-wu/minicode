@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from backend.agent.context import ContextBuilder
+from backend.agent.model_execution import ModelExecutionSnapshot
 from backend.agent.state import AgentState
 from backend.config import AgentSettings, AppConfig, LLMSettings
 from backend.conversations.repository import ConversationRepository
@@ -107,7 +108,11 @@ class CompactEndpoint:
 async def prepare(monkeypatch, tmp_path, endpoint, *, active=True, native=True):
     config = AppConfig(llm=LLMSettings(provider="openai", api_key="fixture-key", base_url=endpoint.url,
         model="alpha", wire_api="responses", native_compaction=native, responses_websocket=False),
-        agent=AgentSettings(compaction_keep_recent_tokens=0 if native else 32))
+        # Source control-plane callers can omit environment World State. Keep
+        # this fixture focused on model ownership and exact compact item order;
+        # the selected executor's default-on context has its own real HTTP test.
+        agent=AgentSettings(compaction_keep_recent_tokens=0 if native else 32),
+        include_environment_context=False, include_environment_context_time=False)
     adapters = []
 
     def factory(selected, **_kwargs):
@@ -138,7 +143,9 @@ async def prepare(monkeypatch, tmp_path, endpoint, *, active=True, native=True):
 
     retired = await asyncio.create_task(previous_turn())
     await asyncio.sleep(0)
-    builder = ContextBuilder(llm=retired, conversation_id=target, workspace_root=tmp_path)
+    builder = ContextBuilder(llm=retired, agent_settings=config.agent,
+        conversation_id=target, workspace_root=tmp_path)
+    builder.bind_context_window_model(ModelExecutionSnapshot.capture(config, retired), startup=True)
     await builder.start_turn("Keep user constraints", session.last_agent_state)
     builder.append_assistant("Actual completed task")
     await builder.start_turn("Keep the newest instruction", AgentState(user_message="Keep the newest instruction"))
