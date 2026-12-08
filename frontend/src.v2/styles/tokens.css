@@ -513,13 +513,6 @@ html[data-desktop="true"] body {
   --text-heading-md: 20px;
 }
 
-@supports (corner-shape: superellipse(1.5)) {
-  :root[data-minicode-window-type="electron"] {
-    --corner-radius-scale: 1.25;
-    --codex-corner-shape: superellipse(1.5);
-  }
-}
-
 @media (-webkit-min-device-pixel-ratio: 2), (min-resolution: 2dppx) {
   :root {
     --hairline-width: 0.5px;

@@ -1,0 +1,53 @@
+Settings dropdown and shared corner-token provenance
+
+Source: installed Codex Desktop 26.1201.41126 (33981), read-only
+/Applications/ChatGPT.app/Contents/Resources/webview.asar.
+No license declaration was present in the extracted factories or CSS.
+The original archive and its declarations remain unchanged.
+
+/webview/assets/async/1fb245946cf5.css
+SHA-256: 950b2c7cf40adff9c44a1590b9f09870f047e7bb81966d2ce62541c63e903828
+- The root declares --codex-corner-shape:round and
+  --codex-corner-radius-scale:1. Radius base tokens consume that scale.
+- rounded-button-toolbar resolves to 10px; menu surfaces use radius-2xl
+  (16px), and menu items use radius-xl (12px). Their corner shape consumes
+  --codex-corner-shape with a round fallback.
+
+/webview/assets/async/d1e3f924f5a0.css
+SHA-256: fdf34ec0f3c7513e66fbbddc5d626312abd105fc705b9e4d8ce6c30fc53c44a2
+- Contains the toolbar and menu CSS consumed by the source class maps.
+
+/webview/assets/async/459469.1711fd54a4.js, L4lx factory
+SHA-256: e24ab250877223251320f459b62ef5868aa691ac4817e4e1d7061b05e96c5fe3
+- The toolbar shape maps to rounded-button-toolbar.
+
+/webview/assets/async/766965.5c9c8179e0.js
+- foe5 maps the production menu surface and item classes to
+  glassSurface-mMx9cy and itemBase-Uk8vyp.
+  Factory SHA-256: c5fa4222a86135a31601a77ccdb851da1343dfcab446710f2a3cccbcc7255cdc
+- Lhpx.MX applies rounded-2xl to the default menu surface.
+  Factory SHA-256: 40aac257af9822ddaa0e634cf6c175e29c35e389387c313f6d3955448df71ec4
+
+The bounded change removes MiniCode's unsupported Electron-only 1.25
+radius scale and superellipse(1.5) override from styles/tokens.css, and
+removes the equivalent hard-coded settings dropdown override. The
+settings trigger, surface and items use the original round shape and
+10px / 16px / 12px radii. No interaction or host consumer is added.
+A read-only scan of the installed JavaScript found consumers of the
+root tokens but no assignments that switch them to the removed values.
+
+Owned hidden Electron fixtures render the original CSS/class names and
+the production MiniCode CSS in light and dark themes. Normalized blank
+surfaces isolate corner pixels: all six source/current PNG pairs match,
+and all six committed-baseline differences are reproduced. These are
+corner comparisons, not complete menus, original application interaction,
+or whole-page parity. The production NotificationsTab fixture separately
+checks actual menu selection, preferences writes, focus and Escape.
+
+Extracted source, SHA manifests, before/after captures and replay scripts:
+output/resume-hi-20261208/ui-pages/source-controls/
+output/resume-hi-20261208/ui-pages/corners/
+output/resume-hi-20261208/ui-pages/notification-browser-final/
+
+Other explicitly styled superellipse controls, complete settings pages,
+and the original application's OS permission transitions remain open.

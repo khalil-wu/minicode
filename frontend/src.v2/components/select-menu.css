@@ -152,6 +152,7 @@ html[data-reduced-motion="true"] .mc-select-trigger-loading {
   gap: 4px;
   padding: 0 12px;
   border-radius: 10px;
+  corner-shape: var(--codex-corner-shape, round);
   background: var(--menu-surface);
   font-size: var(--text-chrome);
   line-height: 18px;
@@ -181,7 +182,8 @@ html[data-reduced-motion="true"] .mc-select-trigger-loading {
 .mc-select-popover[data-settings-select="true"] {
   padding: 4px;
   border: 0;
-  border-radius: 16px;
+  border-radius: var(--radius-2xl);
+  corner-shape: var(--codex-corner-shape, round);
   background: var(--menu-surface);
   box-shadow: var(--menu-shadow);
   font-family: var(--font-ui);
@@ -314,7 +316,8 @@ html[data-reduced-motion="true"] .mc-select-trigger-loading {
   min-height: 0;
   gap: 6px;
   padding: 5px 8px;
-  border-radius: 12px;
+  border-radius: var(--radius-xl);
+  corner-shape: var(--codex-corner-shape, round);
   font-family: var(--font-ui);
   font-size: var(--text-chrome);
   line-height: calc(1.25 / .875);
@@ -327,11 +330,6 @@ html[data-reduced-motion="true"] .mc-select-trigger-loading {
 .mc-select-popover[data-settings-select="true"] .mc-select-check[data-visible="false"] { display: none; }
 .mc-select-popover[data-settings-select="true"] .mc-select-option:is(:hover, :focus-visible) .mc-select-check { opacity: 1; }
 
-@supports (corner-shape: superellipse(1.5)) {
-  .settings-select .mc-select-trigger { border-radius: 12.5px; corner-shape: superellipse(1.5); }
-  .mc-select-popover[data-settings-select="true"] { border-radius: 20px; corner-shape: superellipse(1.5); }
-  .mc-select-popover[data-settings-select="true"] .mc-select-option { border-radius: 15px; corner-shape: superellipse(1.5); }
-}
 @media (forced-colors: active) {
   .mc-select-popover[data-settings-select="true"] .mc-select-option { outline-offset: 2px; outline: 2px solid transparent; }
 }
