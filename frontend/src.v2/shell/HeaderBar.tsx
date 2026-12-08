@@ -41,6 +41,7 @@ import { useArchivedPreviewStore } from "../chat/archivedPreviewStore";
 import { useWorkbenchStatusStore } from "./workbenchStatusStore";
 import { isCodeWorkbenchPage, useCodeWorkbenchPage } from "./workbench-page";
 import { selectWorkbenchAppMode, SidebarModeMenu } from "./SidebarLeft";
+import { SourceNavigationButton, SourceNavigationChevronLeft } from "../components/SourceNavigationButton";
 
 interface HeaderBarProps {
   nativeTitlebar?: boolean;
@@ -262,9 +263,11 @@ export const HeaderBar = ({
   const effectiveLeadingWidth = nativeTitlebar && leadingWidth === LEFT_SIDEBAR_DEFAULT_WIDTH && readLS("minicode.layout.left-width") === null
     ? 232
     : leadingWidth;
+  const NavigationButton = isCodeChrome ? "button" : SourceNavigationButton;
+  const SidebarHeaderControl = isCodeChrome ? IconButton : SourceHeaderIconButton;
   const navGroupNode = !(nativeTitlebar && settingsOrModelsOpen) ? (
     <span className="mc-header-nav-group">
-      <button
+      <NavigationButton
         type="button"
         className="mc-titlebar-navigation"
         aria-label={tr("后退")}
@@ -277,8 +280,8 @@ export const HeaderBar = ({
           }
           navigatePageHistory(-1);
         }}
-      ><ChevronLeft size={16} /></button>
-      <button
+      >{isCodeChrome ? <ChevronLeft size={16} /> : <SourceNavigationChevronLeft size={16} />}</NavigationButton>
+      <NavigationButton
         type="button"
         className="mc-titlebar-navigation"
         aria-label={tr("前进")}
@@ -291,7 +294,7 @@ export const HeaderBar = ({
           }
           navigatePageHistory(1);
         }}
-      ><ChevronRight size={16} /></button>
+      ><ChevronRight size={16} /></NavigationButton>
     </span>
   ) : null;
 
@@ -301,7 +304,7 @@ export const HeaderBar = ({
     } as CSSProperties : undefined}>
       <div className="mc-header-start" style={nativeTitlebar && !nativeCodeChrome ? { minWidth: effectiveLeadingWidth } : undefined}>
         {leftPanelAvailable && !nativeCodeChrome && (
-          <IconButton
+          <SidebarHeaderControl
             label={leftPanelOpen
               ? tr("收起左侧栏")
               : hasUnreadSidebarActivity
@@ -317,12 +320,12 @@ export const HeaderBar = ({
               : hasUnreadSidebarActivity
                 ? <SidebarHiddenBadge size={16} />
                 : <SidebarHidden size={16} />}
-          </IconButton>
+          </SidebarHeaderControl>
         )}
         {nativeTitlebar && leftPanelAvailable && !leftPanelOpen && !isCodeChrome && (
-          <IconButton label={tr("新聊天")} onClick={() => window.dispatchEvent(new Event("new-conversation"))}>
+          <SourceHeaderIconButton label={tr("新聊天")} onClick={() => window.dispatchEvent(new Event("new-conversation"))}>
             <SquarePen />
-          </IconButton>
+          </SourceHeaderIconButton>
         )}
         {isCodeChrome && leftPanelControls === "workbench-code-explorer" && (
           <button
@@ -482,14 +485,14 @@ export const HeaderBar = ({
         {!isCodeChrome && nativeTitlebar && <>
           <div ref={chatActionsRef} className="mc-header-chat-actions" />
           <div ref={rightTabsRef} className="mc-header-right-tabs" />
-          {rightPanelAvailable && <IconButton
+          {rightPanelAvailable && <SourceHeaderIconButton
             label={rightPanelOpen ? tr("关闭右侧栏") : tr("打开右侧栏")}
             onClick={onToggleRightPanel}
             active={rightPanelOpen}
             ariaControls={rightPanelControls}
             expanded={rightPanelOpen}
             className="mc-header-right-toggle"
-          ><PanelRight /></IconButton>}
+          ><PanelRight /></SourceHeaderIconButton>}
         </>}
         {isDesktop() && isPopout && (
           <>
@@ -618,6 +621,24 @@ const IconButton = ({
   >
     {children}
   </button>
+);
+
+const SourceHeaderIconButton = ({
+  ariaControls, buttonRef, className = "", children, expanded, label, onClick, pressed, testId,
+}: Parameters<typeof IconButton>[0]) => (
+  <SourceNavigationButton
+    ref={buttonRef}
+    title={label}
+    aria-label={label}
+    aria-controls={ariaControls}
+    aria-expanded={expanded}
+    aria-pressed={pressed}
+    data-testid={testId}
+    className={`mc-header-icon-button ${className}`}
+    selected={false}
+    standalone
+    onClick={onClick}
+  >{children}</SourceNavigationButton>
 );
 
 const VscodeLayoutIcon = ({

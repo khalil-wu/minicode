@@ -6,6 +6,9 @@
   -webkit-app-region: no-drag;
 }
 
+/* mJEk.P gap-toolbar-action in native Electron start slot. */
+.mc-header-start > .mc-header-nav-group { gap: 8px; }
+
 .mc-header-layout-controls > .mc-header-icon-button {
   --mc-icon-button-size: 26px;
   --mc-icon-size: 16px;

@@ -1,0 +1,99 @@
+/* Installed Codex BiIz.sH / r7R5.$ / HJba.b, specialized to the secondary
+   ghost, md, icon-sm, uniform, pill navigation control. Source declarations
+   and control-group single-child rule: NOTICE.source-navigation-button. */
+#root .mc-source-navigation-button {
+  --navigation-button-text: color-mix(in oklab, var(--codex-base-ink) 50%, transparent);
+  --navigation-button-hover-text: var(--mc-source-navigation-text, var(--text-primary));
+  --navigation-button-hover-background: light-dark(color-mix(in oklab, var(--codex-base-ink) 5%, transparent), color-mix(in oklab, var(--codex-base-ink) 8%, transparent));
+  --navigation-button-active-background: light-dark(color-mix(in oklab, var(--navigation-button-hover-text) 12%, transparent), color-mix(in oklab, var(--navigation-button-hover-text) 16%, transparent));
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  min-height: 28px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  corner-shape: round;
+  background: transparent;
+  color: var(--navigation-button-text);
+  box-shadow: none;
+  outline: none;
+  gap: 4px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1;
+  transition: opacity .15s ease, color .15s ease;
+  user-select: none;
+  white-space: nowrap;
+  flex-shrink: 0;
+  display: inline-block;
+  position: relative;
+  cursor: var(--cursor-interaction, pointer);
+  -webkit-app-region: no-drag;
+}
+#root .mc-source-navigation-button[data-standalone] {
+  min-width: 32px;
+  min-height: 32px;
+  margin: -2px;
+}
+#root .mc-source-navigation-button::before,
+#root .mc-source-navigation-button::after {
+  border-radius: inherit;
+  corner-shape: inherit;
+  content: "";
+  transition: transform .15s ease;
+  display: block;
+  position: absolute;
+  inset: 0;
+}
+#root .mc-source-navigation-button::before {
+  background-color: var(--navigation-button-hover-background);
+  opacity: 0;
+  will-change: transform;
+}
+#root .mc-source-navigation-button::after { pointer-events: none; }
+#root .mc-source-navigation-button:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+#root .mc-source-navigation-button:focus-visible::after {
+  outline: 2px solid var(--codex-ring-secondary);
+  outline-offset: 0;
+  will-change: transform;
+}
+#root .mc-source-navigation-button[aria-expanded="true"]:not([data-suppress-active-style]) {
+  color: var(--navigation-button-hover-text);
+}
+#root .mc-source-navigation-button[aria-expanded="true"]:not([data-suppress-active-style])::before { opacity: .6; transform: scale(1); }
+#root .mc-source-navigation-button[data-selected],
+#root .mc-source-navigation-button:not(:disabled):hover { color: var(--navigation-button-hover-text); }
+#root .mc-source-navigation-button[data-selected]::before,
+#root .mc-source-navigation-button:not(:disabled):hover::before { opacity: 1; transform: scale(1); }
+#root .mc-source-navigation-button:not(:disabled):active::before {
+  background-color: var(--navigation-button-active-background);
+  opacity: 1;
+  transform: scale(var(--scale));
+}
+#root .mc-source-navigation-button:disabled {
+  color: var(--navigation-button-text);
+  cursor: not-allowed;
+  pointer-events: auto;
+  opacity: .4;
+}
+.mc-source-navigation-button-inner {
+  flex-direction: inherit;
+  justify-content: center;
+  align-items: center;
+  gap: inherit;
+  width: 100%;
+  height: 100%;
+  transition: opacity .15s .1s;
+  display: flex;
+  position: relative;
+}
+#root .mc-source-navigation-button-inner > :is(svg, span[aria-hidden="true"]) {
+  width: 16px;
+  height: 16px;
+}

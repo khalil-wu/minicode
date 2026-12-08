@@ -1,0 +1,33 @@
+Navigation button source provenance
+
+Installed Codex Desktop 26.1201.41126 (33981), read-only webview.asar.
+No license declaration was present in these extracted component factories.
+Original archive resources and their declarations remain unchanged.
+
+/webview/assets/async/455407.f743ead6c0.js: mJEk.O/P/_
+- Back/Forward → BiIz.sH; sidebar trigger → the same control, selected=false.
+- Header navigation group gap-toolbar-action is 8px in native Electron chrome.
+/webview/assets/async/820839.0718798f92.js: BiIz.x (export sH)
+- secondary, ghost, pill=true, size=md, iconSize=sm, uniform=true.
+- focus ring offset 0; before transition is transform only.
+/webview/assets/async/12568.8de7deb4e4.js: r7R5.$ → HJba.b
+- button/span, disabled and selected attributes, tabindex, original CSS states.
+/webview/assets/async/d1e3f924f5a0.css
+- group-lJOwIE single-child control: min-width/height use viewer-control-height,
+  margin=-.5*spacing. Native shell viewer-control-height is 32px.
+/webview/assets/async/1fb245946cf5.css
+- control-size-sm=28px, icon-size-sm=16px, pill=9999px at 16px root;
+  native navigation gap=8px, ghost background=5% light / 8% dark,
+  active=12% / 16% of the current text role, foreground tertiary=50%, secondary ring.
+- Ghost hover/expanded transform scale(1); default press scale is unset by the
+  source when pressable is absent. No invented press animation is added.
+
+/webview/assets/async/459469.1711fd54a4.js: eogi.V
+- Original chevron-left-md-light-16 SVG body, reached through mJEk.P/bVeK.z_d.
+  It is not a mirror of chevron-right-md-light-16.
+
+SourceNavigationButton specializes the production source branch used here;
+existing MiniCode event handlers and page-history consumers remain adapters.
+No loading, non-secondary colors, browser chrome, tooltips or other variants
+are claimed by this specialization. Evidence and source hashes are local:
+output/continue-parity-20261208-resume/header-current/
