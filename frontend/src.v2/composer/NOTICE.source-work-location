@@ -1,0 +1,64 @@
+WorkLocationMenu.tsx / WorkLocationMenu.css
+
+Original source: /Applications/ChatGPT.app/Contents/Resources/webview.asar,
+read-only installed desktop resource snapshot. Existing original declarations
+in extracted factories are retained in local output source evidence.
+
+Local-only entry/caller/consumer:
+djlF.oM -> arTB.pU -> djlF.oi -> MDxK.ep.
+MDxK.ep local selection -> iRaF.JR -> Uc3f.J/d + gBBC.av -> arTB.CL
+-> knz1.zp/IA -> CiLO.GY/tD/tj. The projectless source callback receives null;
+MiniCode keeps its existing projectless owner and draft on local selection.
+
+Original factory locations (byte offsets, SHA-256):
+ZgGf: /webview/assets/async/766965.5c9c8179e0.js [1080955,1129814)
+f87560381b18e6ac55ae7b22d33bcc815ae4e9260bbd4b91b43cb0bb7907c353
+zx49: /webview/assets/async/168550.ae03035faf.js [3040,4589)
+85f5e88178325e611d486f99d42c13a833b5e25a54a0c990d5fe5e9cfdbb3d69
+ACoE: /webview/assets/async/23127.ef7be505af.js [5358,9165)
+0aa5b1ab4ca70f26cb372744376bac88049ca320ef1656d99d39eef79983234f
+wsIu: /webview/assets/async/281320.58885ebbab.js [9018,9512)
+ec746ebd12432cbae76f149eea3552e6a45936c34af0ab4e759c6ee14293b3a1
+o7VA: /webview/assets/async/42289.fb536d7d08.js [96968,98166)
+443a787ad37392a8a4bca64568276e17ca228424ba12be345ff9daa0767507a7
+scu5: /webview/assets/async/766965.5c9c8179e0.js [1686121,1687025)
+8c3c329a4ed7756ebdc28b62ee54aff5f84db536327db9ffb3800e140fb97266
+uuyO: /webview/assets/async/766965.5c9c8179e0.js [1690896,1704767)
+5d7f57eedd9a79dc2e53b25c4ba6940634ab95066d12b15ae542d2fd23541d0e
+AWV5: /webview/assets/async/766965.5c9c8179e0.js [1681364,1686120)
+041c7eb7e4e16b1af110373702fb9dd7556f6c3297fa87ccf4600d0330a7e27c
+QEJB: /webview/assets/async/710843.f4148803f3.js [8455074,8460479)
+94100180dcf5a16dcf7eefd0bfa0e00f56bc76efd5cc5ba761ee88ac3927605c
+XDr4: /webview/assets/async/766965.5c9c8179e0.js [1709797,1714049)
+703264197ab1ba4e3a0e988e1ab64e6e5395b48b1848250337506fe2b2ee549c
+
+Original styles:
+/webview/assets/async/1fb245946cf5.css (native tokens/utilities)
+/webview/assets/async/d1e3f924f5a0.css (ZgGf menu item/section)
+/webview/assets/async/00b12c4db1d1.css (ComposerFooterDropdown)
+/webview/assets/async/32fbff798051.css (ComposerDropdownLabel)
+50e9829d35aa211a5d1cfe95e2712e9b3a2c30df74c2d4d12cab15c152fc92c3
+
+Exact Chinese locale mapping:
+/webview/assets/locales/keys.4b3fe023b4a1cd76.json.codex-gzip
+/webview/assets/locales/zh-CN.keys.4b3fe023b4a1cd76.568fc325f482a18b.json.codex-gzip
+18364 composer.newTask.location -> 位置
+18383 composer.newTask.thisComputer -> 此计算机
+18378 composer.newTask.searchLocations -> 搜索位置
+18376 composer.newTask.searchCloudPlaceholder -> 工作位置
+
+Port scope: supported local desktop, cowork new task, no project selected.
+Original local DOM, SVG artwork, search normalization, first/last item focus,
+input propagation/select-all, fixed five-row search space, row pointer
+focus preservation, source focus guards, nonmodal focus dismissal and
+row Tab/Shift+Tab/ArrowUp handling are ported. React 19 compiler output and the shared
+Radix dependency tree are adapted to the existing React 18 owner/portal.
+Workspace Local/Worktree/base-branch/include-uncommitted consumers remain
+on their existing chain. This entry does not establish remote/cloud owners.
+
+Evidence: output/resume-hi-20261208/ui-pages/work-location-source and
+work-location-components. Original factories, CSS, locale hashes and
+executed source/native-component replay retain fixture boundaries.
+Extracted original execution uses explicit account/host/onLocalSelected
+fixtures and seven-row feature flag=false. Its stylesheet fallback palette
+does not establish the complete original native/authenticated shell.

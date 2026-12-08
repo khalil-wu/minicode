@@ -10,6 +10,7 @@ import { PanelVisibilityContext } from "../shell/panelVisibility";
 import { MessageList } from "../chat/MessageList";
 import { useCodeSidebarStore } from "../shell/codeSidebarStore";
 import { ProjectScopePicker } from "./ProjectScopePicker";
+import { LanguageProvider } from "../i18n";
 vi.mock("../workspace/openWorkspaceFolder",()=>({activateWorkspaceFolder:vi.fn(async()=>"C:/selected"),openWorkspaceFolder:vi.fn()}));
 vi.mock("../desktop/runtime",async()=>({...await vi.importActual<typeof import("../desktop/runtime")>("../desktop/runtime"),isDesktop:vi.fn(()=>true)}));
 vi.mock("../protocol/api", async load => ({ ...await load<typeof import("../protocol/api")>(), fetchDraftModelSelection: vi.fn() }));
@@ -250,18 +251,126 @@ it("shows the native clear label tooltip only while the independent clear action
   expect(document.querySelector(".mc-tip-bubble")).toBeNull();
 });
 
-it("shows a read-only local cowork location before the project even when no project is selected", () => {
+it("opens the source local location menu before the project when a new cowork task is projectless", () => {
   useAppStore.setState({ appMode: "cowork", conversationId: null, workingDirectory: "" });
   const { container } = render(<ProjectScopePicker />);
   const location = container.querySelector(".composer-scope-location") as HTMLElement;
   expect(location.textContent).toBe("此计算机");
-  expect(location.getAttribute("role")).toBeNull();
-  expect(location.hasAttribute("tabindex")).toBe(false);
-  expect(location.hasAttribute("aria-haspopup")).toBe(false);
+  expect(location.tagName).toBe("BUTTON");
+  expect(location.getAttribute("aria-label")).toBe("位置");
+  expect(location.getAttribute("aria-haspopup")).toBe("menu");
+  expect(location.getAttribute("aria-expanded")).toBe("false");
   expect(location.nextElementSibling?.contains(screen.getByRole("button", { name: "选择项目" }))).toBe(true);
   expect(screen.queryByRole("button", { name: "不在项目中工作" })).toBeNull();
+  fireEvent.pointerDown(location, { button: 0, ctrlKey: false });
+  expect(screen.getByRole("menu").closest(".work-location-popper")?.parentElement).toBe(document.body);
+  expect(screen.getByRole("textbox", { name: "搜索位置" }).getAttribute("placeholder")).toBe("工作位置");
+  expect(screen.getByRole("menuitem", { name: "此计算机" })).toBeTruthy();
+  expect(location.getAttribute("aria-expanded")).toBe("true");
   fireEvent.click(screen.getByRole("button", { name: "选择项目" }));
+  expect(screen.queryByRole("menu")).toBeNull();
   expect(within(screen.getByRole("dialog")).getByRole("button", { name: "不在项目中工作" }).getAttribute("aria-pressed")).toBe("true");
+  fireEvent.pointerDown(location, { button: 0, ctrlKey: false });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("menu")).toBeTruthy();
+});
+
+it.each([
+  { locale: "zh-CN" as const, label: "位置", search: "搜索位置", local: "此计算机", match: "  此  " },
+  { locale: "en-US" as const, label: "Location", search: "Search locations", local: "This computer", match: "  THIS  " },
+])("preserves source location search and first/last item keyboard focus in $locale", ({ locale, label, search, local, match }) => {
+  useAppStore.setState({ appMode: "cowork", conversationId: null, workingDirectory: "" });
+  render(<LanguageProvider locale={locale}><ProjectScopePicker /></LanguageProvider>);
+  const location = screen.getByRole("button", { name: label });
+  fireEvent.pointerDown(location, { button: 0, ctrlKey: false });
+  const input = screen.getByRole("textbox", { name: search }) as HTMLInputElement;
+  expect(document.activeElement).toBe(input);
+  fireEvent.change(input, { target: { value: match } });
+  const row = screen.getByRole("menuitem", { name: local });
+  expect(row.closest(".work-location-section")?.getAttribute("data-search-space")).toBe("fixed");
+  fireEvent.pointerMove(row, { pointerType: "mouse" });
+  expect(document.activeElement).toBe(input);
+  fireEvent.keyDown(input, { key: "a", metaKey: true });
+  expect([input.selectionStart, input.selectionEnd]).toEqual([0, match.length]);
+  fireEvent.keyDown(input, { key: "ArrowUp" });
+  expect(document.activeElement).toBe(row);
+  fireEvent.keyDown(row, { key: "ArrowUp" });
+  expect(document.activeElement).toBe(input);
+  fireEvent.keyDown(input, { key: "ArrowDown" });
+  expect(fireEvent.keyDown(row, { key: "Tab" })).toBe(false);
+  expect(document.activeElement).toBe(row);
+  expect(fireEvent.keyDown(row, { key: "Tab", shiftKey: true })).toBe(false);
+  expect(document.activeElement).toBe(input);
+  fireEvent.keyDown(input, { key: "ArrowDown" });
+  fireEvent.keyDown(row, { key: "Escape" });
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.activeElement).toBe(location);
+  fireEvent.keyDown(location, { key: "ArrowDown" });
+  const reopened = screen.getByRole("textbox", { name: search });
+  expect((reopened as HTMLInputElement).value).toBe("");
+  fireEvent.change(reopened, { target: { value: "does-not-match" } });
+  expect(screen.queryByRole("menuitem")).toBeNull();
+  fireEvent.keyDown(reopened, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(reopened);
+  fireEvent.keyDown(reopened, { key: "Escape" });
+  fireEvent.pointerDown(location, { button: 0, ctrlKey: false });
+  fireEvent.keyDown(screen.getByRole("textbox", { name: search }), { key: "ArrowDown" });
+  fireEvent.keyDown(screen.getByRole("menuitem", { name: local }), { key: "Enter" });
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.activeElement).toBe(location);
+});
+
+it("dismisses source nonmodal location focus through its guards and releases them on close", () => {
+  useAppStore.setState({ appMode: "cowork", conversationId: null, workingDirectory: "" });
+  const { unmount } = render(<ProjectScopePicker />);
+  const location = screen.getByRole("button", { name: "位置" });
+  expect(document.querySelectorAll("[data-radix-focus-guard]")).toHaveLength(0);
+  fireEvent.pointerDown(location, { button: 0, ctrlKey: true });
+  expect(screen.queryByRole("menu")).toBeNull();
+  fireEvent.keyDown(location, { key: "Enter" });
+  const guards = document.querySelectorAll<HTMLSpanElement>("[data-radix-focus-guard]");
+  expect(guards).toHaveLength(2);
+  expect(guards[1].tabIndex).toBe(0);
+  act(() => { guards[1].focus(); });
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.querySelectorAll("[data-radix-focus-guard]")).toHaveLength(0);
+  expect(document.activeElement).toBe(document.body);
+  fireEvent.keyDown(location, { key: " " });
+  act(() => { location.focus(); });
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.activeElement).toBe(location);
+  fireEvent.keyDown(location, { key: "ArrowDown" });
+  expect(screen.getByRole("menu")).toBeTruthy();
+  unmount();
+  expect(document.querySelectorAll("[data-radix-focus-guard]")).toHaveLength(0);
+});
+
+it("keeps the same projectless draft owner through location open, search, cancel and local selection", () => {
+  useAppStore.setState({ appMode: "cowork", conversationId: null, workingDirectory: "" });
+  const draftId = originalStartDraft({ bindWorkspace: false, appMode: "cowork" });
+  const startDraft = vi.fn(() => "unexpected-location-owner"), create = vi.fn(async () => true);
+  useAppStore.setState({ draft: "Keep this location task", startConversationDraft: startDraft, createConversation: create });
+  const before = useAppStore.getState();
+  const { container } = render(<ProjectScopePicker />);
+  const location = screen.getByRole("button", { name: "位置" });
+  fireEvent.pointerDown(location, { button: 0, ctrlKey: false });
+  fireEvent.change(screen.getByRole("textbox", { name: "搜索位置" }), { target: { value: "计算机" } });
+  fireEvent.keyDown(screen.getByRole("textbox", { name: "搜索位置" }), { key: "Escape" });
+  fireEvent.pointerDown(location, { button: 0, ctrlKey: false });
+  fireEvent.pointerDown(container, { pointerType: "mouse" });
+  expect(screen.queryByRole("menu")).toBeNull();
+  fireEvent.pointerDown(location, { button: 0, ctrlKey: false });
+  fireEvent.click(screen.getByRole("menuitem", { name: "此计算机" }));
+  const after = useAppStore.getState();
+  expect(after.activeConversationDraftId).toBe(draftId);
+  expect(after).toMatchObject({ conversationId: null, workingDirectory: "", appMode: "cowork", draft: "Keep this location task" });
+  expect(after.conversationDrafts).toEqual(before.conversationDrafts);
+  expect(after.homeConversationDraftIds).toEqual(before.homeConversationDraftIds);
+  expect(after.recentWorkspaces).toEqual(before.recentWorkspaces);
+  expect(startDraft).not.toHaveBeenCalled();
+  expect(create).not.toHaveBeenCalled();
+  expect(activateWorkspaceFolder).not.toHaveBeenCalled();
+  expect(openWorkspaceFolder).not.toHaveBeenCalled();
 });
 
 it.each(["code", "cowork"] as const)("keeps the existing %s thread location branch separate from a new local cowork chat", appMode => {

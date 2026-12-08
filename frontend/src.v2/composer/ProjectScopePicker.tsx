@@ -1,4 +1,5 @@
 import { useI18n } from "../i18n";
+import { WorkLocationMenu } from "./WorkLocationMenu";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Check, Folder, FolderPlus, GitBranch, Laptop, LoaderCircle, Search, X } from "../lib/icons";
@@ -55,6 +56,7 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
   const draftId = useAppStore(state => state.activeConversationDraftId);
   const workspaceRoot = conversation?.executionCwd && !conversation.workspaceRoot && !conversation.worktreePath ? "" : workingDirectory;
   const [open, setOpen] = useState(false);
+  const [locationOpen, setLocationOpen] = useState(false);
   const [targetOpen, setTargetOpen] = useState(false);
   const [targetLoading, setTargetLoading] = useState(false);
   const [targetBusyStage, setTargetBusyStage] = useState<string | null>(null);
@@ -87,11 +89,11 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
   };
   useEffect(() => {
     if (!visible || variant !== "composer") return;
-    const openPicker = () => { setQuery(""); setOpen(true); };
+    const openPicker = () => { setLocationOpen(false); setQuery(""); setOpen(true); };
     window.addEventListener("composer:open-project-picker", openPicker);
     return () => window.removeEventListener("composer:open-project-picker", openPicker);
   }, [variant, visible]);
-  useEffect(() => { setOpen(false); setTargetOpen(false); setTargetError(""); }, [workspaceRoot, draftId, conversation?.id, visible]);
+  useEffect(() => { setOpen(false); setLocationOpen(false); setTargetOpen(false); setTargetError(""); }, [workspaceRoot, draftId, conversation?.id, visible]);
   useEffect(() => {
     if (!targetOpen || !visible || !workspaceRoot) return;
     setIncludeUncommitted(readSelectedIncludeUncommitted(workspaceRoot, draftId));
@@ -649,7 +651,12 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
   const canSwitchTarget = Boolean(workspaceRoot);
   const locationLabel = localCoworkHome ? tr("此计算机") : worktree ? tr("工作树") : tr("本地");
   const location = localDesktop && (localCoworkHome || workspaceRoot)
-    ? canSwitchTarget
+    ? localCoworkHome && !workspaceRoot
+      ? <WorkLocationMenu open={locationOpen && visible} onOpenChange={next => {
+        if (next) { setOpen(false); setTargetOpen(false); }
+        setLocationOpen(next);
+      }} onLocalSelected={() => setLocationOpen(false)} />
+      : canSwitchTarget
       ? (
         <button
           ref={targetTriggerRef}
@@ -684,7 +691,7 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
       }}>
       <button ref={trigger} type="button" className="composer-project-trigger" aria-label={tr("选择项目")} aria-describedby={selectedValueId}
         aria-expanded={open && visible} aria-controls={open && visible ? menuId : undefined} aria-haspopup="dialog" data-composer-navigation-target="workspace-project" title={workspaceRoot}
-        onClick={() => { setTargetOpen(false); setOpen(value => !value); setQuery(""); }}>
+        onClick={() => { setLocationOpen(false); setTargetOpen(false); setOpen(value => !value); setQuery(""); }}>
         <Folder size={16} className="composer-project-icon" data-clear-selector-icon="" aria-hidden="true" />
         <span id={selectedValueId} className="composer-project-label">{selectedLabel || tr("选择项目")}</span>
       </button>
