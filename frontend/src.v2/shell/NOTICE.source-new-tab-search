@@ -1,0 +1,25 @@
+New-tab address surface provenance
+
+Installed Codex Desktop 26.1201.41126 (33981), read-only:
+/Applications/ChatGPT.app/Contents/Resources/webview.asar.
+Original resource declarations remain in the extracted source files. The
+component factories and stylesheet have no separate license declaration.
+
+/webview/assets/async/379651.2ad30a6bab.js::zHJ3.K wraps the new-tab
+address field in j9wQ.O1, explicitly setting viewer-control-height to 3rem.
+j9wQ.O1 → qsTb.O1 → h1wm.O renders the capsule-uG_Zor and
+controlSurface-VUAmap surface. The capsule has 2px padding, no border width,
+and the existing viewer shadow. It does not add a focus-within blue halo.
+/webview/assets/async/729a7f9e70ed.css contains these original rules.
+
+ewg9.NativeWorkspaceNewTabPage → r3kG.H → RkoO._ → i0S6.Z owns the address
+input, focus, suggestions and navigation. Its input has outline-none and
+no input border. MiniCode retains its existing NewTabSearch focus handler,
+workspace search, tab ownership and browser navigation consumers. This
+change only removes the extra surface border and focus halo and preserves
+the explicit 3rem height; it does not port the full suggestion controller.
+
+Complete raw source, Unicode offsets, SHA256 manifests, the previously
+captured installed page and actual MiniCode screenshots are recorded in
+output/continue-parity-20261208-full/newtab-current/. Remaining suggestion,
+menu, shortcut, artifact and all-page pixel parity is not established.
