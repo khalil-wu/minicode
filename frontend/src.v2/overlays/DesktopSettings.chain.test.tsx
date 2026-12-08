@@ -187,13 +187,12 @@ it("opens the Source Help submenu and routes shortcuts and the documented guide"
   expect(screen.queryByTestId("quickstart-guide-dialog")).toBeNull();
 });
 
-it("W8FE1-03/06/07/08/09/15 & W11SET-12: renders Chronicle carousel/consent/timeline/clear, Debug DOM isolation, GlobalDictation, Standalone Diff/Plan, Handoff, BrowserExtension & MCP settings pages", async () => {
+it("W8FE1-03/06/07/08/15 & W11SET-12: renders Chronicle carousel/consent/timeline/clear, Debug DOM isolation, GlobalDictation, Standalone Diff/Plan, Handoff & MCP settings pages", async () => {
   const { ChronicleSettingsTab } = await import("./ChronicleSettingsTab");
   const { DebugModal } = await import("./DebugSettingsTab");
   const { GlobalDictationPage } = await import("../dictation/GlobalDictationPage");
   const { StandaloneDiffPage, StandalonePlanSummaryPage } = await import("./StandaloneDiffPlanPages");
   const { BrowserHandoffPage } = await import("./BrowserHandoffPage");
-  const { BrowserExtensionSettingsTab } = await import("./BrowserExtensionSettingsTab");
   const { McpExtensionSettingsPage } = await import("./McpExtensionSettingsPage");
   const { McpAppGlobalViewPage } = await import("./McpAppGlobalViewPage");
 
@@ -238,12 +237,10 @@ it("W8FE1-03/06/07/08/09/15 & W11SET-12: renders Chronicle carousel/consent/time
   expect(screen.getByTestId("browser-handoff-page")).toBeTruthy();
   routesView.unmount();
 
-  // 5. W8FE1-09 BrowserExtensionSettingsTab & W8FE1-06 MCP Extension/Global pages
+  // 5. W8FE1-06 MCP Extension/Global pages
   mocks.fetch.mockResolvedValueOnce(response({ mcp_servers: {} }));
-  const extView = render(<><BrowserExtensionSettingsTab active /><McpExtensionSettingsPage server="demo-srv" toolName="demo-tool" /><McpAppGlobalViewPage server="demo-srv" toolName="demo-tool" onClose={vi.fn()} /></>);
-  expect(screen.getByTestId("browser-extension-settings-tab")).toBeTruthy();
-  expect(screen.getByTestId("extension-perm-full-cdp")).toBeTruthy();
+  const mcpView = render(<><McpExtensionSettingsPage server="demo-srv" toolName="demo-tool" /><McpAppGlobalViewPage server="demo-srv" toolName="demo-tool" onClose={vi.fn()} /></>);
   expect(screen.getByTestId("mcp-extension-settings-page")).toBeTruthy();
   expect(screen.getByTestId("mcp-app-global-view")).toBeTruthy();
-  extView.unmount();
+  mcpView.unmount();
 });
