@@ -85,7 +85,8 @@ async def read(scope):
 
 
 def has_plugin_skill(scope):
-    return any(skill.name == f"{PLUGIN_ID}:control" for skill in scope.skills.list_metas())
+    return any(skill.name == "computer-use:control" and skill.plugin_id == PLUGIN_ID
+        for skill in scope.skills.list_metas())
 
 
 @pytest.mark.asyncio

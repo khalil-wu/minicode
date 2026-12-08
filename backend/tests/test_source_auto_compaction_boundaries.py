@@ -203,7 +203,8 @@ async def case_factory(tmp_path, monkeypatch):
             "wire_api": "responses", "proxy_mode": "direct"}},
             "features": {"token_budget": False, "async_compaction": {"enabled": async_enabled,
                 "model_async_compact_threshold_percent": 65}},
-            "model_providers": {"custom": {"capabilities": {"remote_compaction": "v2"}}},
+            "model_providers": {"custom": {"name": "Source compaction fixture",
+                "capabilities": {"remote_compaction": "v2"}}},
             "agent": {"code_mode_only": False, "stream_max_attempts": 0,
                 "stream_connection_retries_enabled": False}, **(options or {})}
         settings_file.write_text(json.dumps(raw), encoding="utf-8")
@@ -338,7 +339,8 @@ async def test_ordinary_trigger_uses_accepted_input_plus_output_and_inclusive_so
     ({"model_auto_compact_token_limit": 220_000}, {"auto_compact_token_limit": 210_000}, 220_000, FULL_LIMIT),
     ({"model_context_window": 1_000_000}, {}, AUTO_LIMIT, FULL_LIMIT),
     ({"model_context_window": 200_000}, {}, 180_000, 190_000),
-    ({}, {"context_window": 200_000, "max_context_window": 150_000}, 135_000, 142_500),
+    ({}, {"context_window": 200_000, "max_context_window": 150_000}, 180_000, 190_000),
+    ({"model_context_window": 200_000}, {"max_context_window": 150_000}, 135_000, 142_500),
     ({}, {"effective_context_window_percent": 80}, AUTO_LIMIT, 217_600),
 ])
 async def test_limits_follow_real_config_catalog_and_model_override_chain(case_factory, options, model_options, auto_limit, full_limit):

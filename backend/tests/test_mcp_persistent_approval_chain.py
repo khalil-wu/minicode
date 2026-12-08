@@ -66,7 +66,7 @@ async def test_actual_custom_config_producer_persists_raw_tool_mode_to_its_own_f
 
 @pytest.mark.asyncio
 async def test_plugin_manifest_producer_persists_its_raw_namespace_in_user_settings(tmp_path, monkeypatch):
-    from backend.plugins.manager import PluginManager
+    from backend.plugins.manager import PluginManager, PluginSnapshot
 
     plugin = tmp_path / "plugin"
     manifest_path = plugin / ".minicode-plugin" / "plugin.json"
@@ -79,9 +79,9 @@ async def test_plugin_manifest_producer_persists_its_raw_namespace_in_user_setti
         "mcp_servers": {"raw-server": {"tools": {"untouched": {"approval_mode": "prompt", "output_token_limit": 19}}}}}}}
     settings_path.write_text(json.dumps(before), encoding="utf-8")
     monkeypatch.setattr("backend.config_helpers.SETTINGS_FILE", settings_path)
-    monkeypatch.setattr(PluginManager, "snapshot", lambda self: SimpleNamespace(enabled_plugins=[{
-        "id": "fixture@catalog", "name": "source-plugin", "path": str(plugin), "manifest_paths": [str(manifest_path)],
-    }]))
+    monkeypatch.setattr(PluginManager, "snapshot", lambda self: PluginSnapshot({"plugins_enabled": True,
+        "plugins": [{"id": "fixture@catalog", "name": "source-plugin", "enabled": True,
+            "path": str(plugin), "manifest_paths": [str(manifest_path)]}]}))
     stack = SimpleNamespace(effective_config=lambda: json.loads(settings_path.read_text(encoding="utf-8")))
     manager = MCPServerManager(config_path=tmp_path / "absent-mcp.json", workspace_root=tmp_path)
     [config] = manager._load_plugin_configs(config_stack=stack)
