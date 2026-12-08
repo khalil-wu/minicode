@@ -114,7 +114,8 @@ async def test_native_request_failure_keeps_provider_error_details():
 @pytest.mark.asyncio
 async def test_provider_capability_selects_real_protocol(support, expected):
     config = AppConfig(llm=settings(native_compaction=True), config_layer_stack=ConfigLayerStack((
-        ConfigLayer(ConfigLayerSource(kind="user"), {"model_providers": {"custom": {"capabilities": {"remote_compaction": support}}}}),)))
+        ConfigLayer(ConfigLayerSource(kind="user"), {"model_providers": {"custom": {
+            "name": "Source custom", "capabilities": {"remote_compaction": support}}}}),)))
     adapter = create_session_llm(config)
     try:
         assert adapter.remote_compaction_v2 is expected
