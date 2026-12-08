@@ -63,9 +63,24 @@ describe("shared panel tab presentation", () => {
     view.unmount();
   });
 
+  it("reserves rename and measured action widths before sharing remaining space", async () => {
+    const tabs = items(["A", "B", "C"]);
+    const view = render(<PanelTabStrip scope="chat-a" tabs={tabs.map(tab => ({ ...tab, minWidth: tab.key === "A" ? 160 : 90 }))}
+      label="Panels" dragging={false} reducedMotion actions={() => <button>Add</button>} />);
+    await waitFor(() => expect(slot("A").style.width).toBe("160px"));
+    expect(slot("B").style.width).toBe("100px");
+    expect(slot("C").style.width).toBe("100px");
+    view.rerender(<PanelTabStrip scope="chat-a" tabs={tabs.map(tab => ({ ...tab, minWidth: tab.key === "A" ? 160 : tab.key === "B" ? 136 : 90 }))}
+      label="Panels" dragging={false} reducedMotion actions={() => <button>Add</button>} />);
+    await waitFor(() => expect(slot("B").style.width).toBe("136px"));
+    expect(slot("A").style.width).toBe("160px");
+    expect(slot("C").style.width).toBe("90px");
+    expect(track().style.width).toBe("386px");
+  });
+
   it("keeps a pending or rejected tab live and commits geometry only after that key disappears", async () => {
     const view = render(strip(["A", "B", "C"]));
-    await waitFor(() => expect(slot("A").style.width).toBe("124px"));
+    await waitFor(() => expect(slot("A").style.width).toBe("120px"));
     pressClose("B");
     view.rerender(strip(["A", "B", "C"], { active: "B" }));
     expect(locked()).toBe(true);
@@ -73,29 +88,56 @@ describe("shared panel tab presentation", () => {
     expect(slot("B").dataset.panelTabPresent).toBe("true");
     view.rerender(strip(["A", "C"]));
     await waitFor(() => expect(screen.queryByRole("tab", { name: "B" })).toBeNull());
-    expect(slot("A").style.width).toBe("124px");
-    expect(row().style.minWidth).toBe("372px");
+    expect(slot("A").style.width).toBe("120px");
+    expect(row().style.minWidth).toBe("360px");
     pressClose("C");
     view.rerender(strip(["A"]));
-    await waitFor(() => expect(slot("A").style.width).toBe("248px"));
+    await waitFor(() => expect(slot("A").style.width).toBe("240px"));
     expect(locked()).toBe(true);
     fireEvent.wheel(track());
-    await waitFor(() => expect(slot("A").style.width).toBe("320px"));
+    await waitFor(() => expect(slot("A").style.width).toBe("240px"));
+  });
+
+  it("closing a wider action tab preserves the ordinary tabs' width", async () => {
+    const renderTabs = (keys: string[]) => <PanelTabStrip scope="chat-a"
+      tabs={items(keys).map(tab => ({ ...tab, minWidth: tab.key === "B" ? 136 : 90 }))}
+      label="Panels" dragging={false} reducedMotion actions={() => <button>Add</button>} />;
+    const view = render(renderTabs(["A", "B", "C"]));
+    await waitFor(() => expect(slot("B").style.width).toBe("136px"));
+    expect(slot("A").style.width).toBe("112px");
+    pressClose("B");
+    expect(slot("A").style.width).toBe("112px");
+    expect(track().style.width).toBe("360px");
+    view.rerender(renderTabs(["A", "C"]));
+    await waitFor(() => expect(screen.queryByRole("tab", { name: "B" })).toBeNull());
+    expect(slot("A").style.width).toBe("112px");
+    expect(slot("C").style.width).toBe("112px");
+    expect(track().style.width).toBe("224px");
+    expect(row().style.minWidth).toBe("360px");
+  });
+
+  it("does not create a pointer close lock while another tab is being renamed", async () => {
+    const tabs = items(["A", "B"]);
+    tabs[0] = { ...tabs[0], minWidth: 160, render: () => <input data-inline-rename-input aria-label="Rename A" /> };
+    render(<PanelTabStrip scope="chat-a" tabs={tabs} label="Panels" dragging={false} reducedMotion actions={() => <button>Add</button>} />);
+    await waitFor(() => expect(slot("B").style.width).toBe("180px"));
+    pressClose("B");
+    expect(locked()).toBe(false);
   });
 
   it("retains scroll space while repeatedly closing the overflow tail", async () => {
-    scrollWidth = 744;
+    scrollWidth = 540;
     const view = render(strip(["A", "B", "C", "D", "E", "F"]));
-    await waitFor(() => expect(slot("A").style.width).toBe("124px"));
-    track().scrollLeft = 248;
+    await waitFor(() => expect(slot("A").style.width).toBe("90px"));
+    track().scrollLeft = 180;
     pressClose("F");
     view.rerender(strip(["A", "B", "C", "D", "E"]));
-    expect(row().style.paddingInlineStart).toBe("124px");
-    expect(row().style.minWidth).toBe("744px");
+    expect(row().style.paddingInlineStart).toBe("90px");
+    expect(row().style.minWidth).toBe("540px");
     pressClose("E");
     view.rerender(strip(["A", "B", "C", "D"]));
-    expect(row().style.paddingInlineStart).toBe("248px");
-    expect(slot("D").style.width).toBe("124px");
+    expect(row().style.paddingInlineStart).toBe("180px");
+    expect(slot("D").style.width).toBe("90px");
     fireEvent.wheel(track());
     expect(locked()).toBe(false);
     expect(row().style.paddingInlineStart).toBe("0px");
@@ -103,7 +145,7 @@ describe("shared panel tab presentation", () => {
 
   it("cancels delayed pointer leave on reentry, then unlocks after a complete 300ms leave", async () => {
     render(strip(["A", "B", "C"]));
-    await waitFor(() => expect(slot("A").style.width).toBe("124px"));
+    await waitFor(() => expect(slot("A").style.width).toBe("120px"));
     vi.useFakeTimers();
     try {
       pressClose("B");
@@ -121,7 +163,7 @@ describe("shared panel tab presentation", () => {
 
   it.each(["key", "wheel", "outside", "cancel", "native-blur", "resize", "drag", "opening", "scope"])("releases the pointer lock on %s", async kind => {
     const view = render(strip(["A", "B", "C"]));
-    await waitFor(() => expect(slot("A").style.width).toBe("124px"));
+    await waitFor(() => expect(slot("A").style.width).toBe("120px"));
     pressClose("B");
     expect(locked()).toBe(true);
     if (kind === "key") fireEvent.keyDown(document.body, { key: "ArrowLeft" });
@@ -152,7 +194,7 @@ describe("shared panel tab presentation", () => {
   it("preserves a close lock on ordinary tab presses but releases it for macOS Control-click", async () => {
     vi.spyOn(window.navigator, "platform", "get").mockReturnValue("MacIntel");
     render(strip(["A", "B", "C"]));
-    await waitFor(() => expect(slot("A").style.width).toBe("124px"));
+    await waitFor(() => expect(slot("A").style.width).toBe("120px"));
     pressClose("B");
     fireEvent.pointerDown(screen.getByRole("tab", { name: "A" }), { button: 0 });
     expect(locked()).toBe(true);
@@ -179,7 +221,7 @@ describe("shared panel tab presentation", () => {
     expect(locked()).toBe(false);
   });
 
-  it("AUDIT261204-W8VIS-08: keeps multi-tab floor >=124px with overflow, stretches single tab up to 320px, and collapses inactive close slot", async () => {
+  it("uses the native 90px floor and 240px cap for both single and multiple tabs", async () => {
     const { readFileSync } = await import("node:fs");
     const { resolve } = await import("node:path");
     const overflowSeen: boolean[] = [];
@@ -196,12 +238,12 @@ describe("shared panel tab presentation", () => {
         }}
       />,
     );
-    await waitFor(() => expect(slot("子智能体").style.width).toBe("320px"));
+    await waitFor(() => expect(slot("子智能体").style.width).toBe("240px"));
 
     view.rerender(
       <PanelTabStrip
         scope="vis-08"
-        tabs={items(["变更", "打开文件", "上下文", "子智能体"])}
+        tabs={items(["变更", "打开文件", "上下文", "子智能体", "浏览器"])}
         label="Panels"
         dragging={false}
         reducedMotion
@@ -211,11 +253,11 @@ describe("shared panel tab presentation", () => {
         }}
       />,
     );
-    await waitFor(() => expect(slot("上下文").style.width).toBe("124px"));
+    await waitFor(() => expect(slot("上下文").style.width).toBe("90px"));
     expect(overflowSeen.at(-1)).toBe(true);
 
     const shellCss = readFileSync(resolve(__dirname, "./shell.css"), "utf8");
-    expect(shellCss).toContain('.mc-sidebar-right-tab-frame[data-active="false"]:not(:hover):not(:focus-within)');
+    expect(shellCss).toContain('.mc-sidebar-right-tab-frame:has(.mc-sidebar-right-tab-close):is([data-active="true"], :hover, :focus-within)');
     expect(shellCss).toContain('html[data-reduced-motion="true"] .mc-sidebar-right-tab-close');
   });
 });

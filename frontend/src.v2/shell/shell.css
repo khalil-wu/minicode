@@ -1424,37 +1424,47 @@ html[data-theme="dark"] .mc-sidebar-right {
 .mc-sidebar-right-tabs:empty + .mc-sidebar-right-tab-actions { padding-inline-start: 4px; }
 .mc-sidebar-right-header > .mc-sidebar-right-actions:empty { display: none; }
 
-/* 标签内部：frame 是「按钮 + 关闭按钮」的容器，胶囊两侧留白由它负责；
-   ui-polish 只定义 frame 的高度/圆角/底色，不含任何内边距与内部布局，
-   缺了这层图标与文字会直接贴住胶囊边缘。 */
+/* Codex faua: the main button owns inset spacing; close is an absolute overlay. */
 .mc-sidebar-right-tab-frame {
-  display: inline-flex;
+  display: flex;
   flex: 0 0 auto;
   align-items: center;
-  gap: 2px;
-  padding-inline: 10px 6px;
+  padding: 0;
   min-width: 0;
-}
-
-/* 只有一个标签或未激活未悬停（折叠关闭按钮）时，两侧留白对称以释放标题宽度。 */
-.mc-sidebar-right-tab-frame:not(:has(.mc-sidebar-right-tab-close)),
-.mc-sidebar-right-tab-frame[data-active="false"]:not(:hover):not(:focus-within) {
-  padding-inline: 10px;
 }
 
 .mc-sidebar-right-tab {
-  display: inline-flex;
+  position: relative;
+  z-index: 10;
+  display: flex;
+  height: 100%;
+  flex: 1 1 0;
   align-items: center;
-  gap: 8px;
   min-width: 0;
-  padding: 0;
+  border: 0;
+  padding: 4px 10px;
+  border-radius: var(--radius-md-base);
+  background: transparent;
 }
 
+.mc-sidebar-right-tab-frame:has(.mc-sidebar-right-tab-close) > .mc-sidebar-right-tab { padding-inline-end: 7px; }
+.mc-panel-tab-content { display: flex; align-items: center; flex: 1 1 0; min-width: 0; gap: 8px; }
+.mc-sidebar-right-tab-frame:has(.mc-sidebar-right-tab-close):is([data-active="true"], :hover, :focus-within) .mc-panel-tab-content { padding-inline-end: 20px; }
+.mc-panel-tab-icon-content { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; }
+.mc-panel-tab-label-container { position: relative; flex: 1 1 0; min-width: 0; overflow: hidden; }
+.mc-panel-tab-label-container[data-has-icon="true"] { margin-inline-start: -4px; }
 .mc-sidebar-tab-label {
+  display: block;
+  width: 100%;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  padding-block: 4px;
   white-space: nowrap;
+  text-align: start;
+  text-box: trim-both cap alphabetic;
+}
+.mc-sidebar-tab-label[data-overflowing="true"],
+.mc-sidebar-right-tab-frame[data-active="false"]:not([data-has-trailing-actions]):not(:has(.mc-sidebar-tab-badge)):is(:hover, :focus-within) .mc-sidebar-tab-label {
+  mask-image: linear-gradient(to right, #000 calc(100% - 1rem), transparent);
 }
 
 .mc-sidebar-tab-badge {
@@ -1929,9 +1939,6 @@ html[data-reduced-motion="true"] .session-status-spinner {
 .mc-header-end > .mc-header-right-toggle[data-active="true"] { background: var(--codex-background-secondary-ghost-hover); }
 /* Selected panel toggle uses the full foreground, as in Codex light and dark titlebars. */
 .mc-header-end > .mc-header-right-toggle[data-active="true"] { color: var(--text-primary); }
-/* Codex titlebar tab: 16px icon and 4px before the label. */
-#root .mc-sidebar-right-tab { gap: 4px; }
-#root .mc-sidebar-right-tab > .mc-sidebar-tab-icon { width: 16px !important; height: 16px !important; }
 /* Thread titles carry an inline foreground; navigation rows still use the 80% mix. */
 #root .mc-sidebar-left .session-row-hover .mc-sidebar-marquee { color: var(--mc-sidebar-nav-text) !important; }
 /* Codex running indicator: default loading icon in the secondary foreground. */
@@ -1944,11 +1951,6 @@ html[data-reduced-motion="true"] .session-status-spinner {
 .mc-sidebar-activity-heading > .mc-sidebar-activity-options { --mc-icon-button-size: 24px; flex: none; }
 .mc-activity-options-section { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; padding: 0 2px 0 8px; color: var(--text-muted); font-size: var(--mc-font-caption, 12px); }
 .mc-activity-options-section > .mc-icon-button { --mc-icon-button-size: 24px; }
-/* Codex tab close sits at `end-1.75`: its centre is 15px from the tab's trailing edge. */
-#root .mc-sidebar-right-tab-frame[data-active="true"]:has(.mc-sidebar-right-tab-close),
-#root .mc-sidebar-right-tab-frame:hover:has(.mc-sidebar-right-tab-close),
-#root .mc-sidebar-right-tab-frame:focus-within:has(.mc-sidebar-right-tab-close) { padding-inline-end: 4px; }
-
 /* Header Git actions dropdown trigger (Cowork / conversation header) */
 .mc-header-git-actions-trigger {
   display: inline-flex;
@@ -2763,3 +2765,9 @@ html[data-reduced-motion="true"] .mc-sidebar-right-tab-close {
   border-top: 0;
   color: #cccccc;
 }
+
+/* Installed faua/wVUE: rename in place, without changing the tab owner. */
+.mc-sidebar-right-tab-frame > .mc-sidebar-right-tab[hidden] { display: none; }
+.mc-panel-tab-rename { position: relative; z-index: 10; display: flex; height: 100%; min-width: 0; flex: 1; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; color: var(--panel-tab-foreground); font-size: calc(13px * var(--app-text-scale)); -webkit-app-region: no-drag; }
+.mc-panel-tab-rename-input { box-sizing: border-box; height: 100%; width: 0; min-width: 0; flex: 1; border: 1px solid light-dark(color-mix(in oklab, #1a1c1f 12%, transparent), color-mix(in oklab, white 16%, transparent)); border-radius: 4px; background: transparent; padding: 0 6px; font: inherit; font-weight: 430; line-height: calc(1.25 / .875); color: inherit; outline: none; user-select: text; }
+.mc-panel-tab-rename-input:focus { border-color: light-dark(#0169cc, #0285ff); }

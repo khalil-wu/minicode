@@ -108,7 +108,8 @@ html[data-pointer-cursors] :is(body, #root) :where(button, a[href], [role="butto
     .chat-search-input,
     .voice-dictionary-entry input,
     .voice-shortcut-capture-input,
-    .automation-title
+    .automation-title,
+    .mc-panel-tab-rename-input
   ),
   select,
   textarea:not(.composer-textarea, .plugin-marketplace-fields textarea, .personalization-instructions-input, .automation-prompt)
@@ -153,7 +154,7 @@ html[data-pointer-cursors] :is(body, #root) :where(button, a[href], [role="butto
   border-radius: var(--mc-control-radius);
 }
 
-#root .mc-icon-button {
+#root .mc-icon-button:not(.mc-sidebar-right-tab-close) {
   border-radius: var(--radius-sm);
 }
 
@@ -455,39 +456,31 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   border-radius: 999px !important;
 }
 
+/* Installed Codex faua: 28px frame, rounded-lg wrapper and rounded-md background.
+   Use base radii: current native tabs do not apply the old global 1.25 corner scale. */
 .mc-sidebar-right-tab-frame {
   position: relative;
-  height: 28px !important;
-  padding-inline: 2px;
-  border-radius: 999px !important;
-  border-color: transparent !important;
-  background: transparent !important;
-  box-shadow: none !important;
+  height: 28px;
+  border: 0;
+  border-radius: var(--radius-lg-base);
+  background: transparent;
+  box-shadow: none;
+  user-select: none;
+  --panel-tab-foreground: light-dark(#1a1c1f, #dfdfdf);
+  --panel-tab-tertiary: light-dark(color-mix(in oklab, #1a1c1f 50%, transparent), color-mix(in oklab, white 50%, transparent));
+  --panel-tab-hover: light-dark(color-mix(in oklab, #1a1c1f 5%, transparent), color-mix(in oklab, white 8%, transparent));
 }
-
 .mc-sidebar-right-tab-frame::before {
   content: "";
   position: absolute;
   inset: 0;
-  border-radius: 999px;
+  z-index: 0;
+  border-radius: var(--radius-md-base);
   pointer-events: none;
   background: transparent;
 }
-
-.mc-sidebar-right-tab-frame > * {
-  position: relative;
-  z-index: 1;
-}
-
 .mc-sidebar-right-tab-frame:hover::before,
-.mc-sidebar-right-tab-frame[data-active="true"]::before {
-  background: rgba(255, 255, 255, 0.08);
-}
-
-[data-theme="light"] .mc-sidebar-right-tab-frame:hover::before,
-[data-theme="light"] .mc-sidebar-right-tab-frame[data-active="true"]::before {
-  background: rgba(26, 28, 31, 0.055);
-}
+.mc-sidebar-right-tab-frame[data-active="true"]::before { background: var(--panel-tab-hover); }
 
 /* Codex 26.1201 right-panel file & diff toolbar pill controls */
 .mc-sidebar-right .mc-file-browser-header {
@@ -544,96 +537,56 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   background: var(--surface-hover);
 }
 
-.mc-sidebar-browser-tab-host .mc-browser-tab[data-active="true"] {
-  border-color: transparent !important;
-  background: rgba(255, 255, 255, 0.08) !important;
-  box-shadow: none !important;
+/* faua text-sm in Electron: 13px / (1.25 / .875), system UI weight 430. */
+.mc-sidebar-right-tab-frame > .mc-sidebar-right-tab {
+  font-family: -apple-system, system-ui, "Segoe UI", sans-serif;
+  font-size: 13px;
+  font-weight: 430;
+  line-height: calc(1.25 / .875);
+  letter-spacing: normal;
+  color: var(--panel-tab-tertiary);
 }
-
-[data-theme="light"] .mc-sidebar-browser-tab-host .mc-browser-tab[data-active="true"] {
-  background: color-mix(in srgb, var(--text-primary) 5%, transparent) !important;
-  box-shadow: none !important;
-}
-
-.mc-sidebar-right-tab[aria-selected="false"],
-.mc-sidebar-browser-tab-host .mc-browser-tab[data-active="false"] > [role="tab"] {
-  color: color-mix(in srgb, var(--text-primary) 50%, transparent) !important;
-}
-
-.mc-sidebar-right-tab[aria-selected="true"],
-.mc-sidebar-browser-tab-host .mc-browser-tab[data-active="true"] > [role="tab"] {
-  color: var(--text-primary) !important;
-  font-weight: var(--fw-regular, 430);
-}
-
-.mc-sidebar-right [role="tab"] {
-  flex: 1 1 auto;
-  min-width: 0;
-  line-height: 1 !important;
-  letter-spacing: 0 !important;
-}
-
-.mc-sidebar-right [role="tab"],
-.mc-sidebar-tab-label {
-  font-size: var(--mc-font-secondary) !important;
-}
-
-.mc-sidebar-tab-icon {
-  width: 18px !important;
-  height: 18px !important;
+.mc-sidebar-right-tab-frame[data-active="true"] > .mc-sidebar-right-tab { color: var(--panel-tab-foreground); }
+.mc-sidebar-right-tab-frame > .mc-sidebar-right-tab:disabled { opacity: .5; }
+.mc-sidebar-right-tab-frame .mc-sidebar-tab-icon {
+  width: 16px !important;
+  height: 16px !important;
   line-height: 0;
+  color: inherit;
   transform: none !important;
   background: transparent !important;
 }
-
-.mc-sidebar-tab-icon > svg {
-  width: 16px !important;
-  height: 16px !important;
-}
-
-.mc-sidebar-tab-label {
-  display: inline-flex;
-  height: 18px;
+.mc-sidebar-right-tab-frame .mc-sidebar-tab-icon > svg { width: 16px !important; height: 16px !important; }
+.mc-sidebar-right-tab-frame .mc-sidebar-right-tab-close {
+  position: absolute;
+  inset-inline-end: 7px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 30;
+  display: flex;
   align-items: center;
-  line-height: 18px !important;
-  letter-spacing: 0 !important;
-}
-
-.mc-sidebar-right-tab-frame .mc-sidebar-right-tab-close,
-.mc-sidebar-right-tab-close {
-  position: relative;
-  z-index: 1;
+  justify-content: center;
   flex: 0 0 auto;
   --mc-icon-button-size: 20px;
   width: 20px;
   height: 20px;
   min-width: 20px;
   min-height: 20px;
-  padding: 0;
-  border-radius: 6px;
-  margin-right: 0;
-  color: var(--text-muted) !important;
-  pointer-events: auto;
-  transition: width var(--transition-fast), opacity var(--transition-fast);
-}
-
-.mc-sidebar-right-tab-frame[data-active="false"] .mc-sidebar-right-tab-close {
-  width: 0;
-  min-width: 0;
+  padding: 2px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md-base);
   margin: 0;
-  padding: 0;
-  overflow: hidden;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.mc-sidebar-right-tab-frame[data-active="false"]:hover .mc-sidebar-right-tab-close,
-.mc-sidebar-right-tab-frame[data-active="false"]:focus-within .mc-sidebar-right-tab-close {
-  width: 20px;
-  min-width: 20px;
-  opacity: 1;
+  background: transparent;
+  color: var(--panel-tab-tertiary);
   pointer-events: auto;
+  transition: none;
 }
+.mc-header-right-tabs .mc-sidebar-right-tab-close { border-radius: 9999px; }
+.mc-sidebar-right-tab-frame .mc-sidebar-right-tab-close:hover:not(:disabled) { background: var(--panel-tab-hover); color: var(--panel-tab-tertiary); }
+.mc-sidebar-right-tab-frame .mc-sidebar-right-tab-close > svg { width: 14px; height: 14px; }
+.mc-sidebar-right-tab-frame[data-active="false"] .mc-sidebar-right-tab-close { opacity: 0; pointer-events: none; }
+.mc-sidebar-right-tab-frame[data-active="false"]:is(:hover, :focus-within) .mc-sidebar-right-tab-close,
+.mc-sidebar-right-tab-frame .mc-sidebar-right-tab-close:focus-visible { opacity: 1; pointer-events: auto; }
 
 /* Conversation, process summary, and composer */
 

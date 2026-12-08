@@ -960,8 +960,8 @@ describe("SidebarRight activity", () => {
     content.style.width = "600.4px";
     actions.style.width = "34.2px";
     act(() => notifyTabResize());
-    expect(track.style.getPropertyValue("--sidebar-tab-width")).toBe("320px");
-    expect(track.style.getPropertyValue("--sidebar-tabs-width")).toBe("320px");
+    expect(track.style.getPropertyValue("--sidebar-tab-width")).toBe("240px");
+    expect(track.style.getPropertyValue("--sidebar-tabs-width")).toBe("240px");
 
     act(() => useAppStore.getState().setRightStackTab("browser"));
     await screen.findByRole("tab", { name: "浏览器" });
@@ -981,11 +981,11 @@ describe("SidebarRight activity", () => {
     fireEvent.change(terminalDraft, { target: { value: "Keep terminal input" } });
 
     content.style.width = "280.2px";
-    Object.defineProperty(track, "scrollWidth", { configurable: true, value: 372 });
+    Object.defineProperty(track, "scrollWidth", { configurable: true, value: 270 });
     Object.defineProperty(track, "clientWidth", { configurable: true, value: 246 });
     act(() => notifyTabResize());
-    expect(track.style.getPropertyValue("--sidebar-tab-width")).toBe("124px");
-    expect(track.style.getPropertyValue("--sidebar-tabs-width")).toBe("372px");
+    expect(track.style.getPropertyValue("--sidebar-tab-width")).toBe("90px");
+    expect(track.style.getPropertyValue("--sidebar-tabs-width")).toBe("270px");
     expect(track.dataset.animateWidth).toBe("false");
     const chooser = screen.getByRole("button", { name: "已打开的面板" });
     actions.style.width = "68.2px";
@@ -2520,6 +2520,33 @@ describe("SidebarRight diagnostics", () => {
     act(() => useAppStore.setState({ conversationId: "conv-tab-a", rightStackTab: "files" }));
     await waitFor(() => expect(screen.getByRole("tab", { name: "浏览器" })).toBeTruthy());
     expect(screen.getByRole("tab", { name: "打开文件" }).getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("renames in the tab, cancels Escape and IME, commits blur, and preserves the conversation owner", async () => {
+    useAppStore.setState({ conversationId: "rename-owner", rightPanelOpen: true, rightStackTab: "newtab" });
+    render(<SidebarRight />);
+    const tab = await screen.findByRole("tab", { name: "打开新标签页" });
+    fireEvent.doubleClick(tab);
+    const input = screen.getByRole("textbox", { name: "标签页标题" });
+    expect(document.activeElement).toBe(input);
+    fireEvent.change(input, { target: { value: "中文输入中" } });
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(screen.getByRole("textbox", { name: "标签页标题" })).toBe(input);
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "标签页标题" })).toBeNull();
+    expect(screen.getByRole("tab", { name: "打开新标签页" })).toBe(tab);
+    fireEvent.contextMenu(tab);
+    fireEvent.click(screen.getByRole("menuitem", { name: "重命名…" }));
+    const next = screen.getByRole("textbox", { name: "标签页标题" });
+    fireEvent.change(next, { target: { value: "  我的标签  " } });
+    fireEvent.blur(next);
+    expect(await screen.findByRole("tab", { name: "打开我的标签" })).toBe(tab);
+    expect(JSON.parse(localStorage.getItem("minicode:right-tab-titles:v1")!)["rename-owner"].newtab).toBe("我的标签");
+    fireEvent.doubleClick(tab);
+    fireEvent.change(screen.getByRole("textbox", { name: "标签页标题" }), { target: { value: "未提交" } });
+    act(() => useAppStore.setState({ conversationId: "different-owner" }));
+    expect(screen.queryByRole("textbox", { name: "标签页标题" })).toBeNull();
+    expect(JSON.parse(localStorage.getItem("minicode:right-tab-titles:v1")!)["rename-owner"].newtab).toBe("我的标签");
   });
 
   it("does not snap scroll back to the active tab on ResizeObserver callbacks when width has not shrunk", async () => {

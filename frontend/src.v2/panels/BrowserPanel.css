@@ -747,9 +747,6 @@ html[data-reduced-motion="true"] .mc-browser-find { animation: none; }
 .mc-browser-diagnostic-detail pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px; border-radius: 5px; background: var(--surface-soft); }
 .mc-browser-diagnostic-detail button { background: transparent; border: 0; color: var(--accent-primary); cursor: pointer; margin-right: 12px; }
 
-.mc-sidebar-browser-tab-host .mc-browser-tab { width: 100%; min-width: 0; max-width: none; border-radius: 10px; border-bottom: 1px solid transparent; margin: 0; }
-.mc-sidebar-browser-tab-host .mc-browser-tab[data-active="true"] { border-color: var(--border-subtle); }
-.mc-header-right-tabs .mc-sidebar-browser-tab-host .mc-browser-tab { border-radius: 8px; }
 .mc-header-right-tabs .mc-browser-tab span { font-size: var(--text-sm); }
 .mc-browser-new-tools { width: 100%; max-width: 768px; margin-inline: auto; display: flex; flex-direction: column; gap: 16px; text-align: left; }
 .mc-browser-new-tools > h3 { margin: 0; font-size: var(--text-sm); font-weight: var(--fw-medium); color: var(--text-primary); }
@@ -1094,3 +1091,13 @@ html[data-reduced-motion="true"] .mc-browser-find { animation: none; }
 .mc-browser-cua-pip-actions button { display: inline-flex; align-items: center; gap: 6px; width: 100%; padding: 6px 8px; border-radius: 7px; border: 1px solid var(--border-subtle); background: var(--surface-base); color: var(--text-primary); font-size: 12px; cursor: pointer; text-align: left; }
 .mc-browser-cua-pip-actions button[aria-checked="true"] { border-color: var(--accent-primary); color: var(--accent-primary); }
 .mc-browser-cua-pip-actions .mc-browser-cua-pip-primary { background: var(--accent-primary); border-color: var(--accent-primary); color: var(--text-on-accent); font-weight: 600; }
+
+/* faua trailingActions: controls remain in flow, with a 6px gap and 7px end inset. */
+.mc-browser-shared-tab[data-has-trailing-actions] { padding-inline-end: 7px; }
+.mc-browser-shared-tab[data-has-trailing-actions] > .mc-sidebar-right-tab { padding-inline-end: 0; }
+.mc-browser-shared-tab[data-has-trailing-actions] .mc-panel-tab-content { padding-inline-end: 0; }
+.mc-browser-shared-tab[data-has-trailing-actions] .mc-sidebar-right-tab-close { position: relative; inset: auto; transform: none; margin-inline-start: 0; opacity: 1; pointer-events: auto; }
+.mc-browser-shared-tab .mc-browser-tab-audio { position: relative; z-index: 10; display: flex; align-items: center; justify-content: center; width: 20px; height: 20px; flex: 0 0 auto; padding: 2px; border: 1px solid transparent; background: transparent; border-radius: var(--radius-md-base); color: var(--panel-tab-tertiary); }
+.mc-browser-shared-tab .mc-browser-tab-audio:hover { background: var(--panel-tab-hover); }
+
+.mc-panel-tab-actions { position: relative; z-index: 10; display: flex; flex-shrink: 0; align-items: center; gap: 6px; }

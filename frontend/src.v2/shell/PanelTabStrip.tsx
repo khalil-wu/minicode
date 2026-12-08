@@ -8,12 +8,13 @@ const ease = [1 / 3, 2 / 3, 2 / 3, 1] as const;
 const enter = { duration: 0.2, ease };
 const exit = { duration: 0.1, ease };
 const instant = { duration: 0 };
-const MIN_TAB_WIDTH = 124;
-const singleTabMaxWidth = (available: number | null) =>
-  available === null ? 280 : Math.max(MIN_TAB_WIDTH, Math.min(320, available));
+// Installed Codex webview 223015.1289ef1650.js, Jfd4: ordinary tab widths.
+// A single tab uses the same cap as every other tab, including tail-close redistribution.
+const MIN_TAB_WIDTH = 90;
+const MAX_TAB_WIDTH = 240;
 const MotionEnvironment = createContext({ reducedMotion: false, dragging: false });
 
-export type PanelTabItem = { key: string; active: boolean; className?: string; render: (disabled: boolean) => ReactNode };
+export type PanelTabItem = { key: string; active: boolean; minWidth?: number; className?: string; render: (disabled: boolean) => ReactNode };
 type CloseLock = {
   count: number; width: number; leadingSpace: number; scrollOffset: number; scrollWidth: number;
   stripWidth: number; scrollerExtraWidth: number;
@@ -67,9 +68,8 @@ export const PanelTabStrip = forwardRef<HTMLDivElement, {
   const changingScope = history.scope !== scope;
   if (tabs.length && lock?.pendingClose && !tabs.some(tab => tab.key === lock.pendingClose!.key)) {
     const tail = lock.pendingClose.wasLast && lock.leadingSpace + lock.pendingClose.width >= lock.scrollOffset;
-    const maxTabWidth = tabs.length === 1 ? singleTabMaxWidth(measurement.available) : 240;
     setLock({ ...lock, pendingClose: null, count: tail ? tabs.length : lock.count,
-      width: tail ? Math.min(maxTabWidth, (tabs.length * lock.width + lock.pendingClose.width + lock.leadingSpace - lock.scrollOffset) / tabs.length) : lock.width,
+      width: tail ? Math.min(MAX_TAB_WIDTH, (tabs.length * lock.width + lock.pendingClose.width + lock.leadingSpace - lock.scrollOffset) / tabs.length) : lock.width,
       leadingSpace: tail ? lock.scrollOffset : lock.leadingSpace + (lock.pendingClose.wasLast ? lock.pendingClose.width : 0) });
   }
   if (history.count !== tabs.length || changingScope) {
@@ -79,10 +79,18 @@ export const PanelTabStrip = forwardRef<HTMLDivElement, {
     if (opening || changingScope) setCompletedCount(tabs.length);
   }
   if (lock && (dragging || tabs.length === 0)) release();
-  const maxTabWidth = tabs.length === 1 ? singleTabMaxWidth(measurement.available) : 240;
-  const commonWidth = measurement.available === null ? maxTabWidth : Math.max(MIN_TAB_WIDTH, Math.min(maxTabWidth, measurement.available / Math.max(1, tabs.length)));
+  // Jfd4 distributes the remaining width after reserving enlarged rename/action tabs.
+  const minimumWidths = tabs.map(tab => Math.max(MIN_TAB_WIDTH, tab.minWidth ?? 0));
+  let remainingWidth = measurement.available ?? 0, remainingCount = tabs.length;
+  for (const minimum of minimumWidths.filter(value => value > MIN_TAB_WIDTH).sort((a, b) => b - a)) {
+    if (minimum > remainingWidth / remainingCount) { remainingWidth -= minimum; remainingCount -= 1; }
+  }
+  const commonWidth = measurement.available === null ? MAX_TAB_WIDTH : Math.max(MIN_TAB_WIDTH, Math.min(MAX_TAB_WIDTH, remainingWidth / Math.max(1, remainingCount)));
   const width = Math.max(MIN_TAB_WIDTH, lock?.width ?? commonWidth);
-  const scrollerWidth = Math.max(0, width * tabs.length + (lock?.leadingSpace ?? 0) + (lock?.scrollerExtraWidth ?? 0) - (lock?.scrollOffset ?? 0));
+  const widths = minimumWidths.map(minimum => Math.max(minimum, width));
+  const totalWidth = widths.reduce((sum, value) => sum + value, 0);
+  const minimumTotal = minimumWidths.reduce((sum, value) => sum + value, 0);
+  const scrollerWidth = Math.max(0, totalWidth + (lock?.leadingSpace ?? 0) + (lock?.scrollerExtraWidth ?? 0) - (lock?.scrollOffset ?? 0));
   const [layout, setLayout] = useState({ scope, available: measurement.available, width, scrollerWidth, count: tabs.length, animate: false });
   if (layout.scope !== scope || layout.available !== measurement.available || layout.width !== width || layout.scrollerWidth !== scrollerWidth || layout.count !== tabs.length) {
     setLayout({ scope, available: measurement.available, width, scrollerWidth, count: tabs.length,
@@ -109,7 +117,7 @@ export const PanelTabStrip = forwardRef<HTMLDivElement, {
       const available = total > 0 ? Math.round(total - parseFloat(style.width)) : null;
       const chooser = controls.querySelector<HTMLElement>("[data-panel-tab-overflow]");
       const chooserWidth = chooser ? parseFloat(getComputedStyle(chooser).width) + parseFloat(style.columnGap) : 0;
-      const overflow = available === null ? scroller.scrollWidth > scroller.clientWidth : tabs.length * MIN_TAB_WIDTH > available + chooserWidth;
+      const overflow = available === null ? scroller.scrollWidth > scroller.clientWidth : minimumTotal > available + chooserWidth;
       if (available !== measured.current.available || overflow !== measured.current.overflow) {
         measured.current = { available, overflow };
         setMeasurement(measured.current);
@@ -121,7 +129,7 @@ export const PanelTabStrip = forwardRef<HTMLDivElement, {
     const observer = new ResizeObserver(measure);
     observer.observe(container); observer.observe(controls); observer.observe(scroller);
     return () => observer.disconnect();
-  }, [scope, tabs.length, release]);
+  }, [scope, tabs.length, minimumTotal, release]);
 
   const locked = lock !== null;
   useEffect(() => {
@@ -158,10 +166,12 @@ export const PanelTabStrip = forwardRef<HTMLDivElement, {
   return <div ref={content} className="mc-sidebar-right-tab-content" onPointerCancel={release}
     onPointerDownCapture={event => {
       const target = event.target as Element;
+      if (target.closest("[data-inline-rename-input]")) { release(); return; }
       if (event.button === 0 && (actionBar.current!.contains(target)
         || !(event.ctrlKey && navigator.platform.startsWith("Mac")) && target.closest('[role="tab"]'))) return;
       const closeButton = target.closest<HTMLButtonElement>("[data-panel-tab-close]");
-      if (event.button !== 1 && (event.button !== 0 || !closeButton || closeButton.disabled)) { release(); return; }
+      if (content.current!.querySelector("[data-inline-rename-input]")
+        || event.button !== 1 && (event.button !== 0 || !closeButton || closeButton.disabled)) { release(); return; }
       const slot = target.closest<HTMLElement>('[data-panel-tab-present="true"]');
       const key = slot?.querySelector<HTMLElement>("[data-workspace-tab-key]")?.dataset.workspaceTabKey;
       const index = tabs.findIndex(tab => tab.key === key);
@@ -169,13 +179,18 @@ export const PanelTabStrip = forwardRef<HTMLDivElement, {
       const scroller = track.current!;
       const scrollOffset = Math.abs(scroller.scrollLeft);
       const snapshot = lock ?? (() => {
-        const currentWidth = parseFloat(getComputedStyle(slot).width);
+        // Jfd4 subtracts this tab's reserved action/rename width before locking
+        // the common width, and retains the other tabs' reserved space separately.
+        const currentWidth = parseFloat(getComputedStyle(slot).width) - Math.max(0, widths[index] - commonWidth);
+        if (history.opening && currentWidth < commonWidth - 1) return null;
         const leadingSpace = parseFloat(getComputedStyle(row.current!).paddingInlineStart);
+        const reservedWidth = totalWidth - tabs.length * commonWidth;
         return { count: tabs.length, width: currentWidth, leadingSpace, scrollWidth: scroller.scrollWidth,
           stripWidth: event.currentTarget.offsetWidth,
-          scrollerExtraWidth: Math.max(0, parseFloat(getComputedStyle(scroller).width) + scrollOffset - (tabs.length * currentWidth + leadingSpace)) };
+          scrollerExtraWidth: Math.max(0, parseFloat(getComputedStyle(scroller).width) + scrollOffset - (tabs.length * currentWidth + reservedWidth + leadingSpace)) };
       })();
-      setLock({ ...snapshot, scrollOffset, pendingClose: { key: tabs[index].key, wasLast: index === tabs.length - 1, width } });
+      if (!snapshot) return;
+      setLock({ ...snapshot, scrollOffset, pendingClose: { key: tabs[index].key, wasLast: index === tabs.length - 1, width: widths[index] } });
     }}>
     <motion.div ref={node => { track.current = node; if (typeof ref === "function") ref(node); else if (ref) ref.current = node; }}
       className="mc-sidebar-right-tabs" role="tablist" aria-label={label} layoutScroll initial={false}
@@ -190,7 +205,7 @@ export const PanelTabStrip = forwardRef<HTMLDivElement, {
         <MotionEnvironment.Provider value={{ reducedMotion, dragging }}>
         {tabs.length > 0 && <AnimatePresence key={scope} initial={false} custom={history.opening ? "opening" : undefined}
           onExitComplete={() => setCompletedCount(tabs.length)}>
-          {tabs.map(tab => <PanelTabSlot key={tab.key} tab={tab} width={width} animateLayout={animateLayout}
+          {tabs.map((tab, index) => <PanelTabSlot key={tab.key} tab={tab} width={widths[index]} animateLayout={animateLayout}
             animateWidth={animateWidth} animatePosition={!reducedMotion && dragging} transition={transition} />)}
         </AnimatePresence>}
         </MotionEnvironment.Provider>

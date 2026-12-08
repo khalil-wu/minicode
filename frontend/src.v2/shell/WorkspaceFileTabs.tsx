@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { X } from "../lib/icons";
+import { PanelTabCloseIcon, PanelTabContent } from "./PanelTabContent";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { useAppStore } from "../stores";
 import type { WorkspaceFileTab } from "../stores/types";
@@ -70,8 +70,8 @@ export function WorkspaceFileTabs({ pane, activeTabId }: { pane: "left" | "right
         event.preventDefault(); setMenu({ id: tab.id, x: event.clientX, y: event.clientY });
       }}>
         <button type="button" role="tab" aria-selected={tab.id === activeTabId} className="mc-sidebar-right-tab" onClick={() => useAppStore.getState().activateWorkspaceFileTab(tab.id)}>
-          <span className="mc-sidebar-tab-icon">{fileIcon(tab.path, { size: 16 })}</span><span className="mc-sidebar-tab-label">{tab.title}</span>
-        </button><button type="button" className="mc-sidebar-right-tab-close mc-icon-button mc-icon-button-compact" aria-label={t("关闭{v0}标签页", { v0: tab.title })} onClick={() => close([tab.id])}><X size={14} /></button>
+          <PanelTabContent icon={fileIcon(tab.path, { size: 16 })} title={tab.title} />
+        </button><button type="button" className="mc-sidebar-right-tab-close mc-icon-button mc-icon-button-compact" aria-label={t("关闭{v0}标签页", { v0: tab.title })} onClick={() => close([tab.id])}><PanelTabCloseIcon /></button>
       </div>)}
     </div>
     {menu && selected && <ContextMenu position={menu} ariaLabel={t("标签页操作")} onClose={() => setMenu(null)} items={workspaceFileTabMenuItems(selected, t, {

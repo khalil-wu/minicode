@@ -37,6 +37,7 @@ import { chatFileIcon } from "../lib/chat-file-icons";
 import { workspaceFileTabMenuItems } from "./WorkspaceFileTabs";
 import { ContextMenu } from "../components/ContextMenu";
 import { PanelTabStrip } from "./PanelTabStrip";
+import { PanelTabCloseIcon, PanelTabContent, PanelTabRename, type PanelTabRenameState } from "./PanelTabContent";
 import { setCodeMainChatVisible } from "./code-main-chat";
 import { pickFilesBrowserDirectory, reuseCodeExplorerForFiles, shouldReuseCodeExplorerForFiles } from "./code-files-navigation";
 import { getActiveComposerPromptInput } from "../composer/composer-prompt-input";
@@ -67,7 +68,7 @@ import {
   sideChatNeedsCloseConfirmation,
   sideChatTabKey,
 } from "../chat/openSideChat";
-import { showConfirm, showPrompt } from "../overlays/DialogService";
+import { showConfirm } from "../overlays/DialogService";
 import { openExternal } from "../desktop/runtime";
 import { copyText } from "../lib/clipboard";
 import type { SideChatThread } from "../stores/types";
@@ -312,6 +313,8 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
     });
   }, []);
   const [openedPanelAnchor, setOpenedPanelAnchor] = useState<HTMLButtonElement | null>(null);
+  const [renamingTab, setRenamingTab] = useState<{ scope: string; key: string; value: string } | null>(null);
+  const [tabActionWidths, setTabActionWidths] = useState<Record<string, number>>({});
   const [tabMenu, setTabMenu] = useState<{ key: string; x: number; y: number } | null>(null);
   const [pinnedTabKeysByScope, setPinnedTabKeysByScope] = useState<Record<string, string[]>>(() => {
     try {
@@ -395,6 +398,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
   useEffect(() => {
     setOpenedPanelAnchor(null);
     setTabMenu(null);
+    setRenamingTab(null);
     cancelTabFocus();
   }, [ownerVisible, conversationId, tabScopeKey]);
 
@@ -569,9 +573,26 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
     if (drag.element.hasPointerCapture(drag.pointerId)) drag.element.releasePointerCapture(drag.pointerId);
   };
   useEffect(() => () => finishTabDrag(), []);
+  const beginTabRename = (key: string) => {
+    const frame = orderedTabs.find(tab => tab.key === key);
+    if (!frame) return;
+    cancelTabFocus();
+    setRenamingTab({ scope: tabScopeKey, key, value: customTabTitlesByScope[tabScopeKey]?.[key] || frame.label });
+  };
+  const renameFor = (key: string): PanelTabRenameState | undefined => {
+    if (renamingTab?.scope !== tabScopeKey || renamingTab.key !== key) return undefined;
+    const scope = renamingTab.scope;
+    return { value: renamingTab.value, onFinish: () => setRenamingTab(null), onRename: value => {
+      if (tabScopeKeyRef.current !== scope || !tabFocusOwnerVisibleRef.current) return;
+      setCustomTabTitle(scope, key, value ?? "");
+      const frame = orderedTabs.find(tab => tab.key === key);
+      if (frame?.panel.id === "browser" && frame.nativeId && value) browserPanelRef.current?.rename?.(frame.nativeId, value);
+    } };
+  };
   const tabInteractions = (key: string): React.HTMLAttributes<HTMLDivElement> & { "data-workspace-tab-key": string } => ({
     "data-workspace-tab-key": key,
     style: { touchAction: "none" },
+    onDoubleClick: () => beginTabRename(key),
     onMouseDown: event => { cancelTabFocus(); if (event.button === 1) event.preventDefault(); },
     onAuxClick: event => { if (event.button === 1) { event.preventDefault(); event.stopPropagation(); void closeSharedTabs([key]); } },
     onContextMenu: event => { event.preventDefault(); event.stopPropagation(); setTabMenu({ key, x: event.clientX, y: event.clientY }); },
@@ -1338,14 +1359,15 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
             const isPinnedTab = (pinnedTabKeysByScope[tabScopeKey] ?? []).includes(key);
             const displayLabel = customTabTitlesByScope[tabScopeKey]?.[key] || label;
             return {
-            key, active: isTabActive,
+            key, active: isTabActive, minWidth: Math.max(renameFor(key) ? 160 : 90, 90 + (tabActionWidths[key] ?? 0)),
             className: isExternalNative ? t.id === "browser" ? "mc-sidebar-browser-tab-host" : "mc-terminal-tab-host" : undefined,
             render: disabled => isExternalNative ? t.id === "browser"
               ? <BrowserTab tab={browserTabs.find(tab => tab.id === nativeId)!} selected={activeTab === "browser" && Boolean(browserTabs.find(tab => tab.id === nativeId)?.active)}
-                  shared disabled={disabled} interactions={tabInteractions(key)} onActivate={() => browserPanelRef.current!.activate(nativeId!)} onClose={() => void closeSharedTabs([key])}
+                  shared disabled={disabled} titleOverride={displayLabel} rename={disabled ? undefined : renameFor(key)}
+                  onActionsWidthChange={width => setTabActionWidths(previous => previous[key] === width ? previous : { ...previous, [key]: width })} interactions={tabInteractions(key)} onActivate={() => browserPanelRef.current!.activate(nativeId!)} onClose={() => void closeSharedTabs([key])}
                   onToggleAudioMute={() => void browserPanelRef.current?.toggleMute?.(nativeId!)} />
               : <TerminalTab tab={terminalTabs.find(tab => tab.id === nativeId)!} selected={activeTab === "terminal" && Boolean(terminalTabs.find(tab => tab.id === nativeId)?.active)}
-                  disabled={disabled} tabIdPrefix="right-terminal-tab" panelId="right-panel-terminal" interactions={tabInteractions(key)}
+                  disabled={disabled} titleOverride={displayLabel} rename={disabled ? undefined : renameFor(key)} tabIdPrefix="right-terminal-tab" panelId="right-panel-terminal" interactions={tabInteractions(key)}
                   onActivate={() => { activateTab("terminal"); useAppStore.getState().setActiveTerminalSession(nativeId!); }} onClose={() => void closeSharedTabs([key])} />
               : (
               <div
@@ -1357,7 +1379,9 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
                 data-sidechat-id={isSideChatNative ? nativeId : undefined}
                 data-sidechat-unread={unreadCount > 0 ? "true" : undefined}
               >
+                {!disabled && renameFor(key) && <PanelTabRename icon={t.icon} rename={renameFor(key)!} label={isEn ? "Tab title" : "标签页标题"} />}
                 <button
+                  hidden={!disabled && Boolean(renameFor(key))}
                   type="button"
                   role="tab"
                   disabled={disabled}
@@ -1376,9 +1400,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
                   className="mc-sidebar-right-tab"
                 >
                   {isPinnedTab && <Pin size={11} aria-hidden="true" style={{ flexShrink: 0, opacity: 0.8 }} />}
-                  <span className="mc-sidebar-tab-icon">{t.icon}</span>
-                  <span className="mc-sidebar-tab-label">{displayLabel}</span>
-                  {tabBadge && (
+                  <PanelTabContent icon={t.icon} title={displayLabel} trailingContent={tabBadge && (
                     <span
                       className="mc-sidebar-tab-badge"
                       aria-label={unreadCount > 0 ? (isEn ? `${unreadCount} unread response` : `${unreadCount} 条未读回复`) : undefined}
@@ -1386,9 +1408,9 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
                     >
                       {tabBadge}
                     </span>
-                  )}
+                  )} />
                 </button>
-                {(
+                {!renameFor(key) && (
                   <button
                     type="button" data-panel-tab-close disabled={disabled}
                     title={tr("关闭{label}标签页", { label })}
@@ -1405,7 +1427,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
                     }}
                     className="mc-sidebar-right-tab-close mc-icon-button mc-icon-button-compact"
                   >
-                    <X size={14} />
+                    <PanelTabCloseIcon />
                   </button>
                 )}
               </div>
@@ -1580,27 +1602,12 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
         const isBrowserTab = frame.panel.id === "browser" && Boolean(frame.nativeId);
         const browserTabInfo = isBrowserTab ? browserPanelRef.current?.getTab?.(frame.nativeId!) : null;
         const isPinned = (pinnedTabKeysByScope[tabScopeKey] ?? []).includes(frame.key);
-        const currentTitle = customTabTitlesByScope[tabScopeKey]?.[frame.key] || browserTabInfo?.title || frame.label;
         const right = orderedTabs.slice(orderedTabs.indexOf(frame) + 1).map(tab => tab.key);
         const close = () => { void closeSharedTabs([frame.key]); };
         const closeOthers = () => { void closeSharedTabs(orderedTabs.filter(tab => tab.key !== frame.key).map(tab => tab.key)); };
         const closeRight = () => { void closeSharedTabs(right); };
         const closeAll = () => { void closeSharedTabs(orderedTabs.map(tab => tab.key), { closeAll: true }); };
-        const renameTab = () => {
-          void showPrompt({
-            title: isEn ? "Rename tab" : "重命名标签页",
-            message: isEn ? "Tab name" : "标签页名称",
-            defaultValue: currentTitle,
-            confirmLabel: tr("保存"),
-            allowEmpty: true,
-          }).then((nextName) => {
-            if (nextName === null) return;
-            setCustomTabTitle(tabScopeKey, frame.key, nextName);
-            if (isBrowserTab && frame.nativeId && nextName.trim()) {
-              browserPanelRef.current?.rename?.(frame.nativeId, nextName.trim());
-            }
-          });
-        };
+        const renameTab = () => beginTabRename(frame.key);
         const pinItem = {
           label: isPinned
             ? (isEn ? "Unpin from sidebar" : "从侧栏取消固定")
