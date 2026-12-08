@@ -16,6 +16,9 @@
 /backend/agent/code_mode_resources/**/LICENSE.openai-codex whitespace=cr-at-eol
 /backend/agent/codex_prompt_resources/compact-*.md -text whitespace=cr-at-eol
 
+# The native fallback catalog is copied verbatim from models-manager/models.json.
+/backend/llm/source_models_catalog.json -text whitespace=cr-at-eol
+
 # Preserve the upstream license wording and whitespace in generated notices.
 /backend/network/resources/**/THIRD_PARTY_NOTICES.txt whitespace=-blank-at-eol
 # The generated aggregate preserves upstream markup, headings, and indentation.
