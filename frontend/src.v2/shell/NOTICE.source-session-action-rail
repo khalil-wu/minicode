@@ -1,0 +1,36 @@
+Sidebar session action rail and title mask provenance
+
+Source: installed Codex Desktop 26.1201.41126 (33981), read-only webview.asar.
+No license declaration was present in the extracted component factories.
+Original application resources and their declarations remain unchanged.
+
+/webview/assets/async/134139.5b191c4331.js
+- cSic.S groups row actions in actionSlot-I6G5hs: absolute end-0 top-0
+  z-10 me-0.5 flex h-full items-center justify-end gap-1.5 pe-1.5.
+  Pointerless devices use static layout, automatic width and visible actions.
+- The preview action wrapper uses previewActions-emLIsc. The row records
+  data-preview-actions and --preview-action-count from the actual actions.
+
+/webview/assets/async/a1b5d19cc429.css
+- previewActions-emLIsc makes the action slot width max-content.
+- row-jglhIe switches the previewText-W_ldWq mask on row hover, keyboard
+  focus and visible preview actions. RTL changes its direction to left.
+- The original two-layer subtract mask and button-step/fade-end algebra
+  are transcribed in utilities.css. The source tokens are specialized at
+  the application's 16px root: control-size-4xs=20px, spacing=4px,
+  action gap=6px, trailing margin=2px and trailing padding=6px.
+
+SessionRow retains its existing reference/archive/pin/More handlers,
+ordering, native drag handle, disabled and renaming behavior. The count
+tracks those currently rendered actions, and the grouped rail no longer
+shrinks title layout on hover. This is a bounded layout correction.
+
+Source eqGZ action gates depend on product mode, host, pin availability,
+connection state and local editing permissions. Their full MiniCode
+mapping, the provenance of its reference entry, native hover-card hosting,
+title-aligned rails, and every status/theme variant remain unverified.
+This change does not claim full SessionRow or sidebar parity.
+
+Extracted source, hashes, source-rule rendering, production MiniCode
+click/keyboard/backend results and screenshots are kept locally under:
+output/continue-parity-20261208-full/ui/session/

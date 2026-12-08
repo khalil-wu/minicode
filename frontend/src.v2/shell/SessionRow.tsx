@@ -1,6 +1,6 @@
 import { useI18n } from "../i18n";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Ref } from "react";
+import type { CSSProperties, Ref } from "react";
 import { createPortal } from "react-dom";
 import type { DraggableAttributes } from "@dnd-kit/core";
 import { Archive, CircleAlert, Folder, GitBranch, Globe, Laptop, MessageCirclePlus, Mic, MoreHorizontal, RotateCcw } from "../lib/icons";
@@ -199,6 +199,10 @@ const SessionRowComponent = ({
   const hoverCardOpen = hoverCardPosition !== null;
   const presentationId = rowId || c.id;
   const menuId = `conversation-actions-${presentationId}`;
+  const showReferenceAction = !deleting && !renaming;
+  const showArchiveAction = !deleting;
+  const showPinAction = !deleting;
+  const previewActionCount = Number(showReferenceAction) + Number(showArchiveAction) + Number(showPinAction) + 1;
 
   const clearHoverTimers = useCallback(() => {
     if (openTimerRef.current !== null) {
@@ -497,6 +501,7 @@ const SessionRowComponent = ({
       data-active={active || undefined}
       data-unread={c.hasUnreadTurn && !active || undefined}
       data-menu-open={menuOpen || undefined}
+      data-preview-actions={menuOpen ? "visible" : "row-hover"}
       draggable={!isSortableRow && !renaming && !deleting ? true : undefined}
       onDragStart={!isSortableRow ? handleThreadDragStart : undefined}
       onPointerEnter={scheduleHoverOpen}
@@ -526,7 +531,8 @@ const SessionRowComponent = ({
         borderColor: "transparent",
         background: active ? "var(--surface-active)" : "transparent",
         opacity: c.archived || deleting ? 0.6 : 1,
-      }}
+        "--preview-action-count": previewActionCount,
+      } as CSSProperties}
     >
       {renaming ? (
         <div style={sessionMainButtonStyle}>
@@ -574,6 +580,7 @@ const SessionRowComponent = ({
         >
           <div style={{ flex: 1, minWidth: 0 }}>
             <SidebarMarqueeText key={c.title}
+              className="mc-session-preview-text"
               onDoubleClick={(e) => { e.stopPropagation(); onStartRename(c.id, c.title, presentationId); }}
               style={sessionTitleStyle}
             >
@@ -679,7 +686,8 @@ const SessionRowComponent = ({
           aria-label={tr("未读")}
         />
       )}
-      {!deleting && !renaming && (
+      <span className="mc-session-action-rail">
+      {showReferenceAction && (
         <span className="session-row-reference">
           <button
             type="button"
@@ -702,7 +710,7 @@ const SessionRowComponent = ({
           </button>
         </span>
       )}
-      {!deleting && <span className="session-row-archive">
+      {showArchiveAction && <span className="session-row-archive">
         <IconAction
           hasPopup={false}
           label={tr(c.archived ? "取消归档" : "归档")}
@@ -711,7 +719,7 @@ const SessionRowComponent = ({
           {c.archived ? <RotateCcw size={14} /> : <Archive size={14} />}
         </IconAction>
       </span>}
-      {!deleting && <span className="session-row-pin">
+      {showPinAction && <span className="session-row-pin">
         <IconAction hasPopup={false} label={tr(c.pinned ? "取消固定" : "固定")} onClick={event => { event.stopPropagation(); onPin(c.id, !c.pinned); }}>
           {threadMenuIcon(c.pinned ? "pin-row-filled" : "pin-row")}
         </IconAction>
@@ -727,6 +735,7 @@ const SessionRowComponent = ({
         >
           <MoreHorizontal size={14} />
         </IconAction>
+      </span>
       </span>
       {!deleting && menuOpen && (
         <ConversationMenu
