@@ -1,0 +1,40 @@
+Sidebar row action button provenance
+
+Source: installed Codex Desktop 26.1201.41126 (33981), read-only webview.asar.
+No license declaration was present in the extracted component factories.
+Original application resources and their declarations remain unchanged.
+
+/webview/assets/async/12568.8de7deb4e4.js
+- r7R5.$: button, inner span, disabled attributes, focus and sizing contract.
+- HJba.b: original children rendering used in the source fixture.
+/webview/assets/async/517449.4152d8357f.js
+- gBBY.q: icon actions use secondary/transparent/3xs/uniform/pill=false;
+  pointer-down and Enter/Space stop propagation to the row.
+/webview/assets/async/134139.5b191c4331.js
+- eqGZ.eM: More uses the same primitive with pill=false.
+- eqGZ.eK / eV: pin/archive/menu gates and action ordering.
+
+The applicable Button-bP61lc / ButtonInner-noLspW CSS is transcribed and
+specialized to the props above in shell.css. Source tokens at a 16px root:
+control-size-4xs=1.25rem, control-icon-size-xs=.875rem,
+control-radius-sm=.375rem. Transparent has no ::before fill; keyboard focus
+uses a 2px ring at -1px. This replaces the unrelated generic icon button
+style and removes stale mc-session-hover-action selectors with no TSX
+consumer, including the rule shrinking More to zero dimensions.
+
+/webview/assets/async/a2e330eb4ff4.css
+- Navigation-bibgtK: --color-text is the foreground at 80% opacity;
+  --color-text-secondary-ghost-hover resolves to that navigation text.
+  The standalone primitive uses full foreground. Both contexts are retained,
+  rather than borrowing MiniCode's unrelated 86% row-label token.
+
+MiniCode adapters retain existing pin/archive/menu/reference handlers and
+persistence. Action rail ownership, width/masking, reference entry and source
+product-mode/feature gates require separate parity work; this change does
+not claim that those are equivalent. Native tooltip/context-menu hosting and
+all theme variants also remain separate. Original source component rendered
+in an owned Electron window is not original application window interaction.
+
+Evidence, extracted factories/CSS with hashes, source geometry and actual
+MiniCode interactions are kept locally under:
+output/continue-parity-20261208-resume/shell-current/

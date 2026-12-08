@@ -35,15 +35,20 @@ export const IconAction = ({
     ref={buttonRef}
     type="button"
     onClick={onClick}
+    onPointerDown={event => event.stopPropagation()}
+    onKeyDown={event => {
+      if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+    }}
     title={label}
     aria-label={label}
     aria-haspopup={hasPopup ? "menu" : undefined}
     aria-expanded={expanded}
     aria-controls={controls}
     disabled={disabled}
-    className="btn-ghost mc-icon-button mc-icon-button-compact"
+    className="mc-sidebar-row-action"
+    data-disabled={disabled ? "" : undefined}
   >
-    {children}
+    <span className="mc-sidebar-row-action-inner">{children}</span>
   </button>
 );
 

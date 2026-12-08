@@ -684,18 +684,21 @@ const SessionRowComponent = ({
           <button
             type="button"
             data-testid="session-row-reference-handle"
-            className="btn-ghost mc-icon-button mc-icon-button-compact"
+            className="mc-sidebar-row-action"
             draggable
             title={isEn ? "Drag or click to reference chat in composer" : "拖拽或点击以在输入框中引用此会话"}
             aria-label={isEn ? `Reference ${c.title} in composer` : `在输入框中引用 ${c.title}`}
             onPointerDown={event => { event.stopPropagation(); }}
+            onKeyDown={event => {
+              if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+            }}
             onDragStart={handleThreadDragStart}
             onClick={event => {
               event.stopPropagation();
               handleAttachThreadReference();
             }}
           >
-            <MessageCirclePlus size={14} aria-hidden="true" />
+            <span className="mc-sidebar-row-action-inner"><MessageCirclePlus size={14} aria-hidden="true" /></span>
           </button>
         </span>
       )}
