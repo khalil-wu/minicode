@@ -295,7 +295,7 @@ class MCPToolProxy(BaseTool):
         effective_description = str(namespace_description or "")
         if self._agent_plugin:
             effective_description = effective_description.encode("utf-8")[:1000].decode("utf-8", errors="ignore")
-        namespace_search_description = effective_description.strip()
+        namespace_search_description = trim_source_whitespace(effective_description)
         self.model_namespace_description = namespace_search_description
         if not self.model_namespace_description and server_name == "codex_apps" and self._connector_name:
             self.model_namespace_description = f"Tools for working with {self._connector_name}."
@@ -377,7 +377,7 @@ class MCPToolProxy(BaseTool):
         properties = self._tool_def.input_schema.get("properties")
         parts = [self.name, self.model_tool_name, self._tool_def.name, self._server_name]
         parts.extend(part for part in (
-            (self._model_tool_title or "").strip(), trim_source_whitespace(self.description), self._connector_name or "",
+            trim_source_whitespace(self._model_tool_title or ""), trim_source_whitespace(self.description), self._connector_name or "",
             self._namespace_search_description,
         ) if part)
         parts.extend(value for name in self.plugin_display_names if (value := trim_source_whitespace(name)))

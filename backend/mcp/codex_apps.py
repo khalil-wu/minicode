@@ -59,7 +59,7 @@ def meta_string(meta: Mapping[str, Any], key: str) -> str | None:
     value = meta.get(key)
     if not isinstance(value, str):
         return None
-    return value.strip() or None
+    return trim_source_whitespace(value) or None
 
 
 def sanitize_name(name: str) -> str:
@@ -69,7 +69,7 @@ def sanitize_name(name: str) -> str:
 
 
 def normalize_codex_apps_tool_title(connector_name: str | None, value: str) -> str:
-    connector_name = connector_name.strip() if connector_name is not None else ""
+    connector_name = trim_source_whitespace(connector_name) if connector_name is not None else ""
     prefix = f"{connector_name}_"
     if connector_name and value.startswith(prefix) and len(value) > len(prefix):
         return value[len(prefix):]
@@ -80,8 +80,8 @@ def normalize_codex_apps_callable_name(tool_name: str, connector_id: str | None,
                                       connector_name: str | None) -> str:
     tool_name = sanitize_name(tool_name)
     for connector in (connector_name, connector_id):
-        if connector is not None and connector.strip():
-            prefix = sanitize_name(connector.strip())
+        if connector is not None:
+            prefix = sanitize_name(trim_source_whitespace(connector))
             if tool_name.startswith(prefix) and len(tool_name) > len(prefix):
                 return tool_name[len(prefix):]
     return tool_name

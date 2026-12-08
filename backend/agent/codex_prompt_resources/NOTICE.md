@@ -133,5 +133,10 @@ and protocol calls. Callable collision identities, prefix handling, trailing
 namespace delimiter hashing, concatenated-part uniqueness and 128-byte limits
 follow `codex-mcp/src/tools.rs`. The Responses name sanitizer also follows
 `codex-mcp/src/mcp/mod.rs`, including hyphen and empty-name behavior.
-Source test vectors and actual stdio-to-provider request chains cover this port;
-a Rust differential run of the pinned implementation remains unperformed.
+Metadata extraction, title normalization and search text use Rust Unicode
+White_Space, preserving U+001C through U+001F rather than Python's broader
+whitespace set. Source test vectors and actual stdio-to-provider request chains
+cover this port. The original name/title/namespace normalization functions and
+metadata string extractor have been compiled with minimal data carriers and
+compared directly; a differential run of the full source runtime remains
+unperformed.

@@ -100,12 +100,37 @@ def _apps_fixture():
     return definitions, expected
 
 
+def _apps_control_whitespace_fixture():
+    # Rust White_Space excludes these JSON string control characters. The
+    # original transport metadata remains the namespace collision identity.
+    connector = "\x1dconnector_gmail\x1f"
+    declarations = [
+        _definition("Gmail.Search", title="\x1cGmail\x1c_Search", meta={
+            "connector_id": connector, "connector_name": "\x1cGmail\x1c",
+            "connector_description": "\x1cControl description\x1f"}),
+        _definition("Gmail.Other", title="Gmail_Other", meta={
+            "connector_id": "connector_gmail", "connector_name": "Gmail",
+            "connector_description": "Normal description"}),
+        _definition("app_search", title="\x1c \x1f_Search", meta={
+            "connector_id": "controls-only", "connector_name": " \x1c \x1f "}),
+    ]
+    namespace = "codex_apps__gmail"
+    expected = {
+        ("Gmail.Search", connector): ("mcp__" + namespace + _hash(
+            "codex_apps", namespace, connector, "", "", namespace_only=True), "_search"),
+        ("Gmail.Other", "connector_gmail"): ("mcp__" + namespace + _hash(
+            "codex_apps", namespace, "connector_gmail", "", "", namespace_only=True), "_other"),
+        ("app_search", "controls-only"): ("mcp__codex_apps__app", "_search"),
+    }
+    return declarations, expected
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("dataset", ["apps", "ordinary"])
+@pytest.mark.parametrize("dataset", ["apps", "ordinary", "apps-controls"])
 @pytest.mark.parametrize("route", ["direct", "deferred", "code-mode"])
 async def test_callable_metadata_stdio_query_http_search_code_mode(tmp_path, isolated_plugins, dataset, route):
-    if dataset == "apps":
-        definitions, expected = _apps_fixture()
+    if dataset in {"apps", "apps-controls"}:
+        definitions, expected = (_apps_fixture() if dataset == "apps" else _apps_control_whitespace_fixture())
         server = "codex_apps"
     else:
         server = "music-studio"
@@ -153,11 +178,19 @@ async def test_callable_metadata_stdio_query_http_search_code_mode(tmp_path, iso
                     assert tool.model_namespace_description == "Source schema fixture"
                 else:
                     assert tool._model_meta == tool._tool_def.meta
-                    assert tool.approval_snapshot()["tool_title"] in {"Search", "Read"}
-                    assert tool.model_namespace_description == ("Mail connector" if tool._connector_id == "connector_gmail" else "Drive files")
-                expected_search = " ".join([tool.name, tool.model_tool_name, tool._tool_def.name, server,
+                    if dataset == "apps":
+                        assert tool.approval_snapshot()["tool_title"] in {"Search", "Read"}
+                        assert tool.model_namespace_description == ("Mail connector" if tool._connector_id == "connector_gmail" else "Drive files")
+                    else:
+                        assert tool.approval_snapshot()["tool_title"] == ("Other" if tool._tool_def.name == "Gmail.Other" else "Search")
+                        descriptions = {"Gmail.Search": "\x1cControl description\x1f", "Gmail.Other": "Normal description",
+                            "app_search": "Tools for working with \x1c \x1f."}
+                        assert tool.model_namespace_description == descriptions[tool._tool_def.name]
+                        assert tool._connector_name == {"Gmail.Search": "\x1cGmail\x1c", "Gmail.Other": "Gmail",
+                            "app_search": "\x1c \x1f"}[tool._tool_def.name]
+                expected_search = " ".join(part for part in [tool.name, tool.model_tool_name, tool._tool_def.name, server,
                     tool._model_tool_title, DESCRIPTION, *([tool._connector_name] if tool._connector_name else []),
-                    tool._namespace_search_description, "value"])
+                    tool._namespace_search_description, "value"] if part)
                 assert tool.search_hint == expected_search
                 assert _namespace_tools(loaded, tool.model_namespace)[tool.model_tool_name] == MODEL
                 schema = tool.model_schema().to_openai_tool()
