@@ -2732,7 +2732,9 @@ class ContextBuilder:
         has_native_context = any(native_compaction_windows(message) for message in self._history)
         prompt_parts = prompt_parts or self._build_prompt_parts(state, workspace_root)
         messages: list[LLMMessage] = []
-        system_content = prompt_parts.render_system()
+        # client.rs builds model.base_instructions only from the session base,
+        # including literal whitespace. Host context is an independent input.
+        system_content = prompt_parts.stable
         if self._extension_system_prompt_override is not None:
             system_content = self._extension_system_prompt_override
         plugin_instructions = self._build_plugin_instruction_fragments(state)
@@ -2746,6 +2748,8 @@ class ContextBuilder:
         # explicit tool results instead of an implicit per-turn injection.
 
         messages.append(LLMMessage(role="system", content=system_content))
+        if prompt_parts.context:
+            messages.append(LLMMessage(role="developer", content=prompt_parts.context))
         if prompt_parts.memory_context:
             from backend.memory.settings import MemoryVersion
             from backend.memory.text_utils import split_evidence_chunks

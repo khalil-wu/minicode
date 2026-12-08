@@ -230,7 +230,7 @@ class PromptParts:
                 s.content for s in sections
                 if s.layer == layer
                 and s.name not in {"project_guidelines", "conditional_rules", "skill_context", "memory_context", "permissions"}
-                and s.content.strip()
+                and (bool(s.content) if layer == "stable" else bool(s.content.strip()))
             )
 
         return cls(
