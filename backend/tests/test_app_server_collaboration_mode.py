@@ -239,7 +239,7 @@ async def test_turn_start_collaboration_mode_prompt_and_custom_developer_instruc
                         "developer_instructions": "CUSTOM_PLAN_MARKER: obey custom collaboration policy.",
                     },
                 },
-                "<collaboration_mode>\nCUSTOM_PLAN_MARKER: obey custom collaboration policy.\n</collaboration_mode>",
+                "<collaboration_mode>CUSTOM_PLAN_MARKER: obey custom collaboration policy.</collaboration_mode>",
             ),
             (
                 {
@@ -250,7 +250,7 @@ async def test_turn_start_collaboration_mode_prompt_and_custom_developer_instruc
                         "developer_instructions": "CUSTOM_DEFAULT_MARKER: terse answers only.",
                     },
                 },
-                "<collaboration_mode>\nCUSTOM_DEFAULT_MARKER: terse answers only.\n</collaboration_mode>",
+                "<collaboration_mode>CUSTOM_DEFAULT_MARKER: terse answers only.</collaboration_mode>",
             ),
             (
                 {

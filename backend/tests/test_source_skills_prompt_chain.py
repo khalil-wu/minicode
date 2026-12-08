@@ -192,7 +192,7 @@ def test_source_model_snapshot_controls_main_prompt_and_empty_collaboration_mode
     builder._tool_execution_context = ctx
     state = AgentState(user_message="test", prompt_context={"collaboration_mode": "plan"})
     assert builder._build_prompt_parts(state, tmp_path).stable == "Captured model instructions"
-    assert builder._build_collaboration_mode_block(state) == "<collaboration_mode>\n\n</collaboration_mode>"
+    assert builder._build_collaboration_mode_block(state) == "<collaboration_mode></collaboration_mode>"
     state.prompt_context["collaboration_mode"] = "default"
     assert "Captured default mode" in builder._build_collaboration_mode_block(state)
 

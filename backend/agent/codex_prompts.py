@@ -90,7 +90,9 @@ def codex_collaboration_mode(
         text = _COLLABORATION_MODES[mode]
     if not update_plan_enabled and not is_custom_developer_instructions:
         text = _without_update_plan_instructions(text)
-    return f"<collaboration_mode>\n{text}\n</collaboration_mode>"
+    # Native ContextualFragment::render concatenates markers and the body
+    # directly (codex-rs/context-fragments/src/fragment.rs:94-106).
+    return f"<collaboration_mode>{text}</collaboration_mode>"
 
 
 def codex_multi_agent_mode(model_slug: str, proactive: bool, *, model_messages=None, options=None) -> str:

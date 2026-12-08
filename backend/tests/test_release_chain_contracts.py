@@ -97,7 +97,7 @@ def test_child_role_matches_its_model_visible_execution_mode(role, instruction_r
     if role == 'plan':
         assert ContextBuilder._build_agent_mode_block(state) == ''
         assert state.prompt_context['collaboration_mode'] == 'plan'
-        assert builder._build_collaboration_mode_block(state).startswith('<collaboration_mode>\n')
+        assert builder._build_collaboration_mode_block(state).startswith('<collaboration_mode>')
         assert '# Plan Mode' in builder._build_collaboration_mode_block(state)
     else:
         assert f'mode: {role}' in ContextBuilder._build_agent_mode_block(state)
