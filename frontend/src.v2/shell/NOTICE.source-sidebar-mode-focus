@@ -1,0 +1,30 @@
+Sidebar mode selection focus provenance
+
+Source: installed Codex Desktop 26.1201.41126 (33981), read-only
+/Applications/ChatGPT.app/Contents/Resources/webview.asar.
+Original resource declarations remain unchanged. No license declaration
+was present in the extracted component factory.
+
+/webview/assets/async/938697.dc954367ad.js::gxri.d2 uses a
+pointer-selection ref, resets it in
+onContentKeyDownCapture, and defers pointer navigation until
+onCloseAutoFocus while preventing pointer focus restoration. Keyboard
+selection keeps close auto-focus enabled. ZgGf.Ab supplies the original
+menu lifecycle through the original popover/menu components.
+
+MiniCode retains its existing mode, draft, layout and navigation owners.
+Its keyboard selection flushes the menu close and destination render
+before restoring focus, because HeaderBar switches button components
+when entering Code. If the original sidebar trigger becomes hidden,
+focus goes to the mounted header sidebar control. The native Code
+header has a separate primary-sidebar control; its mode-menu trigger
+is not used as a substitute. Pointer destination focus remains owned
+by the existing navigation callback.
+
+Extracted source, hashes, original call-chain explanation, unchanged
+regression suites and actual isolated Electron keyboard screenshots:
+output/continue-parity-20261208-full/ui/mode-focus/
+
+This fixes focus retirement only. It does not claim complete brand/menu
+pixel parity or equate MiniCode's editor mode with all original product
+mode capabilities.

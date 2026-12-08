@@ -218,7 +218,11 @@ export const SidebarLeft = ({
       {isOpen && !skillsMarketplaceOpen && modeMenu && <SidebarModeMenu position={modeMenu} mode={appMode === "code" ? "code" : "cowork"} onClose={() => setModeMenu(null)} onRestoreFocus={() => {
         const stillOpen = embedded || useAppStore.getState().leftSidebarWidth > 0;
         if (stillOpen) modeTrigger.current?.focus();
-        else document.querySelector<HTMLButtonElement>(".mc-header-start button")?.focus();
+        else {
+          const toggle = document.querySelector<HTMLButtonElement>(".mc-header-start button:not([aria-haspopup])")
+            ?? document.querySelector<HTMLButtonElement>('.mc-header [data-testid="header-layout-primary-sidebar"]');
+          toggle?.focus();
+        }
       }} onSelect={mode => navigate(() => selectWorkbenchAppMode(mode))} />}
       {!embedded && <LeftSidebarResizeHandle {...resizeHandleProps} insetIndicator={withGlobalRail && !skillsMarketplaceOpen} />}
 
@@ -270,7 +274,7 @@ export function SidebarModeMenu({ position, mode, onClose, onRestoreFocus, onSel
     {(["cowork", "code"] as const).map(item => <button key={item} type="button" role="menuitem" aria-label={item === "cowork" ? "MiniCode" : "Code"} aria-current={mode === item ? "true" : undefined}
       onPointerDown={() => { pointerSelection.current = true; }} onClick={() => {
         if (pointerSelection.current) { flushSync(onClose); onSelect(item); }
-        else { onClose(); onSelect(item); onRestoreFocus(); }
+        else { flushSync(() => { onClose(); onSelect(item); }); onRestoreFocus(); }
       }}>
       {item === "cowork" ? <Sparkles size={16} aria-hidden="true" /> : <Code2 size={16} aria-hidden="true" />}
       <span><span>{item === "cowork" ? "MiniCode" : "Code"}</span><small>{item === "cowork" ? tr("创建、学习和探索") : tr("构建、调试和发布")}</small></span>
