@@ -147,6 +147,11 @@ function inspectExecPolicyPackagingStatus({
 
 module.exports = async context => {
   verifyPackagedRuntimeClosure();
+  const { Arch: AppServerArch } = require("builder-util");
+  const { hostTarget, validateRuntime } = require("./prepare-app-server-runtime");
+  const appServerArch = typeof context.arch === "string" ? context.arch : AppServerArch[context.arch];
+  const appServerTarget = hostTarget(context.electronPlatformName, appServerArch);
+  validateRuntime(path.resolve(__dirname, "../native-app-server-runtime", appServerTarget), appServerTarget);
   if (context.electronPlatformName === "darwin") {
     const { Arch } = require("builder-util");
     const targetArch = resolveMacTargetArch(context.arch, Arch);

@@ -1,0 +1,21 @@
+{
+  "version": "0.174.0-alpha.17",
+  "sourceGitRevision": null,
+  "referenceBuild": {
+    "appArchiveSha256": "05840a4e07133d80d22cb1653841c1679c903090bd230d0f59f523f0be1541ce",
+    "packageSha256": "8e6519a7bccef763bf62b29e44354f3846048b74e59e8f51405fbb3a09d679ec"
+  },
+  "targets": {
+    "aarch64-apple-darwin": {
+      "binary": "CodexCLI.app/Contents/MacOS/codex",
+      "sha256": "fc619f029971ada5ad68194b4fef0155f84d08d24378d8e07fde30ebf240ca30",
+      "referencePath": "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+      "bundle": "CodexCLI.app",
+      "packageManifest": "codex-package.json",
+      "bundleFiles": {
+        "Contents/Info.plist": "c40b0e6b87b94ef5a232ab8312678c5db2156428f57c3f3d6c32525373be7f59",
+        "Contents/_CodeSignature/CodeResources": "a768efff8337bb3aa892c1ae2527cca49ef878abdba59ad6674e685ab3c4a288"
+      }
+    }
+  }
+}

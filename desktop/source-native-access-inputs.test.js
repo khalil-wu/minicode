@@ -1,0 +1,34 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { createDesktopAccessInputs } = require("./source-desktop-access-inputs");
+const { validateRuntime, hostTarget } = require("./scripts/prepare-app-server-runtime");
+
+test("prepared captured native app-server runs the source initialize and account-input chain in an empty isolated file auth store", async t => {
+  const binary = validateRuntime(path.join(__dirname, "native-app-server-runtime", hostTarget()));
+  const testAuthHome = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-source-native-auth-"));
+  fs.writeFileSync(path.join(testAuthHome, "config.toml"), 'cli_auth_credentials_store = "file"\n[analytics]\nenabled = false\n');
+  const { OPENAI_API_KEY: ignoredOpenaiKey, CODEX_API_KEY: ignoredCodexKey, CODEX_AUTH_TOKEN: ignoredToken, ...childEnv } = process.env;
+  const network = [];
+  const service = createDesktopAccessInputs({ executablePath: binary, cwd: testAuthHome, env: { ...childEnv, CODEX_HOME: testAuthHome }, version: require("./package.json").version, applicationNetwork: { assertAllowed: url => network.push(url), fetch: async () => { throw new Error("Signed-out source native fixture must not dispatch network"); } } });
+  t.after(async () => { await service.dispose(); fs.rmSync(testAuthHome, { recursive: true, force: true }); });
+  await service.connection.ensureReady();
+  assert.equal(service.connection.getConnectionState(), "connected");
+  const status = await service.connection.requestAuthStatus(false, true);
+  assert.equal(status.authMethod, null); assert.equal(status.authToken, null);
+  assert.equal(await service.connection.getAuthToken({ refreshToken: false }), null);
+  assert.equal(await service.connection.getRequestAuthenticatedPrincipal(), null);
+  assert.deepEqual(await service.inputs.readLocalChatGptAuth(), { status: "ready", data: null });
+  assert.deepEqual(await service.inputs.readAccountInfo(), { status: "unavailable", reason: "identity" });
+  assert.deepEqual(await service.inputs.readAccounts("en-US"), { status: "unavailable", reason: "identity" });
+  assert.equal(await service.inputs.publishChatGptRequestProfile({ accountId: "not-synthesized", userId: "not-synthesized", profile: { kind: "chatgpt-browser", deviceId: "fixture-device", language: "en" } }), false);
+  assert.deepEqual(network, []);
+  assert.equal(fs.existsSync(path.join(testAuthHome, "auth.json")), false);
+  await service.dispose();
+  assert.deepEqual(service.transport.lastExit, { code: 0, signal: null });
+  assert.equal(service.transport.pending.size, 0);
+  assert.deepEqual(await service.inputs.readLocalChatGptAuth(), { status: "unavailable", reason: "retired" });
+});

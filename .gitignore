@@ -205,6 +205,7 @@ data/worktree-snapshots/
 /docs/validation-*.md
 desktop/dictation-runtime/
 desktop/appshot-runtime/
+/desktop/native-app-server-runtime/
 
 # Local workstation and review files
 .DS_Store

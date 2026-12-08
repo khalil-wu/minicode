@@ -19,6 +19,7 @@ const systemFonts = require("./system-fonts");
 const { countFolderFiles } = require("./folder-file-count");
 const { parseOriginPattern } = require("./browser-use-permissions");
 const { normalizeRemoteOrLocalFilePath, parseSafeHttpUrl } = require("./deep-link");
+const { registerAccessInputsIpc } = require("./source-desktop-access-inputs");
 
 const {
   isHttpUrl,
@@ -45,6 +46,7 @@ const {
 // ---------------------------------------------------------------------------
 
 let ipcHandlersRegistered = false;
+let disposeAccessInputsSubscriptions = () => {};
 
 // Dependencies injected via init()
 let ctx = {};
@@ -600,6 +602,8 @@ function registerIpcHandlers() {
 
   const resolveFallbackValue = (fallbackValue) =>
     typeof fallbackValue === "function" ? fallbackValue() : fallbackValue;
+
+  disposeAccessInputsSubscriptions = registerAccessInputsIpc({ ipcMain, withMainSender, getAccessInputs: () => ctx.getAccessInputs?.() });
 
   const withMainSyncSender = (channel, fallbackValue, handler) => (event, ...args) => {
     try {
@@ -2987,6 +2991,7 @@ function registerIpcHandlers() {
 module.exports = {
   init,
   registerIpcHandlers,
+  disposeAccessInputsSubscriptions: () => disposeAccessInputsSubscriptions(),
   disposeSearchWorkers,
   cleanupLinkDragTempDirs,
 };

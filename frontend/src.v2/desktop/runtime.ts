@@ -2,6 +2,7 @@ import { pushToast } from "../overlays/ToastContainer";
 import { setWorkspaceSearchEmptyReason, workspaceHasConversation, workspaceRequestOwner, workspaceRequestPath, workspaceViewRoot, type WorkspaceRequestOwner } from "../protocol/workspace-owner";
 import type { DictationPreferences } from "../lib/workbench-preferences";
 import type { UploadResponse } from "../protocol/api";
+import type { DesktopAccessInputs } from "../protocol/desktop-access-inputs";
 import { workspaceFilePathComparisonKey, workspaceRootsEqual, workspacePathComparisonKey } from "../lib/workspace-path";
 
 export interface FsEntry {
@@ -1678,6 +1679,7 @@ export interface MiniCodeDesktop {
   openExternal(target: string): Promise<boolean>;
   openPath(target: string): Promise<boolean>;
   revealPath(target: string): Promise<boolean>;
+  accessInputs?: DesktopAccessInputs;
   settings: {
     listHosts(): Promise<SettingsHost[]>;
     request(hostId: string, action: SettingsAction, payload?: unknown): Promise<unknown>;

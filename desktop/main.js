@@ -76,6 +76,7 @@ const { createTaskPresence } = require("./task-presence");
 const { createDockIcon } = require("./dock-icon");
 const { RemoteDesktop } = require("./remote-desktop");
 const { createThreadCatalogStore } = require("./thread-catalog-store");
+const { createDesktopAccessInputs } = require("./source-desktop-access-inputs");
 const {
   createAboutWindowController,
   createTaskManagerWindowController,
@@ -83,6 +84,7 @@ const {
 } = require("./about-window");
 let remoteDesktop = null;
 let petManager = null;
+let desktopAccessInputs = null;
 let petInitialization = null;
 let mcpAppSandbox = null;
 let sandboxServices = null;
@@ -2379,6 +2381,7 @@ async function writeLocalHistoryCompressionFeature(enabled) {
 }
 
 ipcHandlers.init({
+  getAccessInputs: () => desktopAccessInputs?.inputs ?? null,
   appshots,
   miniQuickChat,
   artifactSessionHost,
@@ -2746,6 +2749,11 @@ async function drainDesktopResources() {
     if (typeof disposeKeyboardLayoutWatcher === "function") disposeKeyboardLayoutWatcher();
     if (typeof orphanExecReaper !== "undefined" && orphanExecReaper?.clearOwnedExecs) orphanExecReaper.clearOwnedExecs();
     if (typeof ipcHandlers !== "undefined" && ipcHandlers?.disposeSearchWorkers) ipcHandlers.disposeSearchWorkers();
+    if (typeof ipcHandlers !== "undefined") ipcHandlers.disposeAccessInputsSubscriptions?.();
+    if (typeof desktopAccessInputs !== "undefined" && desktopAccessInputs) {
+      await desktopAccessInputs.dispose();
+      desktopAccessInputs = null;
+    }
     dockIcon.dispose();
     popoutWindow.dispose();
     taskPresence.dispose();
@@ -3105,6 +3113,15 @@ app.whenReady().then(async () => {
   });
   lastOrphanReclamationSummary = orphanExecReaper.reclaimOrphanedExecs();
   applyGlobalManagedSessionPolicy(session.defaultSession);
+  desktopAccessInputs = createDesktopAccessInputs({
+    applicationNetwork: {
+      assertAllowed(url) { if (security.isManagedBlockedUrl(url, readManagedBlockedHosts())) throw new Error("Request blocked by managed network policy"); },
+      fetch: (url, options) => session.defaultSession.fetch(url, options),
+    },
+    cwd: getAppRoot(), desktopDir: __dirname, resourcesPath: process.resourcesPath,
+    isPackaged: app.isPackaged, version: app.getVersion(),
+    onRuntimeUnavailable: () => appendDesktopLog("[app-server] The source native runtime is unavailable for this build."),
+  });
   startKeyboardLayoutWatcher();
   // Load packaged login shell PATH concurrently with Electron subsystem setup
   // and updater initialization rather than serially blocking window launch.
@@ -3134,10 +3151,12 @@ app.whenReady().then(async () => {
     powerMonitor.on("suspend", () => {
       windowManager.setSystemFocusSuppressed(true);
       remoteDesktop?.setSystemSuspended?.(true);
+      desktopAccessInputs?.setSystemSuspended(true);
       broadcastPowerEvent("suspend");
     });
     powerMonitor.on("resume", () => {
       windowManager.setSystemFocusSuppressed(false);
+      desktopAccessInputs?.setSystemSuspended(false);
       remoteDesktop?.setSystemSuspended?.(false);
       broadcastPowerEvent("resume");
     });

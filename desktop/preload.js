@@ -638,6 +638,28 @@ const runtimeConfig = {
     openExternal: (target) => ipcRenderer.invoke("minicode:openExternal", target),
     openPath: (target) => ipcRenderer.invoke("minicode:openPath", target),
     revealPath: (target) => ipcRenderer.invoke("minicode:revealPath", target),
+    accessInputs: {
+      readLocalChatGptAuth: () => ipcRenderer.invoke("minicode:accessInputs:readLocalChatGptAuth"),
+      readAccountInfo: force => ipcRenderer.invoke("minicode:accessInputs:readAccountInfo", force),
+      readAccounts: (language, force) => ipcRenderer.invoke("minicode:accessInputs:readAccounts", language, force),
+      readWorkspaceSettings: (request, noCache) => ipcRenderer.invoke("minicode:accessInputs:readWorkspaceSettings", request, noCache),
+      publishChatGptRequestProfile: request => ipcRenderer.invoke("minicode:accessInputs:publishChatGptRequestProfile", request),
+      invalidate: source => ipcRenderer.invoke("minicode:accessInputs:invalidate", source),
+      invalidateWorkspaceSettings: accountId => ipcRenderer.invoke("minicode:accessInputs:invalidateWorkspaceSettings", accountId),
+      invalidateQueryCache: key => ipcRenderer.invoke("minicode:accessInputs:invalidateQueryCache", key),
+      onEvent: callback => {
+        const listener = (_event, value) => callback(value);
+        ipcRenderer.on("minicode:accessInputs:event", listener);
+        if (ipcRenderer.listenerCount("minicode:accessInputs:event") === 1) void ipcRenderer.invoke("minicode:accessInputs:subscribe");
+        let disposed = false;
+        return () => {
+          if (disposed) return;
+          disposed = true;
+          ipcRenderer.removeListener("minicode:accessInputs:event", listener);
+          if (ipcRenderer.listenerCount("minicode:accessInputs:event") === 0) void ipcRenderer.invoke("minicode:accessInputs:unsubscribe");
+        };
+      },
+    },
     settings: {
       listHosts: () => ipcRenderer.invoke("minicode:settings:listHosts"),
       request: (hostId, action, payload) => ipcRenderer.invoke("minicode:settings:request", hostId, action, payload),
