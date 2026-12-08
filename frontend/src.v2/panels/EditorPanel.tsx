@@ -12,6 +12,8 @@ import { editorEncodingLabel, editorTabHasChanges, type EditorEncodingAction, ty
 import { EditorEncodingPicker } from "./EditorEncodingPicker";
 const NativeGitMultiDiffTitle = lazy(() => import("./NativeGitMultiDiffTitle").then(module => ({ default: module.NativeGitMultiDiffTitle })));
 const NativeGitMultiDiff = lazy(() => import("./NativeGitMultiDiff").then(module => ({ default: module.NativeGitMultiDiff })));
+const NativeScmMultiDiff = lazy(() => import("./NativeScmMultiDiff").then(module => ({ default: module.NativeScmMultiDiff })));
+import { isNativeScmInputCurrent, nativeScmSaveOrRevert, nativeScmWorkingCopies } from "./nativeScmMultiDiffInput";
 const NativeGitResourceEditor = lazy(() => import("./NativeGitResourceEditor").then(module => ({ default: module.NativeGitResourceEditor })));
 import { editorPathComparisonKey, editorPathsEqual, editorStateForWorkspace, editorWorkspaceKey, loadEditorViewState, persistEditorViewState, persistEditorTabs, programmaticScrollBehavior, restoreWorkspaceEditorDrafts, mergeRestoredEditorTabs, registerTrackedEditModelRenameListener, normalizeEditorPath, notifyTrackedEditModelBaseline } from "../stores/shared-helpers";
 import { cachedEditorDrafts } from "../stores/editor-drafts";
@@ -2917,6 +2919,14 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   };
 
   const saveTab = (tab: EditorTab, saveWorkspace: string, announce = false): Promise<SaveResult> => {
+    if (tab.scmMultiDiffInput) {
+      const input = tab.scmMultiDiffInput;
+      if (!isNativeScmInputCurrent(input)) return Promise.resolve({ path: tab.path, status: "ignored" });
+      const results: SaveResult[] = [];
+      return nativeScmSaveOrRevert(input, async copy => {
+        if (copy.isDirty()) results.push(await saveTabRef.current(copy.tab, copy.workspace, announce));
+      }).then(current => ({ path: tab.path, status: !current ? "ignored" : results.find(result => result.status !== "saved")?.status ?? "saved" }));
+    }
     const existing = savingPathsRef.current.get(tab.id);
     if (existing) {
       // Queue a follow-up save if edits happen while a save is already in flight
@@ -3158,7 +3168,8 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       preferences: () => useAppStore.getState().workbenchPreferences,
       isOpened: copy => {
         const state = useAppStore.getState();
-        return workspaceRootsEqual(state.workingDirectory, copy.workspace) && state.editorTabs.some(tab => tab.id === copy.tab.id);
+        return workspaceRootsEqual(state.workingDirectory, copy.workspace) && state.editorTabs.some(tab => tab.id === copy.tab.id
+          || tab.scmMultiDiffInput && nativeScmWorkingCopies(tab.scmMultiDiffInput).includes(copy));
       },
       reopen: copy => {
         const state = useAppStore.getState();
@@ -3254,6 +3265,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       pushToast(tr("当前未打开文件。"), "info", 1600);
       return;
     }
+    if (targetTab.scmMultiDiffInput) { await saveTab(targetTab, workingDirectory, true); return; }
     if (targetTab.readOnly) {
       pushToast(tr("该文件由 MiniCode 生成，仅供只读查看。"), "info", 2400);
       return;
@@ -3281,7 +3293,9 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   const saveAll = async () => {
     const snapshot = useAppStore.getState();
     const saveWorkspace = snapshot.workingDirectory;
-    const dirtyTabs = snapshot.editorTabs.filter((tab) => !tab.readOnly && !tab.loading && !tab.error && !tab.largeFile && editorTabHasChanges(tab));
+    const dirtyTabs = [...new Map([...snapshot.editorTabs.filter(tab => !tab.scmMultiDiffInput),
+      ...nativeTextFileWorkingCopies.workingCopies(saveWorkspace).map(copy => copy.tab)]
+      .filter((tab) => !tab.readOnly && !tab.loading && !tab.error && !tab.largeFile && editorTabHasChanges(tab)).map(tab => [tab.id, tab])).values()];
     if (!dirtyTabs.length) {
       pushToast(tr("所有文件均已保存。"), "info", 1400);
       return;
@@ -3299,7 +3313,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         ? current : editorStateForWorkspace(saveWorkspace);
       // A preceding request may have awaited a rename or workspace switch. Save
       // the same buffer at its current path within the original workspace.
-      const tab = workspace.editorTabs.find((candidate) => candidate.id === requestedTab.id);
+      const tab = workspace.editorTabs.find((candidate) => candidate.id === requestedTab.id) ?? nativeTextFileWorkingCopies.findById(saveWorkspace, requestedTab.id)?.tab;
       if (tab && editorTabHasChanges(tab)) results.push(await saveTab(tab, saveWorkspace));
       else if (settled) results.push(settled);
     }
@@ -3568,9 +3582,12 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   }, [fileChanges, workingDirectory, markTabExternalChanged]);
 
   const revertTab = (requested: EditorTab, directory: string, announce = true): Promise<boolean> => {
+    if (requested.scmMultiDiffInput) return nativeScmSaveOrRevert(requested.scmMultiDiffInput,
+      copy => revertTabRef.current(copy.tab, copy.workspace, announce));
     const state = useAppStore.getState();
     if (!isCodeWorkbench || !workspaceRootsEqual(state.workingDirectory, directory)) return Promise.resolve(false);
-    const tab = state.editorTabs.find(tab => tab.id === requested.id && editorPathsEqual(tab.path, requested.path, directory));
+    const tab = state.editorTabs.find(tab => tab.id === requested.id && editorPathsEqual(tab.path, requested.path, directory))
+      ?? nativeTextFileWorkingCopies.findById(directory, requested.id)?.tab;
     const copy = tab && nativeTextFileWorkingCopies.findById(directory, tab.id);
     if (!tab || !copy || copy.isDisposed() || tab.loading || tab.recoveryPending) return Promise.resolve(false);
     const pending = pendingHardRevertsRef.current.get(tab.id);
@@ -3589,7 +3606,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         || current.conversationId !== conversationId || owner?.session_id !== runtimeOwner?.session_id
         || owner?.conversation_id !== runtimeOwner?.conversation_id || owner?.environment_id !== runtimeOwner?.environment_id
         || copy.isDisposed() || nativeTextFileWorkingCopies.get(directory, tab.path) !== copy) return false;
-      const latest = current.editorTabs.find(value => value.id === tab.id && editorPathsEqual(value.path, tab.path, directory));
+      const latest = current.editorTabs.find(value => value.id === tab.id && editorPathsEqual(value.path, tab.path, directory)) ?? copy.tab;
       if (!latest || latest.original !== tab.original || latest.contentHash !== tab.contentHash || latest.byteHash !== tab.byteHash
         || editorScmOwnerKey(latest.workspaceOwner) !== editorScmOwnerKey(tab.workspaceOwner)
         || editorScmOwnerKey(resolveEditorWorkspaceOwner(latest.workspaceOwner, latest.path, directory)) !== editorScmOwnerKey(requestOwner)) return false;
@@ -3634,6 +3651,8 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       if (!ownsResource()) return false;
       useAppStore.setState(current => ({ editorTabs: current.editorTabs.map(value => value.id === tab.id ? next : value) }));
       if (resolvedFromDisk) {
+        const model = monacoRef.current?.editor.getModel(monacoRef.current.Uri.parse(editorModelUri(tab.path, directory)));
+        if (!useAppStore.getState().editorTabs.some(value => value.id === tab.id) && model && model.getValue() !== next.content) model.setValue(next.content);
         notifyTrackedEditModelBaseline({ workspaceRoot: directory, path: tab.path, original: next.diskContent ?? next.original, contentHash: next.contentHash, sizeBytes: next.sizeBytes });
         setCompareView(previous => previous && !previous.scmContext && previous.tabId === tab.id
           && workspaceRootsEqual(previous.workspaceRoot, directory) && editorPathsEqual(previous.path, tab.path, directory)
@@ -3678,6 +3697,9 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     const initialTab = state.editorTabs.find((tab) => editorPathsEqual(tab.path, path, workingDirectory));
     if (!initialTab) return Promise.resolve(true);
     if ((expectedId && initialTab.id !== expectedId) || (initialTab.pinned && !allowPinned)) return Promise.resolve(false);
+    // MultiDiffEditorInput.closeHandler.showConfirm() is false. Dirty file
+    // models retain their TextFile working-copy and backup after input close.
+    if (initialTab.scmMultiDiffInput) return Promise.resolve(true);
     const pendingSave = !isCodeWorkbench && (queuedSavePromiseRef.current.get(initialTab.id) ?? savingPathsRef.current.get(initialTab.id));
     if (pendingSave) return pendingSave.then(result => {
       const current = useAppStore.getState(), tab = current.editorTabs.find(tab => tab.id === initialTab.id);
@@ -3766,6 +3788,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     if (!initial) return true;
     if (!workspaceRootsEqual(state.workingDirectory, workingDirectory) || options.expectedId && initial.id !== options.expectedId
       || initial.pinned && !options.allowPinned) return false;
+    if (initial.scmMultiDiffInput) { closeEditorTab(initial.path); return true; }
     if (!initial.recoveryPending && !editorTabHasChanges(initial) && !savingPathsRef.current.has(initial.id)
       && !commitEditorSession(initial.path, workingDirectory)) { closeEditorTab(initial.path); return true; }
     if (!await confirmCloseTab(path, options)) return false;
@@ -3814,7 +3837,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     });
     // A buffer may change while a later confirmation is open. Validate the
     // complete accepted set once more before mutating any group input.
-    if (closing.some(tab => inputGroupCount(next, tab.id) <= 1 && (tab.recoveryPending || editorTabHasChanges(tab) && !nativeTextFileWorkingCopies.get(workingDirectory, tab.path)?.isSaving()))) return false;
+    if (closing.some(tab => !tab.scmMultiDiffInput && inputGroupCount(next, tab.id) <= 1 && (tab.recoveryPending || editorTabHasChanges(tab) && !nativeTextFileWorkingCopies.get(workingDirectory, tab.path)?.isSaving()))) return false;
     for (const tab of closing) next = closeGroupInput(next, groupId, tab.id);
     codeGroupsRef.current = next; setCodeGroups(next);
     for (const tab of closing) if (!inputGroupCount(next, tab.id)) closeEditorTab(tab.path);
@@ -3872,7 +3895,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         async run(accessor: any) {
           const groups = accessor.get(nativeCodeEditorGroupsServiceId) as NativeCodeEditorGroupsService;
           const tab = groups.activeGroup?.activeEditor?.tab;
-          if (!tab || tab.gitGraphComparison || tab.gitResourceInput) return false;
+          if (!tab || tab.scmMultiDiffInput || tab.gitGraphComparison || tab.gitResourceInput) return false;
           return revertTabRef.current(tab, groups.owner.workspace());
         }
       });
@@ -4819,14 +4842,14 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
           onDragOver={event => dragOverGroup(event)} onDragLeave={leaveGroupDrag} onDrop={event => dropGroupTab(event)}>
           {primaryGroupTabs.map((tab, tabIndex) => {
             const tabDirty = editorTabHasChanges(tab);
-            const tabLabel = tab.gitGraphComparison?.title ?? tab.gitResourceInput?.title ?? basename(tab.path);
+            const tabLabel = tab.scmMultiDiffInput?.title ?? tab.gitGraphComparison?.title ?? tab.gitResourceInput?.title ?? basename(tab.path);
             const tabResourcePath = tab.gitResourceInput ? tab.gitResourceInput.side === "old" ? tab.gitResourceInput.file.old_path || tab.gitResourceInput.file.path : tab.gitResourceInput.file.path : tab.path;
-            const tabTitle = tab.gitGraphComparison?.title ?? tabResourcePath;
+            const tabTitle = tab.scmMultiDiffInput?.title ?? tab.gitGraphComparison?.title ?? tabResourcePath;
             const groupInput = isCodeWorkbench ? primaryGroup?.inputs.find(input => input.tabId === tab.id) : undefined;
             const tabSticky = groupInput ? groupInput.sticky : Boolean(tab.pinned);
             const tabPreview = groupInput ? !groupInput.pinned : Boolean(tab.preview);
             const active = editorPathsEqual(tab.path, activeTabPath, workingDirectory);
-            const dirHint = tabDirHints.get(tab.id);
+            const dirHint = tab.scmMultiDiffInput ? undefined : tabDirHints.get(tab.id);
             const tabComparisonKey = editorPathComparisonKey(tab.path, workingDirectory);
             const tabDiag = tabComparisonKey
               ? (tabDiagnosticCounts[tabComparisonKey] ?? workspaceDiagnosticCounts.get(tabComparisonKey))
@@ -4903,7 +4926,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   title={tabTitle}
                 >
                   <span className="editor-tab-file-icon shrink-0" style={{ color: fileGlyphColor(tabResourcePath) }} aria-hidden="true">
-                    {fileIcon(tabResourcePath, { size: 16, className: "editor-tab-file-icon-svg", code: isCodeWorkbench })}
+                    {tab.scmMultiDiffInput ? <span className="codicon codicon-diff-multiple" /> : fileIcon(tabResourcePath, { size: 16, className: "editor-tab-file-icon-svg", code: isCodeWorkbench })}
                   </span>
                 <span className="overflow-hidden text-ellipsis whitespace-nowrap">
                   {tabLabel}
@@ -4949,7 +4972,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
           })}
         </div>
       )}
-          {isCodeWorkbench && (showEditorToolbar || activeTab?.gitGraphComparison) && (
+          {isCodeWorkbench && (showEditorToolbar || activeTab?.gitGraphComparison || activeTab?.scmMultiDiffInput) && (
             <div className="mc-editor-title-actions" data-compact={compactToolbar ? (veryCompactToolbar ? "tight" : "true") : undefined}>
               {tabs.length > 1 && (tabOverflow.left || tabOverflow.right) && (
                 <button
@@ -4968,12 +4991,12 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   <ChevronDown size={14} aria-hidden="true" />
                 </button>
               )}
-              {activeTab?.gitGraphComparison ? <Suspense fallback={null}><NativeGitMultiDiffTitle comparison={activeTab.gitGraphComparison} onSplit={direction => splitCodeGroup("primary", direction)} editorGroups={nativeEditorGroups} /></Suspense> : editorToolbarActions}
+              {activeTab?.gitGraphComparison || activeTab?.scmMultiDiffInput ? <Suspense fallback={null}><NativeGitMultiDiffTitle comparison={activeTab.scmMultiDiffInput ?? activeTab.gitGraphComparison!} onSplit={direction => splitCodeGroup("primary", direction)} editorGroups={nativeEditorGroups} /></Suspense> : editorToolbarActions}
             </div>
           )}
         </div>
         )}
-      {showEditorToolbar && !activeTab?.gitGraphComparison && !activeTab?.gitResourceInput && (
+      {showEditorToolbar && !activeTab?.scmMultiDiffInput && !activeTab?.gitGraphComparison && !activeTab?.gitResourceInput && (
         <div ref={isCodeWorkbench ? undefined : toolbarRef} className="mc-editor-toolbar" data-compact={compactToolbar ? (veryCompactToolbar ? "tight" : "true") : undefined}>
           {!isCodeWorkbench && !veryCompactToolbar && (
             <div className="mc-editor-actions" role="toolbar" aria-label={tr("代码导航")}>
@@ -5231,7 +5254,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
           </div>
         )}
         {activeTab ? (
-          activeTab.gitGraphComparison ? <Suspense fallback={<EditorLoading />}><NativeGitMultiDiff comparison={activeTab.gitGraphComparison} /></Suspense> : activeTab.gitResourceInput ? <Suspense fallback={<EditorLoading />}><NativeGitResourceEditor input={activeTab.gitResourceInput} /></Suspense> : activeTab.loading && (isMarkdownPath(activeTab.path) || isPreviewableMediaPath(activeTab.path) || !isEditablePath(activeTab.path)) ? (
+          activeTab.scmMultiDiffInput ? <Suspense fallback={<EditorLoading />}><NativeScmMultiDiff input={activeTab.scmMultiDiffInput} beforeMount={prepareMonaco} /></Suspense> : activeTab.gitGraphComparison ? <Suspense fallback={<EditorLoading />}><NativeGitMultiDiff comparison={activeTab.gitGraphComparison} /></Suspense> : activeTab.gitResourceInput ? <Suspense fallback={<EditorLoading />}><NativeGitResourceEditor input={activeTab.gitResourceInput} /></Suspense> : activeTab.loading && (isMarkdownPath(activeTab.path) || isPreviewableMediaPath(activeTab.path) || !isEditablePath(activeTab.path)) ? (
             <FileLoading />
           ) : !activeTab.loading && activeTab.error ? (
             <FileLoadErrorNotice path={activeTab.path} error={activeTab.error} onClose={() => closeEditorTab(activeTab.path)} onRetry={() => {
@@ -5671,6 +5694,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             onChangeEncoding={openEncodingPicker} onSaveAll={() => { void saveAll(); }}
             onContextMenu={(event, tab) => { event.preventDefault(); setCtxMenu({ x: event.clientX, y: event.clientY, path: tab.path, workspaceRoot: workingDirectory, groupId }); }}
             renderSpecial={tab => {
+              if (tab.scmMultiDiffInput) return <Suspense fallback={<EditorLoading />}><NativeScmMultiDiff input={tab.scmMultiDiffInput} beforeMount={prepareMonaco} /></Suspense>;
               if (tab.gitGraphComparison) return <Suspense fallback={<EditorLoading />}><NativeGitMultiDiff comparison={tab.gitGraphComparison} /></Suspense>;
               if (tab.gitResourceInput) return <Suspense fallback={<EditorLoading />}><NativeGitResourceEditor input={tab.gitResourceInput} /></Suspense>;
               if (tab.loading) return undefined;
@@ -6026,7 +6050,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             ...tabs.map((tab) => {
               const tabDirty = !tab.readOnly && editorTabHasChanges(tab);
               const isActive = editorPathsEqual(tab.path, activeTabPath, workingDirectory);
-              const dirHint = tabDirHints.get(tab.id);
+              const dirHint = tab.scmMultiDiffInput ? undefined : tabDirHints.get(tab.id);
               return {
                 label: `${tabDirty ? "• " : ""}${basename(tab.path)}${dirHint ? ` — ${dirHint}` : ""}`,
                 icon: (

@@ -252,9 +252,19 @@ export const useDesktopEvents = () => {
         if (ownerId) void copyConversationSessionId(ownerId);
       },
       "undo-app-action": () => {
+        const focused = document.activeElement;
+        if (focused?.closest('.mc-editor-panel[data-workbench="code"] .monaco-editor')) {
+          void import("../panels/nativeCodeEditHistory").then(({ runNativeCodeEditHistory }) => runNativeCodeEditHistory("undo", focused));
+          return;
+        }
         if (routeQueuedMessageHistory("undo") === "native") void window.__MINICODE_RUNTIME__!.desktop!.menu.execute("nativeTextUndo");
       },
       "redo-app-action": () => {
+        const focused = document.activeElement;
+        if (focused?.closest('.mc-editor-panel[data-workbench="code"] .monaco-editor')) {
+          void import("../panels/nativeCodeEditHistory").then(({ runNativeCodeEditHistory }) => runNativeCodeEditHistory("redo", focused));
+          return;
+        }
         if (routeQueuedMessageHistory("redo") === "native") void window.__MINICODE_RUNTIME__!.desktop!.menu.execute("nativeTextRedo");
       },
       "new-conversation": () => {

@@ -2472,6 +2472,7 @@ export interface InspectorSlice {
 // ── Editor Slice ─────────────────────────────────────────────────
 
 export interface EditorTab {
+  scmMultiDiffInput?: import("../panels/nativeScmMultiDiffInput").NativeScmMultiDiffInput;
   gitGraphComparison?: import("../panels/nativeGitComparison").NativeGitComparison;
   gitResourceInput?: import("../panels/nativeGitComparison").NativeGitResourceInput;
   workspaceOwner?: import("../protocol/workspace-owner").WorkspaceRequestOwner;

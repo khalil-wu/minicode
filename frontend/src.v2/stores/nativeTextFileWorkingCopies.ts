@@ -173,6 +173,7 @@ export class NativeTextFileWorkingCopy {
 export class NativeTextFileWorkingCopyManager {
   private readonly mapResourceToWorkingCopy = new Map<string, NativeTextFileWorkingCopy>();
   private readonly mapResourceToListeners = new Map<NativeTextFileWorkingCopy, Monaco.IDisposable[]>();
+  private readonly modelReferences = new Map<NativeTextFileWorkingCopy, number>();
   private readonly changed = new Emitter<NativeTextFileWorkingCopy>();
   readonly onDidChange = this.changed.event;
   private host: NativeTextFileWorkingCopyHost | undefined;
@@ -187,10 +188,30 @@ export class NativeTextFileWorkingCopyManager {
   }
   get(workspace: string, path: string, ownerId = draftWindowOwnerId()) { return this.mapResourceToWorkingCopy.get(resourceKey(workspace, path, ownerId)); }
   findById(workspace: string, id: string, ownerId = draftWindowOwnerId()) { return this.workingCopies(workspace, ownerId).find(copy => copy.tab.id === id); }
+  /** TextModelResolverService references may hold a file model without opening
+   * a file editor. All references resolve to the same TextFile working copy. */
+  acquireModelReference(workspace: string, tab: EditorTab, model: Monaco.editor.ITextModel, ownerId = draftWindowOwnerId()) {
+    let copy = this.get(workspace, tab.path, ownerId);
+    if (!copy) {
+      copy = new NativeTextFileWorkingCopy(workspace, tab, ownerId, this);
+      copy.isOpen = false;
+      this.add(copy);
+    }
+    copy.attachModel(model);
+    this.modelReferences.set(copy, (this.modelReferences.get(copy) ?? 0) + 1);
+    let disposed = false;
+    return { object: copy, dispose: () => {
+      if (disposed) return;
+      disposed = true;
+      const count = (this.modelReferences.get(copy!) ?? 0) - 1;
+      if (count > 0) this.modelReferences.set(copy!, count);
+      else { this.modelReferences.delete(copy!); this.maybeDispose(copy!); }
+    } };
+  }
   observeOpenTabs(workspace: string, tabs: readonly EditorTab[], ownerId = draftWindowOwnerId()) {
     const open = new Set(tabs.map(tab => tab.id));
     for (const tab of tabs) {
-      if (tab.gitGraphComparison || tab.gitResourceInput || tab.largeFile) continue;
+      if (tab.gitGraphComparison || tab.gitResourceInput || tab.scmMultiDiffInput || tab.largeFile) continue;
       let copy = this.get(workspace, tab.path, ownerId) ?? this.findById(workspace, tab.id, ownerId);
       if (!copy) { copy = new NativeTextFileWorkingCopy(workspace, tab, ownerId, this); this.add(copy); }
       else if (copy.tab !== tab) this.moveResource(copy, tab);
@@ -216,10 +237,10 @@ export class NativeTextFileWorkingCopyManager {
     copy.isOpen = false; this.maybeDispose(copy); return copy;
   }
   retainsModel(workspace: string, path: string) {
-    const copy = this.get(workspace, path); return Boolean(copy && !copy.isDisposed() && (copy.isOpen || copy.isDirty() || copy.pendingResolve || copy.pendingSave));
+    const copy = this.get(workspace, path); return Boolean(copy && !copy.isDisposed() && (copy.isOpen || copy.isDirty() || copy.pendingResolve || copy.pendingSave || this.modelReferences.has(copy)));
   }
   private maybeDispose(copy: NativeTextFileWorkingCopy) {
-    if (copy.isOpen || copy.isDirty() || copy.pendingResolve) return;
+    if (copy.isOpen || copy.isDirty() || copy.pendingResolve || this.modelReferences.has(copy)) return;
     this.mapResourceToWorkingCopy.delete(resourceKey(copy.workspace, copy.tab.path, copy.ownerId));
     this.mapResourceToListeners.get(copy)?.forEach(listener => listener.dispose()); this.mapResourceToListeners.delete(copy); copy.dispose();
   }
@@ -267,14 +288,14 @@ export class NativeTextFileWorkingCopyManager {
     for (const listeners of this.mapResourceToListeners.values()) listeners.forEach(listener => listener.dispose());
     this.mapResourceToListeners.clear();
     for (const copy of this.mapResourceToWorkingCopy.values()) copy.dispose();
-    this.mapResourceToWorkingCopy.clear(); this.host = undefined;
+    this.mapResourceToWorkingCopy.clear(); this.modelReferences.clear(); this.host = undefined;
   }
   dispose() {
     this.ensureDirtyFilesAreOpenedWorker.dispose();
     for (const listeners of this.mapResourceToListeners.values()) listeners.forEach(listener => listener.dispose());
     this.mapResourceToListeners.clear();
     for (const copy of this.mapResourceToWorkingCopy.values()) copy.dispose();
-    this.mapResourceToWorkingCopy.clear(); this.changed.dispose(); this.host = undefined;
+    this.mapResourceToWorkingCopy.clear(); this.modelReferences.clear(); this.changed.dispose(); this.host = undefined;
   }
 }
 export const nativeTextFileWorkingCopies = new NativeTextFileWorkingCopyManager();

@@ -55,6 +55,7 @@ describe("Source Control menu consumers", () => {
   });
   it("opens the current file while preserving an existing dirty editor and avoiding Git comparison dispatch", async () => {
     useAppStore.getState().openEditorFile("unsaved.ts", "unsaved.ts", { exact: true });
+    useAppStore.getState().openEditorTab("unsaved.ts", { preview: false });
     useAppStore.setState(state => ({ editorTabs: state.editorTabs.map(tab => ({ ...tab, content: "UNSAVED DRAFT", dirty: true })) }));
     const draft = useAppStore.getState().editorTabs[0], comparison = vi.fn(); window.addEventListener("editor:open-git-diff", comparison);
     try { render(<GitPanel />); fireEvent.click(within(await openMenu()).getByRole("menuitem", { name: "打开文件" }));
@@ -66,10 +67,34 @@ describe("Source Control menu consumers", () => {
     render(<GitPanel />); fireEvent.click(within(await openMenu()).getByRole("menuitem", { name: "打开更改" }));
     expect((window as Window & { __minicodePendingGitDiff?: unknown }).__minicodePendingGitDiff).toMatchObject({ path: "src/tracked.ts ", section: "working", workspaceRoot: root });
   });
-  it("keeps native group view unmounted until its central MultiDiff consumer exists", async () => {
+  it("routes the source group View Changes button to one repository/group MultiDiff input", async () => {
     render(<GitPanel />); await row();
+    fireEvent.click(screen.getByRole("button", { name: "打开更改" }));
+    const state = useAppStore.getState(), tab = state.editorTabs[0];
+    expect(tab.scmMultiDiffInput).toMatchObject({ resourceGroupId: "workingTree", label: "Git: 更改", captured: { workspaceRoot: root } });
+    expect(new URL(tab.path).protocol).toBe("scm-multi-diff-source:");
+    expect(JSON.parse(decodeURIComponent(new URL(tab.path).search.slice(1)))).toEqual({ repositoryUri: `file://${root}`, groupId: "workingTree" });
+    expect(state.activeEditorPath).toBe(tab.path); expect(state.activeTabPath).toBe(tab.path);
+    fireEvent.click(screen.getByRole("button", { name: "打开更改" }));
+    expect(useAppStore.getState().editorTabs).toHaveLength(1); expect(useAppStore.getState().editorTabs[0]).toBe(tab);
+    expect(useAppStore.getState().gitReviewRequest).toBeNull();
+    expect(mutations()).toHaveLength(0);
+  });
+  it("keeps group View Changes absent from the cowork surface without a native source editor consumer", async () => {
+    useAppStore.setState({ appMode: "cowork" }); render(<GitPanel />); await row();
     expect(screen.queryByRole("button", { name: "打开更改" })).toBeNull();
     expect(useAppStore.getState().gitReviewRequest).toBeNull();
+  });
+  it("opens the index group through its source button while retaining a dirty file input", async () => {
+    staged = true;
+    useAppStore.getState().openEditorFile("unsaved.ts", "unsaved.ts", { exact: true });
+    useAppStore.getState().openEditorTab("unsaved.ts", { preview: false });
+    useAppStore.setState(state => ({ editorTabs: state.editorTabs.map(tab => ({ ...tab, content: "UNSAVED DRAFT", original: "BASELINE", loading: false })) }));
+    const draft = useAppStore.getState().editorTabs[0]; render(<GitPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: "打开暂存更改" }));
+    const state = useAppStore.getState(); expect(state.editorTabs.find(tab => tab.id === draft.id)).toEqual(draft);
+    expect(state.editorTabs.find(tab => tab.scmMultiDiffInput)?.scmMultiDiffInput).toMatchObject({ resourceGroupId: "index", label: "Git: 暂存的更改" });
+    expect(mutations()).toHaveLength(0);
   });
   it("reveals the exact path through OS and Explorer consumers", async () => {
     render(<GitPanel />); fireEvent.click(within(await openMenu()).getByRole("menuitem", { name: "在访达中显示" }));

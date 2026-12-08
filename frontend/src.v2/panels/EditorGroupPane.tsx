@@ -86,13 +86,13 @@ export function EditorGroupPane({ group, tabs, workspace, active, theme, fontSiz
       <div ref={tabList} className="mc-editor-tabs" role="tablist" aria-label={isEn ? "Group Files" : "组内文件"} style={{ flex: 1, minWidth: 0 }}
         onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
         {input.map(({ item, tab }, tabIndex) => {
-          const tabLabel = tab.gitGraphComparison?.title ?? tab.gitResourceInput?.title ?? basename(tab.path);
+          const tabLabel = tab.scmMultiDiffInput?.title ?? tab.gitGraphComparison?.title ?? tab.gitResourceInput?.title ?? basename(tab.path);
           const tabResourcePath = tab.gitResourceInput ? tab.gitResourceInput.side === "old" ? tab.gitResourceInput.file.old_path || tab.gitResourceInput.file.path : tab.gitResourceInput.file.path : tab.path;
           return <div className="editor-tab" key={tab.id} data-active={tab.id === current?.id || undefined} data-preview={!item.pinned || undefined} data-pinned={item.sticky || undefined}
           data-dragging={draggedTabId === tab.id || undefined} data-drop-before={dropIndex === tabIndex || undefined}
           data-drop-after={tabIndex === input.length - 1 && dropIndex === input.length || undefined}
           draggable onDragStart={event => onDragStart(event, tab)} onDragEnd={onDragEnd}
-          onDoubleClick={() => onKeep(tab.id)} onContextMenu={event => onContextMenu(event, tab)} onAuxClick={event => { if (event.button === 1) { event.preventDefault(); onClose(tab); } }} title={tab.gitGraphComparison?.title ?? tabResourcePath}>
+          onDoubleClick={() => onKeep(tab.id)} onContextMenu={event => onContextMenu(event, tab)} onAuxClick={event => { if (event.button === 1) { event.preventDefault(); onClose(tab); } }} title={tab.scmMultiDiffInput?.title ?? tab.gitGraphComparison?.title ?? tabResourcePath}>
           {tab.id === current?.id && <span className="mc-editor-connected-tab-fill" aria-hidden="true" />}
           <button role="tab" aria-selected={tab.id === current?.id} tabIndex={tab.id === current?.id ? 0 : -1} onClick={() => selectTab(tab)}
             onKeyUp={event => {
@@ -108,14 +108,14 @@ export function EditorGroupPane({ group, tabs, workspace, active, theme, fontSiz
               selectTab(input[nextIndex].tab);
               tabList.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[nextIndex]?.focus();
             }} style={{ display: "inline-flex", alignItems: "center", gap: 6, color: "inherit", background: "transparent", border: 0, minWidth: 0 }}>
-            <span aria-hidden="true" style={{ color: fileGlyphColor(tabResourcePath) }}>{fileIcon(tabResourcePath, { size: 16, code: true })}</span>{tabLabel}
+            <span aria-hidden="true" style={{ color: fileGlyphColor(tabResourcePath) }}>{tab.scmMultiDiffInput ? <span className="codicon codicon-diff-multiple" /> : fileIcon(tabResourcePath, { size: 16, code: true })}</span>{tabLabel}
           </button>
           <button className="editor-tab-close" data-dirty={editorTabHasChanges(tab) || undefined} aria-label={item.sticky ? `${tr("取消固定标签")} ${tabLabel}` : tr("关闭 {v0}", { v0: tabLabel })} onClick={() => item.sticky ? onUnstick(tab.id) : onClose(tab)}>
             {editorTabHasChanges(tab) && <Circle className="editor-tab-dirty" size={9} fill="currentColor" aria-hidden="true" />}{item.sticky ? <Pin className="editor-tab-dismiss" size={14} aria-hidden="true" /> : <X className="editor-tab-dismiss" size={14} aria-hidden="true" />}
           </button>
         </div>; })}
       </div>
-      <div className="mc-editor-title-actions">{current?.gitGraphComparison ? <Suspense fallback={null}><NativeGitMultiDiffTitle comparison={current.gitGraphComparison} onSplit={onSplit} editorGroups={editorGroups} /></Suspense> : <EditorActions compact hideFindButton onAction={runAction}
+      <div className="mc-editor-title-actions">{current?.gitGraphComparison || current?.scmMultiDiffInput ? <Suspense fallback={null}><NativeGitMultiDiffTitle comparison={current.scmMultiDiffInput ?? current.gitGraphComparison!} onSplit={onSplit} editorGroups={editorGroups} /></Suspense> : <EditorActions compact hideFindButton onAction={runAction}
         supportedActions={special === undefined ? ["find", "replace", "gotoLine", "foldAll", "unfoldAll", "format", "definition", "references", "rename"] : []}
         wordWrap={wordWrap} onToggleWordWrap={() => useAppStore.getState().setWorkbenchPreferences({ wordWrap: !wordWrap })}
         minimap={preferences.minimap} showMinimap={special === undefined} onToggleMinimap={() => useAppStore.getState().setWorkbenchPreferences({ minimap: !preferences.minimap })}
@@ -125,7 +125,7 @@ export function EditorGroupPane({ group, tabs, workspace, active, theme, fontSiz
           { label: isEn ? "Close Editor Group" : "关闭编辑器组", onClick: onCloseGroup },
         ]} />}</div>
     </div>
-    {current && !current.gitGraphComparison && !current.gitResourceInput && <div className="mc-editor-toolbar"><EditorBreadcrumbs path={current.path} displayPath={current.path} workspaceRoot={workspace} owner={current.workspaceOwner} interactive /></div>}
+    {current && !current.scmMultiDiffInput && !current.gitGraphComparison && !current.gitResourceInput && <div className="mc-editor-toolbar"><EditorBreadcrumbs path={current.path} displayPath={current.path} workspaceRoot={workspace} owner={current.workspaceOwner} interactive /></div>}
     <div className="agent-edit-editor-host relative flex-1 min-h-0 flex flex-col">
     {current ? special ?? <Editor key={workspace} height="100%" fileLoading={current.loading} path={editorModelUri(current.path, workspace)} language={current.language ?? guessEditorLanguage(current.path)}
       theme={theme} value={current.content} keepCurrentModel saveViewState={false} onChange={value => onChange(current.path, value ?? "")}

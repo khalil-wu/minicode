@@ -22,6 +22,10 @@ declare module "monaco-editor/base/common/event.js" {
 declare module "monaco-editor/base/common/async.js" {
   export class RunOnceScheduler { constructor(runner: () => void, delay: number); schedule(delay?: number): void; cancel(): void; isScheduled(): boolean; protected doRun(): void; dispose(): void; }
 }
+declare module "monaco-editor/base/common/lifecycle.js" {
+  export class Disposable { protected _register<T extends { dispose(): void }>(disposable: T): T; dispose(): void; }
+  export class MutableDisposable<T extends { dispose(): void }> { value: T | undefined; clear(): void; dispose(): void; }
+}
 declare module "monaco-editor/base/common/cancellation.js" {
   import type { IDisposable } from "monaco-editor";
   export class CancellationTokenSource { token: { isCancellationRequested: boolean; onCancellationRequested: (listener: () => unknown) => IDisposable }; cancel(): void; dispose(): void; }
@@ -86,6 +90,20 @@ declare module "monaco-editor/platform/contextkey/common/contextkey.js" { export
 declare module "monaco-editor/base/common/color.js" { export const Color: any; }
 
 declare module "monaco-editor/base/common/comparers.js" { export const compareFileNames: (one: string, other: string, caseSensitive?: boolean) => number; }
+// Shipped native IconLabel and getPathLabel dependencies used by MultiDiff labels.
+declare module "monaco-editor/base/browser/ui/iconLabel/iconLabel.js" {
+  export class IconLabel { constructor(container: HTMLElement); readonly element: HTMLElement; setLabel(label: string, description?: string, options?: { title?: string; strikethrough?: boolean }): void; dispose(): void; }
+}
+declare module "monaco-editor/base/common/resources.js" {
+  import type { Uri } from "monaco-editor";
+  export class ExtUri { constructor(ignorePathCasing: (uri: Uri) => boolean); isEqual(one: Uri, other: Uri, ignoreFragment?: boolean): boolean; isEqualOrParent(base: Uri, parentCandidate: Uri, ignoreFragment?: boolean): boolean; relativePath(from: Uri, to: Uri): string | undefined; }
+  export const extUri: ExtUri;
+  export function basenameOrAuthority(resource: Uri): string;
+  export function dirname(resource: Uri): Uri;
+}
+declare module "monaco-editor/base/common/path.js" { export const posix: { sep: string; normalize(path: string): string }; export const win32: { sep: string; normalize(path: string): string }; }
+declare module "monaco-editor/base/common/labels.js" { export function normalizeDriveLetter(path: string, isWindowsOS?: boolean): string; }
+declare module "monaco-editor/base/common/platform.js" { export const OS: 1 | 2 | 3; export const isWindows: boolean; }
 declare module "monaco-editor/platform/theme/browser/defaultStyles.js" { export const defaultButtonStyles: Record<string, string>; }
 declare module "monaco-editor/base/browser/ui/scrollbar/scrollableElement.js" {
   export class DomScrollableElement { constructor(element: HTMLElement, options: { horizontal: number; vertical: number }); getDomNode(): HTMLElement; scanDomNode(): void; dispose(): void; }

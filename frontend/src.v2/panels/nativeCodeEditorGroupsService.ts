@@ -33,6 +33,7 @@ export class NativeCodeEditorInput {
   get resource() {
     const tab = this.tab;
     if (!tab) return undefined;
+    if (tab.scmMultiDiffInput) return Uri.parse(tab.scmMultiDiffInput.sourceUri);
     if (tab.gitGraphComparison) return Uri.parse(`multi-diff-source:${encodeURIComponent(tab.id)}`);
     if (tab.gitResourceInput) {
       const input = tab.gitResourceInput, source = input.comparison;
@@ -43,16 +44,16 @@ export class NativeCodeEditorInput {
     if (/^[a-zA-Z][\w+.-]*:/.test(tab.path)) return Uri.parse(tab.path);
     return Uri.file(tab.path.startsWith("/") ? tab.path : `${this.groups.owner.workspace()}/${tab.path}`);
   }
-  getName() { const tab = this.tab; return tab?.gitGraphComparison?.title ?? tab?.gitResourceInput?.title ?? basename(tab?.path ?? ""); }
+  getName() { const tab = this.tab; return tab?.scmMultiDiffInput?.title ?? tab?.gitGraphComparison?.title ?? tab?.gitResourceInput?.title ?? basename(tab?.path ?? ""); }
   getDescription() {
     const tab = this.tab;
-    if (!tab || tab.gitGraphComparison) return undefined;
+    if (!tab || tab.gitGraphComparison || tab.scmMultiDiffInput) return undefined;
     const path = tab.gitResourceInput?.file.path ?? tab.path;
     const parent = path.slice(0, Math.max(0, path.lastIndexOf("/")));
     const root = this.groups.owner.workspace();
     return parent.startsWith(`${root}/`) ? parent.slice(root.length + 1) : parent || undefined;
   }
-  getIcon() { return this.tab?.gitGraphComparison ? { id: "diff-multiple" } : undefined; }
+  getIcon() { return this.tab?.gitGraphComparison || this.tab?.scmMultiDiffInput ? { id: "diff-multiple" } : undefined; }
   getLabelExtraClasses() { return []; }
   isDirty() { const tab = this.tab; return Boolean(tab && editorTabHasChanges(tab)); }
   isSaving() { return this.groups.owner.isSaving(this.tabId); }

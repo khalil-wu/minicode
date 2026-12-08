@@ -1,21 +1,28 @@
 /* Copyright (c) Microsoft Corporation. Licensed under the MIT License.
- * Installed NPe._replaceWidgetImpl/setVariant, offsets 13535400–13537200. Reuse Monaco's
- * native implementation and restore its document state when changing variant.
+ * Installed NPe constructor/_replaceWidgetImpl/setVariant, offsets
+ * 13535090–13537004. MutableDisposable is the sole implementation owner;
+ * Monaco's older MultiDiffEditorWidget also owns its initial derived instance.
+ * Reuse the native implementation and restore document state on variant changes.
  */
-import { MultiDiffEditorWidget } from "monaco-editor/editor/browser/widget/multiDiffEditor/multiDiffEditorWidget.js";
+import { Disposable, MutableDisposable } from "monaco-editor/base/common/lifecycle.js";
 import { MultiDiffEditorWidgetImpl } from "monaco-editor/editor/browser/widget/multiDiffEditor/multiDiffEditorWidgetImpl.js";
 import { observableValue } from "monaco-editor/base/common/observableInternal/observables/observableValue.js";
 import { transaction } from "monaco-editor/base/common/observableInternal/transaction.js";
 import { bindNativeMultiDiffNavigation, nativeMultiDiffVariantConfiguration, type NativeMultiDiffVariant } from "./nativeMultiDiffInstantiation";
 import { bindNativeMultiDiffWidgetRatio, type NativeMultiDiffSplitRatio } from "./nativeMultiDiffSplitRatio";
 
-export class NativeConfiguredMultiDiffWidget extends MultiDiffEditorWidget {
+export class NativeConfiguredMultiDiffWidget extends Disposable {
+  readonly _dimension = observableValue(this, undefined);
+  readonly _viewModel = observableValue(this, undefined);
+  readonly _widgetImpl;
+  private readonly implementation = this._register(new MutableDisposable<any>());
   private variant: NativeMultiDiffVariant;
   constructor(private element: HTMLElement, private factory: any, private instantiation: any, variant: NativeMultiDiffVariant, private ratio: NativeMultiDiffSplitRatio) {
-    super(element, factory, instantiation);
+    super();
     this.variant = variant;
-    this._widgetImpl = observableValue(this, this._widgetImpl.get());
-    (this as any)._register({ dispose: () => this._widgetImpl.get().dispose() });
+    const current = this.instantiation.createInstance(MultiDiffEditorWidgetImpl, this.element, this._dimension, this._viewModel, this.factory);
+    this.implementation.value = current;
+    this._widgetImpl = observableValue(this, current);
     bindNativeMultiDiffNavigation(this); bindNativeMultiDiffWidgetRatio(this, ratio);
   }
   setVariant(variant: NativeMultiDiffVariant) {
@@ -28,9 +35,10 @@ export class NativeConfiguredMultiDiffWidget extends MultiDiffEditorWidget {
       item._updateTemplateData(undefined);
       return [item.getKey(), { collapsed: item.viewModel.collapsed.get(), selections: item.viewModel.lastTemplateData.get().selections }];
     })) };
-    this._viewModel.set(undefined, undefined); old.dispose();
+    this._viewModel.set(undefined, undefined); this.implementation.clear();
     this.factory.headerClickToCollapse = nativeMultiDiffVariantConfiguration(variant).headerClickToCollapse;
     const current = this.instantiation.createInstance(MultiDiffEditorWidgetImpl, this.element, this._dimension, this._viewModel, this.factory);
+    this.implementation.value = current;
     current._lastDocStates = state.docStates;
     this._widgetImpl.set(current, undefined);
     bindNativeMultiDiffNavigation(this); bindNativeMultiDiffWidgetRatio(this, this.ratio);

@@ -22,7 +22,6 @@ import { IConfigurationService } from "monaco-editor/platform/configuration/comm
 import type { MultiDiffEditorWidget } from "monaco-editor/editor/browser/widget/multiDiffEditor/multiDiffEditorWidget.js";
 import { nativeMultiDiffStorage, nativeMultiDiffStorageKeys, type NativeMultiDiffWithFileList } from "./nativeMultiDiffFileList";
 import type { NativeMultiDiffViewModel } from "./nativeMultiDiffViewModel";
-import type { NativeGitComparison } from "./nativeGitComparison";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { openSettings } from "../lib/settings-navigation";
@@ -42,9 +41,9 @@ class NativeMultiDiffContextMenuService extends ContextMenuService {
 }
 export type NativeMultiDiffController = { host: HTMLElement; widget: MultiDiffEditorWidget; layout: NativeMultiDiffWithFileList; viewModel: () => NativeMultiDiffViewModel | undefined; openFile: (resource: Monaco.Uri) => void; splitEditor?: (direction: "right" | "down") => void };
 type Controller = NativeMultiDiffController;
-const controllers = new WeakMap<NativeGitComparison, Set<Controller>>();
-const changed = new Emitter<NativeGitComparison>();
-export function bindNativeMultiDiffController(comparison: NativeGitComparison, controller: Controller) {
+const controllers = new WeakMap<object, Set<Controller>>();
+const changed = new Emitter<object>();
+export function bindNativeMultiDiffController(comparison: object, controller: Controller) {
   const panes = controllers.get(comparison) ?? new Set<Controller>(); panes.add(controller); controllers.set(comparison, panes);
   const binding = bindNativeMultiDiffEditorPane(controller.host, controller); changed.fire(comparison);
   return { dispose() { binding.dispose(); if (panes.delete(controller)) { if (!panes.size) controllers.delete(comparison); changed.fire(comparison); } } };
@@ -132,7 +131,7 @@ export function registerNativeMultiDiffActions(locale: string) {
   StandaloneServices.get<{ updateResolver(): void }>(IKeybindingService).updateResolver();
 }
 
-export function NativeGitMultiDiffTitle({ comparison, onSplit, editorGroups }: { comparison: NativeGitComparison; onSplit: (direction: "right" | "down") => void; editorGroups: NativeCodeEditorGroupsService }) {
+export function NativeGitMultiDiffTitle({ comparison, onSplit, editorGroups }: { comparison: object; onSplit: (direction: "right" | "down") => void; editorGroups: NativeCodeEditorGroupsService }) {
   const element = useRef<HTMLDivElement>(null); const { locale } = useI18n();
   const split = useRef(onSplit); split.current = onSplit;
   useEffect(() => {

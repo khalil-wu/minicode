@@ -9,6 +9,12 @@ import { Sizing } from "monaco-editor/base/browser/ui/splitview/splitview.js";
 import { NativeMultiDiffSplitView } from "./nativeMultiDiffSplitView";
 import { Event, Emitter } from "monaco-editor/base/common/event.js";
 import { compareFileNames } from "monaco-editor/base/common/comparers.js";
+import { IconLabel } from "monaco-editor/base/browser/ui/iconLabel/iconLabel.js";
+import { URI } from "monaco-editor/base/common/uri.js";
+import { basenameOrAuthority, dirname, extUri, ExtUri } from "monaco-editor/base/common/resources.js";
+import { posix, win32 } from "monaco-editor/base/common/path.js";
+import { normalizeDriveLetter } from "monaco-editor/base/common/labels.js";
+import { OS, isWindows } from "monaco-editor/base/common/platform.js";
 import { Color } from "monaco-editor/base/common/color.js";
 import { autorun } from "monaco-editor/base/common/observableInternal/reactions/autorun.js";
 import { observableValue } from "monaco-editor/base/common/observableInternal/observables/observableValue.js";
@@ -125,19 +131,47 @@ function fileListElements(items: readonly FileItem[], mode: FileListViewMode): T
   return children(root);
 }
 
-/** Native ResourceLabel's file icon/name/description projection for Git URIs. */
+/* Installed getPathLabel QJn/zVs, offsets 3243723/3244132. The existing store
+ * provides the single workspace folder; URI and path operations remain native.
+ * No home formatter or multiple-workspace-folder service is registered here.
+ */
+const labelExtUri = OS === 3 ? extUri : new ExtUri(() => true);
+function nativeMultiDiffUriLabel(uri: Monaco.Uri, relative = false) {
+  const paths = OS === 1 ? win32 : posix;
+  if (relative) {
+    const root = useAppStore.getState().workingDirectory;
+    if (root) {
+      const folder = URI.file(root);
+      let resource = uri;
+      if (resource.scheme !== folder.scheme && resource.path[0] === posix.sep && resource.path[1] !== posix.sep) resource = folder.with({ path: resource.path });
+      if (labelExtUri.isEqualOrParent(resource, folder)) {
+        const label = labelExtUri.isEqual(folder, resource) ? "" : labelExtUri.relativePath(folder, resource) ?? "";
+        return label ? paths.normalize(label) : label;
+      }
+    }
+  }
+  let label = uri.fsPath;
+  if (OS === 1 && !isWindows) label = label.replace(/\//g, "\\");
+  else if (OS !== 1 && isWindows) label = label.replace(/\\/g, "/");
+  return paths.normalize(normalizeDriveLetter(label, OS === 1));
+}
+
+/** Installed ResourceLabel k8t.setFile/render (5960699), using native IconLabel. */
 export function createNativeMultiDiffResourceLabel(element: HTMLElement) {
+  const label = new IconLabel(element);
+  const glyph = document.createElement("span"); glyph.setAttribute("aria-hidden", "true");
+  label.element.prepend(glyph);
   return {
     setUri(uri?: Monaco.Uri, options?: { strikethrough?: boolean; hidePath?: boolean; name?: string; folder?: boolean; title?: string }) {
-      element.replaceChildren(); if (!uri) return;
-      const path = uri.path, name = options?.name ?? path.split("/").pop() ?? path;
+      if (!uri) { label.setLabel(""); glyph.hidden = true; return; }
+      const name = options?.name ?? normalizeDriveLetter(basenameOrAuthority(uri));
       const icon = nativeCodeFileIconDefinition(name, useAppStore.getState().resolvedTheme === "light");
-      const glyph = document.createElement("span"); glyph.className = options?.folder ? "codicon codicon-folder" : "mc-file-icon mc-code-file-icon";
-      glyph.setAttribute("aria-hidden", "true"); if (!options?.folder) { glyph.style.color = icon.color || ""; glyph.style.setProperty("--mc-code-file-icon-character", JSON.stringify(icon.character)); }
-      const label = document.createElement("span"); label.className = "label-name"; label.textContent = name;
-      const description = document.createElement("span"); description.className = "label-description"; description.textContent = !options?.hidePath && path.includes("/") ? path.slice(0, path.lastIndexOf("/")) || "/" : "";
-      element.title = options?.title ?? path; element.classList.toggle("strikethrough", Boolean(options?.strikethrough)); element.classList.add("monaco-icon-label"); element.append(glyph, label, description);
-    }, dispose() { element.replaceChildren(); },
+      glyph.hidden = false; glyph.className = options?.folder ? "codicon codicon-folder" : "mc-file-icon mc-code-file-icon";
+      glyph.style.color = options?.folder ? "" : icon.color || "";
+      if (!options?.folder) glyph.style.setProperty("--mc-code-file-icon-character", JSON.stringify(icon.character));
+      const path = options?.hidePath ? undefined : nativeMultiDiffUriLabel(dirname(uri), true);
+      label.setLabel(name, path && path !== "." ? path : undefined, { title: options?.title ?? nativeMultiDiffUriLabel(uri), strikethrough: options?.strikethrough });
+    }, dispose() { label.dispose(); label.element.remove(); },
   };
 }
 
@@ -151,13 +185,13 @@ class NativeMultiDiffFileList {
       templateId: "multiDiffEditorFileListFile",
       renderTemplate(container: HTMLElement) {
         container.classList.add("multi-diff-file-list-item");
-        const labelElement = document.createElement("div"); container.append(labelElement);
+        const label = createNativeMultiDiffResourceLabel(container);
         const status = document.createElement("div"); status.className = "multi-diff-file-list-item-status"; container.append(status);
-        return { label: createNativeMultiDiffResourceLabel(labelElement), status };
+        return { label, status };
       },
       renderElement: (node: { element: FileItem }, _index: number, template: any) => {
         const item = node.element, status = nativeMultiDiffFileStatus(item), uri = resource(item);
-        template.label.setUri(uri, { hidePath: this.mode() === "tree", strikethrough: status === "deleted", title: status === "renamed" ? `${uri.path} ← ${item.originalUri?.path}` : undefined });
+        template.label.setUri(uri, { hidePath: this.mode() === "tree", strikethrough: status === "deleted", title: status === "renamed" && item.originalUri ? `${nativeMultiDiffUriLabel(uri, true)} ← ${nativeMultiDiffUriLabel(item.originalUri, true)}` : undefined });
         template.status.textContent = statusLetter[status]; template.status.dataset.status = status;
       },
       renderCompressedElements() { throw new Error("Files are incompressible"); },

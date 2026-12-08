@@ -26,6 +26,7 @@ import "./GitPanel.css";
 import { GitDelivery } from "./GitDelivery";
 import type { EditorScmOpenRequest, EditorScmRequestWindow } from "./editorScmComparison";
 import { resolveSourceScmMenu, sourceScmMenuLabel, type SourceScmContext, type SourceScmMenuAction } from "./sourceScmResourceMenus";
+import { openNativeScmMultiDiff } from "./nativeScmMultiDiffInput";
 
 interface GitStatus {
   is_git_repo?: boolean;
@@ -48,8 +49,8 @@ type GitActionType = "diff.git_stage_file" | "diff.git_unstage_file" | "diff.git
   | "diff.git_stage_all" | "diff.git_unstage_all";
 type GitMenuTarget = { kind: "resource"; file: GitFileRow } | { kind: "group"; section: "staged" | "working" };
 const resourceCommands = new Set(["git.openChange", "git.openFile", "git.openFile2", "git.stage", "git.unstage", "git.clean", "git.revealInExplorer"]);
-// cleanAll needs native tracked/all choice and Trash; group view needs the central MultiDiff editor.
-const groupCommands = new Set(["git.stageAll", "git.unstageAll"]);
+// cleanAll needs native tracked/all choice and Trash.
+const groupCommands = new Set(["git.stageAll", "git.unstageAll", "git.viewChanges", "git.viewStagedChanges"]);
 const osRevealCommands = ["git.revealFileInOS.mac", "git.revealFileInOS.linux", "git.revealFileInOS.windows"];
 
 const scmActionIcon = (action: SourceScmMenuAction) => {
@@ -352,7 +353,7 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
     };
   };
   const availableCommands = (target: GitMenuTarget) => {
-    if (target.kind === "group") return groupCommands;
+    if (target.kind === "group") return isCode ? groupCommands : new Set(["git.stageAll", "git.unstageAll"]);
     const commands = new Set(resourceCommands);
     if (target.file.section === "untracked") commands.delete("git.clean");
     if (isDesktop()) osRevealCommands.forEach(command => commands.add(command));
@@ -366,6 +367,13 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
     if (target.kind === "group") {
       if (command === "git.stageAll") void runGitAction("diff.git_stage_all", target);
       if (command === "git.unstageAll") void runGitAction("diff.git_unstage_all", target);
+      if (isCode && (command === "git.viewChanges" || command === "git.viewStagedChanges")) {
+        const staged = target.section === "staged";
+        openNativeScmMultiDiff(workingDirectory, staged ? "index" : "workingTree",
+          `Git: ${staged ? isEn ? "Staged Changes" : "暂存的更改" : isEn ? "Changes" : "更改"}`,
+          staged ? status?.staged.length ?? 0 : (status?.modified.length ?? 0) + (status?.untracked.length ?? 0), isEn);
+        onEditorOpened?.();
+      }
       return;
     }
     const file = target.file;
