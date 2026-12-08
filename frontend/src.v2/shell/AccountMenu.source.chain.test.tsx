@@ -96,7 +96,9 @@ it.each([
   source.browserTarget = target;
   mount();
   fireEvent.click(screen.getByRole("menuitem", { name: "Help" }));
-  for (const label of ["What's new", "User guide"]) {
+  // PehK tP's non-feed item has no destination glyph; tU's guide does.
+  expect(screen.getByRole("menuitem", { name: "What's new" }).querySelector(".mc-profile-link-icon")).toBeNull();
+  for (const label of ["User guide"]) {
     const icon = screen.getByRole("menuitem", { name: label }).querySelector(`svg[data-source-icon="${artwork}"]`);
     expect(icon?.getAttribute("viewBox")).toBe("0 0 16 16");
     expect(icon?.getAttribute("width")).toBe("16");

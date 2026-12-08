@@ -136,7 +136,6 @@ export function ProfileAccountMenu({
         id: "whats-new",
         label: formatMessage({ id: "sidebarHelp.whatsNew", defaultMessage: "What's new" }),
         icon: <MenuSourceIcon kind="whats-new" />,
-        rightIcon: <LinkDestinationIcon size={16} className="mc-profile-link-icon" data-no-autosize="true" aria-hidden="true" />,
         onClick: event => openProfileHelpLink(changelogHref, event),
       },
       { id: "help-content-separator", label: "", separator: true },
