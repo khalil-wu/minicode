@@ -23,6 +23,7 @@ class RunOnceWorker<T> extends RunOnceScheduler {
 }
 
 type SaveResult = { status: "saved" | "failed" | "conflict" | "ignored"; path: string };
+export type NativeTextFileRevertResult = { status: "resolved"; tab: EditorTab } | { status: "unchanged" | "missing" | "ignored" };
 type PreferenceSnapshot = Pick<WorkbenchPreferences, "autoSave" | "autoSaveDelay">;
 export interface NativeTextFileWorkingCopyHost {
   preferences(): PreferenceSnapshot;
@@ -47,6 +48,10 @@ export class NativeTextFileWorkingCopy {
   pendingResolve: Promise<unknown> | undefined;
   pendingSave: Promise<SaveResult> | undefined;
   private disposed = false;
+  private contentVersion = 0;
+  private revertSavedVersion: { content: string; encodingVersion: number; dirty?: boolean } | undefined;
+  private revertGeneration = 0;
+  private revertedSave: { pending: Promise<SaveResult>; tab: EditorTab } | undefined;
   private model: Monaco.editor.ITextModel | undefined;
   private modelChanges: Monaco.IDisposable | undefined;
   private modelDisposal: Monaco.IDisposable | undefined;
@@ -55,7 +60,17 @@ export class NativeTextFileWorkingCopy {
     this.autoSave = new RunOnceScheduler(() => { void this.manager.save(this); }, 1000);
   }
   isDisposed() { return this.disposed; }
-  isDirty() { return editorTabHasChanges(this.tab) || Boolean(this.tab.recoveryPending); }
+  get versionId() { return this.contentVersion; }
+  savedVersionAfterRevert(pending: Promise<SaveResult>, original: string, contentHash?: string, byteHash?: string) {
+    const saved = this.revertedSave;
+    return saved?.pending === pending && saved.tab.path === this.tab.path && saved.tab.original === original
+      && saved.tab.contentHash === contentHash && saved.tab.byteHash === byteHash ? saved.tab.content : undefined;
+  }
+  isDirty() {
+    const saved = this.revertSavedVersion;
+    return (saved ? saved.dirty ?? (this.tab.content !== saved.content || Boolean(this.tab.encodingDirty && (this.tab.encodingVersion ?? 0) !== saved.encodingVersion))
+      : editorTabHasChanges(this.tab)) || Boolean(this.tab.recoveryPending);
+  }
   hasState(state: number) {
     switch (state) {
       case 3: return this.inConflictMode;
@@ -73,11 +88,64 @@ export class NativeTextFileWorkingCopy {
   }
   update(tab: EditorTab) {
     const dirty = this.isDirty(), previous = this.tab;
-    this.tab = tab;
+    if (tab.content !== previous.content) this.contentVersion++;
+    // Native content changes compare the model's saved version again. The
+    // explicit save-error dirty state survives unrelated metadata updates.
+    const contentChanged = tab.content !== previous.content || tab.encodingVersion !== previous.encodingVersion;
+    this.tab = contentChanged ? { ...tab, nativeDirty: undefined } : tab;
+    if (contentChanged && this.revertSavedVersion) this.revertSavedVersion.dirty = undefined;
     if (!this.isDirty()) { this.inConflictMode = false; this.inErrorMode = false; }
     this.changed.fire();
     if (dirty !== this.isDirty()) this.dirtyChanged.fire();
     if (!this.disposed && (tab.content !== previous.content || tab.encodingVersion !== previous.encodingVersion || dirty !== this.isDirty())) this.scheduleAutoSave();
+  }
+  setNativeDirty(dirty: boolean) {
+    const override = dirty ? true : undefined;
+    if (this.disposed || this.tab.nativeDirty === override && (!this.revertSavedVersion || this.revertSavedVersion.dirty === dirty)) return;
+    const previous = this.isDirty();
+    this.tab = { ...this.tab, nativeDirty: override };
+    if (this.revertSavedVersion) this.revertSavedVersion.dirty = dirty;
+    this.changed.fire();
+    if (previous !== this.isDirty()) this.dirtyChanged.fire();
+  }
+  /** TextFileEditorModel.revert: clear dirty and saved version internally,
+   * force-resolve, and roll back those fields on every error except not-found.
+   * The dirty event follows resolve; a pending read never deletes the backup. */
+  async revert(resolve: () => Promise<NativeTextFileRevertResult>, adopt: (tab: EditorTab) => boolean): Promise<boolean> {
+    if (this.disposed || this.tab.loading || this.tab.recoveryPending) return false;
+    const dirty = this.isDirty(), before = this.tab, pendingSave = this.pendingSave;
+    const conflict = this.inConflictMode, error = this.inErrorMode;
+    const saved = this.revertSavedVersion, generation = ++this.revertGeneration;
+    this.revertSavedVersion = { content: before.content, encodingVersion: before.encodingVersion ?? 0, dirty: false };
+    this.inConflictMode = false; this.inErrorMode = false; this.autoSave.cancel();
+    const rollback = (restoreDirty = true) => {
+      if (this.disposed || this.revertGeneration !== generation) return;
+      this.revertSavedVersion = saved;
+      if (restoreDirty) { this.inConflictMode = conflict; this.inErrorMode = error; this.tab = { ...this.tab, nativeDirty: dirty }; }
+      this.changed.fire();
+    };
+    try {
+      const result = await resolve();
+      if (this.disposed || this.revertGeneration !== generation) return false;
+      // Retired requests no longer own the current save/resource state. Keep
+      // its latest dirty flag, including a newer acknowledged clean buffer.
+      if (result.status === "ignored") { rollback(false); return false; }
+      const next = result.status === "resolved" ? { ...result.tab, nativeDirty: undefined } : {
+        ...this.tab, original: before.content, nativeDirty: this.revertSavedVersion?.dirty ? true : undefined,
+        encodingDirty: (this.tab.encodingVersion ?? 0) === (before.encodingVersion ?? 0) ? false : this.tab.encodingDirty,
+        draftRestored: false,
+      };
+      if (!adopt(next)) { rollback(false); return false; }
+      if (next.content !== this.tab.content) this.contentVersion++;
+      this.tab = next; this.revertSavedVersion = undefined;
+      this.revertedSave = result.status === "unchanged" && pendingSave ? { pending: pendingSave, tab: before } : undefined;
+      if (result.status === "resolved") this.inOrphanMode = false;
+      else if (result.status === "missing") this.inOrphanMode = true;
+      if (!this.isDirty()) this.autoSave.cancel();
+      this.changed.fire();
+      if (dirty) this.dirtyChanged.fire();
+      return true;
+    } catch (failure) { rollback(); throw failure; }
   }
   attachModel(model: Monaco.editor.ITextModel) {
     if (this.model === model || this.disposed) return;
@@ -122,7 +190,7 @@ export class NativeTextFileWorkingCopyManager {
   observeOpenTabs(workspace: string, tabs: readonly EditorTab[], ownerId = draftWindowOwnerId()) {
     const open = new Set(tabs.map(tab => tab.id));
     for (const tab of tabs) {
-      if (tab.gitGraphComparison || tab.gitResourceInput || tab.readOnly || tab.largeFile) continue;
+      if (tab.gitGraphComparison || tab.gitResourceInput || tab.largeFile) continue;
       let copy = this.get(workspace, tab.path, ownerId) ?? this.findById(workspace, tab.id, ownerId);
       if (!copy) { copy = new NativeTextFileWorkingCopy(workspace, tab, ownerId, this); this.add(copy); }
       else if (copy.tab !== tab) this.moveResource(copy, tab);
@@ -174,9 +242,14 @@ export class NativeTextFileWorkingCopyManager {
     copy.inErrorMode = false;
     copy.pendingSave = pending;
     void pending.then(result => {
-      if (copy.isDisposed()) return;
-      if (result.status === "failed" || result.status === "conflict") { copy.inErrorMode = true; copy.inConflictMode = result.status === "conflict"; this.ensureDirtyFilesAreOpenedWorker.work(copy); }
-      else if (result.status === "saved") copy.inOrphanMode = false;
+      if (copy.isDisposed() || copy.pendingSave !== pending) return;
+      if (result.status === "failed" || result.status === "conflict") { copy.setNativeDirty(true); copy.inErrorMode = true; copy.inConflictMode = result.status === "conflict"; this.ensureDirtyFilesAreOpenedWorker.work(copy); }
+      else if (result.status === "saved") {
+        // Success clears dirty only when the submitted saved version is still
+        // the current buffer. A newer buffer retains its native dirty state.
+        if (copy.tab.content === copy.tab.original && !copy.tab.encodingDirty) copy.setNativeDirty(false);
+        copy.inOrphanMode = false;
+      }
     }).finally(() => { if (copy.isDisposed()) return; if (copy.pendingSave === pending) copy.pendingSave = undefined; this.changed.fire(copy); this.host?.changed(copy); this.maybeDispose(copy); });
     return pending;
   }

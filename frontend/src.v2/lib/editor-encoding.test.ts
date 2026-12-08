@@ -49,4 +49,9 @@ describe("native editor encoding catalog", () => {
     expect(editorTabHasChanges({ content: "edited", original: "unchanged", encodingDirty: false })).toBe(true);
     expect(editorTabHasChanges({ content: "unchanged", original: "unchanged" })).toBe(false);
   });
+  it("uses the native dirty state independently from the logical saved buffer", () => {
+    expect(editorTabHasChanges({ content: "reverted", original: "reverted", nativeDirty: true })).toBe(true);
+    expect(editorTabHasChanges({ content: "newer", original: "disk", nativeDirty: false })).toBe(false);
+    expect(editorTabHasChanges({ content: "newer", original: "disk", nativeDirty: undefined })).toBe(true);
+  });
 });

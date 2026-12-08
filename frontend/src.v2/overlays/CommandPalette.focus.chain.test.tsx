@@ -136,6 +136,17 @@ afterEach(() => {
 });
 
 describe("real palette, shell, focus trap, native Monaco and Composer focus", () => {
+  it("runs File: Revert File from the actual palette through the registered native command", async () => {
+    const { CommandsRegistry } = await import("monaco-editor/platform/commands/common/commands.js");
+    const run = vi.fn(), registration = CommandsRegistry.registerCommand("workbench.action.files.revert", run);
+    try {
+      render(<ShellFixture />); const editor = await focusSource("editor");
+      const query = await openPalette(editor); fireEvent.change(query, { target: { value: "还原文件" } });
+      await screen.findByRole("option", { name: "文件: 还原文件" }); fireEvent.keyDown(query, { key: "Enter", code: "Enter" });
+      await waitFor(() => expect(run).toHaveBeenCalledOnce()); await reached("editor");
+      expect(useAppStore.getState().draft).toBe("Keep primary draft");
+    } finally { registration.dispose(); }
+  });
   it.each(["chat", "editor"] as const)("moves from %s to the other visible text input and preserves draft/selection/Undo", async sourceKind => {
     render(<ShellFixture />);
     const editor = await editorInput();

@@ -139,7 +139,7 @@ export const createEditorSlice: StateCreator<AppStore, [], [], EditorSlice> = (s
       set((state) => {
         const editorTabs = state.editorTabs.map((tab) => editorPathsEqual(tab.path, path, state.workingDirectory)
           && !tab.readOnly && !tab.loading && !tab.error && !tab.largeFile
-          ? { ...tab, encoding, encodingDirty: true, encodingVersion: (tab.encodingVersion ?? 0) + 1, preview: false }
+          ? { ...tab, encoding, encodingDirty: true, nativeDirty: undefined, encodingVersion: (tab.encodingVersion ?? 0) + 1, preview: false }
           : tab);
         persistEditorTabs(editorTabs, state.workingDirectory);
         return { editorTabs };
@@ -171,7 +171,7 @@ export const createEditorSlice: StateCreator<AppStore, [], [], EditorSlice> = (s
     queueEditorBufferTransaction: (path, transaction, original, contentHash, workspaceRoot) => updateWorkspace(workspaceRoot, (state) => {
       const existing = state.editorTabs.find((tab) => editorPathsEqual(tab.path, path, workspaceRoot));
       const tab = existing ?? { id: uniqueMessageId("editor"), path, content: transaction.before, original, contentHash, loading: false, error: null };
-      const updated = { ...tab, content: transaction.after, recoveryPending: false, preview: false, pendingBufferTransactions: [...(tab.pendingBufferTransactions ?? []), transaction] };
+      const updated = { ...tab, content: transaction.after, nativeDirty: transaction.after !== tab.content ? undefined : tab.nativeDirty, recoveryPending: false, preview: false, pendingBufferTransactions: [...(tab.pendingBufferTransactions ?? []), transaction] };
       return { editorTabs: existing ? state.editorTabs.map((entry) => entry === existing ? updated : entry) : [...state.editorTabs, updated] };
     }),
     consumeEditorBufferTransactions: (path, workspaceRoot) => updateWorkspace(workspaceRoot, (state) => ({
@@ -460,7 +460,7 @@ export const createEditorSlice: StateCreator<AppStore, [], [], EditorSlice> = (s
         const normalizedPath = normalizeEditorPath(path, s.workingDirectory);
         return {
           editorTabs: s.editorTabs.map((t) =>
-            editorPathsEqual(t.path, normalizedPath, s.workingDirectory) && !t.readOnly ? { ...t, content, recoveryPending: false, preview: content !== t.original ? false : t.preview, draftRestored: t.draftRestored && content !== t.original } : t
+            editorPathsEqual(t.path, normalizedPath, s.workingDirectory) && !t.readOnly ? { ...t, content, nativeDirty: content !== t.content ? undefined : t.nativeDirty, recoveryPending: false, preview: content !== t.original ? false : t.preview, draftRestored: t.draftRestored && content !== t.original } : t
           ),
         };
       }),
@@ -471,7 +471,7 @@ export const createEditorSlice: StateCreator<AppStore, [], [], EditorSlice> = (s
           const path = normalizeEditorPath(change.path, workspaceRoot);
           const existing = editorTabs.find((tab) => editorPathsEqual(tab.path, path, workspaceRoot));
           if (existing) {
-            editorTabs = editorTabs.map((tab) => tab === existing ? { ...tab, content: change.content, recoveryPending: false, preview: change.content !== tab.original ? false : tab.preview, draftRestored: tab.draftRestored && change.content !== tab.original } : tab);
+            editorTabs = editorTabs.map((tab) => tab === existing ? { ...tab, content: change.content, nativeDirty: change.content !== tab.content ? undefined : tab.nativeDirty, recoveryPending: false, preview: change.content !== tab.original ? false : tab.preview, draftRestored: tab.draftRestored && change.content !== tab.original } : tab);
           } else if (nativeTextFileWorkingCopies.get(workspaceRoot, path)) {
             const copy = nativeTextFileWorkingCopies.get(workspaceRoot, path)!;
             copy.update({ ...copy.tab, content: change.content, recoveryPending: false });
@@ -510,6 +510,7 @@ export const createEditorSlice: StateCreator<AppStore, [], [], EditorSlice> = (s
                 byteHash: preserveBaseline ? t.byteHash : meta?.byteHash,
                 diskContent: preserveBaseline ? t.diskContent : content,
                 encodingDirty: preserveBuffer ? t.encodingDirty : false,
+                nativeDirty: preserveBuffer ? t.nativeDirty : undefined,
                 externalChanged: preserveBaseline,
                 loading: false,
                 error: preserveBuffer ? null : error ?? null,
@@ -557,6 +558,7 @@ export const createEditorSlice: StateCreator<AppStore, [], [], EditorSlice> = (s
           return {
             ...tab,
             original: savedContent,
+            nativeDirty: undefined,
             contentHash,
             sizeBytes,
             ...(encodingMeta ? {

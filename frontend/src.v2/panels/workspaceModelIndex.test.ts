@@ -12,6 +12,7 @@ import { editorModelUri } from "./monacoLanguageServices";
 import { renameMonacoModel } from "./monacoModelRename";
 import { WorkspaceModelIndex } from "./workspaceModelIndex";
 import { nativeTextFileWorkingCopies } from "../stores/nativeTextFileWorkingCopies";
+import type { NativeTextFileRevertResult } from "../stores/nativeTextFileWorkingCopies";
 
 const { publish } = vi.hoisted(() => {
   Object.defineProperty(window, "matchMedia", {
@@ -95,6 +96,11 @@ function type(target: monaco.editor.ITextModel, content: string) {
   target.pushStackElement();
   target.pushEditOperations([], [{ range: target.getFullModelRange(), text: content }], () => []);
   target.pushStackElement();
+}
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
 }
 function renameEdits(target: monaco.editor.ITextModel): monaco.languages.IWorkspaceTextEdit[] {
   return [...target.getValue().matchAll(/\bvalue\b/g)].map((match) => {
@@ -401,6 +407,86 @@ describe("workspace model indexing and real editor-buffer adoption", () => {
     expect(model(b.path).getValue()).toBe(nextB.content);
     expect(useAppStore.getState().activeTabPath).toBe(a.path);
     expect(latestPublication()[1]).toEqual(expect.arrayContaining([{ filePath: uri(a.path).toString(), content: nextA.content }]));
+  });
+
+  it("retains the clean Revert saved version while a real native save owns the older physical disk", async () => {
+    const original = file("src/pending-revert.ts", "export const value = 1;");
+    const submitted = file(original.path, "export const submitted = 2;");
+    const reverted = "export const beforeRevert = 3;";
+    const owner = createOwner(); await apply(owner, [original]); open(original);
+    nativeTextFileWorkingCopies.observeOpenTabs(ROOT, useAppStore.getState().editorTabs);
+    const target = model(original.path), copy = nativeTextFileWorkingCopies.get(ROOT, original.path)!;
+    type(target, submitted.content); await Promise.resolve();
+    const save = deferred<{ status: "saved"; path: string }>();
+    nativeTextFileWorkingCopies.joinSave(copy, save.promise);
+    type(target, reverted); await Promise.resolve();
+    expect(await copy.revert(async () => ({ status: "unchanged" }), next => {
+      useAppStore.setState(state => ({ editorTabs: state.editorTabs.map(entry => entry.id === next.id ? next : entry) })); return true;
+    })).toBe(true);
+    expect(copy.isDirty()).toBe(false);
+    const version = target.getAlternativeVersionId();
+    await apply(owner, [original], false);
+    expect(target.getAlternativeVersionId()).toBe(version);
+    expect(target.getValue()).toBe(reverted);
+    expect(tab(original.path)).toMatchObject({ content: reverted, original: reverted, diskContent: original.content,
+      contentHash: original.content_hash, externalChanged: false });
+    const savedVersion = copy.savedVersionAfterRevert(save.promise, original.content, original.content_hash);
+    expect(savedVersion).toBe(reverted);
+    useAppStore.getState().markTabSaved(original.path, savedVersion!, submitted.content_hash, submitted.size_bytes, ROOT, undefined,
+      { encoding: "utf8", diskContent: submitted.content, byteHash: submitted.content_hash, encodingVersion: 0 });
+    save.resolve({ status: "saved", path: original.path }); await save.promise; await Promise.resolve(); await Promise.resolve();
+    expect(copy.pendingSave).toBeUndefined();
+    await apply(owner, [submitted], false);
+    expect(target.getAlternativeVersionId()).toBe(version);
+    expect(tab(original.path)).toMatchObject({ content: reverted, original: reverted, diskContent: submitted.content,
+      contentHash: submitted.content_hash, byteHash: submitted.content_hash, externalChanged: false });
+    expect(latestPublication()[1]).toContainEqual({ filePath: uri(original.path).toString(), content: submitted.content });
+    type(target, "export const newer = 4;"); await Promise.resolve();
+    await apply(owner, [submitted], false);
+    expect(tab(original.path)).toMatchObject({ content: "export const newer = 4;", original: reverted, externalChanged: false });
+  });
+
+  it("joins a real native resolve instead of adopting a competing index response", async () => {
+    const original = file("src/pending-resolve.ts", "export const value = 1;");
+    const competing = file(original.path, "export const competing = 2;");
+    const resolved = file(original.path, "export const resolved = 3;");
+    const owner = createOwner(); await apply(owner, [original]); open(original);
+    nativeTextFileWorkingCopies.observeOpenTabs(ROOT, useAppStore.getState().editorTabs);
+    const target = model(original.path), copy = nativeTextFileWorkingCopies.get(ROOT, original.path)!;
+    const disk = deferred<NativeTextFileRevertResult>();
+    const pending = copy.revert(() => disk.promise, next => {
+      useAppStore.setState(state => ({ editorTabs: state.editorTabs.map(entry => entry.id === next.id ? next : entry) })); return true;
+    });
+    nativeTextFileWorkingCopies.joinResolve(copy, pending);
+    const version = target.getAlternativeVersionId();
+    await apply(owner, [competing], false);
+    expect(target.getAlternativeVersionId()).toBe(version);
+    expect(tab(original.path)).toMatchObject({ content: original.content, original: original.content,
+      diskContent: original.content, contentHash: original.content_hash, externalChanged: true });
+    disk.resolve({ status: "resolved", tab: { ...copy.tab, content: resolved.content, original: resolved.content,
+      diskContent: resolved.content, contentHash: resolved.content_hash, externalChanged: false } });
+    await pending; await Promise.resolve();
+    expect(copy.pendingResolve).toBeUndefined();
+    expect(target.getValue()).toBe(resolved.content);
+    expect(tab(original.path)).toMatchObject({ content: resolved.content, original: resolved.content, externalChanged: false });
+  });
+
+  it.each(["save", "resolve"])("retains a native model with pending %s when a competing source is oversized", async (operation) => {
+    const original = file("src/pending-oversized.ts", "export const value = 1;");
+    const owner = createOwner(); await apply(owner, [original]); open(original);
+    nativeTextFileWorkingCopies.observeOpenTabs(ROOT, useAppStore.getState().editorTabs);
+    const target = model(original.path), copy = nativeTextFileWorkingCopies.get(ROOT, original.path)!;
+    const pending = deferred<{ status: "saved"; path: string }>();
+    if (operation === "save") nativeTextFileWorkingCopies.joinSave(copy, pending.promise);
+    else nativeTextFileWorkingCopies.joinResolve(copy, pending.promise);
+    const version = target.getAlternativeVersionId();
+    await apply(owner, [file(original.path, "\n".repeat(20_000))], false);
+    expect(target.isDisposed()).toBe(false);
+    expect(target.getAlternativeVersionId()).toBe(version);
+    expect(tab(original.path)).toMatchObject({ content: original.content, original: original.content,
+      contentHash: original.content_hash, largeFile: false, externalChanged: true });
+    expect(owner.ownsModel(original.path)).toBe(true);
+    pending.resolve({ status: "saved", path: original.path }); await pending.promise; await Promise.resolve();
   });
 
   it("removes a deleted closed model but marks an open deleted file as externally changed", async () => {

@@ -544,7 +544,7 @@ export const dirtyEditorFiles = (
   return [...workspaces.values()].flatMap((workspace) => {
     const root = workspace.workspace;
     if (selectedKey !== undefined && root !== selectedKey) return [];
-    return workspace.tabs.filter((tab) => !tab.readOnly && (tab.content !== tab.original || tab.encodingDirty)).map((tab) => {
+    return workspace.tabs.filter((tab) => !tab.readOnly && editorTabHasChanges(tab)).map((tab) => {
       const path = normalizeWorkspacePath(tab.path);
       return root === DEFAULT_WORKSPACE_KEY || path.startsWith("/") || /^[A-Za-z]:\//.test(path)
         ? path

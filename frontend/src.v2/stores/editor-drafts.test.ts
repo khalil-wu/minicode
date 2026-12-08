@@ -23,6 +23,25 @@ const restart = async () => {
 };
 
 describe("durable editor drafts", () => {
+  it("persists the independent native save-error dirty state and cold restores the same saved buffer", async () => {
+    const tab = { ...authoredTab(), content: "reverted logical saved buffer", original: "reverted logical saved buffer", nativeDirty: true };
+    useAppStore.setState({ editorTabs: [tab], activeTabPath: tab.path }); nativeTextFileWorkingCopies.observeOpenTabs(root, [tab]);
+    persistEditorTabs([tab], root); await flushEditorDrafts();
+    expect(cachedEditorDrafts(key)?.get(tab.path)).toMatchObject({ content: tab.content, original: tab.original, nativeDirty: true });
+    expect(dirtyEditorFiles({ workingDirectory: root, editorTabs: [tab] })).toEqual([key + "/app.ts"]);
+    useAppStore.getState().closeEditorTab(tab.path); await flushEditorDrafts();
+    expect(cachedEditorWorkspaceIndex(key)).toMatchObject({ paths: [], workingCopyPaths: [tab.path] });
+    await restart(); await loadEditorDrafts(key, [], "unused");
+    const restored = loadPersistedEditorTabs(root); expect(restored).toEqual([expect.objectContaining({ content: tab.content, original: tab.original, nativeDirty: true, draftRestorePending: true })]);
+    nativeTextFileWorkingCopies.observeOpenTabs(root, restored); expect(nativeTextFileWorkingCopies.get(root, tab.path)?.isDirty()).toBe(true);
+  });
+  it("commits a native dirty change even when the existing draft text and saved buffer are identical", async () => {
+    const tab = { ...authoredTab(), nativeDirty: undefined };
+    persistEditorTabs([tab], root); await flushEditorDrafts();
+    persistEditorTabs([{ ...tab, nativeDirty: true }], root); await flushEditorDrafts();
+    expect(cachedEditorDrafts(key)?.get(tab.path)?.nativeDirty).toBe(true);
+    await restart(); expect((await loadEditorDrafts(key, [], "unused")).get(tab.path)?.nativeDirty).toBe(true);
+  });
   it("backs up an independently owned dirty Code copy while the open input index is empty", async () => {
     const tab = authoredTab();
     useAppStore.setState({ editorTabs: [tab], activeTabPath: tab.path });

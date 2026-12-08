@@ -2,6 +2,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { readFileSync } from "node:fs";
+import { ApiError } from "../protocol/api";
 import { resolve } from "node:path";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -4548,6 +4549,12 @@ describe("EditorPanel", () => {
       fireEvent.contextMenu(screen.getByRole("tab", { name: "a.ts" }));
       fireEvent.click(screen.getByRole("menuitem", { name: action, exact: true }));
     };
+    const revertCommand = async () => {
+      const { CommandsRegistry, ICommandService } = await import("monaco-editor/platform/commands/common/commands.js");
+      const { StandaloneServices } = await import("monaco-editor/editor/standalone/browser/standaloneServices.js");
+      await waitFor(() => expect(CommandsRegistry.getCommand("workbench.action.files.revert")).toBeTruthy());
+      return () => StandaloneServices.get(ICommandService).executeCommand("workbench.action.files.revert");
+    };
 
     it("closes a short-autosave input without prompting and saves the independently owned dirty copy", async () => {
       let finish!: (value: Awaited<ReturnType<typeof compareWriteWorkspaceFile>>) => void;
@@ -4625,11 +4632,187 @@ describe("EditorPanel", () => {
 
     it("confirms the entire Code context CloseAll transaction before mutating any input", async () => {
       editorMocks.showChoice.mockResolvedValueOnce(false).mockResolvedValueOnce(null);
+      vi.mocked(readWorkspaceFile).mockResolvedValueOnce({ path: "a.ts", content: "disk", content_hash: "disk-hash" });
       await setup("off"); act(() => useAppStore.getState().updateTabContent("b.ts", "b dirty")); contextAction("关闭所有标签页");
       await waitFor(() => expect(editorMocks.showChoice).toHaveBeenCalledTimes(2));
       expect(useAppStore.getState().editorTabs.map(tab => tab.path)).toEqual(["a.ts", "b.ts"]);
       expect(useAppStore.getState().editorTabs[0].content).toBe("disk"); expect(useAppStore.getState().editorTabs[1].content).toBe("b dirty");
       expect(compareWriteWorkspaceFile).not.toHaveBeenCalled();
+    });
+
+    it("runs the real Revert File command through the active native group and actual disk read", async () => {
+      vi.mocked(readWorkspaceFile).mockResolvedValueOnce({ path: "a.ts", content: "actual disk change", content_hash: "new-disk", byte_hash: "new-bytes", encoding: "utf8" });
+      await setup("off"); const command = await revertCommand(); await act(async () => { await command(); });
+      expect(readWorkspaceFile).toHaveBeenCalledWith("a.ts", root, undefined, undefined);
+      expect(useAppStore.getState().editorTabs[0]).toMatchObject({ id: "native-a", content: "actual disk change", original: "actual disk change", contentHash: "new-disk", byteHash: "new-bytes", encodingDirty: false });
+      expect(nativeTextFileWorkingCopies.get(root, "a.ts")?.isDirty()).toBe(false); expect(compareWriteWorkspaceFile).not.toHaveBeenCalled();
+    });
+    it("force-reads a clean or readonly native text input from Revert File", async () => {
+      vi.mocked(readWorkspaceFile).mockResolvedValueOnce({ path: "a.ts", content: "readonly disk change", content_hash: "readonly-new", read_only: true });
+      await setup("off", a({ content: "disk", original: "disk", readOnly: true }));
+      const command = await revertCommand(); await act(async () => { await command(); });
+      expect(readWorkspaceFile).toHaveBeenCalledOnce(); expect(useAppStore.getState().editorTabs[0]).toMatchObject({ content: "readonly disk change", original: "readonly disk change", readOnly: true });
+    });
+
+    it("routes the actual external-change Reload button through hard revert", async () => {
+      vi.mocked(readWorkspaceFile).mockResolvedValueOnce({ path: "a.ts", content: "external disk", content_hash: "external" });
+      await setup("off", a({ externalChanged: true })); fireEvent.click(screen.getByRole("button", { name: "重新加载", exact: true }));
+      await waitFor(() => expect(useAppStore.getState().editorTabs[0]).toMatchObject({ content: "external disk", original: "external disk", externalChanged: false }));
+      expect(nativeTextFileWorkingCopies.get(root, "a.ts")?.isDirty()).toBe(false);
+    });
+    it("joins file-watcher reloads behind an explicit hard Revert without retiring its read epoch", async () => {
+      let finish!: (value: Awaited<ReturnType<typeof readWorkspaceFile>>) => void;
+      vi.mocked(readWorkspaceFile).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      await setup("off"); const command = await revertCommand(); let pending!: Promise<unknown>;
+      act(() => { pending = command(); }); await waitFor(() => expect(readWorkspaceFile).toHaveBeenCalledOnce());
+      act(() => useAppStore.setState({ fileChanges: [{ path: "a.ts", event: "modify", sequence: 1, timestamp: 1, workspaceRoot: root }] }));
+      expect(readWorkspaceFile).toHaveBeenCalledOnce();
+      await act(async () => { finish({ path: "a.ts", content: "actual disk after watcher", content_hash: "actual" }); await pending; });
+      expect(useAppStore.getState().editorTabs[0]).toMatchObject({ content: "actual disk after watcher", original: "actual disk after watcher", nativeDirty: undefined });
+      expect(nativeTextFileWorkingCopies.get(root, "a.ts")?.isDirty()).toBe(false);
+    });
+    it("translates the actual Electron ENOENT invocation error to native missing-file Revert", async () => {
+      vi.mocked(isDesktop).mockReturnValue(true); vi.mocked(fsReadFileInfo).mockRejectedValueOnce(new Error("Error invoking remote method 'minicode:fs:readFile': Error: ENOENT: no such file or directory, stat '/workspace/a.ts'"));
+      await setup("off"); const command = await revertCommand(); await act(async () => { await command(); });
+      expect(fsReadFileInfo).toHaveBeenCalledOnce(); expect(readWorkspaceFile).not.toHaveBeenCalled();
+      expect(useAppStore.getState().editorTabs[0]).toMatchObject({ content: "submitted edit", original: "submitted edit" });
+      expect(nativeTextFileWorkingCopies.get(root, "a.ts")?.hasState(4)).toBe(true); expect(nativeTextFileWorkingCopies.get(root, "a.ts")?.isDirty()).toBe(false);
+    });
+
+    it("waits for a real forced disk resolve before Discard closes its input", async () => {
+      let finish!: (value: Awaited<ReturnType<typeof readWorkspaceFile>>) => void;
+      vi.mocked(readWorkspaceFile).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      editorMocks.showChoice.mockResolvedValue(false); await setup("off");
+      fireEvent.click(screen.getByRole("button", { name: "关闭 a.ts", exact: true }));
+      await waitFor(() => expect(readWorkspaceFile).toHaveBeenCalledOnce());
+      expect(useAppStore.getState().editorTabs[0]).toMatchObject({ content: "submitted edit", original: "disk" });
+      expect(nativeTextFileWorkingCopies.get(root, "a.ts")?.isDirty()).toBe(false);
+      await act(async () => finish({ path: "a.ts", content: "new disk before discard", content_hash: "discarded-disk" }));
+      await waitFor(() => expect(useAppStore.getState().editorTabs.map(tab => tab.path)).toEqual(["b.ts"]));
+      expect(compareWriteWorkspaceFile).not.toHaveBeenCalled();
+    });
+
+    it("restores dirty/conflict/error and retains the input when Discard cannot read the disk", async () => {
+      vi.mocked(readWorkspaceFile).mockRejectedValueOnce(new ApiError(500, "disk unavailable"));
+      editorMocks.showChoice.mockResolvedValue(false); await setup("off");
+      const copy = nativeTextFileWorkingCopies.get(root, "a.ts")!; copy.inConflictMode = true; copy.inErrorMode = true;
+      fireEvent.click(screen.getByRole("button", { name: "关闭 a.ts", exact: true }));
+      await waitFor(() => expect(pushToast).toHaveBeenCalledWith("disk unavailable", "error", 3500));
+      expect(useAppStore.getState().editorTabs[0]).toMatchObject({ content: "submitted edit", original: "disk" });
+      expect(copy.isDirty()).toBe(true); expect(copy.hasState(3)).toBe(true); expect(copy.hasState(5)).toBe(true);
+      expect(useAppStore.getState().editorTabs).toHaveLength(2);
+    });
+
+    it("keeps a missing file's current buffer clean/orphaned and permits a later Discard close", async () => {
+      vi.mocked(readWorkspaceFile).mockRejectedValueOnce(new ApiError(404, "File not found"));
+      await setup("off"); const command = await revertCommand(); await act(async () => { await command(); });
+      const copy = nativeTextFileWorkingCopies.get(root, "a.ts")!;
+      expect(copy.isDirty()).toBe(false); expect(copy.hasState(4)).toBe(true);
+      expect(useAppStore.getState().editorTabs[0]).toMatchObject({ content: "submitted edit", original: "submitted edit", contentHash: "disk-hash" });
+      expect(pushToast).not.toHaveBeenCalled(); fireEvent.click(screen.getByRole("button", { name: "关闭 a.ts", exact: true }));
+      await waitFor(() => expect(useAppStore.getState().editorTabs.map(tab => tab.path)).toEqual(["b.ts"]));
+    });
+
+    it("preserves edits made while Revert is reading and uses the captured native saved version", async () => {
+      let finish!: (value: Awaited<ReturnType<typeof readWorkspaceFile>>) => void;
+      vi.mocked(readWorkspaceFile).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      await setup("off"); const command = await revertCommand(); let pending!: Promise<unknown>;
+      act(() => { pending = command(); }); await waitFor(() => expect(readWorkspaceFile).toHaveBeenCalledOnce());
+      act(() => useAppStore.getState().updateTabContent("a.ts", "newer edit while reading"));
+      await act(async () => { finish({ path: "a.ts", content: "stale disk response", content_hash: "stale" }); await pending; });
+      expect(useAppStore.getState().editorTabs[0]).toMatchObject({ content: "newer edit while reading", original: "submitted edit", contentHash: "disk-hash" });
+      expect(nativeTextFileWorkingCopies.get(root, "a.ts")?.isDirty()).toBe(true);
+    });
+
+    it.each(["rename", "conversation", "owner"] as const)("rejects a Revert response after its %s owner changes", async change => {
+      let finish!: (value: Awaited<ReturnType<typeof readWorkspaceFile>>) => void;
+      vi.mocked(readWorkspaceFile).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      await setup("off"); const command = await revertCommand(); let pending!: Promise<unknown>;
+      act(() => { pending = command(); }); await waitFor(() => expect(readWorkspaceFile).toHaveBeenCalledOnce());
+      act(() => {
+        if (change === "rename") useAppStore.getState().renameEditorPath("a.ts", "renamed.ts", root);
+        else if (change === "conversation") useAppStore.setState({ conversationId: "another-revert-owner" });
+        else useAppStore.setState(state => ({ editorTabs: state.editorTabs.map(tab => tab.path === "a.ts" ? { ...tab, workspaceOwner: { session_id: "new-session", conversation_id: "new-conversation", path_uri: `${root}/a.ts` } } : tab) }));
+      });
+      await act(async () => { finish({ path: "a.ts", content: "obsolete disk", content_hash: "obsolete" }); await pending; });
+      expect(useAppStore.getState().editorTabs[0]).toMatchObject({ path: change === "rename" ? "renamed.ts" : "a.ts", content: "submitted edit", original: "disk", contentHash: "disk-hash" });
+      expect(nativeTextFileWorkingCopies.findById(root, "native-a")?.isDirty()).toBe(true);
+    });
+
+    it("keeps a pending PUT and newer edits through the native Revert saved version without a disk read", async () => {
+      let finish!: (value: Awaited<ReturnType<typeof compareWriteWorkspaceFile>>) => void;
+      vi.mocked(compareWriteWorkspaceFile).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      await setup("off"); act(() => window.dispatchEvent(new Event("editor:save")));
+      act(() => useAppStore.getState().updateTabContent("a.ts", "newer buffer before revert"));
+      const command = await revertCommand(); await act(async () => { await command(); });
+      expect(readWorkspaceFile).not.toHaveBeenCalled(); expect(useAppStore.getState().editorTabs[0]).toMatchObject({ content: "newer buffer before revert", original: "newer buffer before revert" });
+      act(() => useAppStore.getState().updateTabContent("a.ts", "newer after revert"));
+      await act(async () => finish({ ok: true, file: { path: "a.ts", content: "submitted edit", content_hash: "written", byte_hash: "written-bytes", encoding: "utf8" } }));
+      expect(useAppStore.getState().editorTabs[0]).toMatchObject({ content: "newer after revert", original: "newer buffer before revert", contentHash: "written", diskContent: "submitted edit" });
+      expect(nativeTextFileWorkingCopies.get(root, "a.ts")?.isDirty()).toBe(true);
+    });
+
+    it("retires a disk Revert response when a later write starts and keeps its acknowledged buffer", async () => {
+      let finishRead!: (value: Awaited<ReturnType<typeof readWorkspaceFile>>) => void;
+      let finishWrite!: (value: Awaited<ReturnType<typeof compareWriteWorkspaceFile>>) => void;
+      vi.mocked(readWorkspaceFile).mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve; }));
+      vi.mocked(compareWriteWorkspaceFile).mockImplementationOnce(() => new Promise(resolve => { finishWrite = resolve; }));
+      await setup("off"); const command = await revertCommand(); let pending!: Promise<unknown>;
+      act(() => { pending = command(); }); await waitFor(() => expect(readWorkspaceFile).toHaveBeenCalledOnce());
+      act(() => { useAppStore.getState().updateTabContent("a.ts", "write after revert"); window.dispatchEvent(new Event("editor:save")); });
+      await waitFor(() => expect(compareWriteWorkspaceFile).toHaveBeenCalledOnce());
+      await act(async () => { finishRead({ path: "a.ts", content: "old disk", content_hash: "old-disk" }); await pending; });
+      expect(useAppStore.getState().editorTabs[0].content).toBe("write after revert");
+      await act(async () => finishWrite({ ok: true, file: { path: "a.ts", content: "write after revert", content_hash: "accepted-write" } }));
+      expect(useAppStore.getState().editorTabs[0]).toMatchObject({ content: "write after revert", original: "write after revert", contentHash: "accepted-write" });
+    });
+    it.each(["failed", "conflict"] as const)("keeps the Revert-clean buffer dirty and prompts on close after pending PUT %s", async status => {
+      let finish!: (value: Awaited<ReturnType<typeof compareWriteWorkspaceFile>>) => void;
+      vi.mocked(compareWriteWorkspaceFile).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      await setup("off"); act(() => window.dispatchEvent(new Event("editor:save")));
+      const command = await revertCommand(); await act(async () => { await command(); });
+      expect(readWorkspaceFile).not.toHaveBeenCalled(); expect(nativeTextFileWorkingCopies.get(root, "a.ts")?.isDirty()).toBe(false);
+      await act(async () => finish({ ok: false, conflict: status === "conflict", message: "pending write failed" }));
+      expect(useAppStore.getState().editorTabs[0]).toMatchObject({ content: "submitted edit", original: "submitted edit", nativeDirty: true });
+      expect(nativeTextFileWorkingCopies.get(root, "a.ts")?.isDirty()).toBe(true);
+      editorMocks.showChoice.mockResolvedValueOnce(null); fireEvent.click(screen.getByRole("button", { name: "关闭 a.ts", exact: true }));
+      await waitFor(() => expect(editorMocks.showChoice).toHaveBeenCalledOnce()); expect(useAppStore.getState().editorTabs[0].id).toBe("native-a");
+      vi.mocked(compareWriteWorkspaceFile).mockResolvedValueOnce({ ok: true, file: { path: "a.ts", content: "submitted edit", content_hash: "retry-accepted" } });
+      act(() => window.dispatchEvent(new Event("editor:save")));
+      await waitFor(() => expect(useAppStore.getState().editorTabs[0].contentHash).toBe("retry-accepted"));
+      expect(nativeTextFileWorkingCopies.get(root, "a.ts")?.isDirty()).toBe(false); expect(useAppStore.getState().editorTabs[0].nativeDirty).not.toBe(true);
+    });
+    it("keeps new input dirty when an older pending PUT fails after Revert", async () => {
+      let finish!: (value: Awaited<ReturnType<typeof compareWriteWorkspaceFile>>) => void;
+      vi.mocked(compareWriteWorkspaceFile).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      await setup("off"); act(() => window.dispatchEvent(new Event("editor:save")));
+      const command = await revertCommand(); await act(async () => { await command(); });
+      act(() => useAppStore.getState().updateTabContent("a.ts", "new input after revert"));
+      await act(async () => finish({ ok: false, conflict: false, message: "old write failed" }));
+      expect(useAppStore.getState().editorTabs[0]).toMatchObject({ content: "new input after revert", original: "submitted edit", nativeDirty: true });
+      act(() => useAppStore.getState().updateTabContent("a.ts", "even newer input"));
+      expect(useAppStore.getState().editorTabs[0].nativeDirty).toBeUndefined(); expect(nativeTextFileWorkingCopies.get(root, "a.ts")?.isDirty()).toBe(true);
+    });
+    it("rejects a pending write failure after the resource session owner is replaced", async () => {
+      let fail!: (error: Error) => void;
+      vi.mocked(compareWriteWorkspaceFile).mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+      await setup("off"); act(() => window.dispatchEvent(new Event("editor:save")));
+      const command = await revertCommand(); await act(async () => { await command(); });
+      act(() => useAppStore.setState(current => ({ editorTabs: current.editorTabs.map(tab => tab.path === "a.ts" ? { ...tab, workspaceOwner: { session_id: "new-session", conversation_id: "new-conversation" } } : tab) })));
+      await act(async () => fail(new Error("retired resource write failed")));
+      expect(useAppStore.getState().editorTabs[0].nativeDirty).not.toBe(true); expect(nativeTextFileWorkingCopies.get(root, "a.ts")?.hasState(5)).toBe(false);
+    });
+    it("keeps a newer accepted save clean when the older Revert GET returns afterward", async () => {
+      let finishRead!: (value: Awaited<ReturnType<typeof readWorkspaceFile>>) => void;
+      vi.mocked(readWorkspaceFile).mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve; }));
+      vi.mocked(compareWriteWorkspaceFile).mockResolvedValueOnce({ ok: true, file: { path: "a.ts", content: "new accepted write", content_hash: "accepted" } });
+      await setup("off"); const command = await revertCommand(); let pending!: Promise<unknown>;
+      act(() => { pending = command(); }); await waitFor(() => expect(readWorkspaceFile).toHaveBeenCalledOnce());
+      act(() => { useAppStore.getState().updateTabContent("a.ts", "new accepted write"); window.dispatchEvent(new Event("editor:save")); });
+      await waitFor(() => expect(useAppStore.getState().editorTabs[0].contentHash).toBe("accepted"));
+      await act(async () => { finishRead({ path: "a.ts", content: "old read", content_hash: "old" }); await pending; });
+      expect(useAppStore.getState().editorTabs[0]).toMatchObject({ content: "new accepted write", original: "new accepted write", contentHash: "accepted" });
+      expect(nativeTextFileWorkingCopies.get(root, "a.ts")?.isDirty()).toBe(false);
     });
 
     it("joins the pending disk resolve while a closed input is reopened with the same identity", async () => {

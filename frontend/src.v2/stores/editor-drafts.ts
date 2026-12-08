@@ -236,6 +236,7 @@ function startWriting() {
               || tab.encoding !== previous?.encoding || tab.diskEncoding !== previous?.diskEncoding
               || tab.byteHash !== previous?.byteHash || tab.diskContent !== previous?.diskContent
               || tab.encodingDirty !== previous?.encodingDirty || tab.encodingVersion !== previous?.encodingVersion
+              || tab.nativeDirty !== previous?.nativeDirty
               || tab.pendingBufferTransactions !== previous?.pendingBufferTransactions;
           });
           const removed = [...saved.keys()].filter(path => !paths.has(path));

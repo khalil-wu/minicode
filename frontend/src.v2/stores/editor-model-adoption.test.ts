@@ -17,6 +17,23 @@ beforeEach(() => {
 });
 
 describe("indexed model edit adoption", () => {
+  it("retires native dirty overrides on new model input and accepted saves without swallowing newer text", () => {
+    const tab = { id: "native", path: "a.ts", content: "reverted", original: "reverted", nativeDirty: true, loading: false };
+    useAppStore.setState({ editorTabs: [tab] }); useAppStore.getState().updateTabContent("a.ts", "new input");
+    expect(useAppStore.getState().editorTabs[0]).toMatchObject({ content: "new input", original: "reverted", nativeDirty: undefined });
+    useAppStore.setState({ editorTabs: [{ ...tab, nativeDirty: false }] });
+    useAppStore.getState().adoptEditorModelChanges([{ path: "a.ts", content: "model edit", original: "reverted", contentHash: "disk" }], "C:/project");
+    expect(useAppStore.getState().editorTabs[0].nativeDirty).toBeUndefined();
+    useAppStore.getState().markTabSaved("a.ts", "reverted", "accepted");
+    expect(useAppStore.getState().editorTabs[0]).toMatchObject({ content: "model edit", original: "reverted", nativeDirty: undefined });
+  });
+  it("keeps restored native save-error dirty state through disk reconciliation and retires it on forced load", () => {
+    const tab = { id: "native", path: "a.ts", content: "reverted", original: "reverted", nativeDirty: true, draftRestorePending: true, contentHash: "disk", loading: true };
+    useAppStore.setState({ editorTabs: [tab] }); useAppStore.getState().markTabLoaded("a.ts", "physical disk", null, "disk2");
+    expect(useAppStore.getState().editorTabs[0]).toMatchObject({ content: "reverted", original: "reverted", nativeDirty: true, externalChanged: true });
+    useAppStore.getState().markTabLoaded("a.ts", "forced disk", null, "disk3");
+    expect(useAppStore.getState().editorTabs[0]).toMatchObject({ content: "forced disk", original: "forced disk", nativeDirty: undefined });
+  });
   it("promotes multiple changed sources atomically without changing the active buffer or its baseline", () => {
     useAppStore.setState({
       editorTabs: [{ id: "active", path: "src/active.ts", content: "draft", original: "disk", contentHash: "active-hash", loading: false }],

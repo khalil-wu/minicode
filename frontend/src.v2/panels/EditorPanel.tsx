@@ -7,15 +7,15 @@ import { fileGlyphColor, fileIcon } from "../lib/file-icons";
 import { defaultUrlTransform } from "react-markdown";
 import { useAppStore, waitEditorDraftRecovery } from "../stores";
 import type { CodeSelectionRange, EditorOpenRequest, EditorTab } from "../stores/types";
-import { nativeTextFileWorkingCopies, hasNativeShortAutoSaveDelay } from "../stores/nativeTextFileWorkingCopies";
+import { nativeTextFileWorkingCopies, hasNativeShortAutoSaveDelay, type NativeTextFileRevertResult } from "../stores/nativeTextFileWorkingCopies";
 import { editorEncodingLabel, editorTabHasChanges, type EditorEncodingAction, type EditorEncodingId } from "../lib/editor-encoding";
 import { EditorEncodingPicker } from "./EditorEncodingPicker";
 const NativeGitMultiDiffTitle = lazy(() => import("./NativeGitMultiDiffTitle").then(module => ({ default: module.NativeGitMultiDiffTitle })));
 const NativeGitMultiDiff = lazy(() => import("./NativeGitMultiDiff").then(module => ({ default: module.NativeGitMultiDiff })));
 const NativeGitResourceEditor = lazy(() => import("./NativeGitResourceEditor").then(module => ({ default: module.NativeGitResourceEditor })));
-import { editorPathComparisonKey, editorPathsEqual, editorStateForWorkspace, editorWorkspaceKey, loadEditorViewState, persistEditorViewState, persistEditorTabs, programmaticScrollBehavior, restoreWorkspaceEditorDrafts, mergeRestoredEditorTabs, registerTrackedEditModelRenameListener, normalizeEditorPath } from "../stores/shared-helpers";
+import { editorPathComparisonKey, editorPathsEqual, editorStateForWorkspace, editorWorkspaceKey, loadEditorViewState, persistEditorViewState, persistEditorTabs, programmaticScrollBehavior, restoreWorkspaceEditorDrafts, mergeRestoredEditorTabs, registerTrackedEditModelRenameListener, normalizeEditorPath, notifyTrackedEditModelBaseline } from "../stores/shared-helpers";
 import { cachedEditorDrafts } from "../stores/editor-drafts";
-import { workspaceRawResourceUrlWithToken } from "../protocol/api";
+import { ApiError, workspaceRawResourceUrlWithToken } from "../protocol/api";
 import { renameWorkspaceOwner, workspaceFileOwner, workspaceHasConversation, workspaceRequestOwner, workspaceViewRoot, type WorkspaceRequestOwner } from "../protocol/workspace-owner";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import {
@@ -80,7 +80,7 @@ import { closeCommitEditor, commitEditorSession, readCommitEditorFile, saveCommi
 import { NativeEditorGroupGrid } from "./NativeEditorGroupGrid";
 import { EditorGroupPane } from "./EditorGroupPane";
 import { activateEditorGroup, closeGroupInput, inputGroupCount, lockEditorGroup, moveGroupInput, pinGroupInput, pinPreviewGroupInputs, reconcileEditorGroups, resizeEditorGroupLayout, resolveGroupForOpen, selectGroupInput, splitEditorGroup } from "./editorGroupModel";
-import { bindNativeCodeEditorGroupsService, NativeCodeEditorGroupsService, type NativeEditorCloseFilter, type NativeEditorCloseOptions } from "./nativeCodeEditorGroupsService";
+import { bindNativeCodeEditorGroupsService, NativeCodeEditorGroupsService, nativeCodeEditorGroupsServiceId, type NativeEditorCloseFilter, type NativeEditorCloseOptions } from "./nativeCodeEditorGroupsService";
 import { loadEditorGroups, persistEditorGroups } from "./editorGroupPersistence";
 import {
   applyConflictResolution,
@@ -1349,6 +1349,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     return hints;
   }, [tabs, workingDirectory]);
   const pendingCloseTabsRef = useRef(new Map<string, Promise<boolean>>());
+  const pendingHardRevertsRef = useRef(new Map<string, Promise<boolean>>());
   const draggedTabRef = useRef<{ id: string; workspaceRoot: string; groupId?: string } | null>(null);
   const [draggedTabId, setDraggedTabId] = useState<string | null>(null);
   const [tabDropIndex, setTabDropIndex] = useState<number | null>(null);
@@ -2959,6 +2960,17 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         && editorPathsEqual(useAppStore.getState().activeTabPath, savePath, saveWorkspace)) setSaveStatus("idle");
       const saveEpoch = (loadEpochRef.current.get(saveEpochKey) ?? 0) + 1;
       loadEpochRef.current.set(saveEpochKey, saveEpoch);
+      const saveOwner = resolveEditorWorkspaceOwner(tab.workspaceOwner, savePath, saveWorkspace);
+      const ownsSaveFailure = (currentTab: EditorTab | undefined) => {
+        const request = savingPathsRef.current.get(saveEpochKey), copy = nativeTextFileWorkingCopies.findById(saveWorkspace, saveEpochKey);
+        const revertedSaved = request ? copy?.savedVersionAfterRevert(request, saveOriginal, tab.contentHash, expectedByteHash) : undefined;
+        if (!currentTab || loadEpochRef.current.get(saveEpochKey) !== saveEpoch
+          || currentTab.original !== saveOriginal && revertedSaved === undefined
+          || (currentTab.contentHash ?? "") !== expectedHash || currentTab.byteHash !== expectedByteHash) return false;
+        const currentOwner = resolveEditorWorkspaceOwner(currentTab.workspaceOwner, currentTab.path, saveWorkspace);
+        return saveOwner?.session_id === currentOwner?.session_id && saveOwner?.conversation_id === currentOwner?.conversation_id
+          && saveOwner?.environment_id === currentOwner?.environment_id;
+      };
       try {
         if (useAppStore.getState().workbenchPreferences.formatOnSave && monacoRef.current) {
           const monaco = monacoRef.current;
@@ -3005,7 +3017,6 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         }
         // Both single-file and project saves share the backend's guarded mutation
         // queue and acknowledge the exact submitted buffer, preserving newer edits.
-        const saveOwner = resolveEditorWorkspaceOwner(tab.workspaceOwner, savePath, saveWorkspace);
         const result = commitEditorSession(savePath, saveWorkspace)
           ? (await saveCommitEditorFile(savePath, saveWorkspace, expectedHash, saveContent, { encoding: saveEncoding, sourceEncoding, expectedByteHash }))!
           : saveEncoding || sourceEncoding || expectedByteHash
@@ -3017,7 +3028,10 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         const workspace = workspaceRootsEqual(state.workingDirectory, saveWorkspace)
           ? state : editorStateForWorkspace(saveWorkspace);
         const currentTab = workspace.editorTabs.find((candidate) => candidate.id === saveEpochKey) ?? nativeTextFileWorkingCopies.findById(saveWorkspace, saveEpochKey)?.tab;
-        if (!currentTab || currentTab.original !== saveOriginal || (currentTab.contentHash ?? "") !== expectedHash
+        const saveCopy = nativeTextFileWorkingCopies.findById(saveWorkspace, saveEpochKey);
+        const savingRequest = savingPathsRef.current.get(saveEpochKey);
+        const revertedSavedVersion = savingRequest ? saveCopy?.savedVersionAfterRevert(savingRequest, saveOriginal, tab.contentHash, expectedByteHash) : undefined;
+        if (!currentTab || (currentTab.original !== saveOriginal && revertedSavedVersion === undefined) || (currentTab.contentHash ?? "") !== expectedHash
           || currentTab.byteHash !== expectedByteHash
           || loadEpochRef.current.get(saveEpochKey) !== saveEpoch) return { path: currentTab?.path ?? savePath, status: "ignored" };
         const currentOwner = resolveEditorWorkspaceOwner(currentTab.workspaceOwner, currentTab.path, saveWorkspace);
@@ -3053,7 +3067,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
           }
           markTabSaved(
             currentPath,
-            saveContent,
+            revertedSavedVersion ?? saveContent,
             result.file.content_hash,
             result.file.size_bytes ?? result.file.size,
             saveWorkspace,
@@ -3093,6 +3107,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         const workspace = workspaceRootsEqual(current.workingDirectory, saveWorkspace)
           ? current : editorStateForWorkspace(saveWorkspace);
         const currentTab = workspace.editorTabs.find((candidate) => candidate.id === saveEpochKey) ?? nativeTextFileWorkingCopies.findById(saveWorkspace, saveEpochKey)?.tab;
+        if (!ownsSaveFailure(currentTab)) return { path: currentTab?.path ?? savePath, status: "ignored" };
         const isSecondaryVisible = Boolean(
           currentTab
           && splitSecondaryPathRef.current
@@ -3156,6 +3171,11 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         const tab = owner.editorTabs.find(tab => tab.id === copy.tab.id);
         if (tab && tab.content !== copy.tab.content && tab.original === copy.tab.original
           && workspaceRootsEqual(state.workingDirectory, copy.workspace)) state.updateTabContent(tab.path, copy.tab.content);
+        const liveTab = useAppStore.getState().editorTabs.find(tab => tab.id === copy.tab.id);
+        if (liveTab && liveTab.nativeDirty !== copy.tab.nativeDirty && liveTab.content === copy.tab.content && liveTab.original === copy.tab.original
+          && workspaceRootsEqual(state.workingDirectory, copy.workspace)) {
+          useAppStore.setState(current => ({ editorTabs: current.editorTabs.map(tab => tab.id === copy.tab.id ? { ...tab, nativeDirty: copy.tab.nativeDirty } : tab) }));
+        }
         const latest = useAppStore.getState();
         const currentOwner = workspaceRootsEqual(latest.workingDirectory, copy.workspace) ? latest : editorStateForWorkspace(copy.workspace);
         persistEditorTabs(currentOwner.editorTabs, copy.workspace, currentOwner);
@@ -3364,6 +3384,10 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     const stateAtRequest = useAppStore.getState();
     const tabAtRequest = stateAtRequest.editorTabs.find((tab) => editorPathsEqual(tab.path, path, stateAtRequest.workingDirectory));
     if (!tabAtRequest) return;
+    // Native text-file resolves join the existing resource resolve. A file
+    // watcher must not advance the epoch and retire an explicit hard Revert.
+    const reverting = isCodeWorkbench && preserveEdits ? pendingHardRevertsRef.current.get(tabAtRequest.id) : undefined;
+    if (reverting) { await reverting; return; }
     const directory = stateAtRequest.workingDirectory;
     const epochKey = tabAtRequest.id;
     const epoch = (loadEpochRef.current.get(epochKey) ?? 0) + 1;
@@ -3543,10 +3567,89 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fileChanges, workingDirectory, markTabExternalChanged]);
 
-  const revert = () => {
-    if (!activeTab || !dirty) return;
-    updateTabContent(activeTab.path, activeTab.original);
+  const revertTab = (requested: EditorTab, directory: string, announce = true): Promise<boolean> => {
+    const state = useAppStore.getState();
+    if (!isCodeWorkbench || !workspaceRootsEqual(state.workingDirectory, directory)) return Promise.resolve(false);
+    const tab = state.editorTabs.find(tab => tab.id === requested.id && editorPathsEqual(tab.path, requested.path, directory));
+    const copy = tab && nativeTextFileWorkingCopies.findById(directory, tab.id);
+    if (!tab || !copy || copy.isDisposed() || tab.loading || tab.recoveryPending) return Promise.resolve(false);
+    const pending = pendingHardRevertsRef.current.get(tab.id);
+    if (pending) return pending;
+    if (copy.tab !== tab) copy.update(tab);
+    // A running save makes native resolve return immediately. Keep that save's
+    // ACK owner while updating the logical saved buffer version on Revert.
+    const epoch = (loadEpochRef.current.get(tab.id) ?? 0) + (copy.pendingSave || savingPathsRef.current.has(tab.id) ? 0 : 1);
+    loadEpochRef.current.set(tab.id, epoch);
+    const previousResolve = copy.pendingResolve;
+    const conversationId = state.conversationId, runtimeOwner = workspaceRequestOwner();
+    const requestOwner = resolveEditorWorkspaceOwner(tab.workspaceOwner, tab.path, directory);
+    const ownsResource = () => {
+      const current = useAppStore.getState(), owner = workspaceRequestOwner();
+      if (loadEpochRef.current.get(tab.id) !== epoch || !workspaceRootsEqual(current.workingDirectory, directory)
+        || current.conversationId !== conversationId || owner?.session_id !== runtimeOwner?.session_id
+        || owner?.conversation_id !== runtimeOwner?.conversation_id || owner?.environment_id !== runtimeOwner?.environment_id
+        || copy.isDisposed() || nativeTextFileWorkingCopies.get(directory, tab.path) !== copy) return false;
+      const latest = current.editorTabs.find(value => value.id === tab.id && editorPathsEqual(value.path, tab.path, directory));
+      if (!latest || latest.original !== tab.original || latest.contentHash !== tab.contentHash || latest.byteHash !== tab.byteHash
+        || editorScmOwnerKey(latest.workspaceOwner) !== editorScmOwnerKey(tab.workspaceOwner)
+        || editorScmOwnerKey(resolveEditorWorkspaceOwner(latest.workspaceOwner, latest.path, directory)) !== editorScmOwnerKey(requestOwner)) return false;
+      if (copy.tab !== latest) copy.update(latest);
+      return true;
+    };
+    let resolvedFromDisk = false;
+    const request = copy.revert(async (): Promise<NativeTextFileRevertResult> => {
+      if (previousResolve) { try { await previousResolve; } catch { /* The manager still retries the forced resolve. */ } }
+      if (!ownsResource()) return { status: "ignored" };
+      // Installed model.resolve keeps dirty/newer buffers and a running save.
+      if (copy.isDirty() || copy.pendingSave || savingPathsRef.current.has(tab.id)) return { status: "unchanged" };
+      const version = copy.versionId, encodingVersion = copy.tab.encodingVersion;
+      let snapshot: FileSnapshot | null;
+      try { snapshot = await readFileSnapshot(tab.path, directory, requestOwner, tab.diskEncoding ?? tab.encoding); }
+      catch (failure) {
+        if (!ownsResource()) return { status: "ignored" };
+        const fsError = failure as { fileOperationResult?: number; code?: string };
+        // Electron serializes native fs errors into the invocation message;
+        // preserve the provider's exact ENOENT -> EntryNotFound translation.
+        if (failure instanceof ApiError && failure.status === 404 || fsError?.fileOperationResult === 1 || fsError?.code === "ENOENT"
+          || failure instanceof Error && /\bENOENT:/.test(failure.message)) return { status: "missing" };
+        copy.inOrphanMode = false;
+        throw failure;
+      }
+      if (!ownsResource()) return { status: "ignored" };
+      copy.inOrphanMode = false;
+      if (copy.versionId !== version || copy.tab.encodingVersion !== encodingVersion) return { status: "unchanged" };
+      if (!snapshot) throw new Error(tr("无法读取 {v0}", { v0: tab.path }));
+      const warning = editorFileLimitReason(snapshot.content, snapshot.sizeBytes);
+      if (warning) throw new Error(warning);
+      resolvedFromDisk = true;
+      return { status: "resolved", tab: {
+        ...copy.tab, content: snapshot.content, original: snapshot.content, contentHash: snapshot.contentHash,
+        diskContent: snapshot.content, byteHash: snapshot.byteHash, sizeBytes: snapshot.sizeBytes,
+        encoding: snapshot.encoding ?? copy.tab.encoding, diskEncoding: snapshot.encoding ?? copy.tab.diskEncoding,
+        encodingDirty: false, nativeDirty: undefined, workspaceOwner: snapshot.workspaceOwner ?? copy.tab.workspaceOwner,
+        loading: false, error: null, loadWarning: null, largeFile: false, readOnly: Boolean(snapshot.readOnly),
+        externalChanged: false, draftRestorePending: false, draftRestored: false, recoveryPending: false,
+      } };
+    }, next => {
+      if (!ownsResource()) return false;
+      useAppStore.setState(current => ({ editorTabs: current.editorTabs.map(value => value.id === tab.id ? next : value) }));
+      if (resolvedFromDisk) {
+        notifyTrackedEditModelBaseline({ workspaceRoot: directory, path: tab.path, original: next.diskContent ?? next.original, contentHash: next.contentHash, sizeBytes: next.sizeBytes });
+        setCompareView(previous => previous && !previous.scmContext && previous.tabId === tab.id
+          && workspaceRootsEqual(previous.workspaceRoot, directory) && editorPathsEqual(previous.path, tab.path, directory)
+          ? { ...previous, original: previous.kind === "saved" ? next.content : previous.original, modified: next.content } : previous);
+      }
+      return true;
+    }).catch(failure => {
+      if (announce && ownsResource()) pushToast(errorMessage(tr, failure), "error", 3500);
+      return false;
+    }).finally(() => pendingHardRevertsRef.current.delete(tab.id));
+    pendingHardRevertsRef.current.set(tab.id, request);
+    nativeTextFileWorkingCopies.joinResolve(copy, request);
+    return request;
   };
+  const revertTabRef = useRef(revertTab);
+  revertTabRef.current = revertTab;
 
   const openActiveFileDiff = () => {
     if (!activeTabPath || !activeGitChange?.patch) return;
@@ -3645,7 +3748,9 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         }
         // Workbench confirmation reverts on Discard before the group performs
         // its close transaction. A later Cancel keeps every input open.
-        useAppStore.setState(state => ({ editorTabs: state.editorTabs.map(current => current === tab
+        if (isCodeWorkbench) {
+          if (!await revertTabRef.current(tab, workingDirectory)) return false;
+        } else useAppStore.setState(state => ({ editorTabs: state.editorTabs.map(current => current === tab
           ? { ...current, content: current.original, encoding: current.diskEncoding ?? current.encoding, encodingDirty: false } : current) }));
       }
       if (commitEditorSession(tab.path, workingDirectory) && !await closeCommitEditor(tab.path, workingDirectory)) return false;
@@ -3756,6 +3861,24 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     });
     return () => { cancelled = true; };
   }, [isCodeWorkbench, locale]);
+  useEffect(() => {
+    if (!isCodeWorkbench) return;
+    let cancelled = false, registration: { dispose(): void } | undefined;
+    void import("./monacoRuntime").then(() => import("monaco-editor/platform/actions/common/actions.js")).then(({ Action2, registerAction2 }) => {
+      if (cancelled) return;
+      registration = registerAction2(class extends Action2 {
+        constructor() { super({ id: "workbench.action.files.revert", title: { value: isEn ? "Revert File" : "还原文件", original: "Revert File" },
+          category: { value: isEn ? "File" : "文件", original: "File" }, f1: true }); }
+        async run(accessor: any) {
+          const groups = accessor.get(nativeCodeEditorGroupsServiceId) as NativeCodeEditorGroupsService;
+          const tab = groups.activeGroup?.activeEditor?.tab;
+          if (!tab || tab.gitGraphComparison || tab.gitResourceInput) return false;
+          return revertTabRef.current(tab, groups.owner.workspace());
+        }
+      });
+    });
+    return () => { cancelled = true; registration?.dispose(); };
+  }, [isCodeWorkbench, isEn]);
 
   const handleCloseTabs = async (targets: EditorTab[]) => {
     for (const tab of targets) {
@@ -4655,7 +4778,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
           <span className="flex-1 min-w-0">{tr("该文件已在磁盘上更改。")}</span>
           <button
             type="button"
-            onClick={() => void reloadFileFromDisk(activeTab.path)}
+            onClick={() => { void (isCodeWorkbench ? revertTabRef.current(activeTab, workingDirectory) : reloadFileFromDisk(activeTab.path)); }}
             className="inline-flex items-center gap-1.5 px-2 py-1 border rounded-[4px] cursor-pointer"
             style={{ borderColor: "var(--border-subtle)", background: "var(--surface-raised)", color: "var(--text-primary)" }}
             title={tr("放弃编辑器中的更改并从磁盘重新加载")}

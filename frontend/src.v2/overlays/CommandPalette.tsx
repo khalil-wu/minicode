@@ -590,6 +590,7 @@ const CommandPaletteActions = ({
     };
   };
   const editorCommandSpecs: ReadonlyArray<{ id: string; commandId: string; label: string; keywords: string }> = [
+    { id: "workbench.action.files.revert", commandId: "workbench.action.files.revert", label: locale === "en-US" ? "File: Revert File" : "文件: 还原文件", keywords: "File Revert File revert 还原文件" },
     { id: "editor.formatDocument", commandId: "editor.action.formatDocument", label: tr("格式化文档"), keywords: "Format Document formatDocument" },
     { id: "editor.gotoLine", commandId: "editor.action.gotoLine", label: tr("跳转到行/列"), keywords: "Go to Line Column gotoLine" },
     { id: "editor.find", commandId: "actions.find", label: tr("查找"), keywords: "Find" },

@@ -6,8 +6,8 @@ export type EditorEncodingAction = "reopen" | "save";
 type EncodingInfo = { labelLong: string; labelShort: string; order: number; alias?: string; encodeOnly?: boolean };
 export const editorEncodings: Record<EditorEncodingId, EncodingInfo> = nativeCatalog;
 
-export function editorTabHasChanges(tab: Pick<EditorTab, "content" | "original" | "encodingDirty">): boolean {
-  return tab.content !== tab.original || Boolean(tab.encodingDirty);
+export function editorTabHasChanges(tab: Pick<EditorTab, "content" | "original" | "encodingDirty" | "nativeDirty">): boolean {
+  return tab.nativeDirty ?? (tab.content !== tab.original || Boolean(tab.encodingDirty));
 }
 
 export function editorEncodingId(value?: string): EditorEncodingId | undefined {

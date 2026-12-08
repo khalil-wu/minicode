@@ -47,7 +47,7 @@ export class WorkspaceModelIndex {
     this.workingCopyChanges = nativeTextFileWorkingCopies.onDidChange(copy => {
       if (this.disposed || !workspaceRootsEqual(copy.workspace, workspaceRoot) || !this.eligibleTab(copy.tab)) return;
       const key = this.key(this.uri(copy.tab.path)), previous = this.files.get(key);
-      if (previous && (previous.content !== copy.tab.original || previous.content_hash !== copy.tab.contentHash)) {
+      if (previous && (previous.content !== this.diskContent(copy.tab) || previous.content_hash !== copy.tab.contentHash)) {
         this.files.set(key, this.tabSnapshot(copy.tab)); this.publish();
       }
     });
@@ -70,8 +70,13 @@ export class WorkspaceModelIndex {
     return !tab.loading && !tab.error && !tab.largeFile && !tab.readOnly && isTypeScriptSourcePath(tab.path)
       && workspacePathWithin(this.uri(tab.path).fsPath, this.workspaceRoot) && !isDependencyIndexPath(tab.path);
   }
+  private diskContent(tab: EditorTab): string { return tab.diskContent ?? tab.original; }
+  private hasPendingOperation(tab: EditorTab): boolean {
+    const copy = nativeTextFileWorkingCopies.get(this.workspaceRoot, tab.path);
+    return Boolean(copy && copy.tab.id === tab.id && !copy.isDisposed() && (copy.pendingSave || copy.pendingResolve));
+  }
   private tabSnapshot(tab: EditorTab): WorkspaceProjectIndexFile {
-    return { path: tab.path, content: tab.original, content_hash: tab.contentHash ?? "", size_bytes: tab.sizeBytes,
+    return { path: tab.path, content: this.diskContent(tab), content_hash: tab.contentHash ?? "", size_bytes: tab.sizeBytes,
       kind: /\.d\.[cm]?ts$/i.test(tab.path) ? "declaration" : "source" };
   }
   private addOpenBuffers(tabs: EditorTab[]): boolean {
@@ -138,7 +143,7 @@ export class WorkspaceModelIndex {
       if (old?.externalChanged && !tab.externalChanged) this.deletedOpenBuffers.delete(tab.id);
       const record = this.files.get(key);
       if (!record) { this.files.set(key, this.tabSnapshot(tab)); changedNames = true; }
-      else if (old && (old.original !== tab.original || old.contentHash !== tab.contentHash)) this.files.set(key, this.tabSnapshot(tab));
+      else if (old && (this.diskContent(old) !== this.diskContent(tab) || old.contentHash !== tab.contentHash)) this.files.set(key, this.tabSnapshot(tab));
       const model = this.monaco.editor.getModel(this.uri(tab.path));
       if (model) {
         this.attachModel(model);
@@ -187,7 +192,7 @@ export class WorkspaceModelIndex {
           next.delete(key); nextDiskKeys.delete(key);
           issues.push({ path: file.path, message: warning });
           const tab = this.tabFor(file.path);
-          if (tab && editorTabHasChanges(tab)) {
+          if (tab && (editorTabHasChanges(tab) || this.hasPendingOperation(tab))) {
             this.store.getState().markTabExternalChanged(tab.path, { workspaceRoot: this.workspaceRoot });
           } else {
             if (tab) this.store.getState().markTabLoaded(tab.path, "", undefined, file.content_hash,
@@ -214,18 +219,24 @@ export class WorkspaceModelIndex {
       if (signal.aborted || this.disposed) return issues;
       const tab = this.tabFor(file.path);
       const dirty = tab && editorTabHasChanges(tab);
+      const pending = tab && this.hasPendingOperation(tab);
+      const diskChanged = tab && (this.diskContent(tab) !== file.content || tab.contentHash !== file.content_hash);
+      // TextFileEditorModel resolves never adopt disk snapshots while saving
+      // or joining another resolve. Revert's saved version can also differ
+      // from the acknowledged physical disk without making the model dirty.
+      const retainBuffer = tab && (dirty || pending || !diskChanged);
       const deletedOpenBuffer = Boolean(tab && this.deletedOpenBuffers.has(tab.id));
       // Native TS providers already create target models from extraLibs when
       // navigation or a rename touches them. Indexing needs no TextModels.
       const model = this.monaco.editor.getModel(this.uri(file.path))
-        ?? (tab ? this.monaco.editor.createModel(dirty ? tab.content : file.content, modelLanguage(file.path), this.uri(file.path)) : null);
+        ?? (tab ? this.monaco.editor.createModel(retainBuffer ? tab.content : file.content, modelLanguage(file.path), this.uri(file.path)) : null);
       if (model) this.attachModel(model);
-      if (dirty) {
+      if (retainBuffer) {
         this.setModelValue(model!, tab.content);
-        this.store.getState().markTabExternalChanged(tab.path, { workspaceRoot: this.workspaceRoot,
-          changed: file.content !== tab.original || deletedOpenBuffer });
+        if (dirty || pending || deletedOpenBuffer) this.store.getState().markTabExternalChanged(tab.path, { workspaceRoot: this.workspaceRoot,
+          changed: Boolean(diskChanged || deletedOpenBuffer) });
       } else if (tab) {
-        if (tab.original !== file.content || tab.contentHash !== file.content_hash) this.store.getState().markTabLoaded(tab.path, file.content, undefined, file.content_hash, { sizeBytes: file.size_bytes ?? file.size, readOnly: tab.readOnly });
+        if (diskChanged) this.store.getState().markTabLoaded(tab.path, file.content, undefined, file.content_hash, { sizeBytes: file.size_bytes ?? file.size, readOnly: tab.readOnly });
         this.setModelValue(model!, file.content);
         if (deletedOpenBuffer) {
           this.deletedOpenBuffers.add(tab.id);

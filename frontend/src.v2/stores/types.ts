@@ -2489,6 +2489,9 @@ export interface EditorTab {
   byteHash?: string;
   diskContent?: string;
   encodingDirty?: boolean;
+  /** TextFileEditorModel.setDirty(true) after a save error can mark a buffer
+   * dirty even when it still equals the logical saved version from Revert. */
+  nativeDirty?: boolean;
   encodingVersion?: number;
   loading: boolean;
   error?: string | null;
