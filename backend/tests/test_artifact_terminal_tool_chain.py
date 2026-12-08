@@ -13,7 +13,6 @@ from backend.permissions.context import PermissionContext, ToolExecutionContext
 from backend.terminal.session import TerminalSessionManager
 from backend.tools.agent_artifact_tools import ReadArtifactTool
 from backend.tools.registry import ToolRegistry
-from backend.tools.terminal_tools import ReadTerminalTool
 
 
 @pytest.mark.parametrize("args", [{"offset": 0}, {"offset": -1}, {"limit": 0}, {"limit": -2}, {"offset": True}, {"limit": "1"}])
@@ -76,16 +75,17 @@ def test_cancelled_artifact_reparse_retains_its_storage_worker_until_commit(tmp_
     asyncio.run(run())
 
 
-def test_read_terminal_latest_selection_stays_inside_conversation_owner():
+def test_terminal_snapshots_and_session_listing_stay_inside_conversation_owner():
     manager = TerminalSessionManager()
     for identifier, owner, text in (("mine-first", "owner", "first"), ("mine-last", "owner", "latest"), ("foreign-latest", "other", "private")):
         manager.upsert_external_session(identifier, cwd="record-only", shell="record-only", conversation_id=owner)
         manager.append_external_output(identifier, text, conversation_id=owner)
-    registry = ToolRegistry()
-    registry.register(ReadTerminalTool())
-    context = ToolExecutionContext(permission=PermissionContext(), conversation_id="owner", terminal_manager=manager)
-    result = asyncio.run(registry.execute("read_terminal", {}, context=context))
-    assert "mine-last" in result.content and "latest" in result.content
-    assert "private" not in result.content
-    rejected = asyncio.run(registry.execute("read_terminal", {"session_id": "foreign-latest"}, context=context))
-    assert rejected.is_error
+    assert [session.session_id for session in manager.list_sessions(conversation_id="owner")] == ["mine-first", "mine-last"]
+    # The canonical desktop tool chooses the active renderer terminal, rather
+    # than the newest manager entry. Keep the underlying ownership assertions
+    # here; active selection is exercised by the real desktop MCP chain.
+    first = manager.snapshot("mine-first", conversation_id="owner")
+    latest = manager.snapshot("mine-last", conversation_id="owner")
+    assert first is not None and first["output"] == "first"
+    assert latest is not None and latest["output"] == "latest"
+    assert manager.snapshot("foreign-latest", conversation_id="owner") is None

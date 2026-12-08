@@ -433,11 +433,7 @@ class TurnIterationRuntime:
             multi_agent_version=run_context.multi_agent_version,
             base_policy=base_policy,
             tool_registry=self.tool_registry,
-            disabled_tools=(
-                self.state.disabled_tools | {"read_terminal", "read_thread_terminal"}
-                if self.tool_context.terminal_manager is None
-                else self.state.disabled_tools
-            ),
+            disabled_tools=self.state.disabled_tools,
             requires_explicit_workspace=bool(
                 self.tool_context.run_context
                 and self.tool_context.run_context.requires_explicit_workspace

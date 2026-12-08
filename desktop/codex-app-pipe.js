@@ -229,6 +229,17 @@ function createCodexAppPipe({
 
   const executeMainTool = async (tool, args = {}, meta = {}, sourceSocket = null) => {
     switch (tool) {
+      case "read_thread_terminal": {
+        // The source host binds the terminal service to the issuing renderer.
+        // Window selection is executor metadata, never part of this tool's
+        // strict empty arguments. Do not fall back from a missing bound window.
+        const windowId = typeof meta.windowId === "string" ? meta.windowId.trim() : "";
+        const target = windowId ? getWindowByInstanceId(windowId) : resolveTargetWindow();
+        if (!target || target.isDestroyed?.()) {
+          return { contentItems: [{ type: "inputText", text: "Failed to read the app terminal for this thread." }], success: false };
+        }
+        return relayToRenderer(tool, args, meta, { targetWindow: target, sourceSocket });
+      }
       case "list_windows": {
         const list = getMainWindows().filter((w) => w && !w.isDestroyed?.()).map((w) => describeWindow(w));
         return { windows: list, count: list.length };

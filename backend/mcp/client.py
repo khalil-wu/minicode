@@ -220,6 +220,9 @@ def build_mcp_request_owner(
             "mcp_permission_scope": permission_scope,
         }
         request_owner.update({key: metadata[key] for key in ("message_id",) if key in metadata})
+        window_id = metadata.get("window_id") or metadata.get("window_instance_id")
+        if window_id:
+            request_owner["window_id"] = str(window_id)
     if approval_config is not None:
         from backend.mcp.manager import _mcp_tool_timeout_seconds
 
@@ -2596,6 +2599,20 @@ class MCPClient:
             params["arguments"] = arguments
         owner_key = next(self._tool_owner_seq)
         meta: dict[str, Any] = dict(request_meta) if request_meta else {}
+        # codex-rs/core/src/mcp_tool_call.rs (37103d7f),
+        # build_mcp_tool_call_request_meta / with_mcp_tool_call_ids_meta.
+        # Publish the captured executor identity on every transport attempt;
+        # internal request ownership alone is invisible to an MCP server.
+        if request_owner is not None:
+            for owner_field, wire_field in (
+                ("conversation_id", "threadId"),
+                ("session_id", "sessionId"),
+                ("tool_call_id", "callId"),
+                ("window_id", "windowId"),
+            ):
+                identity = str(request_owner.get(owner_field) or "").strip()
+                if identity:
+                    meta[wire_field] = identity
         if "progressToken" not in meta or meta.get("progressToken") in (None, ""):
             tool_call_id = (
                 str(request_owner.get("tool_call_id") or "").strip()

@@ -62,6 +62,7 @@ const DESKTOP_PIPE_TOOLS = new Set([
   "open_artifact_editor",
   "set_composer_draft",
   "add_thread_reference",
+  "read_thread_terminal",
 ]);
 
 function spec(name, description, properties = {}, required = [], readOnly = false) {
@@ -115,7 +116,9 @@ const ALL_TOOLS = [
   spec("create_attachment", "Attach a pull request URL or worktree path to a thread.", { threadId: tid, attachment_type: { type: "string", enum: ["pull_request", "worktree"] }, url: { type: "string" }, path: { type: "string" }, root: { type: "string" }, headBranch: { type: "string" } }, ["attachment_type"]),
   spec("remove_attachment", "Remove a pull request or worktree attachment from a thread.", { threadId: tid, attachment_type: { type: "string", enum: ["pull_request", "worktree"] }, url: { type: "string" }, path: { type: "string" }, identityKey: { type: "string" }, attachmentId: { type: "string" } }),
   spec("list_attachments", "List durable thread attachments.", {}, [], true),
-  spec("read_thread_terminal", "Read recent terminal output for a thread.", { threadId: tid, maxLines: { type: "integer" } }, [], true),
+  // Codex Desktop webview module ugrQ, 710843.f4148803f3.js.
+  { ...spec("read_thread_terminal", "Read the current app terminal output for this desktop thread. Use it when you need shell output or the current prompt before deciding the next step. This tool takes no arguments.", {}, [], true),
+    inputSchema: { type: "object", properties: {}, additionalProperties: false } },
   spec("open_in_codex", "Open a file, browser URL, terminal, or review panel in MiniCode.", { kind: { type: "string" }, target: { type: "string" } }),
   spec("navigate_to_codex_page", "Navigate MiniCode UI to a page or settings tab.", { page: { type: "string" }, tab: { type: "string" } }),
   spec("read_settings", "Read effective user settings.", { keys: { type: "array", items: { type: "string" } } }, [], true),
@@ -497,9 +500,11 @@ async function handleRequest(req) {
             jsonrpc: "2.0",
             id: req.id,
             result: {
-              content: [{ type: "text", text: JSON.stringify(result) }],
-              structuredContent: result,
-              isError: false,
+              content: name === "read_thread_terminal" && Array.isArray(result?.contentItems)
+                ? result.contentItems.map(item => ({ type: "text", text: item.text }))
+                : [{ type: "text", text: JSON.stringify(result) }],
+              ...(name === "read_thread_terminal" ? {} : { structuredContent: result }),
+              isError: name === "read_thread_terminal" ? result?.success === false : false,
             },
           });
         }

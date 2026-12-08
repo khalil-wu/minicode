@@ -1,4 +1,4 @@
-import { desktop, type AppToolsRequest } from "./runtime";
+import { desktop, ptySnapshot, type AppToolsRequest } from "./runtime";
 import { useAppStore } from "../stores";
 import { openSettings } from "../lib/settings-navigation";
 import type { SettingsTab } from "../stores/types";
@@ -82,6 +82,7 @@ export const SUPPORTED_RELAY_TOOLS = [
   "open_artifact_editor",
   "set_composer_draft",
   "add_thread_reference",
+  "read_thread_terminal",
 ] as const;
 
 function asSafeString(value: unknown, maxLen = 240): string {
@@ -98,6 +99,37 @@ export async function executeAppToolRequest(request: AppToolsRequest): Promise<u
   const state = useAppStore.getState();
 
   switch (tool) {
+    case "read_thread_terminal": {
+      // Source: ugrQ.QO (710843.f4148803f3.js), with
+      // sa2M.getSnapshotForConversation and V3rO's client/thread mapping.
+      const failure = (text: string) => ({ contentItems: [{ type: "inputText", text }], success: false });
+      if (Object.keys(args).length > 0) return failure("read_thread_terminal takes no arguments.");
+      try {
+        const meta = request.meta ?? {};
+        const turnMeta = meta["x-codex-turn-metadata"];
+        const turn = turnMeta && typeof turnMeta === "object" ? turnMeta as Record<string, unknown> : {};
+        const caller = asSafeString(meta["openai/threadId"] ?? meta["openai/thread_id"]
+          ?? meta.codexThreadId ?? meta.codex_thread_id ?? meta.threadId ?? meta.thread_id
+          ?? turn.thread_id ?? turn.session_id ?? meta.conversation_id ?? meta.session_id, 160);
+        if (!caller) return failure("No app terminal session is attached to this thread yet.");
+        const draft = state.conversationDrafts[caller]
+          ?? Object.values(state.conversationDrafts).find(item => item.conversationId === caller);
+        const owner = draft?.conversationId ?? caller;
+        const live = state.conversationId === owner || (draft != null && state.activeConversationDraftId === draft.id);
+        const workbench = live ? state : state.conversationWorkbenchStates[owner];
+        const sessionId = workbench?.activeTerminalSessionId;
+        const session = workbench?.terminalSessions?.find(item => item.id === sessionId && item.conversationId === owner);
+        if (!session) return failure("No app terminal session is attached to this thread yet.");
+        const snapshot = await ptySnapshot(session.id, owner, 16_000);
+        if (!snapshot) return failure("No app terminal session is attached to this thread yet.");
+        const lines = ["App terminal snapshot for this thread:", `cwd: ${snapshot.cwd}`, `shell: ${snapshot.shell}`,
+          snapshot.truncated ? "note: output is truncated to the latest terminal buffer kept by the app." : null,
+          "```text", snapshot.output || "[terminal has no output yet]", "```"].filter(line => line !== null);
+        return { contentItems: [{ type: "inputText", text: lines.join("\n") }], success: true };
+      } catch {
+        return failure("Failed to read the app terminal for this thread.");
+      }
+    }
     case "list_threads": {
       const includeArchived = Boolean(args.includeArchived);
       const limitRaw = Number(args.limit);

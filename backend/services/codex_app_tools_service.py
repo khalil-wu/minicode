@@ -527,7 +527,8 @@ def codex_app_tool_catalog() -> list[dict[str, Any]]:
         }),
         _tool_spec("list_attachments", "List durable attachments associated with the current thread (including inherited parent attachments).", {}, read_only=True),
         # --- 12 Desktop panel / terminal / settings / LaTeX / plugin / utility tools ---
-        _tool_spec("read_thread_terminal", "Read recent terminal output associated with a thread.", {"threadId": tid, "maxLines": {"type": "integer", "minimum": 1, "maximum": 500}}, read_only=True),
+        {**_tool_spec("read_thread_terminal", "Read the current app terminal output for this desktop thread. Use it when you need shell output or the current prompt before deciding the next step. This tool takes no arguments.", {}, read_only=True),
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
         _tool_spec("open_in_codex", "Open a file, browser URL, terminal, or review surface in MiniCode.", {"kind": {"type": "string", "enum": ["file", "browser", "terminal", "review"]}, "target": {"type": "string"}}),
         _tool_spec("navigate_to_codex_page", "Navigate the MiniCode desktop UI to a page or settings tab.", {"page": {"type": "string"}, "tab": {"type": "string"}}),
         _tool_spec("read_settings", "Read effective MiniCode user settings.", {"keys": {"type": "array", "items": {"type": "string"}}}, read_only=True),
@@ -2293,6 +2294,12 @@ async def send_desktop_pipe_rpc(
 def _resolve_calling_thread_id(meta: Mapping[str, Any] | None) -> str:
     if not isinstance(meta, Mapping):
         return ""
+    # Installed codex-app-tools/server.mjs resolves executor thread IDs before
+    # the turn metadata blob; a transport session is not a conversation ID.
+    for key in ("openai/threadId", "openai/thread_id", "codexThreadId", "codex_thread_id", "threadId", "thread_id"):
+        val = str(meta.get(key) or "").strip()
+        if val:
+            return val
     turn_meta = meta.get("x-codex-turn-metadata")
     if isinstance(turn_meta, Mapping):
         tid = str(turn_meta.get("thread_id") or turn_meta.get("session_id") or "").strip()
@@ -3553,19 +3560,33 @@ async def execute_codex_app_tool(
 
     # ── 6. Desktop panel / terminal / settings / LaTeX / plugin / utility tools (12 tools) ──
     if name == "read_thread_terminal":
-        target_id = str(args.get("threadId") or calling_thread_id or "").strip()
-        max_lines = max(1, min(500, int(args.get("maxLines") or 100)))
-        record = repo.get_conversation(target_id) if target_id else None
-        outputs: list[str] = []
-        if record is not None:
-            for msg in getattr(record, "transcript", None) or []:
-                for tc in (msg.get("tool_calls") or []) if isinstance(msg, Mapping) else []:
-                    if isinstance(tc, Mapping) and str(tc.get("name") or "") in ("run_command", "exec_command", "shell", "terminal"):
-                        txt = str(tc.get("result") or tc.get("output") or "").strip()
-                        if txt:
-                            outputs.append(txt)
-        joined = "\n".join(outputs).splitlines()[-max_lines:]
-        return {"threadId": target_id, "lines": joined, "lineCount": len(joined)}
+        # Codex Desktop webview module ugrQ (710843.f4148803f3.js): strict
+        # empty arguments, caller-scoped selected app terminal, and literal
+        # model-facing text. The renderer's existing PTY snapshot is the
+        # consumer; transcript command results are not app terminal buffers.
+        def terminal_failure(text: str) -> dict[str, Any]:
+            return {"contentItems": [{"type": "inputText", "text": text}], "success": False}
+
+        if args:
+            return terminal_failure("read_thread_terminal takes no arguments.")
+        if not calling_thread_id:
+            return terminal_failure("No app terminal session is attached to this thread yet.")
+        try:
+            relay_meta = dict(meta or {})
+            lookup = getattr(resolved_ws_manager, "execution_session_for_conversation", None)
+            owner = lookup(calling_thread_id) if callable(lookup) else None
+            if owner is None:
+                owner = next((session for session in _iter_ws_sessions(resolved_ws_manager)
+                    if getattr(session, "active_conversation_id", None) == calling_thread_id
+                    and _same_repo_store(session, repo)), None)
+            if owner is not None:
+                window_id = str(getattr(owner, "window_instance_id", "") or "").strip()
+                if window_id:
+                    relay_meta["windowId"] = window_id
+            return await send_desktop_pipe_rpc("read_thread_terminal", {}, meta=relay_meta)
+        except Exception:
+            logger.error("Failed to resolve thread terminal snapshot", exc_info=True)
+            return terminal_failure("Failed to read the app terminal for this thread.")
 
     if name == "open_in_codex":
         kind = str(args.get("kind") or "file").strip().lower()

@@ -32,8 +32,6 @@ WORKSPACE_REQUIRED_TOOL_PATTERNS = (
     "run_command",
     "exec_command",
     "terminal_*",
-    "read_terminal",
-    "read_thread_terminal",
     "*worktree*",
     "workspace_*",
     "preview_*",
