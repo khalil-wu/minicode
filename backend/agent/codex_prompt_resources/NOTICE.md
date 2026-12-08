@@ -87,8 +87,17 @@ admitted input schema remains the execution and approval contract. Failed
 conversion skips the individual tool, following the `Err`/`continue` consumer
 in `core/src/mcp_tool_exposure.rs::append_mcp_tools`.
 
-This does not establish parity for that caller's separate full-spec 8,000-byte
-and aggregate 64,000-byte Agent Plugin exposure budgets, ordinary MCP explicit
-`tool_input_schema_max_bytes` configuration, or Apps name/connector transforms.
+Agent Plugin exposure follows the separate full-spec 8,000-byte and aggregate
+64,000-byte budgets in `core/src/mcp_tool_exposure.rs::append_mcp_tools`. Each
+handler's single-tool namespace is measured before merging namespaces or adding
+search/Code Mode metadata; both type discriminators and the namespace description
+count. Raw tool identity order is retained, ordinary MCP is uncharged, and an
+over-budget item consumes no aggregate budget. Hidden handlers retain their raw
+execution contract and dispatch registration while direct exposure, deferred
+search, Code Mode and parallel support omit them. Catalog republication and
+server removal calculate the budget again without changing admitted owner forks.
+
+This does not establish parity for ordinary MCP explicit
+`tool_input_schema_max_bytes` configuration or Apps name/connector transforms.
 Source test vectors and actual stdio-to-provider request chains cover this port;
 a Rust differential run of the pinned implementation remains unperformed.

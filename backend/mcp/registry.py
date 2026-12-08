@@ -21,8 +21,11 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from backend.mcp.codex_json_schema import (
+    MAX_AGENT_PLUGIN_MCP_SPEC_BYTES,
+    MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES,
     ToolInputSchemaError,
     agent_plugin_tool_parameters,
+    mcp_tool_spec_bytes,
     parse_tool_input_schema,
 )
 
@@ -224,6 +227,7 @@ class MCPToolProxy(BaseTool):
             else None
         )
         self._agent_plugin = bool(getattr(server_config, "agent_plugin", False))
+        self._agent_plugin_budget_hidden = False
         self._model_input_schema: dict[str, Any] | None = None
 
         sanitized_server = normalize_name_for_mcp(server_name)
@@ -488,7 +492,9 @@ class MCPToolProxy(BaseTool):
         return TOOL_SIDE_EFFECT_EXTERNAL
 
     def is_concurrency_safe(self, args: dict[str, Any] | None = None) -> bool:
-        return self._supports_parallel_tool_calls or self.read_only
+        # core/tools/registry.rs keeps Hidden runtimes dispatchable but does
+        # not advertise parallel execution support for them.
+        return not self._agent_plugin_budget_hidden and (self._supports_parallel_tool_calls or self.read_only)
 
     def get_schema(self) -> ToolSchema:
         """Build a ToolSchema from the MCP tool definition."""
@@ -546,6 +552,11 @@ class MCPToolProxy(BaseTool):
         metadata["output_schema"] = copy.deepcopy(self._tool_def.output_schema)
         return metadata
 
+    def model_spec_bytes(self) -> int:
+        schema = self.model_schema()
+        return mcp_tool_spec_bytes(schema.namespace, schema.namespace_description,
+            schema.namespace_tool_name, schema.description, schema.parameters)
+
     def get_spec(self):
         from backend.mcp.tool_spec_adapter import MCPToolSpecAdapter
 
@@ -554,6 +565,7 @@ class MCPToolProxy(BaseTool):
         )
         return replace(
             spec,
+            exposure="hidden" if self._agent_plugin_budget_hidden else spec.exposure,
             policy_identity=self.policy_identity,
             policy_deny_aliases=self.policy_deny_aliases,
             third_party=True, namespace=self.model_namespace, mcp_omit_tools_from=self._omit_tools_from,
@@ -1127,6 +1139,10 @@ class MCPToolRegistry:
             for name in current_names
             if (proxy := self._tool_registry.get_tool(name)) is not None
         }
+        # Name allocation and exposure are properties of this publication.
+        # Existing owner forks keep their admitted proxy's names and budget
+        # result even when another server changes the global allocation.
+        proxies = [copy.copy(proxy) for proxy in proxies]
         names = _model_tool_names(
             proxies,
             set(self._tool_registry.list_tools()) - current_names,
@@ -1134,9 +1150,14 @@ class MCPToolRegistry:
             non_prefixed_servers=self._non_prefixed_servers,
         )
         desired: dict[str, MCPToolProxy] = {}
-        for proxy in proxies:
-            identity = (proxy._server_name, proxy._tool_def.name)
-            name = names[identity]
+        by_identity = {(proxy._server_name, proxy._tool_def.name): proxy for proxy in proxies}
+        agent_plugin_bytes = 0
+        # names retains normalize_tools_for_model's raw-identity ordering.
+        # append_mcp_tools processes non-Apps tools first, then Apps tools.
+        ordered = [identity for identity in names if identity[0] != "codex_apps"]
+        ordered.extend(identity for identity in names if identity[0] == "codex_apps")
+        for identity in ordered:
+            proxy, name = by_identity[identity], names[identity]
             old = previous.get(identity)
             deny_aliases = tuple(dict.fromkeys((
                 *proxy.policy_deny_aliases,
@@ -1144,12 +1165,22 @@ class MCPToolRegistry:
                 *((old.name,) if old is not None else ()),
                 name,
             )))
-            if name != proxy.name or deny_aliases != proxy.policy_deny_aliases:
-                # In-flight forks share tool instances. Rename a catalog copy
-                # so their already-admitted schemas keep their exact identity.
-                proxy = copy.copy(proxy)
-                proxy.name = name
-                proxy.policy_deny_aliases = deny_aliases
+            proxy.name = name
+            proxy.policy_deny_aliases = deny_aliases
+            proxy._agent_plugin_budget_hidden = False
+            if proxy._agent_plugin:
+                try:
+                    size = proxy.model_spec_bytes()
+                except ValueError:
+                    # Source model_spec_bytes().is_ok_and(...) also keeps an
+                    # unserializable handler registered with Hidden exposure.
+                    size = None
+                if size is None or size > MAX_AGENT_PLUGIN_MCP_SPEC_BYTES or agent_plugin_bytes + size > MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES:
+                    proxy._agent_plugin_budget_hidden = True
+                else:
+                    # Rejected items consume no budget; a later smaller item
+                    # can still fit. Ordinary/legacy tools are never charged.
+                    agent_plugin_bytes += size
             desired[name] = proxy
         for name in current_names:
             if name not in desired or self._tool_registry.get_tool(name) is not desired[name]:
@@ -1164,14 +1195,13 @@ class MCPToolRegistry:
             self._server_tools.setdefault(server, []).append(name)
 
     def unregister_server_tools(self, server_name: str) -> None:
-        """Unregister all tools that came from one MCP server."""
-        tool_names = self._server_tools.pop(server_name, [])
-        for name in tool_names:
-            if self._wire_name_owner.get(name) != server_name:
-                continue
-            self._tool_registry.unregister(name)
-            self._wire_name_owner.pop(name, None)
-            logger.info("[MCPRegistry] Unregistered tool: %s", name)
+        """Remove a server and recompute the shared Agent Plugin exposure budget."""
+        if server_name not in self._server_tools:
+            return
+        remaining = [self._tool_registry.get_tool(name)
+            for owner, names in self._server_tools.items() if owner != server_name
+            for name in names]
+        self._publish_catalog(remaining)
 
     def get_server_tool_count(self, server_name: str) -> int:
         """Return the number of tools registered for one server."""

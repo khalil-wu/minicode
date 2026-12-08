@@ -19,6 +19,8 @@ from pydantic_core import to_json
 
 DEFAULT_COMPACT_TOOL_SCHEMA_BYTES = 5_000
 MAX_SERIALIZED_MCP_TOOL_BYTES = 8_000
+MAX_AGENT_PLUGIN_MCP_SPEC_BYTES = 8_000
+MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES = 64_000
 MAX_COMPACT_TOOL_SCHEMA_DEPTH = 3
 _DEFINITION_TABLE_KEYS = ("$defs", "definitions")
 _SCHEMA_CHILD_KEYS = ("items", "anyOf", "oneOf", "allOf")
@@ -286,3 +288,14 @@ def agent_plugin_tool_parameters(name: str, description: str, parameters: dict[s
     if len(to_json(tool)) > MAX_SERIALIZED_MCP_TOOL_BYTES:
         return {"type": "object", "properties": {}, "additionalProperties": True}
     return parameters
+
+
+def mcp_tool_spec_bytes(namespace: str, namespace_description: str, name: str,
+        description: str, parameters: dict[str, Any]) -> int:
+    """handlers/mcp.rs::model_spec_bytes before search/Code Mode/namespace merge."""
+    # Each source handler owns a one-tool namespace. Unlike the preceding
+    # ResponsesApiTool fallback, both enum discriminators and the namespace
+    # description are counted, even for tools sharing the same namespace.
+    return len(to_json({"type": "namespace", "name": namespace, "description": namespace_description,
+        "tools": [{"type": "function", "name": name, "description": description,
+            "strict": False, "parameters": parameters}]}))
