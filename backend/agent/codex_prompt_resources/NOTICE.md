@@ -68,6 +68,16 @@ bytes without trimming. Search text and approval metadata retain the original
 admitted description, as in `build_mcp_search_text`. Direct tools, deferred
 search results and Code Mode all consume the same model description.
 
+MCP plugin membership notes follow
+`codex-mcp/src/rmcp_client.rs::add_plugin_provenance_to_tool` at the same
+revision. Complete captured plugin display names remain search metadata while
+the appended note reserves its ending within 1,024 UTF-8 bytes and retains
+whole names. Apps membership uses the captured connector ID, falling back to
+server membership only when that ID is absent; ordinary MCP uses its admitted
+installed server attribution. Descriptions, approval metadata and model
+projection consume that same retained result, before Agent Plugin byte limits.
+Raw listing definitions and execution arguments are unchanged.
+
 `backend/mcp/codex_json_schema.py` ports `tools/src/json_schema.rs` and
 `tools/src/json_schema/{types,compaction,traversal}.rs` at the verified revision.
 Model parameters follow root properties insertion, schema sanitization,

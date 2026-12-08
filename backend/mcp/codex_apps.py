@@ -8,16 +8,51 @@ Raw server/tool identities remain the protocol and approval identities.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
 CODEX_APPS_MCP_SERVER_NAME = "codex_apps"
+MAX_PLUGIN_PROVENANCE_BYTES = 1_024
+_SOURCE_WHITESPACE = "\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
 UNTRUSTED_CONNECTOR_META_KEYS = frozenset({
     "connector_id", "connector_name", "connector_display_name",
     "connector_description", "connectorDescription",
 })
+
+
+def trim_source_whitespace(value: str) -> str:
+    """Rust str::trim uses Unicode White_Space, excluding U+001C through U+001F."""
+    return value.strip(_SOURCE_WHITESPACE)
+
+
+def add_plugin_provenance_to_description(description: str, plugin_names: Sequence[str]) -> str:
+    """rmcp_client.rs::add_plugin_provenance_to_tool, preserving whole UTF-8 names."""
+    if not plugin_names:
+        return description
+    plural = "" if len(plugin_names) == 1 else "s"
+    note = f"This tool is part of plugin{plural} "
+    shown = 0
+    for index, name in enumerate(plugin_names):
+        separator = "" if index == 0 else ", "
+        remaining = len(plugin_names) - index - 1
+        ending = "." if remaining == 0 else f", and {remaining} more."
+        if len((note + separator + name + "``" + ending).encode("utf-8")) > MAX_PLUGIN_PROVENANCE_BYTES:
+            break
+        note += f"{separator}`{name}`"
+        shown += 1
+    if shown == 0:
+        note = f"This tool is part of {len(plugin_names)} plugin{plural}."
+    elif shown < len(plugin_names):
+        note += f", and {len(plugin_names) - shown} more."
+    else:
+        note += "."
+    description = trim_source_whitespace(description)
+    if not description:
+        return note
+    separator = " " if description.endswith((".", "!", "?")) else ". "
+    return description + separator + note
 
 
 def meta_string(meta: Mapping[str, Any], key: str) -> str | None:

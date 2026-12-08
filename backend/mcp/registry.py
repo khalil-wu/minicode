@@ -102,7 +102,7 @@ from jsonschema.validators import validator_for
 
 from backend.artifact.store import ArtifactStore
 from backend.mcp.client import MCPCallResult, MCPClient, MCPToolDef, build_mcp_request_owner
-from backend.mcp.codex_apps import meta_string, tool_info_from_listed_tool
+from backend.mcp.codex_apps import add_plugin_provenance_to_description, meta_string, tool_info_from_listed_tool, trim_source_whitespace
 from backend.permissions.patterns import legacy_mcp_allow_aliases, mcp_policy_identity
 from backend.tools.base import (
     BaseTool,
@@ -271,7 +271,9 @@ class MCPToolProxy(BaseTool):
             f"mcp__{sanitized_server}__{self.model_tool_name}",
             self.name,
         )))
-        self.description = tool_def.description
+        plugin_names = getattr(manager, "tool_plugin_display_names", None)
+        self.plugin_display_names = tuple(plugin_names(server_name, model_info.connector_id)) if callable(plugin_names) else ()
+        self.description = add_plugin_provenance_to_description(tool_def.description, self.plugin_display_names)
         # Map MCP annotations/_meta to local capability hints (Phase 3.2).
         ann = getattr(tool_def, "annotations", {}) or {}
         meta = model_info.meta
@@ -375,9 +377,10 @@ class MCPToolProxy(BaseTool):
         properties = self._tool_def.input_schema.get("properties")
         parts = [self.name, self.model_tool_name, self._tool_def.name, self._server_name]
         parts.extend(part for part in (
-            (self._model_tool_title or "").strip(), self._tool_def.description.strip(), self._connector_name or "",
+            (self._model_tool_title or "").strip(), trim_source_whitespace(self.description), self._connector_name or "",
             self._namespace_search_description,
         ) if part)
+        parts.extend(value for name in self.plugin_display_names if (value := trim_source_whitespace(name)))
         parts.extend(sorted(properties if isinstance(properties, dict) else ()))
         return " ".join(parts)
 
@@ -472,8 +475,8 @@ class MCPToolProxy(BaseTool):
         }
         if self._model_tool_title:
             snapshot["tool_title"] = self._model_tool_title
-        if getattr(self._tool_def, "description", None):
-            snapshot["tool_description"] = str(self._tool_def.description)
+        if self.description:
+            snapshot["tool_description"] = self.description
         ann = getattr(self._tool_def, "annotations", None)
         if isinstance(ann, dict) and ann:
             snapshot["annotations"] = copy.deepcopy(ann)

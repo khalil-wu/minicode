@@ -815,6 +815,19 @@ class MCPServerManager:
         return ConnectorSnapshot.from_plugin_sources(sources, disabled_plugin_ids=disabled,
             canonical_disabled_connector_ids={cid for cid in ids if not evaluator.app_enabled(cid)})
 
+    def tool_plugin_display_names(self, server_name: str, connector_id: str | None = None) -> tuple[str, ...]:
+        """Resolve source ToolPluginContext membership from the admitted inventory."""
+        if server_name == "codex_apps" and connector_id is not None:
+            return self._captured_connector_snapshot().plugin_display_names_for_connector_id(connector_id)
+        config = self.get_server_config(server_name)
+        plugin_id = config.plugin_id if config is not None else None
+        if plugin_id is None:
+            return ()
+        for plugin in self._loaded_plugin_inventory:
+            if str(plugin.get("id") or plugin.get("name") or "") == plugin_id:
+                return (str(plugin.get("displayName") or plugin.get("name") or plugin_id),)
+        return ()
+
     def _tool_catalog(self, name: str) -> MCPToolCatalog | None:
         view = self._connection_view(name)
         return view.connection.tool_catalog if view is not None else self._standalone_tool_catalogs.get(name)

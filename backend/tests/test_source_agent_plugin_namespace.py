@@ -72,7 +72,11 @@ async def test_manifest_to_stdio_catalog_search_code_mode_and_real_http(tmp_path
         tool_description=TOOL_DESCRIPTION)
     artifacts = ArtifactStore(storage_dir=tmp_path / "artifacts")
     expected = EXPECTED if agent_plugin else DESCRIPTION
-    expected_tool = TOOL_EXPECTED if agent_plugin else TOOL_DESCRIPTION
+    # rmcp_client.rs annotates the trimmed description before the later
+    # Agent Plugin 1,000-byte limit. Removing its two leading spaces lets
+    # the first complete CJK character fit exactly at that boundary.
+    annotated_tool = TOOL_DESCRIPTION.strip() + ". This tool is part of plugin `namespace-contract`."
+    expected_tool = TOOL_EXPECTED.lstrip() + "中" if agent_plugin else annotated_tool
     nested = mode == "code_mode_only"
     adapter = session = None
     try:
@@ -83,7 +87,7 @@ async def test_manifest_to_stdio_catalog_search_code_mode_and_real_http(tmp_path
         # Source search keeps the complete original tool description, while
         # the model-facing tool definition has the Agent Plugin byte limit.
         assert "TOOL_TAIL_SEARCH_ONLY" in proxy.search_hint
-        assert proxy.approval_snapshot()["tool_description"] == TOOL_DESCRIPTION
+        assert proxy.approval_snapshot()["tool_description"] == annotated_tool
         assert manager.get_all_tools()[server.name][0].description == TOOL_DESCRIPTION
         schema = proxy.model_schema().to_openai_tool()
         assert code_mode_tool_description(schema, tool_description_first=False).startswith(expected + "\n\n")
@@ -137,7 +141,7 @@ async def test_manifest_to_stdio_catalog_search_code_mode_and_real_http(tmp_path
                 outputs = [item for item in endpoint.requests[-1]["input"] if item.get("type") == "custom_tool_call_output"]
                 output = json.dumps(outputs, ensure_ascii=False)
                 assert output.count(EXPECTED) >= 2
-                assert output.count(TOOL_EXPECTED) >= 2
+                assert output.count(expected_tool) >= 2
                 assert "TAIL_MUST_BE_EXCLUDED" not in output
                 assert "TOOL_TAIL_SEARCH_ONLY" not in output
             else:

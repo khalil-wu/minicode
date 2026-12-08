@@ -118,7 +118,8 @@ async def test_explicit_budget_config_catalog_raw_contract_http_search_and_code_
             assert projected.parameters == expected
             assert projected.mcp_input_schema_max_bytes == expected_budget
             assert projected.with_description("Changed description").mcp_input_schema_max_bytes == expected_budget
-            assert proxy.approval_snapshot()["tool_description"] == DESCRIPTION
+            expected_description = DESCRIPTION + (". This tool is part of plugin `namespace-contract`." if agent_plugin else "")
+            assert proxy.approval_snapshot()["tool_description"] == expected_description
             # A mutation to the source object cannot alter this admitted
             # projection's cache or its private rendering metadata.
             server.tool_input_schema_max_bytes = 1

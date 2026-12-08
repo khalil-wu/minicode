@@ -69,6 +69,13 @@ def _tool_with_spec_bytes(namespace, name, size):
         "annotations": {"readOnlyHint": True}}
 
 
+def _installed_tool_with_spec_bytes(namespace, name, size):
+    # The real installed plugin adds this source provenance before measuring
+    # the namespace. Keep every final 8000/64000 boundary assertion intact.
+    suffix = ". This tool is part of plugin `namespace-contract`."
+    return _tool_with_spec_bytes(namespace, name, size - len(suffix.encode()))
+
+
 def _mcp_proxies(registry):
     return {tool._tool_def.name: tool for tool in registry.get_tools() if isinstance(tool, MCPToolProxy)}
 
@@ -86,7 +93,7 @@ def test_full_spec_bytes_include_discriminators_namespace_and_description(target
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["direct", "deferred", "code-mode"])
 async def test_source_exposure_budget_real_http_search_code_mode_and_hidden_dispatch(tmp_path, isolated_plugins, route):
-    definitions = [_tool_with_spec_bytes(NAMESPACE, name, size) for name, size in reversed(SIZES.items())]
+    definitions = [_installed_tool_with_spec_bytes(NAMESPACE, name, size) for name, size in reversed(SIZES.items())]
     call_log = tmp_path / "agent-calls.jsonl"
     peer = _peer(definitions, call_log).replace("'Source schema fixture'", "''")
     manager, _server = await _installed_manager(tmp_path, isolated_plugins, agent_plugin=True, peer_source=peer)
@@ -201,7 +208,7 @@ async def test_source_exposure_budget_real_http_search_code_mode_and_hidden_disp
 
 @pytest.mark.asyncio
 async def test_republication_and_server_removal_recompute_budget_without_mutating_forks(tmp_path, isolated_plugins):
-    definitions = [_tool_with_spec_bytes(NAMESPACE, name, size) for name, size in reversed(SIZES.items())]
+    definitions = [_installed_tool_with_spec_bytes(NAMESPACE, name, size) for name, size in reversed(SIZES.items())]
     manager, server = await _installed_manager(tmp_path, isolated_plugins, agent_plugin=True,
         peer_source=_peer(definitions, tmp_path / "calls.jsonl").replace("'Source schema fixture'", "''"))
     artifacts = ArtifactStore(storage_dir=tmp_path / "artifacts")
