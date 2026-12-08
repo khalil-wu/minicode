@@ -1,0 +1,17 @@
+render_network_context follows the original OpenAI Codex NetworkContext at
+revision 37103d7f01e82162472c6fba7b4088d5a1303321, in
+codex-rs/core/src/context/environment_context.rs:
+NetworkContext::new, render and push_rendered_domain_element.
+
+The original renderer joins the supplied String vectors with a comma,
+preserving their bytes and order. It does not apply push_xml_escaped_text,
+trim domain strings or remove empty entries. The existing requirements and
+effective-policy extraction remain their consumers' responsibility.
+
+Original declarations and licenses remain in the local reference source.
+Source: https://github.com/openai/codex.
+The compiled original body, six differential cases and actual selected-owner
+compact HTTP evidence are retained under
+output/resume-hi-20261208/harness/network-context-rendering.
+Requirement/config loading, native network enforcement, complete initial
+context and outer message metadata remain separate acceptance requirements.

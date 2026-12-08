@@ -133,12 +133,10 @@ def render_network_context(
 ) -> str:
     """Render Codex NetworkContext XML (environment_context.rs:226-242)."""
     parts = ['<network enabled="true">']
-    allowed = [str(item).strip() for item in allowed_domains if str(item).strip()]
-    denied = [str(item).strip() for item in denied_domains if str(item).strip()]
-    if allowed:
-        parts.append(f"<allowed>{escape(','.join(allowed))}</allowed>")
-    if denied:
-        parts.append(f"<denied>{escape(','.join(denied))}</denied>")
+    if allowed_domains:
+        parts.append(f"<allowed>{','.join(allowed_domains)}</allowed>")
+    if denied_domains:
+        parts.append(f"<denied>{','.join(denied_domains)}</denied>")
     parts.append("</network>")
     return "".join(parts)
 
