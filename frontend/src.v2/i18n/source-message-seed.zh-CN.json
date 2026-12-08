@@ -377,6 +377,8 @@
   "inbox.automations.teams.runs.untitled": "已安排的运行",
   "library.storageMeter.healthy": "存储空间",
   "libraryNext.items.activityJustNow": "刚刚",
+  "localConversation.sideChat.empty.description": "这里继续提问，不会打断主聊天",
+  "localConversation.sideChat.empty.title": "侧边聊天",
   "localConversation.agentActivity.completed": "已完成",
   "localConversation.agentActivity.editingFiles": "正在编辑文件",
   "localConversation.agentActivity.summary.readFiles": "读取文件",

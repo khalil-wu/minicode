@@ -2085,17 +2085,6 @@ html[data-reduced-motion="true"] .composer-dictation-meter i { transition: none;
   color: var(--text-primary);
 }
 
-.composer-full-access-ultra-note {
-  margin: 0 0 10px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--state-danger) 38%, transparent);
-  background: color-mix(in srgb, var(--state-danger) 10%, transparent);
-  color: var(--state-danger);
-  font-size: var(--text-xs);
-  font-weight: var(--fw-medium);
-}
-
 /* W10UX-06: Queue pause banner, delivery status, steer tip, and preview modal */
 .queued-message-paused-banner,
 .queued-message-steer-tip {

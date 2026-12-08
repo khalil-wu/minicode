@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { applyPendingTurnInputSnapshot, applyQueuedUserMessageSnapshot, handleSessionEvent } from "./sessionEvents";
 import { hydrateMessages } from "./transcriptHydration";
+import { getSideChatEffort, useSideChatMetaStore } from "./openSideChat";
 import { handleRuntimeEvent } from "./runtimeEvents";
 import { useAppStore } from "../stores";
 import type { ServerEvent } from "../protocol/events";
@@ -29,6 +30,7 @@ const makeBuffer = (): StreamBuffer & { destroy: ReturnType<typeof vi.fn> } => (
 
 describe("handleSessionEvent", () => {
   beforeEach(() => {
+    useSideChatMetaStore.setState({ efforts: {}, modelSelections: {} });
     vi.mocked(sendClientCommand).mockClear();
     vi.mocked(pushToast).mockClear();
     useAppStore.setState({
@@ -444,6 +446,36 @@ describe("handleSessionEvent", () => {
     handleSessionEvent({ type: "llm.model.updated", conversation_id: "side", current_model: "side-model" } as ServerEvent, buffers);
     expect(useAppStore.getState().sideChats.side.model).toBe("side-model");
     expect(useAppStore.getState().currentModel).toBe("main-model");
+    useAppStore.setState({ effortLevel: "medium" });
+    handleSessionEvent({ type: "llm.model.updated", conversation_id: "side", effective_reasoning_effort: "low",
+      configured_reasoning_effort: "high", reasoning_effort_supported: true, reasoning_effort_levels: ["low", "high"],
+      model_selection_mode: "default" } as ServerEvent, buffers);
+    expect(useAppStore.getState().sideChats.side.model).toBe("side-model");
+    expect(getSideChatEffort("side")).toBe("low");
+    expect(useSideChatMetaStore.getState().modelSelections.side.model_selection_mode).toBe("default");
+    expect(useAppStore.getState().effortLevel).toBe("medium");
+    handleSessionEvent({ type: "llm.model.updated", conversation_id: "side", effective_reasoning_effort: "",
+      configured_reasoning_effort: "high", reasoning_effort_supported: false, reasoning_effort_levels: [] } as ServerEvent, buffers);
+    expect(getSideChatEffort("side")).toBeUndefined();
+    expect(useSideChatMetaStore.getState().modelSelections.side.reasoning_effort_levels).toEqual([]);
+  });
+
+  it("replaces the side model snapshot so a new provider cannot inherit old capabilities", () => {
+    const buffers = { textStreamBuffer: makeBuffer(), thinkingStreamBuffer: makeBuffer() };
+    useAppStore.setState({ currentModel: "main-model", effortLevel: "high",
+      sideChats: { side: { id: "side", draft: "unsent side draft", messages: [], isStreaming: false } } });
+    handleSessionEvent({ type: "llm.model.updated", conversation_id: "side", current_model: "first", provider_id: "first-provider",
+      effective_reasoning_effort: "low", reasoning_effort_supported: true, reasoning_effort_levels: ["low"],
+      available_models: ["first", "first-only"] } as ServerEvent, buffers);
+    handleSessionEvent({ type: "llm.model.updated", conversation_id: "side", current_model: "second", provider_id: "second-provider" } as ServerEvent, buffers);
+    const projection = useSideChatMetaStore.getState().modelSelections.side;
+    expect(projection.current_model).toBe("second");
+    expect(projection.reasoning_effort_levels).toBeUndefined();
+    expect(projection.available_models).toBeUndefined();
+    expect(getSideChatEffort("side")).toBeUndefined();
+    expect(useAppStore.getState().sideChats.side.draft).toBe("unsent side draft");
+    expect(useAppStore.getState().currentModel).toBe("main-model");
+    expect(useAppStore.getState().effortLevel).toBe("high");
   });
 
   it("records the backend hydration phase and refreshes catalogs after the switch", async () => {

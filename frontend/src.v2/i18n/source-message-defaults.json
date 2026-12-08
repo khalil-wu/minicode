@@ -377,6 +377,8 @@
   "inbox.automations.teams.runs.untitled": "Scheduled run",
   "library.storageMeter.healthy": "Storage",
   "libraryNext.items.activityJustNow": "Just now",
+  "localConversation.sideChat.empty.description": "Ask a follow-up here without interrupting the main chat",
+  "localConversation.sideChat.empty.title": "Side chat",
   "localConversation.agentActivity.completed": "Worked",
   "localConversation.agentActivity.editingFiles": "Editing files",
   "localConversation.agentActivity.summary.readFiles": "read files",

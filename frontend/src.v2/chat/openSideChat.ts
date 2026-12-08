@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { LlmModelUpdatedEvent } from "../protocol/events";
 import { useAppStore } from "../stores";
 import { currentSettingsHost } from "../protocol/settings-host";
 import { copyThreadReferences, setSideChatParentBoundary } from "../lib/thread-references";
@@ -24,11 +25,12 @@ const createdOnServerIds = new Set<string>();
 const closingIds = new Set<string>();
 const pendingComposerFocusIds = new Set<string>();
 const pendingAutoSubmits = new Map<string, { prompt: string }>();
-const sideChatEfforts = new Map<string, EffortLevel>();
 const sideChatPendingQuotes = new Map<string, ComposerQuote>();
 let pendingGenericComposerFocus = false;
 
 interface SideChatMetaState {
+  efforts: Record<string, EffortLevel>;
+  modelSelections: Record<string, LlmModelUpdatedEvent>;
   unreadIds: Record<string, boolean>;
   expiredIds: Record<string, string>;
   markUnread: (id: string) => void;
@@ -38,6 +40,8 @@ interface SideChatMetaState {
 }
 
 export const useSideChatMetaStore = create<SideChatMetaState>((set) => ({
+  efforts: {},
+  modelSelections: {},
   unreadIds: {},
   expiredIds: {},
   markUnread: (id) => set((state) => ({ unreadIds: { ...state.unreadIds, [id]: true } })),
@@ -170,19 +174,39 @@ export function clearSideChatQuotedMessage(id: string, expected?: ComposerQuote)
 }
 
 export function getSideChatEffort(id: string): EffortLevel | undefined {
-  return sideChatEfforts.get(id);
+  return useSideChatMetaStore.getState().efforts[id];
 }
 
 export function setSideChatEffort(id: string, effort: EffortLevel | undefined): void {
-  if (!effort) {
-    sideChatEfforts.delete(id);
-    return;
-  }
-  sideChatEfforts.set(id, effort);
+  useSideChatMetaStore.setState(state => {
+    if (state.efforts[id] === effort) return state;
+    const { [id]: _, ...efforts } = state.efforts;
+    return { efforts: effort ? { ...efforts, [id]: effort } : efforts };
+  });
+}
+
+/** Preserve the side owner's authoritative model projection independently of the main composer. */
+export function setSideChatModelSelection(id: string, selection: LlmModelUpdatedEvent): void {
+  useSideChatMetaStore.setState(state => {
+    const effort = typeof selection.effective_reasoning_effort === "string"
+      ? selection.effective_reasoning_effort.trim().toLowerCase() : "";
+    const { [id]: _previousEffort, ...efforts } = state.efforts;
+    return {
+      // _llm_selection_payload sends an authoritative snapshot. Merging it
+      // would retain the previous model/provider's capabilities on sparse
+      // compatibility frames, including an effort the new model cleared.
+      modelSelections: { ...state.modelSelections, [id]: selection },
+      efforts: effort ? { ...efforts, [id]: effort as EffortLevel } : efforts,
+    };
+  });
 }
 
 export function clearSideChatEffort(id: string): void {
-  sideChatEfforts.delete(id);
+  useSideChatMetaStore.setState(state => {
+    const { [id]: _effort, ...efforts } = state.efforts;
+    const { [id]: _selection, ...modelSelections } = state.modelSelections;
+    return { efforts, modelSelections };
+  });
 }
 
 export function shouldConfirmSideChatClose(): boolean {

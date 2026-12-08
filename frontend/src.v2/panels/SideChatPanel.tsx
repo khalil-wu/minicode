@@ -1,6 +1,6 @@
 import { useI18n } from "../i18n";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, AtSign, LoaderCircle, MessageCirclePlus, Plus, Search, Square, X } from "../lib/icons";
+import { ArrowUp, AtSign, LoaderCircle, Plus, Search, ShieldAlert, Square, X } from "../lib/icons";
 import { useAppStore } from "../stores";
 import { programmaticScrollBehavior } from "../stores/shared-helpers";
 import {
@@ -30,14 +30,17 @@ import { buildContextNativeAttachments, buildContextPayload } from "../composer/
 import { getWebSocket } from "../hooks/useWebSocket";
 import { pushToast } from "../overlays/ToastContainer";
 import { formatModelLabel } from "../lib/model-label";
-import { reasoningEffortLabel } from "../lib/reasoning-effort-label";
+import { effortOption } from "../composer/model-effort-options";
 import {
   buildRuntimeSlashArgMenuItems,
   getRuntimeSlashCommandLine,
   isRuntimeSlashSkillPicker,
   resolveRuntimeSlashMenuSelection,
 } from "../lib/runtime-commands";
-import { SelectMenu } from "../components/SelectMenu";
+import { ModelPickerMenu, type ModelPickerView } from "../composer/ModelPickerMenu";
+import { ComposerPermissionPicker, FullAccessDetails } from "../composer/ComposerPermissionPicker";
+import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
+import { openSettings } from "../lib/settings-navigation";
 import { ChatTurn } from "../chat/components/ChatTurn";
 import { ChatSearch, type ChatSearchHandle } from "../chat/ChatSearch";
 import { TranscriptSearchContext } from "../chat/TranscriptSearchContext";
@@ -66,7 +69,6 @@ import {
   consumeSideChatAutoSubmit,
   consumeSideChatComposerFocus,
   discardSideChatThread,
-  getSideChatEffort,
   getSideChatQuotedMessage,
   hasPendingSideChatAutoSubmit,
   isAnySideChatClosing,
@@ -79,12 +81,12 @@ import {
   newSideChatId,
   openNewSideChat,
   registerSideChatCreatePromise,
-  setSideChatEffort,
   sideChatHasRetainableState,
   useSideChatMetaStore,
 } from "../chat/openSideChat";
 import { hydrateMessages } from "../chat/transcriptHydration";
 import type { ConversationTranscriptMessage } from "../protocol/conversation-types";
+import { SideChatEmptyState } from "./SideChatEmptyState";
 import "./SideChatPanel.css";
 
 type SideChatOwner = { id: string; workspaceRoot: string; permissionMode: PermissionMode; parentConversationId?: string };
@@ -131,8 +133,6 @@ export const SideChatPanel = ({ active = true }: { active?: boolean }) => {
     })}
   </div>;
 };
-
-const DEFAULT_SIDE_CHAT_EFFORT_LEVELS: readonly EffortLevel[] = ["off", "low", "medium", "high", "xhigh"];
 
 function sameRichDraftContent(a?: RichComposerDocument, b?: RichComposerDocument): boolean {
   if (a === b) return true;
@@ -192,8 +192,36 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
   const [submitting, setSubmitting] = useState(false);
   const submittingOperationRef = useRef<object | null>(null);
   const [menuState, setMenuState] = useState<{ kind: "mention" | "slash"; filter: string } | null>(null);
-  const [sideEffort, setSideEffort] = useState<EffortLevel | undefined>(() => getSideChatEffort(id));
+  const sideEffort = useSideChatMetaStore(state => state.efforts[id]);
+  const sideModelSelection = useSideChatMetaStore(state => state.modelSelections[id]);
   const [settingsBusy, setSettingsBusy] = useState<"model" | "effort" | "permission" | null>(null);
+  const { preferences } = useDesktopPreferences();
+  const runtimeCapabilities = useAppStore(state => state.runtimeCapabilities);
+  const [modelOpen, setModelOpen] = useState(false);
+  const [modelView, setModelView] = useState<ModelPickerView>("simple");
+  const modelRef = useRef<HTMLDivElement>(null);
+  const [permissionOpen, setPermissionOpen] = useState(false);
+  const permissionRef = useRef<HTMLDivElement>(null);
+  const closeModelMenu = useCallback(() => {
+    setModelOpen(false);
+    queueMicrotask(() => modelRef.current?.querySelector<HTMLButtonElement>(":scope > button")?.focus({ preventScroll: true }));
+  }, []);
+  useEffect(() => {
+    const closeOutside = (event: MouseEvent | FocusEvent) => {
+      if (modelOpen && !modelRef.current?.contains(event.target as Node)) setModelOpen(false);
+      if (permissionOpen && !permissionRef.current?.contains(event.target as Node)) setPermissionOpen(false);
+    };
+    const closeOnBlur = () => { setModelOpen(false); setPermissionOpen(false); };
+    document.addEventListener("mousedown", closeOutside);
+    document.addEventListener("focusin", closeOutside);
+    window.addEventListener("blur", closeOnBlur);
+    return () => {
+      document.removeEventListener("mousedown", closeOutside);
+      document.removeEventListener("focusin", closeOutside);
+      window.removeEventListener("blur", closeOnBlur);
+    };
+  }, [modelOpen, permissionOpen]);
+  useEffect(() => { if (!active) { setModelOpen(false); setPermissionOpen(false); } }, [active]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
   const inputHandleRef = useRef<ComposerInputHandle | null>(null);
@@ -713,13 +741,13 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
   const modelChoices = useMemo(() => {
     const seen = new Set<string>();
     const list: string[] = [];
-    for (const option of availableModelOptions) {
+    for (const option of sideModelSelection ? sideModelSelection.available_model_options ?? [] : availableModelOptions) {
       if (option.model && !seen.has(option.model)) {
         seen.add(option.model);
         list.push(option.model);
       }
     }
-    for (const model of availableModels) {
+    for (const model of sideModelSelection ? sideModelSelection.available_models ?? [] : availableModels) {
       if (model && !seen.has(model)) {
         seen.add(model);
         list.push(model);
@@ -730,18 +758,23 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
       list.push(thread.model);
     }
     return list;
-  }, [availableModelOptions, availableModels, thread?.model]);
+  }, [availableModelOptions, availableModels, sideModelSelection, thread?.model]);
 
   const effectiveModel = thread?.model || currentModel || "";
   const effortChoices = useMemo<readonly EffortLevel[]>(() => {
-    const matched = availableModelOptions.find((option) => option.model === effectiveModel);
-    if (matched && matched.reasoningEffortLevels.length > 0) {
-      return matched.reasoningEffortLevels;
-    }
-    return DEFAULT_SIDE_CHAT_EFFORT_LEVELS;
-  }, [availableModelOptions, effectiveModel]);
-  const selectedEffort: EffortLevel = sideEffort ?? globalEffortLevel;
+    if (sideModelSelection?.reasoning_effort_supported === false) return [];
+    const selected = sideModelSelection?.available_model_options?.find(option => option.model === effectiveModel);
+    if (selected) return selected.reasoning_effort_levels;
+    if (sideModelSelection?.reasoning_effort_levels) return sideModelSelection.reasoning_effort_levels;
+    if (sideModelSelection) return [];
+    return availableModelOptions.find(option => option.model === effectiveModel)?.reasoningEffortLevels ?? [];
+  }, [availableModelOptions, effectiveModel, sideModelSelection]);
+  const selectedEffort: EffortLevel = sideEffort ?? (sideModelSelection ? "" : globalEffortLevel);
   const effectivePermissionMode: PermissionMode = thread?.permissionMode ?? permissionMode;
+  const modelLabel = effectiveModel ? formatModelLabel(availableModelLabels[effectiveModel] ?? effectiveModel) : tr("选择模型");
+  const effortOptions = effortChoices.map(level => effortOption(level, tr));
+  const selectedEffortOption = effortOptions.find(option => option.id === selectedEffort)
+    ?? effortOption(selectedEffort, tr);
 
   const updateSideModel = async (nextModel: string) => {
     if (!isConnected || !serverReady || settingsBusy !== null) return;
@@ -757,11 +790,7 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
         pushToast(result.message || (isEn ? "Failed to switch side chat model." : "切换侧边对话模型失败。"), "error");
         return;
       }
-      useAppStore.setState((state) => {
-        const current = state.sideChats[id];
-        if (!current) return state;
-        return { sideChats: { ...state.sideChats, [id]: { ...current, model: nextModel || undefined } } };
-      });
+      if (mountedRef.current) setModelView("simple");
     } catch (error) {
       pushToast(error instanceof Error ? error.message : (isEn ? "Failed to switch side chat model." : "切换侧边对话模型失败。"), "error");
     } finally {
@@ -781,8 +810,7 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
         pushToast(result.message || (isEn ? "Failed to update side chat reasoning effort." : "更新侧边对话推理强度失败。"), "error");
         return;
       }
-      setSideChatEffort(id, nextEffort);
-      if (mountedRef.current) setSideEffort(nextEffort);
+      // llm.model.updated projects the effective provider value before the receipt.
     } catch (error) {
       pushToast(error instanceof Error ? error.message : (isEn ? "Failed to update side chat reasoning effort." : "更新侧边对话推理强度失败。"), "error");
     } finally {
@@ -792,6 +820,18 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
 
   const updateSidePermissionMode = async (nextMode: PermissionMode) => {
     if (!isConnected || !serverReady || settingsBusy !== null) return;
+    if (!useAppStore.getState().runtimeCapabilities?.permission?.available_modes?.includes(nextMode)) return;
+    if (nextMode === "bypass") {
+      setPermissionOpen(false);
+      const { showConfirm } = await import("../overlays/DialogService");
+      const ok = await showConfirm({ title: tr("要开启完全访问吗？"), titleIcon: <ShieldAlert size={17} />,
+        message: <FullAccessDetails tr={tr} />,
+        confirmLabel: tr("确认"), cancelLabel: tr("取消"), danger: true });
+      const current = useAppStore.getState();
+      if (!ok || !mountedRef.current || current.activeSideChatId !== id || !current.sideChats[id]
+        || !workspaceRootsEqual(current.workingDirectory, workingDirectory)
+        || !current.runtimeCapabilities?.permission?.available_modes?.includes(nextMode)) return;
+    }
     setSettingsBusy("permission");
     try {
       const result = await sendClientCommandAwaitResult(
@@ -807,6 +847,8 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
         if (!current) return state;
         return { sideChats: { ...state.sideChats, [id]: { ...current, permissionMode: nextMode } } };
       });
+      setPermissionOpen(false);
+      queueMicrotask(() => permissionRef.current?.querySelector<HTMLButtonElement>(":scope > button")?.focus({ preventScroll: true }));
     } catch (error) {
       pushToast(error instanceof Error ? error.message : (isEn ? "Failed to update side chat permission mode." : "更新侧边对话权限模式失败。"), "error");
     } finally {
@@ -957,11 +999,7 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
           <TranscriptSearchContext.Provider value={searchOpen}>
           <OrdinaryVisualizationSurface id={`side-chat:${id}`} threadId={id} active={active}>
           {thread.messages.length === 0 ? (
-            <div className="side-chat-empty">
-              <MessageCirclePlus size={28} strokeWidth={1.5} aria-hidden="true" />
-              <h2>{tr("侧边聊天")}</h2>
-              <p>{tr("临时聊天。关闭此标签后会清除，主任务保持不变。")}</p>
-            </div>
+            <SideChatEmptyState />
           ) : (
             turns.map((turn, index) => {
               const isTail = index === turns.length - 1;
@@ -1095,56 +1133,32 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
                 <Search size={15} />
               </button>
             )}
+            <ComposerPermissionPicker refEl={permissionRef} open={permissionOpen}
+              setOpen={(open) => { setPermissionOpen(open); if (open) setModelOpen(false); }}
+              mode={effectivePermissionMode} availableModes={runtimeCapabilities?.permission?.available_modes}
+              showFullAccess={preferences?.showFullAccess === true}
+              title={isEn ? "Side chat permission mode" : "侧边对话权限模式"}
+              disabled={!isConnected || !serverReady || settingsBusy !== null || submitting}
+              onSelect={(mode) => { void updateSidePermissionMode(mode); }} />
+            <span className="composer-footer-spacer" aria-hidden="true" />
             {!isConnected || !serverReady ? (
-              <span className="side-chat-send-hint" title={sendShortcut === "enter" ? tr("Enter 发送 · Shift Enter 换行") : sendShortcut === "cmdIfMultiline" ? tr("单行按 Enter 发送，多行按 Ctrl/Cmd + Enter 发送") : tr("Ctrl Enter 发送")}>
-                {!isConnected ? tr("正在连接…") : tr("正在准备对话…")}
-              </span>
+              <span className="side-chat-send-hint">{!isConnected ? tr("正在连接…") : tr("正在准备对话…")}</span>
             ) : (
-              <div className="side-chat-controls" title={sendShortcut === "enter" ? tr("Enter 发送 · Shift Enter 换行") : sendShortcut === "cmdIfMultiline" ? tr("单行按 Enter 发送，多行按 Ctrl/Cmd + Enter 发送") : tr("Ctrl Enter 发送")}>
-                <SelectMenu
-                  value={thread.model ?? ""}
-                  selectedLabel={thread.model ? formatModelLabel(availableModelLabels[thread.model] ?? thread.model) : tr("会话默认模型")}
-                  ariaLabel={isEn ? "Side chat model" : "侧边对话模型"}
-                  disabled={settingsBusy !== null || submitting}
-                  loading={settingsBusy === "model"}
-                  className="side-chat-select"
-                  onValueChange={(value) => { void updateSideModel(value); }}
-                >
-                  <option value="">{tr("会话默认模型")}</option>
-                  {modelChoices.map((model) => (
-                    <option key={model} value={model}>
-                      {formatModelLabel(availableModelLabels[model] ?? model)}
-                    </option>
-                  ))}
-                </SelectMenu>
-                <SelectMenu
-                  value={selectedEffort}
-                  selectedLabel={reasoningEffortLabel(selectedEffort, tr)}
-                  ariaLabel={isEn ? "Side chat reasoning effort" : "侧边对话推理强度"}
-                  disabled={settingsBusy !== null || submitting}
-                  loading={settingsBusy === "effort"}
-                  className="side-chat-select"
-                  onValueChange={(value) => { void updateSideEffort(value as EffortLevel); }}
-                >
-                  {effortChoices.map((level) => (
-                    <option key={level} value={level}>
-                      {reasoningEffortLabel(level, tr)}
-                    </option>
-                  ))}
-                </SelectMenu>
-                <SelectMenu
-                  value={effectivePermissionMode}
-                  ariaLabel={isEn ? "Side chat permission mode" : "侧边对话权限模式"}
-                  disabled={settingsBusy !== null || submitting}
-                  loading={settingsBusy === "permission"}
-                  className="side-chat-select"
-                  onValueChange={(value) => { void updateSidePermissionMode(value as PermissionMode); }}
-                >
-                  <option value="confirm">{tr("请求批准")}</option>
-                  <option value="auto">{isEn ? "Auto-edit" : "自动编辑"}</option>
-                  <option value="bypass">{tr("完全访问")}</option>
-                  <option value="plan">{isEn ? "Plan mode" : "计划模式"}</option>
-                </SelectMenu>
+              <div ref={modelRef} className="composer-model-controls composer-model-picker" role="group" aria-label={tr("模型与推理强度")}>
+                <button type="button" className="composer-model-select" aria-label={isEn ? "Side chat model and reasoning effort" : "侧边对话模型与推理强度"}
+                  aria-haspopup="menu" aria-expanded={modelOpen} disabled={settingsBusy !== null || submitting}
+                  onClick={() => { setModelOpen(!modelOpen); setPermissionOpen(false); }}>
+                  <span className="composer-model-trigger-copy"><span className="composer-model-trigger-label">{modelLabel}</span>
+                    {effortChoices.includes(selectedEffort) && <span className="composer-model-trigger-effort" data-effort={selectedEffort}>{selectedEffortOption.label}</span>}</span>
+                </button>
+                {modelOpen && <ModelPickerMenu view={modelView} onViewChange={setModelView}
+                  modelLabel={modelLabel} currentModel={effectiveModel} selectionMode={sideModelSelection?.model_selection_mode ?? (thread.model ? "model" : "default")}
+                  defaultAvailable models={modelChoices} labels={availableModelLabels} effortOptions={effortOptions}
+                  selectedEffort={selectedEffortOption} canSlide={effortChoices.includes(selectedEffort) && effortOptions.length > 1} effortDisabled={settingsBusy !== null || submitting}
+                  effortOwner={`${id}:${effectiveModel}:${effortChoices.join(",")}`}
+                  onModelSelect={(selection) => { void updateSideModel(selection.mode === "model" ? selection.model : ""); }}
+                  onEffortSelect={(effort) => { void updateSideEffort(effort); }} onClose={closeModelMenu}
+                  onConfigure={() => { setModelOpen(false); openSettings("provider"); }} />}
               </div>
             )}
             {thread.isStreaming && <button type="button" className="composer-stop-current-btn" aria-label={tr("停止")} onClick={stop}><Square size={11} fill="currentColor" /></button>}

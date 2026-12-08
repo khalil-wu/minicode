@@ -1,7 +1,9 @@
 import { useI18n, type Translate, type TranslationKey } from "../i18n";
-import { ArrowUp, Check, Folder, Globe, ListChecks, ShieldAlert, Smile, StopFill, TerminalSquare, X, Zap } from "../lib/icons";
+import { ArrowUp, ListChecks, ShieldAlert, StopFill, X, Zap } from "../lib/icons";
 import { memo, useEffect, useId, useMemo, useRef, useState, type ComponentProps, type ComponentType } from "react";
 import type { EffortOption, ModelPickerMenuProps, ModelPickerView } from "./ModelPickerMenu";
+import { effortOption } from "./model-effort-options";
+import { ComposerPermissionPicker, FullAccessDetails } from "./ComposerPermissionPicker";
 
 type ModelPickerMenuComponent = ComponentType<ModelPickerMenuProps>;
 type ComposerAddMenuProps = ComponentProps<typeof import("./ComposerAddMenu").ComposerAddMenu>;
@@ -71,7 +73,7 @@ import { workspaceRootsEqual } from "../lib/workspace-path";
 import { pushToast } from "../overlays/ToastContainer";
 import { Button } from "../components/Button";
 import { PromptSourceIcon } from "../lib/prompt-source-icons";
-import { desktop, isDesktop, openExternal } from "../desktop/runtime";
+import { desktop, isDesktop } from "../desktop/runtime";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { Target } from "../lib/icons";
@@ -105,47 +107,6 @@ interface Props {
     setSource(source: ComposerSuggestionSource | null): void;
   };
 }
-
-const PERMISSION_MODES: ReadonlyArray<{
-  id: "confirm" | "auto" | "bypass";
-  labelZh: string;
-  labelEn: string;
-  icon: React.ReactNode;
-  descZh: string;
-  descEn: string;
-}> = [
-  {
-    id: "confirm",
-    labelZh: "请求批准",
-    labelEn: "Ask for approval",
-    icon: <PromptSourceIcon icon="approval-hand" size={18} />,
-    descZh: "编辑外部文件和使用互联网时始终询问",
-    descEn: "Always ask when editing external files or using the internet",
-  },
-  {
-    id: "auto",
-    labelZh: "帮我批准",
-    labelEn: "Approve for me",
-    icon: <Smile size={18} />,
-    descZh: "仅对检测到的风险操作请求批准",
-    descEn: "Only ask for approval on detected risky actions",
-  },
-  {
-    id: "bypass",
-    labelZh: "完全访问权限",
-    labelEn: "Full access",
-    icon: <ShieldAlert size={18} />,
-    descZh: "可不受限制地访问互联网和你电脑上的任何文件",
-    descEn: "Unrestricted access to the internet and any file on your computer",
-  },
-];
-const PERMISSIONS_HELP_URL = "https://developers.openai.com/codex/concepts/sandboxing#how-you-control-it";
-const openPermissionsHelp = () => isDesktop() ? openExternal(PERMISSIONS_HELP_URL) : window.open(PERMISSIONS_HELP_URL, "_blank", "noopener,noreferrer");
-
-const KNOWN_EFFORT_DESCRIPTIONS: Record<string, TranslationKey> = {
-  none: "关闭模型推理", off: "关闭模型推理", minimal: "最低推理强度", low: "低推理强度", medium: "中等推理强度",
-  high: "高推理强度", xhigh: "极高推理强度", max: "最大推理强度", ultra: "Ultra 推理强度", persistent: "持久推理强度",
-};
 
 export const FooterRow = memo(({ sendState, isStopping = false, submitting = false, onSend, onStop, compact = false, minimal = false, contextSuggestions }: Props) => {
   const { t: tr, locale } = useI18n();
@@ -327,50 +288,6 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
     };
   }, [modelOpen, permissionOpen, addOpen, modelSpeedMenuId]);
 
-  useEffect(() => {
-    const root = permissionOpen ? permissionRef.current : null;
-    if (!root) return;
-    const trigger = root.querySelector<HTMLButtonElement>(':scope > button[aria-expanded]');
-    const options = () => Array.from(root.querySelectorAll<HTMLElement>('[role="option"]:not(:disabled)'));
-    queueMicrotask(() => {
-      const items = options();
-      const selected = items.find((item) => item.getAttribute("aria-selected") === "true") ?? items[0];
-      selected?.focus({ preventScroll: true });
-    });
-    const handleMenuKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229) return;
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        setPermissionOpen(false);
-        queueMicrotask(() => trigger?.focus({ preventScroll: true }));
-        return;
-      }
-      const items = options();
-      if (!items.length) return;
-      const current = items.indexOf(document.activeElement as HTMLElement);
-      if (event.key === "Tab") {
-        event.preventDefault(); event.stopPropagation();
-        const step = event.shiftKey ? -1 : 1;
-        const next = current < 0 ? (step > 0 ? 0 : items.length - 1) : Math.max(0, Math.min(items.length - 1, current + step));
-        items[next].focus();
-        return;
-      }
-      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        event.preventDefault();
-        event.stopPropagation();
-        const next = current < 0 ? event.key === "ArrowDown" ? 0 : items.length - 1
-          : Math.max(0, Math.min(items.length - 1, current + (event.key === "ArrowDown" ? 1 : -1)));
-        items[next].focus();
-      } else if (event.key === "Home" || event.key === "End") {
-        event.preventDefault();
-        event.stopPropagation();
-        items[event.key === "Home" ? 0 : items.length - 1].focus();
-      }
-    };
-    root.addEventListener("keydown", handleMenuKeyDown);
-    return () => root.removeEventListener("keydown", handleMenuKeyDown);
-  }, [permissionOpen]);
 
   useEffect(() => {
     const openModelMenu = (event: Event) => {
@@ -733,7 +650,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
       const ok = await showConfirm({
         title: tr("要开启完全访问吗？"),
         titleIcon: <ShieldAlert size={17} />,
-        message: <FullAccessDetails tr={tr} ultra={owner.effortLevel === "ultra"} isEn={locale === "en-US"} />,
+        message: <FullAccessDetails tr={tr} />,
         confirmLabel: tr("确认"),
         cancelLabel: tr("取消"),
         danger: true,
@@ -810,12 +727,6 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
   const unavailableMessage = officialUnavailableReason ? officialAgentUnavailableMessage(officialUnavailableReason) : "";
   const disabledReason = sendState === "disabled" && !currentModel.trim() && !activeOfficialBinding ? tr("请先选择模型再发送") : undefined;
 
-  const permLabel = permissionLabel(permissionMode, tr, locale === "en-US");
-  const permissionIcon = permissionMode === "bypass"
-    ? <ShieldAlert size={16} />
-    : permissionMode === "auto"
-      ? <Smile size={16} />
-      : <PromptSourceIcon icon="hand-light-16" />;
   const availablePermissionModes = runtimeCapabilities?.permission?.available_modes;
   const providerCapabilities = runtimeCapabilities?.provider_capabilities;
   const capabilityEffortLevels = normalizeCapabilityEffortLevels(
@@ -1045,46 +956,19 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
             <PromptSourceIcon icon="plus" />
           </button>
 
-          <Picker
+          <ComposerPermissionPicker
             refEl={permissionRef}
             open={permissionOpen}
             setOpen={(open) => {
-              if (open) {
-                setModelOpen(false);
-              }
+              if (open) setModelOpen(false);
               setPermissionOpen(open);
             }}
-            label={permLabel}
-            title={tr("更改权限")}
-            icon={permissionIcon}
-            disabled={availablePermissionModes === undefined || Boolean(pendingConversationSwitchId) || draftControlsBusy}
-            warning={permissionMode === "bypass"}
-          >
-            <div className="composer-permission-heading"><span>{tr("应如何批准操作？")}</span><button type="button" onClick={openPermissionsHelp}>{tr("了解更多")}</button></div>
-            {PERMISSION_MODES.filter(mode => mode.id !== "bypass" || preferences?.showFullAccess === true).map((mode) => {
-              const modeAllowed = Boolean(availablePermissionModes?.includes(mode.id));
-              const isSelected = mode.id === "confirm"
-                ? (permissionMode === "confirm" || permissionMode === "plan")
-                : permissionMode === mode.id;
-              const desc = !modeAllowed
-                ? (mode.id === "bypass" ? tr("被 requirements.toml 禁用") : pick("当前策略未启用此模式", "Disabled by current policy"))
-                : pick(mode.descZh, mode.descEn);
-              return (
-                <MenuChoice
-                  key={mode.id}
-                  active={isSelected}
-                  label={pick(mode.labelZh, mode.labelEn)}
-                  icon={mode.icon}
-                  description={desc}
-                  disabled={!modeAllowed}
-                  warning={mode.id === "bypass"}
-                  onClick={() => {
-                    void switchPermissionMode(mode.id);
-                  }}
-                />
-              );
-            })}
-          </Picker>
+            mode={permissionMode}
+            availableModes={availablePermissionModes}
+            showFullAccess={preferences?.showFullAccess === true}
+            disabled={Boolean(pendingConversationSwitchId) || draftControlsBusy}
+            onSelect={(mode) => { void switchPermissionMode(mode); }}
+          />
 
           {agentMode === "plan" && <button type="button" className="composer-plan-chip" disabled={modeControlsBusy} aria-label={tr("关闭计划模式")} title={tr("计划模式")} onClick={() => setAgentMode("build")}><ListChecks size={15} /><span>{tr("计划")}</span><X size={13} /></button>}
           {goalMode && <button type="button" className="composer-goal-mode" disabled={modeControlsBusy} aria-label={tr("清除目标")} title={tr("清除目标")}
@@ -1208,119 +1092,6 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
 });
 FooterRow.displayName = "FooterRow";
 
-const Picker = ({
-  refEl,
-  open,
-  setOpen,
-  label,
-  title,
-  align = "left",
-  className,
-  icon,
-  children,
-  menuRole = "listbox",
-  disabled = false,
-  warning = false,
-}: {
-  refEl: React.RefObject<HTMLDivElement>;
-  open: boolean;
-  setOpen: (open: boolean) => void;
-  label: string;
-  title: string;
-  align?: "left" | "right";
-  className?: string;
-  icon?: React.ReactNode;
-  children: React.ReactNode;
-  menuRole?: "listbox" | "dialog";
-  disabled?: boolean;
-  warning?: boolean;
-}) => (
-  <div
-    ref={refEl}
-    className={`${className ?? "composer-permission-picker"} relative`}
-    onBlur={(event) => {
-      if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
-    }}
-  >
-    <button
-      type="button"
-      onClick={() => {
-        setOpen(!open);
-      }}
-      className="composer-permission-btn"
-      disabled={disabled}
-      data-warning={warning || undefined}
-      aria-expanded={open}
-      aria-haspopup={menuRole}
-      aria-label={title}
-      title={title}
-    >
-      {icon && <span className="composer-permission-icon" aria-hidden="true">{icon}</span>}
-      <span className="composer-control-label">{label}</span>
-    </button>
-    {open && <div className="mc-dropdown-menu composer-picker-menu composer-permission-menu" role={menuRole} tabIndex={-1} aria-label={title} style={dropdownStyle(align)}>{children}</div>}
-  </div>
-);
-
-const MenuChoice = ({
-  active,
-  label,
-  onClick,
-  icon,
-  description,
-  warning = false,
-  disabled = false,
-}: {
-  active: boolean;
-  label: string;
-  onClick: () => void;
-  icon?: React.ReactNode;
-  description?: string;
-  warning?: boolean;
-  disabled?: boolean;
-}) => (
-  <button
-    type="button"
-    role="option"
-    aria-selected={active}
-    aria-label={label}
-    onClick={onClick}
-    onPointerMove={(event) => {
-      if (!disabled && document.activeElement !== event.currentTarget) {
-        event.currentTarget.focus({ preventScroll: true });
-      }
-    }}
-    onPointerLeave={(event) => {
-      if (document.activeElement === event.currentTarget) {
-        event.currentTarget.closest<HTMLElement>(".composer-permission-menu")?.focus({ preventScroll: true });
-      }
-    }}
-    disabled={disabled}
-    className="composer-menu-choice"
-    data-warning={warning ? "true" : undefined}
-    style={{
-      gridTemplateColumns: icon ? "20px minmax(0, 1fr) 16px" : "18px minmax(0, 1fr)",
-    }}
-  >
-    <span className="composer-menu-choice-icon" aria-hidden="true" style={{ visibility: icon || active ? "visible" : "hidden" }}>
-      {icon || <Check size={14} />}
-    </span>
-    <span className="composer-menu-choice-copy"><span>{label}</span>{description && <small>{description}</small>}</span>
-    {icon && <Check size={14} aria-hidden="true" style={{ visibility: active ? "visible" : "hidden" }} />}
-  </button>
-);
-
-const effortOption = (level: EffortLevel, tr: Translate): EffortOption => {
-  const normalized = String(level || "").trim().toLowerCase() as EffortLevel;
-  const known = KNOWN_EFFORT_DESCRIPTIONS[normalized];
-  if (known) return { id: normalized, label: reasoningEffortLabel(normalized, tr), description: tr(known) };
-  return {
-    id: normalized,
-    label: normalized,
-    description: tr("Provider 声明的推理强度：{effort}", { effort: normalized }),
-  };
-};
-
 const capabilityBool = (value: unknown): boolean =>
   value === true || (typeof value === "string" && value.trim().toLowerCase() === "true");
 
@@ -1394,31 +1165,6 @@ const ToggleChip = ({ label, active, onClick, disabled = false }: { label: strin
   </button>
 );
 
-const permissionLabel = (mode: PermissionMode, tr: Translate, isEn = false): string => {
-  if (mode === "bypass") return isEn ? "Full access" : "完全访问";
-  if (mode === "auto") return isEn ? "Approve for me" : "帮我批准";
-  return tr("请求批准");
-};
-
-const FullAccessDetails = ({ tr, ultra = false, isEn = false }: { tr: Translate; ultra?: boolean; isEn?: boolean }) => <div className="composer-full-access-details">
-  {ultra && (
-    <p className="composer-full-access-ultra-note" role="note" data-testid="full-access-ultra-warning">
-      {isEn
-        ? "High autonomy alert: Ultra reasoning combined with Full Access executes longer autonomous actions without confirmation."
-        : "高危组合提醒：Ultra 推理强度叠加完全访问权限后，代理将自主执行更长链路操作且无需人工确认。"}
-    </p>
-  )}
-  <p>{tr("MiniCode 将能够在未经您许可的情况下，在这台计算机上的任何位置运行命令、使用互联网，以及创建和编辑文件。这包括但不限于：")}</p>
-  <div className="composer-full-access-capabilities">
-    {[
-      { Icon: Folder, title: "文件和文件夹", description: "读取、创建、修改、上传或删除此计算机上任意位置的文件" },
-      { Icon: TerminalSquare, title: "终端命令", description: "运行命令、安装软件和更改系统设置" },
-      { Icon: Globe, title: "互联网和已连接的应用", description: "访问网站、发送数据并使用已启用的插件" },
-    ].map(({ Icon, title, description }) => <div key={title}><Icon size={24} /><span><strong>{tr(title as TranslationKey)}</strong><small>{tr(description as TranslationKey)}</small></span></div>)}
-  </div>
-  <p>{tr("这会带来敏感数据丢失或泄露、提示注入等风险。你可以将其关闭。")}{" "}<button type="button" onClick={openPermissionsHelp}>{tr("了解更多")}</button></p>
-</div>;
-
 const ciStatusLabel = (status: string, tr: Translate): string => ({
   running: tr("运行中"),
   passed: tr("已通过"),
@@ -1467,17 +1213,6 @@ const iconBtn: React.CSSProperties = {
   justifyContent: "center",
   borderRadius: "var(--radius-full)",
 };
-
-const dropdownStyle = (align: "left" | "right" = "left"): React.CSSProperties => ({
-  position: "absolute",
-  bottom: "calc(100% + 6px)",
-  left: `var(--composer-menu-left, ${align === "left" ? "0px" : "auto"})`,
-  right: `var(--composer-menu-right, ${align === "right" ? "0px" : "auto"})`,
-  minWidth: "var(--composer-menu-min-width, var(--composer-menu-width, 280px))",
-  zIndex: "var(--z-sticky)",
-  maxHeight: "min(var(--composer-menu-height, 260px), 55dvh)",
-  overflowY: "auto",
-});
 
 const SendIconBtn = memo(({ sendState, isStopping, onSend, disabledReason }: { sendState: SendButtonState; isStopping: boolean; onSend: () => void; disabledReason?: string }) => {
   const { t: tr } = useI18n();

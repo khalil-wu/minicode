@@ -1,3 +1,4 @@
+import { setSideChatModelSelection } from "./openSideChat";
 import { useAppStore } from "../stores";
 import { getAppLocale } from "../i18n";
 import { uniqueMessageId, updateMessagesForConversation } from "../stores/shared-helpers";
@@ -1390,8 +1391,9 @@ export const handleSessionEvent = (
       const ev = e as LlmModelUpdatedEvent;
       if (ev.conversation_id && s.sideChats[ev.conversation_id]) {
         const id = ev.conversation_id;
-        const model = stringValue(ev.current_model) || stringValue(ev.model);
-        useAppStore.setState((state) => ({ sideChats: { ...state.sideChats, [id]: { ...state.sideChats[id], model } } }));
+        setSideChatModelSelection(id, ev);
+        const model = modelSelectionPatch(ev).currentModel;
+        if (model !== undefined) useAppStore.setState((state) => ({ sideChats: { ...state.sideChats, [id]: { ...state.sideChats[id], model } } }));
         return true;
       }
       if (s.activeConversationDraftId) return true;

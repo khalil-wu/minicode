@@ -29,33 +29,41 @@
   padding: 20px 24px;
 }
 
-.side-chat-transcript .side-chat-empty {
-  margin: auto;
+/* FrrB icon layout. Electron overrides native text-lg to 16px and text-sm to 13px. */
+.side-chat-transcript:has(.side-chat-empty) { padding: 0; }
+.side-chat-empty {
   display: flex;
+  flex: 1;
+  width: 100%;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  max-width: 260px;
+  padding: 24px 12px;
+  user-select: none;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 430;
+}
+.side-chat-empty-content {
+  display: flex;
+  width: 100%;
+  max-width: 576px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
   text-align: center;
-  color: var(--text-muted);
-  font-size: var(--text-sm);
 }
-
-.side-chat-empty h2 {
-  margin: 0;
-  color: var(--text-primary);
-  font-size: var(--text-md);
-  font-weight: var(--fw-medium);
-  line-height: 20px;
+.side-chat-empty-illustration {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
 }
-
-.side-chat-empty p {
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: var(--text-xs);
-  line-height: 18px;
-}
+.side-chat-empty-illustration > svg { width: 32px; height: 32px; color: var(--text-secondary); }
+.side-chat-empty-copy { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.side-chat-empty-title { color: var(--text-primary); font-size: 16px; line-height: 24px; font-weight: 500; }
+.side-chat-empty-description { color: var(--text-secondary); font-size: 13px; line-height: calc(1.25 / .875); }
 
 .side-chat-composer-region {
   flex: 0 0 auto;
@@ -132,20 +140,12 @@
 
 .side-chat-context-actions { margin-top: 7px; }
 .side-chat-composer-footer .side-chat-send-hint { flex: 1; }
-.side-chat-composer-footer .side-chat-controls {
-  display: flex;
-  flex: 1 1 auto;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-.side-chat-composer-footer .side-chat-select {
-  max-width: 150px;
-  min-width: 0;
-  font-size: var(--text-xs);
-}
-.side-chat-composer-region:has(.composer-menu-list) { overflow: visible; }
+.side-chat-composer-region:has(.composer-menu-list, .composer-picker-menu) { overflow: visible; }
+
+/* Native side chats reuse the main composer controls (485738 / tR).
+   Allow the shared model label to shrink inside the side panel. */
+.side-chat-composer-footer .composer-model-controls { flex: 0 1 auto; }
+.side-chat-composer-footer .composer-model-trigger-copy { max-width: 100%; }
 
 .side-chat-send-hint {
   min-width: 0;

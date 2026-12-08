@@ -12,6 +12,7 @@ vi.hoisted(() => Object.defineProperty(globalThis, "matchMedia", {
 }));
 
 const mocks = vi.hoisted(() => ({
+  confirm: vi.fn(async () => true),
   awaitResult: vi.fn(),
   deleteConversation: vi.fn(async () => true),
   sendCommand: vi.fn((_command: unknown) => true),
@@ -32,6 +33,9 @@ vi.mock("../chat/sendChatMessage", async (importOriginal) => ({
   sendChatMessage: mocks.sendChatMessage,
 }));
 
+vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({ preferences: { showFullAccess: true } }) }));
+vi.mock("../overlays/DialogService", () => ({ showConfirm: mocks.confirm }));
+
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
 
 import { useAppStore } from "../stores";
@@ -41,7 +45,7 @@ vi.mock("../composer/RichComposerEditor", async () => ({ RichComposerEditor: (aw
 
 import { flushComposerDrafts, loadComposerDrafts, resetComposerDraftStorageForTests } from "../stores/composer-drafts";
 import { SideChatPanel } from "./SideChatPanel";
-import { openNewSideChat } from "../chat/openSideChat";
+import { openNewSideChat, setSideChatModelSelection, useSideChatMetaStore } from "../chat/openSideChat";
 
 const successfulCreate = {
   type: "command.result",
@@ -150,6 +154,8 @@ describe("SideChatPanel server lifecycle", () => {
   });
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.confirm.mockResolvedValue(true);
+    useSideChatMetaStore.setState({ efforts: {}, modelSelections: {} });
     mocks.sendChatMessage.mockImplementation(options => {
       options.onModelAccepted?.();
       return true;
@@ -756,9 +762,20 @@ describe("SideChatPanel server lifecycle", () => {
   });
 
   it("FE8-02: supports slash command menu and isolated model, reasoning effort, and permission controls per side chat", async () => {
+    const { handleSessionEvent } = await import("../chat/sessionEvents");
+    mocks.awaitResult.mockImplementation(async command => {
+      if (command.type === "llm.model.set" || command.type === "llm.config.set") {
+        handleSessionEvent({ type: "llm.model.updated", conversation_id: command.conversation_id,
+          current_model: "gpt-5-mini", model_selection_mode: "model", reasoning_effort_supported: true,
+          effective_reasoning_effort: command.reasoning_effort ?? "low", reasoning_effort_levels: ["off", "low", "high"],
+        }, { textStreamBuffer: {} as never, thinkingStreamBuffer: {} as never });
+      }
+      return { ...successfulCreate, data: { conversation_id: command.conversation_id, side_chat_transcript: [] } };
+    });
     useAppStore.setState({
       isConnected: true,
       currentModel: "gpt-5",
+      runtimeCapabilities: { permission: { available_modes: ["confirm", "auto", "bypass"] } },
       effortLevel: "medium",
       permissionMode: "confirm",
       availableModels: ["gpt-5", "gpt-5-mini"],
@@ -791,7 +808,8 @@ describe("SideChatPanel server lifecycle", () => {
 
     // Independent model switch targets only the side chat conversation_id.
     fireEvent.click(screen.getByRole("button", { name: /^侧边对话模型/ }));
-    fireEvent.click(await screen.findByRole("option", { name: /5 Mini/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "选择模型" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /5 Mini/i }));
     await waitFor(() => expect(mocks.awaitResult).toHaveBeenCalledWith(
       { type: "llm.model.set", conversation_id: id, model: "gpt-5-mini", selection_mode: "model" },
       "model.set",
@@ -799,23 +817,90 @@ describe("SideChatPanel server lifecycle", () => {
     expect(useAppStore.getState().sideChats[id]?.model).toBe("gpt-5-mini");
     expect(useAppStore.getState().currentModel).toBe("gpt-5");
 
-    // Independent reasoning effort uses conversation-scoped source: "frontend.footer".
-    fireEvent.click(screen.getByRole("button", { name: /^侧边对话推理强度/ }));
-    fireEvent.click(await screen.findByRole("option", { name: "高" }));
+    // The shared model menu returns to the native effort slider after selecting a model.
+    const reasoning = await screen.findByRole("menuitem", { name: "推理强度", exact: true });
+    expect(screen.getByRole("button", { name: /^侧边对话模型/ }).querySelector("[data-effort]")?.getAttribute("data-effort")).toBe("low");
+    fireEvent.keyDown(reasoning, { key: "ArrowRight" });
     await waitFor(() => expect(mocks.awaitResult).toHaveBeenCalledWith(
       { type: "llm.config.set", conversation_id: id, reasoning_effort: "high", source: "frontend.footer" },
       "effort",
     ));
+    expect(screen.getByRole("button", { name: /^侧边对话模型/ }).querySelector("[data-effort]")?.getAttribute("data-effort")).toBe("high");
     expect(useAppStore.getState().effortLevel).toBe("medium");
 
     // Independent permission mode targets only the side chat conversation_id.
     fireEvent.click(screen.getByRole("button", { name: /^侧边对话权限模式/ }));
-    fireEvent.click(await screen.findByRole("option", { name: "完全访问" }));
+    fireEvent.click(await screen.findByRole("option", { name: "完全访问权限" }));
     await waitFor(() => expect(mocks.awaitResult).toHaveBeenCalledWith(
       { type: "conversation.permission_mode.set", conversation_id: id, mode: "bypass", source: "frontend.ui" },
       "conversation.permission_mode.set",
     ));
     expect(useAppStore.getState().sideChats[id]?.permissionMode).toBe("bypass");
+    expect(useAppStore.getState().permissionMode).toBe("confirm");
+  });
+
+  it("projects a side owner's received effort and hides undeclared levels without changing the main composer", async () => {
+    useAppStore.setState({ isConnected: true, currentModel: "main-model", effortLevel: "high", availableModelOptions: [] });
+    render(<SideChatPanel active />);
+    const id = useAppStore.getState().activeSideChatId!;
+    await screen.findByRole("button", { name: /^侧边对话模型/ });
+    act(() => setSideChatModelSelection(id, { type: "llm.model.updated", current_model: "main-model",
+      effective_reasoning_effort: "low", reasoning_effort_levels: ["low", "high"], reasoning_effort_supported: true }));
+    expect(screen.getByRole("button", { name: /^侧边对话模型/ }).querySelector("[data-effort]")?.getAttribute("data-effort")).toBe("low");
+    fireEvent.click(screen.getByRole("button", { name: /^侧边对话模型/ }));
+    expect(await screen.findByRole("menuitem", { name: "推理强度", exact: true })).toBeTruthy();
+    act(() => setSideChatModelSelection(id, { type: "llm.model.updated", effective_reasoning_effort: "",
+      reasoning_effort_levels: [], reasoning_effort_supported: false }));
+    expect(screen.queryByRole("menuitem", { name: "推理强度", exact: true })).toBeNull();
+    expect(screen.getByRole("button", { name: /^侧边对话模型/ }).querySelector(".composer-model-trigger-effort")).toBeNull();
+    expect(useAppStore.getState().effortLevel).toBe("high");
+  });
+
+  it("uses the side owner's model catalog instead of leaking the main provider models", async () => {
+    useAppStore.setState({ isConnected: true, currentModel: "main-only", availableModels: ["main-only"],
+      availableModelOptions: [{ model: "main-only", reasoningEffortLevels: ["high"], defaultReasoningEffort: "high" }] });
+    render(<SideChatPanel active />);
+    const id = useAppStore.getState().activeSideChatId!;
+    await screen.findByRole("button", { name: /^侧边对话模型/ });
+    act(() => {
+      useAppStore.setState(state => ({ sideChats: { ...state.sideChats, [id]: { ...state.sideChats[id], model: "side-one" } } }));
+      setSideChatModelSelection(id, { type: "llm.model.updated", current_model: "side-one",
+        available_models: ["side-one", "side-two"], available_model_options: [
+          { model: "side-one", reasoning_effort_levels: ["low"], default_reasoning_effort: "low" },
+          { model: "side-two", reasoning_effort_levels: ["medium"], default_reasoning_effort: "medium" },
+        ] });
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^侧边对话模型/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "选择模型", exact: true }));
+    expect(await screen.findByRole("menuitemradio", { name: "side-two", exact: true })).toBeTruthy();
+    expect(screen.queryByRole("menuitemradio", { name: "main-only", exact: true })).toBeNull();
+    expect(useAppStore.getState().currentModel).toBe("main-only");
+    // A sparse compatibility snapshot must neither retain the old provider
+    // catalog nor fall back to the main owner's catalog.
+    act(() => {
+      useAppStore.setState(state => ({ sideChats: { ...state.sideChats, [id]: { ...state.sideChats[id], model: "side-three" } } }));
+      setSideChatModelSelection(id, { type: "llm.model.updated", current_model: "side-three" });
+    });
+    expect(await screen.findByRole("menuitemradio", { name: "side-three", exact: true })).toBeTruthy();
+    expect(screen.queryByRole("menuitemradio", { name: "side-two", exact: true })).toBeNull();
+    expect(screen.queryByRole("menuitemradio", { name: "main-only", exact: true })).toBeNull();
+  });
+
+  it.each(["cancel", "owner changed", "capability revoked"])("does not grant full access after %s during confirmation", async scenario => {
+    let confirm!: (value: boolean) => void;
+    mocks.confirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { confirm = resolve; }));
+    useAppStore.setState({ isConnected: true, runtimeCapabilities: { permission: { available_modes: ["confirm", "bypass"] } } });
+    render(<SideChatPanel active />);
+    await screen.findByRole("button", { name: /^侧边对话模型/ });
+    const id = useAppStore.getState().activeSideChatId!;
+    fireEvent.click(screen.getByRole("button", { name: /^侧边对话权限模式/ }));
+    fireEvent.click(await screen.findByRole("option", { name: "完全访问权限" }));
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledOnce());
+    if (scenario === "owner changed") act(() => useAppStore.setState({ workingDirectory: "C:/another-workspace" }));
+    if (scenario === "capability revoked") act(() => useAppStore.setState({ runtimeCapabilities: { permission: { available_modes: ["confirm"] } } }));
+    await act(async () => confirm(scenario !== "cancel"));
+    expect(mocks.awaitResult).not.toHaveBeenCalledWith(expect.objectContaining({ type: "conversation.permission_mode.set" }), expect.anything());
+    expect(useAppStore.getState().sideChats[id]?.permissionMode).toBe("confirm");
     expect(useAppStore.getState().permissionMode).toBe("confirm");
   });
 
