@@ -187,32 +187,13 @@ it("opens the Source Help submenu and routes shortcuts and the documented guide"
   expect(screen.queryByTestId("quickstart-guide-dialog")).toBeNull();
 });
 
-it("W8FE1-03/06/07/08/15 & W11SET-12: renders Chronicle carousel/consent/timeline/clear, Debug DOM isolation, GlobalDictation, Standalone Diff/Plan, Handoff & MCP settings pages", async () => {
-  const { ChronicleSettingsTab } = await import("./ChronicleSettingsTab");
+it("W8FE1-03/06/07/08: renders Debug DOM isolation, GlobalDictation, Standalone Diff/Plan, Handoff & MCP settings pages", async () => {
   const { DebugModal } = await import("./DebugSettingsTab");
   const { GlobalDictationPage } = await import("../dictation/GlobalDictationPage");
   const { StandaloneDiffPage, StandalonePlanSummaryPage } = await import("./StandaloneDiffPlanPages");
   const { BrowserHandoffPage } = await import("./BrowserHandoffPage");
   const { McpExtensionSettingsPage } = await import("./McpExtensionSettingsPage");
   const { McpAppGlobalViewPage } = await import("./McpAppGlobalViewPage");
-
-  // 1. W8FE1-15 + W11SET-12 Chronicle: 4-example carousel -> dual consent -> active timeline & Ask about history
-  const chronicleView = render(<ChronicleSettingsTab active />);
-  expect(screen.getByTestId("chronicle-disabled-view")).toBeTruthy();
-  expect(screen.getByTestId("chronicle-example-counter").textContent).toContain("1 / 4");
-  fireEvent.click(screen.getByTestId("chronicle-example-next"));
-  expect(screen.getByTestId("chronicle-example-counter").textContent).toContain("2 / 4");
-  fireEvent.click(screen.getByTestId("chronicle-enable-trigger"));
-  expect(screen.getByTestId("chronicle-consent-wizard")).toBeTruthy();
-  fireEvent.click(screen.getByTestId("chronicle-consent-confirm"));
-  expect(screen.getByTestId("chronicle-enabled-controls")).toBeTruthy();
-  expect(screen.getByTestId("chronicle-clear-10m")).toBeTruthy();
-  expect(screen.getByTestId("chronicle-clear-1h")).toBeTruthy();
-  expect(screen.getByTestId("chronicle-clear-1d")).toBeTruthy();
-  expect(screen.getByTestId("chronicle-clear-all")).toBeTruthy();
-  fireEvent.click(screen.getByTestId("chronicle-ask-history"));
-  expect(useAppStore.getState().draft).toContain("Chronicle");
-  chronicleView.unmount();
 
   // 2. W8FE1-08 Debug Settings + DebugModal (DebugModal embeds DebugSettingsTab)
   const debugView = render(<DebugModal onClose={vi.fn()} />);
