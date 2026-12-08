@@ -282,6 +282,7 @@ def clone_context_builder(builder: "ContextBuilder", *, copy_history: bool = Tru
         "_token_count_info",
         "_usage_instruction_world_state",
         "_prefix_agents_md",
+        "_pending_prefix_permissions_snapshot",
     ):
         if hasattr(builder, name):
             setattr(cloned, name, deepcopy(getattr(builder, name)))
@@ -1009,6 +1010,7 @@ class ContextBuilder:
         self._pending_prefix_tool_runtime_context: str | None = None
         self._pending_prefix_collaboration_mode: str | None = None
         self._pending_prefix_permissions_instructions: str | None = None
+        self._pending_prefix_permissions_snapshot: dict[str, Any] | None = None
         self._background_commands: Any | None = None
         self._prepared_prompt_parts: PromptParts | None = None
         self._prepared_prompt_state: AgentState | None = None
@@ -2253,14 +2255,45 @@ class ContextBuilder:
         entries.sort(key=lambda item: (item["agent_path"], item["id"]))
         return format_environment_subagents(entries, v2=is_v2)
 
-    def _current_permissions_instructions(self, state: AgentState) -> str | None:
-        if not self._prompt_config_flag("include_permissions_instructions", state, default=True):
-            return None
-        if self._tool_execution_context is None or self._tool_execution_context.run_context.exec_policy_owner is None:
-            return None
-        from backend.permissions.prompt import permission_instructions
+    def _sync_permissions_world_state(self, state: AgentState) -> None:
+        from backend.agent.permissions_world_state import (
+            COMPACT_PERMISSIONS_SECTION, PERMISSIONS_SECTION, CompactPermissionsState,
+            PermissionsSnapshot, PermissionsState, fragment_hash, retained_permissions_fragments,
+        )
 
-        return permission_instructions(self._tool_execution_context)
+        context = self._tool_execution_context
+        if context is None or context.run_context.exec_policy_owner is None:
+            return
+        previous_state = self._usage_instruction_world_state
+        if not self._prompt_config_flag("include_permissions_instructions", state, default=True):
+            previous_state.pop(PERMISSIONS_SECTION, None)
+            current = CompactPermissionsState.from_context(context)
+            previous = (CompactPermissionsState.from_snapshot(previous_state[COMPACT_PERMISSIONS_SECTION]) or "unknown"
+                if COMPACT_PERMISSIONS_SECTION in previous_state else "absent")
+            snapshot, fragment = current.render_diff(previous)
+            previous_state[COMPACT_PERMISSIONS_SECTION] = snapshot
+        else:
+            compact_retired = previous_state.pop(COMPACT_PERMISSIONS_SECTION, None) is not None
+            # The initial projection captures policy vectors with the exact
+            # permissions block. Commit that snapshot after the block renders.
+            if self._history_frozen_count <= 0 or self._pending_prefix_permissions_snapshot is not None:
+                return
+            current = PermissionsState.from_context(context)
+            retained = retained_permissions_fragments(self._history)
+            if PERMISSIONS_SECTION in previous_state:
+                previous = PermissionsSnapshot.from_snapshot(previous_state[PERMISSIONS_SECTION]) or "unknown"
+            else:
+                legacy = None if compact_retired else self._last_emitted_permissions_instructions or self._prefix_permissions_instructions
+                previous = fragment_hash("developer", legacy) if legacy is not None else "unknown" if retained else "absent"
+            if self._prefix_permissions_instructions is None and not retained:
+                previous = "absent"
+            snapshot, fragment = current.render_diff(previous)
+            if snapshot is not None:
+                previous_state[PERMISSIONS_SECTION] = snapshot
+            if fragment is not None and fragment.content_kind == "permissions.instructions":
+                self._last_emitted_permissions_instructions = fragment.content
+        if fragment is not None:
+            self._history_store.append(fragment, raw_content=fragment.content)
 
     def _reference_collaboration_mode_block(self, ref: dict[str, Any]) -> str | None:
         raw_collab = ref.get("collaboration_mode")
@@ -2280,20 +2313,6 @@ class ContextBuilder:
             developer_instructions=dev_inst,
             update_plan_enabled=self._prompt_config_flag("update_plan_enabled", default=True),
         )
-
-    def _reference_permissions_changed(self, ref: dict[str, Any]) -> bool:
-        context = self._tool_execution_context
-        if context is None:
-            return False
-        from backend.agent.reference_context import capture_turn_context_item
-
-        current_ref = capture_turn_context_item(context, AgentState(user_message=""))
-        if not isinstance(current_ref, dict):
-            return False
-        for key in ("approval_policy", "approvals_reviewer", "permission_profile"):
-            if ref.get(key) != current_ref.get(key):
-                return True
-        return False
 
     def _agents_md_state(self, prompt_parts: PromptParts, workspace_root: Path | None):
         from backend.agent.agents_md_world_state import AgentsMdState
@@ -2355,6 +2374,7 @@ class ContextBuilder:
             )
 
         if self._history_frozen_count <= 0:
+            self._sync_permissions_world_state(state)
             return
 
         ref = self.reference_context_item()
@@ -2383,31 +2403,7 @@ class ContextBuilder:
             )
             self._last_emitted_tool_runtime_context = current_tool_ctx
 
-        # 2. Permissions instructions delta (including cold-resume detection via reference_context_item).
-        current_perms = self._current_permissions_instructions(state)
-        if current_perms is not None:
-            prev_perms = (
-                self._last_emitted_permissions_instructions
-                if self._last_emitted_permissions_instructions is not None
-                else self._prefix_permissions_instructions
-            )
-            perms_changed = (
-                (prev_perms is not None and current_perms != prev_perms)
-                or (prev_perms is None and isinstance(ref, dict) and self._reference_permissions_changed(ref))
-            )
-            if perms_changed:
-                self._history_store.append(
-                    LLMMessage(
-                        role="developer",
-                        content=current_perms,
-                        content_kind="permissions.instructions",
-                        content_metadata={"provenance": {"type": "harness", "hook": False}},
-                        private_model_only=True,
-                    ),
-                    raw_content=current_perms,
-                )
-                self._last_emitted_permissions_instructions = current_perms
-
+        self._sync_permissions_world_state(state)
         # 3. Collaboration mode delta (reconstructing baseline from reference_context_item on cold resume).
         if self._prompt_config_flag("include_collaboration_mode_instructions", state, default=True):
             current_collab = self._build_collaboration_mode_block(state)
@@ -2496,6 +2492,9 @@ class ContextBuilder:
         self._usage_instruction_world_state = current
 
     def _commit_emitted_world_state_baselines(self) -> None:
+        if self._pending_prefix_permissions_snapshot is not None:
+            self._usage_instruction_world_state["permissions"] = self._pending_prefix_permissions_snapshot
+            self._pending_prefix_permissions_snapshot = None
         if self._pending_prefix_permissions_instructions is not None:
             if self._prefix_permissions_instructions is None:
                 self._prefix_permissions_instructions = self._pending_prefix_permissions_instructions
@@ -3614,17 +3613,24 @@ class ContextBuilder:
             update_plan_enabled=self._prompt_config_flag("update_plan_enabled", state, default=True),
         )
         if (
-            self._prompt_config_flag("include_permissions_instructions", state, default=True)
-            and self._tool_execution_context is not None
-            and self._tool_execution_context.run_context.exec_policy_owner is not None
+            (self._history_frozen_count > 0 and self._prefix_permissions_instructions is not None)
+            or (self._prompt_config_flag("include_permissions_instructions", state, default=True)
+                and self._tool_execution_context is not None
+                and self._tool_execution_context.run_context.exec_policy_owner is not None)
         ):
-            from backend.permissions.prompt import permission_instructions
+            from backend.agent.permissions_world_state import PermissionsState
             from backend.agent.prompting import system_prompt_section
             if self._history_frozen_count > 0 and self._prefix_permissions_instructions is not None:
                 permissions = self._prefix_permissions_instructions
+            elif self._history_frozen_count > 0:
+                # Restored native history owns its prefix. Missing/unknown
+                # permissions are refreshed by the durable section diff.
+                permissions = ""
             else:
-                permissions = permission_instructions(self._tool_execution_context)
+                permissions_state = PermissionsState.from_context(self._tool_execution_context)
+                permissions = permissions_state.instructions
                 self._pending_prefix_permissions_instructions = permissions
+                self._pending_prefix_permissions_snapshot = permissions_state.comparison.snapshot()
             sections.insert(1, system_prompt_section("permissions", lambda: permissions, layer="context", cache_key=permissions))
         self._last_prompt_section_summary = summarize_prompt_sections(sections)
         state.prompt_context["prompt_section_summary"] = (
@@ -6245,6 +6251,8 @@ class ContextBuilder:
         self._prefix_permissions_instructions = None
         self._prefix_agents_md = None
         self._usage_instruction_world_state.pop("agents_md", None)
+        self._usage_instruction_world_state.pop("permissions", None)
+        self._usage_instruction_world_state.pop("approved_command_prefixes", None)
         self._last_emitted_permissions_instructions = None
         self._last_emitted_environment_state = None
         self._last_emitted_non_env_runtime = None
@@ -6254,6 +6262,7 @@ class ContextBuilder:
         self._pending_prefix_tool_runtime_context = None
         self._pending_prefix_collaboration_mode = None
         self._pending_prefix_permissions_instructions = None
+        self._pending_prefix_permissions_snapshot = None
         self._record_reference_context_item(state)
         self._context_window_state.last_response_total_tokens = initial_tokens
         self._context_window_state.last_usage_history_count = len(self._history)
@@ -6403,6 +6412,8 @@ class ContextBuilder:
         self._prefix_permissions_instructions = None
         self._prefix_agents_md = None
         self._usage_instruction_world_state.pop("agents_md", None)
+        self._usage_instruction_world_state.pop("permissions", None)
+        self._usage_instruction_world_state.pop("approved_command_prefixes", None)
         self._last_emitted_permissions_instructions = None
         self._last_emitted_environment_state = None
         self._last_emitted_non_env_runtime = None
@@ -6412,6 +6423,7 @@ class ContextBuilder:
         self._pending_prefix_tool_runtime_context = None
         self._pending_prefix_collaboration_mode = None
         self._pending_prefix_permissions_instructions = None
+        self._pending_prefix_permissions_snapshot = None
         window = next((window for message in reversed(history)
             for window in reversed(native_compaction_windows(message))), None)
         checkpoint = next((item for item in reversed(window["output"])
@@ -6815,6 +6827,8 @@ class ContextBuilder:
         self._prefix_permissions_instructions = None
         self._prefix_agents_md = None
         self._usage_instruction_world_state.pop("agents_md", None)
+        self._usage_instruction_world_state.pop("permissions", None)
+        self._usage_instruction_world_state.pop("approved_command_prefixes", None)
         self._last_emitted_permissions_instructions = None
         self._last_emitted_environment_state = None
         self._last_emitted_non_env_runtime = None
@@ -6824,6 +6838,7 @@ class ContextBuilder:
         self._pending_prefix_tool_runtime_context = None
         self._pending_prefix_collaboration_mode = None
         self._pending_prefix_permissions_instructions = None
+        self._pending_prefix_permissions_snapshot = None
         self._request_tool_schema_tokens = 0
         self._prepared_prompt_parts = None
         self._prepared_prompt_state = None
@@ -7459,6 +7474,7 @@ class ContextBuilder:
         self._turn_admissions = {str(key): dict(value) for key, value in snapshot.get("turn_admissions", {}).items()}
         self._reference_context_item = deepcopy(snapshot.get("reference_context_item"))
         self._usage_instruction_world_state = deepcopy(snapshot.get("world_state", {}))
+        self._pending_prefix_permissions_snapshot = None
         raw_prefix_agents = snapshot.get("prefix_agents_md")
         from backend.agent.agents_md_world_state import AgentsMdState
 

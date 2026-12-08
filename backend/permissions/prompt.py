@@ -24,7 +24,7 @@ def approval_reviewer_for_context(context) -> str:
     return settings.get("approvals_reviewer", "user")
 
 
-def permission_instructions(context) -> str:
+def permission_instructions(context, *, approved_prefixes_text: str | None = None) -> str:
     model = context.model_execution
     messages = model.model_info.model_messages if model.model_info is not None else None
     messages = messages or {}
@@ -59,7 +59,8 @@ def permission_instructions(context) -> str:
     approval_key = {"on-request": "on_request_auto_review" if reviewer == "auto_review" else "on_request",
         "never": "never", "untrusted": "unless_trusted", "granular": "granular"}[kind]
     catalog = (messages.get("approvals") or {}).get(approval_key)
-    prefixes = context.run_context.exec_policy_owner.inspect_for_model(model)["allowed_prefixes_text"]
+    prefixes = (context.run_context.exec_policy_owner.inspect_for_model(model)["allowed_prefixes_text"]
+        if approved_prefixes_text is None else approved_prefixes_text)
     registry = context.tool_registry or context.run_context.active_tool_registry
     request_permissions_enabled = registry is not None and registry.get_tool("request_permissions") is not None
     exec_permissions_enabled = model.config.feature_flags.enabled("exec_permission_approvals", default=False)
