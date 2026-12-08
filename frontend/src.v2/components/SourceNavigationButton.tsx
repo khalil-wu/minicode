@@ -1,4 +1,4 @@
-import type { ComponentProps, Ref } from "react";
+import { forwardRef, type ComponentPropsWithoutRef } from "react";
 import { createSourceIconFactory } from "../lib/source-icon";
 import "./SourceNavigationButton.css";
 
@@ -10,8 +10,7 @@ export const SourceNavigationChevronLeft = createSourceIconFactory({
   },
 })(["chevron-left-md-light-16"]);
 
-type Props = ComponentProps<"button"> & {
-  ref?: Ref<HTMLButtonElement>;
+type Props = ComponentPropsWithoutRef<"button"> & {
   selected?: boolean;
   standalone?: boolean;
 };
@@ -19,10 +18,11 @@ type Props = ComponentProps<"button"> & {
 /** BiIz.sH → r7R5.$, secondary ghost / md / icon-sm / uniform / pill.
  * The standalone flag applies the source control-group single-child geometry.
  * See NOTICE.source-navigation-button. */
-export function SourceNavigationButton({
+export const SourceNavigationButton = forwardRef<HTMLButtonElement, Props>(function SourceNavigationButton({
   children, className = "", disabled, selected, standalone, type = "button", ...props
-}: Props) {
+}, ref) {
   return <button
+    ref={ref}
     type={type}
     className={`mc-source-navigation-button ${className}`}
     data-selected={selected ? "" : undefined}
@@ -34,4 +34,4 @@ export function SourceNavigationButton({
     tabIndex={disabled ? -1 : undefined}
     {...props}
   ><span className="mc-source-navigation-button-inner">{children}</span></button>;
-}
+});

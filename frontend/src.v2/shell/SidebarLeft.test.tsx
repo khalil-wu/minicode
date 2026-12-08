@@ -770,6 +770,34 @@ describe("SidebarLeft session status", () => {
     expect(document.activeElement).toBe(search);
   });
 
+  it.each(["Enter", " "])("restores the mounted chat sidebar control after leaving the native Code header with %s", key => {
+    useAppStore.getState().setAppMode("code");
+    const NativeHeader = () => {
+      const code = useAppStore(state => state.appMode === "code");
+      const leftPanelOpen = useAppStore(state => state.leftSidebarWidth > 0);
+      return <HeaderBar nativeTitlebar leftPanelAvailable leftPanelOpen={leftPanelOpen}
+        leftPanelControls={code ? "workbench-code-explorer" : "sidebar-left"}
+        rightPanelAvailable={false} rightPanelOpen={false}
+        onToggleLeftPanel={() => useAppStore.getState().toggleLeftSidebar()} onToggleRightPanel={vi.fn()} />;
+    };
+    render(<><NativeHeader /><SidebarLeft /></>);
+    const trigger = screen.getByRole("button", { name: "切换工作模式" });
+    fireEvent.click(trigger);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(document.activeElement).toBe(trigger);
+    fireEvent.click(trigger);
+    fireEvent.keyDown(document.activeElement!, { key: "Home" });
+    const destination = screen.getByRole("menuitem", { name: "MiniCode", exact: true });
+    expect(document.activeElement).toBe(destination);
+    fireEvent.keyDown(destination, { key });
+    fireEvent.keyUp(destination, { key });
+    fireEvent.click(destination, { detail: 0 });
+    expect(useAppStore.getState().appMode).toBe("cowork");
+    expect(screen.queryByRole("menu", { name: "工作模式" })).toBeNull();
+    expect(trigger.isConnected).toBe(false);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "收起左侧栏" }));
+  });
+
   it.each(["mode", "profile"])("retires the %s portal when its sidebar closes without reopening it later", menu => {
     useAppStore.setState({ leftSidebarWidth: LEFT_SIDEBAR_DEFAULT_WIDTH });
     render(<SidebarLeft />);

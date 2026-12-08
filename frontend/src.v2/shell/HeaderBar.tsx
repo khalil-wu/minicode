@@ -89,6 +89,7 @@ export const HeaderBar = ({
   const shortcutBindings = useAppStore((state) => state.shortcutBindings);
   const [codeModeMenu, setCodeModeMenu] = useState<{ x: number; y: number } | null>(null);
   const codeModeTriggerRef = useRef<HTMLButtonElement>(null);
+  const sidebarToggleRef = useRef<HTMLButtonElement>(null);
   const [customizeLayoutMenu, setCustomizeLayoutMenu] = useState<{ x: number; y: number } | null>(null);
   const customizeLayoutTriggerRef = useRef<HTMLButtonElement>(null);
   const settingsOpen = useAppStore((state) => state.settingsOpen);
@@ -305,6 +306,7 @@ export const HeaderBar = ({
       <div className="mc-header-start" style={nativeTitlebar && !nativeCodeChrome ? { minWidth: effectiveLeadingWidth } : undefined}>
         {leftPanelAvailable && !nativeCodeChrome && (
           <SidebarHeaderControl
+            buttonRef={sidebarToggleRef}
             label={leftPanelOpen
               ? tr("收起左侧栏")
               : hasUnreadSidebarActivity
@@ -538,7 +540,7 @@ export const HeaderBar = ({
           position={codeModeMenu}
           mode="code"
           onClose={() => setCodeModeMenu(null)}
-          onRestoreFocus={() => codeModeTriggerRef.current?.focus()}
+          onRestoreFocus={() => (codeModeTriggerRef.current ?? sidebarToggleRef.current)?.focus()}
           onSelect={(mode) => selectWorkbenchAppMode(mode)}
         />
       )}

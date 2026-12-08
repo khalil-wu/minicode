@@ -21,6 +21,11 @@ header has a separate primary-sidebar control; its mode-menu trigger
 is not used as a substitute. Pointer destination focus remains owned
 by the existing navigation callback.
 
+The native Code header follows the same close/render ordering when leaving
+Code. Its mode trigger is unmounted on that transition, so keyboard restoration
+uses the current chat header sidebar button ref. Escape and selecting Code
+again keep the original mode trigger; pointer selection does not restore focus.
+
 Extracted source, hashes, original call-chain explanation, unchanged
 regression suites and actual isolated Electron keyboard screenshots:
 output/continue-parity-20261208-full/ui/mode-focus/
@@ -28,3 +33,6 @@ output/continue-parity-20261208-full/ui/mode-focus/
 This fixes focus retirement only. It does not claim complete brand/menu
 pixel parity or equate MiniCode's editor mode with all original product
 mode capabilities.
+
+The source navigation primitive forwards its DOM ref through React 18 forwardRef;
+ref-as-prop in a plain function did not reach the button in this host version.
