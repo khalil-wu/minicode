@@ -1,0 +1,25 @@
+Execution-target overlay placement and keyboard ownership adapted from the
+locally installed Codex Desktop 26.1201.41126 (33981),
+/Applications/ChatGPT.app/Contents/Resources/webview.asar:
+
+- webview/assets/async/716376.e557df6c40.js::djlF.t_ and ComposerUtilityBar
+  use ZgGf.Ab for the local/worktree menu. Their Work in / Continue in entries
+  are separate from the Work location selector.
+- webview/assets/async/766965.5c9c8179e0.js::ZgGf.Ab and nzx4.hl use measured
+  overlay content, start alignment, 6px collision padding, automatic side
+  selection, resize/scroll observation and menu focus ownership. The standalone
+  trigger gap is 5px. ZgGf.ms handles menu navigation and retains first-item
+  focus after opening.
+- webview/assets/async/385331.f932cd613e.js::MDxK.r is the distinct Work
+  location selector (This computer, remote and cloud); it is not reproduced by
+  this narrow placement repair.
+
+ProjectScopePicker retains its existing execution, approval and worktree
+consumers. Its fixed portal must reset the project-menu bottom/right rules;
+otherwise top and bottom overconstrain the surface and collapse its actions.
+Existing target content, dimensions, native branch picker, mode-specific
+location contents and full overlay pixel parity remain outside this repair.
+
+Original factories, SHA-256 manifests, before/after screenshots and actual
+interaction evidence are kept locally in
+output/continue-parity-20261208-full/ui/location/.

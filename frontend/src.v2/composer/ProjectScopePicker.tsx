@@ -66,8 +66,9 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
   );
   const targetTriggerRef = useRef<HTMLButtonElement | null>(null);
   const targetMenuRef = useRef<HTMLDivElement | null>(null);
-  const [targetPos, setTargetPos] = useState<{ left: number; top: number } | null>(null);
+  const [targetPos, setTargetPos] = useState<ProjectMenuPosition | null>(null);
   const targetMenuId = useId();
+  const targetMenuReady = targetPos !== null;
   const [query, setQuery] = useState("");
   const [menuPosition, setMenuPosition] = useState<ProjectMenuPosition | null>(null);
   const menuReady = menuPosition !== null;
@@ -111,12 +112,6 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
       .finally(() => {
         if (!cancelled) setTargetLoading(false);
       });
-    const rect = targetTriggerRef.current?.getBoundingClientRect();
-    if (rect) {
-      const top = Math.max(8, rect.top - 230 > 8 ? rect.top - 230 : rect.bottom + 6);
-      const left = Math.max(8, Math.min(rect.left, (window.innerWidth || 1024) - 310));
-      setTargetPos({ left, top });
-    }
     const outside = (event: MouseEvent) => {
       if (event.target instanceof Node && !targetTriggerRef.current?.contains(event.target) && !targetMenuRef.current?.contains(event.target)) {
         setTargetOpen(false);
@@ -137,6 +132,58 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
       document.removeEventListener("keydown", onKey);
     };
   }, [targetOpen, visible, workspaceRoot]);
+  useLayoutEffect(() => {
+    if (!targetOpen || !visible || !workspaceRoot) { setTargetPos(null); return; }
+    const place = () => {
+      const anchor = targetTriggerRef.current;
+      const surface = targetMenuRef.current;
+      if (!anchor || !surface) return;
+      const viewport = window.visualViewport;
+      const viewportLeft = viewport?.offsetLeft ?? 0;
+      const viewportTop = viewport?.offsetTop ?? 0;
+      const viewportWidth = viewport?.width ?? window.innerWidth;
+      const viewportHeight = viewport?.height ?? window.innerHeight;
+      const rect = anchor.getBoundingClientRect();
+      // djlF -> ZgGf.Ab/nzx4: measured content, start alignment, 5px gap and 6px collisions.
+      const maxWidth = Math.max(0, Math.min(340, viewportWidth - 12));
+      const minWidth = Math.min(290, maxWidth);
+      const width = Math.min(maxWidth, Math.max(minWidth, surface.offsetWidth || minWidth));
+      const options = surface.querySelector<HTMLDivElement>(".composer-project-options");
+      const contentHeight = Math.max(surface.getBoundingClientRect().height, surface.scrollHeight)
+        + Math.max(0, (options?.scrollHeight ?? 0) - (options?.clientHeight ?? 0));
+      const above = Math.max(0, rect.top - viewportTop - 11);
+      const below = Math.max(0, viewportTop + viewportHeight - rect.bottom - 11);
+      const preferredSide = anchor.closest<HTMLElement>("[data-dropdown-overlay-side]")?.dataset.dropdownOverlaySide;
+      let opensAbove = preferredSide === "top" || preferredSide !== "bottom" && above > below;
+      if ((opensAbove ? above : below) < contentHeight && (opensAbove ? below : above) > (opensAbove ? above : below)) opensAbove = !opensAbove;
+      const maxHeight = Math.min(350, opensAbove ? above : below, Math.max(0, viewportHeight - 12));
+      const height = Math.min(contentHeight, maxHeight);
+      const left = Math.max(viewportLeft + 6, Math.min(rect.left, viewportLeft + viewportWidth - width - 6));
+      const top = Math.max(viewportTop + 6, opensAbove ? rect.top - height - 5 : rect.bottom + 5);
+      const next: ProjectMenuPosition = { left, top, minWidth, maxWidth, maxHeight, side: opensAbove ? "top" : "bottom" };
+      setTargetPos(previous => previous && Object.keys(next).every(key => previous[key as keyof ProjectMenuPosition] === next[key as keyof ProjectMenuPosition]) ? previous : next);
+    };
+    place();
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(place);
+    observer?.observe(targetTriggerRef.current!);
+    observer?.observe(targetMenuRef.current!);
+    const followScroll = (event: Event) => { if (!(event.target instanceof Node) || !targetMenuRef.current?.contains(event.target)) place(); };
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", followScroll, true);
+    const viewport = window.visualViewport;
+    viewport?.addEventListener("resize", place);
+    viewport?.addEventListener("scroll", place);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", followScroll, true);
+      viewport?.removeEventListener("resize", place);
+      viewport?.removeEventListener("scroll", place);
+    };
+  }, [targetOpen, visible, workspaceRoot]);
+  useEffect(() => {
+    if (targetOpen && visible && targetMenuReady) targetMenuRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
+  }, [targetOpen, visible, targetMenuReady]);
   useLayoutEffect(() => {
     if (!open || !visible) { setMenuPosition(null); return; }
     const place = () => {
@@ -411,12 +458,29 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
       role="dialog"
       aria-label={isEn ? "Execution target" : "选择执行目标"}
       data-testid="execution-target-menu"
+      data-side={targetPos?.side ?? "top"}
+      onKeyDown={event => {
+        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229
+          || event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement
+          || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+        event.preventDefault(); event.stopPropagation();
+        const buttons = Array.from(targetMenuRef.current!.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
+        if (!buttons.length) return;
+        const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
+          : (current + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
+        buttons[next].focus();
+      }}
       style={{
         position: "fixed",
-        left: targetPos?.left ?? 16,
-        top: targetPos?.top ?? 120,
-        minWidth: "290px",
-        maxWidth: "340px",
+        left: targetPos?.left ?? 0,
+        top: targetPos?.top ?? 0,
+        bottom: "auto",
+        right: "auto",
+        minWidth: targetPos?.minWidth ?? 290,
+        maxWidth: targetPos?.maxWidth ?? 340,
+        maxHeight: targetPos?.maxHeight,
+        visibility: targetPos ? undefined : "hidden",
         padding: "8px",
         display: "flex",
         flexDirection: "column",
