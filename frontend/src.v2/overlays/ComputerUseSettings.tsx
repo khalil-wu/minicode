@@ -5,7 +5,7 @@ import { ChevronDown, ChevronLeft, Trash2 } from "../lib/icons";
 import { desktop, embeddedBrowserGetSettings, embeddedBrowserSetSettings, isDesktop, onEmbeddedBrowserSettingsChanged, type BrowserUseSettings, type BrowserUseSettingsMutation, type ChromiumBrowserFamily } from "../desktop/runtime";
 import { useChromiumBrowserStatus } from "../hooks/useChromiumBrowserStatus";
 import { BrowserUsePermissions } from "./BrowserUsePermissions";
-import chromeIcon from "../../../backend/plugins/bundled/browser/assets/google-chrome.png";
+import chromeIcon from "../assets/browser-icons/chrome.svg";
 import edgeIcon from "../../../backend/plugins/bundled/browser/assets/microsoft-edge.svg";
 import braveIcon from "../../../backend/plugins/bundled/browser/assets/brave.svg";
 import operaIcon from "../../../backend/plugins/bundled/browser/assets/opera.svg";
