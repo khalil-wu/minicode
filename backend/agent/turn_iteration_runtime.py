@@ -543,8 +543,6 @@ class TurnIterationRuntime:
                 schema_state,
                 tool_schemas=[],
                 tool_names=[],
-                runtime_guidance="",
-                deferred_tools_prompt_block="",
                 model_catalog=None,
             )
         self.populate_prompt_context(
@@ -565,10 +563,6 @@ class TurnIterationRuntime:
         if self.tool_context.run_context.extension_actions is not None:
             self.tool_context.run_context.extension_actions.tool_schemas = tool_schemas
         self.state.prompt_context["tool_names"] = schema_state.tool_names
-        self.state.tool_runtime_guidance = schema_state.runtime_guidance
-        self.state.prompt_context["deferred_tools_prompt_block"] = (
-            schema_state.deferred_tools_prompt_block
-        )
         events: list[AgentEvent] = model_events
         if self.context.token_budget_enabled and self.context.needs_compaction(self.state, tool_schemas=tool_schemas):
             # A new user steer is admitted after the previous window rolls

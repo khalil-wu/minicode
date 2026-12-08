@@ -85,7 +85,6 @@ def prepare_turn_state(
     # provider and reports the previous turn's reply as completed.
     state.stopped_reason = None
     state.reply = ""
-    state.tool_runtime_guidance = ""
     state.clear_transition()
     if not isinstance(getattr(state, "prompt_context", None), dict):
         state.prompt_context = {}

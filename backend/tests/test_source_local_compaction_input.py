@@ -18,7 +18,7 @@ from backend.llm.base import LLMMessage, LLMTurnContext, StreamEvent, StreamEven
 def test_local_compact_resources_preserve_the_pinned_source_bytes():
     resources = Path(__file__).parents[1] / "agent" / "codex_prompt_resources"
     expected = {
-        "compact-prompt.md": "bcdd8c0240c38c88a1beb53b0736a606bed60b278e0170912d4ebbc7d3b419eb",
+        "compact-prompt.md": "ab0c334d4faca17e3afbb9b16967c1b2fdcc7242a9a0880af57949fa236d6d07",
         "compact-summary-prefix.md": "e9b088e794a6bb9082ac053fcc760bd818d7e720ee4bcdc72c6e480de7b7cb0e",
     }
     for name, digest in expected.items():

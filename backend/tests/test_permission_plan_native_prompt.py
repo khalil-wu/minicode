@@ -57,7 +57,8 @@ def test_permission_plan_file_never_advertises_unregistered_tools(
 
     messages = asyncio.run(render())
     developer = [message.content for message in messages if message.role == "developer"]
-    assert developer == [codex_collaboration_mode(collaboration_mode)]
+    assert developer[0].startswith("## Environment\n")
+    assert developer[1:] == [codex_collaboration_mode(collaboration_mode)]
     user = next(message.content for message in messages if message.role == "user")
     assert 'permission_profile type="plan" source="unit"' in user
     assert 'file_system type="read_only" workspace_scope="project"' in user

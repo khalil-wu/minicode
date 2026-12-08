@@ -15,7 +15,6 @@ import httpx
 import pytest
 
 from backend.agent.tool_schema_derivation import derive_turn_tool_schema_state
-from backend.agent.prompting import build_tool_runtime_guidance
 from backend.agent.message import AgentEvent
 from backend.config import AppConfig, LLMSettings
 from backend.feature_flags import FeatureFlags
@@ -187,13 +186,13 @@ def test_unchanged_tool_contract_reuses_derivation_and_changes_invalidate(monkey
     first = derive_turn_tool_schema_state(base_tool_schemas=schemas, mcp_instructions={}, tool_registry=registry)
     same = derive_turn_tool_schema_state(base_tool_schemas=deepcopy(schemas), mcp_instructions={}, tool_registry=registry, previous=first)
     assert same is first
-    assert build.call_count == 1
+    assert build.call_count == 0
     fork = registry.fork()
     same_after_fork = derive_turn_tool_schema_state(
         base_tool_schemas=fork.get_schemas(), mcp_instructions={}, tool_registry=fork, previous=first,
     )
     assert same_after_fork is first
-    assert build.call_count == 1
+    assert build.call_count == 0
     mcp_changed = derive_turn_tool_schema_state(
         base_tool_schemas=fork.get_schemas(), mcp_instructions={}, tool_registry=fork,
         mcp_registry_version=1, previous=first,
@@ -216,7 +215,8 @@ def test_instructions_and_deferred_catalog_are_rederived():
     schema = {"type": "function", "function": {"name": "mcp__demo__act", "description": "act", "parameters": {"type": "object"}}}
     first = derive_turn_tool_schema_state(base_tool_schemas=[schema], mcp_instructions={"demo": "old instructions"})
     second = derive_turn_tool_schema_state(base_tool_schemas=[schema], mcp_instructions={"demo": "new instructions"}, previous=first)
-    assert "new instructions" in second.runtime_guidance
+    assert second is not first
+    assert second.derivation_key != first.derivation_key
     registry = ToolRegistry()
     registry.register(ToolSearchTool(registry))
     old = MCPToolProxy("demo", MCPToolDef("old", "old"), None)
@@ -228,13 +228,14 @@ def test_instructions_and_deferred_catalog_are_rederived():
     second = derive_turn_tool_schema_state(base_tool_schemas=registry.get_schemas(), mcp_instructions={}, tool_registry=registry, previous=first)
     assert new.name in second.tool_names
     assert old.name not in second.tool_names
-    assert first.deferred_tools_prompt_block == second.deferred_tools_prompt_block == ""
+    assert all("available-deferred-tools" not in str(item) for item in second.tool_schemas)
 
 
 def test_plugin_server_identity_is_shared_by_instructions_and_mentions(monkeypatch):
     name = "plugin:demo@market:worker"
-    proxy = MCPToolProxy(name, MCPToolDef("act", "act"), None)
-    assert "server instructions" in build_tool_runtime_guidance([proxy.get_schema().to_openai_tool()], {name: "server instructions"})
+    from types import SimpleNamespace
+    proxy = MCPToolProxy(name, MCPToolDef("act", "act"), SimpleNamespace(instructions="server instructions"))
+    assert proxy.model_schema().namespace_description == "server instructions"
     monkeypatch.setattr(plugin_settings_service, "get_plugin_snapshot", lambda **kwargs: {"plugins": [
         {"id": "demo@market", "name": "demo", "marketplace": "market", "enabled": True, "mcp_server_names": ["worker"]}
     ]})

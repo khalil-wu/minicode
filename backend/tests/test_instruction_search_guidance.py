@@ -5,18 +5,16 @@ from types import SimpleNamespace
 import pytest
 
 from backend.agent.context import ContextBuilder
-from backend.agent.prompting import PromptParts, build_stable_prompt, build_tool_runtime_guidance
+from backend.agent.prompting import PromptParts, build_stable_prompt
 from backend.agent.state import AgentState
 from backend.permissions.context import PermissionContext, ToolExecutionContext
 from backend.tools import search_tools
 from backend.tools.search_tools import GrepFilesTool
 
 
-def test_injected_instruction_content_is_marked_as_already_loaded():
+def test_injected_instruction_content_uses_source_agents_md_fragment():
     text = PromptParts(stable='system', project_guidelines='Scope: src\nKeep public API unchanged').render_user_instructions()
-    assert 'already been loaded by MiniCode' in text
-    assert 'listed sources and scopes' in text
-    assert 'Keep public API unchanged' in text
+    assert text == '# AGENTS.md instructions\n\n<INSTRUCTIONS>\nScope: src\nKeep public API unchanged\n</INSTRUCTIONS>'
     assert PromptParts(stable='system').render_user_instructions() == ''
 
 
@@ -46,7 +44,6 @@ def test_literal_search_is_visible_to_direct_and_code_mode_callers():
         assert schema.parameters['properties']['fixed_strings']['type'] == 'boolean'
         assert 'exact text' in schema.parameters['properties']['pattern']['description']
     assert 'fixed_strings=true' in tool.model_description()
-    assert 'fixed_strings=true' in build_tool_runtime_guidance([{'function': {'name': 'grep_files'}}])
 
 
 @pytest.fixture(params=[

@@ -251,9 +251,25 @@ class MCPToolProxy(BaseTool):
         self._link_id: str | None = (
             raw_link_id.strip() if isinstance(raw_link_id, str) and raw_link_id.strip() else None
         )
+        # rmcp_client.rs::tool_info_from_listed_tool: capture namespace metadata
+        # with the same server contract/catalog as the admitted tool definition.
+        instructions = (self._server_contract[1]
+            if isinstance(self._server_contract, tuple) and len(self._server_contract) > 1
+            else getattr(self._static_client, "instructions", None))
+        has_connector_metadata = any(isinstance(value, str) for value in (
+            raw_connector_id, raw_connector_name, raw_connector_description))
+        namespace_description = (self._connector_description
+            if server_name == "codex_apps" and has_connector_metadata else instructions)
+        namespace_search_description = str(namespace_description or "").strip()
+        self.model_namespace_description = namespace_search_description
+        if not self.model_namespace_description and server_name == "codex_apps" and self._connector_name:
+            self.model_namespace_description = f"Tools for working with {self._connector_name}."
+        # handlers/mcp.rs::create_tool_spec uses a UTF-8 character boundary.
+        self.model_namespace_description = self.model_namespace_description.encode("utf-8")[:512 * 1024].decode("utf-8", errors="ignore")
         properties = tool_def.input_schema.get("properties")
         self.search_hint = " ".join(part for part in (
             self.name, tool_def.name, server_name, self._connector_name or "", tool_def.title or "", tool_def.description,
+            namespace_search_description,
             *sorted(properties if isinstance(properties, dict) else ()),
         ) if part.strip())
         # Keep the qualified protocol name for execution and policy matching,
@@ -477,7 +493,8 @@ class MCPToolProxy(BaseTool):
             description=description,
             parameters=params,
             namespace=self.model_namespace,
-            namespace_description=f"Tools in the {self.model_namespace} namespace.",
+            namespace_description=self.model_namespace_description,
+            namespace_description_fallback=False,
             namespace_tool_name=self.model_tool_name,
             # tools/mcp_tool.rs::mcp_call_tool_result_output_schema. This is
             # Code Mode's result declaration, not a provider wire extension.
@@ -496,7 +513,8 @@ class MCPToolProxy(BaseTool):
         parameters.setdefault("properties", {})
         return ToolSchema(name=self.name, description=self.description, parameters=parameters,
             output_schema=schema.output_schema, namespace=schema.namespace,
-            namespace_description=schema.namespace_description, namespace_tool_name=schema.namespace_tool_name)
+            namespace_description=schema.namespace_description, namespace_tool_name=schema.namespace_tool_name,
+            namespace_description_fallback=schema.namespace_description_fallback)
 
     def to_runtime_metadata(self) -> dict[str, Any]:
         metadata = super().to_runtime_metadata()

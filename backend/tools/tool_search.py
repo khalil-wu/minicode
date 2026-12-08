@@ -202,7 +202,9 @@ def _loadable_tools(registry: Any, entries: list[DeferredToolEntry], *, policy: 
                 if isinstance(custom_leaf, str) and custom_leaf.strip()
                 else entry.name
             )
-            ns_description = str(ns_meta.get("description") or "").strip() or f"Tools in the {namespace_name} namespace."
+            ns_description = str(ns_meta.get("description") or "").strip()
+            if not ns_description and ns_meta.get("description_fallback") is not False:
+                ns_description = f"Tools in the {namespace_name} namespace."
         elif isinstance(runtime, MCPToolProxy):
             namespace_name = runtime.model_namespace
             name = runtime.model_tool_name

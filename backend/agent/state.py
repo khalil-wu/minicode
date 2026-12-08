@@ -194,7 +194,6 @@ class AgentState:
     # model should call the selected tool itself, not a MiniCode-only
     # tool_describe -> tool_call wrapper protocol.
     loaded_deferred_tools: set[str] = field(default_factory=set)
-    tool_runtime_guidance: str = ""
     # UI projection bookkeeping belongs to the turn state schema as well;
     # declaring it prevents an eventual slots migration from breaking tools.
     ui_tool_started_at: dict[str, float] = field(default_factory=dict)

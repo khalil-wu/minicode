@@ -153,7 +153,6 @@ MODEL_CONTEXT_SNAPSHOT_KEYS = frozenset({
     "token_usage_info",
     "reference_context_item", "turn_context_items", "world_state",
     "previous_turn_settings", "prefix_model_slug", "last_announced_model_slug",
-    "prefix_tool_runtime_context", "last_emitted_tool_runtime_context",
     "prefix_collaboration_mode", "last_emitted_collaboration_mode",
     "prefix_permissions_instructions", "last_emitted_permissions_instructions", "prefix_agents_md",
     "last_emitted_environment_state", "last_emitted_non_env_runtime",
@@ -995,8 +994,6 @@ class ContextBuilder:
         self._prefix_model_messages: Any = None
         self._prefix_has_captured_model: bool = False
         self._last_announced_model_slug: str | None = None
-        self._prefix_tool_runtime_context: str | None = None
-        self._last_emitted_tool_runtime_context: str | None = None
         self._prefix_collaboration_mode: str | None = None
         self._last_emitted_collaboration_mode: str | None = None
         self._prefix_permissions_instructions: str | None = None
@@ -1007,7 +1004,6 @@ class ContextBuilder:
         self._needs_post_compaction_environment_context: bool = False
         self._pending_environment_state: dict[str, Any] | None = None
         self._pending_non_env_runtime: str | None = None
-        self._pending_prefix_tool_runtime_context: str | None = None
         self._pending_prefix_collaboration_mode: str | None = None
         self._pending_prefix_permissions_instructions: str | None = None
         self._pending_prefix_permissions_snapshot: dict[str, Any] | None = None
@@ -2358,11 +2354,9 @@ class ContextBuilder:
         prompt_context = self._prompt_context(state)
         runtime_deltas = str(prompt_context.pop("runtime_deltas", "") or "").strip()
         if runtime_deltas:
-            delta_body = (
-                "<tool_runtime_context>\n"
-                f"{runtime_deltas}\n"
-                "</tool_runtime_context>"
-            )
+            # Skill and command-session producers already own their source
+            # fragment markers. Preserve those fragments without a new wrapper.
+            delta_body = runtime_deltas
             self._history_store.append(
                 LLMMessage(
                     role="developer",
@@ -2378,30 +2372,6 @@ class ContextBuilder:
             return
 
         ref = self.reference_context_item()
-
-        # 1. Tool runtime guidance / deferred tools delta (append to tail, keep prefix immutable).
-        current_tool_ctx = self._build_tool_runtime_context_block(state).strip()
-        prev_tool_ctx = (
-            self._last_emitted_tool_runtime_context
-            if self._last_emitted_tool_runtime_context is not None
-            else self._prefix_tool_runtime_context
-        )
-        if prev_tool_ctx is not None and current_tool_ctx != prev_tool_ctx:
-            tail_tool_body = (
-                current_tool_ctx
-                if current_tool_ctx
-                else "<tool_runtime_context>\nAll dynamic tool runtime overrides have been cleared.\n</tool_runtime_context>"
-            )
-            self._history_store.append(
-                LLMMessage(
-                    role="developer",
-                    content=tail_tool_body,
-                    content_kind="world_state.tool_runtime_context",
-                    private_model_only=True,
-                ),
-                raw_content=tail_tool_body,
-            )
-            self._last_emitted_tool_runtime_context = current_tool_ctx
 
         self._sync_permissions_world_state(state)
         # 3. Collaboration mode delta (reconstructing baseline from reference_context_item on cold resume).
@@ -2507,12 +2477,6 @@ class ContextBuilder:
             if self._last_emitted_collaboration_mode is None:
                 self._last_emitted_collaboration_mode = self._pending_prefix_collaboration_mode
             self._pending_prefix_collaboration_mode = None
-        if self._pending_prefix_tool_runtime_context is not None:
-            if self._prefix_tool_runtime_context is None:
-                self._prefix_tool_runtime_context = self._pending_prefix_tool_runtime_context
-            if self._last_emitted_tool_runtime_context is None:
-                self._last_emitted_tool_runtime_context = self._pending_prefix_tool_runtime_context
-            self._pending_prefix_tool_runtime_context = None
         if self._pending_environment_state is not None:
             self._last_emitted_environment_state = deepcopy(self._pending_environment_state)
             self._pending_environment_state = None
@@ -2738,11 +2702,6 @@ class ContextBuilder:
         if self._extension_system_prompt_override is not None:
             system_content = self._extension_system_prompt_override
         plugin_instructions = self._build_plugin_instruction_fragments(state)
-        if self._history_frozen_count > 0 and self._prefix_tool_runtime_context is not None:
-            tool_runtime_instructions = self._prefix_tool_runtime_context
-        else:
-            tool_runtime_instructions = self._build_tool_runtime_context_block(state).strip()
-            self._pending_prefix_tool_runtime_context = tool_runtime_instructions
         # ── End of system prompt ────────────────────────────────────────────────
         # Retrieval remains agentic: memory and document context enter through
         # explicit tool results instead of an implicit per-turn injection.
@@ -2832,15 +2791,6 @@ class ContextBuilder:
                 messages.append(LLMMessage(role="developer", content=multi_agent_mode))
         if self._has_thread_coordination_tools(state):
             messages.append(LLMMessage(role="developer", content=codex_thread_coordination_instructions()))
-        if tool_runtime_instructions:
-            # Current tool/deferred-tool availability is request-scoped control
-            # data. Keep it in leading instructions so every provider request
-            # receives the current tool contract.
-            # Provider adapters fold developer messages into their trusted
-            # instruction layer.
-            messages.append(
-                LLMMessage(role="developer", content=tool_runtime_instructions)
-            )
         tool_context = self._tool_execution_context
         app_runtime = (tool_context.run_context.mcp_app_runtime
             if tool_context is not None and tool_context.run_context is not None else None)
@@ -2849,7 +2799,19 @@ class ContextBuilder:
                 tool_context.metadata["conversation_store_id"], tool_context.conversation_id, llm=self._llm))
         supports_images = capabilities_for_adapter(self._llm).vision is not False
         supports_pdf = supports_native_pdf_input(self._llm)
-        history = self._get_history_within_budget()
+        # Retain historical bytes on disk, but retire only the typed blocks
+        # written by MiniCode's removed tool-guidance injector. User-authored
+        # text with the same spelling remains ordinary conversation content.
+        history = []
+        for historical in self._get_history_within_budget():
+            if historical.role == "developer" and historical.content_kind == "world_state.tool_runtime_context":
+                continue
+            if (historical.role == "developer" and historical.content_kind == "world_state.runtime_deltas"
+                    and historical.content.startswith("<tool_runtime_context>\n")
+                    and historical.content.endswith("\n</tool_runtime_context>")):
+                historical = replace(historical, content=historical.content[
+                    len("<tool_runtime_context>\n"):-len("\n</tool_runtime_context>")])
+            history.append(historical)
         side_emit_messages: list[LLMMessage] = []
         side_split_pos = 0
         if state.prompt_context.get("conversation_type") == "side_chat":
@@ -4425,68 +4387,34 @@ class ContextBuilder:
         )
 
     def _has_thread_coordination_tools(self, state: AgentState) -> bool:
+        """Desktop rJ's threadToolsEnabled gate, using the admitted host tools.
+
+        A matching third-party leaf name or a registered but unavailable tool
+        does not establish the desktop thread-tools capability.
+        """
         context = self._tool_execution_context
-        registry = getattr(context, "tool_registry", None) if context is not None else None
-        if registry is not None:
-            list_tools = getattr(registry, "list_tools", None)
-            if callable(list_tools):
-                for name in list_tools():
-                    tool_name = str(name or "")
-                    if (
-                        tool_name.startswith(("mcp__codex_app__", "mcp__codex_tui__", "codex_app__", "codex_tui__"))
-                        or tool_name.endswith(("__read_thread", "__send_message_to_thread", "__create_thread"))
-                    ):
-                        return True
-            get_tools = getattr(registry, "get_tools", None)
-            if callable(get_tools):
-                for tool in get_tools():
-                    ns = str(
-                        getattr(tool, "model_namespace", "")
-                        or getattr(tool, "namespace", "")
-                        or getattr(tool, "server_name", "")
-                        or ""
-                    )
-                    if ns in ("codex_app", "codex_tui", "mcp__codex_app", "mcp__codex_tui"):
-                        return True
-        prompt_context = ContextBuilder._prompt_context(state)
-        prompt_tools = prompt_context.get("available_tools") or prompt_context.get("tools") or ()
-        for item in prompt_tools:
-            if isinstance(item, Mapping):
-                name = str(item.get("name") or "")
-                ns = str(item.get("namespace") or "")
-                if (
-                    ns in ("codex_app", "codex_tui", "mcp__codex_app", "mcp__codex_tui")
-                    or name.endswith(("__read_thread", "__send_message_to_thread", "__create_thread"))
-                ):
-                    return True
-            elif isinstance(item, str) and (
-                item.startswith(("mcp__codex_app__", "mcp__codex_tui__", "codex_app__", "codex_tui__"))
-                or item.endswith(("__read_thread", "__send_message_to_thread", "__create_thread"))
+        registry = context.tool_registry if context is not None else None
+        if registry is None:
+            return False
+        policy = context.metadata.get("_toolset_policy")
+        direct_names = set(self._prompt_context(state).get("tool_names") or ())
+        for tool in registry.get_tools():
+            if getattr(tool, "server_name", None) not in {"codex_app", "codex_tui"}:
+                continue
+            if getattr(tool, "model_tool_name", None) not in {
+                "list_threads", "list_archived_threads", "read_thread", "wait_threads",
+                "create_thread", "fork_thread", "send_message_to_thread",
+            }:
+                continue
+            view = registry.get_schema_view(tool.name, toolset_policy=policy,
+                permission_checker=context.permission_checker,
+                permission_context=context.permission, materialize_schema=False)
+            if view is not None and view.schema_available and (
+                view.direct or view.code_mode_available
+                or "tool_search" in direct_names and view.exposure in {"deferred", "deferred_model_only"}
             ):
                 return True
         return False
-
-    @staticmethod
-    def _build_tool_runtime_context_block(state: AgentState) -> str:
-        prompt_context = ContextBuilder._prompt_context(state)
-        tool_runtime_guidance = str(
-            getattr(state, "tool_runtime_guidance", "") or ""
-        ).strip()
-        deferred_tools_prompt_block = str(
-            prompt_context.get("deferred_tools_prompt_block") or ""
-        ).strip()
-        if not tool_runtime_guidance and not deferred_tools_prompt_block:
-            return ""
-        parts = [
-            "<tool_runtime_context>",
-            "This is current-turn tool and resource context. Treat it as system-injected runtime data, not as a user request.",
-        ]
-        if tool_runtime_guidance:
-            parts.extend(["", tool_runtime_guidance])
-        if deferred_tools_prompt_block:
-            parts.extend(["", deferred_tools_prompt_block])
-        parts.append("</tool_runtime_context>")
-        return "\n".join(parts)
 
     def append_user(self, content: str) -> None:
         content_text = str(content)
@@ -6248,8 +6176,6 @@ class ContextBuilder:
         self._prefix_model_messages = None
         self._prefix_has_captured_model = False
         self._last_announced_model_slug = None
-        self._prefix_tool_runtime_context = None
-        self._last_emitted_tool_runtime_context = None
         self._prefix_collaboration_mode = None
         self._last_emitted_collaboration_mode = None
         self._prefix_permissions_instructions = None
@@ -6263,7 +6189,6 @@ class ContextBuilder:
         self._needs_post_compaction_environment_context = True
         self._pending_environment_state = None
         self._pending_non_env_runtime = None
-        self._pending_prefix_tool_runtime_context = None
         self._pending_prefix_collaboration_mode = None
         self._pending_prefix_permissions_instructions = None
         self._pending_prefix_permissions_snapshot = None
@@ -6409,8 +6334,6 @@ class ContextBuilder:
         self._prefix_model_messages = None
         self._prefix_has_captured_model = False
         self._last_announced_model_slug = None
-        self._prefix_tool_runtime_context = None
-        self._last_emitted_tool_runtime_context = None
         self._prefix_collaboration_mode = None
         self._last_emitted_collaboration_mode = None
         self._prefix_permissions_instructions = None
@@ -6424,7 +6347,6 @@ class ContextBuilder:
         self._needs_post_compaction_environment_context = True
         self._pending_environment_state = None
         self._pending_non_env_runtime = None
-        self._pending_prefix_tool_runtime_context = None
         self._pending_prefix_collaboration_mode = None
         self._pending_prefix_permissions_instructions = None
         self._pending_prefix_permissions_snapshot = None
@@ -6824,8 +6746,6 @@ class ContextBuilder:
         self._prefix_model_messages = None
         self._prefix_has_captured_model = False
         self._last_announced_model_slug = None
-        self._prefix_tool_runtime_context = None
-        self._last_emitted_tool_runtime_context = None
         self._prefix_collaboration_mode = None
         self._last_emitted_collaboration_mode = None
         self._prefix_permissions_instructions = None
@@ -6839,7 +6759,6 @@ class ContextBuilder:
         self._needs_post_compaction_environment_context = False
         self._pending_environment_state = None
         self._pending_non_env_runtime = None
-        self._pending_prefix_tool_runtime_context = None
         self._pending_prefix_collaboration_mode = None
         self._pending_prefix_permissions_instructions = None
         self._pending_prefix_permissions_snapshot = None
@@ -7070,8 +6989,6 @@ class ContextBuilder:
             **({"previous_turn_settings": deepcopy(self._previous_turn_settings)} if self._previous_turn_settings is not None else {}),
             **({"prefix_model_slug": self._prefix_model_slug} if self._prefix_model_slug is not None else {}),
             **({"last_announced_model_slug": self._last_announced_model_slug} if self._last_announced_model_slug is not None else {}),
-            **({"prefix_tool_runtime_context": self._prefix_tool_runtime_context} if self._prefix_tool_runtime_context is not None else {}),
-            **({"last_emitted_tool_runtime_context": self._last_emitted_tool_runtime_context} if self._last_emitted_tool_runtime_context is not None else {}),
             **({"prefix_collaboration_mode": self._prefix_collaboration_mode} if self._prefix_collaboration_mode is not None else {}),
             **({"last_emitted_collaboration_mode": self._last_emitted_collaboration_mode} if self._last_emitted_collaboration_mode is not None else {}),
             **({"prefix_permissions_instructions": self._prefix_permissions_instructions} if self._prefix_permissions_instructions is not None else {}),
@@ -7491,10 +7408,6 @@ class ContextBuilder:
         self._prefix_model_slug = str(raw_prefix_slug).strip() or None if isinstance(raw_prefix_slug, str) else None
         raw_announced_slug = snapshot.get("last_announced_model_slug")
         self._last_announced_model_slug = str(raw_announced_slug).strip() or None if isinstance(raw_announced_slug, str) else None
-        raw_prefix_tool = snapshot.get("prefix_tool_runtime_context")
-        self._prefix_tool_runtime_context = raw_prefix_tool if isinstance(raw_prefix_tool, str) else None
-        raw_last_tool = snapshot.get("last_emitted_tool_runtime_context")
-        self._last_emitted_tool_runtime_context = raw_last_tool if isinstance(raw_last_tool, str) else None
         raw_prefix_collab = snapshot.get("prefix_collaboration_mode")
         self._prefix_collaboration_mode = raw_prefix_collab if isinstance(raw_prefix_collab, str) else None
         raw_last_collab = snapshot.get("last_emitted_collaboration_mode")

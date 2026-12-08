@@ -7,7 +7,6 @@ import json
 from dataclasses import dataclass, fields, replace
 from typing import Any
 
-from backend.agent.prompting import build_tool_runtime_guidance
 from backend.permissions.checker import PermissionChecker
 from backend.permissions.context import PermissionContext
 from backend.tools.registry import ToolRegistry
@@ -354,8 +353,6 @@ class TurnToolSchemaDerivation:
     schema_key: tuple[str, ...]
     tool_schemas: list[dict[str, Any]]
     tool_names: list[str]
-    runtime_guidance: str
-    deferred_tools_prompt_block: str = ""
     derivation_key: tuple[Any, ...] = ()
     model_catalog: Any | None = None
 
@@ -406,37 +403,11 @@ def derive_turn_tool_schema_state(
             catalog = None
     else:
         catalog = None
-    reachable_mcp_tools = set()
-    reachable_mcp_servers = None
-    if tool_registry is not None:
-        views = (
-            tool_registry.get_schema_view(
-                name,
-                toolset_policy=toolset_policy,
-                permission_checker=permission_checker,
-                permission_context=permission_context,
-                materialize_schema=False,
-                permission_decisions=permission_decisions,
-            )
-            for name in tool_registry.list_tools() if name.startswith("mcp__")
-        )
-        reachable_mcp_tools = {
-            view.name for view in views
-            if (view.direct or view.code_mode_available
-                or ("tool_search" in names and view.exposure in {"deferred", "deferred_model_only"}))
-        }
-        reachable_mcp_servers = {
-            server for name in reachable_mcp_tools
-            if (server := getattr(tool_registry.get_tool(name), "server_name", ""))
-        } or None
     return TurnToolSchemaDerivation(
         permission_key=permission_key,
         schema_key=schema_key,
         tool_schemas=canonical_base_schemas,
         tool_names=names,
-        runtime_guidance=build_tool_runtime_guidance(canonical_base_schemas, mcp_instructions,
-            reachable_mcp_tools=reachable_mcp_tools, reachable_mcp_servers=reachable_mcp_servers),
-        deferred_tools_prompt_block="",
         derivation_key=derivation_key,
         model_catalog=catalog,
     )

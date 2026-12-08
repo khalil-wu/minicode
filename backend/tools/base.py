@@ -563,6 +563,8 @@ class ToolSchema:
     namespace: str = ""
     namespace_description: str = ""
     namespace_tool_name: str = ""
+    # MCP owns an explicit (possibly empty) namespace description.
+    namespace_description_fallback: bool = True
 
     @staticmethod
     def _supports_openai_strict(schema: Any) -> bool:
@@ -623,6 +625,8 @@ class ToolSchema:
                 "description": self.namespace_description,
                 "tool_name": self.namespace_tool_name,
             }
+        if self.namespace and not self.namespace_description_fallback:
+            tool["_minicode_namespace"]["description_fallback"] = False
         return tool
 
     def to_summary(self) -> str:
@@ -641,6 +645,7 @@ class ToolSchema:
             namespace=self.namespace,
             namespace_description=self.namespace_description,
             namespace_tool_name=self.namespace_tool_name,
+            namespace_description_fallback=self.namespace_description_fallback,
         )
 
 

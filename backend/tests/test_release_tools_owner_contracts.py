@@ -34,7 +34,7 @@ from backend.terminal.manager import BackgroundCommandManager
 from backend.terminal.task_persistence import process_identity_matches
 from backend.tools.agent_tools import TaskTool
 from backend.tools.base import BaseTool, PermissionLevel, ToolResult, ToolSchema
-from backend.tools.code_execution import ToolExecTool, ToolWaitTool
+from backend.tools.code_execution import ExecTool, WaitTool
 from backend.tools.command_tool import RunCommandTool
 from backend.tools.registry import ToolRegistry
 from backend.tools.tool_search import ToolSearchTool
@@ -317,9 +317,9 @@ async def test_async_prompt_hook_keeps_model_lease_after_parent_exit():
 
 def test_code_mode_guidance_uses_reachable_mcp_server_instructions():
     registry = ToolRegistry()
-    for tool in (ToolExecTool(), ToolWaitTool(), ToolSearchTool(registry),
-        MCPToolProxy("allowed", MCPToolDef("read", "Read", annotations={"readOnlyHint": True}), None),
-        MCPToolProxy("denied", MCPToolDef("write", "Write"), None)):
+    for tool in (ExecTool(), WaitTool(), ToolSearchTool(registry),
+        MCPToolProxy("allowed", MCPToolDef("read", "Read", annotations={"readOnlyHint": True}), SimpleNamespace(instructions="ACTUAL_SERVER_INSTRUCTIONS")),
+        MCPToolProxy("denied", MCPToolDef("write", "Write"), SimpleNamespace(instructions="HIDDEN_SERVER_INSTRUCTIONS"))):
         registry.register(tool)
     policy = ToolsetPolicy(code_mode_only=True).with_disabled_tools({"mcp__denied__write"})
     schemas = registry.get_schemas(toolset_policy=policy)
@@ -327,8 +327,14 @@ def test_code_mode_guidance_uses_reachable_mcp_server_instructions():
         "allowed": "ACTUAL_SERVER_INSTRUCTIONS", "denied": "HIDDEN_SERVER_INSTRUCTIONS"},
         tool_registry=registry, toolset_policy=policy)
     assert not any(schema["function"]["name"].startswith("mcp__") for schema in schemas)
-    assert "ACTUAL_SERVER_INSTRUCTIONS" in derived.runtime_guidance
-    assert "HIDDEN_SERVER_INSTRUCTIONS" not in derived.runtime_guidance
+    from backend.tools.tool_search import DeferredToolCatalog, _loadable_tools
+    entries = DeferredToolCatalog(registry, toolset_policy=policy).entries()
+    loaded = _loadable_tools(registry, entries, policy=policy, checker=None, permission=None)
+    assert "ACTUAL_SERVER_INSTRUCTIONS" in str(loaded)
+    assert "HIDDEN_SERVER_INSTRUCTIONS" not in str(loaded)
+    # Source defers MCP descriptions to ALL_TOOLS/search in Code Mode.
+    assert "ACTUAL_SERVER_INSTRUCTIONS" not in str(schemas)
+    assert derived.tool_schemas == schemas
 
 
 @pytest.mark.asyncio

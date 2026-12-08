@@ -337,7 +337,7 @@ def test_read_only_subagent_keeps_project_instructions_without_parent_memory(tmp
     assert "PARENT PERSISTENT FACTS" not in parts.context
 
 
-def test_context_builder_puts_tool_runtime_context_in_dynamic_developer_instructions() -> None:
+def test_context_builder_does_not_inject_legacy_tool_runtime_guidance() -> None:
     state = AgentState(user_message="continue")
     state.tool_runtime_guidance = "DYNAMIC TOOL GUIDANCE: only expose current tools"
     state.prompt_context[
@@ -348,14 +348,14 @@ def test_context_builder_puts_tool_runtime_context_in_dynamic_developer_instruct
     asyncio.run(context.start_turn(state.user_message, state))
     messages = asyncio.run(context.build(state))
     system = messages[0].content
-    developer = next(message.content for message in messages if message.role == "developer" and "<tool_runtime_context>" in str(message.content))
+    developer = "\n".join(str(message.content) for message in messages if message.role == "developer")
     user = messages[-1].content
 
     assert "DYNAMIC TOOL GUIDANCE" not in system
     assert "DYNAMIC_DEFERRED_TOOL" not in system
-    assert "<tool_runtime_context>" in developer
-    assert "DYNAMIC TOOL GUIDANCE" in developer
-    assert "DYNAMIC_DEFERRED_TOOL" in developer
+    assert "<tool_runtime_context>" not in developer
+    assert "DYNAMIC TOOL GUIDANCE" not in developer
+    assert "DYNAMIC_DEFERRED_TOOL" not in developer
     assert user.startswith("<system-reminder>")
     assert user.endswith("continue")
     assert "<tool_runtime_context>" not in user

@@ -1,6 +1,9 @@
 Official OpenAI Codex prompt resources copied from https://github.com/openai/codex.
 
-Source revision: `822e58cc3d666166c7446c5b1ea2e52f5d09594c` (2026-10-06).
+Source revision verified on 2026-12-08: `37103d7f01e82162472c6fba7b4088d5a1303321`.
+Originally imported from `822e58cc3d666166c7446c5b1ea2e52f5d09594c` (2026-10-06);
+all 12 decoded model templates and the listed Markdown resources were compared
+with immutable git blobs at the verified revision.
 
 Source: `codex-rs/models-manager/prompt.md` and `models.json`.
 `multi-agent-mode.json` preserves the bundled mode strings from `codex-rs/prompts/src/model_messages/multi_agent.rs` and any catalog mode overrides. Ultra selection follows `ModelInfo::resolve_reasoning_effort` and the source's proactive mode selection; it is retained locally while the ordinary inference request uses the model-owned wire effort.
@@ -21,12 +24,34 @@ configuration, a request prompt and an explicit null retain Source precedence.
 `codex-rs/collaboration-mode-templates/templates/plan.md` and `default.md` byte for byte.
 Their developer-role injection follows
 `codex-rs/core/src/context/world_state/collaboration_mode.rs`.
-Rendering maps only the official `request_user_input` name to MiniCode's existing
-`ask_user`, and states its actual single `question` / string `options` schema.
-The permission-owned legacy plan-file workflow remains independent.
+Rendering preserves `request_user_input` verbatim. Permissions precede
+collaboration-mode fragments as in `core/src/context/world_state/mod.rs`.
+
+`compact-prompt.md` and `compact-summary-prefix.md` preserve the source
+`prompts/templates/compact/prompt.md` and `summary_prefix.md` bytes, including LF
+line endings. The compact-prompt SHA-256 is
+`ab0c334d4faca17e3afbb9b16967c1b2fdcc7242a9a0880af57949fa236d6d07`.
 
 `desktop-review-guidelines.md` preserves the decoded `M` prompt from installed
 Codex desktop `26.1007.2314.0`, `webview/assets/code-review-aae677399d79.js`
 (asset SHA-256 `bee20a5cfea1d5fa4f628cfeb6fcad9b74d50ae47604d4130a591a832ea80119`).
 It belongs to the ordinary Markdown review turn path, independently of the
 Rust `ReviewTask` JSON rubric.
+
+`desktop-thread-coordination.md` is the literal assembled non-WSL result of
+`rJ({threadToolsEnabled: true, isWslConnection: false})` in installed desktop
+`app.asar/.vite/build/early-bootstrap-404-dd4d5648f2632cdc.js` (2026-12-08).
+Asset SHA-256: `a642b7494b4662b54a41e4370003d87ae9c4c0690bbc8229fb569fbd9548ba4e`.
+The `rz` base section starts at UTF-8 byte 616167. Source `rJ` joins it with
+`wait_threads`, `create_thread`, and multi-agent guidance using single spaces,
+then includes it in `<app-context>`. MiniCode adapts the source host capability
+gate to its admitted desktop MCP tools; ordinary third-party leaf names and
+policy-hidden tools do not establish that capability. WSL-specific desktop
+fallback and instructionOverrides are not inferred from server names.
+
+MCP namespace descriptions follow `codex-mcp/src/rmcp_client.rs`'s regular and
+Apps conversion and `core/src/tools/handlers/mcp.rs::create_tool_spec` at the
+verified revision. They belong to tool namespace/search/Code Mode metadata,
+not an additional hand-written developer instruction block. The previous
+`tool_runtime_context` generator is removed; typed old history is retained on
+disk while its retired guidance is omitted from new provider projections.

@@ -6741,7 +6741,8 @@ class OpenAIAdapter(LLMAdapter):
                 ns_name = str(namespace["name"])
                 ns_desc = str(namespace.get("description") or "")
                 resolved_ns_desc = (
-                    ns_desc if ns_desc.strip() else default_namespace_description(ns_name)
+                    ns_desc if ns_desc.strip() or namespace.get("description_fallback") is False
+                    else default_namespace_description(ns_name)
                 )
                 if ns_name not in namespaces:
                     entry = {"type": "namespace", "name": ns_name,

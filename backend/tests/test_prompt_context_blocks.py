@@ -97,7 +97,7 @@ def test_context_builder_adds_runtime_blocks_as_leading_instructions() -> None:
     system = messages[0].content
     user = next(message.content for message in messages if message.role == "user")
 
-    assert [message.role for message in messages] == ["system", "developer", "user"]
+    assert [message.role for message in messages] == ["system", "developer", "developer", "user"]
     assert "<environment_context>" not in system
     assert "<environment_context>" in user
     assert r"<cwd>C:\repo &amp; &lt;unsafe&gt;</cwd>" in user
@@ -109,7 +109,8 @@ def test_context_builder_adds_runtime_blocks_as_leading_instructions() -> None:
     assert 'permission_profile type="bypass" source="unit&lt;test&gt;"' in user
     assert 'file_system type="unrestricted" workspace_scope="project"' in user
     assert "<collaboration_mode>" not in user
-    assert "# Collaboration Mode: Default" in messages[1].content
+    assert messages[1].content.startswith("## Environment\n")
+    assert "# Collaboration Mode: Default" in messages[2].content
     assert messages[1].role == "developer"
     assert "<agent_mode>" in user
     assert "mode: review" in user
@@ -150,7 +151,8 @@ def test_build_and_plan_use_only_official_developer_mode_fragment(agent_mode, co
     asyncio.run(context.start_turn(state.user_message, state))
     messages = asyncio.run(context.build(state))
 
-    assert [message.content for message in messages if message.role == "developer"] == [codex_collaboration_mode(collaboration_mode)]
+    assert messages[1].role == "developer" and messages[1].content.startswith("## Environment\n")
+    assert [message.content for message in messages[2:] if message.role == "developer"] == [codex_collaboration_mode(collaboration_mode)]
     assert all("<agent_mode>" not in str(message.content) for message in messages)
     assert all("# Agent Mode:" not in str(message.content) for message in messages)
     assert messages[-1].content.endswith(state.user_message)
@@ -205,9 +207,10 @@ def test_context_builder_omits_turn_aborted_block_without_abort_signal() -> None
     messages = asyncio.run(ctx.build(state))
     user = next(message.content for message in messages if message.role == "user")
 
-    assert [message.role for message in messages] == ["system", "developer", "user"]
+    assert [message.role for message in messages] == ["system", "developer", "developer", "user"]
     assert "<environment_context>" in user
-    assert "# Collaboration Mode: Default" in messages[1].content
+    assert messages[1].content.startswith("## Environment\n")
+    assert "# Collaboration Mode: Default" in messages[2].content
     assert "<turn_aborted>" not in user
 
 
@@ -229,11 +232,11 @@ def test_context_builder_keeps_runtime_instructions_transient_and_user_turn_stab
     first = asyncio.run(ctx.build(state))
     second = asyncio.run(ctx.build(state))
 
-    assert [message.role for message in first] == ["system", "developer", "user"]
+    assert [message.role for message in first] == ["system", "developer", "developer", "user"]
     assert first[-1].content.endswith(state.user_message)
     assert "<environment_context>" in first[-1].content
     assert "<turn_aborted>" in first[-1].content
-    assert [message.role for message in second] == ["system", "developer", "user"]
+    assert [message.role for message in second] == ["system", "developer", "developer", "user"]
     assert second[-1].content == first[-1].content
     assert ctx.history_length == 1
 
@@ -332,8 +335,9 @@ def test_context_builder_strips_all_old_runtime_block_types() -> None:
     }
     asyncio.run(ctx.start_turn("first", first_state))
     first = asyncio.run(ctx.build(first_state))
-    assert "<collaboration_mode>" in first[1].content
-    assert first[1].role == "developer"
+    assert first[1].content.startswith("## Environment\n")
+    assert "<collaboration_mode>" in first[2].content
+    assert first[2].role == "developer"
     assert "<agent_mode>" in first[-1].content
     assert "<turn_aborted>" in first[-1].content
 
@@ -350,44 +354,28 @@ def test_context_builder_strips_all_old_runtime_block_types() -> None:
     assert "<environment_context>" in user_messages[-1]
 
 
-def test_context_builder_runtime_update_on_internal_loop_when_tool_context_changes() -> None:
+def test_context_builder_ignores_legacy_tool_guidance_and_preserves_source_deltas() -> None:
     ctx = ContextBuilder()
     state = AgentState(user_message="work")
+    # Old embedders may still set these dynamic attributes; they are not a
+    # source-owned developer-instruction surface.
     state.tool_runtime_guidance = "Runtime contract: first tool set"
     state.prompt_context["environment"] = {"cwd": r"C:\repo"}
     asyncio.run(ctx.start_turn("work", state))
-
     first = asyncio.run(ctx.build(state))
     assert [message.role for message in first] == ["system", "developer", "developer", "user"]
-    assert "Runtime contract: first tool set" in first[2].content
-    assert "<tool_runtime_context>" not in first[-1].content
-
+    assert all("Runtime contract:" not in str(message.content) for message in first)
     ctx.append_assistant("checking", provider_items=[])
     state.tool_runtime_guidance = "Runtime contract: second tool set"
-    state.prompt_context[
-        "deferred_tools_prompt_block"
-    ] = "<available-deferred-tools>\n- exact_tool\n</available-deferred-tools>"
-
+    state.prompt_context["deferred_tools_prompt_block"] = "<available-deferred-tools>exact_tool</available-deferred-tools>"
+    source_delta = "<command_sessions>Current command sessions: 12 exited.</command_sessions>"
+    state.prompt_context["runtime_deltas"] = source_delta
     second = asyncio.run(ctx.build(state))
-    user_messages = [message.content for message in second if message.role == "user"]
-    developer_messages = [
-        message.content for message in second if message.role == "developer"
-    ]
-
-    assert [message.role for message in second] == [
-        "system",
-        "developer",
-        "developer",
-        "user",
-        "assistant",
-        "developer",
-    ]
-    # Prefix developer message stays byte-identical to preserve KV cache & WS incremental replay.
-    assert second[2].content == first[2].content
-    assert user_messages[0].endswith("work")
-    assert "<tool_runtime_context>" not in user_messages[0]
-    assert "Runtime contract: second tool set" in developer_messages[-1]
-    assert "exact_tool" in developer_messages[-1]
+    assert second[:len(first)] == first
+    assert second[-1].role == "developer" and second[-1].content == source_delta
+    assert all("<tool_runtime_context>" not in str(message.content) for message in second)
+    assert all("exact_tool" not in str(message.content) for message in second)
+    assert ctx.export_snapshot()["history"][-1]["content"] == source_delta
 
 
 def test_context_builder_does_not_persist_runtime_only_updates_as_user_messages() -> None:
@@ -434,10 +422,11 @@ def test_context_builder_stores_current_user_before_hook_context() -> None:
     first = asyncio.run(ctx.build(state))
     second = asyncio.run(ctx.build(state))
 
-    assert [message.role for message in first] == ["system", "developer", "user", "user"]
-    assert "<environment_context>" in first[2].content
-    assert first[2].content.endswith(state.user_message)
-    assert "[hook] additional context" in first[3].content
+    assert [message.role for message in first] == ["system", "developer", "developer", "user", "user"]
+    assert first[1].content.startswith("## Environment\n")
+    assert "<environment_context>" in first[3].content
+    assert first[3].content.endswith(state.user_message)
+    assert "[hook] additional context" in first[4].content
     assert [message.content for message in second] == [message.content for message in first]
 
 

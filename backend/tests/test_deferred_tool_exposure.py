@@ -507,8 +507,7 @@ def test_source_guidance_has_no_synthetic_available_tools_directory(tmp_path) ->
         base_tool_schemas=registry.get_schemas(toolset_policy=SEARCH_POLICY),
         mcp_instructions={}, tool_registry=registry, toolset_policy=SEARCH_POLICY,
     )
-    assert state.deferred_tools_prompt_block == ""
-    assert "available-deferred-tools" not in state.runtime_guidance
+    assert all("available-deferred-tools" not in str(schema) for schema in state.tool_schemas)
 
 
 

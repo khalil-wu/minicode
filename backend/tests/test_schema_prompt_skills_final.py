@@ -99,8 +99,7 @@ def test_schema_derivation_omits_synthetic_directory_without_building_a_search_i
     monkeypatch.setattr(tool_search, "model_description", Mock(
         side_effect=AssertionError("MCP guidance must not rebuild unrelated tool descriptions")))
     state = derive_turn_tool_schema_state(base_tool_schemas=schemas, mcp_instructions={}, tool_registry=registry, toolset_policy=policy)
-    assert state.deferred_tools_prompt_block == ""
-    assert "available-deferred-tools" not in state.runtime_guidance
+    assert all("available-deferred-tools" not in str(schema) for schema in state.tool_schemas)
     assert tokenize.call_count == 0
 
 
@@ -110,7 +109,7 @@ def test_mcp_guidance_reuses_current_decisions_and_keeps_denied_servers_out(tmp_
     registry.register(ToolSearchTool(registry))
     for server in ("allowed", "denied"):
         registry.register(MCPToolProxy(server, MCPToolDef("read", "Read data",
-            annotations={"readOnlyHint": True}), None))
+            annotations={"readOnlyHint": True}), SimpleNamespace(instructions=f"{server.upper()} SERVER RULES")))
     checker = PermissionChecker(PermissionSettings(always_deny=["mcp__denied__read"]), tmp_path)
     permission = PermissionContext(mode="confirm", workspace_root=tmp_path)
     policy = ToolsetPolicy(code_mode_enabled=code_mode, supports_search_tool=not code_mode)
@@ -124,9 +123,15 @@ def test_mcp_guidance_reuses_current_decisions_and_keeps_denied_servers_out(tmp_
         mcp_instructions={"allowed": "ALLOWED SERVER RULES", "denied": "DENIED SERVER RULES"},
         tool_registry=registry, permission_checker=checker, permission_context=permission,
         toolset_policy=policy, permission_decisions=decisions)
-    assert "ALLOWED SERVER RULES" in state.runtime_guidance
-    assert "DENIED SERVER RULES" not in state.runtime_guidance
     assert all(call.args[0] not in evaluated_names for call in evaluate.call_args_list)
+    catalog = DeferredToolCatalog(registry, toolset_policy=policy,
+        permission_checker=checker, permission_context=permission)
+    assert {entry.name for entry in catalog.entries()} == {"mcp__allowed__read"}
+    allowed = registry.get_tool_schema("mcp__allowed__read", toolset_policy=policy,
+        permission_checker=checker, permission_context=permission)
+    assert allowed["_minicode_namespace"]["description"] == "ALLOWED SERVER RULES"
+    assert registry.get_tool_schema("mcp__denied__read", toolset_policy=policy,
+        permission_checker=checker, permission_context=permission) is None
 
 
 def test_direct_schema_build_does_not_materialize_deferred_metadata(monkeypatch):
@@ -182,8 +187,8 @@ def test_long_mcp_description_instructions_and_empty_argument_schema_survive_dis
     assert schema["function"]["description"] == description
     assert schema["function"]["parameters"] == {"type": "object", "properties": {}}
     state = derive_turn_tool_schema_state(base_tool_schemas=registry.get_schemas(), mcp_instructions={"fixture": client.instructions}, tool_registry=registry)
-    assert "REQUIRED SERVER CONDITION" in state.runtime_guidance
-    assert "REQUIRED TOOL CONDITION" not in state.deferred_tools_prompt_block
+    assert schema["_minicode_namespace"]["description"] == instructions
+    assert all("available-deferred-tools" not in str(item) for item in state.tool_schemas)
 
 
 @pytest.mark.asyncio
@@ -194,14 +199,15 @@ async def test_mcp_name_collisions_and_long_names_remain_discoverable_and_route_
         calls.append(name)
         return MCPCallResult(content=[{"type": "text", "text": name}])
 
-    client = SimpleNamespace(connected=True, call_tool=call_tool)
+    client = SimpleNamespace(connected=True, call_tool=call_tool, instructions="FIRST RULES")
     registry = ToolRegistry()
     bridge = MCPToolRegistry(registry)
     names = ["read.name", "read/name", "read" + "_long" * 40]
     assert bridge.register_server_tools("fixture.one", [MCPToolDef(name, name) for name in names], client) == 3
     fork = registry.fork()
     fork_names = set(fork.list_tools())
-    assert bridge.register_server_tools("fixture/one", [MCPToolDef("read.name", "other")], client) == 1
+    second_client = SimpleNamespace(connected=True, call_tool=call_tool, instructions="SECOND RULES")
+    assert bridge.register_server_tools("fixture/one", [MCPToolDef("read.name", "other")], second_client) == 1
     model_names = registry.list_tools()
     assert len(model_names) == len(set(model_names)) == 4
     assert all(len(name) <= 128 for name in model_names)
@@ -214,7 +220,7 @@ async def test_mcp_name_collisions_and_long_names_remain_discoverable_and_route_
     state = derive_turn_tool_schema_state(
         base_tool_schemas=[], mcp_instructions={"fixture.one": "FIRST RULES", "fixture/one": "SECOND RULES"}, tool_registry=registry,
     )
-    assert "FIRST RULES" in state.runtime_guidance and "SECOND RULES" in state.runtime_guidance
+    assert {tool.model_schema().namespace_description for tool in registry.get_tools()} == {"FIRST RULES", "SECOND RULES"}
     reverse_registry = ToolRegistry()
     reverse = MCPToolRegistry(reverse_registry)
     reverse.register_server_tools("fixture/one", [MCPToolDef("read.name", "other")], client)
@@ -244,10 +250,10 @@ def test_mcp_hash_names_preserve_raw_and_normalized_permission_denials(tmp_path,
     denied = replace(permission, tool_deny_rules=[rule])
     assert checker.evaluate(tool.name, {}, context=denied, tool=tool).decision == "deny"
     state = derive_turn_tool_schema_state(
-        base_tool_schemas=registry.get_schemas(), mcp_instructions={}, tool_registry=registry,
-        permission_checker=checker, permission_context=denied,
+        base_tool_schemas=registry.get_schemas(permission_checker=checker, permission_context=denied),
+        mcp_instructions={}, tool_registry=registry, permission_checker=checker, permission_context=denied,
     )
-    assert tool.name not in state.deferred_tools_prompt_block
+    assert all(tool.name not in str(schema) for schema in state.tool_schemas)
     override = replace(permission, session_overrides={rule: PermissionLevel.ALWAYS_DENY})
     assert checker.evaluate(tool.name, {}, context=override, tool=tool).decision == "deny"
     wire_approval = replace(permission, session_overrides={tool.name: PermissionLevel.AUTO, rule: PermissionLevel.ALWAYS_DENY})

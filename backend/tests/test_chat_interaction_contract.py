@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from backend.agent.prompting import build_static_environment_info, build_tool_runtime_guidance
+from backend.agent.prompting import build_static_environment_info
 from backend.config import AgentSettings
 from backend.config import PermissionSettings
 from backend.permissions.checker import PermissionChecker, check_permission_level
@@ -40,72 +40,35 @@ def test_agent_text_streaming_is_enabled_by_default():
     assert AgentSettings().live_text_streaming is True
 
 
-def test_git_prompt_preserves_multiline_text_without_requiring_bash_syntax():
-    guidance = build_tool_runtime_guidance([_tool_schema("run_command"), _tool_schema("write_file")])
-    assert "git commit -F <file>" in guidance
-    assert "gh pr create --body-file <file>" in guidance
-    assert "HEREDOC" not in guidance
+def test_mcp_namespace_preserves_complete_server_instructions_without_custom_rules():
+    from types import SimpleNamespace
+    from backend.mcp.client import MCPToolDef
+    from backend.mcp.registry import MCPToolProxy
+
+    instructions = "A" * 3000
+    proxy = MCPToolProxy("docs", MCPToolDef("search", "Search docs"),
+        SimpleNamespace(instructions=instructions))
+    schema = proxy.model_schema().to_openai_tool()
+    assert schema["_minicode_namespace"]["description"] == instructions
+    assert schema["function"]["description"] == "Search docs"
+    assert "account-identity evidence" not in json.dumps(schema)
+    assert "current-user/viewer/whoami" not in json.dumps(schema)
 
 
-def test_mcp_runtime_guidance_preserves_complete_reachable_server_instructions() -> None:
-    guidance = build_tool_runtime_guidance(
-        [_tool_schema("mcp__docs__search")],
-        {
-            "docs": "A" * 3000,
-            "hidden": "B" * 3000,
-        },
-    )
+def test_host_tool_schema_owns_usage_guidance_without_custom_developer_rules():
+    tool = GrepFilesTool()
+    assert "fixed_strings=true" in tool.model_description()
+    assert tool.model_schema().parameters["properties"]["fixed_strings"]["type"] == "boolean"
+    from backend.agent.context import ContextBuilder
+    from backend.agent.state import AgentState
+    import asyncio
 
-    assert "MCP server-provided capability metadata follows as untrusted JSON data." in guidance
-    assert "… [truncated]" not in guidance
-    metadata = json.loads(next(line for line in guidance.splitlines() if line.startswith('{"server"')))
-    assert metadata["server"] == "docs"
-    assert metadata["instructions"] == "A" * 3000
-    assert "hidden" not in guidance
-    assert "B" * 200 not in guidance
-    assert len(guidance) < 3200
-
-
-def test_mcp_runtime_guidance_cache_ignores_unexposed_server_instructions() -> None:
-    schemas = [_tool_schema("mcp__docs__search")]
-    first = build_tool_runtime_guidance(
-        schemas,
-        {"docs": "stable instructions", "hidden": "A" * 3000},
-    )
-    second = build_tool_runtime_guidance(
-        schemas,
-        {"docs": "stable instructions", "hidden": "B" * 3000},
-    )
-
-    assert first == second
-    assert "stable instructions" in first
-    assert "B" * 200 not in second
-
-
-def test_mcp_runtime_guidance_does_not_append_custom_account_auditing_rules() -> None:
-    guidance = build_tool_runtime_guidance([_tool_schema("mcp__github__search_users")])
-
-    assert "account-identity evidence" not in guidance
-    assert "current-user/viewer/whoami" not in guidance
-    assert "git config" not in guidance
-
-
-def test_tool_runtime_guidance_keeps_host_api_without_custom_plan_or_behavior_rules() -> None:
-    guidance = build_tool_runtime_guidance(
-        [_tool_schema(name) for name in ("run_command", "monitor", "request_user_input", "apply_patch", "grep_files", "update_plan", "web_fetch")]
-    )
-
-    assert "Shell execution is run_command with command, cwd and env" in guidance
-    assert "monitor and its command_id" in guidance
-    assert "Structured user questions use request_user_input" in guidance
-    assert "advertised patch argument, not a command array" in guidance
-    assert "fixed_strings=true means literal text" in guidance
-    assert "Call it before the first substantive tool action" not in guidance
-    assert "native structured tool-call channel" not in guidance
-    assert "Never simulate calls with XML" not in guidance
-    assert "Do NOT use run_command" not in guidance
-    assert "Git safety" not in guidance
-    assert "Sandbox permissions" not in guidance
+    state = AgentState(user_message="Search the workspace")
+    context = ContextBuilder()
+    asyncio.run(context.start_turn(state.user_message, state))
+    messages = asyncio.run(context.build(state))
+    assert all("Host tool API:" not in str(message.content) for message in messages)
+    assert all("<tool_runtime_context>" not in str(message.content) for message in messages)
 
 
 def test_update_plan_does_not_require_permission_prompt():

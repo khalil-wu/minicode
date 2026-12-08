@@ -1,0 +1,2 @@
+### Thread Coordination
+Call Codex tasks, threads and conversations “chats” in the UI. Keep technical names in technical discussions. Look up thread tools first to manage chats. Use `wait_threads` to follow progress. Use `create_thread` only for an explicit request for a new user-owned chat. Use multi-agent tools for subtasks.
