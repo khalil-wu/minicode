@@ -460,6 +460,22 @@ const runtimeConfig = {
     sidebar: {
       getInitialBootstrap: () => ipcRenderer.sendSync("minicode:sidebar:bootstrap"),
     },
+    threadReadState: {
+      read: expectedGeneration => ipcRenderer.invoke("minicode:threadReadState:read", expectedGeneration),
+      set: (threadId, hasUnreadTurn) => ipcRenderer.invoke("minicode:threadReadState:set", threadId, hasUnreadTurn),
+      markRead: (threadIds, expectedGeneration) => ipcRenderer.invoke("minicode:threadReadState:markRead", threadIds, expectedGeneration),
+      readClearConfirmation: () => ipcRenderer.invoke("minicode:threadReadState:readClearConfirmation"),
+      setClearConfirmation: (value, expectedGeneration) => ipcRenderer.invoke("minicode:threadReadState:setClearConfirmation", value, expectedGeneration),
+      onEvent: callback => {
+        const listener = (_event, value) => callback(value);
+        ipcRenderer.on("minicode:threadReadState:event", listener);
+        if (ipcRenderer.listenerCount("minicode:threadReadState:event") === 1) void ipcRenderer.invoke("minicode:threadReadState:subscribe").catch(() => callback({ type: "unavailable" }));
+        return () => {
+          ipcRenderer.removeListener("minicode:threadReadState:event", listener);
+          if (ipcRenderer.listenerCount("minicode:threadReadState:event") === 0) void ipcRenderer.invoke("minicode:threadReadState:unsubscribe").catch(() => {});
+        };
+      },
+    },
     threadCatalog: {
       upsert: payload => ipcRenderer.invoke("minicode:threadCatalog:upsert", payload),
       remove: payload => ipcRenderer.invoke("minicode:threadCatalog:remove", payload),

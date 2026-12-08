@@ -299,6 +299,8 @@ function trustedPathCandidates(targetPath) {
 }
 
 const IPC_CAPABILITIES = new Set([
+  "minicode:threadReadState:read", "minicode:threadReadState:set", "minicode:threadReadState:subscribe", "minicode:threadReadState:unsubscribe",
+  "minicode:threadReadState:markRead", "minicode:threadReadState:readClearConfirmation", "minicode:threadReadState:setClearConfirmation",
   "minicode:accessInputs:readLocalChatGptAuth", "minicode:accessInputs:readAccountInfo", "minicode:accessInputs:readAccounts", "minicode:accessInputs:readWorkspaceSettings",
   "minicode:accessInputs:publishChatGptRequestProfile", "minicode:accessInputs:invalidate", "minicode:accessInputs:invalidateWorkspaceSettings", "minicode:accessInputs:invalidateQueryCache",
   "minicode:accessInputs:subscribe", "minicode:accessInputs:unsubscribe",

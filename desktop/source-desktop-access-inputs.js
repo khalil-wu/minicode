@@ -28,7 +28,7 @@ function createDesktopAccessInputs({ applicationNetwork, env = process.env, cwd,
   const inputs = new AccessInputs(registry, connection, hostId => context.getContext(hostId), (url, options) => http.fetchAuthenticatedJson(url, options));
   let disposed = false;
   return {
-    inputs, registry, connection, transport,
+    inputs, registry, connection, transport, context,
     setSystemSuspended(suspended) { registry.setSystemSuspended(suspended); },
     async dispose() {
       if (disposed) return;

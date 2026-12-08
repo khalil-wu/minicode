@@ -1,0 +1,26 @@
+Source provenance for the local desktop unread-state implementation
+
+Reference: the installed Codex desktop application archives.
+app.asar SHA-256:
+05840a4e07133d80d22cb1653841c1679c903090bd230d0f59f523f0be1541ce
+
+source-thread-read-state.js contains the unchanged eMp owner, eMg/eMm
+helpers and module 70909 schema, with dependency aliases.
+Owner source: early-bootstrap-916-3539fd2a37f1bebe.js
+SHA-256: 315d06c7a77bd4adee6d2c04041650e051449a239bd7bb04624a1dda36f26db2
+Schema source: early-bootstrap-404-dd4d5648f2632cdc.js
+SHA-256: a642b7494b4662b54a41e4370003d87ae9c4c0690bbc8229fb569fbd9548ba4e
+
+source-thread-read-state-database.js contains the unchanged kk SQLite
+settings database and kx scope helper, with dependency aliases.
+Database source: sqlite-writer.js
+SHA-256: ddcbf3571d8bf65274df5ee0342271ae48afd03d422d470f8e04dac32e9b2881
+
+source-thread-read-state-content-owner.js contains the source 60656.s6
+content-owner hash body and the original owner-atoms prefix and fixed
+skip-clear-all-unreads-confirmation key.
+
+The worker, global-store adapter, IPC and renderer adapters are MiniCode
+integration code. Their scope is local unread state and this fixed
+confirmation atom. They do not port the complete generic persisted-atom
+store, the server receipt controller or the automation attention owner.

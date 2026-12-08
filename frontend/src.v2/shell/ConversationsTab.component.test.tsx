@@ -15,7 +15,7 @@ const { sendClientCommandMock, openWorkspaceFolderMock, showConfirmMock, showPro
   desktopBridgeRef: { current: undefined as unknown },
 }))
 
-vi.mock('../desktop/runtime', () => ({ isDesktop: () => Boolean(desktopBridgeRef.current), desktop: () => desktopBridgeRef.current, revealPath: vi.fn() }))
+vi.mock('../desktop/runtime', () => ({ isDesktop: () => Boolean(desktopBridgeRef.current), desktop: () => desktopBridgeRef.current, runtime: () => undefined, revealPath: vi.fn() }))
 vi.mock('../overlays/ToastContainer', () => ({ pushToast: vi.fn() }))
 vi.mock('../workspace/openWorkspaceFolder', () => ({ openWorkspaceFolder: openWorkspaceFolderMock }))
 vi.mock('../overlays/DialogService', () => ({ showConfirm: showConfirmMock, showPrompt: showPromptMock }))

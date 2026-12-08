@@ -7,6 +7,7 @@ import { setConversationArchived } from "../chat/archiveConversation";
 import { openNewSideChat } from "../chat/openSideChat";
 import { copyLastCodeBlock } from "../chat/copyLastCodeBlock";
 import { formatThreadReadStateError, setThreadReadState } from "../chat/threadReadState";
+import { hasNativeLocalThreadReadState } from "../desktop/nativeThreadReadState";
 import { canOpenThreadWindow, openThreadWindow } from "../shell/threadWindowActions";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { showConfirm, showPrompt } from "../overlays/DialogService";
@@ -45,6 +46,7 @@ export type ThreadActionOwner = ConversationMarkdownOwner & {
   pinned: boolean;
   environment?: "local" | "remote" | "ssh";
   conversationType?: "main" | "side_chat";
+  attachedToThreadId?: string;
   isRunning: boolean;
   isWorktree: boolean;
   gitIsolated: boolean;
@@ -70,7 +72,7 @@ export function captureThreadActionOwner(): ThreadActionOwner | null {
       || state.conversationStreaming[conversation.id] || state.isStreaming),
     isWorktree: Boolean(conversation.gitIsolated || conversation.worktreePath),
     gitIsolated: Boolean(conversation.gitIsolated), readStateRevision: conversation.readState?.revision,
-    environment: conversation.environment, conversationType: conversation.conversationType,
+    environment: conversation.environment, conversationType: conversation.conversationType, attachedToThreadId: conversation.attachedToThreadId,
     isGitRepo: Boolean(conversation.gitBranch || conversation.gitIsolated || conversation.worktreePath
       || state.gitChanges.isGitRepo && workspaceRootsEqual(state.gitChanges.workspaceRoot, root)),
     permissionMode: state.permissionMode,
@@ -79,7 +81,8 @@ export function captureThreadActionOwner(): ThreadActionOwner | null {
 
 export function canExecuteThreadAction(action: ThreadActionId, owner: ThreadActionOwner): boolean {
   if (action === "openThreadInNewWindow") return canOpenThreadWindow(owner);
-  if (action === "markThreadUnread") return !owner.archived && owner.readStateRevision !== undefined;
+  if (action === "markThreadUnread") return !owner.archived && (hasNativeLocalThreadReadState()
+    ? owner.conversationType !== "side_chat" && !owner.attachedToThreadId : owner.readStateRevision !== undefined);
   if (action === "copyDeeplink") return true;
   if (action === "copyWorkingDirectory") return Boolean(owner.workspaceRoot);
   if (action === "toggleThreadPin") return !owner.archived && owner.conversationType !== "side_chat";
@@ -142,7 +145,7 @@ export async function executeThreadAction(action: ThreadActionId, owner: ThreadA
         await sendConversationDeleteCommand({ type: "conversation.delete", conversation_id: owner.id, cleanup_worktree: owner.gitIsolated });
         return;
       case "markThreadUnread": {
-        const result = await setThreadReadState(owner.id, true, owner.readStateRevision!);
+        const result = await setThreadReadState(owner.id, true, owner.readStateRevision);
         if (!commandResultSucceeded(result)) pushToast(formatThreadReadStateError(result, tr, tr("聊天操作未完成，请重试。")), "error");
         return;
       }

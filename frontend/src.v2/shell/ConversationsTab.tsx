@@ -64,7 +64,7 @@ import { SidebarSectionFrame, SidebarSections } from "./SidebarSections";
 import { SidebarMarqueeText } from "./SidebarMarqueeText";
 import { handoffConversationWorktree } from "../lib/handoff-worktree";
 import { fetchConversationDirectory, publishDirectoryPage } from "../protocol/conversation-directory";
-import { formatThreadReadStateError, setThreadReadState } from "../chat/threadReadState";
+import { canUpdateThreadReadState, formatThreadReadStateError, setThreadReadState } from "../chat/threadReadState";
 import { toConversationMeta } from "../chat/sessionEvents";
 
 // The menu invocation owns its reply even after the reader changes chats.
@@ -913,7 +913,7 @@ export const ConversationsTab = memo(function ConversationsTab({
       activityPriority: fullPriority,
     };
   }, [activityView, filtered, recentLimit, tr, locale, activityOptions, retainedPriority]);
-  const activityUnread = activityPriority.filter(conversation => conversation.hasUnreadTurn && conversation.readState);
+  const activityUnread = activityPriority.filter(conversation => conversation.hasUnreadTurn && canUpdateThreadReadState(conversation));
   const hasReadPriority = activityPriority.some(conversation => !needsPriority(conversation));
   const archivePriorityChats = async () => {
     const targetIds = activityPriority.map(conversation => conversation.id);
@@ -1388,7 +1388,7 @@ export const ConversationsTab = memo(function ConversationsTab({
       pushToast(error instanceof Error ? error.message : String(error), "error", 6000);
     });
   }, []);
-  const setReadState = useCallback((id: string, hasUnreadTurn: boolean, expectedRevision: string) => {
+  const setReadState = useCallback((id: string, hasUnreadTurn: boolean, expectedRevision?: string) => {
     void setThreadReadState(id, hasUnreadTurn, expectedRevision).then(result => {
       if (!wsOutbox.commandResultSucceeded(result)) pushToast(formatThreadReadStateError(result, tr), "error");
     }).catch(error => pushToast(error instanceof Error ? error.message : String(error), "error"));
@@ -1843,7 +1843,7 @@ export const ConversationsTab = memo(function ConversationsTab({
         <span className="mc-sidebar-project-label">{tr("活动")}</span>
         <ActivityViewOptions options={activityOptions} onChange={changeActivityOptions}
           canMarkAllRead={activityUnread.length > 0} canArchive={activityPriority.length > 0}
-          onMarkAllRead={() => { for (const conversation of activityUnread) setReadState(conversation.id, false, conversation.readState!.revision); }}
+          onMarkAllRead={() => { for (const conversation of activityUnread) setReadState(conversation.id, false, conversation.readState?.revision); }}
           onArchive={() => { void archivePriorityChats(); }} />
         {hasReadPriority && <button type="button" className="btn-ghost mc-icon-button mc-sidebar-activity-options" aria-label={tr("清除已读聊天")}
           title={tr("清除已读聊天")} onClick={() => setRetainedPriority(new Set(livePriorityKey ? livePriorityKey.split("\n") : []))}>
@@ -1873,7 +1873,7 @@ export const ConversationsTab = memo(function ConversationsTab({
           onNew={() => { void editSection(); }} onEdit={section => { void editSection(section); }}
           onRemove={id => { void removeSection(id); }}
           onRead={section => { void sectionThreads(section).then(threads => {
-            for (const thread of threads) if (thread.readState) setReadState(thread.id, false, thread.readState.revision);
+            for (const thread of threads) if (canUpdateThreadReadState(thread)) setReadState(thread.id, false, thread.readState?.revision);
           })
             .catch(error => pushToast(error instanceof Error ? error.message : String(error), "error")); }}
           onArchive={section => { void (async () => {

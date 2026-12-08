@@ -3,6 +3,7 @@ import { setWorkspaceSearchEmptyReason, workspaceHasConversation, workspaceReque
 import type { DictationPreferences } from "../lib/workbench-preferences";
 import type { UploadResponse } from "../protocol/api";
 import type { DesktopAccessInputs } from "../protocol/desktop-access-inputs";
+import type { DesktopThreadReadState } from "../protocol/desktop-thread-read-state";
 import { workspaceFilePathComparisonKey, workspaceRootsEqual, workspacePathComparisonKey } from "../lib/workspace-path";
 
 export interface FsEntry {
@@ -1680,6 +1681,7 @@ export interface MiniCodeDesktop {
   openPath(target: string): Promise<boolean>;
   revealPath(target: string): Promise<boolean>;
   accessInputs?: DesktopAccessInputs;
+  threadReadState?: DesktopThreadReadState;
   settings: {
     listHosts(): Promise<SettingsHost[]>;
     request(hostId: string, action: SettingsAction, payload?: unknown): Promise<unknown>;

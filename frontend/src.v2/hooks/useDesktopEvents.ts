@@ -28,6 +28,7 @@ import { latestConversationAttentionTarget } from "../chat/controlEvents";
 import { bindingMatchesTerminalClear, isEditableElementFocused, isEditorTextFocused, isModalTarget, isTextInputFocused, isTopLevelModalOpen, isVisibleTerminalFocused } from "../lib/shortcut-context";
 import { browserOwnerId, readBrowserWorkbench, saveBrowserWorkbenchLayout } from "../stores/browser-workbench";
 import { automaticReadHolds, setThreadReadState } from "../chat/threadReadState";
+import { hasNativeLocalThreadReadState, startNativeThreadReadState } from "../desktop/nativeThreadReadState";
 import { commandResultSucceeded } from "../protocol/ws-outbox";
 import { dispatchImagePreviewZoomCommand, imagePreviewIsOpen, subscribeImagePreviewContext, type ImagePreviewZoomCommand } from "../lib/image-preview-zoom";
 import { currentNewConversationOptions } from "../lib/new-conversation";
@@ -38,13 +39,13 @@ const markViewedConversationRead = (isWindowFocused: () => boolean, pendingReads
   const conversationId = state.conversationId;
   const conversation = state.conversations.find(item => item.id === conversationId);
   if (isWindowFocused() && state.isConnected && conversationId
-    && conversation?.hasUnreadTurn && conversation.readState
+    && conversation?.hasUnreadTurn && (hasNativeLocalThreadReadState() || conversation.readState)
     && !state.conversationHydration[conversationId]?.isHydrating
     && !automaticReadHolds.has(conversationId)
     && desktopNotificationConversationVisible(conversationId, conversationId, state.settingsOpen || state.modelsOpen, state.pendingConversationSwitchId)) {
     if (pendingReads.has(conversationId)) return;
     pendingReads.add(conversationId);
-    const revision = conversation.readState.revision;
+    const revision = conversation.readState?.revision;
     let reschedule = false;
     // Store subscribers run before React paints. A receipt acknowledges the
     // version rendered in this window, after the next paint boundary.
@@ -55,11 +56,11 @@ const markViewedConversationRead = (isWindowFocused: () => boolean, pendingReads
           || automaticReadHolds.has(conversationId)
           || !desktopNotificationConversationVisible(conversationId, current.conversationId, current.settingsOpen || current.modelsOpen, current.pendingConversationSwitchId)) return;
         const viewed = current.conversations.find(item => item.id === conversationId);
-        if (!viewed?.hasUnreadTurn || !viewed.readState) return;
+        if (!viewed?.hasUnreadTurn || !hasNativeLocalThreadReadState() && !viewed.readState) return;
         if (current.conversationHydration[conversationId]?.isHydrating) return;
         const reader = document.querySelector<HTMLElement>('.chat-pane [data-testid="message-list-scroll"]');
         if (reader && reader.scrollHeight - reader.scrollTop - reader.clientHeight > 80) return;
-        if (viewed.readState.revision !== revision) { reschedule = true; return; }
+        if (!hasNativeLocalThreadReadState() && viewed.readState?.revision !== revision) { reschedule = true; return; }
         const result = await setThreadReadState(conversationId, false, revision);
         if (!commandResultSucceeded(result)) {
           if ((result.data as { reason?: string } | undefined)?.reason !== "readStateConflict") pushToast(result.message, "error");
@@ -76,6 +77,7 @@ const markViewedConversationRead = (isWindowFocused: () => boolean, pendingReads
 };
 
 export const useDesktopEvents = () => {
+  useEffect(startNativeThreadReadState, []);
   const pendingReads = useRef(new Set<string>());
   const nativeFocused = useRef(false);
   const initialSettingsTargetOpened = useRef(false);

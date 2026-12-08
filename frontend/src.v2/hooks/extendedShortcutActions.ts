@@ -8,7 +8,10 @@ import { openSettings } from "../lib/settings-navigation";
 import { openAutomations } from "../lib/automations-navigation";
 import { requestPullRequestCreate, requestPullRequestSelection } from "../lib/changes-panel";
 import { openWorkspaceGitView } from "../shell/codeSidebarStore";
-import { setThreadReadState } from "../chat/threadReadState";
+import { canUpdateThreadReadState, setThreadReadState } from "../chat/threadReadState";
+import { hasNativeLocalThreadReadState } from "../desktop/nativeThreadReadState";
+import { createElement, type ChangeEvent } from "react";
+import { showConfirm } from "../overlays/DialogService";
 import { desktop, openExternal } from "../desktop/runtime";
 import { copyText } from "../lib/clipboard";
 import { appendOutputLog } from "../lib/output-channels";
@@ -206,14 +209,33 @@ export function runExtendedShortcutAction(
     return true;
   }
   if (action === "clearAllUnreads") {
-    const unread = s.conversations.filter(c => c.hasUnreadTurn && c.readState);
-    if (unread.length === 0) {
-      pushToast(isEn ? "All chats are already read." : "所有聊天均为已读状态。", "info", 1600);
-      return true;
-    }
-    void Promise.all(unread.map(c => setThreadReadState(c.id, false, c.readState!.revision)))
-      .then(() => pushToast(isEn ? `Cleared ${unread.length} unread chat(s)` : `已清除 ${unread.length} 个未读标记`, "success", 2000))
-      .catch((err) => pushToast(String(err), "error"));
+    void (async () => {
+      const api = hasNativeLocalThreadReadState() ? desktop()?.threadReadState : undefined;
+      const preference = await api?.readClearConfirmation();
+      if (api && preference?.status !== "ready") throw new Error("Thread read state unavailable");
+      const generation = preference?.status === "ready" ? preference.generation : undefined;
+      let skipConfirmation = false;
+      if (preference?.status !== "ready" || !preference.skipConfirmation) {
+        if (!await showConfirm({
+          title: isEn ? "Clear all unreads?" : "清除所有未读标记？",
+          message: isEn ? "This will mark all chats and scheduled task updates as read" : "这将把所有聊天和定时任务更新标为已读",
+          preview: api ? createElement("label", { style: { display: "flex", alignItems: "center", gap: 8 } },
+            createElement("input", { type: "checkbox", onChange: (event: ChangeEvent<HTMLInputElement>) => { skipConfirmation = event.target.checked; } }),
+            isEn ? "Don’t ask me again" : "不再询问") : undefined,
+          confirmLabel: isEn ? "Clear all" : "全部清除", cancelLabel: isEn ? "Cancel" : "取消",
+        })) return;
+        if (skipConfirmation && (await api?.setClearConfirmation(true, generation))?.status !== "ready") throw new Error("Thread read state unavailable");
+      }
+      if (api) {
+        const snapshot = await api.read(generation);
+        if (snapshot.status !== "ready" || (await api.markRead(snapshot.unreadThreadIds, generation)).status !== "ok") throw new Error("Thread read state unavailable");
+      } else {
+        const unread = useAppStore.getState().conversations.filter(c => c.hasUnreadTurn && canUpdateThreadReadState(c));
+        const results = await Promise.all(unread.map(c => setThreadReadState(c.id, false, c.readState?.revision)));
+        const failure = results.find(result => !commandResultSucceeded(result));
+        if (failure) throw new Error(failure.message || "Thread read state unavailable");
+      }
+    })().catch(err => pushToast(String(err), "error"));
     return true;
   }
   if (action === "togglePriorityFilter") {

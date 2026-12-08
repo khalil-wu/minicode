@@ -4,6 +4,7 @@ import { getWebSocket } from "../hooks/useWebSocket";
 import { revealConversationMessage } from "../chat/revealConversationMessage";
 import { pushToast } from "../overlays/ToastContainer";
 import { desktop, runtime } from "./runtime";
+import { hasNativeLocalThreadReadState, nativeLocalThreadUnread } from "./nativeThreadReadState";
 
 export interface CatalogHostInfo {
   hostId: string;
@@ -222,7 +223,8 @@ export function mapCatalogRowToConversationMeta(raw: Record<string, unknown>): C
     ...(attachedToThreadId ? { attachedToThreadId } : {}),
     archived: Boolean(raw.archived),
     pinned: Boolean(raw.pinned),
-    hasUnreadTurn: Boolean(raw.unread),
+    hasUnreadTurn: hasNativeLocalThreadReadState() && String(raw.hostId ?? raw.host_id ?? "local") === "local"
+      ? nativeLocalThreadUnread(id) ?? false : Boolean(raw.unread),
   };
 }
 

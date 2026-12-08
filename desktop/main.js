@@ -77,6 +77,8 @@ const { createDockIcon } = require("./dock-icon");
 const { RemoteDesktop } = require("./remote-desktop");
 const { createThreadCatalogStore } = require("./thread-catalog-store");
 const { createDesktopAccessInputs } = require("./source-desktop-access-inputs");
+const { createDesktopThreadReadState } = require("./source-desktop-thread-read-state");
+const { ThreadReadStateGlobalStore } = require("./source-thread-read-state-store");
 const {
   createAboutWindowController,
   createTaskManagerWindowController,
@@ -85,6 +87,8 @@ const {
 let remoteDesktop = null;
 let petManager = null;
 let desktopAccessInputs = null;
+let desktopThreadReadState = null;
+let threadReadStateGlobalStore = null;
 let petInitialization = null;
 let mcpAppSandbox = null;
 let sandboxServices = null;
@@ -2382,6 +2386,7 @@ async function writeLocalHistoryCompressionFeature(enabled) {
 
 ipcHandlers.init({
   getAccessInputs: () => desktopAccessInputs?.inputs ?? null,
+  getThreadReadState: () => desktopThreadReadState,
   appshots,
   miniQuickChat,
   artifactSessionHost,
@@ -2739,6 +2744,7 @@ let appQuitRequested = false;
 let rollbackPreparationInProgress = false;
 
 async function drainDesktopResources() {
+  let threadReadStateCloseError = null;
   try {
     if (typeof updater !== "undefined" && updater?.dispose) updater.dispose();
     if (typeof aboutWindow !== "undefined" && aboutWindow?.dispose) aboutWindow.dispose();
@@ -2750,6 +2756,15 @@ async function drainDesktopResources() {
     if (typeof orphanExecReaper !== "undefined" && orphanExecReaper?.clearOwnedExecs) orphanExecReaper.clearOwnedExecs();
     if (typeof ipcHandlers !== "undefined" && ipcHandlers?.disposeSearchWorkers) ipcHandlers.disposeSearchWorkers();
     if (typeof ipcHandlers !== "undefined") ipcHandlers.disposeAccessInputsSubscriptions?.();
+    if (typeof desktopThreadReadState !== "undefined" && desktopThreadReadState) {
+      desktopThreadReadState.dispose();
+      desktopThreadReadState = null;
+    }
+    if (typeof threadReadStateGlobalStore !== "undefined" && threadReadStateGlobalStore) {
+      try { await threadReadStateGlobalStore.close(); }
+      catch (error) { threadReadStateCloseError = error; }
+      finally { threadReadStateGlobalStore = null; }
+    }
     if (typeof desktopAccessInputs !== "undefined" && desktopAccessInputs) {
       await desktopAccessInputs.dispose();
       desktopAccessInputs = null;
@@ -2789,6 +2804,7 @@ async function drainDesktopResources() {
     } finally {
       await bridgeStop;
     }
+    if (threadReadStateCloseError) throw threadReadStateCloseError;
     desktopCleanupFailed = false;
   } catch (error) {
     desktopCleanupFailed = true;
@@ -3122,6 +3138,15 @@ app.whenReady().then(async () => {
     isPackaged: app.isPackaged, version: app.getVersion(),
     onRuntimeUnavailable: () => appendDesktopLog("[app-server] The source native runtime is unavailable for this build."),
   });
+  try {
+    threadReadStateGlobalStore = new ThreadReadStateGlobalStore({ directory: app.getPath("userData"), logger: () => appendDesktopLog("[thread-read-state] Failed to persist native global state.") });
+    await threadReadStateGlobalStore.ready();
+    desktopThreadReadState = createDesktopThreadReadState({ globalState: threadReadStateGlobalStore, ...desktopAccessInputs });
+  } catch (error) {
+    appendDesktopLog("[thread-read-state] Native global state is unavailable.");
+    await threadReadStateGlobalStore?.close().catch(() => {});
+    threadReadStateGlobalStore = null;
+  }
   startKeyboardLayoutWatcher();
   // Load packaged login shell PATH concurrently with Electron subsystem setup
   // and updater initialization rather than serially blocking window launch.

@@ -17,6 +17,7 @@ import { IconAction, ConversationMenu, threadMenuIcon } from "./sidebarComponent
 import { canOpenThreadWindow, openThreadWindow, threadWindowModifier } from "./threadWindowActions";
 import { SidebarMarqueeText } from "./SidebarMarqueeText";
 import { MINICODE_THREAD_DRAG_MIME } from "../composer/pastedText";
+import { canUpdateThreadReadState } from "../chat/threadReadState";
 import {
   sessionRowStyle,
   sessionMainButtonStyle,
@@ -57,7 +58,7 @@ export type SessionRowProps = {
   onHandoff: (id: string, target: "local" | "worktree") => void;
   onCopy: (path?: string) => void;
   onPin: (id: string, pinned: boolean) => void;
-  onReadState: (id: string, hasUnreadTurn: boolean, expectedRevision: string) => void;
+  onReadState: (id: string, hasUnreadTurn: boolean, expectedRevision?: string) => void;
   onProjectChange: (id: string, projectId: string) => void;
   currentProject: string;
   projectName?: string;
@@ -739,7 +740,7 @@ const SessionRowComponent = ({
           canHandoff={Boolean(c.gitBranch || c.gitIsolated || c.worktreePath)}
           pinned={c.pinned} hasUnreadTurn={c.hasUnreadTurn} currentProject={currentProject} projectOptions={projectOptions}
           onPin={() => onPin(c.id, !c.pinned)}
-          onReadState={c.readState ? () => onReadState(c.id, !c.hasUnreadTurn, c.readState!.revision) : undefined}
+          onReadState={canUpdateThreadReadState(c) ? () => onReadState(c.id, !c.hasUnreadTurn, c.readState?.revision) : undefined}
           onProjectChange={projectId => onProjectChange(c.id, projectId)}
           sectionOptions={sectionOptions} currentSection={currentSection}
           onSectionChange={sectionId => onSectionChange?.(c.id, sectionId)} onNewSection={onNewSection ? () => onNewSection(c.id) : undefined}

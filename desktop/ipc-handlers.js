@@ -20,6 +20,7 @@ const { countFolderFiles } = require("./folder-file-count");
 const { parseOriginPattern } = require("./browser-use-permissions");
 const { normalizeRemoteOrLocalFilePath, parseSafeHttpUrl } = require("./deep-link");
 const { registerAccessInputsIpc } = require("./source-desktop-access-inputs");
+const { registerThreadReadStateIpc } = require("./source-desktop-thread-read-state");
 
 const {
   isHttpUrl,
@@ -604,6 +605,8 @@ function registerIpcHandlers() {
     typeof fallbackValue === "function" ? fallbackValue() : fallbackValue;
 
   disposeAccessInputsSubscriptions = registerAccessInputsIpc({ ipcMain, withMainSender, getAccessInputs: () => ctx.getAccessInputs?.() });
+  registerThreadReadStateIpc({ ipcMain, withMainSender, isLocalSender: event => !getWindowRecord(getWin(event))?.remoteHostId,
+    getThreadReadState: () => ctx.getThreadReadState?.() });
 
   const withMainSyncSender = (channel, fallbackValue, handler) => (event, ...args) => {
     try {
@@ -1250,7 +1253,8 @@ function registerIpcHandlers() {
     return ctx.taskPresence?.getPowerSaveMode?.() ?? null;
   }));
   ipcMain.on("minicode:sidebar:bootstrap", withMainSyncSender("minicode:sidebar:bootstrap", () => ({ hosts: [], threads: [] }), (event) => {
-    event.returnValue = ctx.threadCatalogStore?.getInitialSidebarBootstrap?.() ?? { hosts: [], threads: [] };
+    const bootstrap = ctx.threadCatalogStore?.getInitialSidebarBootstrap?.() ?? { hosts: [], threads: [] };
+    event.returnValue = { ...bootstrap, threads: ctx.getThreadReadState?.()?.projectStartupRows(bootstrap.threads) ?? bootstrap.threads.map(row => ({ ...row, unread: undefined })) };
   }));
   ipcMain.handle("minicode:threadCatalog:upsert", withMainSender("minicode:threadCatalog:upsert", async (event, payload) => {
     const store = ctx.threadCatalogStore;
