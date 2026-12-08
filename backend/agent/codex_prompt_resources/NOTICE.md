@@ -140,3 +140,14 @@ cover this port. The original name/title/namespace normalization functions and
 metadata string extractor have been compiled with minimal data carriers and
 compared directly; a differential run of the full source runtime remains
 unperformed.
+
+Previous-model compaction fallback's necessary provider gate follows
+`core/src/compact_model_fallback.rs::should_retry_with_current_model` and
+`model-provider-info/src/lib.rs::ModelProviderInfo::is_openai` at the same
+revision. Both local and native compact consumers reuse the captured
+`LLMSettings.is_openai_provider()` projection of the exact configured provider
+name (`OpenAI`); provider IDs, endpoints and compact capabilities do not replace
+that check. The complete source fallback remains unclosed: the shared cached
+`AuthManager` consumer, Cyber program equality and typed source-error ownership
+require their real production owners. Actual localhost failure/fallback and
+durable snapshot/cold-request chains cover the provider gate independently.

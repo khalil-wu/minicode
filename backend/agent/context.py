@@ -40,7 +40,7 @@ from backend.agent.history_store import (
     group_raw_messages,
     repair_tool_messages,
 )
-from backend.config import AgentSettings, TokenBudget
+from backend.config import AgentSettings, LLMSettings, TokenBudget
 from backend.agent.attachment_policy import (
     AttachmentInputPlan,
     AttachmentUnavailableError,
@@ -191,7 +191,7 @@ def should_retry_compaction_with_current_model(
     previous_llm: Any,
     current_llm: Any,
 ) -> bool:
-    """Codex parity (compact_model_fallback.rs:10-36): decide whether previous-model compaction failure falls back."""
+    """Apply the source's necessary OpenAI provider gate to compact fallback."""
     if isinstance(error, (asyncio.CancelledError, KeyboardInterrupt, CompactionNoopError, NativeContextCompatibilityError)):
         return False
     if previous_llm is None or current_llm is None or previous_llm is current_llm:
@@ -210,7 +210,12 @@ def should_retry_compaction_with_current_model(
     combined = f"{err_name} {err_code} {err_type} {err_msg}"
     if any(marker in combined for marker in _NON_FALLBACK_COMPACTION_ERROR_MARKERS):
         return False
-    return True
+    # compact_model_fallback.rs requires current.provider.info().is_openai().
+    # Reuse the captured ModelProviderInfo.name projection, independent of the
+    # provider ID, endpoint, wire API or available compact route. Shared source
+    # AuthManager.auth_cached and Cyber program ownership remain separate gaps.
+    current_settings = getattr(current_llm, "_settings", None)
+    return isinstance(current_settings, LLMSettings) and current_settings.is_openai_provider()
 
 
 class CompactionNoopError(RuntimeError):
