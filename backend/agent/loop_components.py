@@ -124,7 +124,18 @@ def build_agent_loop_components(
             # metadata slot; only the turn-effective policy is published as
             # ``ACTIVE_TOOLSET_POLICY_METADATA_KEY`` below.
             ceiling = configured_session_policy or ToolsetPolicy.default()
-            policy = ceiling.with_active_tool_selection(active_names)
+            # codex-mcp/src/tools.rs keeps raw ToolInfo identity separately
+            # from its sanitized/hashed callable name. Resolve the selected
+            # callable through this step's registry before policy filtering;
+            # adding callable aliases to policy_names would conflate servers.
+            selection_registry = tool_context.tool_registry or tool_registry
+            selected_identities = [
+                spec.policy_identity or spec.name
+                for name in active_names
+                if selection_registry.has_tool(name)
+                for spec in (selection_registry.get_tool_spec(name),)
+            ]
+            policy = ceiling.with_active_tool_selection(selected_identities)
             # Delegation/resume must inherit the current session selection, not
             # fall back to the root default.  The closure retains ``ceiling``
             # separately so a later additive setActiveTools update in this
