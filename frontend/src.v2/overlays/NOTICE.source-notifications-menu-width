@@ -1,0 +1,55 @@
+Notifications dropdown width provenance
+
+Source: installed Codex Desktop 26.1201.41126 (33981), read-only
+/Applications/ChatGPT.app/Contents/Resources/webview.asar.
+No license declaration was present in the extracted factories or CSS.
+The original archive and its declarations remain unchanged.
+
+/webview/assets/async/550137.9fd293d853.js, ZjnI factory
+SHA-256: a639371c8980e520253bb5e7c6473c432ef609a58e82cf560f1b7bd827131e67
+- ZjnI.O renders the turn-mode dropdown with contentWidth:"menuWide" and
+  align:"end". Selection writes u.qzM.turnMode through v.gc.
+- ZjnI.P renders the sound dropdown with the same contentWidth and align.
+  Its sound handler previews the selection and writes u.qzM.sound; the
+  custom action retains the prior value when the picker is cancelled.
+- Its h import resolves to ZgGf.
+
+/webview/assets/async/766965.5c9c8179e0.js
+- ZgGf.Ab (es) passes contentWidth through Lhpx.xk and applies that class
+  to the existing dropdown content. The existing align goes to content.
+  Factory SHA-256: f87560381b18e6ac55ae7b22d33bcc815ae4e9260bbd4b91b43cb0bb7907c353
+- Lhpx.xk maps menuWide to w-[240px].
+  Factory SHA-256: 40aac257af9822ddaa0e634cf6c175e29c35e389387c313f6d3955448df71ec4
+
+/webview/assets/async/1fb245946cf5.css
+SHA-256: 950b2c7cf40adff9c44a1590b9f09870f047e7bb81966d2ce62541c63e903828
+- The original w-[240px] class declares width:240px.
+
+NotificationsTab passes 240 to the two existing SelectMenu.menuWidth
+consumers. SelectMenu preserves end alignment, selection, focus and its
+existing viewport placement. No new preference, IPC or sound handler is
+introduced. Existing writes flow through useDesktopPreferences.update,
+desktop runtime preferences.set, preload minicode:preferences:set, and
+ipc-handlers to desktopPreferences.setPreferences. Existing notification
+delivery consumes turnCompletionNotifications in preferences.js, while
+previewNotificationSound reaches notification-sounds.playSound.
+
+Read-only source excerpts and an owned hidden Electron fixture are kept
+under output/resume-hi-20261208/ui-pages/notification-menu-width/. The
+fixture executes the extracted Lhpx width resolver, renders its original
+CSS width class, and renders the actual production NotificationsTab,
+SelectMenu and useDesktopPreferences with an explicitly simulated host.
+It records before/after menu geometry, captures, keyboard navigation,
+Escape, selection writes, sound preview and picker cancellation.
+Light/dark and Chinese/English captures cover both dropdowns: all eight
+current menus are 240px, and each normalized source/current PNG matches.
+All eight smaller baseline widths and pixel differences are reproduced.
+The real component interaction cases preserve baseline/current writes,
+preview, Home/End, Tab, Escape and cancelled sound-picker outcomes.
+Normalized blank menu captures isolate width and corners; they do not
+claim complete original menu pixels, original application interaction,
+native OS permission transitions or whole-page parity.
+The sound-saving trigger becomes disabled and focus returns to BODY in
+both baseline/current owned fixtures. The original pending-focus outcome
+still requires evidence and remains open; this width change does not
+claim to resolve that separate behavior.

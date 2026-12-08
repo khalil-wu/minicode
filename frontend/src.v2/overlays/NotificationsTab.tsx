@@ -245,6 +245,7 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
                 id={turnCompletionTriggerId}
                 className="settings-select settings-select-regular"
                 align="end"
+                menuWidth={240}
                 disabled={controlsDisabled}
                 value={preferences.turnCompletionNotifications}
                 onValueChange={(value) => {
@@ -321,6 +322,7 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
                 ariaLabel={t("通知提示音")}
                 className="settings-select settings-select-regular"
                 align="end"
+                menuWidth={240}
                 disabled={soundDisabled}
                 loading={soundPending}
                 value={typeof preferences.notificationSound === "object" ? "custom" : preferences.notificationSound}
