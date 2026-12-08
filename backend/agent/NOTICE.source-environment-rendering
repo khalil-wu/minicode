@@ -1,0 +1,24 @@
+Environment XML fields follow the original OpenAI Codex source at revision
+37103d7f01e82162472c6fba7b4088d5a1303321. Original source declarations and
+licenses are retained in the local reference tree; the upstream source is
+https://github.com/openai/codex.
+
+codex-rs/core/src/context/world_state/environment.rs:
+EnvironmentsSnapshot / EnvironmentSnapshot and has_same_diff_value,
+RenderedEnvironments::body, push_environment_values and push_optional_element
+define the model-visible cwd/status/error/shell and turn values. The original
+snapshot and rendered fields contain no platform value; executor peer platform
+remains available to the existing permission and command consumers.
+
+codex-rs/core/src/context/environment_context.rs:
+push_xml_escaped_text encodes &, <, >, double quotes and apostrophes for text
+and environment identifiers. FileSystemContext::render uses the same helper
+for root, path, glob and special-path text. The Python renderer ports that
+existing function, retaining double-quoted attributes and entry ordering.
+
+The scope is the captured environment renderer and its existing consumers.
+Old snapshots containing platform remain readable; platform-only changes do
+not emit a model-visible environment update. Network domain serialization,
+subagent path formatting, outer system-reminder wrapping, content metadata,
+complete initial-context installation, clock authority and compound provider
+retained-output classification remain separate acceptance requirements.

@@ -37,10 +37,19 @@ Wait only when the current task needs that environment. Continue using tools tha
 </environments_instructions>"""
 
 
+def _xml_text(value: str) -> str:
+    """environment_context.rs::push_xml_escaped_text, including quotes in text."""
+    return escape(value, {'"': "&quot;", "'": "&apos;"})
+
+
+def _xml_attribute(value: str) -> str:
+    return '"' + _xml_text(value) + '"'
+
+
 def _filesystem(environment) -> str:
     scope = environment.permission_scope
     profile = executor_permission_profile(scope.permission_profile)
-    roots = "".join(f"<root>{escape(ExecutorPath.parse(root).native)}</root>" for root in scope.workspace_root_uris)
+    roots = "".join(f"<root>{_xml_text(ExecutorPath.parse(root).native)}</root>" for root in scope.workspace_root_uris)
     filesystem = profile.get("file_system")
     kind = profile["type"]
     if filesystem is None:
@@ -61,25 +70,25 @@ def _filesystem(environment) -> str:
                     subpath = selector["value"].get("subpath")
                     if subpath is not None:
                         root = root.joinpath(subpath)
-                    entries.append(f'<entry access={quoteattr(access)}{deny}><path>{escape(root.native)}</path></entry>')
+                    entries.append(f'<entry access={_xml_attribute(access)}{deny}><path>{_xml_text(root.native)}</path></entry>')
                 continue
             if selector["type"] == "path":
-                path = f"<path>{escape(ExecutorPath.parse(selector['path']).native)}</path>"
+                path = f"<path>{_xml_text(ExecutorPath.parse(selector['path']).native)}</path>"
             elif selector["type"] == "glob_pattern":
-                path = f"<glob>{escape(selector['pattern'])}</glob>"
+                path = f"<glob>{_xml_text(selector['pattern'])}</glob>"
             else:
                 special = selector["value"]
                 value = special["path"] if special["kind"] == "unknown" else special_names[special["kind"]]
                 if special.get("subpath"):
                     value += "/" + special["subpath"]
-                path = f"<special>{escape(value)}</special>"
-            entries.append(f'<entry access={quoteattr(access)}{deny}>{path}</entry>')
+                path = f"<special>{_xml_text(value)}</special>"
+            entries.append(f'<entry access={_xml_attribute(access)}{deny}>{path}</entry>')
         depth = filesystem.get("glob_scan_max_depth")
         scan = f' glob_scan_max_depth="{depth}"' if depth is not None else ""
         body = (f'<file_system type="restricted"{scan}>' + "".join(dict.fromkeys(entries)) + "</file_system>"
             if entries or depth is not None else '<file_system type="restricted" />')
     return ("  <filesystem>" + (f"<workspace_roots>{roots}</workspace_roots>" if roots else "")
-        + f'<permission_profile type={quoteattr(kind)}>{body}</permission_profile></filesystem>')
+        + f'<permission_profile type={_xml_attribute(kind)}>{body}</permission_profile></filesystem>')
 
 
 def extract_network_domains(policy: dict | None) -> tuple[list[str], list[str]] | None:
@@ -171,7 +180,6 @@ def _snapshot_environment_entry(item, *, is_primary: bool, error_budget_ref: lis
         "cwd": ExecutorPath.parse(item.selection.cwd).native,
         "status": "available",
         "shell": None,
-        "platform": None,
         "error": None,
         "is_primary": is_primary,
     }
@@ -186,8 +194,6 @@ def _snapshot_environment_entry(item, *, is_primary: bool, error_budget_ref: lis
         shell = item.shell
         if shell is not None:
             entry["shell"] = shell["name"]
-        if item.peer_info.get("platformOs"):
-            entry["platform"] = item.peer_info["platformOs"]
     return entry
 
 
@@ -282,7 +288,6 @@ def render_environment_context(
             and env_data.get("status") == old_data.get("status")
             and env_data.get("error") == old_data.get("error")
             and env_data.get("is_primary") == old_data.get("is_primary")
-            and env_data.get("platform") == old_data.get("platform")
             and same_shell
         )
         if (
@@ -308,25 +313,23 @@ def render_environment_context(
     for env_id in sorted(updates):
         env_data = updates[env_id]
         if env_data is None:
-            lines.append(f'    <environment id={quoteattr(env_id)} status="unavailable" />')
+            lines.append(f'    <environment id={_xml_attribute(env_id)} status="unavailable" />')
             continue
         indent = "  " if legacy else "      "
         if not legacy:
             selected = f' primary="{str(bool(env_data.get("is_primary"))).lower()}"' if include_primary else ""
-            lines.append(f'    <environment id={quoteattr(env_id)}{selected}>')
-        lines.append(f"{indent}<cwd>{escape(str(env_data.get('cwd') or ''))}</cwd>")
+            lines.append(f'    <environment id={_xml_attribute(env_id)}{selected}>')
+        lines.append(f"{indent}<cwd>{_xml_text(str(env_data.get('cwd') or ''))}</cwd>")
         status = env_data.get("status")
         if status == "starting":
             lines.append(f"{indent}<status>starting</status>")
         elif status == "failed":
             lines.append(f"{indent}<status>failed</status>")
             if env_data.get("error"):
-                lines.append(f"{indent}<error>{escape(str(env_data['error']))}</error>")
+                lines.append(f"{indent}<error>{_xml_text(str(env_data['error']))}</error>")
         else:
             if env_data.get("shell"):
-                lines.append(f"{indent}<shell>{escape(str(env_data['shell']))}</shell>")
-            if env_data.get("platform"):
-                lines.append(f"{indent}<platform>{escape(str(env_data['platform']))}</platform>")
+                lines.append(f"{indent}<shell>{_xml_text(str(env_data['shell']))}</shell>")
         if not legacy:
             lines.append("    </environment>")
     if not legacy and updates:
@@ -334,13 +337,13 @@ def render_environment_context(
     if shell_version_removed:
         lines.append('  <shell_version status="unavailable" />')
     elif current["shell_version"] is not None:
-        lines.append(f"  <shell_version>{escape(str(current['shell_version']))}</shell_version>")
+        lines.append(f"  <shell_version>{_xml_text(str(current['shell_version']))}</shell_version>")
     if current_date_removed:
         lines.append('  <current_date status="unavailable" />')
     elif current["current_date"] is not None:
-        lines.append(f"  <current_date>{escape(str(current['current_date']))}</current_date>")
+        lines.append(f"  <current_date>{_xml_text(str(current['current_date']))}</current_date>")
     if current["timezone"] is not None:
-        lines.append(f"  <timezone>{escape(str(current['timezone']))}</timezone>")
+        lines.append(f"  <timezone>{_xml_text(str(current['timezone']))}</timezone>")
     if current["network"] is not None:
         lines.append(f"  {current['network']}")
     if current["filesystem"] is not None:
