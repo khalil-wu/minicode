@@ -683,25 +683,21 @@ class MCPServerManager:
         filtered = _filter_mcp_tools(config, tools)
         if config.name != "codex_apps" or not filtered:
             return filtered
+        from backend.mcp.codex_apps import tool_info_from_listed_tool
         from backend.plugins.app_connectors import AppToolPolicyEvaluator
         stack = self._last_config_stack
         connector_snapshot = self._captured_connector_snapshot()
         evaluator = AppToolPolicyEvaluator(stack)
         selected: list[MCPToolDef] = []
         for tool in filtered:
-            meta = tool.meta if isinstance(tool.meta, Mapping) else {}
-            raw_cid = meta.get("connector_id")
-            connector_id = raw_cid.strip() if isinstance(raw_cid, str) else ""
+            model_info = tool_info_from_listed_tool(config.name, None, tool)
+            connector_id = model_info.connector_id
             if not connector_id or connector_id in connector_snapshot.disabled_connector_ids:
                 continue
             ann = tool.annotations if isinstance(tool.annotations, Mapping) else {}
             destructive = ann.get("destructiveHint") if isinstance(ann.get("destructiveHint"), bool) else None
             open_world = ann.get("openWorldHint") if isinstance(ann.get("openWorldHint"), bool) else None
-            tool_title = (
-                ann.get("title")
-                if isinstance(ann.get("title"), str) and ann.get("title").strip()
-                else (tool.title if isinstance(getattr(tool, "title", None), str) else None)
-            )
+            tool_title = model_info.title
             if evaluator.policy(
                 connector_id=connector_id,
                 tool_name=tool.name,
@@ -782,6 +778,7 @@ class MCPServerManager:
         summary = self._plugin_capability_summaries.get(plugin_id)
         if summary is None:
             return None
+        from backend.mcp.codex_apps import tool_info_from_listed_tool
         from backend.plugins.app_connectors import AppToolPolicyEvaluator, CODEX_APPS_MCP_SERVER_NAME
 
         tools = self.get_all_tools()
@@ -790,10 +787,10 @@ class MCPServerManager:
         evaluator = AppToolPolicyEvaluator(self._last_config_stack)
         apps = set()
         for tool in tools.get(CODEX_APPS_MCP_SERVER_NAME, ()):
-            meta = tool.meta if isinstance(tool.meta, Mapping) else {}
-            cid = meta.get("connector_id")
+            model_info = tool_info_from_listed_tool(CODEX_APPS_MCP_SERVER_NAME, None, tool)
+            cid = model_info.connector_id
             if cid in summary["app_connector_ids"] and evaluator.app_enabled(cid):
-                apps.add(str(meta.get("connector_name") or cid))
+                apps.add(model_info.connector_name or cid)
         return {**deepcopy(summary), "mcp_server_names": servers, "available_apps": sorted(apps)}
 
     def _captured_connector_snapshot(self):

@@ -111,6 +111,17 @@ derives a new model projection while already-admitted owner forks keep theirs.
 The budget is publication metadata, excluded from the live connection identity
 in `codex-mcp/src/server.rs`; changing it keeps the existing stdio/HTTP client.
 
-This does not establish parity for Apps name/connector transforms.
+Apps metadata extraction and namespace/name/title conversion follow
+`rmcp-client/src/rmcp_client.rs::list_tools_with_connector_ids`,
+`codex-mcp/src/rmcp_client.rs::tool_info_from_listed_tool`,
+`codex-mcp/src/codex_apps.rs`, and `utils/plugins/src/mcp_connector.rs`
+at the same pinned revision. Only the five source-listed reserved connector
+metadata keys are removed from ordinary MCP's model metadata; raw protocol
+catalogs remain separate. Apps policy and installed runtime consumers use the
+normalized top-level tool title, retaining raw tool names for policy lookup
+and protocol calls. Callable collision identities, prefix handling, trailing
+namespace delimiter hashing, concatenated-part uniqueness and 128-byte limits
+follow `codex-mcp/src/tools.rs`. The Responses name sanitizer also follows
+`codex-mcp/src/mcp/mod.rs`, including hyphen and empty-name behavior.
 Source test vectors and actual stdio-to-provider request chains cover this port;
 a Rust differential run of the pinned implementation remains unperformed.

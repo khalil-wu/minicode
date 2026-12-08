@@ -466,6 +466,8 @@ def installed_connector_runtime(
 ) -> list[InstalledConnectorRuntime]:
     """Project raw `codex_apps` MCP tool definitions into connector runtime rows."""
     evaluator = AppToolPolicyEvaluator(config_stack)
+    from backend.mcp.codex_apps import tool_info_from_listed_tool
+
     apps: dict[str, tuple[str | None, bool]] = {}
 
     for tool in tools:
@@ -474,12 +476,11 @@ def installed_connector_runtime(
             meta = {}
         if connector_tool_is_synthetic(meta):
             continue
-        raw_cid = meta.get("connector_id")
-        connector_id = raw_cid.strip() if isinstance(raw_cid, str) else ""
+        model_info = tool_info_from_listed_tool(CODEX_APPS_MCP_SERVER_NAME, None, tool)
+        connector_id = model_info.connector_id
         if not connector_id:
             continue
-        raw_cname = meta.get("connector_name")
-        runtime_name = raw_cname.strip() if isinstance(raw_cname, str) and raw_cname.strip() else None
+        runtime_name = model_info.connector_name
 
         current_name, current_callable = apps.get(connector_id, (None, False))
         if current_name is None and runtime_name is not None:
@@ -487,10 +488,7 @@ def installed_connector_runtime(
 
         tool_name = str(tool.get("name") if isinstance(tool, Mapping) else getattr(tool, "name", "") or "")
         ann = (tool.get("annotations") if isinstance(tool, Mapping) else getattr(tool, "annotations", None)) or {}
-        tool_title = (
-            (ann.get("title") if isinstance(ann, Mapping) else None)
-            or (tool.get("title") if isinstance(tool, Mapping) else getattr(tool, "title", None))
-        )
+        tool_title = model_info.title
         if not isinstance(tool_title, str) or not tool_title.strip():
             tool_title = None
         raw_link_id = meta.get("link_id") or meta.get("linkId")

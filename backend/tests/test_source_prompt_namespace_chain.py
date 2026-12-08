@@ -181,7 +181,9 @@ def test_desktop_section_matches_the_extracted_rj_result():
     ("server text", {"connector_id": "id", "connector_name": "Calendar", "connector_description": " connector text "}, "connector text"),
     ("server text", {"connector_id": "id", "connector_name": "Calendar"}, "Tools for working with Calendar."),
     ("server text", {"connector_id": "id"}, ""),
-    ("server text", {"connector_description": ""}, ""),
+    # rmcp-client::meta_string treats an empty value as absent, allowing the
+    # server namespace instructions when no connector metadata remains.
+    ("server text", {"connector_description": ""}, "server text"),
 ])
 def test_mcp_namespace_rules_preserve_source_description_across_consumers(instructions, meta, expected):
     proxy = MCPToolProxy("codex_apps", MCPToolDef("read", "Tool description.", meta=meta), SimpleNamespace(instructions=instructions))

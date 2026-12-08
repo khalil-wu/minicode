@@ -102,6 +102,7 @@ from jsonschema.validators import validator_for
 
 from backend.artifact.store import ArtifactStore
 from backend.mcp.client import MCPCallResult, MCPClient, MCPToolDef, build_mcp_request_owner
+from backend.mcp.codex_apps import meta_string, tool_info_from_listed_tool
 from backend.permissions.patterns import legacy_mcp_allow_aliases, mcp_policy_identity
 from backend.tools.base import (
     BaseTool,
@@ -118,8 +119,12 @@ logger = logging.getLogger(__name__)
 
 
 def normalize_name_for_mcp(name: str) -> str:
-    """Sanitize the model name while keeping raw MCP identities for routing."""
-    return re.sub(r"[^a-zA-Z0-9_-]", "_", str(name or ""))
+    """mcp/mod.rs::sanitize_responses_api_tool_name; protocol names stay raw."""
+    return re.sub(r"[^a-zA-Z0-9_]", "_", str(name or "")) or "_"
+
+
+def _callable_namespace_with_prefix(namespace: str, use_mcp_prefix: bool) -> str:
+    return namespace if not use_mcp_prefix or namespace.startswith("mcp__") else f"mcp__{namespace}"
 
 
 def _model_tool_names(
@@ -128,40 +133,46 @@ def _model_tool_names(
     *,
     use_mcp_prefix: bool = True,
     non_prefixed_servers: frozenset[str] = frozenset(),
-) -> dict[tuple[str, str], str]:
+) -> dict[str, str]:
     """Codex's catalog-wide namespace/name collision hashing and 128-byte cap."""
     namespaces: dict[str, set[str]] = {}
     tools: dict[tuple[str, str], set[str]] = {}
-    candidates: list[tuple[str, str, str, str, tuple[str, str]]] = []
-    by_identity = {(proxy._server_name, proxy._tool_def.name): proxy for proxy in proxies}
+    candidates: list[tuple[str, str, str, str]] = []
+    by_identity = {proxy._raw_tool_identity: proxy for proxy in proxies}
+    seen_raw_names: set[str] = set()
     for proxy in proxies:
-        server, raw_name = proxy._server_name, proxy._tool_def.name
-        sanitized_server = normalize_name_for_mcp(server)
-        strip_prefix = (not use_mcp_prefix) or (server in non_prefixed_servers) or (sanitized_server in non_prefixed_servers)
-        namespace = sanitized_server if strip_prefix else f"mcp__{sanitized_server}"
-        namespace_identity = f"{server}\0{server}\0"
-        raw_identity = f"{namespace_identity}\0{raw_name}\0{raw_name}"
+        raw_identity = proxy._raw_tool_identity
+        if raw_identity in seen_raw_names:
+            continue
+        seen_raw_names.add(raw_identity)
+        namespace_identity = proxy._raw_namespace_identity
+        namespace = _callable_namespace_with_prefix(normalize_name_for_mcp(proxy._callable_namespace),
+            use_mcp_prefix and proxy._server_name not in non_prefixed_servers)
         namespaces.setdefault(namespace, set()).add(namespace_identity)
-        candidates.append((namespace, normalize_name_for_mcp(raw_name), namespace_identity, raw_identity, (server, raw_name)))
+        candidates.append((namespace, normalize_name_for_mcp(proxy._callable_name), namespace_identity, raw_identity))
 
     def suffix(identity: str) -> str:
         return "_" + hashlib.sha1(identity.encode("utf-8")).hexdigest()[:12]
 
-    resolved: list[tuple[str, str, str, tuple[str, str]]] = []
-    for namespace, tool_name, namespace_identity, raw_identity, identity in candidates:
+    resolved: list[tuple[str, str, str]] = []
+    for namespace, tool_name, namespace_identity, raw_identity in candidates:
         if len(namespaces[namespace]) > 1:
-            namespace += suffix(namespace_identity)
+            namespace = (namespace[:-2] + suffix(namespace_identity) + "__"
+                if namespace.endswith("__") else namespace + suffix(namespace_identity))
         tools.setdefault((namespace, tool_name), set()).add(raw_identity)
-        resolved.append((namespace, tool_name, raw_identity, identity))
+        resolved.append((namespace, tool_name, raw_identity))
 
-    names: dict[tuple[str, str], str] = {}
-    for namespace, tool_name, raw_identity, identity in sorted(resolved, key=lambda item: item[2]):
+    names: dict[str, str] = {}
+    source_used_names: set[str] = set()
+    for namespace, tool_name, raw_identity in sorted(resolved, key=lambda item: item[2]):
         if len(tools[(namespace, tool_name)]) > 1:
             tool_name += suffix(raw_identity)
         name = f"{namespace}__{tool_name}"
         allocated_namespace, allocated_tool_name = namespace, tool_name
         attempt = 0
-        while len(name) > 128 or name in used_names:
+        # tools.rs compares concatenated parts, reserving two bytes for the
+        # flat delimiter. Keep the existing native registry collision guard.
+        while len(name) > 128 or allocated_namespace + allocated_tool_name in source_used_names or name in used_names:
             hash_suffix = suffix(raw_identity if attempt == 0 else f"{raw_identity}\0{attempt}")
             room = 128 - len(namespace) - 2
             if room >= len(hash_suffix):
@@ -170,10 +181,11 @@ def _model_tool_names(
                 allocated_namespace, allocated_tool_name = namespace[:128 - len(hash_suffix) - 2], hash_suffix
             name = f"{allocated_namespace}__{allocated_tool_name}"
             attempt += 1
+        source_used_names.add(allocated_namespace + allocated_tool_name)
         used_names.add(name)
-        names[identity] = name
-        by_identity[identity].model_namespace = allocated_namespace
-        by_identity[identity].model_tool_name = allocated_tool_name
+        names[raw_identity] = name
+        by_identity[raw_identity].model_namespace = allocated_namespace
+        by_identity[raw_identity].model_tool_name = allocated_tool_name
     return names
 
 
@@ -236,9 +248,19 @@ class MCPToolProxy(BaseTool):
         self._agent_plugin_budget_hidden = False
         self._model_input_schema: dict[str, Any] | None = None
 
+        instructions = (self._server_contract[1]
+            if isinstance(self._server_contract, tuple) and len(self._server_contract) > 1
+            else getattr(self._static_client, "instructions", None))
+        model_info = tool_info_from_listed_tool(server_name, instructions, tool_def)
+        self._callable_namespace = model_info.callable_namespace
+        self._callable_name = model_info.callable_name
+        self._raw_namespace_identity = model_info.raw_namespace_identity(server_name)
+        self._raw_tool_identity = model_info.raw_tool_identity(server_name, tool_def.name)
+        self._model_tool_title = model_info.title
+        self._model_meta = model_info.meta
         sanitized_server = normalize_name_for_mcp(server_name)
-        self.model_namespace = f"mcp__{sanitized_server}" if use_mcp_prefix else sanitized_server
-        self.model_tool_name = normalize_name_for_mcp(tool_def.name)
+        self.model_namespace = _callable_namespace_with_prefix(normalize_name_for_mcp(self._callable_namespace), use_mcp_prefix)
+        self.model_tool_name = normalize_name_for_mcp(self._callable_name)
         self.name = f"{self.model_namespace}__{self.model_tool_name}"
         self.policy_aliases = (
             self.policy_identity,
@@ -252,37 +274,20 @@ class MCPToolProxy(BaseTool):
         self.description = tool_def.description
         # Map MCP annotations/_meta to local capability hints (Phase 3.2).
         ann = getattr(tool_def, "annotations", {}) or {}
-        meta = getattr(tool_def, "meta", {}) or {}
+        meta = model_info.meta
         from backend.mcp.app_ui import registered_app_declaration
 
         self.app_declaration = registered_app_declaration(meta)
-        raw_connector_id = meta.get("connector_id")
-        raw_connector_name = meta.get("connector_name")
-        raw_connector_description = meta.get("connector_description")
         raw_link_id = meta.get("link_id")
-        self._connector_id: str | None = (
-            raw_connector_id.strip() if isinstance(raw_connector_id, str) and raw_connector_id.strip() else None
-        )
-        self._connector_name: str | None = (
-            raw_connector_name.strip() if isinstance(raw_connector_name, str) and raw_connector_name.strip() else None
-        )
-        self._connector_description: str | None = (
-            raw_connector_description.strip()
-            if isinstance(raw_connector_description, str) and raw_connector_description.strip()
-            else None
-        )
+        self._connector_id = model_info.connector_id
+        self._connector_name = model_info.connector_name
+        self._connector_description = model_info.connector_description
         self._link_id: str | None = (
             raw_link_id.strip() if isinstance(raw_link_id, str) and raw_link_id.strip() else None
         )
         # rmcp_client.rs::tool_info_from_listed_tool: capture namespace metadata
         # with the same server contract/catalog as the admitted tool definition.
-        instructions = (self._server_contract[1]
-            if isinstance(self._server_contract, tuple) and len(self._server_contract) > 1
-            else getattr(self._static_client, "instructions", None))
-        has_connector_metadata = any(isinstance(value, str) for value in (
-            raw_connector_id, raw_connector_name, raw_connector_description))
-        namespace_description = (self._connector_description
-            if server_name == "codex_apps" and has_connector_metadata else instructions)
+        namespace_description = model_info.namespace_description
         # handlers/mcp.rs::effective_namespace_description caps Agent Plugins
         # before trimming, for both namespace exposure and search consumers.
         effective_description = str(namespace_description or "")
@@ -294,12 +299,8 @@ class MCPToolProxy(BaseTool):
             self.model_namespace_description = f"Tools for working with {self._connector_name}."
         # handlers/mcp.rs::create_tool_spec uses a UTF-8 character boundary.
         self.model_namespace_description = self.model_namespace_description.encode("utf-8")[:512 * 1024].decode("utf-8", errors="ignore")
-        properties = tool_def.input_schema.get("properties")
-        self.search_hint = " ".join(part for part in (
-            self.name, tool_def.name, server_name, self._connector_name or "", tool_def.title or "", tool_def.description,
-            namespace_search_description,
-            *sorted(properties if isinstance(properties, dict) else ()),
-        ) if part.strip())
+        self._namespace_search_description = namespace_search_description
+        self.search_hint = self._build_search_hint()
         # Keep the qualified protocol name for execution and policy matching,
         # while projecting MCP calls the same way Codex does in its activity UI.
         self.activity_kind = "mcpToolCall"
@@ -330,7 +331,7 @@ class MCPToolProxy(BaseTool):
             if stack is not None:
                 from backend.plugins.app_connectors import AppToolPolicyEvaluator
 
-                tool_title = ann.get("title") if isinstance(ann.get("title"), str) else getattr(tool_def, "title", None)
+                tool_title = self._model_tool_title
                 raw_link_id = meta.get("link_id") or meta.get("linkId")
                 link_id = raw_link_id.strip() if isinstance(raw_link_id, str) and raw_link_id.strip() else None
                 evaluator = AppToolPolicyEvaluator(stack)
@@ -369,6 +370,16 @@ class MCPToolProxy(BaseTool):
     @property
     def server_name(self) -> str:
         return self._server_name
+
+    def _build_search_hint(self) -> str:
+        properties = self._tool_def.input_schema.get("properties")
+        parts = [self.name, self.model_tool_name, self._tool_def.name, self._server_name]
+        parts.extend(part for part in (
+            (self._model_tool_title or "").strip(), self._tool_def.description.strip(), self._connector_name or "",
+            self._namespace_search_description,
+        ) if part)
+        parts.extend(sorted(properties if isinstance(properties, dict) else ()))
+        return " ".join(parts)
 
     @property
     def connector_name(self) -> str | None:
@@ -459,8 +470,8 @@ class MCPToolProxy(BaseTool):
             "allow_session_remember": self.session_approval_key() is not None,
             "allow_persistent_approval": self.session_approval_key() is not None and self.persistent_approval_target() is not None,
         }
-        if getattr(self._tool_def, "title", None):
-            snapshot["tool_title"] = str(self._tool_def.title)
+        if self._model_tool_title:
+            snapshot["tool_title"] = self._model_tool_title
         if getattr(self._tool_def, "description", None):
             snapshot["tool_description"] = str(self._tool_def.description)
         ann = getattr(self._tool_def, "annotations", None)
@@ -556,7 +567,7 @@ class MCPToolProxy(BaseTool):
 
     def to_runtime_metadata(self) -> dict[str, Any]:
         metadata = super().to_runtime_metadata()
-        metadata["title"] = self._tool_def.title
+        metadata["title"] = self._model_tool_title
         metadata["output_schema"] = copy.deepcopy(self._tool_def.output_schema)
         return metadata
 
@@ -598,7 +609,9 @@ class MCPToolProxy(BaseTool):
             return False
         current_tools = (get_all_tools() or {}).get(self._server_name, ())
         current = next(
-            (item for item in current_tools if str(getattr(item, "name", "")) == self._tool_def.name),
+            (item for item in current_tools
+             if tool_info_from_listed_tool(self._server_name, None, item).raw_tool_identity(self._server_name, item.name)
+             == self._raw_tool_identity),
             None,
         )
         if current is None:
@@ -614,6 +627,17 @@ class MCPToolProxy(BaseTool):
             "default_tools_approval_mode",
             None,
         ) or "auto"
+        if self._server_name == "codex_apps":
+            model_info = tool_info_from_listed_tool(self._server_name, None, current)
+            stack = getattr(self._manager, "_last_config_stack", None)
+            if model_info.connector_id and stack is not None:
+                from backend.plugins.app_connectors import AppToolPolicyEvaluator
+
+                explicit_approval, _is_managed = AppToolPolicyEvaluator(stack).resolve_explicit_approval(
+                    connector_id=model_info.connector_id, tool_name=current.name, tool_title=model_info.title,
+                    link_id=meta_string(model_info.meta, "link_id") or meta_string(model_info.meta, "linkId"))
+                if explicit_approval is not None:
+                    current_approval_mode = explicit_approval
         from backend.permissions.context import ToolExecutionContext
         # Persisting this exact approved request changes its own policy to
         # Approve before dispatch. Its bound receipt survives that edit; other
@@ -727,7 +751,8 @@ class MCPToolProxy(BaseTool):
         if self._from_cached_catalog:
             contract = self._manager.get_server_contract(self._server_name)
             current = next((tool for tool in self._manager.get_all_tools().get(self._server_name, ())
-                if tool.name == self._tool_def.name and _model_visible(tool)), None)
+                if tool_info_from_listed_tool(self._server_name, None, tool).raw_tool_identity(self._server_name, tool.name)
+                == self._raw_tool_identity and _model_visible(tool)), None)
             if current is None or contract is None or contract[0] != self._server_contract[0]:
                 raise ValueError(f"The advertised MCP tool '{self._server_name}/{self._tool_def.name}' is unavailable")
             prepared = MCPToolProxy(server_name=self._server_name, tool_def=current, client_or_manager=self._manager,
@@ -1105,12 +1130,10 @@ class MCPToolRegistry:
         proxies: list[MCPToolProxy] = []
         seen: set[str] = set()
         for tool_def in tools:
-            if not _model_visible(tool_def) or tool_def.name in seen:
+            if not _model_visible(tool_def):
                 continue
-            seen.add(tool_def.name)
             use_prefix_for_server = self._use_mcp_prefix and (
                 server_name not in self._non_prefixed_servers
-                and normalize_name_for_mcp(server_name) not in self._non_prefixed_servers
             )
             proxy = MCPToolProxy(
                 server_name=server_name,
@@ -1121,6 +1144,9 @@ class MCPToolRegistry:
                 prepare_call=self._prepare_call,
                 use_mcp_prefix=use_prefix_for_server,
             )
+            if proxy._raw_tool_identity in seen:
+                continue
+            seen.add(proxy._raw_tool_identity)
             schema = proxy.get_schema().parameters
             if schema.get("type", "object") != "object":
                 logger.warning("[MCPRegistry] Skipped %s: input schema must describe an object", proxy.name)
@@ -1143,7 +1169,7 @@ class MCPToolRegistry:
     def _publish_catalog(self, proxies: list[MCPToolProxy]) -> None:
         current_names = set(self._wire_name_owner)
         previous = {
-            (proxy._server_name, proxy._tool_def.name): proxy
+            proxy._raw_tool_identity: proxy
             for name in current_names
             if (proxy := self._tool_registry.get_tool(name)) is not None
         }
@@ -1158,12 +1184,12 @@ class MCPToolRegistry:
             non_prefixed_servers=self._non_prefixed_servers,
         )
         desired: dict[str, MCPToolProxy] = {}
-        by_identity = {(proxy._server_name, proxy._tool_def.name): proxy for proxy in proxies}
+        by_identity = {proxy._raw_tool_identity: proxy for proxy in proxies}
         agent_plugin_bytes = 0
         # names retains normalize_tools_for_model's raw-identity ordering.
         # append_mcp_tools processes non-Apps tools first, then Apps tools.
-        ordered = [identity for identity in names if identity[0] != "codex_apps"]
-        ordered.extend(identity for identity in names if identity[0] == "codex_apps")
+        ordered = [identity for identity in names if by_identity[identity]._server_name != "codex_apps"]
+        ordered.extend(identity for identity in names if by_identity[identity]._server_name == "codex_apps")
         for identity in ordered:
             proxy, name = by_identity[identity], names[identity]
             old = previous.get(identity)
@@ -1174,6 +1200,7 @@ class MCPToolRegistry:
                 name,
             )))
             proxy.name = name
+            proxy.search_hint = proxy._build_search_hint()
             proxy.policy_deny_aliases = deny_aliases
             proxy._agent_plugin_budget_hidden = False
             if proxy._agent_plugin:

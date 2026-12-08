@@ -34,7 +34,7 @@ from backend.tools.toolsets import SESSION_TOOLSET_POLICY_METADATA_KEY, ToolsetP
 pytest_plugins = ("backend.tests.test_agent_plugin_mcp_contract",)
 
 DESCRIPTION = "SOURCE_EXPOSURE_CHAIN"
-NAMESPACE = "mcp__plugin_namespace-contract_local_worker"
+NAMESPACE = "mcp__plugin_namespace_contract_local_worker"
 SIZES = {
     "a00_single_over": 8001,
     "a01_single_below": 7999,
