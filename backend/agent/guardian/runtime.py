@@ -260,11 +260,31 @@ class GuardianContextBuilder(ContextBuilder):
 
     async def start_turn(self, user_message: str, state) -> LLMMessage:
         self.ensure_followup_reminder()
+        self.ensure_node_repl_policy()
         messages = guardian_input_messages(self.pending_parts or (user_message,))
         for message in messages:
             self._history_store.append(message, raw_content=message.content)
         self.pending_parts = ()
         return messages[-1]
+
+    def ensure_node_repl_policy(self) -> None:
+        if not self.node_repl_policy:
+            return
+        from backend.llm.native_compaction import native_compaction_windows
+
+        for message in self._history_store.messages:
+            if message.role == "developer" and message.content == self.node_repl_policy:
+                return
+            items = [item for window in native_compaction_windows(message) for item in window["output"]]
+            items.extend(item for item in message.provider_items or () if isinstance(item, dict))
+            if any(item.get("type") == "message" and item.get("role") == "developer" and any(
+                part.get("type") == "input_text" and part.get("text") == self.node_repl_policy
+                for part in item.get("content", ()) if isinstance(part, dict)) for item in items):
+                return
+        message = LLMMessage(role="developer", content=self.node_repl_policy,
+            content_kind="guardian.node_repl_policy",
+            content_metadata={"provenance": {"type": "harness", "hook": False}})
+        self._history_store.append(message, raw_content=message.content)
 
     def admit_node_repl_evidence(self, *, boundary_input, history_start: int, history_end: int, capture_snapshot) -> None:
         # QueryEngine invokes its actual admission committer after the complete
@@ -279,10 +299,7 @@ class GuardianContextBuilder(ContextBuilder):
             self.pending_node_repl_evidence_admission = None
 
     def _render_prompt_messages(self, state, workspace_root=None, prompt_parts=None):
-        prefix = [LLMMessage(role="developer", content=self.policy)]
-        if self.node_repl_policy:
-            prefix.append(LLMMessage(role="developer", content=self.node_repl_policy))
-        return [*prefix, *self._history_store.messages]
+        return [LLMMessage(role="system", content=self.policy), *self._history_store.messages]
 
     async def build(self, user_message, state=None, *, allow_time_based_microcompact=True):
         if not isinstance(user_message, AgentState):

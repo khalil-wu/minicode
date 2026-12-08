@@ -132,8 +132,11 @@ def test_native_patch_executes_once_through_query_engine_and_replays_after_check
                 "The `apply_patch` tool can be used to edit files. This is a FREEFORM tool, so do not wrap the patch in JSON."
             )
             from backend.agent.codex_prompts import codex_model_instructions
-            assert first["instructions"].startswith(codex_model_instructions(adapter.model_id()))
-            assert "Fixture model guidance." not in first["instructions"]
+            assert "instructions" not in first
+            base = first["input"][0]
+            assert base["type"] == "message" and base["role"] == "developer" and base["id"].startswith("msg_")
+            assert base["content"][0]["text"].startswith(codex_model_instructions(adapter.model_id()))
+            assert "Fixture model guidance." not in base["content"][0]["text"]
             native = [item for item in second["input"] if item.get("type") == "custom_tool_call"]
             outputs = [item for item in second["input"] if item.get("type") == "custom_tool_call_output"]
             assert len(native) == len(outputs) == 1

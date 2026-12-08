@@ -127,9 +127,13 @@ async def test_real_memory_tool_lock_keeps_other_owner_context_and_cancel_respon
         assert "HALF_PUBLISHED_SENTINEL" not in wire and "PRIOR_OWNER_SUMMARY" not in wire
         assert any(message.role == "developer" and message.content_kind == "memories.instructions"
             and "COMPLETE_OWNER_SUMMARY" in message.content for message in messages)
-        # The actual adapter merges instruction roles into its instructions
-        # field on this provider route; the captured HTTP body is authoritative.
-        assert "COMPLETE_OWNER_SUMMARY" in captured[0]["body"]["instructions"]
+        # The native request preserves the memory producer's developer boundary.
+        body = captured[0]["body"]
+        assert "instructions" not in body
+        assert body["input"][0]["role"] == "developer" and body["input"][0]["id"].startswith("msg_")
+        assert any(item.get("role") == "developer" and any(part.get("type") == "input_text"
+            and "COMPLETE_OWNER_SUMMARY" in part["text"] for part in item.get("content", []))
+            for item in body["input"])
         (tmp_path / "observations.json").write_text(json.dumps({"entry": entry, "version": version.value,
             "timestamps": timestamps, "prompt": text, "spans": spans, "wire": captured}, default=str))
     finally:

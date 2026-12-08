@@ -548,7 +548,9 @@ async def test_w8rs1_14_post_turn_compaction_threshold_consumer_and_guards():
         requests.append(json.loads(request.content))
         events = [
             {"type": "response.output_item.done", "item": {"type": "compaction", "id": "cmp-pt", "encrypted_content": "opaque-pt"}},
-            {"type": "response.completed", "response": {"id": "resp-pt", "status": "completed", "usage": {"input_tokens": 90, "output_tokens": 10}}},
+            {"type": "response.completed", "response": {"id": "resp-pt", "status": "completed",
+                "output": [{"type": "compaction", "id": "cmp-pt", "encrypted_content": "opaque-pt"}],
+                "usage": {"input_tokens": 90, "output_tokens": 10}}},
         ]
         return httpx.Response(
             200,
@@ -580,6 +582,7 @@ async def test_w8rs1_14_post_turn_compaction_threshold_consumer_and_guards():
                     max_context_window=1000,
                     effective_context_window_percent=95,
                     auto_compact_token_limit=None,
+                    model_messages={},
                     extra={},
                 )
                 if token_budget:

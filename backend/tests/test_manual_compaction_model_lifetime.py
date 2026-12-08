@@ -193,7 +193,13 @@ def test_repeated_compaction_uses_the_current_model_and_rejects_foreign_native_o
         session.conversation_repo.update_model_selection(before.id, provider="openai", model="beta")
         await handle_context_compact(session, {"conversation_id": before.id})
         assert [payload["model"] for _path, payload in endpoint.requests] == ["alpha", "beta"]
-        assert endpoint.requests[1][1]["input"] == [{"type": "compaction", "encrypted_content": "retained-provider-window"}]
+        from backend.agent.codex_prompts import codex_collaboration_mode
+        assert endpoint.requests[1][1]["input"] == [
+            {"type": "message", "role": "developer", "content": [{"type": "input_text",
+                "text": codex_collaboration_mode("default")}], "internal_chat_message_metadata_passthrough": {
+                    "content_item_kinds": ["collaboration_mode.instructions"],
+                    "content_item_metadata": [{"provenance": {"type": "harness", "hook": False}}]}},
+            {"type": "compaction", "encrypted_content": "retained-provider-window"}]
         saved = session.conversation_repo.get_conversation(before.id)
         live = deepcopy(session.context_builder.export_snapshot())
         config = replace(session.config, llm=replace(session.config.llm, base_url=foreign.url))

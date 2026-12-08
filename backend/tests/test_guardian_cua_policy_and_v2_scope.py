@@ -295,7 +295,16 @@ async def test_guardian_injects_node_repl_policy_only_for_eligible_cua_reviews(
 
         assert len(http_requests) == repeat
         for body in http_requests:
-            instructions = body.get("instructions") or ""
+            assert "instructions" not in body
+            tools_prefix, base_prefix = body["input"][:2]
+            assert tools_prefix["type"] == "additional_tools" and tools_prefix["id"].startswith("at_")
+            assert tools_prefix["role"] == base_prefix["role"] == "developer"
+            assert base_prefix["type"] == "message" and base_prefix["id"].startswith("msg_")
+            assert "BASE_REVIEW_POLICY" in base_prefix["content"][0]["text"]
+            assert sum(item.get("id", "").startswith("msg_") for item in body["input"]) == 1
+            instructions = "\n\n".join(part["text"] for item in body["input"]
+                if item.get("role") == "developer" for part in item.get("content", [])
+                if part.get("type") == "input_text")
             assert "BASE_REVIEW_POLICY" in instructions
             assert forbidden_snippet not in instructions
             if expected_snippet is not None:

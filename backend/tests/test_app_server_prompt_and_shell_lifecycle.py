@@ -400,7 +400,11 @@ def test_model_instructions_file_reaches_real_responses_http_payload_and_respect
             assert completed["params"]["turn"]["status"] == "completed"
             assert len(captured_payloads) == 1
             first_payload = captured_payloads[0]
-            first_base = first_payload["instructions"].split("__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__")[0].strip()
+            assert "instructions" not in first_payload
+            base_item = first_payload["input"][0]
+            assert base_item["type"] == "message" and base_item["role"] == "developer"
+            assert base_item["id"].startswith("msg_")
+            first_base = base_item["content"][0]["text"].split("__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__")[0].strip()
             assert first_base == "CUSTOM_MODEL_INSTRUCTIONS_FILE_BODY"
             assert "CONFIG_DEV_LAYER_SENTINEL" in json.dumps(first_payload)
 
@@ -425,7 +429,10 @@ def test_model_instructions_file_reaches_real_responses_http_payload_and_respect
             completed2 = await rpc.wait_for_notification("turn/completed", after_index=before2)
             assert completed2["params"]["turn"]["status"] == "completed"
             assert len(captured_payloads) == 2
-            second_base = captured_payloads[1]["instructions"].split("__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__")[0].strip()
+            assert "instructions" not in captured_payloads[1]
+            second_item = captured_payloads[1]["input"][0]
+            assert second_item["role"] == "developer" and second_item["id"] != base_item["id"]
+            second_base = second_item["content"][0]["text"].split("__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__")[0].strip()
             assert second_base == "EXPLICIT_THREAD_BASE_OVERRIDE"
 
             # Pointing model_instructions_file to a nonexistent path fails thread/start loudly.

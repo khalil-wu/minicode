@@ -408,7 +408,7 @@ def test_private_reviewer_uses_existing_harness_schema_and_source_policy_without
             answer = await runtime.run(prompt, cancel_event=asyncio.Event(), parent_context=ctx, deadline=asyncio.get_running_loop().time() + 30)
             assert parse_guardian_assessment(answer).outcome == "allow"
             messages, tools, metadata = models[0].calls[0]
-            assert messages[0].role == "developer" and messages[0].content == policy
+            assert messages[0].role == "system" and messages[0].content == policy
             assert not any("You are Codex, an agent based" in message.content for message in messages)
             assert models[0].model_request_policy().final_output_json_schema == GUARDIAN_OUTPUT_SCHEMA
             assert models[0].model_request_policy().final_output_json_schema_strict is False

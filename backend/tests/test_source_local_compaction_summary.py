@@ -154,7 +154,11 @@ async def test_prompt_overflow_trimming_preserves_the_canonical_history_fallback
         builder.append_user("Current user constraints.")
         assert await builder.compact(phase="mid_turn") == " \nOriginal assistant before the trimmed prompt.\n "
         assert len(requests) == 2 and not errors
-        assert requests[0]["input"][0]["role"] == "assistant"
+        assert all("instructions" not in request for request in requests)
+        assert requests[0]["input"][0] == requests[1]["input"][0]
+        assert requests[0]["input"][0]["role"] == "developer"
+        assert requests[0]["input"][0]["content"] == [{"type": "input_text", "text": "Source base"}]
+        assert requests[0]["input"][1]["role"] == "assistant"
         assert all(item.get("role") != "assistant" for item in requests[1]["input"])
         assert capture_response_items.get() is False
 

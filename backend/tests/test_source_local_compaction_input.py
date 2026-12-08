@@ -110,7 +110,11 @@ def test_local_compaction_uses_normal_http_model_reasoning_cache_and_accounting(
             assert any(item.get("call_id") == "native-exec" for item in request["input"])
             assert request["input"][-1] == {"type": "message", "role": "user",
                 "content": [{"type": "input_text", "text": CODEX_SUMMARIZATION_PROMPT}]}
-            assert request["input"][0] == {"type": "message", "role": "user",
+            assert "instructions" not in request
+            base = request["input"][0]
+            assert base["role"] == "developer" and base["id"].startswith("msg_")
+            assert base["content"] == [{"type": "input_text", "text": "Source base"}]
+            assert request["input"][1] == {"type": "message", "role": "user",
                 "content": [{"type": "input_text", "text": "Current actual request"}]}
             assert (turn.usage.input_tokens, turn.usage.output_tokens) == (100, 10)
             [record] = turn.side_call_records

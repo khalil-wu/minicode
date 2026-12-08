@@ -367,7 +367,10 @@ async def test_responses_wire_keeps_inflight_effort_and_uses_new_model_next(tmp_
         monkeypatch.setattr("backend.llm.model_registry.create_session_llm", build)
         await execute(fixture, tmp_path)
         assert [(request["model"], request["reasoning"]["effort"]) for request in requests] == [("model-a", "low"), ("model-b", "high")]
-        assert requests[1]["instructions"].startswith(codex_model_instructions("model-b"))
-        assert "INSTRUCTION-model-b" not in requests[1]["instructions"]
+        assert all("instructions" not in request for request in requests)
+        base = requests[1]["input"][0]
+        assert base["role"] == "developer" and base["id"].startswith("msg_")
+        assert base["content"][0]["text"].startswith(codex_model_instructions("model-b"))
+        assert "INSTRUCTION-model-b" not in base["content"][0]["text"]
         assert original._settings.reasoning_effort == "low"
         assert fixture.inspector.observations == [("model-a", "model-a", "low", 96000)]

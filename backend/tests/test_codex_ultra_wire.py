@@ -48,7 +48,10 @@ async def test_real_error_contract_is_avoided_on_the_first_request_without_disab
             "type": "tool_search", "execution": "client", "description": "tool_search",
             "parameters": {"type": "object", "properties": {}},
         }]
-        assert codex_multi_agent_mode("gpt-6.1-sol", True) in body["instructions"]
+        assert "instructions" not in body
+        assert body["input"][0]["role"] == "developer" and body["input"][0]["id"].startswith("msg_")
+        assert any(item.get("role") == "developer" and item.get("content") == [{"type": "input_text",
+            "text": codex_multi_agent_mode("gpt-6.1-sol", True)}] for item in body["input"])
         event = {"type": "response.completed", "response": {"id": "ultra-wire-fixture", "status": "completed", "output": [
             {"type": "message", "id": "answer", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "OK", "annotations": []}]}]}}
         return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=("data: " + json.dumps(event) + "\n\ndata: [DONE]\n\n").encode())

@@ -92,7 +92,9 @@ def test_native_window_survives_repository_journal_checkpoint_and_next_wire_requ
             await restored.start_turn("Continue", AgentState(user_message="Continue"))
             events = [event async for event in adapter.stream_chat(await restored.build(AgentState(user_message="Continue")))]
             sent = endpoint.requests[-1][1]["input"]
-            assert sent[:len(endpoint.output)] == endpoint.output
+            assert sent[0]["role"] == "developer" and sent[0]["id"].startswith("msg_")
+            retained_at = next(i for i, item in enumerate(sent) if item.get("id") == endpoint.output[0]["id"])
+            assert sent[retained_at:retained_at + len(endpoint.output)] == endpoint.output
             final_content = sent[-1]["content"]
             if isinstance(final_content, list):
                 assert final_content[-1]["text"] == "Continue"
@@ -369,7 +371,9 @@ def test_query_engine_resumes_native_checkpoint_without_readmitting_the_user_or_
                 assert not state.tool_calls
                 assert not any(event.type == "tool_call" for event in events)
                 sent = next(body["input"] for url, body, _ in endpoint.requests if not url.endswith("/compact"))
-                assert sent[:len(endpoint.output)] == endpoint.output
+                assert sent[0]["role"] == "developer" and sent[0]["id"].startswith("msg_")
+                retained_at = next(i for i, item in enumerate(sent) if item.get("id") == endpoint.output[0]["id"])
+                assert sent[retained_at:retained_at + len(endpoint.output)] == endpoint.output
                 assert not any(item.get("role") == "user" and isinstance(item.get("content"), str) and item["content"].rstrip().endswith(original_request) for item in sent)
             finally:
                 await session.aclose()
