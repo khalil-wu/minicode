@@ -213,9 +213,9 @@ export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0 
         </div>
         <div className="settings-row">
           <div className="settings-row-copy">
-            <div className="settings-row-title">{locale === "en-US" ? "Bookmarks manager" : "书签管理"}</div>
+            <div className="settings-row-title">{locale === "en-US" ? "Bookmarks" : "书签"}</div>
             <div className="settings-row-description">
-              {locale === "en-US" ? "Add, edit, search, import, or export saved browser bookmarks." : "新增、编辑、搜索及导入导出已保存的浏览器书签。"}
+              {locale === "en-US" ? "View and manage saved pages and folders" : "查看和管理已保存的页面和文件夹"}
             </div>
           </div>
           <button

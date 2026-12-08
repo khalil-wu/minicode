@@ -1,0 +1,42 @@
+Source browser bookmark settings UI
+
+BrowserBookmarksSettings.tsx, BrowserBookmarkForms.tsx, BrowserBookmarkDrag.tsx
+and BrowserBookmarksSettings.css adapt the following installed Codex Desktop
+26.1201.41126 webview.asar components to MiniCode's existing React 18 settings
+host and authenticated desktop bookmark bridge:
+
+  webview/assets/async/140694.a3a96fcec0.js
+  SHA256 111af58b301d289832f4b1d59c1aa3413d9088d1e87e0d6035732b7cf22fee41
+  gPzM manager, pKMN editor/folder forms, nG68 drag/drop, gPgj messages.
+
+  webview/assets/async/135964.990e3d683e.js
+  SHA256 a6dfa4191b017678f718e5c30ada2acac553dd5afe2a6841239b40993d536e14
+  pWYp bookmark URLs, tree navigation and move destination validation.
+
+  webview/assets/async/766965.5c9c8179e0.js
+  SHA256 ce4c7c437d6a4e05a8b05d65f70cd1d4f220f1f0350e2a866dd2910e82382857
+  so0T drag portal, SMIv overlay z-index, wD9O local scale context,
+  tAMX drop animation and shared settings/form primitives.
+
+  webview/assets/async/549899.45b5b2c99f.js
+  SHA256 cb223664fe60c3a0f907d5e8c68ed2184d612837c203bbbaac21c7d77edb44e1
+  Browser settings Bookmarks entry label and description.
+
+Original English messages and decoded installed zh-CN messages are retained.
+Search and empty-folder SVG paths retain the source PDat and YZX1 artwork.
+The JSX is adapted from compiler-generated original modules, not a claim that
+these whole components are verbatim copies. Original excerpts have no inline
+license declaration. This notice records provenance; it grants no license.
+
+Host adapters: MiniCode settings navigation/URL parameters, existing
+ContextMenu and focus ownership, existing browser owner routing, desktop IPC,
+and dnd-kit 6.3.1. The settings Escape handler yields to the original dnd-kit
+sensor while dragging. The source wD9O component scale defaults to 1 on this
+surface; native webContents zoom applies to the document and portal together.
+
+Source primitive snapshots use the original component factories and original
+CSS in a dedicated owned Electron window. They are not interactions with the
+original application window. Full page/header geometry, every icon state,
+favicon history service and native focus/visibility event integration remain
+separate audit items. Evidence and nonzero pixel differences are retained in
+output/continue-parity-20261208-resume/bookmarks under the primary project.

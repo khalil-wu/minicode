@@ -20,6 +20,9 @@ const personalData = vi.hoisted(() => ({ listPasswords: vi.fn(async () => ({ ava
 const extensionsBridge = vi.hoisted(() => ({ current: null as null | Record<string, unknown> }));
 vi.mock("../desktop/runtime", () => ({ desktop: () => ({ pickDirectory, preferences: sidebarWidthHost, browserPersonalData: personalData, browserProfileImport: { listImportableBrowserProfiles: importProfiles, importBrowserProfile, isImportAllowed }, embeddedBrowser: { pageCommand: vi.fn(async () => ({ zoomFactor: 1 })), downloads: downloadList, downloadAction, onDownloadsChanged: (listener: (records: unknown[]) => void) => { downloadListeners.add(listener); return () => downloadListeners.delete(listener); }, ...(extensionsBridge.current ?? {}) } }), isDesktop: () => true,
   embeddedBrowserList: list, embeddedBrowserGetSettings: settings, embeddedBrowserSetSettings: update, browserHistorySearch: historySearch, browserHistoryRemove: historyRemove,
+  browserBookmarkLibraryGet: async () => null,
+  browserBookmarkLibraryAction: async () => ({ ok: false, reason: "storage-unavailable" }),
+  onDesktopBrowserBookmarkLibraryChanged: () => () => {},
   onEmbeddedBrowserEvent: () => () => {},
   onEmbeddedBrowserSettingsChanged: (listener: (settings: EmbeddedBrowserSettingsSnapshot) => void) => { settingsListeners.add(listener); return () => { settingsListeners.delete(listener); }; } }));
 vi.mock("../lib/browser-data", () => ({ clearBrowserData: clearData }));
