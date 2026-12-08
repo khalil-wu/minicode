@@ -95,6 +95,7 @@ export function defineMiniCodeMonacoTheme(monaco: { editor: { defineTheme: (name
       "editorWidget.background": color("--editor-widget"),
       "editorWidget.foreground": color("--editor-foreground"),
       "editorWidget.border": color("--editor-border"),
+      "widget.border": useCodeDefaults ? (isLight ? "#E5E5E5" : "#313131") : color("--editor-border"),
       "editorWidget.resizeBorder": optionalColor("--accent-primary", isLight ? "#005fb8" : "#0078d4"),
       "editorHoverWidget.background": color("--editor-widget"),
       "editorHoverWidget.foreground": color("--editor-foreground"),

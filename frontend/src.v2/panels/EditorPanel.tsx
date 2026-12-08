@@ -4578,6 +4578,8 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     return flattened;
   }, [documentSymbolsState]);
 
+  const statusPickerRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => statusPickerRequest.current?.abort(), [activeTab?.id, workingDirectory]);
   const statusCallbacksRef = useRef<{
     onGoToLine: () => void;
     onToggleEol: () => void;
@@ -4597,6 +4599,17 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     onGoToLine: () => runEditorAction("gotoLine"),
     onToggleEol: () => {
       if (!activeTab || activeTab.readOnly) return;
+      if (isCodeWorkbench) {
+        statusPickerRequest.current?.abort();
+        const controller = statusPickerRequest.current = new AbortController();
+        const targetId = activeTab.id;
+        void import("./nativeCodeEditorStatus").then(({ nativeCodeChangeEol }) =>
+          nativeCodeChangeEol(editorRef.current ?? undefined, isEn, controller.signal,
+            () => useAppStore.getState().editorTabs.some(tab => tab.id === targetId && !tab.readOnly)))
+          .catch(reason => { if (!controller.signal.aborted) pushToast(errorMessage(tr, reason), "error"); })
+          .finally(() => { if (statusPickerRequest.current === controller) statusPickerRequest.current = null; });
+        return;
+      }
       const nextEol: "LF" | "CRLF" = bufferFormat.eol === "LF" ? "CRLF" : "LF";
       const monaco = monacoRef.current;
       const model = (editorRef.current?.getModel?.() as import("monaco-editor").editor.ITextModel | null | undefined)

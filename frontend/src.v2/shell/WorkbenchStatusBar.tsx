@@ -178,7 +178,8 @@ export function WorkbenchStatusBar() {
               type="button"
               className="mc-workbench-statusbar-item"
               data-status-priority="3"
-              title={tr("行尾序列：点击切换为 {v0}", { v0: snapshot.eol === "LF" ? "CRLF" : "LF" })}
+              title={isEn ? "Select End of Line Sequence" : "选择行尾序列"}
+              aria-haspopup="listbox"
               onClick={snapshot.onToggleEol}
             >
               {snapshot.eol}

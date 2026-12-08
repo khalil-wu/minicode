@@ -859,12 +859,24 @@ button.mc-editor-status-cursor:focus-visible { outline: 1px solid var(--accent-p
 }
 
 /* Modern rounded Monaco embedded widgets scoped strictly to Code workbench. */
-.mc-editor-panel[data-workbench="code"] .monaco-editor :is(.find-widget, .suggest-widget, .monaco-hover, .parameter-hints-widget) {
+.mc-editor-panel[data-workbench="code"] .monaco-editor :is(.suggest-widget, .monaco-hover, .parameter-hints-widget) {
   border-radius: var(--mc-code-radius-overlay, 8px);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
 }
 .mc-editor-panel[data-workbench="code"] .monaco-editor .find-widget .monaco-inputbox {
   border-radius: var(--mc-code-radius-control, 4px);
+}
+/* Installed VS Code findWidget.css owns the widget border and focus outline.
+ * Keep the native shadow token and prevent the app's .input rules from adding
+ * a second focus ring to its textarea. See NOTICE.source-code-status. */
+.mc-editor-panel[data-workbench="code"] .monaco-editor .find-widget {
+  --vscode-shadow-lg: 0 0 12px rgba(0, 0, 0, 0.14);
+  --vscode-cornerRadius-large: 8px;
+}
+#root .mc-editor-panel[data-workbench="code"] .monaco-editor .find-widget .monaco-inputbox .input {
+  border-radius: 0;
+  box-shadow: none !important;
+  transition: none;
 }
 
 /* Editor-local portal menus & SelectMenu popovers (VS Code menu radii 8px/6px,

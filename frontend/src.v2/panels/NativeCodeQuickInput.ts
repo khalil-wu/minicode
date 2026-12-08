@@ -27,6 +27,12 @@ let instantiation: { createInstance<T>(constructor: new (...args: any[]) => T, .
 async function nativeService() {
   // Register the editor services before resolving native QuickInput dependencies.
   await import("./monacoRuntime");
+  // StandaloneCodeEditor replaces the process-wide hover factory with its
+  // scoped instantiation service. QuickInput's keybinding rows use the global
+  // lazy delegate, so restore the Workbench root owner before creating them.
+  // A closed single-file Diff must not leave the picker using a disposed scope.
+  const { bindNativeWorkbenchHoverDelegateFactory } = await import("./nativeMultiDiffInstantiation");
+  bindNativeWorkbenchHoverDelegateFactory();
   if (!service) {
     const host = document.createElement("div");
     host.className = "monaco-component mc-code-quick-input-host";

@@ -19,6 +19,7 @@ import { EditorActions, type EditorAction } from "./EditorActions";
 import type { WorkbenchPreferences } from "../lib/workbench-preferences";
 import type { NativeCodeEditorGroupsService } from "./nativeCodeEditorGroupsService";
 import { X, Circle, Pin } from "../lib/icons";
+import { pushToast } from "../overlays/ToastContainer";
 
 export function EditorGroupPane({ group, tabs, workspace, active, theme, fontSize, wordWrap, preferences, editorGroups, Editor, beforeMount, saveStatus, errorCount, warningCount, onChangeEncoding, renderSpecial, onSaveAll, onContextMenu, onActivate, onSelect, onKeep, onUnstick, onClose, onCloseGroup, onSplit, onChange, onSave, onBlurSave, onEditor, draggedTabId, dropIndex, onDragStart, onDragEnd, onDragOver, onDragLeave, onDrop, onRestoreTransferredState }: {
   group: EditorGroup; tabs: readonly EditorTab[]; workspace: string; active: boolean; theme: string; fontSize: number; wordWrap: boolean; preferences: WorkbenchPreferences;
@@ -43,6 +44,8 @@ export function EditorGroupPane({ group, tabs, workspace, active, theme, fontSiz
   const current = tabs.find(tab => tab.id === group.active) ?? input[0]?.tab;
   const special = current ? renderSpecial(current) : undefined;
   const editorRef = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null);
+  const statusPickerRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => statusPickerRequest.current?.abort(), [active, current?.id, workspace]);
   const states = useRef(new Map<string, Monaco.editor.ICodeEditorViewState | null>());
   const callbacks = useRef({ onActivate, onEditor, onBlurSave, onRestoreTransferredState, current, active }); callbacks.current = { onActivate, onEditor, onBlurSave, onRestoreTransferredState, current, active };
   const tabList = useRef<HTMLDivElement>(null);
@@ -65,8 +68,13 @@ export function EditorGroupPane({ group, tabs, workspace, active, theme, fontSiz
       indentLabel: preferences.insertSpaces ? tr("Spaces: {v0}", { v0: preferences.tabSize }) : tr("Tabs: {v0}", { v0: preferences.tabSize }),
       encoding: special === undefined ? editorEncodingLabel(current.encoding) : "", onChangeEncoding: special === undefined ? onChangeEncoding : undefined, eol: special === undefined ? current.content.includes("\r\n") ? "CRLF" : "LF" : "",
       onToggleEol: current.readOnly || special !== undefined ? undefined : () => {
-        const model = editorRef.current?.getModel();
-        if (model) model.pushEOL(model.getEOL() === "\r\n" ? 0 : 1);
+        statusPickerRequest.current?.abort();
+        const controller = statusPickerRequest.current = new AbortController();
+        void import("./nativeCodeEditorStatus").then(({ nativeCodeChangeEol }) =>
+          nativeCodeChangeEol(editorRef.current ?? undefined, isEn, controller.signal,
+            () => useAppStore.getState().editorTabs.some(tab => tab.id === current.id && !tab.readOnly)))
+          .catch(reason => { if (!controller.signal.aborted) pushToast(reason instanceof Error ? reason.message : String(reason), "error"); })
+          .finally(() => { if (statusPickerRequest.current === controller) statusPickerRequest.current = null; });
       },
       languageLabel: current.language ?? guessEditorLanguage(current.path), saveStatus, errorCount, warningCount,
       predictionLabel: "", predictionPending: false, predictionError: false,
