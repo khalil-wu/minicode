@@ -2341,31 +2341,7 @@ class ContextBuilder:
             )
             self._last_emitted_tool_runtime_context = current_tool_ctx
 
-        # 2. Collaboration mode delta (reconstructing baseline from reference_context_item on cold resume).
-        if self._prompt_config_flag("include_collaboration_mode_instructions", state, default=True):
-            current_collab = self._build_collaboration_mode_block(state)
-            if self._prefix_collaboration_mode is None and isinstance(ref, dict):
-                ref_collab = self._reference_collaboration_mode_block(ref)
-                if ref_collab is not None:
-                    self._prefix_collaboration_mode = ref_collab
-            prev_collab = (
-                self._last_emitted_collaboration_mode
-                if self._last_emitted_collaboration_mode is not None
-                else self._prefix_collaboration_mode
-            )
-            if prev_collab is not None and current_collab != prev_collab:
-                self._history_store.append(
-                    LLMMessage(
-                        role="developer",
-                        content=current_collab,
-                        content_kind="world_state.collaboration_mode",
-                        private_model_only=True,
-                    ),
-                    raw_content=current_collab,
-                )
-                self._last_emitted_collaboration_mode = current_collab
-
-        # 3. Permissions instructions delta (including cold-resume detection via reference_context_item).
+        # 2. Permissions instructions delta (including cold-resume detection via reference_context_item).
         current_perms = self._current_permissions_instructions(state)
         if current_perms is not None:
             prev_perms = (
@@ -2388,6 +2364,30 @@ class ContextBuilder:
                     raw_content=current_perms,
                 )
                 self._last_emitted_permissions_instructions = current_perms
+
+        # 3. Collaboration mode delta (reconstructing baseline from reference_context_item on cold resume).
+        if self._prompt_config_flag("include_collaboration_mode_instructions", state, default=True):
+            current_collab = self._build_collaboration_mode_block(state)
+            if self._prefix_collaboration_mode is None and isinstance(ref, dict):
+                ref_collab = self._reference_collaboration_mode_block(ref)
+                if ref_collab is not None:
+                    self._prefix_collaboration_mode = ref_collab
+            prev_collab = (
+                self._last_emitted_collaboration_mode
+                if self._last_emitted_collaboration_mode is not None
+                else self._prefix_collaboration_mode
+            )
+            if prev_collab is not None and current_collab != prev_collab:
+                self._history_store.append(
+                    LLMMessage(
+                        role="developer",
+                        content=current_collab,
+                        content_kind="world_state.collaboration_mode",
+                        private_model_only=True,
+                    ),
+                    raw_content=current_collab,
+                )
+                self._last_emitted_collaboration_mode = current_collab
 
     def _apps_turn_enabled(self) -> bool:
         context = self._tool_execution_context
