@@ -57,12 +57,12 @@
 .settings-center .settings-search-result:hover,
 .settings-center .settings-search-result:focus-visible,
 .settings-center .settings-search-result[data-highlighted] { background: var(--codex-background-secondary-soft-alpha) !important; }
-.settings-center .settings-search-result-detailed { height: auto; padding-block: 4px; }
+:root #root .settings-center-tab.settings-search-result-detailed { height: auto !important; padding-block: 5px !important; }
 .settings-search-result-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; }
 .settings-search-result-detailed .settings-search-result-copy { gap: 2px; padding-bottom: 2px; }
 .settings-search-result-detailed .settings-center-tab-label { line-height: 24px; }
 .settings-search-result-detailed .settings-center-tab-icon { height: 24px; align-self: flex-start; }
-.settings-search-result-panel { overflow: hidden; color: var(--text-muted); font-size: var(--text-xs); line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
+.settings-search-result-panel { overflow: hidden; color: var(--text-muted); font-size: calc(11px * var(--app-text-scale)); line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
 .settings-search-highlight { outline: 2px solid color-mix(in oklch, var(--accent-primary) 55%, transparent); outline-offset: 5px; border-radius: var(--radius-sm); }
 .scheduler-task-title { border: 0; padding: 0; background: transparent; color: var(--text-primary); font-weight: var(--fw-medium); font-size: var(--mc-font-body); text-align: left; }
 .scheduler-task-title:hover { color: var(--accent-primary); }
@@ -221,25 +221,25 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-center-main {
   letter-spacing: 0;
 }
 
-/* Codex 26.1201 settings sidebar rows: compact 25-26px height, 10px radius, 13px font, rgba(26,28,31,0.055) active fill */
+/* Native IpGD → sGhZ.jl: sidebar-navigation uses a 30px row and text-base; descriptions expand the row. */
 :root #root .settings-center-tab {
   width: 100%;
-  height: 25px !important;
-  min-height: 25px !important;
+  height: 30px !important;
+  min-height: 30px !important;
   display: flex;
   align-items: center;
   justify-content: flex-start;
   gap: 8px;
-  padding: 0 10px !important;
+  padding: 5px 8px !important;
   border: 0;
   border-radius: 10px !important;
   background: transparent;
   color: var(--text-primary);
   cursor: pointer;
   font: inherit;
-  font-size: calc(13px * var(--app-text-scale)) !important;
+  font-size: var(--text-base) !important;
   font-weight: var(--fw-regular);
-  line-height: 20px !important;
+  line-height: 1.5 !important;
   text-align: left;
 }
 
