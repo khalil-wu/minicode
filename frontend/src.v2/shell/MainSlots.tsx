@@ -12,7 +12,6 @@ import { workspaceRootsEqual } from "../lib/workspace-path";
 import { threadSummaryDisplayMode, threadSummarySurface } from "../chat/thread-summary-layout";
 import { openNewBrowserTab, returnToBrowserPage } from "../chat/openWebInBrowser";
 import { currentNewConversationOptions } from "../lib/new-conversation";
-import { HeaderGitActions } from "./HeaderGitActions";
 import { PanelSkeleton } from "./PanelSkeleton";
 import { ChunkErrorBoundary, SafeBoundary } from "./ChunkErrorBoundary";
 import { PanelErrorFallback } from "../components/PanelErrorFallback";
@@ -205,7 +204,6 @@ export const MainSlots = ({
     onClick={() => window.dispatchEvent(new Event("chat:request-search"))}
   ><Search size={16} /></button>;
   const taskActions = !home && <>
-    {appMode !== "code" && <HeaderGitActions />}
     <Suspense fallback={null}>
       <LazyLocalEnvironmentActions />
       <LazyChatActionsButton />

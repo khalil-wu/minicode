@@ -37,6 +37,7 @@ vi.mock("../panels/FileViewerPanel", () => ({
 import { useAppStore } from "../stores";
 import { setCodeMainChatVisible } from "./code-main-chat";
 import { MainSlots } from "./MainSlots";
+import { HeaderGitActions } from "./HeaderGitActions";
 import { SidebarLeft } from "./SidebarLeft";
 import { __resetOpenWebInBrowserForTests, subscribeBrowserRequests } from "../chat/openWebInBrowser";
 
@@ -933,7 +934,28 @@ it("FE-CODE-PRIMARY-CHAT-RIGHT-PANE: places main chat to the right of editor, pr
   }
 });
 
-it("UI13-02: exposes HeaderGitActions dropdown in cowork conversation header with Commit, Push, Create branch and PR actions", () => {
+it("keeps Git actions out of the main chat toolbar while retaining its summary entry", () => {
+  useAppStore.setState({ appMode: "cowork", conversationId: "source-header", workingDirectory: "/workspace/repo",
+    workspaceGit: { branch: "main", isWorktree: false, currentPath: "/workspace/repo" },
+    conversations: [{ id: "source-header", title: "Source header", updatedAt: "2026-12-08" }],
+    panelSlots: [{ id: "main-chat", kind: "chat", label: "Chat", focused: true }],
+  });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const view = render(<MainSlots mode="tabs" forceChat titlebarActions={host} />);
+  try {
+    expect(host.querySelector('[data-testid="header-git-actions-button"]')).toBeNull();
+    expect(screen.getByRole("button", { name: "切换摘要" }).closest(".mc-main-slots")).toBeNull();
+    expect(host.contains(screen.getByRole("button", { name: "切换摘要" }))).toBe(true);
+    view.rerender(<MainSlots mode="tabs" forceChat />);
+    expect(screen.queryByTestId("header-git-actions-button")).toBeNull();
+    expect(screen.getByRole("button", { name: "切换摘要" })).toBeTruthy();
+  } finally { view.unmount(); host.remove(); }
+});
+
+// Keep the existing Git operation assertions while retiring this component's
+// unsupported toolbar placement. Its consumer cleanup is a separate source audit.
+it("retains the existing Git action component contract independently of main toolbar placement", () => {
   useAppStore.setState({
     appMode: "cowork",
     conversationId: "conv-git",
@@ -942,7 +964,7 @@ it("UI13-02: exposes HeaderGitActions dropdown in cowork conversation header wit
     conversations: [{ id: "conv-git", title: "Git task", updatedAt: "2026-12-04" }],
     panelSlots: [{ id: "main-chat", kind: "chat", label: "Chat", focused: true }],
   });
-  const view = render(<MainSlots mode="tabs" forceChat />);
+  const view = render(<HeaderGitActions />);
   try {
     const trigger = screen.getByTestId("header-git-actions-button");
     expect(trigger.textContent).toContain("main");

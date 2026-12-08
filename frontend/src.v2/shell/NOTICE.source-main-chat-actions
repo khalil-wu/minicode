@@ -1,0 +1,25 @@
+Main chat action placement is based on the installed Codex Desktop
+26.1201.41126 (33981), read-only webview.asar source and the user's screenshot.
+
+webview/assets/async/436644.0a9febfab8.js::YPvA
+  Uses g7vY.u with surface="summary-panel" in the environment summary section.
+  Full chunk SHA-256: c3a1e3e58dbb1ff82cb1d7118d6343e02247e12f3f2515c93a693058b5feaeff
+
+webview/assets/async/836201.e401684983.js::Zc9y
+  Uses g7vY.u with surface="review-toolbar" for the review view's Git controls.
+  Full chunk SHA-256: 137e16fd809afbda78807479e70d4e8caae45de257b37555c31ad6608953b2ff
+
+g7vY.u / I / R
+  The summary trigger is a ghost-tertiary ellipsis IconButton or the supplied
+  summary row. The review surface owns its own actions. These source consumers
+  do not render MiniCode's independent branch-label/chevron Git menu in the main
+  chat titlebar. MainSlots previously added that extra HeaderGitActions mount.
+
+This change removes that unsupported placement. Existing summary-to-review,
+GitPanel/GitDelivery, Code branch actions and their backend consumers remain
+separately covered. HeaderGitActions and its existing operation assertions are
+retained pending the separate cleanup/consumer audit; it has no production mount.
+This scope does not assert complete summary/review menu or toolbar pixel parity.
+
+Source extracts/caller scan:
+output/continue-parity-20261208-full/ui/header-git-source/
