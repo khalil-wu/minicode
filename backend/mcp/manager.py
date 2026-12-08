@@ -3104,7 +3104,6 @@ class MCPServerManager:
             on_tools_changed=on_tools_changed,
             on_progress=self._dispatch_progress,
             on_server_notification=self._dispatch_server_notification,
-            tool_input_schema_max_bytes=config.tool_input_schema_max_bytes,
             workspace_root=self.workspace_root if config.environment_id == "local" else None,
             execution_binding=execution_binding, bearer_token_env_var=config.bearer_token_env_var,
             oauth_credential_name=config.oauth_credential_name(),
@@ -3551,6 +3550,7 @@ def _same_connection_config(left: MCPServerConfig, right: MCPServerConfig) -> bo
         startup_readiness=right.startup_readiness,
         startup_timeout_sec=right.startup_timeout_sec,
         tool_timeout_sec=right.tool_timeout_sec,
+        tool_input_schema_max_bytes=right.tool_input_schema_max_bytes,
     ), right)
 
 

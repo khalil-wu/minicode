@@ -97,7 +97,20 @@ execution contract and dispatch registration while direct exposure, deferred
 search, Code Mode and parallel support omit them. Catalog republication and
 server removal calculate the budget again without changing admitted owner forks.
 
-This does not establish parity for ordinary MCP explicit
-`tool_input_schema_max_bytes` configuration or Apps name/connector transforms.
+Ordinary MCP's admitted `tool_input_schema_max_bytes` overrides the shared
+5,000-byte best-effort model projection threshold. Discovery and execution
+validation keep their original schema; Agent Plugin conversion ignores this
+ordinary server setting. `tools/src/responses_api.rs` keeps the budget as skipped
+schema metadata, and `tools/src/code_mode.rs` uses the largest of the 16,000-byte
+default, Code Mode limit and ordinary MCP limit when rendering declarations.
+MiniCode carries this value inside its existing local namespace metadata;
+provider JSON and deferred HTTP search results omit it. Nested Code Mode search
+renders the admitted runtime definition with its retained budget, following
+`core/src/tools/handlers/tool_search.rs::search_code_mode`. Reconfiguration
+derives a new model projection while already-admitted owner forks keep theirs.
+The budget is publication metadata, excluded from the live connection identity
+in `codex-mcp/src/server.rs`; changing it keeps the existing stdio/HTTP client.
+
+This does not establish parity for Apps name/connector transforms.
 Source test vectors and actual stdio-to-provider request chains cover this port;
 a Rust differential run of the pinned implementation remains unperformed.

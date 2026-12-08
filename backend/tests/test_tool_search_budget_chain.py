@@ -16,6 +16,7 @@ from backend.llm.base import ToolCallEvent, StreamEventType
 from backend.llm.openai_adapter import OpenAIAdapter
 from backend.llm.responses_input import _responses_function_call_input_item, _responses_function_call_output_item
 from backend.mcp.client import MCPToolDef
+from backend.mcp.manager import MCPServerConfig, MCPServerManager
 from backend.mcp.registry import MCPToolProxy
 from backend.permissions.context import PermissionContext, ToolExecutionContext
 from backend.tools.base import ToolResult
@@ -29,9 +30,17 @@ async def search_history(tmp_path, monkeypatch, *, freeze_prefix=False, count=6)
     workspace = tmp_path / 'workspace'
     workspace.mkdir()
     registry = ToolRegistry()
+    # This fixture exercises history limits after a large schema has been
+    # admitted. The source ordinary MCP default is 5,000 bytes; explicitly
+    # configure the server's 40,000-byte projection threshold for this case.
+    manager = MCPServerManager(tmp_path / 'mcp-config.json', workspace_root=workspace, runtime_configs=())
+    await manager.register_config(MCPServerConfig('budget-fixture', command='unused-history-fixture',
+        tool_input_schema_max_bytes=40_000))
     tool = MCPToolProxy('budget-fixture', MCPToolDef('inspect_budget', 'Inspect budget records',
         input_schema={'type': 'object', 'properties': {'record': {'type': 'string', 'description': 's' * 37_000}},
-                      'required': ['record'], 'additionalProperties': False}, annotations={'readOnlyHint': True}), None)
+                      'required': ['record'], 'additionalProperties': False}, annotations={'readOnlyHint': True}),
+        None, manager=manager)
+    assert tool.model_schema().mcp_input_schema_max_bytes == 40_000
     registry.register(tool)
     search = ToolSearchTool(registry)
     registry.register(search)

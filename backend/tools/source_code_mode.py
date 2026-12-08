@@ -73,7 +73,9 @@ def render_tool_declaration(schema, *, input_schema_max_bytes=None, description=
     function = schema["function"]
     name = normalize_identifier(raw_tool_name(schema))
     freeform = schema.get("_minicode_freeform") is not None
-    input_type = "string" if freeform else render_json_schema_to_typescript(function.get("parameters"), max(16_000, input_schema_max_bytes or 0))
+    mcp_budget = (schema.get("_minicode_namespace") or {}).get("mcp_input_schema_max_bytes")
+    input_type = "string" if freeform else render_json_schema_to_typescript(function.get("parameters"),
+        max(16_000, input_schema_max_bytes or 0, mcp_budget or 0))
     output = schema.get("_minicode_output_schema")
     structured = _mcp_structured_schema(output)
     if structured is not None:

@@ -565,6 +565,9 @@ class ToolSchema:
     namespace_tool_name: str = ""
     # MCP owns an explicit (possibly empty) namespace description.
     namespace_description_fallback: bool = True
+    # tools/json_schema/types.rs keeps this ordinary MCP rendering budget out
+    # of JSON Schema and provider payloads.
+    mcp_input_schema_max_bytes: int | None = None
 
     @staticmethod
     def _supports_openai_strict(schema: Any) -> bool:
@@ -627,6 +630,8 @@ class ToolSchema:
             }
         if self.namespace and not self.namespace_description_fallback:
             tool["_minicode_namespace"]["description_fallback"] = False
+        if self.namespace and self.mcp_input_schema_max_bytes is not None:
+            tool["_minicode_namespace"]["mcp_input_schema_max_bytes"] = self.mcp_input_schema_max_bytes
         return tool
 
     def to_summary(self) -> str:
@@ -646,6 +651,7 @@ class ToolSchema:
             namespace_description=self.namespace_description,
             namespace_tool_name=self.namespace_tool_name,
             namespace_description_fallback=self.namespace_description_fallback,
+            mcp_input_schema_max_bytes=self.mcp_input_schema_max_bytes,
         )
 
 

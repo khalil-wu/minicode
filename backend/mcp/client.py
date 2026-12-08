@@ -233,37 +233,6 @@ def build_mcp_request_owner(
     return request_owner
 
 
-def _compact_tool_input_schema(schema: dict[str, Any], max_bytes: int) -> dict[str, Any]:
-    """Compact oversized MCP tool input schemas by stripping verbose metadata while keeping wire structure."""
-    try:
-        if len(json.dumps(schema, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) <= max_bytes:
-            return schema
-    except (TypeError, ValueError):
-        return schema
-
-    def _strip_verbose(node: Any, *, drop_descriptions: bool) -> Any:
-        if isinstance(node, list):
-            return [_strip_verbose(item, drop_descriptions=drop_descriptions) for item in node]
-        if not isinstance(node, dict):
-            return node
-        out: dict[str, Any] = {}
-        for k, v in node.items():
-            if k in {"$comment", "examples", "example"}:
-                continue
-            if drop_descriptions and k in {"description", "title"}:
-                continue
-            out[k] = _strip_verbose(v, drop_descriptions=drop_descriptions)
-        return out
-
-    pass1 = _strip_verbose(schema, drop_descriptions=False)
-    try:
-        if len(json.dumps(pass1, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) <= max_bytes:
-            return pass1
-    except (TypeError, ValueError):
-        return pass1
-    return _strip_verbose(pass1, drop_descriptions=True)
-
-
 def _sanitize_tool_schema_descriptions(schema: Any) -> None:
     """Project prose only; schema constraints and data literals are wire values."""
     if isinstance(schema, list):
@@ -1215,7 +1184,6 @@ class MCPClient:
         on_progress: Callable[[str, dict[str, Any]], Awaitable[None] | None] | None = None,
         on_server_notification: Callable[[str, str, dict[str, Any]], Awaitable[None] | None] | None = None,
         on_elicitation_abandoned: Callable[[dict[str, Any]], Awaitable[None] | None] | None = None,
-        tool_input_schema_max_bytes: int | None = None,
         startup_timeout: float | None = None,
         request_timeout: float | None = None,
         tool_timeout: float | None = None,
@@ -1285,14 +1253,6 @@ class MCPClient:
         self._on_progress = on_progress
         self._on_server_notification = on_server_notification
         self._on_elicitation_abandoned = on_elicitation_abandoned
-        self._tool_input_schema_max_bytes = (
-            int(tool_input_schema_max_bytes)
-            if isinstance(tool_input_schema_max_bytes, int)
-            and not isinstance(tool_input_schema_max_bytes, bool)
-            and tool_input_schema_max_bytes > 0
-            else None
-        )
-
         self._session: ClientSession | None = None
         self._lifecycle_task: asyncio.Task[None] | None = None
         self._close_event: asyncio.Event | None = None
@@ -2523,8 +2483,6 @@ class MCPClient:
             try:
                 input_schema = copy.deepcopy(raw_schema)
                 _sanitize_tool_schema_descriptions(input_schema)
-                if self._tool_input_schema_max_bytes is not None:
-                    input_schema = _compact_tool_input_schema(input_schema, self._tool_input_schema_max_bytes)
             except UnsafeUnicodeMetadataKey as exc:
                 raise ConnectionError(
                     f"MCP server '{self.server_name}' returned unsafe schema metadata for tool '{name}'"

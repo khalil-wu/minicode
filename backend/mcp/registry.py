@@ -21,6 +21,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from backend.mcp.codex_json_schema import (
+    DEFAULT_COMPACT_TOOL_SCHEMA_BYTES,
     MAX_AGENT_PLUGIN_MCP_SPEC_BYTES,
     MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES,
     ToolInputSchemaError,
@@ -227,6 +228,11 @@ class MCPToolProxy(BaseTool):
             else None
         )
         self._agent_plugin = bool(getattr(server_config, "agent_plugin", False))
+        # create_tool_spec uses the admitted ordinary server's budget only for
+        # its model projection. Agent Plugin conversion has its own limits.
+        self._mcp_input_schema_max_bytes = (
+            None if self._agent_plugin else getattr(server_config, "tool_input_schema_max_bytes", None)
+        )
         self._agent_plugin_budget_hidden = False
         self._model_input_schema: dict[str, Any] | None = None
 
@@ -534,7 +540,8 @@ class MCPToolProxy(BaseTool):
     def model_schema(self) -> ToolSchema:
         schema = self.get_schema()
         if self._model_input_schema is None:
-            self._model_input_schema = parse_tool_input_schema(schema.parameters)
+            self._model_input_schema = parse_tool_input_schema(schema.parameters,
+                max_bytes=self._mcp_input_schema_max_bytes or DEFAULT_COMPACT_TOOL_SCHEMA_BYTES)
         parameters = copy.deepcopy(self._model_input_schema)
         description = self.model_description()
         if self._agent_plugin:
@@ -544,7 +551,8 @@ class MCPToolProxy(BaseTool):
         return ToolSchema(name=self.name, description=description, parameters=parameters,
             output_schema=schema.output_schema, namespace=schema.namespace,
             namespace_description=schema.namespace_description, namespace_tool_name=schema.namespace_tool_name,
-            namespace_description_fallback=schema.namespace_description_fallback)
+            namespace_description_fallback=schema.namespace_description_fallback,
+            mcp_input_schema_max_bytes=self._mcp_input_schema_max_bytes)
 
     def to_runtime_metadata(self) -> dict[str, Any]:
         metadata = super().to_runtime_metadata()
