@@ -386,6 +386,7 @@ class ProviderAdapterSpec:
     supports_standalone_web_search: bool = False
     env_key: str = ""
     env_key_instructions: str = ""
+    provider_name: str | None = None
 
 
 @dataclass(frozen=True)

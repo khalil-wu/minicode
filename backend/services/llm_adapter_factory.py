@@ -529,6 +529,7 @@ def _build_registered_provider_adapter(spec: "ProviderAdapterSpec", *, network_p
             aws=spec.aws,
             command_auth=spec.command_auth,
             provider=spec.provider_id,
+            provider_name=spec.provider_name,
             base_url=spec.base_url,
             model=spec.model_id,
             small_fast_model=spec.small_fast_model or spec.model_id,

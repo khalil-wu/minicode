@@ -312,6 +312,8 @@ class ModelRuntime:
                 overrides = extract_model_provider_overrides(builtin_id, settings)
                 if not overrides:
                     continue
+                if "name" in overrides:
+                    definition["name"] = overrides["name"]
                 if "base_url" in overrides:
                     definition["base_url"] = overrides["base_url"]
                     definition["models"] = tuple(
@@ -496,14 +498,7 @@ class ModelRuntime:
         """
         self.assert_active()
         provider_id = model.provider
-        base = self._base_providers.get(provider_id, {})
-        configured = self._model_configs.get(provider_id, {})
-        extension = self._extension_providers.get(provider_id, {})
-        provider_name = (
-            _clean_text(extension.get("name"))
-            or _clean_text(configured.get("name"))
-            or _clean_text(base.get("name"))
-        )
+        provider_name = self._provider_name(provider_id)
         credential = self._stored_credential(provider_id)
         return (
             provider_name == "OpenAI"
@@ -515,6 +510,16 @@ class ModelRuntime:
                 "personalAccessToken",
             }
         )
+
+    def _provider_name(self, provider_id: str) -> str:
+        for entry in (
+            self._extension_providers.get(provider_id, {}),
+            self._model_configs.get(provider_id, {}),
+            self._base_providers.get(provider_id, {}),
+        ):
+            if isinstance(entry.get("name"), str):
+                return entry["name"]
+        return "OpenAI" if provider_id == "openai" else provider_id
 
     async def resolve_history_notes_backend_request(
         self, model: ModelDefinition,
@@ -3732,6 +3737,7 @@ class ModelRuntime:
         gcp_auth = self._gcp_auth() if clean_provider == "gcp" else None
         return ProviderAdapterSpec(
             provider_id=clean_provider,
+            provider_name=self._provider_name(clean_provider),
             request_auth=gcp_auth.request_auth if gcp_auth is not None else None,
             aws=self._provider_aws_config(clean_provider),
             command_auth=(

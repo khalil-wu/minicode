@@ -382,6 +382,8 @@ def extract_model_provider_overrides(
     remote_compaction = capabilities.get("remote_compaction") if isinstance(capabilities, Mapping) else None
 
     overrides: dict[str, Any] = {}
+    if isinstance(entry.get("name"), str):
+        overrides["name"] = entry["name"]
     raw_base_url = str(entry.get("base_url") or "").strip()
     if raw_base_url:
         overrides["base_url"] = raw_base_url
@@ -630,6 +632,7 @@ def get_configured_model_provider_settings(
     return {
         "provider": canonical_id,
         "provider_id": canonical_id,
+        "provider_name": merged["name"] if isinstance(merged.get("name"), str) else default_name,
         "display_name": display_name,
         "api_key": api_key,
         "has_api_key": has_api_key,
@@ -718,7 +721,7 @@ def configured_model_provider_definitions(
         if section is None:
             continue
         definition = _build_base_provider_definition(provider_id, section)
-        definition["name"] = section["display_name"]
+        definition["name"] = section["provider_name"]
         definition["query_params"] = dict(section["query_params"])
         definition["env_http_headers"] = dict(section["env_http_headers"])
         definition["request_max_retries"] = section["request_max_retries"]

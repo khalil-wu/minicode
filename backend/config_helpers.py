@@ -130,6 +130,14 @@ class LLMSettings:
     responses_api_metadata: tuple[tuple[str, str], ...] = ()
     # ModelProviderInfo's runtime-only opt-in; serialized settings never read it.
     include_internal_metadata: bool = False
+    # Configured ModelProviderInfo.name, independent of the provider ID and URL.
+    provider_name: str | None = None
+
+    def is_openai_provider(self) -> bool:
+        name = self.provider_name
+        if name is None:
+            name = "OpenAI" if self.provider == "openai" else self.provider
+        return name == "OpenAI"
 
 
 @dataclass(frozen=True)
@@ -3086,6 +3094,8 @@ def _apply_model_provider_overrides(
     if not overrides:
         return llm
     updates: dict[str, Any] = {}
+    if "name" in overrides:
+        updates["provider_name"] = overrides["name"]
     if "base_url" in overrides:
         updates["base_url"] = overrides["base_url"]
     if "wire_api" in overrides:
@@ -3194,6 +3204,7 @@ def _build_llm_settings_from_section(
         aws=section.get("aws"),
         command_auth=section.get("command_auth"),
         provider=provider_label,
+        provider_name=section.get("provider_name"),
         base_url=str(image_config["base_url"] if image_config else section["base_url"]),
         model=model_id,
         small_fast_model=str(section.get("small_fast_model") or ""),
