@@ -24,6 +24,8 @@ import { clampTextScale } from "../lib/text-scale";
 import { safeJsonParse } from "../lib/safe-parse";
 import { pushToast } from "../overlays/ToastContainer";
 import { cachedEditorDrafts, cachedEditorWorkspaceIndex, loadEditorDrafts, persistEditorDrafts, type EditorWorkspaceIndex } from "./editor-drafts";
+import { nativeTextFileWorkingCopies } from "./nativeTextFileWorkingCopies";
+import { editorTabHasChanges } from "../lib/editor-encoding";
 import { canClaimLegacyEditorDrafts, draftWindowOwnerId, windowDraftWorkspaceKey } from "./draft-window-owner";
 import { getContentBlocks, getThinkingFromMessage, getToolCallsFromMessage } from "../lib/content-blocks";
 import { cacheConversationTranscript } from "./conversation-transcript-cache";
@@ -533,6 +535,12 @@ export const dirtyEditorFiles = (
   const selectedKey = workspaceRoot === undefined ? undefined : editorWorkspaceKey(workspaceRoot);
   const workspaces = new Map([...editorWorkspaceBuffers].filter(([, cache]) => cache.ownerId === ownerId));
   workspaces.set(activeKey, { ownerId, workspace: editorWorkspaceKey(state.workingDirectory), tabs: state.editorTabs, activeTabPath: null, activeEditorPath: null });
+  for (const copy of nativeTextFileWorkingCopies.workingCopies(undefined, ownerId)) {
+    if (copy.isOpen || !copy.isDirty()) continue;
+    const key = editorWorkspaceBufferKey(copy.workspace), existing = workspaces.get(key);
+    if (existing?.tabs.some(tab => editorPathsEqual(tab.path, copy.tab.path, copy.workspace))) continue;
+    workspaces.set(key, { ownerId, workspace: editorWorkspaceKey(copy.workspace), tabs: [...existing?.tabs ?? [], copy.tab], activeTabPath: existing?.activeTabPath ?? null, activeEditorPath: existing?.activeEditorPath ?? null });
+  }
   return [...workspaces.values()].flatMap((workspace) => {
     const root = workspace.workspace;
     if (selectedKey !== undefined && root !== selectedKey) return [];
@@ -570,6 +578,7 @@ export const cacheClosedEditorTabsForWorkspace = (
 export const clearEditorWorkspaceBufferCacheForTests = () => {
   editorWorkspaceBuffers.clear();
   editorWorkspaceClosedTabs.clear();
+  nativeTextFileWorkingCopies.resetForTests();
 };
 
 const legacyEditorWorkspaceIndex = (workspace?: string | null, includeBrowserLegacy = false): EditorWorkspaceIndex | undefined => {
@@ -615,7 +624,8 @@ export const loadPersistedEditorTabs = (workspace?: string | null): EditorTab[] 
     if (!index) return [];
     const savedDrafts = cachedEditorDrafts(editorWorkspaceKey(workspace));
     const drafts = savedDrafts ? [...savedDrafts.values()] : legacyEditorDrafts(workspace);
-    return index.paths.map((path) => {
+    const paths = [...new Set([...index.paths, ...(index.workingCopyPaths ?? []).filter(path => !nativeTextFileWorkingCopies.get(workspace ?? "", path))])];
+    return paths.map((path) => {
       const metadata = index.metadata[path];
       const draft = drafts.find((entry) => editorPathsEqual(entry.path, metadata?.recoveryPath ?? path, workspace ?? ""));
       return { ...(draft ? { ...draft, path, loading: true, error: null, draftRestorePending: true, draftRestored: true } : blankEditorTab(path)),
@@ -635,12 +645,15 @@ export const persistEditorTabs = (tabs: EditorTab[], workspace?: string | null, 
   });
   const legacyIndex = legacyEditorWorkspaceIndex(workspace, true);
   const previous = cachedEditorWorkspaceIndex(editorWorkspaceKey(workspace)) ?? legacyIndex;
+  const retained = nativeTextFileWorkingCopies.workingCopies(workspace ?? "").filter(copy => !copy.isOpen && (copy.isDirty() || copy.pendingResolve))
+    .map(copy => copy.tab).filter(copy => !tabs.some(tab => editorPathsEqual(tab.path, copy.path, workspace ?? "")));
   const index: EditorWorkspaceIndex = { workspace: editorWorkspaceKey(workspace), paths,
+    workingCopyPaths: retained.filter(editorTabHasChanges).map(tab => normalizeEditorPath(tab.path, workspace ?? "")),
     metadata: Object.fromEntries(tabs.map(tab => [normalizeEditorPath(tab.path, workspace ?? ""), {
       pinned: tab.pinned, preview: tab.preview, lastActivated: tab.lastActivated, language: tab.language, recoveryPath: tab.recoveryPath,
     }])), activeTabPath: location ? location.activeTabPath : previous?.activeTabPath ?? null,
     activeEditorPath: location ? location.activeEditorPath : previous?.activeEditorPath ?? null };
-  persistEditorDrafts(editorWorkspaceKey(workspace), tabs.map(tab => ({ ...tab, path: normalizeEditorPath(tab.path, workspace ?? "") })),
+  persistEditorDrafts(editorWorkspaceKey(workspace), [...tabs, ...retained].map(tab => ({ ...tab, path: normalizeEditorPath(tab.path, workspace ?? "") })),
     legacyEditorDrafts(workspace, true), editorDraftsRecoveryKey(workspace, true), index, legacyIndex);
 };
 

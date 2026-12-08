@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "./index";
 import { cachedEditorDrafts, cachedEditorWorkspaceIndex, flushEditorDrafts, loadEditorDrafts, resetEditorDraftStorageForTests } from "./editor-drafts";
 import { cacheEditorStateForWorkspace, clearEditorWorkspaceBufferCacheForTests, dirtyEditorFiles, editorStateForWorkspace, loadEditorViewState, loadPersistedEditorTabs, persistEditorTabs, persistEditorViewState, restoreWorkspaceEditorDrafts } from "./shared-helpers";
+import { nativeTextFileWorkingCopies } from "./nativeTextFileWorkingCopies";
 
 const root = "C:/draft-storage";
 const key = root.toLowerCase();
@@ -22,6 +23,59 @@ const restart = async () => {
 };
 
 describe("durable editor drafts", () => {
+  it("backs up an independently owned dirty Code copy while the open input index is empty", async () => {
+    const tab = authoredTab();
+    useAppStore.setState({ editorTabs: [tab], activeTabPath: tab.path });
+    nativeTextFileWorkingCopies.observeOpenTabs(root, [tab]);
+    useAppStore.getState().closeEditorTab(tab.path);
+    await flushEditorDrafts();
+    expect(cachedEditorWorkspaceIndex(key)).toMatchObject({ paths: [], workingCopyPaths: [tab.path] });
+    expect(dirtyEditorFiles({ workingDirectory: root, editorTabs: [] })).toEqual([key + "/app.ts"]);
+    await restart();
+    await loadEditorDrafts(key, [], "unused");
+    expect(loadPersistedEditorTabs(root)).toEqual([expect.objectContaining({ path: tab.path, content: tab.content, original: "disk", draftRestorePending: true })]);
+  });
+
+  it("removes a closed native backup after its accepted save makes the copy clean", async () => {
+    const tab = authoredTab();
+    useAppStore.setState({ editorTabs: [tab], activeTabPath: tab.path });
+    nativeTextFileWorkingCopies.observeOpenTabs(root, [tab]);
+    useAppStore.getState().closeEditorTab(tab.path);
+    await flushEditorDrafts();
+    useAppStore.getState().markTabSaved(tab.path, tab.content, "accepted", undefined, root);
+    persistEditorTabs([], root);
+    await restart();
+    expect((await loadEditorDrafts(key, [], "unused")).size).toBe(0);
+    expect(loadPersistedEditorTabs(root)).toEqual([]);
+    expect(cachedEditorWorkspaceIndex(key)).toMatchObject({ paths: [], workingCopyPaths: [] });
+  });
+
+  it("isolates closed native backups from another window's same resource", async () => {
+    const primary = authoredTab("app.ts", "primary closed");
+    nativeTextFileWorkingCopies.observeOpenTabs(root, [primary]);
+    nativeTextFileWorkingCopies.detach(root, primary); persistEditorTabs([], root);
+    window.__MINICODE_RUNTIME__ = { windowOwnerId: "secondary-1" };
+    const secondary = authoredTab("app.ts", "secondary closed");
+    nativeTextFileWorkingCopies.observeOpenTabs(root, [secondary]);
+    nativeTextFileWorkingCopies.detach(root, secondary); persistEditorTabs([], root);
+    await restart();
+    expect((await loadEditorDrafts(key, [], "unused-secondary")).get("app.ts")?.content).toBe("secondary closed");
+    window.__MINICODE_RUNTIME__ = { windowOwnerId: "primary" };
+    expect((await loadEditorDrafts(key, [], "unused-primary")).get("app.ts")?.content).toBe("primary closed");
+  });
+
+  it("moves a closed Code working copy and its backup to the renamed resource", async () => {
+    const tab = authoredTab("src/app.ts", "closed renamed body");
+    useAppStore.setState({ editorTabs: [tab], activeTabPath: tab.path });
+    nativeTextFileWorkingCopies.observeOpenTabs(root, [tab]); useAppStore.getState().closeEditorTab(tab.path);
+    await flushEditorDrafts(); const copy = nativeTextFileWorkingCopies.get(root, tab.path)!;
+    useAppStore.getState().renameEditorPath("src", "renamed", root);
+    expect(nativeTextFileWorkingCopies.get(root, "src/app.ts")).toBeUndefined(); expect(nativeTextFileWorkingCopies.get(root, "renamed/app.ts")).toBe(copy);
+    expect(copy.tab.content).toBe("closed renamed body");
+    await restart(); const saved = await loadEditorDrafts(key, [], "unused");
+    expect([...saved.keys()]).toEqual(["renamed/app.ts"]); expect(cachedEditorWorkspaceIndex(key)).toMatchObject({ paths: [], workingCopyPaths: ["renamed/app.ts"] });
+  });
+
   it("cold reopens two windows' different buffers and selections for the same workspace and path", async () => {
     persistEditorTabs([authoredTab("app.ts", "primary content")], root, { activeTabPath: "app.ts", activeEditorPath: null });
     window.__MINICODE_RUNTIME__ = { windowOwnerId: "secondary-1" };

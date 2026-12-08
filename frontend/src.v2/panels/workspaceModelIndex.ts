@@ -9,6 +9,7 @@ import { retainsWorkspaceBufferEditModel } from "./applyWorkspaceBufferEdits";
 import { installWorkspaceBulkEditUndo } from "./workspaceBulkEditUndo";
 import { editorFileLimitReason } from "../lib/editor-file-policy";
 import { editorTabHasChanges } from "../lib/editor-encoding";
+import { nativeTextFileWorkingCopies } from "../stores/nativeTextFileWorkingCopies";
 
 export const isDependencyIndexPath = (path: string) => /(?:^|[/\\])node_modules(?:[/\\]|$)/i.test(path);
 export const isIndexedSource = (file: WorkspaceProjectIndexFile) => (file.kind === "source" || file.kind === "declaration") && !isDependencyIndexPath(file.path);
@@ -32,6 +33,7 @@ export class WorkspaceModelIndex {
   private subscription: () => void;
   private modelCreation: Monaco.IDisposable;
   private bulkUndo: Monaco.IDisposable;
+  private workingCopyChanges: Monaco.IDisposable;
 
   constructor(readonly monaco: typeof Monaco, readonly workspaceRoot: string, private readonly store = useAppStore) {
     this.lastTabs = store.getState().editorTabs;
@@ -41,6 +43,13 @@ export class WorkspaceModelIndex {
     for (const model of monaco.editor.getModels()) this.attachModel(model);
     this.subscription = store.subscribe((state) => {
       if (workspaceRootsEqual(state.workingDirectory, workspaceRoot) && state.editorTabs !== this.lastTabs) this.syncTabs(state.editorTabs);
+    });
+    this.workingCopyChanges = nativeTextFileWorkingCopies.onDidChange(copy => {
+      if (this.disposed || !workspaceRootsEqual(copy.workspace, workspaceRoot) || !this.eligibleTab(copy.tab)) return;
+      const key = this.key(this.uri(copy.tab.path)), previous = this.files.get(key);
+      if (previous && (previous.content !== copy.tab.original || previous.content_hash !== copy.tab.contentHash)) {
+        this.files.set(key, this.tabSnapshot(copy.tab)); this.publish();
+      }
     });
     this.bulkUndo = installWorkspaceBulkEditUndo(monaco, (uri) => {
       const file = this.files.get(this.key(uri));
@@ -91,6 +100,7 @@ export class WorkspaceModelIndex {
       this.models.delete(key);
     });
     this.models.set(key, { model, listener, disposal });
+    nativeTextFileWorkingCopies.get(this.workspaceRoot, file.path)?.attachModel(model);
   }
 
   private flushChanges(): void {
@@ -142,6 +152,7 @@ export class WorkspaceModelIndex {
       if (!this.eligibleTab(tab)) continue;
       const file = this.files.get(key);
       const owned = this.models.get(key);
+      if (nativeTextFileWorkingCopies.retainsModel(this.workspaceRoot, tab.path)) continue;
       if (!this.diskKeys.has(key)) {
         this.files.delete(key);
         owned?.model.dispose();
@@ -279,10 +290,15 @@ export class WorkspaceModelIndex {
     this.flushChanges();
     this.disposed = true;
     this.subscription();
+    this.workingCopyChanges.dispose();
     this.modelCreation.dispose();
     this.bulkUndo.dispose();
     for (const owned of this.models.values()) {
-      owned.listener.dispose(); owned.disposal.dispose(); owned.model.dispose();
+      owned.listener.dispose(); owned.disposal.dispose();
+      const path = normalizeEditorPath(owned.model.uri.fsPath, this.workspaceRoot);
+      const copy = nativeTextFileWorkingCopies.get(this.workspaceRoot, path);
+      if (copy && nativeTextFileWorkingCopies.retainsModel(this.workspaceRoot, path)) copy.attachModel(owned.model);
+      else owned.model.dispose();
     }
     this.models.clear();
     setWorkspaceTypeScriptFiles({ workspaceRoot: this.uri(".").toString(), sourceFileNames: [], readOnlyFileNames: [], caseSensitive: !isWindowsLikeWorkspacePath(this.workspaceRoot) }, []);

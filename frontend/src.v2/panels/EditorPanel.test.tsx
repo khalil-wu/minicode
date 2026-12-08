@@ -21,6 +21,7 @@ import { cancelInlinePrediction, hasNonEmptyEditorSelection, hasPendingInlinePre
 import { applyAppearanceColors, emptyAppearanceColors } from "../lib/appearance-colors";
 import { installAppThemeTokens } from "../../test/app-theme-tokens";
 import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
+import { nativeTextFileWorkingCopies } from "../stores/nativeTextFileWorkingCopies";
 // Preload the actual Markdown fixture with the module graph, outside hook and
 // user-action timers. Packaged lazy-load timing belongs to the renderer audit.
 import "./LiveMarkdownEditor";
@@ -55,6 +56,7 @@ vi.mock("./PdfAttachmentPreview", () => ({
 }));
 
 vi.hoisted(() => {
+  Object.defineProperty(globalThis, "CSS", { configurable: true, value: { escape: (value: string) => value.replace(/[^\w-]/g, character => `\\${character}`) } });
   Object.defineProperty(globalThis, "matchMedia", {
     configurable: true,
     writable: true,
@@ -4525,6 +4527,125 @@ describe("EditorPanel", () => {
       expect(useAppStore.getState().editorTabs.map(item => Boolean(item.pinned))).toEqual([true, true, false, false]);
       expect(useAppStore.getState().activeTabPath).toBe("a.ts");
       draftsPreserved();
+    });
+  });
+
+  describe("native Code text working-copy lifetime", () => {
+    const root = "/native-working-copy";
+    let previousPreferences: ReturnType<typeof useAppStore.getState>["workbenchPreferences"];
+    const a = (extra: Partial<EditorTab> = {}): EditorTab => ({ id: "native-a", path: "a.ts", content: "submitted edit", original: "disk", contentHash: "disk-hash", loading: false, recoveryPending: false, ...extra });
+    const b = (): EditorTab => ({ id: "native-b", path: "b.ts", content: "clean", original: "clean", contentHash: "b-hash", loading: false, recoveryPending: false });
+    const setup = async (autoSave: "off" | "afterDelay", tab = a()) => {
+      const { waitEditorDraftRecovery } = await import("../stores");
+      useAppStore.setState({ workingDirectory: root }); await waitEditorDraftRecovery();
+      previousPreferences = useAppStore.getState().workbenchPreferences;
+      useAppStore.setState({ appMode: "code", editorExplorerOpen: false, editorTabs: [tab, b()], activeTabPath: tab.path, activeEditorPath: tab.path,
+        workbenchPreferences: { ...previousPreferences, autoSave, autoSaveDelay: 1000, formatOnSave: false } });
+      render(<EditorPanel />); if (!tab.loading) await screen.findByTestId("monaco-editor");
+    };
+    afterEach(() => { if (previousPreferences) useAppStore.setState({ workbenchPreferences: previousPreferences }); });
+    const contextAction = (action: string) => {
+      fireEvent.contextMenu(screen.getByRole("tab", { name: "a.ts" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: action, exact: true }));
+    };
+
+    it("closes a short-autosave input without prompting and saves the independently owned dirty copy", async () => {
+      let finish!: (value: Awaited<ReturnType<typeof compareWriteWorkspaceFile>>) => void;
+      vi.mocked(compareWriteWorkspaceFile).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      await setup("afterDelay"); fireEvent.click(screen.getByRole("button", { name: "关闭 a.ts", exact: true }));
+      await waitFor(() => expect(useAppStore.getState().editorTabs.map(tab => tab.path)).toEqual(["b.ts"]));
+      const copy = nativeTextFileWorkingCopies.get(root, "a.ts")!;
+      expect(copy.tab.id).toBe("native-a"); expect(copy.isOpen).toBe(false); expect(copy.isDirty()).toBe(true);
+      expect(editorMocks.showChoice).not.toHaveBeenCalled();
+      await waitFor(() => expect(compareWriteWorkspaceFile).toHaveBeenCalledTimes(1), { timeout: 1800 });
+      expect(compareWriteWorkspaceFile).toHaveBeenCalledWith("a.ts", "disk-hash", "submitted edit", root, undefined);
+      await act(async () => finish({ ok: true, file: { path: "a.ts", content: "submitted edit", content_hash: "accepted" } }));
+      expect(nativeTextFileWorkingCopies.get(root, "a.ts")).toBeUndefined(); expect(useAppStore.getState().activeTabPath).toBe("b.ts");
+    });
+
+    it("reopens the same dirty copy inactive after a closed autosave fails", async () => {
+      vi.mocked(compareWriteWorkspaceFile).mockResolvedValueOnce({ ok: false, conflict: false, message: "write failed" });
+      await setup("afterDelay"); fireEvent.click(screen.getByRole("button", { name: "关闭 a.ts", exact: true }));
+      await waitFor(() => expect(useAppStore.getState().editorTabs.map(tab => tab.path)).toEqual(["b.ts"]));
+      await waitFor(() => expect(compareWriteWorkspaceFile).toHaveBeenCalledOnce(), { timeout: 1800 });
+      expect(useAppStore.getState().editorTabs).toHaveLength(1);
+      await waitFor(() => expect(useAppStore.getState().editorTabs.find(tab => tab.id === "native-a")).toMatchObject({ content: "submitted edit", original: "disk", preview: false }), { timeout: 1800 });
+      expect(useAppStore.getState().activeTabPath).toBe("b.ts"); expect(nativeTextFileWorkingCopies.get(root, "a.ts")?.hasState(5)).toBe(true);
+      expect(compareWriteWorkspaceFile).toHaveBeenCalledOnce();
+    });
+
+    it("keeps text authored after submission and rejoins the same copy when reopened", async () => {
+      let finish!: (value: Awaited<ReturnType<typeof compareWriteWorkspaceFile>>) => void;
+      vi.mocked(compareWriteWorkspaceFile).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      await setup("afterDelay"); fireEvent.click(screen.getByRole("button", { name: "关闭 a.ts", exact: true }));
+      await waitFor(() => expect(compareWriteWorkspaceFile).toHaveBeenCalledOnce(), { timeout: 1800 });
+      const copy = nativeTextFileWorkingCopies.get(root, "a.ts")!;
+      act(() => copy.update({ ...copy.tab, content: "newer closed edit" }));
+      await act(async () => finish({ ok: true, file: { path: "a.ts", content: "submitted edit", content_hash: "accepted" } }));
+      expect(copy.tab).toMatchObject({ content: "newer closed edit", original: "submitted edit", contentHash: "accepted" }); expect(copy.isDirty()).toBe(true);
+      act(() => useAppStore.getState().openEditorTab("a.ts", { activate: false }));
+      expect(useAppStore.getState().editorTabs.find(tab => tab.path === "a.ts")).toMatchObject({ id: "native-a", content: "newer closed edit", original: "submitted edit" });
+      expect(useAppStore.getState().activeTabPath).toBe("b.ts");
+    });
+
+    it("keeps a manually saving dirty input out of CloseSaved and prompts before CloseAll", async () => {
+      let finish!: (value: Awaited<ReturnType<typeof compareWriteWorkspaceFile>>) => void;
+      vi.mocked(compareWriteWorkspaceFile).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      editorMocks.showChoice.mockResolvedValue(null); await setup("off");
+      act(() => window.dispatchEvent(new Event("editor:save")));
+      expect(nativeTextFileWorkingCopies.get(root, "a.ts")?.hasState(2)).toBe(true);
+      expect(nativeTextFileWorkingCopies.get(root, "a.ts")?.isSaving()).toBe(false);
+      contextAction("关闭已保存标签");
+      await waitFor(() => expect(useAppStore.getState().editorTabs.map(tab => tab.path)).toEqual(["a.ts"]));
+      expect(editorMocks.showChoice).not.toHaveBeenCalled(); contextAction("关闭所有标签页");
+      await waitFor(() => expect(editorMocks.showChoice).toHaveBeenCalledOnce());
+      expect(useAppStore.getState().editorTabs[0].id).toBe("native-a");
+      await act(async () => finish({ ok: true, file: { path: "a.ts", content: "submitted edit", content_hash: "accepted" } }));
+    });
+
+    it("uses native short-autosave eligibility from the actual CloseSaved tab menu", async () => {
+      vi.mocked(compareWriteWorkspaceFile).mockImplementation(async (path, _hash, content) => ({ ok: true, file: { path, content, content_hash: "accepted" } }));
+      await setup("afterDelay"); contextAction("关闭已保存标签");
+      await waitFor(() => expect(useAppStore.getState().editorTabs).toEqual([]));
+      expect(editorMocks.showChoice).not.toHaveBeenCalled();
+      await waitFor(() => expect(compareWriteWorkspaceFile).toHaveBeenCalledOnce(), { timeout: 1800 });
+    });
+
+    it("registers shared native close commands for a plain Code editor before any MultiDiff title opens", async () => {
+      await setup("off");
+      const { CommandsRegistry, ICommandService } = await import("monaco-editor/platform/commands/common/commands.js");
+      const { StandaloneServices } = await import("monaco-editor/editor/standalone/browser/standaloneServices.js");
+      await waitFor(() => expect(CommandsRegistry.getCommand("workbench.action.closeUnmodifiedEditors")).toBeTruthy());
+      await act(async () => { await StandaloneServices.get(ICommandService).executeCommand("workbench.action.closeUnmodifiedEditors"); });
+      expect(useAppStore.getState().editorTabs.map(tab => tab.path)).toEqual(["a.ts"]);
+      editorMocks.showChoice.mockResolvedValue(null);
+      await act(async () => { await StandaloneServices.get(ICommandService).executeCommand("workbench.action.closeEditorsInGroup"); });
+      expect(editorMocks.showChoice).toHaveBeenCalledOnce(); expect(useAppStore.getState().editorTabs[0].id).toBe("native-a");
+    });
+
+    it("confirms the entire Code context CloseAll transaction before mutating any input", async () => {
+      editorMocks.showChoice.mockResolvedValueOnce(false).mockResolvedValueOnce(null);
+      await setup("off"); act(() => useAppStore.getState().updateTabContent("b.ts", "b dirty")); contextAction("关闭所有标签页");
+      await waitFor(() => expect(editorMocks.showChoice).toHaveBeenCalledTimes(2));
+      expect(useAppStore.getState().editorTabs.map(tab => tab.path)).toEqual(["a.ts", "b.ts"]);
+      expect(useAppStore.getState().editorTabs[0].content).toBe("disk"); expect(useAppStore.getState().editorTabs[1].content).toBe("b dirty");
+      expect(compareWriteWorkspaceFile).not.toHaveBeenCalled();
+    });
+
+    it("joins the pending disk resolve while a closed input is reopened with the same identity", async () => {
+      let finish!: (value: Awaited<ReturnType<typeof readWorkspaceFile>>) => void;
+      vi.mocked(readWorkspaceFile).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      await setup("off", a({ content: "", original: "", contentHash: undefined, loading: true }));
+      await waitFor(() => expect(readWorkspaceFile).toHaveBeenCalledOnce());
+      const copy = nativeTextFileWorkingCopies.get(root, "a.ts")!; expect(copy.pendingResolve).toBeInstanceOf(Promise);
+      fireEvent.click(screen.getByRole("button", { name: "关闭 a.ts", exact: true }));
+      await waitFor(() => expect(useAppStore.getState().editorTabs).toHaveLength(1)); expect(copy.isDisposed()).toBe(false);
+      act(() => useAppStore.getState().openEditorTab("a.ts", { activate: false }));
+      expect(useAppStore.getState().editorTabs.find(tab => tab.path === "a.ts")?.id).toBe("native-a");
+      await act(async () => finish({ path: "a.ts", content: "resolved disk", content_hash: "resolved" }));
+      expect(readWorkspaceFile).toHaveBeenCalledOnce(); expect(copy.pendingResolve).toBeUndefined();
+      expect(useAppStore.getState().editorTabs.find(tab => tab.path === "a.ts")).toMatchObject({ id: "native-a", loading: false, content: "resolved disk", original: "resolved disk", contentHash: "resolved" });
+      expect(useAppStore.getState().activeTabPath).toBe("b.ts");
     });
   });
 

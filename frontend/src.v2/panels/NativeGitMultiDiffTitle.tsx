@@ -53,7 +53,27 @@ let FilesToggleMenu: InstanceType<typeof MenuId> | undefined;
 let DiffViewMenu: InstanceType<typeof MenuId> | undefined;
 let actionLocale = "";
 let actionDisposables: Array<{ dispose(): void }> = [];
+let groupCloseLocale = "";
+let groupCloseDisposables: Array<{ dispose(): void }> = [];
+// Editor-group close commands are common workbench contributions. Register
+// them before any editor opens a MultiDiff title.
+export function registerNativeEditorGroupCloseActions(locale: string) {
+  if (groupCloseLocale === locale) return;
+  groupCloseDisposables.forEach(disposable => disposable.dispose()); groupCloseDisposables = []; groupCloseLocale = locale;
+  const en = locale === "en-US", title = (english: string, chinese: string) => ({ value: en ? english : chinese, original: english });
+  const active = ContextKeyExpr.equals("activeEditor", "multiDiffEditor");
+  groupCloseDisposables.push(registerAction2(class extends Action2 {
+    constructor() { super({ id: "workbench.action.closeEditorsInGroup", title: title("Close All", "全部关闭"), menu: { id: MenuId.EditorTitle, group: "5_close", order: 10, when: active }, keybinding: { primary: 2089 | (53 << 16), weight: 200 } }); }
+    run(accessor: any, ...args: unknown[]) { const context = nativeEditorCommandContext(args, accessor.get(nativeCodeEditorGroupsServiceId)); return Promise.all(context.groupedEditors.map(({ group }) => group.closeAllEditors({ excludeSticky: true }))); }
+  }));
+  groupCloseDisposables.push(registerAction2(class extends Action2 {
+    constructor() { super({ id: "workbench.action.closeUnmodifiedEditors", title: title("Close Saved", "关闭已保存的编辑器"), menu: { id: MenuId.EditorTitle, group: "5_close", order: 20, when: active }, keybinding: { primary: 2089 | (51 << 16), weight: 200 } }); }
+    run(accessor: any, ...args: unknown[]) { const context = nativeEditorCommandContext(args, accessor.get(nativeCodeEditorGroupsServiceId)); return Promise.all(context.groupedEditors.map(({ group }) => group.closeEditors({ savedOnly: true, excludeSticky: true }, { preserveFocus: context.preserveFocus }))); }
+  }));
+  StandaloneServices.get<{ updateResolver(): void }>(IKeybindingService).updateResolver();
+}
 export function registerNativeMultiDiffActions(locale: string) {
+  registerNativeEditorGroupCloseActions(locale);
   if (actionLocale === locale) return;
   actionDisposables.forEach(disposable => disposable.dispose()); actionDisposables = []; actionLocale = locale;
   FilesToggleMenu ??= new MenuId("MultiDiffEditorFileListToggle");
@@ -72,14 +92,6 @@ export function registerNativeMultiDiffActions(locale: string) {
   actionDisposables.push(registerAction2(class extends Action2 {
     constructor() { super({ id: "workbench.action.showEditorsInGroup", title: title("Show Opened Editors", "显示已打开的编辑器"), menu: { id: MenuId.EditorTitle, group: "3_open", order: 10, when: active } }); }
     async run(accessor: any, ...args: unknown[]) { const groups = accessor.get(nativeCodeEditorGroupsServiceId) as NativeCodeEditorGroupsService; const group = nativeEditorCommandContext(args, groups).groupedEditors[0]?.group; if (group) groups.activateGroup(group); await nativeCodeEditorsQuickAccess(groups); }
-  }));
-  actionDisposables.push(registerAction2(class extends Action2 {
-    constructor() { super({ id: "workbench.action.closeEditorsInGroup", title: title("Close All", "全部关闭"), menu: { id: MenuId.EditorTitle, group: "5_close", order: 10, when: active }, keybinding: { primary: 2089 | (53 << 16), weight: 200 } }); }
-    run(accessor: any, ...args: unknown[]) { const context = nativeEditorCommandContext(args, accessor.get(nativeCodeEditorGroupsServiceId)); return Promise.all(context.groupedEditors.map(({ group }) => group.closeAllEditors({ excludeSticky: true }))); }
-  }));
-  actionDisposables.push(registerAction2(class extends Action2 {
-    constructor() { super({ id: "workbench.action.closeUnmodifiedEditors", title: title("Close Saved", "关闭已保存的编辑器"), menu: { id: MenuId.EditorTitle, group: "5_close", order: 20, when: active }, keybinding: { primary: 2089 | (51 << 16), weight: 200 } }); }
-    run(accessor: any, ...args: unknown[]) { const context = nativeEditorCommandContext(args, accessor.get(nativeCodeEditorGroupsServiceId)); return Promise.all(context.groupedEditors.map(({ group }) => group.closeEditors({ savedOnly: true, excludeSticky: true }, { preserveFocus: context.preserveFocus }))); }
   }));
   actionDisposables.push(registerAction2(class extends Action2 {
     constructor() { super({ id: "workbench.action.toggleKeepEditors", title: title("Enable Preview Editors", "启用预览编辑器"), toggled: ContextKeyExpr.has("config.workbench.editor.enablePreview"), menu: { id: MenuId.EditorTitle, group: "7_settings", order: 10, when: active } }); }

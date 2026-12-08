@@ -30,6 +30,7 @@ import { applyWorkbenchPreferences, migrateWorkbenchPreferences, persistedWorkbe
 import { translateApp } from "../i18n";
 import { dismissToast, pushToast } from "../overlays/ToastContainer";
 import { editorEncodingId, editorTabHasChanges } from "../lib/editor-encoding";
+import { nativeTextFileWorkingCopies } from "./nativeTextFileWorkingCopies";
 
 const MAX_CLOSED_EDITOR_TABS = 20;
 
@@ -199,6 +200,13 @@ export const createEditorSlice: StateCreator<AppStore, [], [], EditorSlice> = (s
           activeEditorPath: existing?.path ?? normalizedPath,
           activeEditorOpenRequestId: null,
         } : {};
+        const retained = !existing && nativeTextFileWorkingCopies.get(s.workingDirectory, normalizedPath);
+        if (retained) {
+          const tab = { ...retained.tab, ...(workspaceOwner ? { workspaceOwner } : {}), preview: false, lastActivated: activate ? Date.now() : retained.tab.lastActivated };
+          retained.isOpen = true; retained.update(tab);
+          const editorTabs = [...s.editorTabs, tab]; persistEditorTabs(editorTabs, s.workingDirectory);
+          return { editorTabs, closedEditorTabs, ...selection };
+        }
         if (existing) {
           const hasUnsavedEdits = editorTabHasChanges(existing)
             || Boolean(existing.draftRestored)
@@ -274,6 +282,8 @@ export const createEditorSlice: StateCreator<AppStore, [], [], EditorSlice> = (s
         const idx = s.editorTabs.findIndex((t) => editorPathsEqual(t.path, normalizedPath, s.workingDirectory));
         if (idx === -1) return {};
         const targetPath = s.editorTabs[idx].path;
+        const closing = s.editorTabs[idx];
+        if (nativeTextFileWorkingCopies.get(s.workingDirectory, closing.path)?.tab.id === closing.id) nativeTextFileWorkingCopies.detach(s.workingDirectory, closing);
         const closedEditorTabs = pushClosedEditorTabs(s.closedEditorTabs, [targetPath], s.workingDirectory);
         cacheClosedEditorTabsForWorkspace(s.workingDirectory, closedEditorTabs);
         const editorOpenRequests = s.editorOpenRequests.filter((request) => !editorPathsEqual(request.path, targetPath, s.workingDirectory));
@@ -378,7 +388,7 @@ export const createEditorSlice: StateCreator<AppStore, [], [], EditorSlice> = (s
           : value;
       };
       updateWorkspace(workspaceRoot, (state) => {
-        const editorTabs = state.editorTabs.map((tab) => {
+        const renamedTab = (tab: EditorTab): EditorTab => {
           const normalizedOld = normalizeEditorPath(tab.path, workspaceRoot);
           const nextPath = renamedPath(tab.path);
           if (nextPath === tab.path) return tab;
@@ -397,7 +407,12 @@ export const createEditorSlice: StateCreator<AppStore, [], [], EditorSlice> = (s
             workspaceOwner,
             recoveryPath: tab.recoveryPending ? tab.recoveryPath ?? tab.path : undefined,
           };
-        });
+        };
+        const editorTabs = state.editorTabs.map(renamedTab);
+        for (const copy of nativeTextFileWorkingCopies.workingCopies(workspaceRoot)) {
+          const renamed = editorTabs.find(tab => tab.id === copy.tab.id) ?? renamedTab(copy.tab);
+          if (renamed !== copy.tab) nativeTextFileWorkingCopies.moveResource(copy, renamed);
+        }
         const closedEditorTabs = state.closedEditorTabs.map(renamedPath);
         if (workspaceRootsEqual(workspaceRoot, get().workingDirectory)) {
           cacheClosedEditorTabsForWorkspace(workspaceRoot, closedEditorTabs);
@@ -457,6 +472,9 @@ export const createEditorSlice: StateCreator<AppStore, [], [], EditorSlice> = (s
           const existing = editorTabs.find((tab) => editorPathsEqual(tab.path, path, workspaceRoot));
           if (existing) {
             editorTabs = editorTabs.map((tab) => tab === existing ? { ...tab, content: change.content, recoveryPending: false, preview: change.content !== tab.original ? false : tab.preview, draftRestored: tab.draftRestored && change.content !== tab.original } : tab);
+          } else if (nativeTextFileWorkingCopies.get(workspaceRoot, path)) {
+            const copy = nativeTextFileWorkingCopies.get(workspaceRoot, path)!;
+            copy.update({ ...copy.tab, content: change.content, recoveryPending: false });
           } else if (change.content !== change.original) {
             editorTabs = [...editorTabs, {
               id: uniqueMessageId("editor"), path, content: change.content, original: change.original,
@@ -473,7 +491,7 @@ export const createEditorSlice: StateCreator<AppStore, [], [], EditorSlice> = (s
       let syncedUpdate: { workspaceRoot: string; path: string; original: string; contentHash?: string; sizeBytes?: number } | null = null;
       set((s) => {
         const normalizedPath = normalizeEditorPath(path, s.workingDirectory);
-        const loadedTabs = s.editorTabs.map((t) => {
+        const loadedRecord = (t: EditorTab): EditorTab => {
           if (!editorPathsEqual(t.path, normalizedPath, s.workingDirectory)) return t;
           const diskChanged = t.byteHash && meta?.byteHash
             ? t.byteHash !== meta.byteHash
@@ -503,7 +521,10 @@ export const createEditorSlice: StateCreator<AppStore, [], [], EditorSlice> = (s
                 draftRestorePending: false,
                 draftRestored: Boolean(t.draftRestorePending || (preserveBuffer && t.draftRestored)),
               };
-        });
+        };
+        const copy = nativeTextFileWorkingCopies.get(s.workingDirectory, normalizedPath);
+        if (copy) copy.update(loadedRecord(copy.tab));
+        const loadedTabs = s.editorTabs.map(loadedRecord);
         const updatedTab = loadedTabs.find((t) => editorPathsEqual(t.path, normalizedPath, s.workingDirectory));
         if (updatedTab && !error && !meta?.largeFile && !meta?.readOnly && !updatedTab.readOnly) {
           syncedUpdate = {
@@ -522,8 +543,7 @@ export const createEditorSlice: StateCreator<AppStore, [], [], EditorSlice> = (s
     markTabSaved: (path, savedContent, contentHash, sizeBytes, workspaceRoot = get().workingDirectory, workspaceOwner, encodingMeta) => {
       const normalizedPath = normalizeEditorPath(path, workspaceRoot);
       const encodedTail = normalizedPath.split("/").map((segment) => encodeURIComponent(segment)).join("/");
-      updateWorkspace(workspaceRoot, (s) => ({
-        editorTabs: s.editorTabs.map((tab) => {
+      const savedRecord = (tab: EditorTab): EditorTab => {
           if (!editorPathsEqual(tab.path, normalizedPath, workspaceRoot)) return tab;
           const prevOwner = tab.workspaceOwner;
           const keepPrevOwner = Boolean(
@@ -551,8 +571,10 @@ export const createEditorSlice: StateCreator<AppStore, [], [], EditorSlice> = (s
             draftRestored: false,
             ...(nextOwner ? { workspaceOwner: nextOwner } : {}),
           };
-        }),
-      }));
+      };
+      const copy = nativeTextFileWorkingCopies.get(workspaceRoot, normalizedPath);
+      if (copy) copy.update(savedRecord(copy.tab));
+      updateWorkspace(workspaceRoot, (s) => ({ editorTabs: s.editorTabs.map(savedRecord) }));
       notifyTrackedEditModelBaseline({
         workspaceRoot,
         path: normalizedPath,

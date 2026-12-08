@@ -9,6 +9,7 @@ export type EditorWorkspaceIndex = {
   windowOwnerId?: string;
   legacyClaimOwnerId?: string;
   paths: string[];
+  workingCopyPaths?: string[];
   metadata: Record<string, Pick<EditorTab, "pinned" | "preview" | "lastActivated" | "language" | "recoveryPath" | "encoding">>;
   activeTabPath: string | null;
   activeEditorPath: string | null;
@@ -226,7 +227,7 @@ function startWriting() {
             continue;
           }
           const index = mergedIndex(savedIndex, latest);
-          const paths = new Set([...index.paths, ...latest.tabs.flatMap(tab => tab.recoveryPending && tab.recoveryPath ? [tab.recoveryPath] : [])]);
+          const paths = new Set([...index.paths, ...(index.workingCopyPaths ?? []), ...latest.tabs.flatMap(tab => tab.recoveryPending && tab.recoveryPath ? [tab.recoveryPath] : [])]);
           const changes = latest.tabs.filter(tab => !tab.recoveryPending).filter(tab => {
             const previous = saved.get(tab.path);
             if (tab.readOnly || tab.largeFile || !editorTabHasChanges(tab)) return Boolean(previous);

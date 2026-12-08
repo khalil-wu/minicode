@@ -11,6 +11,7 @@ import { clearEditorWorkspaceBufferCacheForTests, editorStateForWorkspace } from
 import { editorModelUri } from "./monacoLanguageServices";
 import { renameMonacoModel } from "./monacoModelRename";
 import { WorkspaceModelIndex } from "./workspaceModelIndex";
+import { nativeTextFileWorkingCopies } from "../stores/nativeTextFileWorkingCopies";
 
 const { publish } = vi.hoisted(() => {
   Object.defineProperty(window, "matchMedia", {
@@ -352,6 +353,33 @@ describe("workspace model indexing and real editor-buffer adoption", () => {
     type(target, "export const count = 3;");
     await Promise.resolve();
     expect(tab(original.path)).toMatchObject({ content: "export const count = 3;", original: original.content, contentHash: original.content_hash });
+  });
+
+  it("keeps a registered native dirty model after the input closes and the project index releases it", async () => {
+    const original = file("src/native-owner.ts", "export const count = 1;");
+    const owner = createOwner(); await apply(owner, [original]); open(original);
+    nativeTextFileWorkingCopies.observeOpenTabs(ROOT, useAppStore.getState().editorTabs);
+    const target = model(original.path); const copy = nativeTextFileWorkingCopies.get(ROOT, original.path)!;
+    type(target, "export const count = 2;"); await Promise.resolve();
+    useAppStore.getState().closeEditorTab(original.path);
+    expect(useAppStore.getState().editorTabs).toEqual([]); expect(target.getValue()).toBe("export const count = 2;");
+    disposeOwner(owner); expect(target.isDisposed()).toBe(false);
+    type(target, "export const count = 3;"); await Promise.resolve();
+    expect(copy.tab.content).toBe("export const count = 3;"); expect(useAppStore.getState().editorTabs).toEqual([]);
+    useAppStore.getState().openEditorTab(original.path, { activate: false, preview: false });
+    expect(tab(original.path)).toMatchObject({ id: copy.tab.id, content: "export const count = 3;", original: original.content });
+    expect(monaco.editor.getModel(uri(original.path))).toBe(target);
+  });
+
+  it("disposes the closed native model when its dirty working-copy owner becomes clean", async () => {
+    const original = file("src/native-clean.ts", "export const count = 1;");
+    const owner = createOwner(); await apply(owner, [original]); open(original);
+    nativeTextFileWorkingCopies.observeOpenTabs(ROOT, useAppStore.getState().editorTabs);
+    const target = model(original.path); type(target, "export const count = 2;"); await Promise.resolve();
+    useAppStore.getState().closeEditorTab(original.path); disposeOwner(owner);
+    expect(target.isDisposed()).toBe(false);
+    useAppStore.getState().markTabSaved(original.path, target.getValue(), "accepted", undefined, ROOT);
+    expect(nativeTextFileWorkingCopies.get(ROOT, original.path)).toBeUndefined(); expect(target.isDisposed()).toBe(true);
   });
 
   it("refreshes clean files while retaining dirty file content, identity and original baseline", async () => {

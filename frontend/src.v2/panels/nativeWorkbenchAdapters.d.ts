@@ -19,6 +19,9 @@ declare module "monaco-editor/base/common/event.js" {
   export class Emitter<T> { readonly event: (listener: (value: T) => unknown) => IDisposable; fire(value: T): void; dispose(): void; }
   export const Event: { None: (listener: (value: unknown) => unknown) => IDisposable };
 }
+declare module "monaco-editor/base/common/async.js" {
+  export class RunOnceScheduler { constructor(runner: () => void, delay: number); schedule(delay?: number): void; cancel(): void; isScheduled(): boolean; protected doRun(): void; dispose(): void; }
+}
 declare module "monaco-editor/base/common/cancellation.js" {
   import type { IDisposable } from "monaco-editor";
   export class CancellationTokenSource { token: { isCancellationRequested: boolean; onCancellationRequested: (listener: () => unknown) => IDisposable }; cancel(): void; dispose(): void; }
