@@ -43,15 +43,13 @@ async def test_committed_native_history_and_journal_pair_on_next_wire(tmp_path, 
     for call in committed:
         context._history_store.append(LLMMessage(role="tool", content=f"result {call.id}", tool_call_id=call.id, name=call.name))
     journal = ExecutionJournal("native-tail", base_dir=tmp_path)
-    executor = object.__new__(StreamingToolExecution)
-    executor.owner = SimpleNamespace(context_builder=context, tool_context=SimpleNamespace(run_context=SimpleNamespace(execution_journal=journal)))
+    owner = SimpleNamespace(context_builder=context,
+        tool_context=SimpleNamespace(run_context=SimpleNamespace(execution_journal=journal)),
+        settings=SimpleNamespace(max_tool_calls=0), agent_state=SimpleNamespace(tool_calls=[]),
+        turn_start_tool_call_count=0)
+    executor = StreamingToolExecution(owner, "iteration")
     executor.calls = {call.id: call for call in committed}
     executor.history_message = history
-    executor.tasks = []
-    executor._events = asyncio.Queue()
-    executor._closing = False
-    executor._journal_message = None
-    executor.iteration_id = "iteration"
     state = StreamAttemptState(tool_calls=calls, response_items=items, committed_tool_ids=set(executor.calls), provider_done=True)
 
     async def provider_events():

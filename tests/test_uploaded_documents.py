@@ -810,6 +810,7 @@ def test_openai_responses_input_includes_images() -> None:
 
     assert payload == [
         {
+            "type": "message",
             "role": "user",
             "content": [
                 {"type": "input_text", "text": "describe this"},
@@ -837,6 +838,7 @@ def test_openai_responses_input_includes_pdf_documents() -> None:
 
     assert payload == [
         {
+            "type": "message",
             "role": "user",
             "content": [
                 {"type": "input_text", "text": "summarize"},

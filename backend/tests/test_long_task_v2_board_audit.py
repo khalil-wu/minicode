@@ -44,7 +44,11 @@ async def test_namespace_preflight_uses_real_source_schema_result_and_exact_wire
         assert functions["spawn_agent"]["parameters"]["required"] == ["task_name", "message"]
         assert functions["spawn_agent"]["parameters"]["properties"]["message"]["encrypted"] is True
         assert "agent_type" not in functions["spawn_agent"]["parameters"]["properties"]
-        assert f"{tool_namespace}.list_agents" in body["input"][0]["content"]
+        prompt_text = "\n".join(
+            block["text"] for item in body["input"] if item.get("type") == "message"
+            for block in item.get("content", []) if block.get("type") == "input_text"
+        )
+        assert f"{tool_namespace}.list_agents" in prompt_text
         if rejected:
             return httpx.Response(400, request=request, json={"error": {"type": "invalid_request_error",
                 "message": "fixture-provider-secret rejected the namespace"}})
@@ -58,7 +62,7 @@ async def test_namespace_preflight_uses_real_source_schema_result_and_exact_wire
         else:
             output = next(item for item in body["input"] if item.get("type") == "function_call_output")
             assert json.loads(output["output"])["agents"] == [{"agent_name": "/root", "agent_status": "running"}]
-            nonce = re.search(r"followed by ([a-f0-9]{32})", body["input"][0]["content"]).group(1)
+            nonce = re.search(r"followed by ([a-f0-9]{32})", prompt_text).group(1)
             text = "NAMESPACE_PROBE_OK " + nonce
             item = {"id": "answer", "type": "message", "role": "assistant", "status": "completed",
                 "content": [{"type": "output_text", "text": text, "annotations": []}]}

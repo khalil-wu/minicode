@@ -470,10 +470,10 @@ def test_responses_stream_preserves_citations_when_completed_adds_usage():
         "input_items_len": 1,
         "input_items_sent_len": 1,
         "input_items_logical_len": 1,
-        "input_chars": 33,
-        "largest_input_items": [{"index": 0, "type": "user", "role": "user", "content_hash": "5aa762ae383f", "chars": 33}],
+        "input_chars": 81,
+        "largest_input_items": [{"index": 0, "type": "message", "role": "user", "content_hash": "4fcad3701385", "chars": 81}],
         "duplicate_input_content": [],
-        "input_item_counts": {"user": 1},
+        "input_item_counts": {"message": 1},
     }
     assert done[0].raw["output_items"] == [
         {

@@ -700,12 +700,17 @@ def test_app_server_compact_executes_real_compaction_before_notifying_and_report
             self.stream_calls: list[list] = []
 
         async def simple_chat(self, messages, **kwargs):
-            self.compact_calls += 1
-            if self.fail_compact:
-                raise RuntimeError("compaction provider outage")
-            return "COMPACTED_SUMMARY_SENTINEL: earlier task settled."
+            raise AssertionError("Native compaction must use the normal model stream")
 
         async def stream_chat(self, messages, tools=None, metadata=None):
+            if (metadata or {}).get("query_source") == "compact":
+                self.compact_calls += 1
+                if self.fail_compact:
+                    raise RuntimeError("compaction provider outage")
+                yield StreamEvent(type=StreamEventType.TEXT_CHUNK,
+                    content="COMPACTED_SUMMARY_SENTINEL: earlier task settled.")
+                yield StreamEvent(type=StreamEventType.DONE)
+                return
             self.stream_calls.append(deepcopy(messages))
             yield StreamEvent(type=StreamEventType.TEXT_CHUNK, content="AFTER_COMPACT_REPLY", phase="final_answer")
             yield StreamEvent(type=StreamEventType.DONE)

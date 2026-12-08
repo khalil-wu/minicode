@@ -159,7 +159,8 @@ def test_memory_citation_survives_hidden_text_settlement_and_cold_transcript(tmp
             context_builder=context, usage=UsageInfo(), turn_usage=UsageInfo(),
         )]
     asyncio.run(run())
-    sampled_usage.assert_called_once_with(None, provider_raw=raw)
+    sampled_usage.assert_called_once_with(None, provider_raw=raw,
+        includes_reasoning=None, spending_already_recorded=False)
     projected = provider_raw_for_projection(raw)
     assert used == ["rollout-owned"]
     assert projected["memory_citation"]["entries"][0]["line_start"] == 2

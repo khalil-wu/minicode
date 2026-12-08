@@ -78,6 +78,12 @@ class _SmallWindowLLM(LLMAdapter):
         if tokens > REAL_WINDOW:
             self.overflows += 1
             raise _qwen_overflow(tokens)
+        if (metadata or {}).get("query_source") == "compact":
+            self.compactions += 1
+            yield StreamEvent(type=StreamEventType.TEXT_CHUNK,
+                content="## Goal\nReview files.\n## Progress\nReviewed the earlier files.")
+            yield StreamEvent(type=StreamEventType.DONE, finish_reason="stop")
+            return
         if self.rounds_done < self.tool_rounds:
             self.rounds_done += 1
             yield StreamEvent(type=StreamEventType.TOOL_CALL, tool_calls=[ToolCallEvent(
@@ -88,8 +94,7 @@ class _SmallWindowLLM(LLMAdapter):
         yield StreamEvent(type=StreamEventType.DONE, finish_reason="stop")
 
     async def simple_chat(self, messages, *, max_tokens=None):
-        self.compactions += 1
-        return "## Goal\nReview files.\n## Progress\nReviewed the earlier files."
+        raise AssertionError("Native compaction must use the normal model stream")
 
 
 class _BigReadTool(BaseTool):
