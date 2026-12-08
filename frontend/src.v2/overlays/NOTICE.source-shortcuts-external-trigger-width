@@ -1,0 +1,69 @@
+External-browser shortcut trigger sizing provenance
+
+Source: installed Codex Desktop 26.1201.41126 (33981), read-only
+/Applications/ChatGPT.app/Contents/Resources/webview.asar.
+The original archive and its declarations remain unchanged. No license
+declaration was present in the extracted factories.
+
+/webview/assets/async/323384.b0918f563a.js
+Chunk SHA-256: fff10e8c7dd18fe0af8692710dfa264b9ce2323b9eec7f08bf74100d0b14a1ee
+- fwVb.ea renders the external-browser shortcut settings row. Its control
+  uses flex w-96 max-w-full, changing to full width at the keyboard-shortcuts
+  container breakpoint. The ghostSecondary toolbar Button carries the
+  negative inline margin; its selected label is an untruncated span, and
+  this consumer does not give the Button a full-width class.
+  Factory SHA-256: cf50f6167250456737b336597390c9144f72cc6c64f1f735fb3f6ad86ac96444
+- The original RadioItem handler saves externalBrowserLinkShortcut via
+  U.gc, sets pending before the write, and displays a save error on failure.
+- eFcQ contains the title, description, platform-specific selected labels
+  and choices, including the macOS primary label, U+2318 followed by +Click.
+  Factory SHA-256: 5bc51f5f44c967d37f8c3fd45f71a9631dbeb441bbc82af1cd14b74a4a82d8b2
+
+/webview/assets/async/114243.d56d6463db.js
+- pO0d.GC passes the entry label, description and control to AWNZ.ic.
+  Factory SHA-256: ea8392313f9b8940a156aa7f109946684a3a1813c6cf4ae72762b9e347b94c53
+/webview/assets/async/126544.87eb3cd2d2.js
+- AWNZ.ic keeps the copy at min-w-0 with break-words and the default
+  control wrapper at shrink-0. This is the existing row layout chain.
+  Factory SHA-256: abdb9f4b4801d76dc992f994410516c90abdacb2bd8f1879b2ebf5149ee1f763
+
+MiniCode's external-browser shortcut consumer already uses a fit-content
+SelectMenu wrapper and the negative margin. The inherited trigger width:
+100% reduced its visible label by that 9px margin, clipping the primary
+macOS label. The local width:auto declaration gives this consumer natural
+trigger width while retaining the existing margin, padding and row layout.
+The declaration is a local sizing correction; it does not claim to be a
+literal CSS declaration extracted from the original Button implementation.
+
+The existing selection chain remains ShortcutsTab.savePreference ->
+useDesktopPreferences.update -> desktop runtime preferences.set -> preload
+minicode:preferences:set -> ipc-handlers -> desktopPreferences.setPreferences.
+desktop/preferences.js registers and validates the existing preference.
+open-preferred-target.ts and embedded-browser-manager.js consume it when
+matching external-browser click modifiers. This change adds no preference,
+IPC, event handler or alternate browser routing path.
+
+Evidence is kept under output/resume-hi-20261208/ui-pages/
+shortcuts-external-width/. The owned hidden Electron fixture renders the
+actual baseline/current ShortcutsTab and SelectMenu with an explicitly
+simulated preferences host. Themes are applied through the production
+setThemeMode entry, and computed panel background, foreground and color
+scheme are recorded. Light/dark, Chinese/English and panel widths of
+800/624/480px cover 24 states, with page, row and expanded-menu captures.
+The baseline selected label is 40.7421875px for 49.7421875px text; current
+label and trigger gain 9px and show the complete value in all twelve states.
+Copy, title, row and control sizes remain equal in each before/after pair.
+Expanded-menu and Escape focus return are exercised without preference
+writes, and the existing 56 regression tests pass with their assertions
+preserved.
+
+The historical MC-UI-012 -69px overlap pairing used the aria-hidden, clipped
+native select proxy while the row was offscreen. It is not evidence that
+the visible title overlaps the trigger. This batch closes only the newly
+reproduced selected-label clipping defect. The broader MC-UI-012 entry,
+original application interaction, remaining selected labels and platforms,
+and complete original row/page pixel comparisons remain open.
+Earlier replay attempts are retained and explicitly marked: attempt01 had
+shared baseline/current CSS contamination; attempt02-theme-insufficient
+had a dark attribute with stale light inline tokens. They are not accepted
+as baseline or dark-theme pixel evidence for this batch.

@@ -88,7 +88,7 @@
 .settings-shortcut-reassignment dd { margin: 0; color: var(--text-primary); overflow-wrap: anywhere; }
 .settings-shortcut-reassignment-title kbd { font-family: var(--font-ui) !important; font-size: inherit; font-weight: inherit; line-height: 1; padding: 4px 8px; border: 0; border-radius: 6px; box-shadow: none; background: color-mix(in oklab, currentColor 10%, transparent); }
 .settings-shortcuts .settings-shortcut-external-select { width: fit-content; max-width: 100%; }
-.settings-shortcuts .settings-shortcut-external-select .mc-select-trigger { margin-inline-start: -9px; padding-inline: 8px; border-color: transparent; background: transparent; color: var(--text-muted); }
+.settings-shortcuts .settings-shortcut-external-select .mc-select-trigger { width: auto; margin-inline-start: -9px; padding-inline: 8px; border-color: transparent; background: transparent; color: var(--text-muted); }
 .settings-shortcuts .settings-shortcut-external-select .mc-select-trigger:hover:not(:disabled),
 .settings-shortcuts .settings-shortcut-external-select[data-open="true"] .mc-select-trigger { background: var(--surface-hover); border-color: transparent; }
 @container keyboard-shortcuts (max-width: 576px) {
