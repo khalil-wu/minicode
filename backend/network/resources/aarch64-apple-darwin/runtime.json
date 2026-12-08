@@ -1,13 +1,14 @@
 {
   "identity": "minicode-network",
   "protocol": 1,
-  "sourceCommit": "970111f6cb62cc02fe36a82ea7d71b37a2889c97",
+  "sourceCommit": "37103d7f01e82162472c6fba7b4088d5a1303321",
   "target": "aarch64-apple-darwin",
   "files": {
-    "source-manifest.json": "d5bc6dda43ec81db3573471c078f8e00a32a2d2ddae69c4160c67e624ba1e150",
+    "source-manifest.json": "48e0f0584e4ee388144305a213772f28e7abb3ec314facde0dfe5c290703578c",
     "LICENSE.openai-codex": "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc",
-    "THIRD_PARTY_NOTICES.txt": "b4570ba878e144ec18ae3405721f5b7d03d31e590c41e712f9908dc488433584",
+    "THIRD_PARTY_NOTICES.txt": "2908a70e749dd5ccd41bda3deaade59cea8557d5d0ce83d116ec9c6edfce6995",
     "NOTICE.openai-codex": "9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915",
-    "minicode-network": "647e37a5a0d0b096cf7bda3cd5e32f2bcf497355311334883c5a91b1068f100e"
-  }
+    "minicode-network": "9174f9a98a7779631566692b04bf0f46e8dcd9bafa91d484d9b051f76cf0d73b"
+  },
+  "application_http_protocol": 1
 }

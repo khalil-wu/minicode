@@ -66,9 +66,10 @@ def controls(fixture, tmp_path, monkeypatch):
     catalog = fixture.owner.model_execution.model_runtime
     catalog.refresh = Mock()
     catalog.get_registered_provider_config = lambda _: None
-    catalog.provider_payload = lambda provider, model: {
+    catalog.provider_payload = lambda provider, model="model-a": {
         "wire_api": "chat", "provider_id": provider, "reasoning_effort_levels": ["low", "high"],
         "configured_reasoning_effort": "low",
+        "models_source": "configured",
         "context_window": catalog.get_model(provider, model).context_window,
     }
     monkeypatch.setattr("backend.config.load_config", lambda **_: fixture.config)
@@ -164,7 +165,12 @@ async def test_other_window_targets_running_owner_without_changing_visible_task(
         assert executing.selected_model == requesting.selected_model == "model-a"
         assert repo.get_conversation_summary("conv_model_control").model_selection["model"] == "model-b"
         assert repo.get_conversation_summary("conv_other_control").model_selection["model"] == "model-a"
-        assert requesting.send_payload.call_args.args[0]["conversation_id"] == "conv_other_control"
+        projection = requesting.send_payload.call_args.args[0]
+        assert projection["conversation_id"] == "conv_model_control"
+        assert projection["current_model"] == "model-b"
+        assert requesting.active_conversation_id == "conv_other_control"
+        assert requesting.config.llm.model == fixture.config.llm.model
+        requesting.session_lifecycle.send_runtime_capabilities.assert_not_awaited()
         assert fixture.owner.model_execution.llm is fixture.model
     finally:
         await executing.run_manager.shutdown_notification_wakes()
@@ -277,15 +283,17 @@ async def test_setting_hidden_draft_model_does_not_publish_foreground_capabiliti
     lifecycle = SimpleNamespace(send_runtime_capabilities=AsyncMock())
     session = SimpleNamespace(ws_manager=None, active_conversation_id="foreground", session_lifecycle=lifecycle,
         restore_default_model_selection=AsyncMock(return_value=True), send_llm_state=AsyncMock(),
+        conversation_repo=SimpleNamespace(get_conversation_summary=Mock(return_value=SimpleNamespace(id="new-draft"))),
         emit_command_result=AsyncMock())
     await handle_model_command(session, {"selection_mode": "default", "conversation_id": "new-draft"})
     session.restore_default_model_selection.assert_awaited_once_with("new-draft")
-    session.send_llm_state.assert_not_awaited()
+    session.send_llm_state.assert_awaited_once_with(force=True, conversation_id="new-draft")
     lifecycle.send_runtime_capabilities.assert_not_awaited()
     session.emit_command_result.assert_awaited_once_with("model.set", "", level="success",
         data={"conversation_id": "new-draft", "selection_mode": "default"})
 
     session.active_conversation_id = "new-draft"
+    session.send_llm_state.reset_mock()
     await handle_model_command(session, {"selection_mode": "default", "conversation_id": "new-draft"})
     session.send_llm_state.assert_awaited_once_with(force=True)
     lifecycle.send_runtime_capabilities.assert_awaited_once_with(source="llm.model.set", include_catalogs=False)

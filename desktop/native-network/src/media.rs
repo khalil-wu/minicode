@@ -26,6 +26,8 @@ mod original_image {
     use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
     use codex_utils_cache::{BlockingLruCache, sha1_digest};
     use codex_utils_string::approx_bytes_for_tokens;
+    use image::ImageReader;
+    use std::io::Cursor;
     use std::num::NonZeroUsize;
     use std::sync::{Arc, LazyLock, OnceLock};
 

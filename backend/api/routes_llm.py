@@ -367,12 +367,12 @@ def get_llm_settings_api(response: Response) -> dict[str, Any]:
 
 
 @router.get("/api/llm/draft-selection")
-def get_draft_model_selection_api(response: Response, workspace_root: str = "", model: str = "", reasoning_effort: str = "", config_cwd: str = "") -> dict[str, Any]:
+async def get_draft_model_selection_api(response: Response, workspace_root: str = "", model: str = "", reasoning_effort: str = "", config_cwd: str = "") -> dict[str, Any]:
     from backend.services.draft_model_selection_service import draft_model_selection
 
     response.headers["Cache-Control"] = "no-store"
     try:
-        return draft_model_selection(workspace_root, model, reasoning_effort, config_cwd)
+        return await draft_model_selection(workspace_root, model, reasoning_effort, config_cwd)
     except (ValueError, SettingsError) as error:
         raise HTTPException(400, str(error)) from error
 

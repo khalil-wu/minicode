@@ -118,6 +118,7 @@ class LLMSettings:
     supports_search_tool: bool = False
     aws: Mapping[str, Any] | None = field(default=None, repr=False)
     command_auth: Mapping[str, Any] | None = field(default=None, repr=False)
+    gateway_oauth: Mapping[str, Any] | None = field(default=None, repr=False)
     query_params: tuple[tuple[str, str], ...] = ()
     env_http_headers: tuple[tuple[str, str], ...] = ()
     request_max_retries: int | None = None
@@ -3084,7 +3085,6 @@ def _apply_model_provider_overrides(
     """Apply Codex `[model_providers.<id>]` transport/auth/capability overrides onto `LLMSettings`."""
     from dataclasses import replace as _dc_replace
     from backend.llm.oss_providers import (
-        _resolve_env_or_vault_key,
         extract_model_provider_overrides,
         resolve_provider_headers,
         validate_required_env_key,
@@ -3110,6 +3110,8 @@ def _apply_model_provider_overrides(
             updates["command_auth"] = overrides["command_auth"]
     if "aws" in overrides:
         updates["aws"] = overrides["aws"]
+    if "gateway_oauth" in overrides:
+        updates["gateway_oauth"] = overrides["gateway_oauth"]
     if "env_key" in overrides:
         updates["env_key"] = overrides["env_key"]
     if "env_key_instructions" in overrides:
@@ -3118,21 +3120,19 @@ def _apply_model_provider_overrides(
         effective_command_auth = updates.get("command_auth", llm.command_auth)
         effective_aws = updates.get("aws", llm.aws)
         if "env_key" in overrides:
-            resolved_key = _resolve_env_or_vault_key(overrides["env_key"])
-            if not resolved_key and overrides.get("experimental_bearer_token"):
-                resolved_key = str(overrides["experimental_bearer_token"]).strip()
+            resolved_key = os.environ.get(overrides["env_key"], "")
             validate_required_env_key(
                 provider_id,
                 env_key=overrides["env_key"],
-                env_key_instructions=str(overrides.get("env_key_instructions") or ""),
+                env_key_instructions=overrides.get("env_key_instructions"),
                 api_key=resolved_key,
                 command_auth=effective_command_auth,
                 aws=effective_aws,
+                env_key_present=True,
             )
-            if resolved_key:
-                updates["api_key"] = resolved_key
-        elif overrides.get("experimental_bearer_token"):
-            updates["api_key"] = str(overrides["experimental_bearer_token"]).strip()
+            updates["api_key"] = resolved_key
+        elif "experimental_bearer_token" in overrides:
+            updates["api_key"] = overrides["experimental_bearer_token"]
     if "http_headers" in overrides or "env_http_headers" in overrides:
         updates["default_headers"] = resolve_provider_headers(
             overrides.get("http_headers"),

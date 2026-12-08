@@ -872,7 +872,7 @@ async def test_w11rpc_11_model_catalog_json_isolated_across_workspaces_and_remov
             model = runtime.get_model("custom", model_slug)
             assert model is not None
             adapter = build_provider_adapter("custom", model_slug, model_runtime=runtime)
-            draft = draft_model_selection(str(ws))
+            draft = await draft_model_selection(str(ws))
             assert cfg.llm.context_window == expected_ctx
             assert cfg.token_budget.total == expected_ctx
             assert model.context_window == expected_ctx

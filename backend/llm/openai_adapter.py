@@ -31,6 +31,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from uuid import uuid4
 
 import httpx
+from backend.application_network import SourceHttpOptions
+from backend.network.native import SourceTransportError
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from backend.config import LLMSettings
@@ -2610,8 +2612,14 @@ class OpenAIAdapter(LLMAdapter):
                     **({"network_policy": self._application_network} if self._application_network.managed else {}),
                     explicit_authorization=any(key.lower() == "authorization" for key in self._default_headers))
                 self._bedrock_auth = http_options["auth"]
+            # Source 37103d7f: Config::http_client_factory protects gateway
+            # credential exports; model-provider/request_setup::resolve_request
+            # selects ClientRedirectPolicy::Reject for the same provider.
+            gateway_export = (settings.gateway_oauth or {}).get("credential_export") is not None
             http_client = application_http_client(_normalized_openai_base_url(settings.base_url),
-                policy=self._application_network, proxy_mode=settings.proxy_mode, **http_options)
+                policy=self._application_network, proxy_mode=settings.proxy_mode,
+                source_options=SourceHttpOptions(sensitive_header_protection=gateway_export),
+                follow_redirects=not gateway_export, **http_options)
             self._http_client = http_client
         elif self._application_network.managed:
             self._http_client = ApplicationHttpClient(self._application_network, lambda _url: http_client, owns_clients=False)
@@ -3314,6 +3322,11 @@ class OpenAIAdapter(LLMAdapter):
                         return json.loads(raw_body.decode("utf-8"))
                     except (ValueError, UnicodeDecodeError) as error:
                         raise ValueError(f"stream error: failed to decode search response: {error}") from error
+            except SourceTransportError as error:
+                if not error.retryable or attempt >= retries:
+                    raise
+                if error.retry_deadline is not None:
+                    delay = max(0.0, error.retry_deadline - time.monotonic())
             except httpx.HTTPStatusError as error:
                 if not 500 <= error.response.status_code < 600 or attempt >= retries:
                     raise

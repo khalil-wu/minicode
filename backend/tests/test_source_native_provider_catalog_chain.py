@@ -137,9 +137,10 @@ async def test_actual_http_owner_runtime_model_list_updates_empty_and_cold_cache
         assert target.path == "/catalog/snapshot"
         query = parse_qs(target.query)
         assert query["deployment"] == ["one"] and query["tenant"] == ["A B"] and query["client_version"]
-        assert requests[0]["headers"]["Authorization"] == "Bearer native-owner-key"
-        assert requests[0]["headers"]["X-Catalog-Owner"] == "fixture"
-        assert "If-None-Match" not in requests[0]["headers"]
+        received_headers = httpx.Headers(requests[0]["headers"])
+        assert received_headers["Authorization"] == "Bearer native-owner-key"
+        assert received_headers["X-Catalog-Owner"] == "fixture"
+        assert "If-None-Match" not in received_headers
         spec = runtime.resolve_adapter_spec("fixture", slug)
         assert spec.provider_name == "Fixture" and spec.model.extra == first[0].extra
         adapter = _build_registered_provider_adapter(spec)
@@ -148,7 +149,7 @@ async def test_actual_http_owner_runtime_model_list_updates_empty_and_cold_cache
         finally:
             await adapter.aclose()
         assert requests[-1]["method"] == "POST"
-        assert requests[-1]["headers"]["Authorization"] == requests[0]["headers"]["Authorization"]
+        assert httpx.Headers(requests[-1]["headers"])["Authorization"] == received_headers["Authorization"]
         assert urlsplit(requests[-1]["target"]).path == "/v1/responses"
         before = len(requests)
         await runtime.refresh_native_models("fixture", etag='"first"')

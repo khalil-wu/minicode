@@ -154,12 +154,25 @@ class ApplicationNetworkPolicy:
 
 class ApplicationNetworkController:
     def __init__(self):
+        import uuid
+
         self.lock = threading.RLock()
         self.reload_lock = threading.Lock()
         self.revision = 0
         self.destination_policy = None
         self.permits = WeakSet()
         self.policy = ApplicationNetworkPolicy(self)
+        self.source_http_owner_id = uuid.uuid4().hex
+        self.source_http_clients = WeakSet()
+        self.source_http_factory = {}
+        self.source_native_runtime_factory = None
+
+    def bind_native_runtime(self, factory):
+        self.source_native_runtime_factory = factory
+
+    def _publish_source_owner(self):
+        for client in tuple(self.source_http_clients):
+            client.schedule_policy_update()
 
     def publish(self, generation: int, policy: DestinationPolicy):
         with self.lock:
@@ -169,6 +182,7 @@ class ApplicationNetworkController:
             for permit in self.permits:
                 if not policy.allows(permit.destination) and not permit.revocation.done():
                     permit.revocation.set_result(None)
+            self._publish_source_owner()
             return True
 
     def unavailable(self, generation: int):
@@ -176,12 +190,14 @@ class ApplicationNetworkController:
             if generation == self.revision:
                 self.destination_policy = None
                 self._revoke()
+                self._publish_source_owner()
 
     def invalidate(self):
         with self.lock:
             self.revision += 1
             self.destination_policy = None
             self._revoke()
+            self._publish_source_owner()
             return self.revision
 
     def _revoke(self):
@@ -213,6 +229,15 @@ class ApplicationNetworkController:
             generation = self.invalidate() if invalidate else self.revision
             try:
                 config = loader()
+                stack = config.config_layer_stack
+                effective_config = getattr(stack, "effective_config", None)
+                effective = effective_config() if callable(effective_config) else {}
+                features = effective.get("features") or {}
+                self.source_http_factory = {
+                    "outboundProxyPolicy": "RespectSystemProxy" if features.get("respect_system_proxy") is True else "ReqwestDefault",
+                    "systemProxyFallback": features.get("respect_system_proxy") is not True and features.get("system_proxy_fallback", True) is True,
+                    "chatgptCookies": ["oai-chat-psp=true"] if features.get("psp") is True else [],
+                }
                 requirements = config.config_layer_stack.requirements if config.config_layer_stack is not None else None
                 policy = requirements.application_network_policy if requirements is not None else DestinationPolicy()
                 if not self.publish(generation, policy):
@@ -405,13 +430,15 @@ def application_http_ssl_context() -> ssl.SSLContext:
         return _load_http_ssl_context(cafile, stat.st_mtime_ns, stat.st_size)
 
 
-def application_http_client(url, *, policy=None, proxy_mode="inherit", **kwargs):
+def application_http_client(url, *, policy=None, proxy_mode="inherit", source_options=None, **kwargs):
     from backend.llm.proxy_policy import (
         has_active_pac_proxy,
         provider_httpx_proxy_kwargs,
         provider_proxy_url_for_base_url,
     )
     policy = policy if policy is not None else application_network_policy()
+    if source_options is not None:
+        return SourceHttpClient(policy=policy, options=source_options, proxy_mode=proxy_mode, **kwargs)
     has_custom_transport = kwargs.get("transport") is not None
 
     def create(destination):
@@ -434,6 +461,243 @@ def application_http_client(url, *, policy=None, proxy_mode="inherit", **kwargs)
     if not has_custom_transport and has_active_pac_proxy(proxy_mode=proxy_mode):
         return ApplicationHttpClient(policy, create, route_key_fn=route_key, **kwargs)
     return create(url)
+
+
+
+@dataclass(frozen=True)
+class SourceHttpOptions:
+    """Source Request total timeout and Source builder options, never HTTPX phases."""
+    timeout_milliseconds: int | None = None
+    connect_timeout_milliseconds: int | None = None
+    response_body_limit_bytes: int | None = None
+    root_certificate_pem: str | None = None
+    client_identity_pem: str | None = None
+    sensitive_header_protection: bool = False
+    codex_default_headers: bool = True
+
+
+class _SourceRequestOwner:
+    def __init__(self, transport, request, permit):
+        import uuid
+
+        self.transport, self.request, self.permit = transport, request, permit
+        self.request_id = uuid.uuid4().hex
+        self.close_task = None
+        self.revocation_task = asyncio.create_task(self._revoke_when_idle())
+        transport.requests.add(self)
+
+    async def _revoke_when_idle(self):
+        await self.permit.revoked()
+        await self.aclose()
+
+    async def _close(self):
+        try:
+            await self.transport.native.application_http("closeRequest",
+                {"requestId": self.request_id})
+        finally:
+            self.transport.requests.discard(self)
+
+    async def aclose(self):
+        if self.close_task is None:
+            self.close_task = asyncio.create_task(self._close())
+        cancelled = False
+        while not self.close_task.done():
+            try:
+                await asyncio.shield(self.close_task)
+            except asyncio.CancelledError:
+                cancelled = True
+                continue
+        self.close_task.result()
+        if self.revocation_task is not asyncio.current_task():
+            self.revocation_task.cancel()
+            await asyncio.gather(self.revocation_task, return_exceptions=True)
+        if cancelled:
+            raise asyncio.CancelledError
+
+    async def run(self, method, params):
+        try:
+            return await self.permit.run(lambda: self.transport.native.application_http(
+                method, params, request=self.request))
+        except BaseException:
+            await self.aclose()
+            raise
+
+
+class _SourceResponseStream(httpx.AsyncByteStream):
+    def __init__(self, owner):
+        self.owner = owner
+
+    async def __aiter__(self):
+        import base64
+
+        try:
+            while True:
+                result = await self.owner.run("read", {"requestId": self.owner.request_id})
+                chunk = result["bodyBase64"]
+                if chunk is None:
+                    return
+                self.owner.permit.check()
+                yield base64.b64decode(chunk)
+        finally:
+            await self.owner.aclose()
+
+    async def aclose(self):
+        await self.owner.aclose()
+
+
+class _SourceHttpTransport(httpx.AsyncBaseTransport):
+    """The existing native-network process owns the actual Source HTTP objects."""
+    def __init__(self, policy, options, *, proxy_mode, follow_redirects):
+        import uuid
+
+        self.policy, self.options = policy, options
+        self.proxy_mode, self.follow_redirects = proxy_mode, follow_redirects
+        self.client_id = uuid.uuid4().hex
+        self.native = None
+        self.requests = set()
+        self.owns_native = False
+        self.created = False
+        self.closed = False
+        self.native_lock = asyncio.Lock()
+        self.loop = None
+        self.policy_tasks = set()
+        self.policy_errors = []
+        self.owner = policy.controller
+        if self.owner is not None:
+            self.owner.source_http_clients.add(self)
+        self.factory_options = dict(self.owner.source_http_factory if self.owner is not None else {})
+        self.owner_id = self.owner.source_http_owner_id if self.owner is not None else self.client_id
+
+    def _policy_snapshot(self):
+        owner = self.owner
+        if owner is None:
+            return {"ownerId": self.owner_id, "generation": 0, "managed": False, "available": True}
+        with owner.lock:
+            destinations = owner.destination_policy
+            return {"ownerId": self.owner_id, "generation": owner.revision, "managed": True,
+                "available": destinations is not None,
+                "allowedHosts": sorted(destinations.allowed_hosts) if (
+                    destinations is not None and destinations.allowed_hosts is not None) else None}
+
+    def schedule_policy_update(self):
+        if self.closed or self.loop is None or self.loop.is_closed():
+            return
+        snapshot = self._policy_snapshot()
+        self.loop.call_soon_threadsafe(self._queue_policy_update, snapshot)
+
+    def _queue_policy_update(self, snapshot):
+        if self.closed or not self.created:
+            return
+        task = asyncio.create_task(self._publish_policy(snapshot))
+        self.policy_tasks.add(task)
+        def settled(done):
+            self.policy_tasks.discard(done)
+            if not done.cancelled() and (error := done.exception()) is not None:
+                self.policy_errors.append(error)
+        task.add_done_callback(settled)
+
+    async def _publish_policy(self, snapshot):
+        async with self.native_lock:
+            if self.created and not self.closed:
+                await self.native.application_http("publishPolicy", snapshot)
+
+    async def ensure_client(self):
+        from backend.network.native import NativeNetworkRuntime
+
+        async with self.native_lock:
+            if self.closed:
+                raise RuntimeError("Source HTTP client is closed")
+            if self.policy_errors:
+                raise self.policy_errors[0]
+            if self.created:
+                return
+            self.loop = asyncio.get_running_loop()
+            if self.native is None:
+                if self.owner is not None and self.owner.source_native_runtime_factory is not None:
+                    self.native = self.owner.source_native_runtime_factory()
+                else:
+                    self.native = NativeNetworkRuntime()
+                    self.owns_native = True
+            options = self.options
+            factory = self.factory_options
+            await self.native.application_http("createClient", {
+                "clientId": self.client_id, "owner": self._policy_snapshot(),
+                "outboundProxyPolicy": factory.get("outboundProxyPolicy", "ReqwestDefault"),
+                "systemProxyFallback": factory.get("systemProxyFallback", True),
+                "sensitiveHeaderProtection": options.sensitive_header_protection,
+                "chatgptCookies": factory.get("chatgptCookies", []),
+                "directProxy": self.proxy_mode == "direct",
+                "followRedirects": self.follow_redirects,
+                "codexDefaultHeaders": options.codex_default_headers,
+                "connectTimeoutMillis": options.connect_timeout_milliseconds,
+                "rootCertificatePem": options.root_certificate_pem,
+                "clientIdentityPem": options.client_identity_pem,
+            })
+            self.created = True
+
+    async def handle_async_request(self, request):
+        import base64
+
+        permit = self.policy.acquire(str(request.url))
+        await self.ensure_client()
+        owner = _SourceRequestOwner(self, request, permit)
+        try:
+            body = await request.aread()
+            options = self.options
+            timeout = request.extensions.get("source_timeout_milliseconds", options.timeout_milliseconds)
+            limit = request.extensions.get("source_response_body_limit_bytes", options.response_body_limit_bytes)
+            response = await owner.run("request", {
+                "clientId": self.client_id, "requestId": owner.request_id,
+                "method": request.method, "url": str(request.url),
+                "headers": [(name.decode("ascii"), base64.b64encode(value).decode("ascii"),
+                    name.lower() in {b"authorization", b"proxy-authorization", b"cookie", b"x-api-key",
+                        b"api-key", b"x-auth-token", b"x-goog-api-key"})
+                    for name, value in request.headers.raw],
+                "bodyBase64": base64.b64encode(body).decode("ascii") if body else None,
+                "timeoutMillis": timeout,
+                "responseBodyLimitBytes": limit,
+            })
+            return httpx.Response(response["status"],
+                headers=[(name.encode("ascii"), base64.b64decode(value))
+                    for name, value in response["headers"]],
+                stream=_SourceResponseStream(owner), request=request)
+        except BaseException:
+            await owner.aclose()
+            raise
+
+    async def aclose(self):
+        if self.closed:
+            return
+        self.closed = True
+        if self.owner is not None:
+            self.owner.source_http_clients.discard(self)
+        errors = await asyncio.gather(*(request.aclose() for request in tuple(self.requests)),
+            *tuple(self.policy_tasks), return_exceptions=True)
+        try:
+            if self.native is not None:
+                await self.native.application_http("closeClient", {"clientId": self.client_id})
+                if self.owns_native:
+                    await self.native.aclose()
+        finally:
+            failures = [error for error in errors if isinstance(error, Exception)]
+            if failures:
+                raise ExceptionGroup("Source HTTP ownership did not close", failures)
+
+
+class SourceHttpClient(httpx.AsyncClient):
+    """HTTPX request/auth compatibility with explicit Source HTTP request semantics."""
+    def __init__(self, *, policy, options, proxy_mode="inherit", **kwargs):
+        if kwargs.get("transport") is not None or "verify" in kwargs or "cert" in kwargs:
+            raise ValueError("Source HTTP requires explicit Source TLS options")
+        follows = kwargs.pop("follow_redirects", True)
+        # HTTPX timeout metadata is unused by the Source sender.
+        kwargs.pop("timeout", None)
+        transport = _SourceHttpTransport(policy, options, proxy_mode=proxy_mode, follow_redirects=follows)
+        supplied_headers = kwargs.get("headers")
+        super().__init__(transport=transport, trust_env=False, follow_redirects=False, timeout=None, **kwargs)
+        self.headers = httpx.Headers(supplied_headers or {})
+        self.source_options = options
+
 
 
 class ApplicationWebSocket:

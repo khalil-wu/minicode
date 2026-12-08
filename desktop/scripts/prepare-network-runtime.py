@@ -11,12 +11,14 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tomllib
+import difflib
 
 
 ROOT = Path(__file__).resolve().parents[2]
 BRIDGE = ROOT / "desktop/native-network"
-SOURCE_COMMIT = "970111f6cb62cc02fe36a82ea7d71b37a2889c97"
-DEFAULT_RUST_TOOLCHAIN = "1.99.1"
+SOURCE_COMMIT = "37103d7f01e82162472c6fba7b4088d5a1303321"
+DEFAULT_RUST_TOOLCHAIN = "1.95.0"
 RUST_TOOLCHAIN = os.environ.get("MINICODE_NETWORK_RUST_TOOLCHAIN") or DEFAULT_RUST_TOOLCHAIN
 
 
@@ -133,6 +135,42 @@ def prepare_linux_read_metadata_adapter(checkout: Path, workspace: Path, environ
     }}
 
 
+def prepare_http_tls_configuration_export(checkout: Path, workspace: Path, environment) -> dict:
+    """Expose the Source builder's existing TLS assignment to its existing direct pool."""
+    relative = "http-client/src/client_builder.rs"
+    original = run(["git", "show", f"{SOURCE_COMMIT}:codex-rs/{relative}"],
+        cwd=checkout, environment=environment, capture=True).stdout
+    marker = b"    /// Uses HTTP/2 for SDKs such as gRPC that require framed bidirectional bodies.\n"
+    assignment = b"        self.tls = tls;\n"
+    existing = original[original.index(b"    pub fn build_with_tls("):original.index(marker)]
+    if original.count(marker) != 1 or existing.count(assignment) != 1:
+        raise RuntimeError("The pinned Source TLS builder is not its single expected range")
+    exported = (b"    /// Bridge export of build_with_tls's existing configuration assignment.\n"
+        b"    pub fn with_tls_config(mut self, tls: HttpClientTlsConfig) -> Self {\n"
+        + assignment + b"        self\n    }\n\n")
+    adapted = original.replace(marker, exported + marker, 1)
+    target = workspace / relative
+    if not target.exists() or target.read_bytes() != adapted:
+        target.write_bytes(adapted)
+    diff = "".join(difflib.unified_diff(original.decode().splitlines(keepends=True),
+        adapted.decode().splitlines(keepends=True), fromfile=f"{SOURCE_COMMIT}/{relative}", tofile=relative))
+    return {relative: {"upstream": f"{SOURCE_COMMIT}:codex-rs/{relative}",
+        "upstream_sha256": hashlib.sha256(original).hexdigest(),
+        "adapted_sha256": hashlib.sha256(adapted).hexdigest(),
+        "source_assignment_sha256": hashlib.sha256(assignment).hexdigest(),
+        "unique_insertion_count": 1, "diff": diff,
+        "scope": "Expose the existing TLS field assignment only; Source factory, route, direct pool, account, header protection and TLS implementations remain unchanged"}}
+
+
+def verify_original_lock_packages(lock: Path, original: bytes) -> None:
+    expected = tomllib.loads(original.decode())["package"]
+    actual = [package for package in tomllib.loads(lock.read_text())["package"]
+        if package["name"] != "minicode-network"]
+    key = lambda package: (package["name"], package["version"], package.get("source", ""))
+    if sorted(actual, key=key) != sorted(expected, key=key):
+        raise RuntimeError("Cargo.lock changed an original Source package version, source, checksum or dependency")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cargo", type=Path, required=True)
@@ -157,15 +195,19 @@ def main():
     bridge_inputs = prepare_bridge(project)
     source_adaptations = (prepare_linux_read_metadata_adapter(checkout, workspace, environment)
         if sys.platform == "linux" else {})
+    source_adaptations.update(prepare_http_tls_configuration_export(checkout, workspace, environment))
     manifest = workspace / "Cargo.toml"
     text = manifest.read_text(encoding="utf-8")
     if '    "minicode-network",' not in text:
         manifest.write_text(text.replace("members = [", 'members = [\n    "minicode-network",', 1), encoding="utf-8")
     lock = workspace / "Cargo.lock"
     lock_text = lock.read_text(encoding="utf-8")
-    dependencies = ("anyhow", "base64 0.22.1", "codex-config", "codex-execpolicy", "codex-file-system", "codex-network-proxy", "codex-protocol",
+    original_lock = run(["git", "show", f"{SOURCE_COMMIT}:codex-rs/Cargo.lock"],
+        cwd=checkout, environment=environment, capture=True).stdout
+    dependencies = ("anyhow", "base64 0.22.1", "bytes", "codex-config", "codex-execpolicy", "codex-file-system", "codex-http-client", "codex-login", "codex-mcp", "codex-network-proxy", "codex-protocol",
             "codex-utils-audio", "codex-utils-cache", "codex-utils-path-uri", "codex-utils-string", "codex-windows-sandbox", "image",
-            "serde", "serde_json", "tokio", "tracing", "tracing-subscriber")
+            "futures", "http 1.4.0", "serde", "serde_json", "tokio", "tracing", "tracing-subscriber", "url")
+    dependencies = tuple(sorted(dependencies))
     if sys.platform == "linux":
         dependencies = tuple(sorted((*dependencies, "codex-linux-sandbox")))
     lock_text = re.sub(r'\n\[\[package\]\]\nname = "minicode-network"\n.*?(?=\n\[\[package\]\]|\Z)', '', lock_text, flags=re.S)
@@ -173,11 +215,15 @@ def main():
     lock_text += "".join(f' "{name}",\n' for name in dependencies) + "]\n"
     if lock.read_text(encoding="utf-8") != lock_text:
         lock.write_text(lock_text, encoding="utf-8")
+    verify_original_lock_packages(lock, original_lock)
     pinned_files = ("core/src/config/network_proxy_spec.rs", "core/src/network_policy_decision.rs",
         "file-system/src/lib.rs", "file-system/src/exec_permission_profile_serde.rs",
         "utils/audio/src/lib.rs", "utils/audio/Cargo.toml", "utils/image/Cargo.toml",
         "utils/cache/src/lib.rs", "utils/string/src/truncate.rs",
-        "core/src/context_manager/history.rs")
+        "core/src/context_manager/history.rs", "http-client/src/lib.rs", "http-client/src/transport.rs",
+        "http-client/src/request.rs", "http-client/src/network_policy.rs", "http-client/src/error.rs",
+        "http-client/src/client_tls.rs", "http-client/src/outbound_proxy.rs",
+        "http-client/src/route_aware_client_pool.rs", "http-client/Cargo.toml", "codex-mcp/Cargo.toml")
     linux_files = ("linux-sandbox/src/linux_run_main.rs", "linux-sandbox/src/proxy_routing.rs",
         "linux-sandbox/src/proxy_lifecycle.rs", "linux-sandbox/src/seccomp.rs", "protocol/src/permissions.rs")
     # Every host verifies the whole pinned set, so a Windows build also catches Linux-only drift.
@@ -200,6 +246,7 @@ def main():
     else:
         binary = workspace / "target/release" / ("minicode-network.exe" if sys.platform == "win32" else "minicode-network")
     run(cargo_args, cwd=workspace, environment=environment)
+    verify_original_lock_packages(lock, original_lock)
     expected_identity = {"id": 1, "result": {"identity": "minicode-network", "protocol": 1, "sourceCommit": SOURCE_COMMIT}}
     if target == host_target:
         verified = run([str(binary)], cwd=project, environment=environment, capture=True,
@@ -259,12 +306,15 @@ def main():
             ],
         }},
         "cargo_lock_sha256": digest(lock),
+        "original_cargo_lock_sha256": hashlib.sha256(original_lock).hexdigest(),
+        "original_cargo_packages_unchanged": True,
         "build_script_sha256": script_hash,
         "bridge_files": {str(path.relative_to(project)).replace("\\", "/"): digest(path)
             for path in bridge_inputs}}
     (output / "source-manifest.json").write_text(json.dumps(source_manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
     runtime = {**message["result"], "target": target, "files": {path.name: digest(path)
         for path in output.iterdir() if path.is_file() and path.name != "runtime.json"}}
+    runtime["application_http_protocol"] = 1
     if "windows" in target:
         runtime["managed_network_ready_protocol"] = 1
     if "linux" in target:

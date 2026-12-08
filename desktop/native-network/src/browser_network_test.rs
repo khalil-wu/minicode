@@ -161,9 +161,12 @@ async fn w10dw6_04_environment_policy_only_prepare_local_survives_addr_in_use_wi
     let occupied = TcpListener::bind("127.0.0.1:3128").await.ok();
     let policy = json!({
         "environmentPolicy": {
-            "requires_proxy": true,
+            "requiresProxy": true,
             "domains": {"example.com": "allow"},
-            "allow_local_binding": false
+            "allowLocalBinding": false,
+            "allowUpstreamProxy": false,
+            "dangerouslyAllowAllUnixSockets": false,
+            "managedAllowedDomainsOnly": false
         },
         "permissionProfile": {
             "type": "managed",

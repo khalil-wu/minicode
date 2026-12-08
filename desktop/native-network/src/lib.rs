@@ -18,6 +18,7 @@ use tokio::io::{AsyncWriteExt, Stdout};
 use tokio::sync::{Mutex as AsyncMutex, oneshot};
 
 pub mod media;
+pub mod application_http;
 
 // prepare-network-runtime.py verifies this exact Source file before compilation.
 #[path = "../../core/src/config/network_proxy_spec.rs"]
@@ -26,7 +27,7 @@ mod network_proxy_spec;
 mod source_network_decision;
 use network_proxy_spec::NetworkProxySpec;
 
-pub const SOURCE_COMMIT: &str = "970111f6cb62cc02fe36a82ea7d71b37a2889c97";
+pub const SOURCE_COMMIT: &str = "37103d7f01e82162472c6fba7b4088d5a1303321";
 
 #[derive(Clone, Deserialize)]
 pub struct PolicySource {
@@ -337,6 +338,9 @@ struct Prepare {
 pub type Executions = Arc<AsyncMutex<HashMap<String, Execution>>>;
 
 pub async fn handle(method: &str, params: Value, peer: Arc<Peer>, executions: Executions) -> Result<Value> {
+    if method.starts_with("applicationHttp/") {
+        return application_http::handle(method, params).await;
+    }
     match method {
         "identity" => Ok(json!({"identity":"minicode-network","protocol":1,"sourceCommit":SOURCE_COMMIT})),
         "media/audioTokens" => {
@@ -723,6 +727,7 @@ pub async fn handle(method: &str, params: Value, peer: Arc<Peer>, executions: Ex
 }
 
 pub async fn close(executions: &Executions) -> Result<()> {
+    application_http::close().await?;
     let active = std::mem::take(&mut *executions.lock().await);
     for (_, execution) in active {
         execution.close().await?;

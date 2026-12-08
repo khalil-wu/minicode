@@ -75,12 +75,13 @@ async fn main() -> Result<()> {
         requests.spawn(async move {
             let response = match minicode_network::handle(&method, params, Arc::clone(&peer), executions).await {
                 Ok(result) => json!({"id":id,"result":result}),
-                Err(error) => json!({"id":id,"error":{"code":-32000,"message":format!("{error:#}")}}),
+                Err(error) => json!({"id":id,"error":minicode_network::application_http::rpc_error(&error)}),
             };
             peer.send(response).await
         });
     }
     peer.close();
+    minicode_network::application_http::close().await?;
     while let Some(result) = requests.join_next().await {
         match result {
             Ok(Ok(())) => {}

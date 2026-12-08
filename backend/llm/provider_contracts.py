@@ -377,6 +377,7 @@ class ProviderAdapterSpec:
     aws: Mapping[str, Any] | None = field(default=None, repr=False)
     command_auth: Mapping[str, Any] | None = field(default=None, repr=False)
     request_auth: Any = field(default=None, repr=False)
+    gateway_oauth: Mapping[str, Any] | None = field(default=None, repr=False)
     query_params: tuple[tuple[str, str], ...] = ()
     env_http_headers: tuple[tuple[str, str], ...] = ()
     request_max_retries: int | None = None

@@ -128,6 +128,7 @@ class AppBootstrap:
 
         self.environment_manager = EnvironmentManager(STATE_ROOT,
             local_backend=LocalExecutionEnvironmentBackend())
+        self.application_network.bind_native_runtime(self.environment_manager.network_runtime)
 
         try:
             from backend.ws.client_command_log import cleanup_stale_client_command_logs

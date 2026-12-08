@@ -199,7 +199,8 @@ class SessionCommandHandlersMixin:
         )
         self.config = selection.config
         self.provider = selection.provider
-        self.available_models = selection.available_models
+        self.available_models = ([item.id for item in model_runtime.get_models(self.provider)]
+            if model_runtime is not None else selection.available_models)
         self.selected_model = selection.selected_model
         self._model_override_active = selection.model_override_active
         self._provider_override_active = False
@@ -429,6 +430,17 @@ class SessionCommandHandlersMixin:
             return str(models_source_resolver(provider))
         if model_runtime is None:
             model_runtime = self._model_runtime_for_conversation(owner_id)
+        if model_runtime is None and owner_id:
+            # thread/settings/update belongs to the requested thread even when
+            # it is a side chat that has never submitted a turn. Reuse its normal
+            # lifecycle owner before validating against the provider catalog.
+            ensure_commands = getattr(self, "_ensure_extension_commands_for_conversation", None)
+            if callable(ensure_commands):
+                await ensure_commands(owner_id, bind_command_context=False)
+                model_runtime = self._model_runtime_for_conversation(owner_id)
+                refresh = getattr(self, "_extension_runtime_states", {}).get(owner_id, {}).get("model_refresh_task")
+                if isinstance(refresh, asyncio.Task) and refresh is not asyncio.current_task():
+                    await asyncio.shield(refresh)
         selected_runtime_model = None
         if model_runtime is not None:
             if config_override is not None:
@@ -591,7 +603,7 @@ class SessionCommandHandlersMixin:
             conversation_id=conversation_id, reasoning_effort=selection["reasoning_effort"],
             selection_mode="default", config_override=config)
 
-    async def send_llm_state(self, *, force: bool = False) -> None:
+    async def send_llm_state(self, *, force: bool = False, conversation_id: str | None = None) -> None:
         """Publish the effective model projection once for each state change.
 
         A freshly published extension generation emits a ModelRuntime change as
@@ -600,6 +612,13 @@ class SessionCommandHandlersMixin:
         the websocket state stream edge-triggered, while ``force`` preserves
         the mandatory initial snapshot for every newly attached connection.
         """
+        if conversation_id and conversation_id != self.active_conversation_id:
+            # The native thread/settings/update response is scoped to the
+            # requested thread. Publishing a hidden owner's choice must not
+            # replace the visible thread's config or its deduplication snapshot.
+            payload = self._llm_selection_payload(conversation_id=conversation_id)
+            await self.send_payload(payload, log_context="llm.model.updated")
+            return
         self.refresh_llm_selection()
         model_runtime = self._model_runtime_for_conversation(self.active_conversation_id)
         payload = self._llm_selection_payload()
@@ -618,30 +637,53 @@ class SessionCommandHandlersMixin:
         if sent:
             await self._report_model_catalog_error(model_runtime)
 
-    def _llm_selection_payload(self, *, config_snapshot=None) -> dict[str, Any]:
+    def _llm_selection_payload(self, *, config_snapshot=None, conversation_id: str | None = None) -> dict[str, Any]:
         """Project the selected catalog/config contract without binding a client."""
         from backend.llm.model_selection import default_model_thinking_level, model_thinking_levels
         from backend.llm.model_request_policy import source_model_request_capabilities
         from backend.services.llm_config_service import llm_model_updated_payload
 
-        workspace_root = self.session_lifecycle.workspace_root_for_conversation()
-        model_runtime = self._model_runtime_for_conversation(self.active_conversation_id)
+        owner_id = conversation_id or self.active_conversation_id
+        conversation = self.conversation_repo.get_conversation_summary(owner_id) if owner_id else None
+        hidden_owner = bool(conversation_id and conversation_id != self.active_conversation_id)
+        workspace_root = (self.session_lifecycle.workspace_root_for_conversation(conversation)
+            if hidden_owner else self.session_lifecycle.workspace_root_for_conversation())
+        model_runtime = self._model_runtime_for_conversation(owner_id)
+        config, provider, selected_model = self.config, self.provider, self.selected_model
+        available_models, models_source = self.available_models, self.models_source
+        if hidden_owner:
+            from backend.config import get_available_models, get_models_source, load_config
+
+            if conversation is None:
+                raise ValueError("The conversation selected for this model projection no longer exists")
+            config = config_snapshot or load_config(cwd=workspace_root, resolve_credentials=False)
+            selection = conversation.model_selection or {}
+            provider = selection.get("provider", config.llm.provider)
+            selected_model = selection.get("model", config.llm.model)
+            config = replace(config, llm=replace(config.llm, provider=provider, model=selected_model,
+                reasoning_effort=selection.get("reasoning_effort", config.llm.reasoning_effort)))
+            settings = config.config_layer_stack.effective_config() if config.config_layer_stack is not None else None
+            available_models = ([item.id for item in model_runtime.get_models(provider)]
+                if model_runtime is not None else get_available_models(provider, settings))
+            declared = model_runtime.provider_payload(provider) if model_runtime is not None else None
+            models_source = ("extension" if model_runtime is not None and model_runtime.get_registered_provider_config(provider) is not None
+                else declared["models_source"] if declared else get_models_source(provider, settings))
         provider_metadata = (
-            model_runtime.provider_payload(self.provider, self.selected_model)
+            model_runtime.provider_payload(provider, selected_model)
             if model_runtime is not None
             else None
         )
         settings_data = (
-            self.config.config_layer_stack.effective_config()
-            if self.config.config_layer_stack is not None
+            config.config_layer_stack.effective_config()
+            if config.config_layer_stack is not None
             else None
         )
         available_model_options = []
         selected_catalog = {"service_tiers": [], "default_service_tier": None}
         resolved_reasoning_effort = None
         if model_runtime is not None:
-            for definition in model_runtime.get_models(self.provider):
-                levels = model_thinking_levels(definition, configured_reasoning_effort=self.config.llm.reasoning_effort)
+            for definition in model_runtime.get_models(provider):
+                levels = model_thinking_levels(definition, configured_reasoning_effort=config.llm.reasoning_effort)
                 default_effort = default_model_thinking_level(definition, levels) or "off"
                 capability = source_model_request_capabilities(definition.id, definition)
                 catalog = {"service_tiers": deepcopy(capability.get("service_tiers") or []),
@@ -649,33 +691,32 @@ class SessionCommandHandlersMixin:
                 available_model_options.append({"model": definition.id,
                     "reasoning_effort_levels": list(levels),
                     "default_reasoning_effort": default_effort, **catalog})
-                if definition.id == self.selected_model:
+                if definition.id == selected_model:
                     selected_catalog = deepcopy(catalog)
-                    configured_effort = self.config.llm.reasoning_effort
+                    configured_effort = config.llm.reasoning_effort
                     resolved_reasoning_effort = configured_effort if configured_effort in levels else default_effort
         payload = llm_model_updated_payload(
-            provider=self.provider,
-            selected_model=self.selected_model,
-            available_models=self.available_models,
+            provider=provider,
+            selected_model=selected_model,
+            available_models=available_models,
             workspace_root=workspace_root,
-            models_source=self.models_source,
+            models_source=models_source,
             provider_metadata=provider_metadata,
             settings_data=settings_data,
-            configured_reasoning_effort=self.config.llm.reasoning_effort,
+            configured_reasoning_effort=config.llm.reasoning_effort,
             resolved_reasoning_effort=resolved_reasoning_effort,
         )
-        payload["conversation_id"] = self.active_conversation_id
+        payload["conversation_id"] = owner_id
         payload["available_model_options"] = available_model_options
         payload.update(selected_catalog)
-        _, payload["default_model_selection"] = self.default_model_selection(self.active_conversation_id, config_snapshot=config_snapshot)
-        conversation = self.conversation_repo.get_conversation_summary(self.active_conversation_id) if self.active_conversation_id else None
+        _, payload["default_model_selection"] = self.default_model_selection(owner_id, config_snapshot=config_snapshot)
         payload["model_selection_mode"] = (conversation.model_selection.get("selection_mode", "model")
-            if conversation is not None and conversation.model_selection else "model" if self._model_override_active else "default")
+            if conversation is not None and conversation.model_selection else "model" if self._model_override_active and not hidden_owner else "default")
         effective_cfg = settings_data if isinstance(settings_data, dict) else {}
         selected_tier = (
             conversation.model_selection.get("service_tier")
             if conversation is not None and "service_tier" in conversation.model_selection
-            else getattr(self, "_service_tier_override", None)
+            else None if hidden_owner else getattr(self, "_service_tier_override", None)
         )
         if selected_tier is None:
             selected_tier = str(effective_cfg.get("service_tier") or "").strip()
@@ -686,7 +727,7 @@ class SessionCommandHandlersMixin:
         selected_personality = (
             conversation.model_selection.get("personality")
             if conversation is not None and "personality" in conversation.model_selection
-            else getattr(self, "_personality_override", None)
+            else None if hidden_owner else getattr(self, "_personality_override", None)
         )
         payload["personality"] = "" if selected_personality == "default" else str(selected_personality or "").strip().lower()
         return payload

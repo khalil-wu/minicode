@@ -118,7 +118,7 @@ async def test_actual_config_catalog_factory_stream_and_side_query_use_the_origi
         for record in requests:
             verify_signature(record, "fixture-secret")
             assert record[3]["model"] == "openai.gpt-6.1-sol"
-            assert record[1]["X-Amz-Security-Token"] == "fixture-session"
+            assert httpx.Headers(record[1])["X-Amz-Security-Token"] == "fixture-session"
 
 
 @pytest.mark.asyncio

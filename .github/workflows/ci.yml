@@ -85,26 +85,26 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: openai/codex
-          ref: 970111f6cb62cc02fe36a82ea7d71b37a2889c97
+          ref: 37103d7f01e82162472c6fba7b4088d5a1303321
           path: .tmp/codex-src
           persist-credentials: false
       - name: Install the verified portable Python
         run: bash scripts/prepare-ci-linux-python.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.99.1"
+          toolchain: "1.95.0"
       - uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             .tmp/native-network-build/source/codex-rs/target
-          key: ${{ env.LINUX_NATIVE_BASELINE }}-network-970111f6-1.99.1-${{ hashFiles('desktop/native-network/**', 'desktop/scripts/prepare-network-runtime.py') }}
-          restore-keys: ${{ env.LINUX_NATIVE_BASELINE }}-network-970111f6-1.99.1-
+          key: ${{ env.LINUX_NATIVE_BASELINE }}-network-37103d7f-1.95.0-${{ hashFiles('desktop/native-network/**', 'desktop/scripts/prepare-network-runtime.py') }}
+          restore-keys: ${{ env.LINUX_NATIVE_BASELINE }}-network-37103d7f-1.95.0-
       - name: Build and verify the pinned Source network runtime
         run: >-
           python3 desktop/scripts/prepare-network-runtime.py
-          --cargo "$(rustup which --toolchain 1.99.1 cargo)"
+          --cargo "$(rustup which --toolchain 1.95.0 cargo)"
           --source-checkout .tmp/codex-src
           --build-directory .tmp/native-network-build
           --output-directory backend/network/resources/x86_64-unknown-linux-gnu
@@ -144,7 +144,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: openai/codex
-          ref: 970111f6cb62cc02fe36a82ea7d71b37a2889c97
+          ref: 37103d7f01e82162472c6fba7b4088d5a1303321
           path: .tmp/codex-src
           persist-credentials: false
       - name: Install verified portable Python
@@ -152,9 +152,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.95.0"
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.99.1"
       - uses: actions/cache@v4
         with:
           path: |
@@ -162,8 +159,8 @@ jobs:
             ~/.cargo/git
             desktop/native-execpolicy/target
             .tmp/native-network-build-arm64/source/codex-rs/target
-          key: linux-arm64-glibc231-970111f6-1.95.0-1.99.1-${{ hashFiles('desktop/native-execpolicy/**', 'desktop/native-network/**', 'desktop/scripts/prepare-*-runtime.py') }}
-          restore-keys: linux-arm64-glibc231-970111f6-1.95.0-1.99.1-
+          key: linux-arm64-glibc231-network37103d7f-1.95.0-${{ hashFiles('desktop/native-execpolicy/**', 'desktop/native-network/**', 'desktop/scripts/prepare-*-runtime.py') }}
+          restore-keys: linux-arm64-glibc231-network37103d7f-1.95.0-
       - name: Fetch locked execution policy dependencies
         working-directory: desktop/native-execpolicy
         run: '"$(rustup which --toolchain 1.95.0 cargo)" fetch --locked'
@@ -181,7 +178,7 @@ jobs:
       - name: Build and verify arm64 network/sandbox runtime
         run: >-
           python3 desktop/scripts/prepare-network-runtime.py
-          --cargo "$(rustup which --toolchain 1.99.1 cargo)"
+          --cargo "$(rustup which --toolchain 1.95.0 cargo)"
           --source-checkout .tmp/codex-src
           --build-directory .tmp/native-network-build-arm64
           --output-directory backend/network/resources/aarch64-unknown-linux-gnu
@@ -219,7 +216,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: openai/codex
-          ref: 970111f6cb62cc02fe36a82ea7d71b37a2889c97
+          ref: 37103d7f01e82162472c6fba7b4088d5a1303321
           path: .tmp/codex-src
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -229,10 +226,6 @@ jobs:
         with:
           toolchain: "1.95.0"
           targets: aarch64-apple-darwin, x86_64-apple-darwin
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.99.1"
-          targets: aarch64-apple-darwin, x86_64-apple-darwin
       - uses: actions/cache@v4
         with:
           path: |
@@ -241,8 +234,8 @@ jobs:
             desktop/native-execpolicy/target
             .tmp/native-network-build-aarch64-apple-darwin/source/codex-rs/target
             .tmp/native-network-build-x86_64-apple-darwin/source/codex-rs/target
-          key: macos-15-970111f6-1.95.0-1.99.1-${{ hashFiles('desktop/native-execpolicy/**', 'desktop/native-network/**', 'desktop/scripts/prepare-*-runtime.py') }}
-          restore-keys: macos-15-970111f6-1.95.0-1.99.1-
+          key: macos-15-network37103d7f-1.95.0-${{ hashFiles('desktop/native-execpolicy/**', 'desktop/native-network/**', 'desktop/scripts/prepare-*-runtime.py') }}
+          restore-keys: macos-15-network37103d7f-1.95.0-
       - name: Fetch locked execution policy dependencies
         working-directory: desktop/native-execpolicy
         run: '"$(rustup which --toolchain 1.95.0 cargo)" fetch --locked'
@@ -254,7 +247,7 @@ jobs:
               --target "$target" \
               --output-directory "backend/permissions/resources/execpolicy/$target"
             python3 desktop/scripts/prepare-network-runtime.py \
-              --cargo "$(rustup which --toolchain 1.99.1 cargo)" \
+              --cargo "$(rustup which --toolchain 1.95.0 cargo)" \
               --source-checkout .tmp/codex-src \
               --build-directory ".tmp/native-network-build-$target" \
               --target "$target" \

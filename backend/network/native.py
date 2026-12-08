@@ -13,7 +13,9 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from typing import Any
+import httpx
 
 from backend.environments.config import EnvironmentSpec
 from backend.environments.errors import ExecutorClosed, ExecutorProtocolError, ExecutorRpcError
@@ -22,8 +24,63 @@ from backend.environments.transport import open_transport
 from backend.permissions.native_execpolicy import packaged_execpolicy_directory
 
 
-SOURCE_COMMIT = "970111f6cb62cc02fe36a82ea7d71b37a2889c97"
+SOURCE_COMMIT = "37103d7f01e82162472c6fba7b4088d5a1303321"
 NetworkDecider = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
+
+
+class SourceTransportError(httpx.HTTPError):
+    """Exact Rust TransportError variant, carried as structured RPC error data."""
+
+    def __init__(self, message: str, data: dict, *, request: httpx.Request | None = None):
+        httpx.HTTPError.__init__(self, message)
+        self.data = dict(data)
+        self.variant = data["variant"]
+        self.reason = data.get("reason")
+        self.status_code = data.get("status")
+        if request is not None:
+            self.request = request
+        self.response = None
+        if self.variant == "Http" and request is not None:
+            headers = [(name.encode("ascii"), base64.b64decode(value))
+                for name, value in data.get("headers") or ()]
+            self.response = httpx.Response(self.status_code, headers=headers,
+                content=(data.get("body") or "").encode("utf-8"), request=request)
+        remaining = data.get("retryAfterRemainingNanos")
+        self.retry_deadline = time.monotonic() + int(remaining) / 1e9 if remaining is not None else None
+
+    @property
+    def retryable(self) -> bool:
+        return self.variant in {"Timeout", "Connection", "Network"} or (
+            self.variant == "Http" and 500 <= self.status_code < 600)
+
+
+class SourceHttpStatusError(SourceTransportError, httpx.HTTPStatusError):
+    pass
+
+
+class SourceTimeoutError(SourceTransportError, httpx.TimeoutException):
+    pass
+
+
+class SourceConnectionError(SourceTransportError, httpx.ConnectError):
+    pass
+
+
+class SourceNetworkError(SourceTransportError, httpx.NetworkError):
+    pass
+
+
+def source_transport_error(error: ExecutorRpcError, *, request=None) -> SourceTransportError | None:
+    data = error.data
+    if (isinstance(data, dict) and data.get("source") == "codex-http-client::TransportError"
+            and data.get("sourceCommit") == SOURCE_COMMIT
+            and data.get("variant") in {"Policy", "Http", "RetryLimit", "Timeout", "Connection",
+                "Network", "Build", "ResponseTooLarge"}):
+        error_type = {"Http": SourceHttpStatusError, "Timeout": SourceTimeoutError,
+            "Connection": SourceConnectionError, "Network": SourceNetworkError}.get(
+                data["variant"], SourceTransportError)
+        return error_type(str(error), data, request=request)
+    return None
 
 
 class _PersistentSyncHelper:
@@ -378,6 +435,17 @@ class NativeNetworkRuntime:
     async def inspect(self, policy: dict) -> dict:
         connection = await self.connection()
         return await connection.request("network/inspect", policy)
+
+    async def application_http(self, method: str, params: dict, *, request=None) -> dict:
+        connection = await self.connection()
+        try:
+            return await connection.request("applicationHttp/" + method, params,
+                cleanup=method in {"closeRequest", "closeClient"})
+        except ExecutorRpcError as error:
+            typed = source_transport_error(error, request=request)
+            if typed is not None:
+                raise typed from error
+            raise
 
     @staticmethod
     def _fallback_media_result(method: str, params: dict) -> dict | None:

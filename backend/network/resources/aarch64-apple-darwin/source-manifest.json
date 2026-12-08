@@ -1,25 +1,45 @@
 {
   "source": "https://github.com/openai/codex",
-  "source_commit": "970111f6cb62cc02fe36a82ea7d71b37a2889c97",
-  "rust_toolchain": "1.99.1",
+  "source_commit": "37103d7f01e82162472c6fba7b4088d5a1303321",
+  "rust_toolchain": "1.95.0",
   "target": "aarch64-apple-darwin",
   "source_files": {
-    "core/src/config/network_proxy_spec.rs": "393948b5774bc2d346c7f77ce29a233bb7b6c2a7113a638612693a506172d438",
+    "core/src/config/network_proxy_spec.rs": "a37dca5772dddc669134d5d6537abc32e56b416486922db3dd7e19563a5d342d",
     "core/src/network_policy_decision.rs": "ab5087590206b88f58cb071d22fa04db431b495a36393ff4dc6b75507ccb7582",
-    "file-system/src/lib.rs": "a993aeb0a31859d50256444a70092f7582bb9ae60fcb44ed4fb5ef2e6fc9c603",
+    "file-system/src/lib.rs": "08d816c1d6dbd3a246fd3fc7a25a6bc8a39b75f3d88a0864d17f5352ac9259ad",
     "file-system/src/exec_permission_profile_serde.rs": "b75ce10bf45776937d36cbabb75e48fb0a2b44eafc170d6ed76e55eff0e1519b",
-    "utils/audio/src/lib.rs": "e7e1472c4c6a643f31217039181f1c87a9f5ef3f04294f6959eee09a2c81fc28",
+    "utils/audio/src/lib.rs": "b10c6a7912f913c18dbc254392ebe3d57004811fdb4ef73f210b6c08180e169f",
     "utils/audio/Cargo.toml": "a8bd5661a23ac093df6f9a307dc9e440201e7bf7995044dbfc632869f62914c0",
     "utils/image/Cargo.toml": "2f84e8c60810db1ec6ae392715d130117b27f6e3b94be089790a1a85221be9bd",
     "utils/cache/src/lib.rs": "0e0ea62654abb6cb0318fbd9e4911167fd6374e1cdcdcfb2ade169fc72e9c56a",
-    "utils/string/src/truncate.rs": "30d2a86c0208867b81c45b214de92ced18adfbe2722caed5a3efb3424431bc8b",
-    "core/src/context_manager/history.rs": "efa4559b18671e775181360a988073dd8427cf91ff3c591046e81896289ce570"
+    "utils/string/src/truncate.rs": "40307eec11ed65d2bb85b9832d751c9516bd509d1fcd7b1ea83d1b1e25242a28",
+    "core/src/context_manager/history.rs": "8dbe1572736fd5586b590925696f6e8fb814f9b7dcc636fecf3fba81699be898",
+    "http-client/src/lib.rs": "61188dfda30f80cfcca09aae0f74e2099b826aa3921d77177b6fa16c9b4c8dd9",
+    "http-client/src/transport.rs": "05dcb6a96bfa657e586a2e2ca38cb4fff85c49b635cd159c7c38c709b5a96c24",
+    "http-client/src/request.rs": "e909859af99adabad04daf3663ff77fae736e7587870a3dc3545c7d5f3ffe4a1",
+    "http-client/src/network_policy.rs": "c03b5523fdc4ee6d030fb361e57bc61d93dc97503871254a4e1401138fddab05",
+    "http-client/src/error.rs": "2d1b153d1f9e89504bb5847b0b06b290c0d05de7a29b8309d82064b4c14d9309",
+    "http-client/src/client_tls.rs": "6ab4d4e7bc35f14ead056da0b73d0305efe35258ca8849405147f6344f66d3d1",
+    "http-client/src/outbound_proxy.rs": "6775e619cfc8c95ae555681f59adf96c71e198217df268ff0224c6585eb7c4a4",
+    "http-client/src/route_aware_client_pool.rs": "cd56474748048f41ebeb6d9769a4328f5164f4a59ba7bb7a420eac563c019dee",
+    "http-client/Cargo.toml": "b522db0fba570b1667e21c4bbe1fae63f960f3821fa387b6c5bf9a24e3530f7c",
+    "codex-mcp/Cargo.toml": "f051f6bc8ffa24d3c559d1330fd915f2deb6ff8eb6ad066910df38dd3a287503"
   },
-  "source_adaptations": {},
+  "source_adaptations": {
+    "http-client/src/client_builder.rs": {
+      "upstream": "37103d7f01e82162472c6fba7b4088d5a1303321:codex-rs/http-client/src/client_builder.rs",
+      "upstream_sha256": "dfe436b1d5cd57101b2689ba3fb43c27a754587d7505f1812b1c050c32f27e70",
+      "adapted_sha256": "f994042619dc8703c9b8ffbefc3f478df93cd3a8edf842e1c4b94df3b43c59df",
+      "source_assignment_sha256": "a04a0b7cac0c639a680ba7e4c6bbea201881955cb69a0aef4fe507b5f6e513e0",
+      "unique_insertion_count": 1,
+      "diff": "--- 37103d7f01e82162472c6fba7b4088d5a1303321/http-client/src/client_builder.rs\n+++ http-client/src/client_builder.rs\n@@ -100,6 +100,12 @@\n         crate::RouteAwareClientPool::with_builder(http_client_factory.clone(), route_class, self)\n             .with_tls_backend_fallback()\n             .into_client()\n+    }\n+\n+    /// Bridge export of build_with_tls's existing configuration assignment.\n+    pub fn with_tls_config(mut self, tls: HttpClientTlsConfig) -> Self {\n+        self.tls = tls;\n+        self\n     }\n \n     /// Uses HTTP/2 for SDKs such as gRPC that require framed bidirectional bodies.\n",
+      "scope": "Expose the existing TLS field assignment only; Source factory, route, direct pool, account, header protection and TLS implementations remain unchanged"
+    }
+  },
   "source_derivations": {
     "src/source_original_image.rs": {
       "upstream": "core/src/context_manager/history.rs",
-      "sha256": "5f008052320efa2fecc1f6d4d70c6ad970bed344c225e900abd15b1fb09278d2",
+      "sha256": "e7a3303b14de2519aa417920909da96f4b25a123f3adc29905296d64e311a7fb",
       "ranges": [
         [
           "const ORIGINAL_IMAGE_PATCH_SIZE:",
@@ -32,14 +52,17 @@
       ]
     }
   },
-  "cargo_lock_sha256": "77e08256b5a840795009859b129ff814a2ebb6fcd90d9ae8632d4ea36319c04c",
-  "build_script_sha256": "47707b129233d7dcb99b3e59525e671ebe62b3dae9167e337cebe15b9082c555",
+  "cargo_lock_sha256": "fecd1bd2e9edf242fe938ee39a2493c29f53ebe89d78bdf7888a52370d098a3c",
+  "original_cargo_lock_sha256": "6833e193334b43889e58dfc398d1602ab8f4cb485efc2697ea96ec86dd9b02eb",
+  "original_cargo_packages_unchanged": true,
+  "build_script_sha256": "7d2c607ada811e9905f6cc1ff652d168a5a5de10e03c22f6ae537a3d87e93229",
   "bridge_files": {
-    "Cargo.toml": "f2b40c87b6f81a5b3ed6ba893e8132a274d7eb7b105d4c6436cf4290136ed81d",
-    "src/lib.rs": "2fe03ea54ac762e3445509a6f06ab1d0a221233a2bb23144d11f821f641445b4",
-    "src/media.rs": "7a896a5f99abe0be861b06b0f02e04414dbce700e397d92afd7b488ceea44310",
-    "src/browser_network_test.rs": "469b6bd3061afc5aa66a03a46531ac6c2fa10b332cdd15bfdbc0d449009ecb5b",
-    "src/main.rs": "8553d199ec5c91e2d8e493dcc45a3caac5eb82e276fb5338b530879a05482ae5",
-    "src/source_original_image.rs": "5f008052320efa2fecc1f6d4d70c6ad970bed344c225e900abd15b1fb09278d2"
+    "Cargo.toml": "0328499d64f301808db4c9142ffb8a8b6096a7c06073647a5c979f9222fc9af3",
+    "src/lib.rs": "027d5ac42f0cf6502bfce2bf9c92638ac20090342b04fb2908d93e0aaeb9ebab",
+    "src/media.rs": "48def6b006672dd9e47a349ffcb4cf4b40e1b89fa8bf1028b150aa2b2e988164",
+    "src/application_http.rs": "2b2f4c132b9f7bfc4bab5527f24c7a8c0af01b48dcb69fe32c13d400c02f7524",
+    "src/browser_network_test.rs": "f357a5ebb745fa322716d31d799feadf717a193e24394d0a9df7f7c4ed41f990",
+    "src/main.rs": "a5af575df98579c79df2aae2fd663454249cc4a6bd9be06307bd0e16caa098cc",
+    "src/source_original_image.rs": "e7a3303b14de2519aa417920909da96f4b25a123f3adc29905296d64e311a7fb"
   }
 }

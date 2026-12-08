@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from backend.config import (
+    get_active_provider_id,
     get_anthropic_settings,
     get_custom_settings,
     get_openai_settings,
@@ -376,10 +377,10 @@ class ModelRuntime:
                 ):
                     if field_name in overrides:
                         definition[field_name] = overrides[field_name]
-                if overrides.get("experimental_bearer_token"):
+                if "experimental_bearer_token" in overrides:
                     definition["has_experimental_bearer_token"] = True
                 if any(
-                    overrides.get(k)
+                    overrides.get(k) is not None
                     for k in ("env_key", "experimental_bearer_token", "command_auth", "aws")
                 ):
                     definition["has_explicit_mp_auth"] = True
@@ -476,7 +477,15 @@ class ModelRuntime:
         return owner
 
     def _initialize_native_catalogs(self, *, load_cache: bool = True) -> None:
+        settings = self._settings_snapshot or {}
         for provider_id in self._base_providers:
+            # catalog_processor::model_list constructs the selected provider's catalog.
+            # Do not resolve an unused implicit OpenAI account while reading a
+            # legacy provider's rows. An explicit model/list still creates it.
+            if (provider_id == "openai" and settings.get("llm")
+                    and get_active_provider_id(settings) != "openai"
+                    and "openai" not in (settings.get("model_providers") or {})):
+                continue
             catalog = self._native_catalog(provider_id)
             if catalog is not None and load_cache:
                 try:
@@ -3497,6 +3506,21 @@ class ModelRuntime:
 
     def _resolve_known_provider_auth(self, clean_id: str) -> dict[str, Any] | None:
         """Resolve auth after the caller established the provider/model owner."""
+        base = self._base_providers.get(clean_id, {})
+        native_info = base.get("native_provider_info") if isinstance(base, Mapping) else None
+        if isinstance(native_info, Mapping) and any(native_info.get(field) is not None
+                for field in ("env_key", "experimental_bearer_token")):
+            # resolve_provider_auth starts with bearer_auth_for_provider. A
+            # configured Some bearer replaces the stored login, including the
+            # empty token; api_key() has already rejected missing Some env keys.
+            from backend.llm.oss_providers import resolve_configured_model_provider_credentials
+
+            resolved = resolve_configured_model_provider_credentials(clean_id, self._settings_snapshot)
+            if resolved is not None:
+                api_key = resolved["api_key"]
+                headers = _merge_headers(self._resolve_provider_headers(clean_id), resolved.get("headers") or {})
+                headers = _merge_headers(headers, {"Authorization": f"Bearer {api_key}"})
+                return {"auth": {"api_key": api_key, "headers": headers}, "source": "configured model provider"}
         credentials = self._stored_credential(clean_id)
         oauth = self._oauth_provider(clean_id)
         if credentials is not None and credentials.get("type") == "oauth":
@@ -3921,6 +3945,7 @@ class ModelRuntime:
             provider_name=self._provider_name(clean_provider),
             request_auth=gcp_auth.request_auth if gcp_auth is not None else self._command_auth_owner(clean_provider),
             aws=self._provider_aws_config(clean_provider),
+            gateway_oauth=deepcopy(base.get("gateway_oauth")),
             command_auth=(
                 dict(gcp_auth.request_auth.config)
                 if gcp_auth is not None
@@ -3977,8 +4002,9 @@ class ModelRuntime:
             stream_idle_timeout_ms=base.get("stream_idle_timeout_ms"),
             websocket_connect_timeout_ms=base.get("websocket_connect_timeout_ms"),
             supports_standalone_web_search=bool(base.get("supports_standalone_web_search", False)),
-            env_key=_clean_text(base.get("env_key")),
-            env_key_instructions=_clean_text(base.get("env_key_instructions")),
+            env_key=str(base.get("env_key") or "") if base.get("native_provider_info") is not None else _clean_text(base.get("env_key")),
+            env_key_instructions=(str(base.get("env_key_instructions") or "") if base.get("native_provider_info") is not None
+                else _clean_text(base.get("env_key_instructions"))),
         )
 
     def provider_payload(

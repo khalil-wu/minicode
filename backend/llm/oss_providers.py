@@ -1,6 +1,11 @@
 """Built-in local OSS providers (Ollama, LM Studio) and Codex `[model_providers.*]` support.
 
 Mirrors Codex `model-provider-info`, `ollama`, and `lmstudio` crates:
+Native Option strings and bearer precedence follow OpenAI Codex commit
+37103d7f01e82162472c6fba7b4088d5a1303321, model-provider-info/src/lib.rs,
+model-provider/src/auth.rs, and protocol/src/error.rs (Apache-2.0; license:
+backend/agent/guardian/resources/LICENSE).
+
 - Built-in local OSS providers `ollama` (default port 11434) and `lmstudio` (default port 1234),
   honoring `CODEX_OSS_PORT` and `CODEX_OSS_BASE_URL` overrides and defaulting to `wire_api="responses"`.
 - Full `[model_providers.<id>]` configuration contract (`base_url`, `env_key`,
@@ -297,23 +302,31 @@ def validate_required_env_key(
     provider_id: str,
     *,
     env_key: str,
-    env_key_instructions: str = "",
+    env_key_instructions: str | None = None,
     api_key: str = "",
     command_auth: Mapping[str, Any] | None = None,
     aws: Mapping[str, Any] | None = None,
+    env_key_present: bool = False,
 ) -> None:
     """Fail with Codex-aligned env_key + env_key_instructions error when a declared env_key is unset."""
-    clean_env_key = str(env_key or "").strip()
-    if not clean_env_key:
+    # Legacy settings use an empty string for absent Option values. Native
+    # table consumers carry is_some explicitly, including Some("").
+    if not env_key_present and not str(env_key or "").strip():
         return
-    if str(api_key or "").strip() or command_auth is not None or aws is not None:
+    if str(api_key or "").strip() or (not env_key_present and (command_auth is not None or aws is not None)):
         return
     from backend.config_helpers import SettingsError
 
-    instructions = str(env_key_instructions or "").strip()
-    message = f"Missing environment variable: `{clean_env_key}` for provider '{provider_id}'."
-    if instructions:
-        message = f"{message} {instructions}"
+    if env_key_present:
+        # protocol/error.rs::EnvVarError preserves Some("") as a final space.
+        message = f"Missing environment variable: `{env_key}`."
+        if env_key_instructions is not None:
+            message = f"{message} {env_key_instructions}"
+    else:
+        instructions = str(env_key_instructions or "")
+        message = f"Missing environment variable: `{env_key}` for provider '{provider_id}'."
+        if instructions:
+            message = f"{message} {instructions}"
     raise SettingsError(message)
 
 
@@ -553,20 +566,13 @@ def extract_model_provider_overrides(
     overrides["requires_openai_auth"] = bool(entry.get("requires_openai_auth", False))
     if isinstance(entry.get("name"), str):
         overrides["name"] = entry["name"]
-    raw_base_url = str(entry.get("base_url") or "").strip()
-    if raw_base_url:
-        overrides["base_url"] = raw_base_url
+    if entry.get("base_url") is not None:
+        overrides["base_url"] = entry["base_url"]
     if "wire_api" in entry and str(entry.get("wire_api") or "").strip():
         overrides["wire_api"] = normalize_model_provider_wire_api(entry.get("wire_api"), default="responses")
-    raw_env_key = str(entry.get("env_key") or "").strip()
-    if raw_env_key:
-        overrides["env_key"] = raw_env_key
-    raw_env_key_instructions = str(entry.get("env_key_instructions") or "").strip()
-    if raw_env_key_instructions:
-        overrides["env_key_instructions"] = raw_env_key_instructions
-    raw_bearer = str(entry.get("experimental_bearer_token") or "").strip()
-    if raw_bearer:
-        overrides["experimental_bearer_token"] = raw_bearer
+    for field in ("env_key", "env_key_instructions", "experimental_bearer_token"):
+        if entry.get(field) is not None:
+            overrides[field] = entry[field]
     if entry.get("auth") is not None:
         from backend.config_helpers import STATE_ROOT
 
@@ -684,15 +690,21 @@ def get_configured_model_provider_settings(
     )
     display_name = str(merged.get("name") or merged.get("display_name") or default_name).strip() or default_name
 
-    if builtin_oss:
+    if mp_entry.get("base_url") is not None:
+        base_url = mp_entry["base_url"]
+    elif builtin_oss:
         base_url = resolve_oss_base_url(lowered, str(merged.get("base_url") or "").strip() or None)
     else:
         base_url = str(merged.get("base_url") or "").strip()
 
     wire_api = normalize_model_provider_wire_api(merged.get("wire_api"), default="responses")
-    env_key = str(merged.get("env_key") or "").strip()
-    env_key_instructions = str(merged.get("env_key_instructions") or "").strip()
-    experimental_bearer = str(merged.get("experimental_bearer_token") or "").strip()
+    native_env_key = mp_entry.get("env_key")
+    native_bearer = mp_entry.get("experimental_bearer_token")
+    env_key = native_env_key if native_env_key is not None else str(merged.get("env_key") or "").strip()
+    env_key_instructions = (mp_entry["env_key_instructions"] if mp_entry.get("env_key_instructions") is not None
+        else str(merged.get("env_key_instructions") or "").strip())
+    experimental_bearer = (native_bearer if native_bearer is not None
+        else str(merged.get("experimental_bearer_token") or "").strip())
     explicit_inline_key = str(merged.get("api_key") or "").strip() if isinstance(merged.get("api_key"), str) else ""
 
     raw_auth = merged.get("auth")
@@ -707,39 +719,56 @@ def get_configured_model_provider_settings(
     stored_oss_key = (
         _profile_api_key(lowered, base_url, profile_id=lowered)
         if (resolve_credentials or check_stored_credentials) and builtin_oss and base_url
+        and native_env_key is None and native_bearer is None
         else ""
     )
     api_key = ""
     if resolve_credentials:
-        if env_key:
-            api_key = _resolve_env_or_vault_key(env_key)
-        if not api_key and experimental_bearer:
-            api_key = experimental_bearer
-        if not api_key and explicit_inline_key:
-            api_key = explicit_inline_key
-        if not api_key and stored_oss_key:
-            api_key = stored_oss_key
-        has_api_key = bool(api_key or command_auth is not None)
+        # ModelProviderInfo::api_key filters only for emptiness; its env name
+        # and returned value remain literal. An unavailable Some env key is an
+        # error before bearer_auth_for_provider considers its second branch.
+        if native_env_key is not None:
+            api_key = os.environ.get(native_env_key, "")
+            validate_required_env_key(canonical_id, env_key=native_env_key,
+                env_key_instructions=mp_entry.get("env_key_instructions"), api_key=api_key, env_key_present=True)
+        elif native_bearer is not None:
+            api_key = native_bearer
+        else:
+            if env_key:
+                api_key = _resolve_env_or_vault_key(env_key)
+            if not api_key and experimental_bearer:
+                api_key = experimental_bearer
+            if not api_key and explicit_inline_key:
+                api_key = explicit_inline_key
+            if not api_key and stored_oss_key:
+                api_key = stored_oss_key
+        has_api_key = bool(api_key or native_bearer is not None or command_auth is not None)
     else:
         # Strict redaction & catalog-read invariant: NEVER place secrets into
         # `api_key` when resolve_credentials=False, and NEVER consult vault
         # credentials unless the caller explicitly requests credential-presence
         # status (e.g. settings UI payload).
-        has_env_key = (
-            bool(env_key and _has_env_or_vault_key(env_key))
-            if check_stored_credentials
-            else bool(env_key and os.environ.get(env_key, "").strip())
-        )
-        has_api_key = bool(
-            has_env_key
-            or experimental_bearer
-            or explicit_inline_key
-            or stored_oss_key
-            or command_auth is not None
-        )
-    has_experimental_bearer_token = bool(experimental_bearer)
+        if native_env_key is not None:
+            has_api_key = bool(os.environ.get(native_env_key, "").strip())
+        elif native_bearer is not None:
+            has_api_key = True
+        else:
+            has_env_key = (
+                bool(env_key and _has_env_or_vault_key(env_key))
+                if check_stored_credentials
+                else bool(env_key and os.environ.get(env_key, "").strip())
+            )
+            has_api_key = bool(
+                has_env_key
+                or experimental_bearer
+                or explicit_inline_key
+                or stored_oss_key
+                or command_auth is not None
+            )
+    has_experimental_bearer_token = native_bearer is not None or bool(experimental_bearer)
     has_explicit_mp_auth = bool(
-        env_key
+        native_env_key is not None
+        or env_key
         or has_experimental_bearer_token
         or command_auth is not None
         or aws_cfg is not None
@@ -958,20 +987,21 @@ def resolve_configured_model_provider_credentials(
     overrides = extract_model_provider_overrides(provider_id, settings_data, cwd=cwd)
     if not overrides:
         return None
-    env_key = str(overrides.get("env_key") or "").strip()
-    env_key_instructions = str(overrides.get("env_key_instructions") or "").strip()
+    env_key = str(overrides.get("env_key") or "")
+    env_key_instructions = str(overrides.get("env_key_instructions") or "")
     api_key = ""
-    if env_key:
-        api_key = _resolve_env_or_vault_key(env_key)
-    if not api_key and overrides.get("experimental_bearer_token"):
-        api_key = str(overrides["experimental_bearer_token"]).strip()
+    if "env_key" in overrides:
+        api_key = os.environ.get(env_key, "")
+    elif "experimental_bearer_token" in overrides:
+        api_key = overrides["experimental_bearer_token"]
     validate_required_env_key(
         provider_id,
         env_key=env_key,
-        env_key_instructions=env_key_instructions,
+        env_key_instructions=overrides.get("env_key_instructions"),
         api_key=api_key,
         command_auth=overrides.get("command_auth"),
         aws=overrides.get("aws"),
+        env_key_present="env_key" in overrides,
     )
     headers = dict(
         resolve_provider_headers(

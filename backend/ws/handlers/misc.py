@@ -383,11 +383,15 @@ async def handle_model_command(session: "WebSocketSession", data: dict[str, Any]
     # A rejected selection must still restore the client from the session's
     # authoritative model state. This is an explicit command response, not a
     # duplicate background runtime projection.
-    # A draft's new conversation is configured before it is selected. These
-    # snapshots describe the currently visible conversation, not that draft;
-    # its authoritative model state is published by the ensuing switch.
-    if not conversation_id or conversation_id == session.active_conversation_id or owner is not session:
+    if owner is not session:
+        await session.send_payload(owner._llm_selection_payload(conversation_id=conversation_id),
+            log_context="llm.model.updated")
+    elif conversation_id and conversation_id != session.active_conversation_id:
+        if await to_thread_cancel_safe(session.conversation_repo.get_conversation_summary, conversation_id) is not None:
+            await session.send_llm_state(force=True, conversation_id=conversation_id)
+    else:
         await session.send_llm_state(force=True)
+    if not conversation_id or conversation_id == session.active_conversation_id:
         await session.session_lifecycle.send_runtime_capabilities(source="llm.model.set", include_catalogs=False)
     if changed:
         await session.emit_command_result("model.set", "", level="success", data={
@@ -1522,10 +1526,17 @@ async def handle_llm_config_set(session: "WebSocketSession", data: dict[str, Any
             if owner is not session:
                 await emit_command_error(session, "effort", "The task's selected model is unavailable; reasoning effort was not changed.")
             return True
+        if owner is not session:
+            await session.send_payload(owner._llm_selection_payload(conversation_id=conversation_id),
+                log_context="llm.model.updated")
+        elif conversation_id != session.active_conversation_id:
+            await session.send_llm_state(conversation_id=conversation_id)
+        else:
+            await session.send_llm_state()
         await session.emit_command_result("effort", f"Reasoning effort set to '{level}'.",
             data={"reasoning_effort": level, "applied": True, "conversation_id": conversation_id})
-        await session.send_llm_state()
-        await session.session_lifecycle.send_runtime_capabilities(source="llm.config.set", include_catalogs=False)
+        if conversation_id == session.active_conversation_id:
+            await session.session_lifecycle.send_runtime_capabilities(source="llm.config.set", include_catalogs=False)
         return True
     from backend.services.llm_config_service import apply_llm_config_update
 

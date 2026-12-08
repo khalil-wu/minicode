@@ -9,6 +9,7 @@ import os
 import random
 import re
 import threading
+import time
 from collections.abc import Mapping
 from contextlib import nullcontext
 from copy import deepcopy
@@ -44,7 +45,8 @@ from backend.config_helpers import (
 from backend.llm.provider_contracts import normalize_model_limit
 from backend.llm.reasoning_effort import normalize_reasoning_effort, reasoning_effort_levels
 from backend.llm.proxy_policy import normalize_provider_proxy_mode
-from backend.application_network import ApplicationNetworkDenied
+from backend.application_network import ApplicationNetworkDenied, SourceHttpOptions
+from backend.network.native import SourceTransportError
 
 from backend.services import llm_provider_helpers as _llm_provider_helpers
 from backend.services.llm_provider_helpers import (
@@ -1215,6 +1217,7 @@ async def fetch_native_models_http(provider: Mapping[str, Any], auth: Mapping[st
     try:
         async with _llm_provider_helpers.application_http_client(url,
                 proxy_mode=provider.get("proxy_mode") or "inherit", timeout=5.0,
+                source_options=SourceHttpOptions(sensitive_header_protection=gateway.get("credential_export") is not None),
                 follow_redirects=not reject_redirects,
                 **({"policy": network_policy} if network_policy is not None else {})) as client:
             max_retries = min(provider.get("request_max_retries") if provider.get("request_max_retries") is not None else 4, 100)
@@ -1223,17 +1226,25 @@ async def fetch_native_models_http(provider: Mapping[str, Any], auth: Mapping[st
                     response = await client.get(url, headers=headers)
                     response.raise_for_status()
                     break
-                except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError, httpx.HTTPStatusError) as exc:
-                    retryable = not isinstance(exc, httpx.HTTPStatusError) or 500 <= exc.response.status_code < 600
+                except (SourceTransportError, httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError, httpx.HTTPStatusError) as exc:
+                    retryable = exc.retryable if isinstance(exc, SourceTransportError) else (
+                        not isinstance(exc, httpx.HTTPStatusError) or 500 <= exc.response.status_code < 600)
                     if not retryable or attempt >= max_retries:
                         raise
                     retry_after = exc.response.headers.get("retry-after") if isinstance(exc, httpx.HTTPStatusError) else None
-                    delay = _native_retry_after_delay(retry_after)
+                    delay = (max(0.0, exc.retry_deadline - time.monotonic())
+                        if isinstance(exc, SourceTransportError) and exc.retry_deadline is not None
+                        else _native_retry_after_delay(retry_after))
                     if delay is None:
                         delay = int(200 * 2**attempt * random.uniform(0.9, 1.1)) / 1000
                     await asyncio.sleep(delay)
             models = _llm_provider_helpers.parse_native_model_catalog(response.json(), explicit=explicit)
             return models, response.headers.get("etag")
+    except SourceTransportError as exc:
+        if exc.variant == "Http":
+            raise NativeModelsCatalogError(f"models catalog request failed (HTTP {exc.status_code})",
+                status_code=exc.status_code) from None
+        raise NativeModelsCatalogError("models catalog request failed") from None
     except httpx.HTTPStatusError as exc:
         # Explicit providers may echo secrets in URLs, headers or response bodies.
         raise NativeModelsCatalogError(f"models catalog request failed (HTTP {exc.response.status_code})",

@@ -2200,7 +2200,7 @@ class SessionAgentRunnerMixin:
         provider_id: str,
         action: str,
     ) -> None:
-        del provider_id, action
+        del provider_id
         state = getattr(self, "_extension_runtime_states", {}).get(conversation_id)
         if not isinstance(state, dict) or state.get("model_runtime") is not runtime:
             return
@@ -2216,6 +2216,28 @@ class SessionAgentRunnerMixin:
         state = getattr(self, "_extension_runtime_states", {}).get(conversation_id)
         if not isinstance(state, dict) or state.get("model_runtime") is not runtime:
             return
+        if action in {"publish", "refresh"}:
+            # OpenAI Codex 37103d7f catalog_processor::model_list resolves the
+            # selected provider with OnlineIfUncached before projecting rows.
+            # Keep this request on the already-published conversation owner.
+            from backend.services.llm_provider_service import RefreshStrategy
+
+            refresh_native_models = getattr(runtime, "refresh_native_models", None)
+            if callable(refresh_native_models):
+                conversation = await to_thread_cancel_safe(
+                    self.conversation_repo.get_conversation_summary, conversation_id)
+                selection = getattr(conversation, "model_selection", None) or {}
+                selected_provider = str(selection.get("provider") or
+                    get_active_provider_id(getattr(runtime, "_settings_snapshot", None)) or "openai")
+                try:
+                    await refresh_native_models(selected_provider, strategy=RefreshStrategy.ONLINE_IF_UNCACHED)
+                except Exception:
+                    if not runtime.active:
+                        return
+                    await refresh_native_models(selected_provider, strategy=RefreshStrategy.IN_MEMORY)
+                state = getattr(self, "_extension_runtime_states", {}).get(conversation_id)
+                if not isinstance(state, dict) or state.get("model_runtime") is not runtime:
+                    return
         if conversation_id != str(getattr(self, "active_conversation_id", "") or ""):
             return
         self.refresh_llm_selection()
