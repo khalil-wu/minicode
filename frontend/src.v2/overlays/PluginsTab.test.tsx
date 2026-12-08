@@ -1025,7 +1025,8 @@ describe("PluginsTab loading", () => {
     expect(settingsSource).toContain('import "../styles/shared-controls.css"');
     expect(sharedCss).toMatch(/\.settings-toggle\s*\{[^}]*width:\s*32px;[^}]*height:\s*20px;/s);
     expect(sharedCss).toMatch(/\.settings-toggle\s*>\s*span\s*\{[^}]*width:\s*16px;[^}]*height:\s*16px;/s);
-    expect(sharedCss).toMatch(/\.settings-toggle\[data-active="true"\]\s*>\s*span\s*\{[^}]*transform:\s*translateX\(12px\)/s);
+    expect(sharedCss).toMatch(/\.settings-toggle\s*>\s*span\s*\{[^}]*transform:\s*translateX\(2px\)/s);
+    expect(sharedCss).toMatch(/\.settings-toggle\[data-active="true"\]\s*>\s*span\s*\{[^}]*transform:\s*translateX\(14px\)/s);
     expect(sharedCss).toMatch(/\.settings-spin\s*\{[^}]*animation:\s*spin var\(--duration-spin\) linear infinite;/s);
     expect(sharedCss).toMatch(/prefers-reduced-motion:\s*reduce/);
     expect(settingsCss).not.toMatch(/^\.settings-toggle\s*\{/m);

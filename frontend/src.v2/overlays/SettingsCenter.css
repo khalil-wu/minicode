@@ -447,7 +447,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   content: "";
   position: absolute;
   inset: auto 16px 0;
-  height: 0.5px;
+  height: 1px;
   background: var(--settings-hairline-border);
   pointer-events: none;
 }
@@ -455,8 +455,11 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
 .settings-row-copy {
   min-width: 0;
   flex: 1;
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 2px;
+  font-size: var(--text-chrome);
+  line-height: calc(1.25 / .875);
 }
 
 /* AWNZ row labels inherit the native settings-panel description treatment. */
@@ -489,7 +492,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
 
 .settings-center-main[data-settings-panel] .settings-row-description {
   font-size: var(--text-chrome);
-  font-weight: var(--fw-regular);
+  font-weight: 400;
   line-height: calc(1.25 / .875);
 }
 
@@ -500,7 +503,8 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
 }
 
 .settings-row-control {
-  min-width: 0;
+  /* AWNZ.ic default controlSizing="minimum"; nested/grow consumers override. */
+  min-width: min(160px, 40cqw);
   max-width: 100%;
   flex-shrink: 0;
   display: flex;
@@ -508,6 +512,9 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   justify-content: flex-end;
   gap: 8px;
 }
+
+/* AWNZ.ic minimum sizing releases an empty control's reserved width. */
+.settings-row-control:empty { min-width: 0; }
 
 .settings-row > .settings-select,
 .settings-row-control > .settings-select { width: max-content; min-width: 0; max-width: 100%; }
@@ -2456,6 +2463,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   padding-block: 8px;
 }
 .settings-center-main[data-settings-panel="appearance"] .settings-row-nested > .settings-row-control {
+  /* AWNZ.ic nested controls use min-w-0 flex-1. */
   min-width: 0;
   flex: 1;
 }

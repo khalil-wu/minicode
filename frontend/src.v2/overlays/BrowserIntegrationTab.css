@@ -4,7 +4,7 @@
   .settings-center-content:has(.settings-tab-pane:not([hidden]) .settings-browser-settings) > .settings-page-heading { margin-bottom: 28px; }
   .settings-browser-settings > .settings-browser-group:first-of-type { gap: 6px; }
 }
-.settings-browser-control-card .settings-row-copy { display: flex; align-items: center; gap: 16px; }
+.settings-browser-control-card .settings-row-copy { display: flex; flex-direction: row; align-items: center; gap: 16px; }
 .settings-browser-control-card .settings-row-copy > svg { flex-shrink: 0; color: var(--text-primary); }
 .settings-browser-group-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .settings-browser-import-backdrop { position: fixed; inset: 0; z-index: var(--z-dialog); display: grid; place-items: center; padding: 24px; background: color-mix(in oklch, black 20%, transparent); font-family: var(--font-ui); }

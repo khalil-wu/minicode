@@ -156,7 +156,7 @@ const PlainTextComposerPreference = () => {
 };
 
 const SettingsRow = ({ title, description, children }: { title: string; description: ReactNode; children: ReactNode }) => (
-  <div className="settings-row settings-row-compact">
+  <div className="settings-row">
     <div className="settings-row-copy">
       <div className="settings-row-title">{title}</div>
       {description && <div className="settings-row-description">{description}</div>}

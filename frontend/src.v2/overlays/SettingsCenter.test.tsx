@@ -3040,7 +3040,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
 
     expect(css).toMatch(/\.settings-search input\s*\{[^}]*box-shadow:\s*none;[^}]*font-size:\s*var\(--text-sm\);[^}]*font-weight:\s*var\(--font-ui-weight\);[^}]*line-height:\s*20px;/s);
     expect(css).toMatch(/\.settings-search-result\[data-highlighted\]\s*\{\s*background:\s*var\(--codex-background-secondary-soft-alpha\)\s*!important;/);
-    expect(sharedCss).toMatch(/\.settings-toggle > span\s*\{[^}]*width:\s*16px;[^}]*height:\s*16px;[^}]*background:\s*white;/s);
+    expect(sharedCss).toMatch(/\.settings-toggle > span\s*\{[^}]*width:\s*16px;[^}]*height:\s*16px;[^}]*border:\s*1px solid currentColor;[^}]*color:\s*white;[^}]*background:\s*currentColor;/s);
     expect(css).toMatch(/:root:has\(\.settings-workspace \.settings-select\[data-open="true"\]\)\s*\.mc-select-popover\[data-settings-select="true"\]\s*\{[^}]*color-mix\(in oklab,\s*var\(--menu-surface\) 90%,\s*transparent\)[^}]*backdrop-filter:\s*blur\(8px\);/s);
 
     render(<SettingsCenter />);

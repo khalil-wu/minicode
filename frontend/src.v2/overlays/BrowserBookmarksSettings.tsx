@@ -238,7 +238,7 @@ export function BrowserBookmarksSettings({
   };
 
   return (
-    <div data-testid="browser-bookmarks-settings">
+    <div data-testid="browser-bookmarks-settings" data-browser-subpage="true">
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           {onBack && (

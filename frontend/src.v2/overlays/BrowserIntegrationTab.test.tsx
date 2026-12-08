@@ -620,7 +620,12 @@ it("W8FE1-14: opens independent Bookmarks manager subpage and updates built-in b
   const bookmarksBtn = await screen.findByRole("button", { name: /管理书签/ });
   fireEvent.click(bookmarksBtn);
   expect(await screen.findByTestId("browser-bookmarks-settings")).toBeTruthy();
+  expect(screen.getByTestId("browser-bookmarks-settings").getAttribute("data-browser-subpage")).toBe("true");
+  fireEvent(window, new CustomEvent("settings:browser-subpage-back"));
+  expect(screen.queryByTestId("browser-bookmarks-settings")).toBeNull();
 
+  fireEvent.click(screen.getByRole("button", { name: /管理书签/ }));
+  expect(await screen.findByTestId("browser-bookmarks-settings")).toBeTruthy();
   fireEvent.click(screen.getByTestId("bookmarks-back"));
   expect(screen.queryByTestId("browser-bookmarks-settings")).toBeNull();
 });

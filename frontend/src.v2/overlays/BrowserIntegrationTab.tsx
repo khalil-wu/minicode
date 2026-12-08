@@ -44,6 +44,14 @@ export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0 
   const setSection = useAppStore(state => state.setBrowserSettingsSection);
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
   useEffect(() => {
+    if (!active || !bookmarksOpen) return;
+    // The installed browser-use/bookmarks route returns to browser-use.
+    // Participate in SettingsCenter's existing nested-page Escape dispatch.
+    const back = () => setBookmarksOpen(false);
+    window.addEventListener("settings:browser-subpage-back", back);
+    return () => window.removeEventListener("settings:browser-subpage-back", back);
+  }, [active, bookmarksOpen]);
+  useEffect(() => {
     if (bookmarksDeepLinkSeq > 0) {
       setBookmarksOpen(true);
     }

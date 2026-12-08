@@ -3,6 +3,8 @@
 
 .settings-toggle {
   position: relative;
+  display: inline-flex;
+  align-items: center;
   width: 32px;
   height: 20px;
   flex: 0 0 auto;
@@ -15,14 +17,15 @@
 }
 
 .settings-toggle > span {
-  position: absolute;
-  top: 2px;
-  left: 2px;
+  /* Installed F0xz: bordered thumb translated from the track's inline start. */
   width: 16px;
   height: 16px;
+  border: 1px solid currentColor;
   border-radius: var(--radius-full);
-  background: white;
+  color: white;
+  background: currentColor;
   box-shadow: 0 1px 2px -1px #00000014;
+  transform: translateX(2px);
   transition: transform var(--transition-fast);
 }
 
@@ -30,14 +33,17 @@
   background: var(--codex-switch-track-checked);
 }
 
-.settings-toggle[data-active="true"]:disabled {
+.settings-toggle:disabled {
   opacity: .6;
+  cursor: not-allowed;
 }
 
 .settings-toggle[data-active="true"] > span {
-  transform: translateX(12px);
-  background: var(--text-on-accent);
+  transform: translateX(14px);
 }
+
+.settings-toggle:dir(rtl) > span { transform: translateX(-2px); }
+.settings-toggle:dir(rtl)[data-active="true"] > span { transform: translateX(-14px); }
 
 .settings-action-button {
   display: inline-flex;
