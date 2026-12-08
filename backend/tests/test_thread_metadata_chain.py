@@ -14,7 +14,7 @@ from backend.api import routes_thread_metadata as routes
 from backend.conversations.repository import ConversationRepository
 from backend.conversations.thread_resources import pull_request_identity, pull_request_resource, resource_reference
 from backend.services import thread_pull_request_service as pr_service
-from backend.tools.thread_resource_tools import ThreadResourceTool
+from backend.services.codex_app_tools_service import execute_codex_app_tool
 from backend.workspace.recent_projects import RecentProjectStore
 from backend.atomic_io import canonical_file_path_key
 
@@ -431,20 +431,23 @@ def test_invalid_source_resource_url_is_a_tool_error(url):
 
 
 @pytest.mark.asyncio
-async def test_artifact_tools_use_original_repository_even_while_another_chat_is_selected(stores):
+async def test_attachment_tools_use_original_repository_even_while_another_chat_is_selected(stores):
     repository, sessions, _app = stores
     first, second = repository.create_conversation(), repository.create_conversation()
     sessions["original-session"].active_conversation_id = second.id
-    context = SimpleNamespace(conversation_id=first.id, run_context=SimpleNamespace(conversation_repository=repository))
-    args = {"artifact_type": "pull_request", "url": "https://GitHub.com/Owner/Repo/pull/8/files"}
-    attached = await ThreadResourceTool("attach_artifact").execute(args, context)
-    assert not attached.is_error
-    receipt = json.loads(attached.content)
+    meta = {"openai/threadId": first.id}
+    args = {"attachment_type": "pull_request", "url": "https://GitHub.com/Owner/Repo/pull/8/files"}
+    receipt = await execute_codex_app_tool("create_attachment", args, meta=meta, repository=repository,
+        ws_manager=routes._state.ws_manager)
+    assert receipt["created"] is True
     assert receipt["attachment"]["payload"]["url"] == "https://github.com/owner/repo/pull/8"
-    listed = json.loads((await ThreadResourceTool("list_artifacts").execute({}, context)).content)
-    assert len(listed["data"]) == 1
+    listed = await execute_codex_app_tool("list_attachments", {}, meta=meta, repository=repository,
+        ws_manager=routes._state.ws_manager)
+    assert len(listed["attachments"]) == 1
     assert repository.thread_resources.list(second.id)["data"] == []
-    assert not (await ThreadResourceTool("remove_artifact").execute(args, context)).is_error
+    removed = await execute_codex_app_tool("remove_attachment", args, meta=meta, repository=repository,
+        ws_manager=routes._state.ws_manager)
+    assert removed["removed"] is True
     assert repository.thread_resources.list(first.id)["data"] == []
 
 
@@ -581,26 +584,24 @@ async def test_gitlab_cli_uses_the_saved_host_and_encoded_project_with_source_st
 async def test_pr_query_and_fragment_never_corrupt_github_route_or_glab_dispatch(stores, monkeypatch, dirty_url):
     repository, sessions, _app = stores
     first = repository.create_conversation()
-    context = SimpleNamespace(conversation_id=first.id, run_context=SimpleNamespace(conversation_repository=repository))
+    meta = {"openai/threadId": first.id}
 
-    attached = await ThreadResourceTool("attach_artifact").execute(
-        {"artifact_type": "pull_request", "url": dirty_url},
-        context,
+    created_receipt = await execute_codex_app_tool(
+        "create_attachment", {"attachment_type": "pull_request", "url": dirty_url},
+        meta=meta, repository=repository, ws_manager=routes._state.ws_manager,
     )
-    assert not attached.is_error
-    created_receipt = json.loads(attached.content)
+    assert created_receipt["created"] is True
     expected_identity = '["audit.invalid","owner","repo",42]'
     expected_url = "https://audit.invalid/owner/repo/pull/42"
     assert created_receipt["outcome"] == "created"
     assert created_receipt["attachment"]["identity_key"] == expected_identity
     assert created_receipt["attachment"]["payload"]["url"] == expected_url
 
-    reattached = await ThreadResourceTool("attach_artifact").execute(
-        {"artifact_type": "pull_request", "url": "https://audit.invalid/Owner/Repo/pull/42"},
-        context,
+    existing_receipt = await execute_codex_app_tool(
+        "create_attachment", {"attachment_type": "pull_request", "url": "https://audit.invalid/Owner/Repo/pull/42"},
+        meta=meta, repository=repository, ws_manager=routes._state.ws_manager,
     )
-    assert not reattached.is_error
-    existing_receipt = json.loads(reattached.content)
+    assert existing_receipt["created"] is False
     assert existing_receipt["outcome"] == "existing"
     assert existing_receipt["attachment"]["identity_key"] == expected_identity
     assert existing_receipt["attachment"]["payload"]["url"] == expected_url
@@ -653,17 +654,16 @@ def test_repair_invalid_github_polluted_url_while_preserving_legitimate_gitlab_r
 async def test_gitlab_subgroup_named_pull_is_resolved_and_queried_via_glab(stores, monkeypatch):
     repository, sessions, _app = stores
     first = repository.create_conversation()
-    context = SimpleNamespace(conversation_id=first.id, run_context=SimpleNamespace(conversation_repository=repository))
+    meta = {"openai/threadId": first.id}
     gitlab_pull_subgroup_url = "https://gitlab.audit.invalid/group/subgroup/pull/project/-/merge_requests/43/diffs?view=inline"
     expected_identity = '["gitlab.audit.invalid","group/subgroup/pull","project",43]'
     expected_url = "https://gitlab.audit.invalid/group/subgroup/pull/project/-/merge_requests/43"
 
-    attached = await ThreadResourceTool("attach_artifact").execute(
-        {"artifact_type": "pull_request", "url": gitlab_pull_subgroup_url},
-        context,
+    receipt = await execute_codex_app_tool(
+        "create_attachment", {"attachment_type": "pull_request", "url": gitlab_pull_subgroup_url},
+        meta=meta, repository=repository, ws_manager=routes._state.ws_manager,
     )
-    assert not attached.is_error
-    receipt = json.loads(attached.content)
+    assert receipt["created"] is True
     assert receipt["outcome"] == "created"
     assert receipt["attachment"]["identity_key"] == expected_identity
     assert receipt["attachment"]["payload"]["url"] == expected_url
