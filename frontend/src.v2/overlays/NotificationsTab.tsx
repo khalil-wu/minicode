@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n";
 import { SelectMenu } from "../components/SelectMenu";
 import { desktop, isDesktop, MACOS_SYSTEM_NOTIFICATION_SOUNDS, type NotificationSound } from "../desktop/runtime";
@@ -29,6 +29,9 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
   const [hostPermissionStatus, setHostPermissionStatus] = useState<NotificationPermissionState>(null);
   const [permissionLoading, setPermissionLoading] = useState<boolean>(canQueryHostPermission);
   const [openingSettings, setOpeningSettings] = useState(false);
+  const openSettingsActionRef = useRef<HTMLButtonElement>(null);
+  const turnCompletionTriggerId = useId();
+  const restorePermissionActionFocus = useRef(false);
 
   const refreshPermissionStatus = useCallback(async () => {
     const currentApi = desktop();
@@ -40,9 +43,12 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
     setPermissionLoading(true);
     try {
       const nextStatus = await fn();
+      restorePermissionActionFocus.current = nextStatus !== "disabled" && nextStatus !== "not-determined"
+        && document.activeElement === openSettingsActionRef.current;
       setHostPermissionStatus(nextStatus ?? null);
     } catch {
-      setHostPermissionStatus(null);
+      // The source permission query keeps its last data on a failed refresh.
+      // A transient host error must not clear an already denied permission.
     } finally {
       setPermissionLoading(false);
     }
@@ -80,6 +86,17 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
     (canQueryHostPermission && permissionLoading) || permissionDeniedOrPending,
   );
   const controlsDisabled = !active || permissionBlocked;
+  useLayoutEffect(() => {
+    if (!active) {
+      restorePermissionActionFocus.current = false;
+      return;
+    }
+    if (permissionBlocked || !restorePermissionActionFocus.current) return;
+    restorePermissionActionFocus.current = false;
+    if (document.activeElement !== document.body && document.activeElement !== openSettingsActionRef.current) return;
+    document.getElementById(turnCompletionTriggerId)?.focus();
+  }, [active, permissionBlocked, turnCompletionTriggerId]);
+
   const soundPending = soundSaving || Boolean(pendingKeys?.has("notificationSound"));
   const soundDisabled = controlsDisabled || soundPending;
 
@@ -203,6 +220,7 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
                 <button
                   type="button"
                   className="settings-action-button"
+                  ref={openSettingsActionRef}
                   disabled={!active || openingSettings}
                   onClick={() => void handleOpenSettings()}
                 >
@@ -224,6 +242,7 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
             <div className="settings-row-control">
               <SelectMenu
                 ariaLabel={t("轮次完成通知")}
+                id={turnCompletionTriggerId}
                 className="settings-select settings-select-regular"
                 align="end"
                 disabled={controlsDisabled}

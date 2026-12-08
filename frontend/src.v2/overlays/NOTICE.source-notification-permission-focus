@@ -1,0 +1,62 @@
+Notifications permission action focus provenance
+
+Source: installed Codex Desktop 26.1201.41126 (33981), read-only webview.asar.
+No license declaration was present in the extracted component factory.
+Original application resources and their declarations remain unchanged.
+
+/webview/assets/async/550137.9fd293d853.js
+- ZjnI.O reads the disabled permission state and the host permission query
+  loading state to disable notification controls. The Open System Settings
+  action and the turn-mode trigger have DOM refs. When the permission gate
+  clears, its layout effect focuses the turn-mode trigger only if the
+  active element is still the system-settings action.
+- The original disabled banner uses a 150ms exit animation, so its action
+  ref remains available during that layout effect.
+- The extracted ZjnI factory SHA-256 is
+  a639371c8980e520253bb5e7c6473c432ef609a58e82cf560f1b7bd827131e67.
+
+/webview/assets/async/220616.6386a8a2e3.js
+- htGh registers settings/notification-permission-status, refreshes on
+  every window focus, and treats disabled and not-determined as blocked.
+- Its extracted factory SHA-256 is
+  a05cf34cb9d2db7b784ea8792f5c8e5aeecf2b1efe89c87ce4f953d480dc3ce8.
+
+/webview/assets/async/42289.fb536d7d08.js
+- MtYY owns the query cache. Its error reducer preserves the previous
+  state, including data, while recording the failed refresh and ending
+  fetchStatus. The permission query therefore retains its last denied
+  state when a host refresh fails. NotificationsTab now keeps that state
+  instead of replacing it with null; an initial error still ends loading
+  without inventing a denied status.
+- The installed chunk SHA-256 is
+  3ffc973712afa98b111226de018f5847bbc858cebb0dbc4792b3360af1145293.
+
+NotificationsTab keeps its existing host query, IPC, settings mutation and
+sound consumers. Because its existing banner is removed immediately,
+the equivalent focus check is captured before the permission state commit.
+The layout effect consumes that handoff only after the notification
+controls are enabled, using SelectMenu's existing trigger id. Another
+focused control and an inactive page are preserved. This bounded change
+does not introduce a new permission or notification consumer.
+
+The regression suite reproduced two focus losses on the unchanged
+component and checks four focus cases after the correction. A further
+regression reproduced the failed-refresh permission unlock and checks
+both cached denial and initial failure. These tests use jsdom and a
+simulated host permission response.
+
+The resumed batch also renders the actual production NotificationsTab,
+SelectMenu and preferences owner in an owned hidden Electron window with
+an explicitly simulated host. Eight captured states verify keyboard focus,
+failed refresh, enabled controls, actual menu selection, settings writes
+and preservation of another control's focus. Initial denied-state controls
+and PNG bytes are unchanged from the committed baseline. This comparison
+does not substitute for original application pixels or OS permission
+transitions, which remain unverified; it does not claim Notifications page
+parity.
+
+Extracted source, hashes and before/after evidence are kept locally under:
+output/continue-parity-20261208-full/ui/settings/
+
+Resumed query source, regression and Electron fixture evidence:
+output/resume-hi-20261208/ui-pages/
