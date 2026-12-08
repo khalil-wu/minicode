@@ -1,0 +1,27 @@
+Right panel titlebar ownership adapted from the locally installed Codex Desktop
+26.1201.41126 (33981), /Applications/ChatGPT.app/Contents/Resources/webview.asar:
+
+webview/assets/async/223015.1289ef1650.js, Pnbh.L -> lixQ.X (function p)
+  The retained content header is portaled into titlebarSlots.content. Its wrapper
+  applies aria-hidden and inert when the content owner is not available/visible
+  or its header is replaced. It does not discard the panel state on close.
+  Extracted lixQ factory SHA-256:
+  c2aee904116fdbd4117f609bbbbb7ef16bf7928916195a0e7f70940627fa6651
+
+webview/assets/async/710843.f4148803f3.js, gbrq.SZ / gbrq.yN -> QcW8
+  Content visibility state used by lixQ; MiniCode maps the relevant state to
+  existing PanelVisibilityContext, visible and rightPanelOpen ownership.
+
+laJa.ei, titlebar content host
+  The original host also clips horizontal overflow to the animated panel width.
+  MiniCode already clips its header and hides it when collapsed. DOM rectangles
+  alone therefore do not prove that a closed panel's controls are painted.
+
+The adaptation adds the missing portal accessibility/interaction ownership and
+uses the same owner for the retained aside. Existing focus retirement also
+covers the portal and containing-panel visibility changes. It does not claim
+the complete titlebar layout, replacement-header states or animation parity.
+
+Source extracts, hashes and interaction evidence:
+output/continue-parity-20261208-resume/right-header-current/
+Original bundled files are read-only; original notices are retained in them.

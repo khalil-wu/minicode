@@ -1254,17 +1254,13 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
   };
 
   useLayoutEffect(() => {
-    if (embedded || rightPanelOpen) return;
-    const active = document.activeElement;
-    if (active instanceof HTMLElement && sidebarRef.current?.contains(active)) {
-      active.blur();
-    }
-  }, [embedded, rightPanelOpen]);
+    if (!ownerVisible) blurRightPanelFocus();
+  }, [ownerVisible, titlebar]);
 
   useLayoutEffect(() => {
     if (!sidebarRef.current) return;
-    (sidebarRef.current as HTMLElement & { inert: boolean }).inert = !visible || (!embedded && !rightPanelOpen);
-  }, [embedded, rightPanelOpen, visible]);
+    (sidebarRef.current as HTMLElement & { inert: boolean }).inert = !ownerVisible;
+  }, [ownerVisible]);
 
 
   const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -1341,6 +1337,9 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
 
   const panelHeader = (
       <div className="mc-sidebar-right-header" data-collapsed={titlebar && !ownerVisible || undefined}
+        // Codex lixQ.X also retires the portaled content controls independently
+        // of the retained panel body. See NOTICE.source-right-panel-visibility.
+        aria-hidden={!ownerVisible || undefined} {...(!ownerVisible ? { inert: "" } : {})}
         style={titlebar ? { width: ownerVisible ? `calc(${sidebarWidth}px - var(--titlebar-panel-toggle-space))` : 0 } : undefined}>
         {(expanded || (appMode === "code" && !embedded && initialTab === undefined)) && <button
           type="button"

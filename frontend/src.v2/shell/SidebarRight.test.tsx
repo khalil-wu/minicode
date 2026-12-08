@@ -848,6 +848,37 @@ describe("SidebarRight activity", () => {
     expect(useAppStore.getState().draft).toBe("Keep panel draft");
   });
 
+  it.each(["visible", "open", "ancestor"])("retires portaled header focus and controls when their %s owner hides without remounting panels", async source => {
+    useAppStore.setState({ conversationId: "portal-owner", rightStackTab: "diff", draft: "Keep portal draft" });
+    const titlebar = document.createElement("div");
+    document.body.appendChild(titlebar);
+    const panel = (visible: boolean) => <PanelVisibilityContext.Provider value={source === "ancestor" ? visible : true}>
+      <SidebarRight titlebar={titlebar} visible={source === "visible" ? visible : true} />
+    </PanelVisibilityContext.Provider>;
+    const view = render(panel(true));
+    try {
+      const content = await screen.findByText("Diff panel");
+      const tab = within(titlebar).getByRole("tab", { name: "打开变更" });
+      tab.focus();
+      expect(document.activeElement).toBe(tab);
+      if (source === "open") act(() => useAppStore.setState({ rightPanelOpen: false }));
+      else view.rerender(panel(false));
+      expect(document.activeElement).not.toBe(tab);
+      expect(within(titlebar).queryByRole("tab")).toBeNull();
+      expect(tab.closest("[inert]")).not.toBeNull();
+      expect((view.container.querySelector("aside")! as HTMLElement & { inert: boolean }).inert).toBe(true);
+      if (source === "open") act(() => useAppStore.setState({ rightPanelOpen: true }));
+      else view.rerender(panel(true));
+      expect(within(titlebar).getByRole("tab", { name: "打开变更" })).toBe(tab);
+      expect(tab.closest("[inert]")).toBeNull();
+      expect(screen.getByText("Diff panel")).toBe(content);
+      expect(useAppStore.getState().draft).toBe("Keep portal draft");
+    } finally {
+      view.unmount();
+      titlebar.remove();
+    }
+  });
+
   it("keeps embedded terminal ownership independent of the right drawer while respecting its containing panel", async () => {
     useAppStore.setState({ rightPanelOpen: false });
     const panel = (visible: boolean) => <PanelVisibilityContext.Provider value={visible}>
