@@ -647,6 +647,7 @@ it("W8FE1-12: does not offer sound, lock screen, Office or Messages controls wit
 it("does not invent an enabled Any App card or activate a guessed plugin when the desktop snapshot has no control", async () => {
   mocks.desktop = true;
   mocks.fetch.mockResolvedValue(response(snapshot({ status: "disabled", available: false,
+    reason: "The selected Computer Use provider is disabled",
     capabilities: { persistent_approvals: false, revoke_app_approval: false, persist_modes: [], sound_mode: false, locked_use: false },
     approved_apps: null, controls: [],
   })));
@@ -654,6 +655,7 @@ it("does not invent an enabled Any App card or activate a guessed plugin when th
   await screen.findByTestId("computer-use-open-chrome");
   expect(screen.queryByRole("switch")).toBeNull();
   expect(screen.queryByText("任意应用")).toBeNull();
+  expect(screen.queryByText("The selected Computer Use provider is disabled")).toBeNull();
   expect(screen.queryByRole("region", { name: "始终允许的应用" })).toBeNull();
   expect(mocks.fetch).toHaveBeenCalledOnce();
   expect(mocks.command).not.toHaveBeenCalled();

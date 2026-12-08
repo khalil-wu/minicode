@@ -1,0 +1,87 @@
+Computer Use availability presentation provenance
+
+Source: installed Codex Desktop 26.1201.41126 (33981), read-only
+/Applications/ChatGPT.app/Contents/Resources/webview.asar and app.asar.
+The original archives and their declarations remain unchanged. The
+extracted factories and declarations have no license header.
+
+/webview/assets/async/950420.4bc91fbac3.js
+Chunk SHA-256: 9e827e8845515699719bda3fcd742eb8f69a2b62c91a73b516e2869a530372ff
+- SmCW exports ComputerUseSettings as eJ. The page obtains availability
+  through IIEq.H for the selected host. Its available flag gates the
+  always-allowed apps and sound sections; the macOS locked-use section
+  also requires the existing gate. The e0 control section remains present.
+  eJ does not render availability.reason as a page paragraph.
+- e0 reads installed/local plugin and browser availability, constructs the
+  control rows and forwards plugin-query loading/errors to the existing
+  list component. It uses Computer Use availability for admitted controls
+  rather than displaying the availability reason as raw text.
+- so reads dWmd.OJ, refetches on entry, and renders localized loading or
+  allowedApps.loadError text. Successful data flows to the approval list.
+  SmCW factory SHA-256: 7a37daff131203e1a6338b93f7b8c568daa4c369759c6499f67c98a43878bae5
+
+/webview/assets/async/710843.f4148803f3.js
+Chunk SHA-256: fc241d9aa9a1150f67c3e90ed5e6c481e712259e909853f936292a023a5f39ed
+- IIEq.H derives availability from host requirements, account/platform
+  readiness and feature gates. Its reason is a state enum: disabled,
+  window-type-disabled, loading, config-requirement-disabled,
+  statsig-disabled, unsupported-platform or available. It also returns
+  available, isFetching and isLoading. These are internal state outcomes.
+  Factory SHA-256: ca9b3dfc15bd263ed49f46a5aeeee854e1aeff7482990b5b66296d98c9b8c0f2
+
+/webview/assets/async/4955.2124839c17.js
+- dWmd.OJ invokes appServices.computerUseSettings.getAppApprovals through
+  the original query owner. Removal uses the same service removeAppApproval.
+  Factory SHA-256: 763a8012e97bb5306feb2a6889931610465f67ca3ce7f6afbbf0e50919cd0a98
+/.vite/build/early-bootstrap-916-3539fd2a37f1bebe.js in app.asar
+Chunk SHA-256: 315d06c7a77bd4adee6d2c04041650e051449a239bd7bb04624a1dda36f26db2
+- The native service publication constructs Q2 as computerUseSettings.
+  Q2.getAppApprovals calls QD, which resolves the store through QM and
+  returns the approved app/bundle snapshot. The store source distinguishes
+  Windows config.toml and the macOS ComputerUseAppApprovals.json path.
+  Q2 SHA-256: a96c7774e475da920484eb85414700e025f6d4b388a93dab88c1eb85fe0feca3
+  QD SHA-256: adfde77c63481a9bcdf180187b555addeb8dd2d70643f67b0d6bfbdda2871202
+  These native methods were read; no original approval store was accessed.
+
+MiniCode backend.services.computer_use_settings._payload emits disabled
+status with the diagnostic reason "The selected Computer Use provider is
+disabled". The routes_computer_use.get_settings route registered in
+backend/main.py, /api/settings/computer-use protocol reader and
+useComputerUseSettings pass the snapshot to ComputerUseSettings. Its extra
+top-level reason paragraph exposed this diagnostic as untranslated page
+copy. That one JSX consumer is removed to follow the original page-entry
+presentation. Backend status/reason, actual model.error alerts, browser and
+plugin state/error consumers and mutation/owner behavior are retained.
+
+Evidence is under output/resume-hi-20261208/ui-pages/computer-use-source/
+and computer-use-reason/. The exact extracted IIEq resolver and SmCW.eJ
+page-entry function are executed for ten availability branches, with
+explicitly simulated host, route, platform and wrapper dependencies. Each
+entry tree keeps the control section and omits a raw reason paragraph.
+The actual MiniCode backend _payload is separately executed for a disabled
+provider with an isolated empty policy. The owned hidden Electron fixture
+renders the actual baseline/current production ComputerUseSettings from
+that snapshot, with an explicitly simulated preferences/browser host and
+model owner. Light/dark, Chinese/English and normal/error cases cover
+sixteen states. Current removes the diagnostic paragraph while preserving
+the existing model.error alert. More-browsers expansion and collapse preserve the
+three-browser/one-browser outcomes and perform no settings writes.
+Production setThemeMode paints the verified white and #181818 backgrounds.
+The control section moves upward by the removed paragraph's 59.5px in
+each pair; its size is unchanged. Raw section crops retain the different
+page origins. Additional captures move the actual production main container
+so the control section starts at CSS (100,100), then restore its style.
+All eight baseline/current collapsed and expanded control pairs have
+identical PNG hashes at this common origin. Internal controls and pixels
+are not edited. These comparisons are between MiniCode baseline/current;
+they are not complete original-page comparisons.
+The existing disabled-owner chain case now includes the real backend reason
+and verifies its presentation; every prior behavior assertion is retained.
+The three existing ComputerUseSettings suites pass all 48 tests.
+
+This closes the reproduced raw disabled-provider paragraph defect only.
+The extracted source execution does not run original native APIs, nested
+controls or original app interaction. The Electron fixture does not run
+the authenticated settings owner API or compare complete original page
+pixels. Complete Computer Use layout, remaining states, platform variants,
+plugin/browser subpages and the complete original IPC chain remain open.

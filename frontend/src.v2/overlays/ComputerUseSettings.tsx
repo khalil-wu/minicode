@@ -214,7 +214,6 @@ export function ComputerUseSettings({
   return (
     <div className="settings-computer-use" data-testid="computer-use-desktop-default">
       {model.error && <p className="settings-note" role="alert">{model.error}</p>}
-      {!data.available && data.reason && <p className="settings-note">{data.reason}</p>}
       {data.capabilities.persistent_approvals && approvedApps !== null && <section className="settings-group" aria-labelledby="computer-use-allowed-apps">
         <h3 className="settings-group-title" id="computer-use-allowed-apps">{t("始终允许的应用")}</h3>
         <div className="settings-card" aria-busy={busy}>
