@@ -35,13 +35,17 @@ from backend.tools.toolsets import SESSION_TOOLSET_POLICY_METADATA_KEY, ToolsetP
 DESCRIPTION = "SOURCE_AGENT_PLUGIN_NAMESPACE " + "x" * 969 + "中文TAIL_MUST_BE_EXCLUDED"
 EXPECTED = "SOURCE_AGENT_PLUGIN_NAMESPACE " + "x" * 969
 assert len(EXPECTED.encode()) == 999
+TOOL_EXPECTED = "  SOURCE_AGENT_PLUGIN_TOOL ".ljust(999, "y")
+TOOL_DESCRIPTION = TOOL_EXPECTED + "中文TOOL_TAIL_SEARCH_ONLY"
 
 
-async def _installed_manager(work: Path, isolated_plugins, *, agent_plugin: bool, description=DESCRIPTION):
+async def _installed_manager(work: Path, isolated_plugins, *, agent_plugin: bool, description=DESCRIPTION,
+    tool_description="Read a fixture object."):
     stack, install = isolated_plugins
     root = write_plugin(work, "namespace-contract", legacy=not agent_plugin)
     peer = root / "peer.py"
-    peer.write_text(PEER.replace(repr("SOURCE_MCP_NAMESPACE_DESCRIPTION 中文\nRetain the source namespace description."), repr(description)))
+    peer.write_text(PEER.replace(repr("SOURCE_MCP_NAMESPACE_DESCRIPTION 中文\nRetain the source namespace description."), repr(description))
+        .replace(repr("Read a fixture object."), repr(tool_description)))
     if agent_plugin:
         write_mcp(root, {"worker": {"type": "stdio", "command": "python",
             "args": ["-I", "-S", "-u", "${PLUGIN_ROOT}/peer.py"]}})
@@ -64,14 +68,23 @@ async def _installed_manager(work: Path, isolated_plugins, *, agent_plugin: bool
 @pytest.mark.asyncio
 @pytest.mark.parametrize("agent_plugin,mode", [(True, "direct"), (True, "code_mode_only"), (False, "direct")])
 async def test_manifest_to_stdio_catalog_search_code_mode_and_real_http(tmp_path, isolated_plugins, agent_plugin, mode):
-    manager, server = await _installed_manager(tmp_path, isolated_plugins, agent_plugin=agent_plugin)
+    manager, server = await _installed_manager(tmp_path, isolated_plugins, agent_plugin=agent_plugin,
+        tool_description=TOOL_DESCRIPTION)
     artifacts = ArtifactStore(storage_dir=tmp_path / "artifacts")
     expected = EXPECTED if agent_plugin else DESCRIPTION
+    expected_tool = TOOL_EXPECTED if agent_plugin else TOOL_DESCRIPTION
     nested = mode == "code_mode_only"
     adapter = session = None
     try:
         proxy = MCPToolProxy(server.name, manager.get_all_tools()[server.name][0], manager, manager=manager)
         assert proxy.model_schema().namespace_description == expected
+        assert proxy.model_schema().description == expected_tool
+        assert proxy.model_description() == expected_tool
+        # Source search keeps the complete original tool description, while
+        # the model-facing tool definition has the Agent Plugin byte limit.
+        assert "TOOL_TAIL_SEARCH_ONLY" in proxy.search_hint
+        assert proxy.approval_snapshot()["tool_description"] == TOOL_DESCRIPTION
+        assert manager.get_all_tools()[server.name][0].description == TOOL_DESCRIPTION
         schema = proxy.model_schema().to_openai_tool()
         assert code_mode_tool_description(schema, tool_description_first=False).startswith(expected + "\n\n")
         # Namespace format is an admitted contract component, not inferred from
@@ -81,10 +94,11 @@ async def test_manifest_to_stdio_catalog_search_code_mode_and_real_http(tmp_path
         assert not _same_connection_config(server, changed)
         server.agent_plugin = not agent_plugin
         assert proxy.model_schema().namespace_description == expected
+        assert proxy.model_schema().description == expected_tool
         server.agent_plugin = agent_plugin
         responses = None
         if nested:
-            script = f"const t=ALL_TOOLS.find(t=>t.name==={json.dumps(code_mode_tool_name(schema))});text(t.description);text(await tools.tool_search({{query:'SOURCE_AGENT_PLUGIN_NAMESPACE'}}));"
+            script = f"const t=ALL_TOOLS.find(t=>t.name==={json.dumps(code_mode_tool_name(schema))});text(t.description);text(await tools.tool_search({{query:'TOOL_TAIL_SEARCH_ONLY'}}));"
             responses = [[completed([{"type": "custom_tool_call", "id": "namespace-code", "call_id": "namespace-code",
                 "name": "exec", "input": script, "status": "completed"}])],
                 [completed([{"type": "message", "role": "assistant", "phase": "final_answer",
@@ -102,6 +116,7 @@ async def test_manifest_to_stdio_catalog_search_code_mode_and_real_http(tmp_path
             namespaces = _loadable_tools(registry, catalog.entries(), policy=search_policy, checker=None, permission=None)
             namespace = next(item for item in namespaces if item["name"] == proxy.model_namespace)
             assert namespace["description"] == expected
+            assert namespace["tools"][0]["description"] == expected_tool
             assert ("TAIL_MUST_BE_EXCLUDED" not in proxy.search_hint) is agent_plugin
             adapter = OpenAIAdapter(settings)
             session = AgentSession(llm=adapter, tool_registry=registry, artifact_store=artifacts,
@@ -122,12 +137,16 @@ async def test_manifest_to_stdio_catalog_search_code_mode_and_real_http(tmp_path
                 outputs = [item for item in endpoint.requests[-1]["input"] if item.get("type") == "custom_tool_call_output"]
                 output = json.dumps(outputs, ensure_ascii=False)
                 assert output.count(EXPECTED) >= 2
+                assert output.count(TOOL_EXPECTED) >= 2
                 assert "TAIL_MUST_BE_EXCLUDED" not in output
+                assert "TOOL_TAIL_SEARCH_ONLY" not in output
             else:
                 wire = next(item for item in endpoint.requests[-1]["tools"] if item.get("name") == proxy.model_namespace)
                 assert wire["description"] == expected
+                assert wire["tools"][0]["description"] == expected_tool
             (tmp_path / "result.json").write_text(json.dumps({"agent_plugin": agent_plugin, "mode": mode,
-                "namespace": proxy.model_namespace, "expected": expected, "request_count": len(endpoint.requests),
+                "namespace": proxy.model_namespace, "expected": expected, "expected_tool": expected_tool,
+                "request_count": len(endpoint.requests),
                 "terminal": state.terminal_status}, indent=2))
     finally:
         if session is not None:

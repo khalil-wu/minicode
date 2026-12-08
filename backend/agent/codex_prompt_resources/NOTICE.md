@@ -62,5 +62,10 @@ revision: truncate to 1,000 UTF-8 bytes at a character boundary before trimming,
 for both namespace and search consumers. The format flag comes from the loaded
 plugin manifest and is captured with the admitted server contract; ordinary
 MCP servers, including legacy plugins, retain the ordinary namespace behavior.
-This does not establish parity for Agent Plugin tool-schema conversion or the
-remaining Apps name/connector transformations.
+Agent Plugin model-visible tool descriptions also follow
+`tools/src/mcp_tool.rs::parse_agent_plugin_mcp_tool`: truncate to 1,000 UTF-8
+bytes without trimming. Search text and approval metadata retain the original
+admitted description, as in `build_mcp_search_text`. Direct tools, deferred
+search results and Code Mode all consume the same model description. This does
+not establish parity for the remaining input-schema normalization/8,000-byte
+serialized-tool fallback or Apps name/connector transformations.

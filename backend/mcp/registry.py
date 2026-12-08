@@ -217,6 +217,7 @@ class MCPToolProxy(BaseTool):
             if manager is not None and hasattr(manager, "get_server_config")
             else None
         )
+        self._agent_plugin = bool(getattr(server_config, "agent_plugin", False))
 
         sanitized_server = normalize_name_for_mcp(server_name)
         self.model_namespace = f"mcp__{sanitized_server}" if use_mcp_prefix else sanitized_server
@@ -268,7 +269,7 @@ class MCPToolProxy(BaseTool):
         # handlers/mcp.rs::effective_namespace_description caps Agent Plugins
         # before trimming, for both namespace exposure and search consumers.
         effective_description = str(namespace_description or "")
-        if getattr(server_config, "agent_plugin", False):
+        if self._agent_plugin:
             effective_description = effective_description.encode("utf-8")[:1000].decode("utf-8", errors="ignore")
         namespace_search_description = effective_description.strip()
         self.model_namespace_description = namespace_search_description
@@ -510,13 +511,20 @@ class MCPToolProxy(BaseTool):
             }, "required": ["content"], "additionalProperties": False},
         )
 
+    def model_description(self) -> str:
+        # tools/mcp_tool.rs::parse_agent_plugin_mcp_tool caps only the model
+        # definition; search and approval retain the admitted original text.
+        if self._agent_plugin:
+            return self.description.encode("utf-8")[:1000].decode("utf-8", errors="ignore")
+        return self.description
+
     def model_schema(self) -> ToolSchema:
         schema = self.get_schema()
         parameters = dict(schema.parameters)
         # OpenAI requires the root properties object even for no-argument MCP
         # tools; Codex adapts this at its model schema boundary too.
         parameters.setdefault("properties", {})
-        return ToolSchema(name=self.name, description=self.description, parameters=parameters,
+        return ToolSchema(name=self.name, description=self.model_description(), parameters=parameters,
             output_schema=schema.output_schema, namespace=schema.namespace,
             namespace_description=schema.namespace_description, namespace_tool_name=schema.namespace_tool_name,
             namespace_description_fallback=schema.namespace_description_fallback)
