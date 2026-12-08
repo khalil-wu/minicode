@@ -9,6 +9,7 @@ from __future__ import annotations
 from copy import deepcopy
 
 import inspect
+import json
 import math
 import os
 import re
@@ -19,6 +20,7 @@ import threading
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from functools import lru_cache
 from typing import Any, Callable
 
 from backend.config import (
@@ -1135,6 +1137,51 @@ def _safe_non_negative_int(value: Any, default: int = 0) -> int:
     except (TypeError, ValueError):
         return default
     return parsed if parsed >= 0 else default
+
+
+@lru_cache(maxsize=1)
+def _native_bundled_model_catalog() -> list[dict[str, Any]]:
+    from backend.services.llm_provider_helpers import parse_native_model_catalog
+
+    path = Path(__file__).with_name("source_models_catalog.json")
+    return parse_native_model_catalog(json.loads(path.read_text(encoding="utf-8")), explicit=False)
+
+
+def _native_fallback_model_info(slug: str) -> dict[str, Any]:
+    from backend.services.llm_provider_helpers import parse_native_model_catalog
+
+    # models-manager/model_info.rs::model_info_from_slug uses its local prompt;
+    # this existing resource has identical UTF-8 text to that native prompt.md.
+    prompt = Path(__file__).parents[1] / "agent" / "codex_prompt_resources" / "prompt.md"
+    return parse_native_model_catalog({"models": [{"slug": slug, "display_name": slug,
+        "description": None, "default_reasoning_level": None, "supported_reasoning_levels": [],
+        "shell_type": "unified_exec", "visibility": "none", "supported_in_api": True, "priority": 99,
+        "model_messages": {"instructions_template": prompt.read_text(encoding="utf-8")},
+        "include_apps_usage_instructions": False, "support_verbosity": False,
+        "truncation_policy": {"mode": "bytes", "limit": 10_000}, "context_window": 272_000,
+        "max_context_window": 272_000, "experimental_supported_tools": []}]}, explicit=False)[0]
+
+
+def _native_catalog_model(provider_id: str, record: Mapping[str, Any], provider: Mapping[str, Any]) -> ModelDefinition:
+    """Adapt a validated ModelInfo without borrowing a same-slug bundled descriptor."""
+    levels = tuple(value["effort"] for value in record["supported_reasoning_levels"])
+    return ModelDefinition(provider=provider_id, id=record["slug"], name=record["display_name"],
+        api="openai-responses", base_url=provider.get("base_url") or "",
+        reasoning=bool(levels), input=tuple(record["input_modalities"]),
+        context_window=record.get("context_window") or 0,
+        context_window_source="provider_model_info", context_window_verified=record.get("context_window") is not None,
+        max_context_window=record.get("max_context_window") or 0,
+        max_context_window_source="provider_model_info", max_context_window_verified=record.get("max_context_window") is not None,
+        max_tokens=provider.get("max_tokens") or 0,
+        reasoning_effort_levels=levels, default_reasoning_effort=record.get("default_reasoning_level") or "",
+        default_reasoning_summary=record["default_reasoning_summary"],
+        supports_custom_tools=True, extra=copy_model_info_metadata(record),
+        supports_experimental_context=record["supports_experimental_context"],
+        truncation_policy=record["truncation_policy"],
+        supports_image_detail_original=record["supports_image_detail_original"],
+        supports_search_tool=record["supports_search_tool"],
+        responses_websocket=bool(provider.get("supports_websockets")),
+        comp_hash=record.get("comp_hash"), tool_mode=record.get("tool_mode") or "")
 
 
 def _build_base_provider_definition(

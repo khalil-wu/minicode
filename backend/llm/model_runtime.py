@@ -88,6 +88,9 @@ from backend.llm.model_runtime_definitions import (
     _validated_header_pair,
     _api_key_config,
     _base_model,
+    _native_catalog_model,
+    _native_bundled_model_catalog,
+    _native_fallback_model_info,
     _load_base_providers,
     _matching_model_definition,
     _normalize_api_key_credential,
@@ -124,6 +127,8 @@ class ModelRuntime:
         settings_snapshot: Mapping[str, Any] | None = None,
         cwd: Path | None = None,
         network_policy=None,
+        native_catalog_initialize: bool = True,
+        native_models_cache: Any | None = None,
     ) -> None:
         self._extension_providers: dict[str, dict[str, Any]] = {}
         self._refreshed_extension_models: dict[str, tuple[Any, ...]] = {}
@@ -160,8 +165,11 @@ class ModelRuntime:
         from backend.config import STATE_ROOT
         self._cwd = cwd if cwd is not None else STATE_ROOT
         self._network_policy = network_policy
+        self._native_models_cache = native_models_cache
         self._gcp_auth_owner = None
         self._custom_model_catalog: dict[str, Any] = {}
+        self._native_catalogs: dict[tuple[str, str | None], Any] = {}
+        self._command_auth_owners: dict[str, Any] = {}
         self._base_providers = self._load_base_providers()
         self._models_path = (
             Path(models_path).expanduser().resolve(strict=False)
@@ -176,6 +184,7 @@ class ModelRuntime:
                 provider_configs,
                 source="provider_configs",
             )
+        self._initialize_native_catalogs(load_cache=native_catalog_initialize)
         self._available_snapshot: tuple[ModelDefinition, ...] = ()
         self._refresh_available_snapshot(apply_filters=False)
 
@@ -203,6 +212,8 @@ class ModelRuntime:
         self._resolved_auth_credential.clear()
         self._oauth_model_credentials.clear()
         self._gcp_auth_owner = None
+        self._native_catalogs.clear()
+        self._command_auth_owners.clear()
 
 
     def _base_provider(self, provider_id: str) -> Any | None:
@@ -285,6 +296,7 @@ class ModelRuntime:
         from backend.llm.gcp import base_provider
         from backend.llm.model_catalog import scoped_custom_model_catalog
         from backend.llm.oss_providers import (
+            configured_model_providers_map,
             configured_model_provider_definitions,
             extract_model_provider_overrides,
             resolve_provider_headers,
@@ -293,6 +305,7 @@ class ModelRuntime:
         settings = self._settings_snapshot
         if settings is None:
             settings = _load_effective_settings_json()
+        native_configured = configured_model_providers_map(settings)
         custom_catalog = self._resolve_custom_model_catalog(settings)
         self._custom_model_catalog = custom_catalog
         with scoped_custom_model_catalog(custom_catalog):
@@ -302,6 +315,7 @@ class ModelRuntime:
                 custom=get_custom_settings(settings, resolve_credentials=False),
                 profiles=get_provider_profiles(settings, resolve_credentials=False),
             )
+            providers["openai"]["name"] = "OpenAI"
             providers["gcp"] = base_provider(settings)
             # Apply Codex `[model_providers.<id>]` overrides onto built-in base definitions
             # without expanding secret env vars into metadata definitions.
@@ -314,6 +328,8 @@ class ModelRuntime:
                     continue
                 if "name" in overrides:
                     definition["name"] = overrides["name"]
+                if "model_catalog_url" in overrides:
+                    definition["model_catalog_url"] = overrides["model_catalog_url"]
                 if "base_url" in overrides:
                     definition["base_url"] = overrides["base_url"]
                     definition["models"] = tuple(
@@ -355,6 +371,8 @@ class ModelRuntime:
                     "aws",
                     "env_key",
                     "env_key_instructions",
+                    "gateway_oauth",
+                    "requires_openai_auth",
                 ):
                     if field_name in overrides:
                         definition[field_name] = overrides[field_name]
@@ -375,7 +393,118 @@ class ModelRuntime:
                     existing_ids=frozenset(providers),
                 )
             )
+            # The merged native definition is captured once, separately from
+            # redacted UI settings and model-level extension headers.
+            openai_raw = (settings.get("llm") or {}).get("openai") or {}
+            native_openai = {"name": "OpenAI", "requires_openai_auth": True,
+                "base_url": settings.get("openai_base_url") or openai_raw.get("base_url") or None,
+                "model_catalog_url": (native_configured.get("openai") or {}).get("model_catalog_url")}
+            providers["openai"]["native_provider_info"] = native_openai
+            from backend.version import __version__
+            providers["openai"]["headers"] = {"version": __version__, **providers["openai"].get("headers", {})}
+            providers["openai"]["env_http_headers"] = {"OpenAI-Organization": "OPENAI_ORGANIZATION",
+                "OpenAI-Project": "OPENAI_PROJECT", **providers["openai"].get("env_http_headers", {})}
+            for key, raw in native_configured.items():
+                if key != "openai" and key in providers and key not in {"gcp", "amazon-bedrock", "amazon-bedrock-runtime"}:
+                    providers[key]["native_provider_info"] = deepcopy(dict(raw))
             return providers
+
+    def _command_auth_owner(self, provider_id: str):
+        from backend.llm.command_auth import CommandBearerAuth
+        config = self._base_providers.get(provider_id, {}).get("command_auth")
+        if not isinstance(config, Mapping):
+            return None
+        owner = self._command_auth_owners.get(provider_id)
+        if owner is None or owner.config != config:
+            owner = CommandBearerAuth(dict(config), network_policy=self._network_policy, provider_id=provider_id)
+            self._command_auth_owners[provider_id] = owner
+        return owner
+
+    def _capture_native_catalog(self, provider_id: str):
+        self.assert_active()
+        base = self._base_providers[provider_id]
+        info = deepcopy(base["native_provider_info"])
+        info["name"] = self._provider_name(provider_id)
+        info["headers"] = self._resolve_provider_headers(provider_id)
+        info["query_params"] = dict(base.get("query_params") or {})
+        info["proxy_mode"] = base.get("proxy_mode") or "inherit"
+        features = (self._settings_snapshot or {}).get("features") or {}
+        info["api_key_model_discovery_enabled"] = features.get("api_key_model_discovery", True)
+        credential = self._stored_credential(provider_id)
+        resolved = self._resolve_known_provider_auth(provider_id)
+        auth = dict((resolved or {}).get("auth") or {})
+        if isinstance(auth.get("headers"), Mapping):
+            auth["headers"] = dict(auth["headers"])
+        if auth.get("base_url") is not None:
+            info["base_url"] = auth["base_url"]
+        owner = self._command_auth_owner(provider_id)
+        if owner is not None and owner._token is not None:
+            auth["api_key"] = owner._token
+        if credential is None and auth.get("api_key") and owner is None:
+            credential = {"type": "api_key", "is_fedramp_account": str(auth["api_key"]).startswith("sk-proj-fedramp-")}
+        return info, credential, auth
+
+    async def _refresh_native_catalog_auth(self, provider_id: str) -> None:
+        await self.refresh_provider_auth(provider_id, publish_snapshot=False)
+        owner = self._command_auth_owner(provider_id)
+        if owner is not None:
+            await owner.token()
+
+    def _native_catalog(self, provider_id: str, *, originator: str | None = None):
+        from backend.services.llm_provider_service import NativeModelsCatalog
+        originator = NativeModelsCatalog.normalize_originator(originator)
+        base = self._base_providers.get(provider_id, {})
+        if "native_provider_info" not in base or self._custom_model_catalog:
+            return None
+        key = (provider_id, originator)
+        owner = self._native_catalogs.get(key)
+        if owner is None:
+            generation = self._provider_generation(provider_id)
+            settings = self._settings_snapshot or {}
+            # Native top-level providers and the unconfigured default use the
+            # complete bundled ModelInfo catalog. Legacy llm/Pi hand-written
+            # catalogs retain the models they explicitly supplied.
+            fallback = _native_bundled_model_catalog() if (
+                "model_provider" in settings or "model_providers" in settings or not settings.get("llm")) else None
+            owner = NativeModelsCatalog(capture=partial(self._capture_native_catalog, provider_id),
+                refresh_auth=partial(self._refresh_native_catalog_auth, provider_id), originator=originator,
+                cache=self._native_models_cache,
+                fallback_models=fallback,
+                network_policy=self._network_policy,
+                assert_current=partial(self._assert_provider_generation, provider_id, generation))
+            self._native_catalogs[key] = owner
+        return owner
+
+    def _initialize_native_catalogs(self, *, load_cache: bool = True) -> None:
+        for provider_id in self._base_providers:
+            catalog = self._native_catalog(provider_id)
+            if catalog is not None and load_cache:
+                try:
+                    catalog.load_cached()
+                except Exception as exc:
+                    self._errors[provider_id] = exc
+
+    def _native_catalog_model_provider(self, provider_id: str) -> dict[str, Any]:
+        from backend.services.llm_provider_service import native_models_resolved_base_url
+        info, credential, auth = self._capture_native_catalog(provider_id)
+        return {**self._base_providers[provider_id],
+            "base_url": native_models_resolved_base_url(info, credential, auth)}
+
+    async def refresh_native_models(self, provider_id: str, *, strategy=None, originator: str | None = None,
+                                    etag: str | None = None) -> tuple[ModelDefinition, ...]:
+        from backend.services.llm_provider_service import RefreshStrategy
+        owner = self._native_catalog(provider_id, originator=originator)
+        if owner is not None:
+            if etag is not None:
+                await owner.refresh_if_new_etag(etag)
+            else:
+                await owner.refresh(RefreshStrategy.parse(strategy, default=RefreshStrategy.ONLINE_IF_UNCACHED))
+            self._changed(provider_id, "native_catalog")
+            if originator is not None:
+                records = owner.selected_models()
+                if records is not None:
+                    return tuple(_native_catalog_model(provider_id, record, self._native_catalog_model_provider(provider_id)) for record in records)
+        return self.get_models(provider_id)
 
     def _provider_lock(self, provider_id: str, *, oauth: bool) -> asyncio.Lock:
         clean_id = _clean_text(provider_id)
@@ -1531,6 +1660,10 @@ class ModelRuntime:
         for provider in changed_providers:
             self._bump_provider_generation(provider)
             self._invalidate_provider_auth(provider)
+            for key in tuple(self._native_catalogs):
+                if key[0] == provider:
+                    self._native_catalogs.pop(key, None)
+            self._command_auth_owners.pop(provider, None)
         self._base_providers = refreshed
         self._model_configs = model_configs
         self._changed(
@@ -1683,13 +1816,21 @@ class ModelRuntime:
                 # Once it observes cancellation, do not invoke extension code
                 # that could ignore the signal and mutate its model store.
                 return
+            native_catalog = self._native_catalog(provider_id)
             if (
                 not callable(base_callback)
                 and not callable(extension_callback)
                 and not callable(oauth_modifier)
+                and native_catalog is None
             ):
                 continue
             try:
+                if native_catalog is not None:
+                    from backend.services.llm_provider_service import RefreshStrategy
+                    await native_catalog.refresh(RefreshStrategy.ONLINE if effective_allow_network and force
+                        else RefreshStrategy.ONLINE_IF_UNCACHED if effective_allow_network else RefreshStrategy.OFFLINE)
+                    if refresh_epoch != self._dynamic_refresh_epoch or _signal_is_aborted(signal):
+                        return
                 credential = _provider_credential_payload(
                     self._stored_credential(provider_id)
                 )
@@ -1712,7 +1853,7 @@ class ModelRuntime:
                                 else {}
                             ),
                         }
-                if credential is None and auth_error is None:
+                if credential is None and auth_error is None and native_catalog is None:
                     continue
                 refresh_context = _AttributeMapping(
                     **(
@@ -2098,6 +2239,11 @@ class ModelRuntime:
         base = self._base_providers.get(provider_id)
         if not isinstance(base, Mapping):
             return ()
+        catalog = self._native_catalogs.get((provider_id, None))
+        if catalog is not None:
+            records = catalog.selected_models()
+            if records is not None:
+                return tuple(_native_catalog_model(provider_id, record, self._native_catalog_model_provider(provider_id)) for record in records)
         models = base.get("models")
         return tuple(models) if isinstance(models, tuple) else ()
 
@@ -2831,8 +2977,11 @@ class ModelRuntime:
         )
 
     def get_model(self, provider_id: str, model_id: str) -> ModelDefinition | None:
-        clean_model = _clean_text(model_id)
-        return next(
+        explicit = (self._base_providers.get(provider_id, {}).get("native_provider_info") or {}).get("model_catalog_url") is not None
+        owner = self._native_catalogs.get((provider_id, None))
+        native_metadata = owner is not None and (explicit or owner.fallback_models is not None)
+        clean_model = model_id if native_metadata else _clean_text(model_id)
+        model = next(
             (
                 model
                 for model in self.get_models(_clean_text(provider_id))
@@ -2840,6 +2989,28 @@ class ModelRuntime:
             ),
             None,
         )
+        if model is not None:
+            return model
+        if (not native_metadata or provider_id in self._model_configs
+                or provider_id in self._extension_providers or not clean_model):
+            return None
+        candidates = owner.selected_models() or []
+        def longest_prefix(value):
+            matches = [record for record in candidates if value.startswith(record["slug"])]
+            return max(matches, key=lambda record: len(record["slug"])) if matches else None
+        # Explicit catalogs use exact metadata lookup. Missing metadata still
+        # becomes ModelOrigin::Synthetic in construct_model_info, including
+        # when a configured model is absent from the visible model list.
+        record = None if explicit else longest_prefix(clean_model)
+        if not explicit and record is None and "/" in clean_model:
+            namespace, suffix = clean_model.split("/", 1)
+            if namespace and "/" not in suffix and all(char.isascii() and (char.isalnum() or char in "_-") for char in namespace):
+                record = longest_prefix(suffix)
+        synthetic = record is None
+        record = _native_fallback_model_info(clean_model) if synthetic else {**deepcopy(record), "slug": clean_model}
+        model = _native_catalog_model(provider_id, record, self._native_catalog_model_provider(provider_id))
+        return replace(model, context_window_source="native_fallback_model_info", context_window_verified=False,
+            max_context_window_source="native_fallback_model_info", max_context_window_verified=False) if synthetic else model
 
     def _raw_api_key_with_origin(self, provider_id: str) -> tuple[str, bool]:
         """Return ``(raw_key, allow_template)``.
@@ -3587,6 +3758,8 @@ class ModelRuntime:
             self._model_configs.get(clean_provider),
             self._extension_providers.get(clean_provider),
             self._custom_model_catalog,
+            self._native_catalogs.get((clean_provider, None))._identity()
+                if (clean_provider, None) in self._native_catalogs else None,
         )
         source_serialized = json.dumps(
             source_values,
@@ -3605,7 +3778,10 @@ class ModelRuntime:
                 if cached_key[0] == clean_provider:
                     self._adapter_models.pop(cached_key, None)
         self._adapter_model_source_ids[clean_provider] = source_signature
-        model_key = (clean_provider, _clean_text(model_id))
+        explicit = (self._base_providers.get(clean_provider, {}).get("native_provider_info") or {}).get("model_catalog_url") is not None
+        native_owner = self._native_catalogs.get((clean_provider, None))
+        native_metadata = native_owner is not None and (explicit or native_owner.fallback_models is not None)
+        model_key = (clean_provider, model_id if native_metadata else _clean_text(model_id))
         model = self._adapter_models.get(model_key)
         if model is None:
             model = self.get_model(*model_key)
@@ -3614,6 +3790,7 @@ class ModelRuntime:
             if (
                 isinstance(base_for_dynamic, Mapping)
                 and base_for_dynamic.get("dynamic_models_allowed")
+                and not (base_for_dynamic.get("native_provider_info") or {}).get("model_catalog_url")
                 and model_key[1]
             ):
                 from backend.llm.model_catalog import scoped_custom_model_catalog
@@ -3707,6 +3884,10 @@ class ModelRuntime:
         resolved_base_url = (
             _clean_text(auth.get("base_url")) or model.base_url
         )
+        if not extension_defined and base.get("native_provider_info") is not None:
+            from backend.services.llm_provider_service import native_models_resolved_base_url
+            info, credential, native_auth = self._capture_native_catalog(clean_provider)
+            resolved_base_url = native_models_resolved_base_url(info, credential, native_auth)
         request_model = (
             replace(model, base_url=resolved_base_url)
             if resolved_base_url != model.base_url
@@ -3738,7 +3919,7 @@ class ModelRuntime:
         return ProviderAdapterSpec(
             provider_id=clean_provider,
             provider_name=self._provider_name(clean_provider),
-            request_auth=gcp_auth.request_auth if gcp_auth is not None else None,
+            request_auth=gcp_auth.request_auth if gcp_auth is not None else self._command_auth_owner(clean_provider),
             aws=self._provider_aws_config(clean_provider),
             command_auth=(
                 dict(gcp_auth.request_auth.config)

@@ -3090,6 +3090,8 @@ def _apply_model_provider_overrides(
         validate_required_env_key,
     )
 
+    if provider_id == "openai":
+        llm = _dc_replace(llm, provider_name="OpenAI")
     overrides = extract_model_provider_overrides(provider_id, settings_data, cwd=cwd)
     if not overrides:
         return llm
@@ -3268,6 +3270,8 @@ def load_llm_settings(settings_data: dict[str, Any] | None = None, *, resolve_cr
     """从环境变量与 settings.json 加载 LLM 配置。"""
     if settings_data is None:
         settings_data = _load_effective_settings_json()
+    from backend.llm.oss_providers import configured_model_providers_map
+    configured_model_providers_map(settings_data)
     if not is_custom_model_catalog_scoped():
         base_dir = cwd.expanduser().resolve() if isinstance(cwd, Path) else STATE_ROOT.resolve()
         try:

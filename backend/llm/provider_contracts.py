@@ -190,11 +190,11 @@ class ModelDefinition:
                 or "limit" not in self.truncation_policy
             ):
                 raise ProviderRegistrationError(
-                    "truncation_policy must contain a bytes/tokens mode and a nonnegative integer limit"
+                    "truncation_policy must contain a bytes/tokens mode and a signed 64-bit integer limit"
                 )
             mode, limit = self.truncation_policy["mode"], self.truncation_policy["limit"]
-            if mode not in {"bytes", "tokens"} or type(limit) is not int or limit < 0:
-                raise ProviderRegistrationError("truncation_policy must contain a bytes/tokens mode and a nonnegative integer limit")
+            if mode not in {"bytes", "tokens"} or not is_model_info_i64(limit):
+                raise ProviderRegistrationError("truncation_policy must contain a bytes/tokens mode and a signed 64-bit integer limit")
             object.__setattr__(self, "truncation_policy", deepcopy(dict(self.truncation_policy)))
         if not isinstance(self.supports_image_detail_original, bool):
             raise ProviderRegistrationError("supports_image_detail_original must be a boolean")

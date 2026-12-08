@@ -24,6 +24,7 @@ import os
 import re
 import shutil
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -232,8 +233,8 @@ def validate_model_provider_conflicts(
     raw_auth = entry.get("auth")
     has_aws = raw_aws is not None
     has_auth = raw_auth is not None
-    has_env_key = bool(str(entry.get("env_key") or "").strip())
-    has_bearer = bool(str(entry.get("experimental_bearer_token") or "").strip())
+    has_env_key = entry.get("env_key") is not None
+    has_bearer = entry.get("experimental_bearer_token") is not None
     requires_openai_auth = bool(entry.get("requires_openai_auth", False))
     supports_websockets = bool(entry.get("supports_websockets", False))
 
@@ -327,6 +328,149 @@ def normalize_model_provider_wire_api(raw: Any, *, default: str = "responses") -
     return default
 
 
+_NATIVE_PROVIDER_OPTION_FIELDS = frozenset({
+    "base_url", "model_catalog_url", "env_key", "env_key_instructions",
+    "experimental_bearer_token", "auth", "gateway_oauth", "aws", "project_id",
+    "location", "credential_file", "capabilities", "query_params", "http_headers",
+    "env_http_headers", "request_max_retries", "stream_max_retries",
+    "stream_idle_timeout_ms", "websocket_connect_timeout_ms",
+})
+_NATIVE_PROVIDER_BOOL_FIELDS = frozenset({
+    "requires_openai_auth", "supports_websockets", "supports_standalone_web_search",
+})
+_NATIVE_CLOUD_PROVIDER_IDS = frozenset({"amazon-bedrock", "amazon-bedrock-runtime", "gcp"})
+
+
+def _validate_native_provider_types(key: str, entry: Mapping[str, Any]) -> None:
+    """ModelProviderInfo's serde producer rejects malformed inactive entries too."""
+    from backend.config_helpers import SettingsError
+
+    def fail(field: str, expected: str):
+        raise SettingsError(f"model_providers.{key}.{field} must be {expected}")
+
+    def string_fields(value: Mapping[str, Any], fields, prefix: str = "", *, required=()):
+        for name in fields:
+            if name in required and name not in value:
+                fail(prefix + name, "a string")
+            allowed = (str, Path) if name == "credential_file" else (str,)
+            if value.get(name) is not None and not isinstance(value[name], allowed):
+                fail(prefix + name, "a string")
+
+    def unsigned(value: Mapping[str, Any], names, prefix: str = "", *, nonzero=(), optional=True):
+        for name in names:
+            if name not in value or (optional and value[name] is None):
+                continue
+            item = value[name]
+            if type(item) is not int or not (int(name in nonzero) <= item <= (1 << 64) - 1):
+                fail(prefix + name, "an unsigned 64-bit integer" + (" greater than zero" if name in nonzero else ""))
+
+    def command(value, prefix: str, *, auth=False):
+        if not isinstance(value, Mapping):
+            fail(prefix[:-1], "an object")
+        if not isinstance(value.get("command"), str):
+            fail(prefix + "command", "a string")
+        if "args" in value and (not isinstance(value["args"], list)
+                or any(not isinstance(item, str) for item in value["args"])):
+            fail(prefix + "args", "an array of strings")
+        unsigned(value, ("timeout_ms", "refresh_interval_ms") if auth else ("timeout_ms",),
+            prefix, nonzero=("timeout_ms",), optional=False)
+        if auth and "cwd" in value and (not isinstance(value["cwd"], (str, Path))
+                or not Path(value["cwd"]).is_absolute()):
+            fail(prefix + "cwd", "an absolute path")
+
+    if "name" in entry and not isinstance(entry["name"], str):
+        fail("name", "a string")
+    string_fields(entry, ("base_url", "model_catalog_url", "env_key", "env_key_instructions",
+        "experimental_bearer_token", "project_id", "location", "credential_file"))
+    for name in _NATIVE_PROVIDER_BOOL_FIELDS:
+        if name in entry and type(entry[name]) is not bool:
+            fail(name, "a boolean")
+    unsigned(entry, ("request_max_retries", "stream_max_retries", "stream_idle_timeout_ms",
+        "websocket_connect_timeout_ms"))
+    for name in ("query_params", "http_headers", "env_http_headers"):
+        value = entry.get(name)
+        if value is not None and (not isinstance(value, Mapping)
+                or any(not isinstance(k, str) or not isinstance(v, str) for k, v in value.items())):
+            fail(name, "an object of string values")
+    capabilities = entry.get("capabilities")
+    if capabilities is not None:
+        if not isinstance(capabilities, Mapping):
+            fail("capabilities", "an object")
+        for name in ("cyber_access_programs", "external_web_access"):
+            if capabilities.get(name) is not None and type(capabilities[name]) is not bool:
+                fail("capabilities." + name, "a boolean")
+        if capabilities.get("remote_compaction") is not None and capabilities["remote_compaction"] not in ("unsupported", "v2"):
+            fail("capabilities.remote_compaction", "`unsupported` or `v2`")
+    if entry.get("auth") is not None:
+        command(entry["auth"], "auth.", auth=True)
+    aws = entry.get("aws")
+    if aws is not None:
+        if not isinstance(aws, Mapping):
+            fail("aws", "an object")
+        string_fields(aws, ("profile", "region"), "aws.")
+        for name in ("credential_export", "auth_refresh"):
+            if aws.get(name) is not None:
+                command(aws[name], "aws." + name + ".")
+    if entry.get("gateway_oauth") is not None and not isinstance(entry["gateway_oauth"], Mapping):
+        fail("gateway_oauth", "an object")
+
+
+def _nondefault_native_provider_fields(entry: Mapping[str, Any], *, allowed: frozenset[str]) -> set[str]:
+    # ModelProviderInfo derives Default and ignores unknown serde fields. An
+    # explicitly present empty Option map is Some({}), not the default None.
+    fields = {key for key in _NATIVE_PROVIDER_OPTION_FIELDS - allowed if entry.get(key) is not None}
+    fields.update(key for key in _NATIVE_PROVIDER_BOOL_FIELDS - allowed if entry.get(key, False) is not False)
+    if "name" not in allowed and entry.get("name", "") != "":
+        fields.add("name")
+    return fields
+
+
+def validate_configured_model_providers(providers: Mapping[str, Mapping[str, Any]]) -> None:
+    """ConfigToml's raw provider producer, before any built-in merge (37103d7f)."""
+    from backend.config_helpers import SettingsError
+
+    # WireApi deserialization precedes validate_reserved_model_provider_ids.
+    for key, entry in providers.items():
+        _validate_native_provider_types(key, entry)
+        if "wire_api" in entry and entry["wire_api"] != "responses":
+            if entry["wire_api"] == "chat":
+                raise SettingsError('`wire_api = "chat"` is no longer supported.\n'
+                    'How to fix: set `wire_api = "responses"` in your provider config.\n'
+                    'More info: https://github.com/openai/codex/discussions/7782')
+            raise SettingsError(f"model_providers.{key}: wire_api must be `responses`")
+    reserved = sorted(key for key, entry in providers.items()
+        if key in OSS_PROVIDER_IDS or (key == "openai" and _nondefault_native_provider_fields(
+            entry, allowed=frozenset({"model_catalog_url"}))))
+    if reserved:
+        names = ", ".join(f"`{key}`" for key in reserved)
+        raise SettingsError(f"model_providers contains reserved built-in provider IDs: {names}. "
+            "Built-in providers cannot be overridden. Rename your custom provider (for example, `openai-custom`).")
+    for key, entry in providers.items():
+        if key in {"amazon-bedrock", "amazon-bedrock-runtime"}:
+            if _nondefault_native_provider_fields(entry,
+                    allowed=frozenset({"base_url", "auth", "http_headers", "aws"})):
+                raise SettingsError(f"model_providers.{key} only supports changing `base_url`, `auth`, "
+                    "`http_headers`, `aws.profile`, `aws.region`, `aws.credential_export`, and `aws.auth_refresh`; "
+                    "other non-default provider fields are not supported")
+        elif entry.get("aws") is not None:
+            raise SettingsError(f"model_providers.{key}: provider aws is only supported for "
+                "`amazon-bedrock` or `amazon-bedrock-runtime`")
+        if key not in _NATIVE_CLOUD_PROVIDER_IDS and key != "openai":
+            name = entry.get("name", "")
+            if not isinstance(name, str) or not name.strip():
+                raise SettingsError(f"model_providers.{key}: provider name must not be empty")
+        if key == "gcp":
+            credential_file = entry.get("credential_file")
+            if credential_file is not None and (not isinstance(credential_file, (str, Path))
+                    or not Path(credential_file).is_absolute()):
+                raise SettingsError("model_providers.gcp: provider credential_file must be an absolute path")
+            if _nondefault_native_provider_fields(entry, allowed=frozenset({
+                    "base_url", "auth", "http_headers", "project_id", "location", "credential_file"})):
+                raise SettingsError("model_providers.gcp only supports changing `base_url`, `auth`, `http_headers`, "
+                    "`project_id`, `location`, and `credential_file`; other non-default provider fields are not supported")
+        validate_model_provider_conflicts(key, entry)
+
+
 def configured_model_providers_map(settings_data: Mapping[str, Any] | None) -> dict[str, Mapping[str, Any]]:
     """Return a clean mapping of `[model_providers.<id>]` tables from effective config."""
     if not isinstance(settings_data, Mapping):
@@ -339,6 +483,7 @@ def configured_model_providers_map(settings_data: Mapping[str, Any] | None) -> d
         clean_key = str(key or "").strip()
         if clean_key and isinstance(entry, Mapping):
             result[clean_key] = entry
+    validate_configured_model_providers(result)
     return result
 
 
@@ -372,6 +517,25 @@ def extract_model_provider_overrides(
         return {}
     key, entry = matched
     validate_model_provider_conflicts(key, entry)
+    if key == "openai":
+        # merge_configured_model_providers retains the built-in provider.
+        # Its only configurable field is catalog routing, never inference or auth.
+        catalog_url = entry.get("model_catalog_url")
+        if catalog_url is None:
+            return {}
+        try:
+            url = urlsplit(catalog_url)
+            host = url.hostname or ""
+            allowed = (isinstance(catalog_url, str) and not any(c.isspace() for c in catalog_url)
+                and url.scheme == "https" and "@" not in url.netloc
+                and (host in {"chatgpt.com", "chat.openai.com", "chatgpt-staging.com"}
+                    or host.endswith((".chatgpt.com", ".chatgpt-staging.com"))))
+        except (TypeError, ValueError, AttributeError):
+            allowed = False
+        if not allowed:
+            raise ValueError("model_providers.openai.model_catalog_url must use an allowed ChatGPT host. "
+                "If you need to use a 3rd party host, configure a custom model_provider")
+        return {"model_catalog_url": catalog_url}
     raw_http_headers = entry.get("http_headers") if "http_headers" in entry else entry.get("headers")
     raw_env_headers = entry.get("env_http_headers")
     raw_query_params = entry.get("query_params")
@@ -382,6 +546,11 @@ def extract_model_provider_overrides(
     remote_compaction = capabilities.get("remote_compaction") if isinstance(capabilities, Mapping) else None
 
     overrides: dict[str, Any] = {}
+    if entry.get("model_catalog_url") is not None:
+        overrides["model_catalog_url"] = entry["model_catalog_url"]
+    if entry.get("gateway_oauth") is not None:
+        overrides["gateway_oauth"] = dict(entry["gateway_oauth"])
+    overrides["requires_openai_auth"] = bool(entry.get("requires_openai_auth", False))
     if isinstance(entry.get("name"), str):
         overrides["name"] = entry["name"]
     raw_base_url = str(entry.get("base_url") or "").strip()
@@ -485,6 +654,11 @@ def get_configured_model_provider_settings(
         return None
     lowered = clean_id.lower()
     builtin_oss = lowered in OSS_PROVIDER_IDS
+
+    if clean_id == "openai":
+        # Do not expose configured inference/auth fields through the generic resolver.
+        extract_model_provider_overrides(clean_id, settings_data, cwd=cwd)
+        return None
 
     matched = lookup_configured_model_provider_entry(clean_id, settings_data)
     llm_section = _get_llm_section(dict(settings_data) if isinstance(settings_data, Mapping) else {})
@@ -633,6 +807,8 @@ def get_configured_model_provider_settings(
         "provider": canonical_id,
         "provider_id": canonical_id,
         "provider_name": merged["name"] if isinstance(merged.get("name"), str) else default_name,
+        "model_catalog_url": mp_entry.get("model_catalog_url"),
+        "gateway_oauth": deepcopy(mp_entry.get("gateway_oauth")),
         "display_name": display_name,
         "api_key": api_key,
         "has_api_key": has_api_key,
@@ -722,6 +898,9 @@ def configured_model_provider_definitions(
             continue
         definition = _build_base_provider_definition(provider_id, section)
         definition["name"] = section["provider_name"]
+        definition["model_catalog_url"] = section.get("model_catalog_url")
+        definition["gateway_oauth"] = section.get("gateway_oauth")
+        definition["requires_openai_auth"] = section["requires_openai_auth"]
         definition["query_params"] = dict(section["query_params"])
         definition["env_http_headers"] = dict(section["env_http_headers"])
         definition["request_max_retries"] = section["request_max_retries"]
@@ -774,6 +953,8 @@ def resolve_configured_model_provider_credentials(
             "env_key": section["env_key"],
             "env_key_instructions": section["env_key_instructions"],
         }
+    if provider_id == "openai":
+        return None
     overrides = extract_model_provider_overrides(provider_id, settings_data, cwd=cwd)
     if not overrides:
         return None

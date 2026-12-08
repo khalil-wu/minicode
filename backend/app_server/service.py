@@ -3419,6 +3419,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self.default_workspace = (default_workspace or Path.cwd()).resolve()
         self.llm_factory = llm_factory
         self.model_runtime = model_runtime
+        self._model_list_runtimes: dict[Path, tuple[dict[str, Any], ModelRuntime]] = {}
+        self._model_list_runtime_lock = asyncio.Lock()
         self._drain_timeout = max(0.05, float(drain_timeout))
         self._mcp_apps = mcp_apps
         self._on_plugin_changed = on_plugin_changed
@@ -5060,6 +5062,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
     async def shutdown(self) -> None:
         """Cancel any active turn tasks owned by this service session."""
         self._draining = True
+        for _settings, catalog_runtime in self._model_list_runtimes.values():
+            catalog_runtime.retire()
+        self._model_list_runtimes.clear()
         self._request_serialization_queues.close()
         await self._outgoing.aclose()
         for active in list(self._active_turns.values()):
@@ -5299,14 +5304,34 @@ class AppServerService(AppServerExtendedHandlersMixin):
             "platformOs": platform_os,
         }
 
+    async def _capture_model_list_owner(self, cwd: Path, *, resolve_credentials: bool):
+        from copy import deepcopy
+
+        # Config/account reloads replace the catalog owner before any fetch can
+        # publish. Retained thread runtimes have their own request lifetimes.
+        lock = getattr(self, "_model_list_runtime_lock", None)
+        if lock is None:
+            lock = self._model_list_runtime_lock = asyncio.Lock()
+        owners = getattr(self, "_model_list_runtimes", None)
+        if owners is None:
+            owners = self._model_list_runtimes = {}
+        async with lock:
+            cfg = await to_thread_cancel_safe(load_config, cwd=cwd, resolve_credentials=resolve_credentials)
+            settings = cfg.config_layer_stack.effective_config()
+            previous = owners.get(cwd)
+            if previous is not None and previous[0] == settings and previous[1].active:
+                runtime = previous[1]
+            else:
+                if previous is not None:
+                    previous[1].retire()
+                runtime = await to_thread_cancel_safe(lambda: ModelRuntime(settings_snapshot=settings, cwd=cwd,
+                    native_catalog_initialize=False))
+                owners[cwd] = (deepcopy(settings), runtime)
+            return cfg, settings, runtime
+
     async def handle_model_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        from types import SimpleNamespace
-        from backend.llm.provider_contracts import ModelDefinition
-        from backend.services.llm_provider_service import (
-            RefreshStrategy,
-            load_cached_models_for_provider_settings,
-            refresh_llm_models,
-        )
+        from copy import deepcopy
+        from backend.services.llm_provider_service import RefreshStrategy
 
         cwd_override, requested_provider, include_hidden, start, limit = _resolve_model_list_params(params)
         raw_strategy_camel = params.get("refreshStrategy")
@@ -5319,7 +5344,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raise JsonRpcError(INVALID_PARAMS, "Conflicting refreshStrategy and refresh_strategy parameters")
         raw_strategy = raw_strategy_camel if raw_strategy_camel is not None else raw_strategy_snake
         try:
-            refresh_strategy = RefreshStrategy.parse(raw_strategy, default=RefreshStrategy.OFFLINE)
+            refresh_strategy = RefreshStrategy.parse(raw_strategy, default=RefreshStrategy.ONLINE_IF_UNCACHED)
         except ValueError as exc:
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
         raw_originator = params.get("originator")
@@ -5327,160 +5352,125 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raise JsonRpcError(INVALID_PARAMS, f"Invalid originator: {raw_originator!r}")
         originator = raw_originator.strip() if isinstance(raw_originator, str) else None
 
-        cwd = Path(cwd_override).expanduser() if cwd_override is not None else self.default_workspace
+        cwd = (Path(cwd_override).expanduser() if cwd_override is not None else self.default_workspace).resolve()
         need_credentials = refresh_strategy in {RefreshStrategy.ONLINE, RefreshStrategy.ONLINE_IF_UNCACHED}
-        cfg = await to_thread_cancel_safe(load_config, cwd=cwd, resolve_credentials=need_credentials)
-        settings = cfg.config_layer_stack.effective_config()
-        runtime = await to_thread_cancel_safe(lambda: ModelRuntime(settings_snapshot=settings, cwd=cwd))
+        cfg, settings, runtime = await AppServerService._capture_model_list_owner(self, cwd,
+            resolve_credentials=need_credentials)
         active_provider = get_active_provider_id(settings) or str(getattr(cfg.llm, "provider", "") or "openai")
         provider_id = requested_provider or active_provider
-        provider_def = runtime.get_provider(provider_id)
-        if requested_provider is not None and provider_def is None:
-            raise JsonRpcError(INVALID_PARAMS, f"Unknown model provider: {provider_id}")
-        definitions = list(provider_def.models) if provider_def is not None else []
+        temporary_runtime = requested_provider is not None and requested_provider != active_provider
+        if temporary_runtime:
+            from backend.services.llm_provider_service import NoopModelsCache
+            runtime = await to_thread_cancel_safe(lambda: ModelRuntime(settings_snapshot=settings, cwd=cwd,
+                native_catalog_initialize=False, native_models_cache=NoopModelsCache()))
+        try:
+            provider_def = runtime.get_provider(provider_id)
+            if requested_provider is not None and provider_def is None:
+                raise JsonRpcError(INVALID_PARAMS, f"Unknown model provider: {provider_id}")
+            definitions = list(provider_def.models) if provider_def is not None else []
 
-        # Integrate 4-state RefreshStrategy + models_cache.json + ETag 304 renewal.
-        if provider_id in {"openai", "anthropic", "custom", "gcp", "ollama", "lmstudio"}:
-            llm_section = settings.get("llm") if isinstance(settings, Mapping) else {}
-            provider_settings = (
-                dict(llm_section.get(provider_id) or {})
-                if isinstance(llm_section, Mapping) and isinstance(llm_section.get(provider_id), Mapping)
-                else {}
-            )
-            if not provider_settings.get("api_key") and getattr(cfg.llm, "provider", "") == provider_id:
-                cfg_key = str(getattr(cfg.llm, "api_key", "") or "").strip()
-                if cfg_key:
-                    provider_settings["api_key"] = cfg_key
-            if not provider_settings.get("base_url") and provider_def is not None and provider_def.base_url:
-                provider_settings["base_url"] = provider_def.base_url
-            cached_models: list[str] = []
-            cached_meta: dict[str, dict[str, Any]] = {}
-            if refresh_strategy in {RefreshStrategy.IN_MEMORY, RefreshStrategy.OFFLINE}:
-                cache_entry = await to_thread_cancel_safe(
-                    load_cached_models_for_provider_settings,
-                    provider_id,
-                    provider_settings,
-                    refresh_strategy=refresh_strategy,
-                    originator=originator,
-                )
-                if cache_entry is not None:
-                    cached_models = list(cache_entry.models)
-                    cached_meta = dict(cache_entry.model_metadata)
-            else:
-                section_ns = SimpleNamespace(
-                    api_key=str(provider_settings.get("api_key") or ""),
-                    base_url=str(provider_settings.get("base_url") or ""),
-                    model=str(provider_settings.get("model") or ""),
-                    wire_api=str(provider_settings.get("wire_api") or ""),
-                    proxy_mode=str(provider_settings.get("proxy_mode") or "inherit"),
-                    headers=dict(provider_settings.get("default_headers") or provider_settings.get("headers") or {}),
-                    auth_header=bool(provider_settings.get("auth_header", False)),
-                    available_models=list(provider_settings.get("available_models") or []),
-                    model_metadata=dict(provider_settings.get("model_metadata") or {}),
-                    reasoning_effort=str(provider_settings.get("reasoning_effort") or ""),
-                )
-                draft_req = SimpleNamespace(
-                    provider=provider_id,
-                    refresh_strategy=refresh_strategy.value,
-                    originator=originator,
-                    openai=section_ns,
-                    anthropic=section_ns,
-                    custom=section_ns,
-                    gcp=section_ns,
-                    ollama=section_ns,
-                    lmstudio=section_ns,
-                )
-                try:
-                    refreshed = await refresh_llm_models(
-                        draft_req,
-                        refresh_strategy=refresh_strategy,
-                        originator=originator,
-                    )
-                    if refreshed.get("source") == "live":
-                        cached_models = [str(m) for m in (refreshed.get("models") or []) if str(m).strip()]
-                        cached_meta = dict(refreshed.get("model_metadata") or {})
-                except Exception as exc:
-                    logger.warning("handle_model_list refresh failed for provider=%s: %s", provider_id, exc)
+            # The provider's catalog owns auth, routing, identity and metadata. A
+            # settings-form draft is a separate request and cannot be this consumer.
+            try:
+                definitions = list(await runtime.refresh_native_models(
+                    provider_id, strategy=refresh_strategy, originator=originator))
+            except Exception:
+                if not runtime.active:
+                    raise JsonRpcError(INVALID_REQUEST, "Model provider settings changed while fetching the model list") from None
+                # Native refresh failures preserve the last successful snapshot;
+                # explicit catalog access denial has already invalidated it.
+                definitions = list(await runtime.refresh_native_models(provider_id,
+                    strategy=RefreshStrategy.IN_MEMORY, originator=originator))
 
-            if cached_models:
-                existing_by_id = {item.id: idx for idx, item in enumerate(definitions)}
-                base_url_for_def = str(provider_settings.get("base_url") or (provider_def.base_url if provider_def else "") or "")
-                wire_api_for_def = str(provider_settings.get("wire_api") or (provider_def.api if provider_def else "") or "responses")
-                for model_id in cached_models:
-                    meta = cached_meta.get(model_id) if isinstance(cached_meta.get(model_id), Mapping) else {}
-                    if model_id in existing_by_id:
-                        continue
-                    efforts = tuple(str(e) for e in (meta.get("reasoning_effort_levels") or ()) if str(e).strip())
-                    modalities = tuple(str(m) for m in (meta.get("input_modalities") or ("text",)) if str(m).strip()) or ("text",)
-                    definitions.append(
-                        ModelDefinition(
-                            provider=provider_id,
-                            id=model_id,
-                            name=model_id,
-                            api=wire_api_for_def,
-                            base_url=base_url_for_def,
-                            reasoning=bool(efforts),
-                            input=modalities,
-                            context_window=int(meta.get("context_window") or 0),
-                            max_context_window=int(meta.get("max_context_window") or 0),
-                            max_tokens=int(meta.get("max_output_tokens") or 0),
-                            reasoning_effort_levels=efforts,
-                            default_reasoning_effort=str(meta.get("default_reasoning_effort") or ""),
-                            default_reasoning_summary=str(meta.get("default_reasoning_summary") or ""),
-                        )
-                    )
-        configured_default_model, configured_effort = _provider_default_selection(
-            provider_id,
-            cfg,
-            settings,
-            active_provider=active_provider,
-        )
-
-        visible_items: list[tuple[Any, bool]] = []
-        for item in definitions:
-            is_hidden = _model_is_hidden(item)
-            if not include_hidden and is_hidden:
-                continue
-            visible_items.append((item, is_hidden))
-
-        filtered_ids = {item.id for item, _ in visible_items}
-        default_id = configured_default_model if configured_default_model in filtered_ids else ""
-        if not default_id and visible_items:
-            default_id = next((item.id for item, is_hidden in visible_items if not is_hidden), visible_items[0][0].id)
-
-        projected: list[dict[str, Any]] = []
-        for item, is_hidden in visible_items:
-            extra = item.extra if isinstance(getattr(item, "extra", None), Mapping) else {}
-            levels = list(model_thinking_levels(item, configured_reasoning_effort=configured_effort))
-            default_effort = default_model_thinking_level(item, levels) or (levels[0] if levels else "off")
-            projected.append(
-                {
-                    "id": item.id,
-                    "model": item.id,
-                    "provider": item.provider or provider_id,
-                    "displayName": str(item.name or item.id).strip() or item.id,
-                    "description": str(extra.get("description") or "").strip(),
-                    "hidden": is_hidden,
-                    "isDefault": item.id == default_id,
-                    "supportedReasoningEfforts": [
-                        {"reasoningEffort": level, "description": ""}
-                        for level in levels
-                    ],
-                    "defaultReasoningEffort": default_effort,
-                    "inputModalities": list(item.input) if item.input else ["text"],
-                }
+            configured_default_model, configured_effort = _provider_default_selection(
+                provider_id,
+                cfg,
+                settings,
+                active_provider=active_provider,
             )
 
-        total = len(projected)
-        if start > total:
-            raise JsonRpcError(INVALID_PARAMS, f"cursor {start} exceeds total models {total}")
-        if start == total:
-            return {"data": [], "nextCursor": None}
-        if limit is None:
-            return {"data": projected[start:], "nextCursor": None}
-        end = min(start + limit, total)
-        next_cursor = str(end) if end < total else None
-        return {"data": projected[start:end], "nextCursor": next_cursor}
+            native_catalog = runtime._native_catalog(provider_id, originator=originator)
+            native_records = native_catalog.selected_models() if native_catalog is not None else None
+            if native_records is not None:
+                _info, credential, _auth = runtime._capture_native_catalog(provider_id)
+                backend_auth = (credential or {}).get("auth_mode") in {
+                    "chatgpt", "chatgptAuthTokens", "headers", "agentIdentity", "personalAccessToken"}
+                definitions = sorted((item for item in definitions if backend_auth or item.extra.get("supported_in_api", False)),
+                    key=lambda item: item.extra["priority"])
+
+            visible_items: list[tuple[Any, bool]] = []
+            for item in definitions:
+                is_hidden = _model_is_hidden(item)
+                if not include_hidden and is_hidden:
+                    continue
+                visible_items.append((item, is_hidden))
+
+            filtered_ids = {item.id for item, _ in visible_items}
+            default_id = configured_default_model if native_records is None and configured_default_model in filtered_ids else ""
+            if not default_id and visible_items:
+                default_id = next((item.id for item, is_hidden in visible_items if not is_hidden), visible_items[0][0].id)
+            if native_records is not None and provider_id == "openai" and native_catalog.uses_provider_order():
+                # model_catalog.rs preserves first-party provider response order;
+                # the default remains the highest-priority visible preset.
+                positions = {record["slug"]: index for index, record in enumerate(native_records)}
+                visible_items.sort(key=lambda value: positions[value[0].id])
+
+            projected: list[dict[str, Any]] = []
+            for item, is_hidden in visible_items:
+                extra = item.extra if isinstance(getattr(item, "extra", None), Mapping) else {}
+                levels = list(model_thinking_levels(item, configured_reasoning_effort=configured_effort))
+                default_effort = default_model_thinking_level(item, levels) or (levels[0] if levels else "off")
+                if native_records is not None:
+                    levels = [value["effort"] for value in extra["supported_reasoning_levels"]]
+                    default_effort = extra.get("default_reasoning_level") or "none"
+                upgrade = extra.get("upgrade") if native_records is not None else None
+                retirement_at = None
+                if upgrade is not None and upgrade.get("retirement_at") is not None:
+                    retirement_at = int(datetime.fromisoformat(upgrade["retirement_at"].replace("Z", "+00:00")).timestamp())
+                projected.append(
+                    {
+                        "id": item.id,
+                        "model": item.id,
+                        "provider": item.provider or provider_id,
+                        "displayName": item.name if native_records is not None else str(item.name or item.id).strip() or item.id,
+                        "description": (extra.get("description") or "") if native_records is not None else str(extra.get("description") or "").strip(),
+                        "hidden": is_hidden,
+                        "isDefault": item.id == default_id,
+                        "supportedReasoningEfforts": [
+                            {"reasoningEffort": level, "description": next((value["description"]
+                                for value in extra.get("supported_reasoning_levels", []) if value["effort"] == level), "")}
+                            for level in levels
+                        ],
+                        "defaultReasoningEffort": default_effort,
+                        "inputModalities": list(item.input) if native_records is not None or item.input else ["text"],
+                        **({"supportsPersonality": False, "modelSpecialty": extra.get("model_specialty"),
+                            "multiAgentVersion": extra.get("multi_agent_version"),
+                            "additionalSpeedTiers": deepcopy(extra["additional_speed_tiers"]),
+                            "serviceTiers": deepcopy(extra["service_tiers"]),
+                            "defaultServiceTier": extra.get("default_service_tier"),
+                            "availableAccessPrograms": deepcopy(extra.get("available_access_programs")),
+                            "availabilityNux": deepcopy(extra.get("availability_nux")),
+                            "upgrade": (upgrade or {}).get("model"),
+                            "upgradeInfo": {"model": upgrade["model"], "upgradeCopy": None, "modelLink": None,
+                                "migrationMarkdown": upgrade["migration_markdown"], "retirementAt": retirement_at}
+                                if upgrade is not None else None}
+                           if native_records is not None else {}),
+                    }
+                )
+
+            total = len(projected)
+            if start > total:
+                raise JsonRpcError(INVALID_PARAMS, f"cursor {start} exceeds total models {total}")
+            if start == total:
+                return {"data": [], "nextCursor": None}
+            if limit is None:
+                return {"data": projected[start:], "nextCursor": None}
+            end = min(start + limit, total)
+            next_cursor = str(end) if end < total else None
+            return {"data": projected[start:end], "nextCursor": next_cursor}
+        finally:
+            if temporary_runtime:
+                runtime.retire()
 
     async def handle_experimental_feature_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         from backend.feature_flags import experimental_feature_list_entries

@@ -1,19 +1,26 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import inspect
 import json
 import logging
 import os
+import random
 import re
 import threading
 from collections.abc import Mapping
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Awaitable, Callable
+from urllib.parse import urlsplit
+
+import httpx
 
 from backend.atomic_io import atomic_write_text
 from backend.async_cleanup import to_thread_cancel_safe
@@ -120,6 +127,10 @@ class ModelsCacheError(RuntimeError):
     """Error raised when a models cache backend fails an operation."""
 
 
+_MODELS_FILE_LOCKS_GUARD = threading.Lock()
+_MODELS_FILE_LOCKS: dict[Path, Any] = {}
+
+
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -220,6 +231,7 @@ class ModelsCacheEntry:
     client_version: str | None = None
     identity: str | None = None
     model_metadata: dict[str, dict[str, Any]] = field(default_factory=dict)
+    native_models: list[dict[str, Any]] | None = None
 
     def is_invalidated(self) -> bool:
         parsed = _parse_utc_timestamp(self.fetched_at)
@@ -241,7 +253,7 @@ class ModelsCacheEntry:
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
             "fetched_at": self.fetched_at,
-            "models": list(self.models),
+            "models": deepcopy(self.native_models) if self.native_models is not None else list(self.models),
         }
         if self.etag is not None:
             out["etag"] = self.etag
@@ -249,7 +261,7 @@ class ModelsCacheEntry:
             out["client_version"] = self.client_version
         if self.identity is not None:
             out["identity"] = self.identity
-        if self.model_metadata:
+        if self.model_metadata and self.native_models is None:
             out["model_metadata"] = {
                 str(model_id): deepcopy(dict(meta))
                 for model_id, meta in self.model_metadata.items()
@@ -267,6 +279,13 @@ class ModelsCacheEntry:
         raw_models = raw.get("models")
         if not isinstance(raw_models, list):
             return None
+        native_models = None
+        raw_identity = raw.get("identity")
+        if isinstance(raw_identity, str) and re.fullmatch(r"[0-9a-f]{64}", raw_identity):
+            try:
+                native_models = _llm_provider_helpers.parse_native_model_catalog({"models": raw_models}, explicit=True)
+            except ValueError:
+                return None
         models: list[str] = []
         extracted_metadata: dict[str, dict[str, Any]] = {}
         for item in raw_models:
@@ -279,8 +298,11 @@ class ModelsCacheEntry:
                     if mid not in models:
                         models.append(mid)
                 extracted_metadata.update(discovered.model_metadata)
+        if native_models is not None:
+            models = [item["slug"] for item in native_models]
+            extracted_metadata = {item["slug"]: deepcopy(item) for item in native_models}
         raw_meta = raw.get("model_metadata")
-        if isinstance(raw_meta, Mapping):
+        if native_models is None and isinstance(raw_meta, Mapping):
             for model_id, meta in raw_meta.items():
                 if isinstance(model_id, str) and isinstance(meta, Mapping):
                     extracted_metadata[model_id] = deepcopy(dict(meta))
@@ -290,6 +312,11 @@ class ModelsCacheEntry:
         client_version = raw_version.strip() if isinstance(raw_version, str) and raw_version.strip() else None
         raw_identity = raw.get("identity")
         identity = raw_identity.strip() if isinstance(raw_identity, str) and raw_identity.strip() else None
+        if native_models is not None:
+            if any(raw.get(name) is not None and not isinstance(raw[name], str)
+                    for name in ("etag", "client_version", "identity")):
+                return None
+            etag, client_version, identity = raw_etag, raw_version, raw_identity
         return cls(
             fetched_at=fetched_at.strip(),
             etag=etag,
@@ -297,7 +324,124 @@ class ModelsCacheEntry:
             identity=identity,
             models=models,
             model_metadata=extracted_metadata,
+            native_models=native_models,
         )
+
+
+_NATIVE_AUTH_MODES = {"api_key": "ApiKey", "apikey": "ApiKey", "chatgpt": "Chatgpt",
+    "chatgptAuthTokens": "ChatgptAuthTokens", "headers": "Headers", "agentIdentity": "AgentIdentity",
+    "personalAccessToken": "PersonalAccessToken"}
+_NATIVE_BACKEND_AUTH_MODES = frozenset({"chatgpt", "chatgptAuthTokens", "headers", "agentIdentity", "personalAccessToken"})
+_NATIVE_MODEL_CATALOG_ORIGINATORS = frozenset({
+    "codex_work_cca", "codex_work_web", "codex_work_desktop", "codex_work_mobile", "chatgpt_cca"})
+
+
+def _native_auth_mode(credential: Mapping[str, Any] | None) -> str | None:
+    if credential is None:
+        return None
+    return "api_key" if credential.get("type") == "api_key" else credential.get("auth_mode")
+
+
+def native_models_resolved_base_url(provider: Mapping[str, Any], credential: Mapping[str, Any] | None,
+                                   auth: Mapping[str, Any]) -> str:
+    if provider.get("base_url") is not None:
+        return provider["base_url"]
+    mode = _native_auth_mode(credential)
+    if mode in _NATIVE_BACKEND_AUTH_MODES:
+        return "https://chatgpt.com/backend-api/codex"
+    if native_provider_uses_fedramp_api_key(provider, credential, auth):
+        return "https://gov.api.openai.com/v1"
+    return "https://api.openai.com/v1"
+
+
+def native_provider_uses_fedramp_api_key(provider: Mapping[str, Any], credential: Mapping[str, Any] | None,
+                                       auth: Mapping[str, Any]) -> bool:
+    # model-provider/auth.rs::uses_fedramp_api_key: name and command auth
+    # determine whether an API-key prefix can change a default endpoint.
+    if provider["name"] != "OpenAI" or provider.get("auth") is not None:
+        return False
+    if provider.get("env_key") is not None or provider.get("experimental_bearer_token") is not None:
+        return str(auth.get("api_key") or "").startswith("sk-proj-fedramp-")
+    return bool(provider.get("requires_openai_auth") and _native_auth_mode(credential) == "api_key"
+        and ((credential or {}).get("is_fedramp_account")
+             or str(auth.get("api_key") or "").startswith("sk-proj-fedramp-")))
+
+
+def compute_native_models_cache_identity(provider: Mapping[str, Any], credential: Mapping[str, Any] | None,
+                                        auth: Mapping[str, Any]) -> str:
+    """Exact length-prefixed models_identity.rs fields; only the digest persists."""
+    if provider.get("env_key") is not None or provider.get("experimental_bearer_token") is not None:
+        credential = None
+    digest = hashlib.sha256()
+
+    def field(value: bytes | str) -> None:
+        encoded = value.encode("utf-8") if isinstance(value, str) else value
+        digest.update(len(encoded).to_bytes(8, "little"))
+        digest.update(encoded)
+
+    def option(value: Any, *, enum: bool = False) -> str:
+        if value is None:
+            return "None"
+        rendered = str(value) if enum else json.dumps(value, ensure_ascii=False)
+        return f"Some({rendered})"
+
+    field("models-cache-v1")
+    field(provider["name"])
+    field(native_models_resolved_base_url(provider, credential, auth))
+    if provider.get("model_catalog_url") is not None:
+        field("model_catalog_url")
+        field(provider["model_catalog_url"])
+    query = sorted((provider.get("query_params") or {}).items())
+    field(len(query).to_bytes(8, "little"))
+    for name, value in query:
+        field(name)
+        field(value)
+    command_auth = provider.get("auth") is not None
+    field(bytes([bool(provider.get("requires_openai_auth"))]))
+    field(bytes([command_auth]))
+    mode = _native_auth_mode(credential)
+    field(option(_NATIVE_AUTH_MODES.get(mode), enum=True))
+    if credential is not None:
+        account_id = credential.get("account_id")
+        if mode == "headers":
+            account_id = next((value for name, value in (auth.get("headers") or {}).items()
+                if name.lower() == "chatgpt-account-id"), account_id)
+            if not isinstance(account_id, str) or not account_id or account_id.strip() != account_id:
+                account_id = None
+        field(option(account_id))
+        field(option(credential.get("chatgpt_user_id", credential.get("user_id")) if mode != "headers" else None))
+        field(option(credential.get("account_email", credential.get("email")) if mode != "headers" else None))
+        plan = credential.get("account_plan_type") if mode != "headers" else None
+        plans = {"free": "Free", "go": "Go", "plus": "Plus", "pro": "Pro", "prolite": "ProLite",
+            "promax": "ProMax", "team": "Team", "self_serve_business_prolite": "SelfServeBusinessProLite",
+            "self_serve_business_usage_based": "SelfServeBusinessUsageBased", "business": "Business",
+            "ent26": "Ent26", "enterprise_cbp_automation": "EnterpriseCbpAutomation",
+            "enterprise_cbp_usage_based": "EnterpriseCbpUsageBased", "enterprise": "Enterprise", "hc": "Enterprise",
+            "education": "Edu", "edu": "Edu", "edu_plus": "EduPlus", "edu_pro": "EduPro",
+            "sci": "Sci", "sci_plus": "SciPlus"}
+        plan_enum = plans.get(str(plan).lower(), "Unknown") if plan is not None else (
+            "Unknown" if mode in {"chatgpt", "chatgptAuthTokens"} else None)
+        field(option(plan_enum, enum=True))
+        raw_plan = credential.get("chatgpt_plan_type_raw", credential.get("account_plan_type_raw", plan)) if mode != "headers" else None
+        field(option(raw_plan))
+        field(bytes([bool(credential.get("is_fedramp_account")) if mode != "headers" else False]))
+    stable_account = bool(credential is not None and account_id is not None and (
+        (mode == "headers" and not command_auth) or (mode in {"chatgpt", "chatgptAuthTokens", "agentIdentity"}
+            and (credential.get("chatgpt_user_id", credential.get("user_id")) is not None
+                 or credential.get("account_email", credential.get("email")) is not None))))
+    headers = {str(name).lower(): str(value) for name, value in (provider.get("headers") or {}).items()}
+    if not stable_account or provider.get("env_key") is not None or provider.get("experimental_bearer_token") is not None:
+        headers.update({str(name).lower(): str(value) for name, value in (auth.get("headers") or {}).items()})
+        if auth.get("api_key"):
+            headers["authorization"] = f"Bearer {auth['api_key']}"
+    header_items = sorted(headers.items())
+    field(len(header_items).to_bytes(8, "little"))
+    for name, value in header_items:
+        field(name)
+        field(value)
+    if provider.get("gateway_oauth") is not None:
+        field(json.dumps(provider["gateway_oauth"], separators=(",", ":"), ensure_ascii=False))
+    return digest.hexdigest()
 
 
 def _sanitize_originator_suffix(originator: str) -> str:
@@ -319,7 +463,8 @@ class FileModelsCache:
             else (resolve_models_cache_root() / MODEL_CACHE_FILE)
         )
         self.cache_ttl_seconds = float(cache_ttl_seconds)
-        self._lock = threading.RLock()
+        with _MODELS_FILE_LOCKS_GUARD:
+            self._lock = _MODELS_FILE_LOCKS.setdefault(self.cache_path, threading.RLock())
 
     def for_originator(self, originator: str) -> FileModelsCache:
         """Return an isolated cache file for a distinct catalog originator."""
@@ -342,6 +487,10 @@ class FileModelsCache:
 
     def _extract_entries(self, doc: Mapping[str, Any]) -> tuple[ModelsCacheEntry | None, dict[str, ModelsCacheEntry]]:
         top = ModelsCacheEntry.from_dict(doc)
+        if top is not None and top.identity is not None and re.fullmatch(r"[0-9a-f]{64}", top.identity):
+            # Native FileModelsCache retains one selected provider/auth snapshot.
+            # The settings-form v1 cache keeps its separate legacy partitions.
+            return top, {top.identity: top}
         entries: dict[str, ModelsCacheEntry] = {}
         raw_entries = doc.get("entries")
         if isinstance(raw_entries, Mapping):
@@ -364,7 +513,7 @@ class FileModelsCache:
             for ident, entry in entries.items()
             if ident and entry.identity == ident
         }
-        if serialized_entries:
+        if serialized_entries and not (active_entry.identity and re.fullmatch(r"[0-9a-f]{64}", active_entry.identity)):
             payload["entries"] = serialized_entries
         try:
             self.cache_path.parent.mkdir(parents=True, exist_ok=True)
@@ -394,7 +543,9 @@ class FileModelsCache:
             if doc is None:
                 return None
             top, entries = self._extract_entries(doc)
-            candidate = entries.get(identity)
+            # A native request only reads the one top-level snapshot. Legacy
+            # settings-form partitions cannot resurrect a retired native owner.
+            candidate = top if re.fullmatch(r"[0-9a-f]{64}", identity) else entries.get(identity)
             if candidate is None and top is not None and top.identity == identity:
                 candidate = top
             if candidate is None:
@@ -483,6 +634,7 @@ class FileModelsCache:
                 identity=candidate.identity,
                 models=list(candidate.models),
                 model_metadata=deepcopy(candidate.model_metadata),
+                native_models=deepcopy(candidate.native_models),
             )
             entries[identity] = renewed
             self._write_entries(renewed, entries)
@@ -512,6 +664,7 @@ class FileModelsCache:
                 identity=identity,
                 models=[],
                 model_metadata={},
+                native_models=[] if candidate.native_models is not None else None,
             )
             entries[identity] = invalidated
             self._write_entries(invalidated, entries)
@@ -994,6 +1147,320 @@ def load_cached_models_for_provider_settings(
     if disk is not None:
         _in_memory_put(cache.cache_path, disk)
     return disk
+
+
+class NativeModelsCatalogError(RuntimeError):
+    def __init__(self, message: str, *, status_code: int | None = None, credentials_rejected: bool = False):
+        super().__init__(message)
+        self.status_code = status_code
+        self.credentials_rejected = credentials_rejected
+
+
+class NoopModelsCache:
+    """ModelCatalogSettings::default has no disk cache for temporary catalogs."""
+
+    def for_originator(self, _originator):
+        return self
+
+    def load(self, *_args, **_kwargs):
+        return None
+
+    def store(self, _entry):
+        pass
+
+    def refresh_ttl(self, *_args, **_kwargs):
+        return False
+
+    def invalidate(self, *_args, **_kwargs):
+        pass
+
+
+def _native_retry_after_delay(value: str | None) -> float | None:
+    """http-client/retry_after.rs accepts u64 delay seconds or an HTTP date."""
+    if value is None:
+        return None
+    value = value.strip()
+    if value and value.isascii() and value.isdigit():
+        seconds = int(value)
+        return float(seconds) if seconds <= (1 << 64) - 1 else None
+    # httpdate accepts IMF-fixdate and the two obsolete HTTP date forms.
+    date_forms = (r"[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT",
+        r"[A-Z][a-z]+, \d{2}-[A-Z][a-z]{2}-\d{2} \d{2}:\d{2}:\d{2} GMT",
+        r"[A-Z][a-z]{2} [A-Z][a-z]{2} [ \d]\d \d{2}:\d{2}:\d{2} \d{4}")
+    if not any(re.fullmatch(form, value) for form in date_forms):
+        return None
+    try:
+        target = parsedate_to_datetime(value)
+        if target.tzinfo is None:
+            target = target.replace(tzinfo=timezone.utc)
+        return max(0.0, (target - _utc_now()).total_seconds())
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+async def fetch_native_models_http(provider: Mapping[str, Any], auth: Mapping[str, Any], *,
+                                   client_version: str, network_policy=None, originator: str | None = None):
+    """OpenAiModelsEndpoint transport: exact routing and request-time credentials."""
+    url = _llm_provider_helpers.native_models_request_url(provider, client_version)
+    headers = dict(provider.get("headers") or {})
+    for name, value in (auth.get("headers") or {}).items():
+        _set_header_case_insensitive(headers, name, value)
+    if auth.get("api_key"):
+        _set_header_case_insensitive(headers, "Authorization", f"Bearer {auth['api_key']}")
+    if originator is not None:
+        _set_header_case_insensitive(headers, "originator", originator)
+    explicit = provider.get("model_catalog_url") is not None
+    gateway = provider.get("gateway_oauth") or {}
+    reject_redirects = explicit or gateway.get("credential_export") is not None
+    try:
+        async with _llm_provider_helpers.application_http_client(url,
+                proxy_mode=provider.get("proxy_mode") or "inherit", timeout=5.0,
+                follow_redirects=not reject_redirects,
+                **({"policy": network_policy} if network_policy is not None else {})) as client:
+            max_retries = min(provider.get("request_max_retries") if provider.get("request_max_retries") is not None else 4, 100)
+            for attempt in range(max_retries + 1):
+                try:
+                    response = await client.get(url, headers=headers)
+                    response.raise_for_status()
+                    break
+                except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError, httpx.HTTPStatusError) as exc:
+                    retryable = not isinstance(exc, httpx.HTTPStatusError) or 500 <= exc.response.status_code < 600
+                    if not retryable or attempt >= max_retries:
+                        raise
+                    retry_after = exc.response.headers.get("retry-after") if isinstance(exc, httpx.HTTPStatusError) else None
+                    delay = _native_retry_after_delay(retry_after)
+                    if delay is None:
+                        delay = int(200 * 2**attempt * random.uniform(0.9, 1.1)) / 1000
+                    await asyncio.sleep(delay)
+            models = _llm_provider_helpers.parse_native_model_catalog(response.json(), explicit=explicit)
+            return models, response.headers.get("etag")
+    except httpx.HTTPStatusError as exc:
+        # Explicit providers may echo secrets in URLs, headers or response bodies.
+        raise NativeModelsCatalogError(f"models catalog request failed (HTTP {exc.response.status_code})",
+            status_code=exc.response.status_code) from None
+    except (httpx.HTTPError, json.JSONDecodeError) as exc:
+        raise NativeModelsCatalogError("models catalog request failed" if isinstance(exc, httpx.HTTPError)
+            else "failed to decode models response") from None
+
+
+class NativeModelsCatalog:
+    """Provider/auth-owned native catalog with fenced publication and four refresh modes."""
+
+    @staticmethod
+    def normalize_originator(originator: str | None) -> str | None:
+        return originator if originator in _NATIVE_MODEL_CATALOG_ORIGINATORS else None
+
+    def __init__(self, *, capture: Callable[[], tuple[dict[str, Any], dict[str, Any] | None, dict[str, Any]]],
+                 refresh_auth: Callable[[], Awaitable[None]], cache: FileModelsCache | None = None,
+                 client_version: str | None = None, originator: str | None = None, network_policy=None,
+                 assert_current: Callable[[], None] | None = None, fallback_models: list[dict[str, Any]] | None = None):
+        originator = self.normalize_originator(originator)
+        def capture_for_catalog():
+            provider, credential, auth = capture()
+            if originator is not None:
+                provider, auth = deepcopy(provider), deepcopy(auth)
+                old_originator = next((value for name, value in (provider.get("headers") or {}).items()
+                    if name.lower() == "originator"), None)
+                provider["headers"] = {name: value for name, value in (provider.get("headers") or {}).items()
+                    if name.lower() != "originator"}
+                provider["headers"]["originator"] = originator
+                # MiniCode auth resolution includes configured provider headers;
+                # remove that duplicate so the cloned endpoint owns originator.
+                auth["headers"] = {name: value for name, value in (auth.get("headers") or {}).items()
+                    if name.lower() != "originator" or value != old_originator}
+            return provider, credential, auth
+        self.capture = capture_for_catalog
+        self.refresh_auth = refresh_auth
+        self.cache = get_models_cache(cache=cache, originator=originator)
+        self.client_version = _resolve_client_version(client_version)
+        self.originator = originator
+        self.network_policy = network_policy
+        self.assert_current = assert_current
+        self.fallback_models = deepcopy(fallback_models)
+        self.entry: ModelsCacheEntry | None = None
+        self._lock = asyncio.Lock()
+        self.last_status = "uninitialized"
+
+    @staticmethod
+    def discovery_disabled(provider: Mapping[str, Any], credential: Mapping[str, Any] | None) -> bool:
+        explicit_key = provider.get("env_key") is not None or provider.get("experimental_bearer_token") is not None
+        gateway_catalog = NativeModelsCatalog.supports_gateway_catalog(provider)
+        uses_api_key = explicit_key or (_native_auth_mode(credential) in {"api_key", "apikey"}
+            and (not gateway_catalog or provider.get("requires_openai_auth")))
+        supports_api_key = provider.get("model_catalog_url") is not None or (
+            provider["name"] == "OpenAI" and provider.get("base_url") is None)
+        return bool(uses_api_key and provider.get("auth") is None
+            and (not supports_api_key or not provider.get("api_key_model_discovery_enabled", True)))
+
+    @staticmethod
+    def supports_gateway_catalog(provider: Mapping[str, Any]) -> bool:
+        if provider["name"] == "OpenAI" or provider.get("gateway_oauth") is None:
+            return False
+        base, catalog = provider.get("base_url"), provider.get("model_catalog_url")
+        if not base or not catalog:
+            return False
+        def origin(value):
+            parsed = urlsplit(value)
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username is not None:
+                return None
+            return (parsed.scheme, parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80))
+        try:
+            return origin(base) is not None and origin(base) == origin(catalog)
+        except ValueError:
+            return False
+
+    def _identity(self) -> str | None:
+        try:
+            provider, credential, auth = self.capture()
+            return compute_native_models_cache_identity(provider, credential, auth)
+        except (SettingsError, ValueError, RuntimeError):
+            return None
+
+    def selected_models(self) -> list[dict[str, Any]] | None:
+        provider, credential, auth = self.capture()
+        if (not self.discovery_disabled(provider, credential) and self.entry is not None
+                and self.entry.identity == compute_native_models_cache_identity(provider, credential, auth)):
+            records = deepcopy(self.entry.native_models or [])
+            if self.fallback_models is None or self._remote_only(provider, credential, records):
+                return records
+            bundled = deepcopy(self.fallback_models)
+            positions = {model["slug"]: index for index, model in enumerate(bundled)}
+            for model in records:
+                index = positions.get(model["slug"])
+                if index is None:
+                    bundled.append(model)
+                else:
+                    bundled[index] = model
+            return bundled
+        # Explicit provider catalogs are authoritative, with no bundled/fuzzy fallback.
+        return [] if provider.get("model_catalog_url") is not None else deepcopy(self.fallback_models)
+
+    @staticmethod
+    def _remote_only(provider, credential, records) -> bool:
+        if provider.get("model_catalog_url") is not None:
+            return True
+        has_key = (provider.get("env_key") is not None or provider.get("experimental_bearer_token") is not None
+            or _native_auth_mode(credential) in {"api_key", "apikey"})
+        key_discovery = has_key and provider.get("auth") is None and (
+            provider["name"] == "OpenAI" and provider.get("base_url") is None)
+        return bool(any(model["visibility"] == "list" for model in records)
+            and (key_discovery or _native_auth_mode(credential) in _NATIVE_BACKEND_AUTH_MODES))
+
+    def uses_provider_order(self) -> bool:
+        provider, credential, auth = self.capture()
+        current = (self.entry is not None and not self.discovery_disabled(provider, credential)
+            and self.entry.identity == compute_native_models_cache_identity(provider, credential, auth))
+        backend_routes = (provider["name"] == "OpenAI" and (provider.get("base_url") is None
+            or provider["base_url"].rstrip("/").endswith("/backend-api/codex")))
+        return bool(current and (backend_routes or provider.get("model_catalog_url") is not None)
+            and self._remote_only(provider, credential, self.entry.native_models or []))
+
+    def load_cached(self, strategy: RefreshStrategy = RefreshStrategy.OFFLINE) -> bool:
+        provider, credential, auth = self.capture()
+        if self.discovery_disabled(provider, credential):
+            self.last_status = "discovery_disabled"
+            return False
+        identity = compute_native_models_cache_identity(provider, credential, auth)
+        if strategy is RefreshStrategy.IN_MEMORY:
+            return self.entry is not None and self.entry.identity == identity
+        if self.entry is not None and self.entry.identity == identity and self.entry.is_invalidated():
+            # A rejected explicit catalog cannot reload a retained stale file.
+            return False
+        try:
+            entry = self.cache.load(self.client_version, identity=identity)
+        except ModelsCacheError:
+            entry = None
+        if entry is not None and entry.native_models is not None and self._identity() == identity:
+            self.entry = entry
+            self.last_status = "disk_hit"
+            return True
+        self.last_status = "offline_miss"
+        return False
+
+    async def refresh(self, strategy: RefreshStrategy = RefreshStrategy.ONLINE_IF_UNCACHED) -> None:
+        async with self._lock if self.capture()[0].get("model_catalog_url") is not None else nullcontext():
+            if self.assert_current is not None:
+                self.assert_current()
+            provider, credential, _auth = self.capture()
+            if self.discovery_disabled(provider, credential):
+                self.last_status = "discovery_disabled"
+                return
+            if strategy is RefreshStrategy.IN_MEMORY:
+                return
+            if strategy is RefreshStrategy.OFFLINE:
+                self.load_cached(strategy)
+                return
+            if strategy is RefreshStrategy.ONLINE_IF_UNCACHED and self.load_cached(strategy):
+                return
+            should_refresh = (self.supports_gateway_catalog(provider) or _native_auth_mode(credential) in _NATIVE_BACKEND_AUTH_MODES
+                or provider.get("auth") is not None or (_native_auth_mode(credential) in {"api_key", "apikey"}
+                    or provider.get("env_key") is not None or provider.get("experimental_bearer_token") is not None))
+            if not should_refresh:
+                if strategy is RefreshStrategy.ONLINE_IF_UNCACHED:
+                    self.load_cached(strategy)
+                return
+            request_identity = self._identity()
+            try:
+                models, etag, response_identity = await asyncio.wait_for(self._fetch(), timeout=5.0)
+            except Exception as exc:
+                access_denied = getattr(exc, "status_code", None) in {401, 403}
+                rejected = bool(getattr(exc, "credentials_rejected", False))
+                if (provider.get("model_catalog_url") is not None and (access_denied or rejected)
+                        and request_identity is not None and request_identity == self._identity()):
+                    self.entry = ModelsCacheEntry(fetched_at=INVALIDATED_FETCHED_AT, models=[],
+                        client_version=self.client_version, identity=request_identity, native_models=[])
+                    self.last_status = "invalidated"
+                    try:
+                        await to_thread_cancel_safe(self.cache.invalidate, self.client_version, request_identity)
+                    except ModelsCacheError:
+                        pass
+                raise
+            if response_identity != self._identity():
+                self.last_status = "identity_changed"
+                return
+            if self.assert_current is not None:
+                self.assert_current()
+            entry = ModelsCacheEntry(fetched_at=_format_utc_timestamp(_utc_now()),
+                models=[model["slug"] for model in models], native_models=models,
+                model_metadata={model["slug"]: deepcopy(model) for model in models}, etag=etag,
+                client_version=self.client_version, identity=response_identity)
+            try:
+                def store_current():
+                    with getattr(self.cache, "_lock", nullcontext()):
+                        if self.assert_current is not None:
+                            self.assert_current()
+                        if response_identity != self._identity():
+                            return
+                        self.cache.store(entry)
+                await to_thread_cancel_safe(store_current)
+            except ModelsCacheError:
+                logger.warning("failed to write native models cache")
+            if response_identity == self._identity():
+                if self.assert_current is not None:
+                    self.assert_current()
+                self.entry = entry
+                self.last_status = "fetched"
+
+    async def _fetch(self):
+        await self.refresh_auth()
+        provider, credential, auth = self.capture()
+        identity = compute_native_models_cache_identity(provider, credential, auth)
+        resolved = native_models_resolved_base_url(provider, credential, auth)
+        if (provider.get("base_url") is None and provider.get("model_catalog_url") is None
+                and (_native_auth_mode(credential) in {"api_key", "apikey"}
+                     or provider.get("env_key") is not None or provider.get("experimental_bearer_token") is not None)):
+            resolved = "https://gov.chatgpt.com/backend-api/codex" if resolved == "https://gov.api.openai.com/v1" else "https://chatgpt.com/backend-api/codex"
+        models, etag = await fetch_native_models_http({**provider, "resolved_base_url": resolved}, auth,
+            client_version=self.client_version, network_policy=self.network_policy, originator=self.originator)
+        return models, etag, identity
+
+    async def refresh_if_new_etag(self, etag: str) -> None:
+        async with self._lock if self.capture()[0].get("model_catalog_url") is not None else nullcontext():
+            if (self.entry is not None and self.entry.identity == self._identity() and self.entry.etag == etag):
+                await to_thread_cancel_safe(self.cache.refresh_ttl, self.client_version, self.entry.identity, etag)
+                self.last_status = "etag_unchanged_renewed"
+                return
+        await self.refresh(RefreshStrategy.ONLINE)
 
 
 async def _call_provider_helper(

@@ -354,42 +354,54 @@ def test_app_server_handle_model_list_supports_refresh_strategy_and_disk_cache(t
             },
         }
     )
-    # Seed fresh models_cache.json in STATE_ROOT for this provider identity.
-    identity = compute_models_cache_identity(
-        provider="openai",
-        base_url="https://api.openai.com/v1",
-        wire_api="responses",
-        api_key="",
-    )
-    cache = FileModelsCache()
-    cache.store(
-        ModelsCacheEntry(
-            fetched_at=datetime.now(timezone.utc).isoformat(),
-            etag='"cached-list-etag"',
-            client_version=llm_provider_service._resolve_client_version(),
-            identity=identity,
-            models=["gpt-5", "gpt-5.6-cached-discovery"],
-            model_metadata={
-                "gpt-5.6-cached-discovery": {
-                    "context_window": 400_000,
-                    "reasoning_effort_levels": ["low", "high"],
-                    "default_reasoning_effort": "low",
-                }
-            },
-        )
-    )
+    from copy import deepcopy
+    from backend.app_server.service import load_config
+    from backend.llm.model_runtime import ModelRuntime
+    from backend.services.llm_provider_service import compute_native_models_cache_identity
 
     ws = tmp_path / "ws"
     ws.mkdir()
+    settings = load_config(cwd=ws, resolve_credentials=False).config_layer_stack.effective_config()
+    seed_runtime = ModelRuntime(settings_snapshot=settings, cwd=ws, native_catalog_initialize=False)
+    try:
+        identity = compute_native_models_cache_identity(*seed_runtime._capture_native_catalog("openai"))
+    finally:
+        seed_runtime.retire()
+    source = json.loads(Path(__file__).with_name("fixtures").joinpath("source_native_model_info.json").read_text())["model_info"]
+    native_models = []
+    for slug in ("gpt-5", "gpt-5.6-cached-discovery"):
+        record = deepcopy(source)
+        record.update(slug=slug, display_name=slug, supported_in_api=True, context_window=400_000,
+            supported_reasoning_levels=[{"effort": "low", "description": "Low"}, {"effort": "high", "description": "High"}],
+            default_reasoning_level="low")
+        native_models.append(record)
+    cache = FileModelsCache()
+    cache.store(ModelsCacheEntry(fetched_at=datetime.now(timezone.utc).isoformat(),
+        etag='"cached-list-etag"', client_version=llm_provider_service._resolve_client_version(),
+        identity=identity, models=[record["slug"] for record in native_models], native_models=native_models))
+
     service = AppServerService(repository=ConversationRepository(tmp_path / "repos"), default_workspace=ws)
 
-    # Default / offline strategy merges fresh models_cache.json without hitting network.
+    # A cold InMemory owner must not read a fresh disk catalog.
+    res_cold_mem = asyncio.run(service.handle_model_list({"modelProvider": "openai", "refreshStrategy": "in_memory"}, None))
+    assert "gpt-5.6-cached-discovery" not in [row["id"] for row in res_cold_mem["data"]]
+
+    # Offline loads the native identity/ModelInfo cache without hitting network.
     res_offline = asyncio.run(service.handle_model_list({"modelProvider": "openai", "refreshStrategy": "offline"}, None))
     ids_offline = [row["id"] for row in res_offline["data"]]
     assert "gpt-5.6-cached-discovery" in ids_offline
+    cached_row = next(row for row in res_offline["data"] if row["id"] == "gpt-5.6-cached-discovery")
+    assert cached_row["defaultReasoningEffort"] == "low"
+    assert cached_row["supportedReasoningEfforts"] == [
+        {"reasoningEffort": "low", "description": "Low"}, {"reasoningEffort": "high", "description": "High"}]
 
-    # In-memory strategy after clearing memory omits uncached disk-only entry.
+    # The same manager keeps its selected in-memory snapshot across picker calls.
+    res_warm_mem = asyncio.run(service.handle_model_list({"modelProvider": "openai", "refreshStrategy": "in_memory"}, None))
+    assert "gpt-5.6-cached-discovery" in [row["id"] for row in res_warm_mem["data"]]
+
+    # A fresh service after clearing legacy memory still omits disk-only rows in InMemory.
     clear_in_memory_models_cache()
-    res_mem = asyncio.run(service.handle_model_list({"modelProvider": "openai", "refreshStrategy": "in_memory"}, None))
+    cold_service = AppServerService(repository=ConversationRepository(tmp_path / "cold-repos"), default_workspace=ws)
+    res_mem = asyncio.run(cold_service.handle_model_list({"modelProvider": "openai", "refreshStrategy": "in_memory"}, None))
     ids_mem = [row["id"] for row in res_mem["data"]]
     assert "gpt-5.6-cached-discovery" not in ids_mem
