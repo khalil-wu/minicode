@@ -212,8 +212,10 @@ class PromptParts:
             part for part in (self.project_guidelines, self.conditional_rules)
             if part.strip()
         )
-        scope = f" for {directory}" if directory is not None else ""
-        return f"# AGENTS.md instructions{scope}\n\n<INSTRUCTIONS>\n{instructions}\n</INSTRUCTIONS>" if instructions else ""
+        from backend.agent.agents_md_world_state import AgentsMdState
+
+        fragment = AgentsMdState(directory, instructions).fragment() if instructions else None
+        return fragment.content if fragment is not None else ""
 
     def render_skill_instructions(self) -> str:
         return (

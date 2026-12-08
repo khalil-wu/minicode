@@ -155,7 +155,7 @@ MODEL_CONTEXT_SNAPSHOT_KEYS = frozenset({
     "previous_turn_settings", "prefix_model_slug", "last_announced_model_slug",
     "prefix_tool_runtime_context", "last_emitted_tool_runtime_context",
     "prefix_collaboration_mode", "last_emitted_collaboration_mode",
-    "prefix_permissions_instructions", "last_emitted_permissions_instructions",
+    "prefix_permissions_instructions", "last_emitted_permissions_instructions", "prefix_agents_md",
     "last_emitted_environment_state", "last_emitted_non_env_runtime",
     "needs_post_compaction_environment_context",
     "inherited_user_instructions",
@@ -281,6 +281,7 @@ def clone_context_builder(builder: "ContextBuilder", *, copy_history: bool = Tru
         "_latest_rate_limits",
         "_token_count_info",
         "_usage_instruction_world_state",
+        "_prefix_agents_md",
     ):
         if hasattr(builder, name):
             setattr(cloned, name, deepcopy(getattr(builder, name)))
@@ -998,6 +999,7 @@ class ContextBuilder:
         self._prefix_collaboration_mode: str | None = None
         self._last_emitted_collaboration_mode: str | None = None
         self._prefix_permissions_instructions: str | None = None
+        self._prefix_agents_md: dict[str, str] | None = None
         self._last_emitted_permissions_instructions: str | None = None
         self._last_emitted_environment_state: dict[str, Any] | None = None
         self._last_emitted_non_env_runtime: str | None = None
@@ -2113,6 +2115,7 @@ class ContextBuilder:
         self._refresh_active_user_runtime_context(active_state)
         self._sync_realtime_world_state()
         self._sync_model_switch_world_state(active_state)
+        self._sync_agents_md_world_state(prompt_parts, workspace_root)
         self._sync_world_state_deltas(active_state)
         self._sync_usage_instruction_world_state(active_state)
         self._sync_model_catalog(active_state)
@@ -2291,6 +2294,45 @@ class ContextBuilder:
             if ref.get(key) != current_ref.get(key):
                 return True
         return False
+
+    def _agents_md_state(self, prompt_parts: PromptParts, workspace_root: Path | None):
+        from backend.agent.agents_md_world_state import AgentsMdState
+
+        if self._execution_environment_snapshot() is not None:
+            text = self._environment_project_guidelines
+            directory = self._environment_project_directory
+        else:
+            text = "\n\n".join(part for part in (prompt_parts.project_guidelines, prompt_parts.conditional_rules) if part.strip())
+            directory = str(workspace_root) if workspace_root is not None else None
+        return AgentsMdState(directory, text) if text else AgentsMdState()
+
+    def _sync_agents_md_world_state(self, prompt_parts: PromptParts, workspace_root: Path | None) -> None:
+        from backend.agent.agents_md_world_state import AGENTS_MD_SECTION, AgentsMdState, matches_legacy_agents_md_fragment
+
+        current = self._agents_md_state(prompt_parts, workspace_root)
+        # MiniCode still projects the initial contextual prefix separately from
+        # history. Preserve that exact prefix while the native section snapshot
+        # advances; all subsequent updates are durable history fragments.
+        if self._history_frozen_count <= 0:
+            self._prefix_agents_md = current.snapshot()
+            self._usage_instruction_world_state[AGENTS_MD_SECTION] = current.snapshot()
+            return
+        if AGENTS_MD_SECTION in self._usage_instruction_world_state:
+            previous = AgentsMdState.from_snapshot(self._usage_instruction_world_state[AGENTS_MD_SECTION])
+            previous = previous if previous is not None else "unknown"
+        else:
+            legacy = any(matches_legacy_agents_md_fragment(message.role, message.content)
+                for message in self._history if isinstance(message.content, str))
+            previous = "unknown" if legacy else "absent"
+            if not legacy and self._prefix_agents_md is None:
+                self._prefix_agents_md = current.snapshot()
+                self._usage_instruction_world_state[AGENTS_MD_SECTION] = current.snapshot()
+                return
+        snapshot, fragment = current.render_diff(previous)
+        if snapshot is not None:
+            self._usage_instruction_world_state[AGENTS_MD_SECTION] = snapshot
+        if fragment is not None:
+            self._history_store.append(fragment, raw_content=fragment.content)
 
     def _sync_world_state_deltas(self, state: AgentState) -> None:
         """Codex WorldState parity (world_state/mod.rs): append dynamic deltas to history tail."""
@@ -2745,14 +2787,17 @@ class ContextBuilder:
             guidance = self._context_window_config.guidance_message
             if guidance:
                 messages.append(LLMMessage(role="developer", content=f"<context_window_guidance>\n{guidance}\n</context_window_guidance>"))
-        directory = self._environment_project_directory if self._execution_environment_snapshot() is not None else str(workspace_root) if workspace_root is not None else None
-        project_instructions = prompt_parts.render_user_instructions(directory)
-        if self._execution_environment_snapshot() is not None and self._environment_project_guidelines:
-            scope = f" for {directory}" if directory is not None else ""
-            project_instructions = f"# AGENTS.md instructions{scope}\n\n<INSTRUCTIONS>\n{self._environment_project_guidelines}\n</INSTRUCTIONS>"
-        if project_instructions:
-            messages.append(LLMMessage(role="user", content=project_instructions,
-                content_kind="agents_md.instructions", content_metadata={"provenance": {"type": "agents_md"}}))
+        from backend.agent.agents_md_world_state import AgentsMdState
+
+        if self._prefix_agents_md is not None:
+            agents_state = AgentsMdState.from_snapshot(self._prefix_agents_md)
+        elif self._history_frozen_count > 0 and "agents_md" in self._usage_instruction_world_state:
+            agents_state = AgentsMdState()
+        else:
+            agents_state = self._agents_md_state(prompt_parts, workspace_root)
+        agents_fragment = agents_state.fragment() if agents_state is not None else None
+        if agents_fragment is not None:
+            messages.append(agents_fragment)
         if prompt_parts.permissions_instructions:
             messages.append(LLMMessage(role="developer", content=prompt_parts.permissions_instructions,
                 content_kind="permissions.instructions", content_metadata={"provenance": {"type": "harness", "hook": False}},
@@ -6198,6 +6243,8 @@ class ContextBuilder:
         self._prefix_collaboration_mode = None
         self._last_emitted_collaboration_mode = None
         self._prefix_permissions_instructions = None
+        self._prefix_agents_md = None
+        self._usage_instruction_world_state.pop("agents_md", None)
         self._last_emitted_permissions_instructions = None
         self._last_emitted_environment_state = None
         self._last_emitted_non_env_runtime = None
@@ -6354,6 +6401,8 @@ class ContextBuilder:
         self._prefix_collaboration_mode = None
         self._last_emitted_collaboration_mode = None
         self._prefix_permissions_instructions = None
+        self._prefix_agents_md = None
+        self._usage_instruction_world_state.pop("agents_md", None)
         self._last_emitted_permissions_instructions = None
         self._last_emitted_environment_state = None
         self._last_emitted_non_env_runtime = None
@@ -6764,6 +6813,8 @@ class ContextBuilder:
         self._prefix_collaboration_mode = None
         self._last_emitted_collaboration_mode = None
         self._prefix_permissions_instructions = None
+        self._prefix_agents_md = None
+        self._usage_instruction_world_state.pop("agents_md", None)
         self._last_emitted_permissions_instructions = None
         self._last_emitted_environment_state = None
         self._last_emitted_non_env_runtime = None
@@ -6995,6 +7046,7 @@ class ContextBuilder:
             **({"turn_admissions": admissions} if admissions else {}),
             "reference_context_item": deepcopy(self._reference_context_item),
             **({"world_state": deepcopy(self._usage_instruction_world_state)} if self._usage_instruction_world_state else {}),
+            **({"prefix_agents_md": deepcopy(self._prefix_agents_md)} if self._prefix_agents_md is not None else {}),
             "turn_context_items": turn_context_items,
             **({"previous_turn_settings": deepcopy(self._previous_turn_settings)} if self._previous_turn_settings is not None else {}),
             **({"prefix_model_slug": self._prefix_model_slug} if self._prefix_model_slug is not None else {}),
@@ -7407,6 +7459,11 @@ class ContextBuilder:
         self._turn_admissions = {str(key): dict(value) for key, value in snapshot.get("turn_admissions", {}).items()}
         self._reference_context_item = deepcopy(snapshot.get("reference_context_item"))
         self._usage_instruction_world_state = deepcopy(snapshot.get("world_state", {}))
+        raw_prefix_agents = snapshot.get("prefix_agents_md")
+        from backend.agent.agents_md_world_state import AgentsMdState
+
+        prefix_agents = AgentsMdState.from_snapshot(raw_prefix_agents)
+        self._prefix_agents_md = prefix_agents.snapshot() if prefix_agents is not None else None
         self._turn_context_items = deepcopy(snapshot.get("turn_context_items", []))
         raw_prev_turn = snapshot.get("previous_turn_settings")
         self._previous_turn_settings = deepcopy(raw_prev_turn) if isinstance(raw_prev_turn, dict) else None
