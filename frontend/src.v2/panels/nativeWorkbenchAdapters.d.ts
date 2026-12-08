@@ -24,6 +24,7 @@ declare module "monaco-editor/base/common/async.js" {
 }
 declare module "monaco-editor/base/common/lifecycle.js" {
   export class Disposable { protected _register<T extends { dispose(): void }>(disposable: T): T; dispose(): void; }
+  export class DisposableStore { add<T extends { dispose(): void }>(disposable: T): T; dispose(): void; }
   export class MutableDisposable<T extends { dispose(): void }> { value: T | undefined; clear(): void; dispose(): void; }
 }
 declare module "monaco-editor/base/common/cancellation.js" {
@@ -31,11 +32,22 @@ declare module "monaco-editor/base/common/cancellation.js" {
   export class CancellationTokenSource { token: { isCancellationRequested: boolean; onCancellationRequested: (listener: () => unknown) => IDisposable }; cancel(): void; dispose(): void; }
 }
 declare module "monaco-editor/platform/quickinput/browser/quickInputService.js" {
+  export interface NativeQuickPick<T = any> {
+    value: string; valueSelection: [number, number]; placeholder: string; contextKey: string;
+    filterValue: (value: string) => string; busy: boolean; sortByLabel: boolean;
+    matchOnLabel: boolean; matchOnDescription: boolean; matchOnDetail: boolean;
+    items: readonly T[]; activeItems: readonly T[]; selectedItems: readonly T[];
+    onDidHide(listener: () => void): { dispose(): void };
+    onDidAccept(listener: () => void): { dispose(): void };
+    onDidChangeValue(listener: (value: string) => void): { dispose(): void };
+    show(): void; hide(): void; dispose(): void;
+  }
   export class QuickInputService {
     constructor(instantiation: unknown, contextKey: unknown, theme: unknown, host: unknown, configuration: unknown);
     input(options: { placeHolder?: string; prompt?: string; value?: string; ignoreFocusLost?: boolean; validateInput?: (value: string) => string | undefined | Promise<string | undefined> }, token?: unknown): Promise<string | undefined>;
     pick<T extends { label: string; description?: string; detail?: string; type?: string }>(items: T[], options: { placeHolder?: string; ignoreFocusLost?: boolean; canPickMany?: false; matchOnDescription?: boolean }, token?: unknown): Promise<T | undefined>;
     readonly quickAccess: { show(value?: string, options?: unknown): void };
+    createQuickPick<T = any>(options?: { useSeparators?: boolean }): NativeQuickPick<T>;
     dispose(): void;
   }
 }
@@ -71,6 +83,20 @@ declare module "monaco-editor/base/common/observableInternal/observables/derived
 
 declare module "monaco-editor/platform/list/browser/listService.js" { export const WorkbenchCompressibleObjectTree: new (...args: any[]) => any; export const ListService: new (...args: any[]) => any; export const IListService: unknown; }
 declare module "monaco-editor/platform/actions/common/actions.js" { export const IMenuService: unknown; export const Action2: new (...args: any[]) => any; export const registerAction2: (constructor: new (...args: any[]) => any) => { dispose(): void }; export const MenuRegistry: any; export const MenuId: any; }
+declare module "monaco-editor/platform/actions/common/actions.js" { export function isIMenuItem(item: unknown): boolean; }
+declare module "monaco-editor/base/common/iconLabels.js" { export function stripIcons(value: string): string; }
+declare module "monaco-editor/platform/dialogs/common/dialogs.js" { export const IDialogService: unknown; }
+declare module "monaco-editor/editor/contrib/quickAccess/browser/commandsQuickAccess.js" {
+  import { Disposable } from "monaco-editor/base/common/lifecycle.js";
+  export class AbstractEditorCommandsQuickAccessProvider extends Disposable {
+    constructor(options: unknown, instantiation: unknown, keybindings: unknown, commands: unknown, telemetry: unknown, dialogs: unknown);
+    provide(picker: unknown, token: unknown): { dispose(): void };
+    getCodeEditorCommandPicks(): any[];
+  }
+}
+declare module "monaco-editor/platform/commands/common/commands.js" {
+  export namespace CommandsRegistry { function registerCommand(id: string, handler: (...args: any[]) => unknown): { dispose(): void }; }
+}
 declare module "monaco-editor/platform/actions/common/menuService.js" { export class MenuService { constructor(commands: unknown, keybindings: unknown, storage: unknown); dispose(): void; } }
 declare module "monaco-editor/platform/contextview/browser/contextView.js" { export const IContextMenuService: unknown; export const IContextViewService: unknown; }
 declare module "monaco-editor/platform/contextview/browser/contextViewService.js" { export class ContextViewService { constructor(layout: unknown); dispose(): void; } }

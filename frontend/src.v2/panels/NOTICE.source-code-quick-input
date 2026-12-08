@@ -1,0 +1,79 @@
+Code command and Git checkout QuickInput provenance
+
+Copyright (c) Microsoft Corporation. All rights reserved.
+Licensed under the MIT License (text below).
+
+Reference: installed Visual Studio Code 1.149.0,
+commit fd90a6deb021003d28f232fd2199a70348aa3d28.
+
+out/vs/workbench/workbench.desktop.main.js
+SHA256 484a2c739bde986348931ebd830f96c64ba679e7a31bb326b989a286e6905e25
+- CommandsQuickAccessProvider ($J): combines active editor supported actions
+  and CommandPalette menu items, scoped by context and command preconditions.
+- getAllMenuActions (C7n): filters menu entries by when and precondition.
+- Show All Commands (mSe): opens the commands provider's ">" prefix.
+
+extensions/git/dist/main.js
+- CheckoutStatusBar (Gv): invokes git.checkout from the branch status item.
+- Repository.getHEADRef / headLabel: detached HEAD uses a matching tag name,
+  otherwise eight commit characters, and keeps the checkout entry available.
+- CommandCenter._checkout: native QuickPick, busy, sortByLabel=false,
+  matchOnDetail=false, branch/tag prompt, create/create-from/detached entries,
+  action ordering while filtering, cancellation on hide, disposal before execution.
+- RefItem (an), RefProcessor (Ht), RefProcessorAggregator (to/bC): branch,
+  remote and tag grouping, codicons, short commit and descriptions.
+- CommandCenter._branch and sanitizeBranchName (gp): reference selection,
+  branch-name input and default whitespace replacement.
+
+Direct runtime reuse from monaco-editor 0.56.0 (same Microsoft MIT license):
+esm/vs/editor/contrib/quickAccess/browser/commandsQuickAccess.js
+esm/vs/platform/quickinput/browser/commandsQuickAccess.js
+esm/vs/platform/quickinput/browser/pickerQuickAccess.js
+esm/vs/platform/quickinput/browser/quickInputService.js
+esm/vs/platform/quickinput/browser/quickInputActions.js
+
+Host adaptations:
+- nativeCodeCommandsQuickAccess.ts uses the original AbstractEditorCommands-
+  QuickAccessProvider. The workbench menu-to-pick conversion is transcribed
+  from the installed bundle. Prefix parsing, filtering, ranking, MRU, keyboard
+  acceptance and command dispatch use the original provider implementations.
+- NativeCodeQuickInput.ts transcribes QuickAccessController's one-provider
+  picker/cancellation/disposal lifecycle into the existing Code host. Monaco
+  already registers a global standalone ">" provider: it is neither replaced
+  nor mutated. Each host picker/provider is disposed on hide. The active editor
+  is restored before showing so commands use its canonical scoped services.
+- EditorPanel routes the real standalone context-menu command and Code
+  shortcuts to that host, disposing its scoped command binding with the editor.
+- nativeCodeGitCheckout.ts obtains refs/status from the existing owner-aware
+  workspace APIs and uses existing GitDelivery consumers. It does not introduce
+  a second Git executor, shell command path or endpoint. Owner transitions cancel
+  the picker/request; expected_branch and expected_registration_id protect writes.
+  Detached status uses the existing graph current ref/tag response, retires it
+  after owner changes and renders the source tag/commit codicon.
+
+Boundaries: full extension registration, AI command suggestions and keybinding
+settings buttons require workbench services outside this adapter. Git ref details,
+remote-source buttons, extension configuration, protection decorations and the
+source dirty-worktree recovery dialog are not supplied by this scope. The existing
+backend rejects failed checkout and its error is shown without a forced checkout,
+stash, buffer discard or workspace change. These remain open parity work.
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to
+do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.

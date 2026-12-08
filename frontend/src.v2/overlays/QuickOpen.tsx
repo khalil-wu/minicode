@@ -173,7 +173,8 @@ export const QuickOpen = () => {
     if (parsed.kind === "command") {
       const filter = parsed.filter;
       close();
-      useAppStore.getState().openCommandPalette(filter);
+      if (appMode === "code") window.dispatchEvent(new CustomEvent("editor:open-commands", { detail: { query: filter } }));
+      else useAppStore.getState().openCommandPalette(filter);
       return;
     }
     if (parsed.kind === "fileSymbol" || parsed.kind === "projectSymbol") {

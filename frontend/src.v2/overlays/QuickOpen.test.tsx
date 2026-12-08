@@ -459,7 +459,7 @@ describe("QuickOpen", () => {
     expect(violations).toEqual([]);
   });
 
-  it("preserves >filter query when transferring from QuickOpen to CommandPalette and runs the active editor command", async () => {
+  it("keeps the app command menu's active editor action executable in Code mode", async () => {
     const formatRun = vi.fn();
     const editorFocus = vi.fn();
     const unregister = registerWorkspaceEditorSurface("C:\\workspace-a", "src/app.ts", {
@@ -478,7 +478,7 @@ describe("QuickOpen", () => {
     try {
       useAppStore.setState({
         appMode: "code",
-        quickOpenVisible: true,
+        quickOpenVisible: false,
         commandPaletteOpen: false,
         commandPaletteInitialQuery: "",
         workingDirectory: "C:\\workspace-a",
@@ -492,9 +492,7 @@ describe("QuickOpen", () => {
         </>,
       );
 
-      const quickInput = screen.getByRole("combobox", { name: "搜索文件" });
-      fireEvent.change(quickInput, { target: { value: ">Format Document" } });
-      fireEvent.keyDown(quickInput, { key: "Enter" });
+      act(() => useAppStore.getState().openCommandPalette("Format Document"));
 
       expect(useAppStore.getState().quickOpenVisible).toBe(false);
       expect(useAppStore.getState().commandPaletteOpen).toBe(true);
@@ -521,6 +519,22 @@ describe("QuickOpen", () => {
     } finally {
       unregister();
     }
+  });
+
+  it("forwards Code > queries to the active editor's native command picker", () => {
+    useAppStore.setState({ appMode: "code" });
+    const openCommands = vi.fn();
+    window.addEventListener("editor:open-commands", openCommands);
+    try {
+      render(<QuickOpen />);
+      const input = screen.getByRole("combobox", { name: "搜索文件" });
+      fireEvent.change(input, { target: { value: ">Format Document" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(useAppStore.getState().quickOpenVisible).toBe(false);
+      expect(useAppStore.getState().commandPaletteOpen).toBe(false);
+      expect(openCommands).toHaveBeenCalledTimes(1);
+      expect(openCommands.mock.calls[0][0].detail).toEqual({ query: "Format Document" });
+    } finally { window.removeEventListener("editor:open-commands", openCommands); }
   });
 
   it("shows recently closed files in empty QuickOpen alongside open tabs and reopens them on Enter", () => {

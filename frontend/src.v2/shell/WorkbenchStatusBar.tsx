@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CircleAlert, CircleX, GitBranch, GitCompare, LockKeyhole, RefreshCw, Sparkles } from "../lib/icons";
 import { formatBytes } from "../lib/format-bytes";
 import { useI18n } from "../i18n";
@@ -14,18 +14,45 @@ export function WorkbenchStatusBar() {
   const workspaceGit = useAppStore((s) => s.workspaceGit);
   const conversationBranch = useAppStore((s) => s.conversations.find((item) => item.id === s.conversationId)?.gitBranch ?? "");
   const openBottomTab = useAppStore((s) => s.openBottomTab);
-  const setRightStackTab = useAppStore((s) => s.setRightStackTab);
   const snapshot = useWorkbenchStatusStore((s) => s.editorSnapshot);
   const [syncingGit, setSyncingGit] = useState(false);
+  const checkout = useRef<AbortController | null>(null);
+  const [checkingOut, setCheckingOut] = useState(false);
+  const [detachedHead, setDetachedHead] = useState<{ label: string; icon: string }>();
 
   useEffect(() => {
     setGlobalStatusBarMounted(true);
     return () => setGlobalStatusBarMounted(false);
   }, []);
+  useEffect(() => () => checkout.current?.abort(), [workingDirectory]);
+  useEffect(() => {
+    setDetachedHead(undefined);
+    if (!workingDirectory || !workspaceGit?.isGitRepo || workspaceGit.branch) return;
+    const request = new AbortController();
+    void import("../panels/nativeCodeGitCheckout").then(({ nativeCodeDetachedHead }) =>
+      nativeCodeDetachedHead(workingDirectory, request.signal)).then(head => {
+        if (!request.signal.aborted) setDetachedHead(head);
+      }).catch(() => {});
+    return () => request.abort();
+  }, [workingDirectory, workspaceGit]);
 
-  const branch = workspaceGit?.branch || conversationBranch || "";
+  const branch = workspaceGit ? workspaceGit.branch || detachedHead?.label || "" : conversationBranch;
   const errorCount = snapshot?.errorCount ?? 0;
   const warningCount = snapshot?.warningCount ?? 0;
+
+  const handleCheckout = async () => {
+    if (!workingDirectory || checkout.current) return;
+    const controller = checkout.current = new AbortController();
+    setCheckingOut(true);
+    try {
+      const { nativeCodeGitCheckout } = await import("../panels/nativeCodeGitCheckout");
+      await nativeCodeGitCheckout(workingDirectory, locale, controller.signal);
+    } catch (reason) {
+      if (!controller.signal.aborted) pushToast(reason instanceof Error ? reason.message : String(reason), "error");
+    } finally {
+      if (checkout.current === controller) { checkout.current = null; setCheckingOut(false); }
+    }
+  };
 
   const handleSyncGit = async () => {
     if (!workingDirectory || syncingGit) return;
@@ -52,9 +79,12 @@ export function WorkbenchStatusBar() {
             className="mc-workbench-statusbar-item"
             title={isEn ? `Current Git branch: ${branch}` : `当前 Git 分支：${branch}`}
             aria-label={isEn ? `Current Git branch: ${branch}` : `当前 Git 分支：${branch}`}
-            onClick={() => setRightStackTab("diff")}
+            disabled={checkingOut || syncingGit}
+            onClick={() => void handleCheckout()}
           >
-            <GitBranch size={12} aria-hidden="true" />
+            {detachedHead && !workspaceGit?.branch
+              ? <span className={`codicon codicon-${detachedHead.icon}`} aria-hidden="true" />
+              : <GitBranch size={12} aria-hidden="true" />}
             <span>{branch}</span>
           </button>
         )}

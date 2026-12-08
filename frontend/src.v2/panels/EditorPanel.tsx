@@ -3884,6 +3884,21 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     });
     return () => { cancelled = true; };
   }, [isCodeWorkbench, locale]);
+  const openCodeCommandPalette = (query = "") => {
+    const target = codeGroupsRef.current.activeGroup === "primary" ? editorRef.current
+      : groupEditors.current.get(codeGroupsRef.current.activeGroup);
+    void import("./NativeCodeQuickInput").then(module => module.nativeCodeCommandsQuickAccess(
+      target as import("monaco-editor").editor.ICodeEditor | undefined, locale, query,
+    ));
+  };
+  const openCodeCommandPaletteRef = useRef(openCodeCommandPalette);
+  openCodeCommandPaletteRef.current = openCodeCommandPalette;
+  useEffect(() => {
+    if (!isCodeWorkbench) return;
+    const listener = (event: Event) => openCodeCommandPaletteRef.current((event as CustomEvent<{ query?: string }>).detail?.query ?? "");
+    window.addEventListener("editor:open-commands", listener);
+    return () => window.removeEventListener("editor:open-commands", listener);
+  }, [isCodeWorkbench]);
   useEffect(() => {
     if (!isCodeWorkbench) return;
     let cancelled = false, registration: { dispose(): void } | undefined;
@@ -4718,7 +4733,8 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       ) {
         event.preventDefault();
         event.stopPropagation();
-        useAppStore.getState().openCommandPalette(">");
+        if (isCodeWorkbench) openCodeCommandPaletteRef.current();
+        else useAppStore.getState().openCommandPalette(">");
       } else if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === "t") {
         event.preventDefault(); event.stopPropagation(); useAppStore.getState().reopenClosedEditorTab();
       } else if ((event.ctrlKey || event.metaKey) && (((event.key.toLowerCase() === "t") && !event.shiftKey && !event.altKey) || (event.shiftKey && event.key.toLowerCase() === "o")) && !canRenderMarkdown) {
@@ -5460,14 +5476,27 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                     setPredictionReady(false);
                   });
                   editor.addAction({
-                    id: "minicode.commandPalette",
+                    id: "workbench.action.showCommands",
                     label: locale === "en-US" ? "Show All Commands" : "显示所有命令",
                     keybindings: [
                       monacoRef.current!.KeyMod.CtrlCmd | monacoRef.current!.KeyMod.Shift | monacoRef.current!.KeyCode.KeyP,
                       monacoRef.current!.KeyCode.F1,
                     ],
-                    run: () => { useAppStore.getState().openCommandPalette(">"); },
+                    run: () => {
+                      if (isCodeWorkbench) openCodeCommandPaletteRef.current();
+                      else useAppStore.getState().openCommandPalette(">");
+                    },
                   });
+                  if (isCodeWorkbench) {
+                    // The shipped editor context menu uses this real standalone
+                    // command. Give Code mode the same workbench QuickInput host.
+                    let disposed = false;
+                    let command: { dispose(): void } | undefined;
+                    void import("monaco-editor/platform/commands/common/commands.js").then(({ CommandsRegistry }) => {
+                      if (!disposed) command = CommandsRegistry.registerCommand("editor.action.quickCommand", () => openCodeCommandPaletteRef.current());
+                    });
+                    editor.onDidDispose(() => { disposed = true; command?.dispose(); });
+                  }
                   editor.addAction({ id: "minicode.predict", label: tr("代码预测"),
                     keybindings: [monacoRef.current!.KeyMod.Alt | monacoRef.current!.KeyCode.Backslash],
                     run: (target) => { triggerInlinePrediction(target); },

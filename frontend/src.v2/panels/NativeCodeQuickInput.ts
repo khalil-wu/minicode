@@ -15,11 +15,14 @@ import { IKeybindingService } from "monaco-editor/platform/keybinding/common/key
 import { ITelemetryService } from "monaco-editor/platform/telemetry/common/telemetry.js";
 import { INotificationService } from "monaco-editor/platform/notification/common/notification.js";
 import { ILogService } from "monaco-editor/platform/log/common/log.js";
+import { DisposableStore } from "monaco-editor/base/common/lifecycle.js";
+import type { editor } from "monaco-editor/editor/editor.api.js";
 import "./NativeCodeQuickInput.css";
 
 let service: QuickInputService | undefined;
 let serviceCollection: ServiceCollection | undefined;
 let previousFocus: HTMLElement | null = null;
+let instantiation: { createInstance<T>(constructor: new (...args: any[]) => T, ...args: any[]): T };
 
 async function nativeService() {
   // Register the editor services before resolving native QuickInput dependencies.
@@ -51,6 +54,7 @@ async function nativeService() {
     const collection = new ServiceCollection([ILayoutService, layout]);
     serviceCollection = collection;
     const scoped = StandaloneServices.get<{ createChild(collection: ServiceCollection): unknown }>(IInstantiationService).createChild(collection);
+    instantiation = scoped as typeof instantiation;
     service = new QuickInputService(scoped, StandaloneServices.get(IContextKeyService),
       StandaloneServices.get(IThemeService), layout, StandaloneServices.get(IConfigurationService));
     collection.set(IQuickInputService, service);
@@ -66,7 +70,7 @@ async function nativeService() {
   return service;
 }
 
-async function withCancellation<T>(signal: AbortSignal, run: (service: QuickInputService, token: unknown) => Promise<T | undefined>) {
+export async function withNativeCodeQuickInput<T>(signal: AbortSignal, run: (service: QuickInputService, token: CancellationTokenSource["token"]) => Promise<T | undefined>) {
   const native = await nativeService();
   if (signal.aborted) return undefined;
   previousFocus = document.activeElement as HTMLElement | null;
@@ -78,11 +82,40 @@ async function withCancellation<T>(signal: AbortSignal, run: (service: QuickInpu
 }
 
 export function nativeCodeInput(options: Parameters<QuickInputService["input"]>[0], signal: AbortSignal) {
-  return withCancellation(signal, (native, token) => native.input({ ...options, ignoreFocusLost: true }, token));
+  return withNativeCodeQuickInput(signal, (native, token) => native.input({ ...options, ignoreFocusLost: true }, token));
 }
 
 export function nativeCodePick<T extends { label: string; description?: string; detail?: string; type?: string }>(items: T[], placeHolder: string, signal: AbortSignal) {
-  return withCancellation(signal, (native, token) => native.pick(items, { placeHolder, matchOnDescription: true }, token));
+  return withNativeCodeQuickInput(signal, (native, token) => native.pick(items, { placeHolder, matchOnDescription: true }, token));
+}
+
+/** QuickAccessController's single-provider lifecycle, hosted by the existing Code
+ * QuickInput service. Do not replace Monaco's global standalone `>` registration. */
+export async function nativeCodeCommandsQuickAccess(editor: editor.ICodeEditor | undefined, locale: string, query = "") {
+  const native = await nativeService();
+  const { NativeCodeCommandsQuickAccessProvider } = await import("./nativeCodeCommandsQuickAccess");
+  // Restore the canonical active editor before the picker takes focus. Its scoped
+  // commands and cancellation return to this same editor, including split groups.
+  editor?.focus();
+  previousFocus = document.activeElement as HTMLElement | null;
+  const disposables = new DisposableStore();
+  const picker = disposables.add(native.createQuickPick({ useSeparators: true }));
+  const context = { editor, locale };
+  const provider = disposables.add(instantiation.createInstance(NativeCodeCommandsQuickAccessProvider, context));
+  const cancellation = disposables.add(new CancellationTokenSource());
+  picker.value = `>${query}`;
+  picker.valueSelection = [1, picker.value.length];
+  picker.placeholder = locale === "en-US" ? "Type the name of a command to run." : "键入要运行的命令名称。";
+  picker.contextKey = "inCommandsPicker";
+  picker.filterValue = value => value.substring(1);
+  disposables.add(provider.provide(picker, cancellation.token));
+  disposables.add(picker.onDidHide(() => {
+    if (picker.selectedItems.length === 0) cancellation.cancel();
+    disposables.dispose();
+    context.editor = undefined;
+  }));
+  if (editor) disposables.add(editor.onDidDispose(() => picker.hide()));
+  picker.show();
 }
 
 export async function nativeCodeEditorsQuickAccess(groups: import("./nativeCodeEditorGroupsService").NativeCodeEditorGroupsService) {
