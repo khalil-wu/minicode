@@ -66,6 +66,29 @@ Agent Plugin model-visible tool descriptions also follow
 `tools/src/mcp_tool.rs::parse_agent_plugin_mcp_tool`: truncate to 1,000 UTF-8
 bytes without trimming. Search text and approval metadata retain the original
 admitted description, as in `build_mcp_search_text`. Direct tools, deferred
-search results and Code Mode all consume the same model description. This does
-not establish parity for the remaining input-schema normalization/8,000-byte
-serialized-tool fallback or Apps name/connector transformations.
+search results and Code Mode all consume the same model description.
+
+`backend/mcp/codex_json_schema.py` ports `tools/src/json_schema.rs` and
+`tools/src/json_schema/{types,compaction,traversal}.rs` at the verified revision.
+Model parameters follow root properties insertion, schema sanitization,
+reachable root-definition pruning, the ordered 5,000-byte best-effort compaction
+passes, and the limited serialized `JsonSchema` representation. Byte accounting
+uses compact UTF-8 JSON after projection; ignored metadata and unreachable
+definitions do not count. Traversal leaves enum instance data intact. The
+existing Pydantic Core Rust JSON encoder supplies compact JSON byte measurement.
+
+Agent Plugin model parameters then follow
+`tools/src/responses_api.rs::agent_plugin_mcp_tool_to_responses_api_tool`: measure
+the renamed `ResponsesApiTool` (name, description, strict, parameters), excluding
+the type discriminator, namespace wrapper, and output schema. More than 8,000
+bytes replaces parameters with an open object. Ordinary/legacy MCP retains
+the shared best-effort normalization without that final fallback. The immutable
+admitted input schema remains the execution and approval contract. Failed
+conversion skips the individual tool, following the `Err`/`continue` consumer
+in `core/src/mcp_tool_exposure.rs::append_mcp_tools`.
+
+This does not establish parity for that caller's separate full-spec 8,000-byte
+and aggregate 64,000-byte Agent Plugin exposure budgets, ordinary MCP explicit
+`tool_input_schema_max_bytes` configuration, or Apps name/connector transforms.
+Source test vectors and actual stdio-to-provider request chains cover this port;
+a Rust differential run of the pinned implementation remains unperformed.

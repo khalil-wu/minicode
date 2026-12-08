@@ -40,11 +40,11 @@ TOOL_DESCRIPTION = TOOL_EXPECTED + "中文TOOL_TAIL_SEARCH_ONLY"
 
 
 async def _installed_manager(work: Path, isolated_plugins, *, agent_plugin: bool, description=DESCRIPTION,
-    tool_description="Read a fixture object."):
+    tool_description="Read a fixture object.", peer_source=PEER):
     stack, install = isolated_plugins
     root = write_plugin(work, "namespace-contract", legacy=not agent_plugin)
     peer = root / "peer.py"
-    peer.write_text(PEER.replace(repr("SOURCE_MCP_NAMESPACE_DESCRIPTION 中文\nRetain the source namespace description."), repr(description))
+    peer.write_text(peer_source.replace(repr("SOURCE_MCP_NAMESPACE_DESCRIPTION 中文\nRetain the source namespace description."), repr(description))
         .replace(repr("Read a fixture object."), repr(tool_description)))
     if agent_plugin:
         write_mcp(root, {"worker": {"type": "stdio", "command": "python",

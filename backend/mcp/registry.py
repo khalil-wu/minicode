@@ -20,6 +20,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
+from backend.mcp.codex_json_schema import (
+    ToolInputSchemaError,
+    agent_plugin_tool_parameters,
+    parse_tool_input_schema,
+)
+
 CONFIRMATION_POLICIES_META_KEY = "openai/confirmation_policies"
 
 
@@ -218,6 +224,7 @@ class MCPToolProxy(BaseTool):
             else None
         )
         self._agent_plugin = bool(getattr(server_config, "agent_plugin", False))
+        self._model_input_schema: dict[str, Any] | None = None
 
         sanitized_server = normalize_name_for_mcp(server_name)
         self.model_namespace = f"mcp__{sanitized_server}" if use_mcp_prefix else sanitized_server
@@ -487,7 +494,7 @@ class MCPToolProxy(BaseTool):
         """Build a ToolSchema from the MCP tool definition."""
         params = copy.deepcopy(self._tool_def.input_schema or {"type": "object", "properties": {}})
         # tools/mcp_tool.rs inserts an object for missing or null root
-        # properties. The same admitted schema serves model and execution.
+        # properties. Model projection derives a separate normalized copy.
         if params.get("properties") is None:
             params["properties"] = {}
         description = (
@@ -520,11 +527,15 @@ class MCPToolProxy(BaseTool):
 
     def model_schema(self) -> ToolSchema:
         schema = self.get_schema()
-        parameters = dict(schema.parameters)
-        # OpenAI requires the root properties object even for no-argument MCP
-        # tools; Codex adapts this at its model schema boundary too.
-        parameters.setdefault("properties", {})
-        return ToolSchema(name=self.name, description=self.model_description(), parameters=parameters,
+        if self._model_input_schema is None:
+            self._model_input_schema = parse_tool_input_schema(schema.parameters)
+        parameters = copy.deepcopy(self._model_input_schema)
+        description = self.model_description()
+        if self._agent_plugin:
+            # Check the current allocated namespace-child name, including any
+            # collision rename, after the shared 5000-byte schema compaction.
+            parameters = agent_plugin_tool_parameters(self.model_tool_name, description, parameters)
+        return ToolSchema(name=self.name, description=description, parameters=parameters,
             output_schema=schema.output_schema, namespace=schema.namespace,
             namespace_description=schema.namespace_description, namespace_tool_name=schema.namespace_tool_name,
             namespace_description_fallback=schema.namespace_description_fallback)
@@ -1098,6 +1109,13 @@ class MCPToolRegistry:
                 validator_for(schema).check_schema(schema)
             except SchemaError as exc:
                 logger.warning("[MCPRegistry] Skipped %s: invalid input schema: %s", proxy.name, exc.message)
+                continue
+            try:
+                proxy.model_schema()
+            except ToolInputSchemaError as exc:
+                # core/mcp_tool_exposure.rs::append_mcp_tools skips only this
+                # tool when its handler definition cannot build the source spec.
+                logger.warning("[MCPRegistry] Skipped %s: failed to build tool spec: %s", proxy.name, exc)
                 continue
             proxies.append(proxy)
         return proxies
