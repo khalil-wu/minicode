@@ -135,7 +135,7 @@ async def test_native_model_flag_has_priority_over_stale_policy_on_actual_http(t
                 LLMMessage(role="user", content="go")], tools=[function("inspect")])
             [request] = server.requests
             assert ("tools" not in request) == native_flag
-            assert ("instructions" not in request) == native_flag
+            assert "instructions" not in request
             assert (request.get("reasoning", {}).get("context") == "all_turns") == native_flag
             headers = (tmp_path / "http" / "request-0.headers").read_text().lower()
             assert ("x-openai-internal-codex-responses-lite: true" in headers) == native_flag
@@ -227,7 +227,8 @@ async def test_simple_side_call_lite_uses_its_exact_model_and_separate_socket(tm
         assert requests[1]["input"][0]["id"] != requests[0]["input"][0]["id"]
         assert await adapter.side_query(messages, options=replace(options, model_override="other-model")) == "Finished."
         assert requests[2]["model"] == "other-model"
-        assert "instructions" in requests[2] and "tools" in requests[2]
+        assert "instructions" not in requests[2] and "tools" in requests[2]
+        assert requests[2]["input"][0]["role"] == "developer"
         assert "ws_request_header_x_openai_internal_codex_responses_lite" not in requests[2]["client_metadata"]
         assert "previous_response_id" not in requests[1] and "previous_response_id" not in requests[2]
         save_wire(tmp_path / "wire" / "side.json", requests=requests)

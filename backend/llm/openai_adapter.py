@@ -156,7 +156,6 @@ _RESPONSES_TRANSPORT_ACTIVITY = object()
 _DELTA_DEBOUNCE_BYTES = 128
 
 _OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH = 64
-_OPENAI_EXPLICIT_PROMPT_CACHE_MIN_TOKENS = 1_024
 
 
 def _estimate_prompt_tokens_for_cache(text: str) -> int:
@@ -939,25 +938,15 @@ def _chat_payload_input_items(
 def _split_responses_instructions(
     messages: list[LLMMessage],
 ) -> tuple[str, list[LLMMessage]]:
-    """Split leading system/developer instructions from Responses input.
-
-    Later developer messages remain ordered API input. Raw historical system
-    messages are not re-promoted into the current instruction prefix.
-    """
+    """Extract the current base while retaining ordered developer fragments."""
     instructions: list[str] = []
-    seen_instruction_blocks: set[str] = set()
     input_messages: list[LLMMessage] = []
     accepting_leading_instructions = True
     for message in messages:
         role = str(message.role or "").strip().lower()
-        if _is_instruction_role(role):
-            if not accepting_leading_instructions:
-                if role == "developer":
-                    input_messages.append(message)
-                continue
-            content = _message_content_text(message.content).strip()
-            if content and content not in seen_instruction_blocks:
-                seen_instruction_blocks.add(content)
+        if role == "system":
+            content = _message_content_text(message.content)
+            if accepting_leading_instructions and content:
                 instructions.append(content)
             continue
         accepting_leading_instructions = False
@@ -975,103 +964,6 @@ def _responses_prompt_cache_key(client_metadata: dict[str, str] | None) -> str:
 
     session_id = str((client_metadata or {}).get("session_id") or "").strip()
     return session_id[:_OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH]
-
-
-def _is_official_openai_prompt_cache_breakpoint_model(
-    settings: LLMSettings,
-    model: str,
-) -> bool:
-    provider = str(getattr(settings, "provider", "") or "").strip().lower()
-    host = _provider_host(str(getattr(settings, "base_url", "") or ""))
-    terminal_model = str(model or "").strip().lower().split("/")[-1]
-    return bool(
-        provider == "openai"
-        and host == "api.openai.com"
-        and terminal_model.startswith("gpt-5.6")
-    )
-
-
-def _responses_explicit_prompt_cache_input(
-    instructions: str,
-    input_items: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], bool]:
-    split = split_sys_prompt_prefix(instructions)
-    stable = split.stable_prefix.strip()
-    # OpenAI requires at least 1,024 rendered tokens before an explicit
-    # breakpoint.  Keep the provider's implicit prefix cache for short prompts
-    # instead of emitting an explicit mode that can never write a valid cache
-    # entry.  Use Codex's UTF-8 byte/4 approximation so multilingual stable
-    # prefixes are not incorrectly rejected by a code-point estimate.
-    if (
-        not stable
-        or _estimate_prompt_tokens_for_cache(stable)
-        < _OPENAI_EXPLICIT_PROMPT_CACHE_MIN_TOKENS
-    ):
-        return input_items, False
-    developer_items: list[dict[str, Any]] = [
-        {
-            "role": "developer",
-            "content": [
-                {
-                    "type": "input_text",
-                    "text": split.stable_prefix,
-                    "prompt_cache_breakpoint": {"mode": "explicit"},
-                }
-            ],
-        }
-    ]
-    if split.dynamic_suffix.strip():
-        developer_items.append(
-            {
-                "role": "developer",
-                "content": [
-                    {
-                        "type": "input_text",
-                        "text": split.dynamic_suffix,
-                    }
-                ],
-            }
-        )
-    return [*developer_items, *input_items], True
-
-
-def _chat_explicit_prompt_cache_messages(
-    messages: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], bool]:
-    instruction_text = _instruction_text_from_chat_payload(messages)
-    split = split_sys_prompt_prefix(instruction_text)
-    stable = split.stable_prefix.strip()
-    if (
-        not stable
-        or _estimate_prompt_tokens_for_cache(stable)
-        < _OPENAI_EXPLICIT_PROMPT_CACHE_MIN_TOKENS
-    ):
-        return messages, False
-    non_instruction_messages = [
-        dict(message)
-        for message in _chat_payload_input_items(messages)
-    ]
-    result: list[dict[str, Any]] = [
-        {
-            "role": "system",
-            "content": [
-                {
-                    "type": "text",
-                    "text": split.stable_prefix,
-                    "prompt_cache_breakpoint": {"mode": "explicit"},
-                }
-            ],
-        }
-    ]
-    if split.dynamic_suffix.strip():
-        result.append(
-            {
-                "role": "system",
-                "content": [{"type": "text", "text": split.dynamic_suffix}],
-            }
-        )
-    result.extend(non_instruction_messages)
-    return result, True
 
 
 def _responses_identity_headers(
@@ -3208,10 +3100,23 @@ class OpenAIAdapter(LLMAdapter):
         policy = self.model_request_policy()
         return policy.model == model and policy.use_responses_lite
 
-    def _apply_responses_lite_request(self, payload: dict[str, Any], *, model: str) -> None:
-        if self._use_responses_lite(model):
+    def _apply_responses_request_prefix(self, payload: dict[str, Any], *, model: str) -> None:
+        from backend.llm.responses_input import (
+            base_instruction_response_item, prepare_content_item_metadata, response_prefix_namespace,
+        )
+        lite = self._use_responses_lite(model)
+        if lite:
             from backend.llm.responses_lite import prepare_responses_lite_request
             prepare_responses_lite_request(payload)
+        else:
+            instructions = payload.pop("instructions", "")
+            if instructions:
+                namespace = response_prefix_namespace(payload.get("client_metadata"))
+                payload["input"] = [base_instruction_response_item(instructions, namespace), *payload["input"]]
+        payload["input"] = prepare_content_item_kinds(
+            prepare_content_item_metadata(payload["input"], lite=lite),
+            enabled=self._content_item_kinds_enabled,
+        )
 
     def hosted_web_search_supports_cached(self) -> bool:
         return self.supports_hosted_web_search()
@@ -4281,21 +4186,6 @@ class OpenAIAdapter(LLMAdapter):
         client_metadata = _responses_client_metadata(request_metadata,
             include_internal=_responses_include_internal_metadata(self._settings, self._responses_url()))
         prompt_cache_key = self._model_prompt_cache_key(_responses_prompt_cache_key(client_metadata), model=model)
-        prompt_cache_enabled = True
-        explicit_prompt_cache = bool(
-            prompt_cache_enabled
-            and prompt_cache_key
-            and not self._use_responses_lite(model)
-            and _is_official_openai_prompt_cache_breakpoint_model(
-                self._settings,
-                model,
-            )
-        )
-        if explicit_prompt_cache:
-            api_input, explicit_prompt_cache = _responses_explicit_prompt_cache_input(
-                instructions,
-                api_input,
-            )
 
         # 添加工具定义
         has_response_tools = False
@@ -4341,7 +4231,7 @@ class OpenAIAdapter(LLMAdapter):
             "stream": True,
             "store": False,
         }
-        if instructions and not explicit_prompt_cache:
+        if instructions:
             kwargs["instructions"] = instructions
         if client_metadata:
             kwargs["client_metadata"] = client_metadata
@@ -4353,11 +4243,6 @@ class OpenAIAdapter(LLMAdapter):
             kwargs["metadata"] = merged_metadata
         if prompt_cache_key:
             kwargs["prompt_cache_key"] = prompt_cache_key
-        # GPT-5.6's default implicit breakpoint is the latest user/tool
-        # message.  Keep that breakpoint enabled for the main, append-only
-        # agent conversation while still marking the stable system prefix
-        # explicitly.  ``mode=explicit`` disables the provider's implicit
-        # breakpoint, so reserve it for genuinely standalone side queries.
         identity_headers = _responses_identity_headers(client_metadata)
         if internal_source == "memory_consolidation":
             identity_headers["x-openai-memgen-request"] = "true"
@@ -4389,7 +4274,7 @@ class OpenAIAdapter(LLMAdapter):
             disable_reasoning=explicitly_off,
             allow_final_output_schema=(metadata or {}).get("query_source") != "compact",
         )
-        self._apply_responses_lite_request(kwargs, model=model)
+        self._apply_responses_request_prefix(kwargs, model=model)
         if (uses_sequential_cutoff_summaries
                 and "reasoning" in kwargs and "summary" in kwargs["reasoning"]):
             kwargs["stream_options"] = {"reasoning_summary_delivery": "sequential_cutoff"}
@@ -6410,20 +6295,6 @@ class OpenAIAdapter(LLMAdapter):
         prompt_cache_key = (
             self._model_prompt_cache_key(_responses_prompt_cache_key(client_metadata), model=model) if prompt_cache_enabled else ""
         )
-        explicit_prompt_cache = bool(
-            prompt_cache_enabled
-            and prompt_cache_key
-            and not self._use_responses_lite(model)
-            and _is_official_openai_prompt_cache_breakpoint_model(
-                self._settings,
-                model,
-            )
-        )
-        if explicit_prompt_cache:
-            api_input, explicit_prompt_cache = _responses_explicit_prompt_cache_input(
-                instructions,
-                api_input,
-            )
         responses_tools: list[dict[str, Any]] = []
         kwargs: dict[str, Any] = {
             "model": model,
@@ -6466,7 +6337,7 @@ class OpenAIAdapter(LLMAdapter):
             if side_options.web_search_content_types:
                 hosted_tool["search_content_types"] = list(side_options.web_search_content_types)
             responses_tools = [hosted_tool]
-        if instructions and not explicit_prompt_cache:
+        if instructions:
             kwargs["instructions"] = instructions
         resolved_max_output_tokens = _resolved_responses_max_output_tokens(max_tokens)
         if resolved_max_output_tokens is not None:
@@ -6481,11 +6352,6 @@ class OpenAIAdapter(LLMAdapter):
         kwargs["client_metadata"] = client_metadata
         if prompt_cache_key:
             kwargs["prompt_cache_key"] = prompt_cache_key
-        # Standalone side queries may opt into explicit-only caching; a normal
-        # multi-turn simple call must retain the provider's implicit latest
-        # message breakpoint just like the streaming agent path.
-        if explicit_prompt_cache and side_options is not None:
-            kwargs["prompt_cache_options"] = {"mode": "explicit"}
         identity_headers = _responses_identity_headers(client_metadata)
         if identity_headers:
             kwargs["extra_headers"] = identity_headers
@@ -6515,7 +6381,7 @@ class OpenAIAdapter(LLMAdapter):
 
         self._apply_model_request_options(kwargs, model=model, responses=True,
             disable_reasoning=explicitly_off)
-        self._apply_responses_lite_request(kwargs, model=model)
+        self._apply_responses_request_prefix(kwargs, model=model)
         side_pool = None
         websocket_options = {}
         if context is not None and self._settings.responses_websocket:
@@ -7435,17 +7301,6 @@ class OpenAIAdapter(LLMAdapter):
         prompt_cache_key = (
             self._model_prompt_cache_key(_responses_prompt_cache_key(cache_identity), model=model) if prompt_cache_enabled else ""
         )
-        explicit_prompt_cache = bool(
-            prompt_cache_key
-            and _is_official_openai_prompt_cache_breakpoint_model(
-                self._settings,
-                model,
-            )
-        )
-        if explicit_prompt_cache:
-            openai_messages, explicit_prompt_cache = (
-                _chat_explicit_prompt_cache_messages(openai_messages)
-            )
         requested_max_tokens = (
             max_tokens
             if max_tokens is not None
@@ -7465,11 +7320,6 @@ class OpenAIAdapter(LLMAdapter):
         }
         if prompt_cache_key:
             kwargs["prompt_cache_key"] = prompt_cache_key
-        # Do not disable GPT-5.6 implicit latest-message caching on the main
-        # append-only conversation.  Explicit-only mode is limited to side
-        # queries whose prompt suffix is request-specific.
-        if explicit_prompt_cache and side_options is not None:
-            kwargs["prompt_cache_options"] = {"mode": "explicit"}
         configured_or_requested_max_tokens = _resolved_chat_max_tokens(
             self._settings,
             model=model,

@@ -4,6 +4,7 @@ import asyncio
 import json
 import json as json_module
 import typing
+from uuid import NAMESPACE_OID, uuid5
 from types import SimpleNamespace
 
 import pytest
@@ -18,17 +19,35 @@ from backend.llm.base import (
     ToolCallEvent,
     UsageInfo,
 )
+from backend.llm.responses_input import base_instruction_response_item
+
 from backend.llm.openai_adapter import (
     OpenAIAdapter,
     _OPENAI_RESPONSE_STREAM_EVENT_TYPES,
-    _chat_explicit_prompt_cache_messages,
     _estimate_prompt_tokens_for_cache,
     _instruction_text_from_chat_payload,
-    _responses_explicit_prompt_cache_input,
+    _openai_chat_messages,
     _response_finish_reason,
     _responses_provider_item_from_output,
     _responses_provider_items_from_response,
 )
+
+
+def _assert_native_base(request, text):
+    assert "instructions" not in request
+    item = next(item for item in request["input"] if item["type"] != "additional_tools")
+    assert item["type"] == "message" and item["role"] == "developer"
+    assert item["content"] == [{"type": "input_text", "text": text}]
+    client = request.get("client_metadata") or {}
+    namespace = uuid5(NAMESPACE_OID, client.get("thread_id") or client.get("session_id") or "")
+    assert item["id"] == "msg_" + str(uuid5(namespace, text))
+    return item
+
+
+def _after_initial_native_rates(events):
+    assert events[0].type == StreamEventType.RATE_LIMITS
+    assert events[0].content == "" and events[0].raw == {}
+    return events[1:]
 
 
 class _AsyncEvents:
@@ -311,18 +330,13 @@ def test_raw_responses_transport_projects_minicode_body_extensions_directly() ->
     assert request["prompt_cache_retention"] == "24h"
 
 
-def test_openai_explicit_cache_requires_the_official_minimum_prefix() -> None:
-    short = "stable rules"
-    input_items, enabled = _responses_explicit_prompt_cache_input(short, [])
-    assert enabled is False
-    assert input_items == []
-
-    long_stable = "stable rules " + ("x" * (4 * 1_024))
-    input_items, enabled = _responses_explicit_prompt_cache_input(long_stable, [])
-    assert enabled is True
-    assert input_items[0]["role"] == "developer"
-    block = input_items[0]["content"][0]
-    assert block["prompt_cache_breakpoint"] == {"mode": "explicit"}
+def test_native_base_prefix_has_no_minimum_length_cutoff():
+    namespace = uuid5(NAMESPACE_OID, "source-thread")
+    for text in ("stable rules", "stable rules " + "x" * 4096):
+        item = base_instruction_response_item(text, namespace)
+        assert item["id"] == "msg_" + str(uuid5(namespace, text))
+        assert item["content"] == [{"type": "input_text", "text": text}]
+        assert "prompt_cache_breakpoint" not in json.dumps(item)
 
 
 def test_responses_authoritative_continuation_is_not_diagnostic_truncated() -> None:
@@ -389,31 +403,19 @@ def test_saved_reasoning_without_summary_is_repaired_only_on_the_wire():
     assert "summary" not in saved
 
 
-def test_openai_explicit_cache_uses_utf8_bytes_for_multilingual_prefix() -> None:
-    """CJK stable text must not be rejected by a Unicode code-point estimate."""
-
-    stable = "中" * 1_366  # 4,098 UTF-8 bytes -> ceil(bytes / 4) == 1,025.
-    assert _estimate_prompt_tokens_for_cache(stable) == 1_025
-
-    input_items, enabled = _responses_explicit_prompt_cache_input(stable, [])
-
-    assert enabled is True
-    assert input_items[0]["content"][0]["prompt_cache_breakpoint"] == {
-        "mode": "explicit"
-    }
+def test_native_base_prefix_hashes_exact_multilingual_bytes():
+    namespace = uuid5(NAMESPACE_OID, "source-thread")
+    text = "中" * 1366 + "\r\n"
+    item = base_instruction_response_item(text, namespace)
+    assert item["id"] == "msg_" + str(uuid5(namespace, text))
+    assert item["content"][0]["text"] == text
 
 
-def test_openai_chat_explicit_cache_uses_utf8_bytes_for_multilingual_prefix() -> None:
-    stable = "界" * 1_366
-
-    messages, enabled = _chat_explicit_prompt_cache_messages(
-        [{"role": "system", "content": stable}, {"role": "user", "content": "hi"}]
-    )
-
-    assert enabled is True
-    assert messages[0]["content"][0]["prompt_cache_breakpoint"] == {
-        "mode": "explicit"
-    }
+def test_chat_preserves_multilingual_system_text_without_a_manufactured_breakpoint():
+    text = "界" * 1366
+    messages = _openai_chat_messages([LLMMessage(role="system", content=text), LLMMessage(role="user", content="hi")])
+    assert _instruction_text_from_chat_payload(messages) == text
+    assert "prompt_cache_breakpoint" not in json.dumps(messages)
 
 
 def test_official_gpt56_responses_keeps_implicit_latest_message_cache_on_main_wire() -> None:
@@ -446,20 +448,19 @@ def test_official_gpt56_responses_keeps_implicit_latest_message_cache_on_main_wi
     request = responses.requests[0]
     assert "instructions" not in request
     assert request["input"][0]["role"] == "developer"
-    assert request["input"][0]["content"][0]["prompt_cache_breakpoint"] == {
-        "mode": "explicit"
-    }
+    _assert_native_base(request, stable)
+    assert "prompt_cache_breakpoint" not in json.dumps(request)
     assert "prompt_cache_options" not in request.get("extra_body", {})
     summary = events[-1].raw["request_summary"]
     assert summary["instructions_len"] == len(stable)
     assert summary["instructions_hash"]
     assert "prompt_cache_options_mode" not in summary["request_params"]
-    assert summary["request_params"]["prompt_cache_breakpoint_present"] is True
-    assert summary["request_params"]["prompt_cache_breakpoint_count"] == 1
+    assert "prompt_cache_breakpoint_present" not in summary["request_params"]
+    assert "prompt_cache_breakpoint_count" not in summary["request_params"]
     assert stable not in json.dumps(summary, ensure_ascii=False)
 
 
-def test_official_gpt56_responses_side_query_uses_explicit_only_mode() -> None:
+def test_responses_side_query_keeps_native_cache_identity_without_custom_mode() -> None:
     responses = _StrictResponsesCreate([_completed_response()])
     adapter = OpenAIAdapter(
         LLMSettings(
@@ -488,7 +489,8 @@ def test_official_gpt56_responses_side_query_uses_explicit_only_mode() -> None:
     )
 
     request = responses.requests[0]
-    assert request["prompt_cache_options"] == {"mode": "explicit"}
+    assert "prompt_cache_options" not in request
+    assert "prompt_cache_breakpoint" not in json.dumps(request)
 
 
 def test_official_gpt56_chat_keeps_implicit_latest_message_cache_on_main_wire() -> None:
@@ -524,12 +526,11 @@ def test_official_gpt56_chat_keeps_implicit_latest_message_cache_on_main_wire() 
     assert "prompt_cache_options" not in request
     sent_messages = request["messages"]
     assert isinstance(sent_messages, list)
-    assert sent_messages[0]["content"][0]["prompt_cache_breakpoint"] == {
-        "mode": "explicit"
-    }
+    assert _instruction_text_from_chat_payload(sent_messages) == stable
+    assert "prompt_cache_breakpoint" not in json.dumps(sent_messages)
 
 
-def test_official_gpt56_chat_side_query_uses_explicit_only_mode() -> None:
+def test_chat_side_query_keeps_cache_identity_without_a_custom_mode() -> None:
     client = _ChatHTTPClient(text="ok")
 
     adapter = OpenAIAdapter(
@@ -559,7 +560,8 @@ def test_official_gpt56_chat_side_query_uses_explicit_only_mode() -> None:
     )
 
     assert result == "ok"
-    assert client.requests[0]["prompt_cache_options"] == {"mode": "explicit"}
+    assert "prompt_cache_options" not in client.requests[0]
+    assert "prompt_cache_breakpoint" not in json.dumps(client.requests[0])
 
 
 def test_glm_chat_compaction_disables_provider_thinking() -> None:
@@ -675,7 +677,7 @@ def test_explicit_cache_is_not_sent_outside_the_official_gpt56_contract(
     )
 
     request = responses.requests[0]
-    assert request["instructions"] == stable
+    _assert_native_base(request, stable)
     assert "prompt_cache_options" not in request
     assert "prompt_cache_breakpoint" not in json.dumps(request, ensure_ascii=False)
 
@@ -707,7 +709,7 @@ def test_short_official_gpt56_prefix_keeps_implicit_cache() -> None:
 
     request = responses.requests[0]
     assert request["prompt_cache_key"] == "session-short"
-    assert request["instructions"] == "short stable rules"
+    _assert_native_base(request, "short stable rules")
     assert "prompt_cache_options" not in request
     assert "prompt_cache_breakpoint" not in json.dumps(request, ensure_ascii=False)
 
@@ -760,25 +762,12 @@ def test_explicit_cache_diagnostics_keep_dynamic_suffix_out_of_stable_hash() -> 
     assert first["instructions_len"] == second["instructions_len"]
 
 
-def test_openai_chat_explicit_cache_keeps_dynamic_suffix_unmarked() -> None:
-    short_messages, enabled = _chat_explicit_prompt_cache_messages(
-        [{"role": "system", "content": "short"}, {"role": "user", "content": "hi"}]
-    )
-    assert enabled is False
-    assert short_messages[0]["role"] == "system"
-
-    stable = "stable rules " + ("x" * (4 * 1_024))
-    messages, enabled = _chat_explicit_prompt_cache_messages(
-        [
-            {"role": "system", "content": stable + "\n\n__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__\n\nworkspace"},
-            {"role": "user", "content": "hi"},
-        ]
-    )
-    assert enabled is True
-    assert messages[0]["content"][0]["prompt_cache_breakpoint"] == {"mode": "explicit"}
-    assert "prompt_cache_breakpoint" not in messages[1]["content"][0]
-    reconstructed = _instruction_text_from_chat_payload(messages)
-    assert reconstructed == stable + "\n\n__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__\n\nworkspace"
+def test_chat_preserves_dynamic_instructions_without_manufactured_cache_blocks():
+    stable = "stable rules " + "x" * 4096
+    text = stable + "\n\n__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__\n\nworkspace"
+    messages = _openai_chat_messages([LLMMessage(role="system", content=text), LLMMessage(role="user", content="hi")])
+    assert _instruction_text_from_chat_payload(messages) == text
+    assert "prompt_cache_breakpoint" not in json.dumps(messages)
 
 
 def test_side_responses_stream_uses_standalone_identity_completed_output_and_usage() -> None:
@@ -899,7 +888,7 @@ def test_side_responses_cache_opt_out_removes_key_options_and_breakpoint() -> No
     )
 
     request = responses.requests[0]
-    assert request["instructions"] == stable
+    _assert_native_base(request, stable)
     assert "prompt_cache_key" not in request
     assert "prompt_cache_options" not in request
     assert "prompt_cache_breakpoint" not in json.dumps(request, ensure_ascii=False)
@@ -1015,6 +1004,7 @@ def test_main_responses_error_event_preserves_retry_diagnostics() -> None:
     events = asyncio.run(
         _collect(adapter.stream_chat([LLMMessage(role="user", content="hello")]))
     )
+    events = _after_initial_native_rates(events)
 
     assert len(events) == 1
     assert events[0].type == StreamEventType.ERROR
@@ -1045,6 +1035,7 @@ def test_main_responses_top_level_error_fields_are_not_dropped() -> None:
     events = asyncio.run(
         _collect(adapter.stream_chat([LLMMessage(role="user", content="hello")]))
     )
+    events = _after_initial_native_rates(events)
 
     assert events[0].content == "Responses API error: gateway overloaded"
     assert events[0].raw["status_code"] == 503
@@ -1069,6 +1060,7 @@ def test_main_responses_closes_provider_stream_on_terminal_error() -> None:
     events = asyncio.run(
         _collect(adapter.stream_chat([LLMMessage(role="user", content="hello")]))
     )
+    events = _after_initial_native_rates(events)
 
     assert [event.type for event in events] == [StreamEventType.ERROR]
     assert responses.last_response is not None
@@ -1094,6 +1086,7 @@ def test_main_responses_max_output_incomplete_is_a_recoverable_done() -> None:
     events = asyncio.run(
         _collect(adapter.stream_chat([LLMMessage(role="user", content="hello")]))
     )
+    events = _after_initial_native_rates(events)
 
     assert [event.type for event in events] == [
         StreamEventType.USAGE,
@@ -1782,6 +1775,7 @@ def test_main_responses_non_length_incomplete_remains_an_error() -> None:
     events = asyncio.run(
         _collect(adapter.stream_chat([LLMMessage(role="user", content="hello")]))
     )
+    events = _after_initial_native_rates(events)
 
     assert [event.type for event in events] == [StreamEventType.ERROR]
     assert events[0].content == (
@@ -2033,6 +2027,7 @@ def test_main_responses_fails_closed_for_unsupported_executable_output_item() ->
     events = asyncio.run(
         _collect(adapter.stream_chat([LLMMessage(role="user", content="run")]))
     )
+    events = _after_initial_native_rates(events)
 
     assert [event.type for event in events] == [StreamEventType.ERROR]
     assert events[0].raw == {
@@ -2071,6 +2066,7 @@ def test_native_rate_limit_metadata_does_not_become_model_content_or_a_terminal(
         _completed_response(text="Actual answer"),
     ])
     events = asyncio.run(_collect(adapter.stream_chat([LLMMessage(role="user", content="hello")])))
+    events = _after_initial_native_rates(events)
     assert events[0].type == StreamEventType.TRANSPORT_ACTIVITY
     assert events[0].content == "" and events[0].raw == {}
     assert "".join(event.content for event in events if event.type == StreamEventType.TEXT_CHUNK) == "Actual answer"
@@ -2090,6 +2086,7 @@ def test_main_responses_fails_closed_for_unknown_stream_event_without_payload_le
     events = asyncio.run(
         _collect(adapter.stream_chat([LLMMessage(role="user", content="hello")]))
     )
+    events = _after_initial_native_rates(events)
 
     assert [event.type for event in events] == [StreamEventType.TRANSPORT_ACTIVITY, StreamEventType.ERROR]
     assert events[0].content == "" and events[0].raw == {}
@@ -2263,6 +2260,7 @@ def test_main_responses_fails_closed_for_unprojectable_stream_features(
     events = asyncio.run(
         _collect(adapter.stream_chat([LLMMessage(role="user", content="hello")]))
     )
+    events = _after_initial_native_rates(events)
 
     assert [item.type for item in events] == [StreamEventType.ERROR]
     assert events[0].raw == {
@@ -2901,6 +2899,7 @@ def test_main_responses_rejects_non_object_function_arguments() -> None:
     events = asyncio.run(
         _collect(adapter.stream_chat([LLMMessage(role="user", content="run")]))
     )
+    events = _after_initial_native_rates(events)
 
     assert [event.type for event in events] == [StreamEventType.ERROR]
     assert events[0].raw["protocol_error_code"] == "invalid_function_arguments"
@@ -3025,6 +3024,10 @@ def test_provider_stream_close_awaits_nested_http_response_close(api, cancel_tas
                     with pytest.raises(asyncio.CancelledError):
                         await task
                 else:
+                    if api == "responses":
+                        initial = await anext(stream)
+                        assert initial.type == StreamEventType.RATE_LIMITS
+                        assert initial.content == "" and initial.raw == {}
                     event = await anext(stream)
                     assert event.type == StreamEventType.TEXT_CHUNK
                     await stream.aclose()
@@ -3100,7 +3103,13 @@ def test_chat_length_cannot_commit_a_successful_compaction_summary(tmp_path, mon
                 else:
                     await adapter.simple_chat([LLMMessage(role="user", content="summarize")], max_tokens=16)
             assert client.requests == 1
-            assert context.export_snapshot() == before
+            after = context.export_snapshot()
+            usage = after.pop("token_usage_info", None)
+            assert after == before
+            if entry == "context_compact":
+                assert all(value == 0 for value in usage["last_token_usage"].values())
+                assert usage["total_token_usage"]["input_tokens"] == 7
+                assert usage["total_token_usage"]["output_tokens"] == 3
             if entry != "simple_chat":
                 assert turn.usage.input_tokens == 7 and turn.usage.output_tokens == 3
                 assert len(turn.side_call_records) == 1

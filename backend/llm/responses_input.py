@@ -5,14 +5,51 @@ import base64
 import binascii
 from copy import deepcopy
 import json
+import hashlib
 import logging
 import re
 from typing import Any, Literal, TYPE_CHECKING
+from uuid import NAMESPACE_OID, UUID, uuid5
 
 if TYPE_CHECKING:
     from backend.llm.base import LLMMessage, ToolCallEvent
 
 logger = logging.getLogger(__name__)
+
+
+def response_prefix_namespace(client_metadata: dict[str, Any] | None) -> UUID:
+    """Codex client.rs hashes prompt-only item identities within the thread."""
+    client = client_metadata or {}
+    return uuid5(NAMESPACE_OID, str(client.get("thread_id") or client.get("session_id") or ""))
+
+
+def response_prefix_id(prefix: str, namespace: UUID, payload: bytes) -> str:
+    digest = hashlib.sha1(namespace.bytes + payload).digest()
+    return f"{prefix}_{UUID(bytes=digest[:16], version=5)}"
+
+
+def base_instruction_response_item(text: str, namespace: UUID) -> dict[str, Any]:
+    return {"type": "message", "id": response_prefix_id("msg", namespace, text.encode()),
+        "role": "developer", "content": [{"type": "input_text", "text": text}],
+        "internal_chat_message_metadata_passthrough": {"content_item_kinds": ["model.base_instructions"]}}
+
+
+def prepare_content_item_metadata(items: list[dict[str, Any]], *, lite: bool) -> list[dict[str, Any]]:
+    """Only Responses Lite accepts content attribution; retain other metadata."""
+    if lite:
+        return items
+    prepared = []
+    for item in items:
+        metadata = item.get("internal_chat_message_metadata_passthrough")
+        if isinstance(metadata, dict) and "content_item_metadata" in metadata:
+            item = dict(item)
+            metadata = {key: value for key, value in metadata.items() if key != "content_item_metadata"}
+            if metadata:
+                item["internal_chat_message_metadata_passthrough"] = metadata
+            else:
+                item.pop("internal_chat_message_metadata_passthrough")
+        prepared.append(item)
+    return prepared
 
 MAX_PROMPT_IMAGE_INPUT_BYTES = 1024 * 1024 * 1024
 IMAGE_PROCESSING_ERROR_PLACEHOLDER = (

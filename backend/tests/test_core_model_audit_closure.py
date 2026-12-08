@@ -79,7 +79,10 @@ async def test_terra_source_context_and_admission_metadata_reach_runtime_and_res
         adapter._http_client = client
         events = [event async for event in adapter.stream_chat(messages, [])]
         assert any(event.type == StreamEventType.DONE for event in events)
-    wire_prefix = split_sys_prompt_prefix(captured[0]["instructions"]).stable_prefix
+    assert "instructions" not in captured[0]
+    base = next(item for item in captured[0]["input"] if item["type"] != "additional_tools")
+    assert base["role"] == "developer" and base["id"].startswith("msg_")
+    wire_prefix = split_sys_prompt_prefix(base["content"][0]["text"]).stable_prefix
     assert hashlib.sha256(wire_prefix.encode()).hexdigest() == template_sha
     await adapter.aclose()
 

@@ -52,7 +52,10 @@ async def test_warmup_uses_canonical_payload_and_only_matching_context_continues
         await adapter.schedule_session_preconnect(metadata("startup-prewarm"))
         await adapter.schedule_session_prewarm(messages, tools, metadata())
         assert len(connections) == 1 and requests[0]["generate"] is False
-        assert requests[0]["instructions"] == "Actual instructions" and requests[0]["tools"]
+        assert "instructions" not in requests[0] and requests[0]["tools"]
+        base = requests[0]["input"][0]
+        assert base["role"] == "developer" and base["id"].startswith("msg_")
+        assert base["content"] == [{"type": "input_text", "text": "Actual instructions"}]
         if change == "history":
             messages[1] = LLMMessage("user", "External replacement")
         if change == "tools":
@@ -163,7 +166,20 @@ async def test_real_query_prewarms_before_admitting_input_without_emitting_a_fak
         assert state.terminal_status == "completed"
         assert len(requests) == 2 and requests[0]["generate"] is False
         assert len(connections) == 1
-        assert not requests[0]["input"] and requests[1]["input"]
+        assert requests[0]["input"] and all(item["role"] == "developer" for item in requests[0]["input"])
+        assert requests[0]["input"][0]["id"].startswith("msg_")
+        if "previous_response_id" in requests[1]:
+            assert requests[1]["previous_response_id"] == "1"
+            admitted = requests[1]["input"]
+        else:
+            # A changed request contract requires the complete prefix. The
+            # matching-contract case is verified separately above.
+            prefix = requests[0]["input"]
+            assert requests[1]["input"][:len(prefix)] == prefix
+            admitted = requests[1]["input"][len(prefix):]
+        assert admitted and all(item["role"] == "user" for item in admitted)
+        assert sum(block["text"] == state.user_message for item in admitted
+            for block in item["content"] if block["type"] == "input_text") == 1
         assert sum(event.type == "done" for event in events) == 1
 
 

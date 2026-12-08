@@ -258,8 +258,10 @@ def test_delta_requires_matching_context_request_and_owner(change):
             done = next(event for event in emitted if event.type == StreamEventType.DONE)
             summary = done.raw["request_summary"]
             assert summary["transport"]["mode"] == "websocket"
-            assert summary["input_items_logical_len"] == 3
-            assert summary["input_items_sent_len"] == (1 if change == "append" else 3)
+            assert requests[0]["input"][0]["role"] == "developer"
+            assert requests[0]["input"][0]["id"].startswith("msg_")
+            assert summary["input_items_logical_len"] == 4
+            assert summary["input_items_sent_len"] == (1 if change == "append" else 4)
             assert "private prompt" not in json.dumps(done.raw)
     asyncio.run(scenario())
 
