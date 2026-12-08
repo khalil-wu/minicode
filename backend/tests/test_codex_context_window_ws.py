@@ -17,6 +17,7 @@ from backend.agent.message import UserCommand
 from backend.agent.model_execution import ModelExecutionSnapshot
 from backend.agent.state import AgentState
 from backend.agent.turn_state import AgentTurnState
+from backend.config_layers import ConfigLayer
 from backend.conversations.public_projection import project_public_transcript_message
 from backend.conversations.repository import ConversationRepository
 from backend.feature_flags import FeatureFlags
@@ -168,8 +169,16 @@ async def test_real_ws_rollover_keeps_session_rest_and_reopened_user_tool_reply_
     registry = ToolRegistry()
     for tool in (NewContextTool(), GetContextRemainingTool(), ReadFileTool(session.artifact_store)):
         registry.register(tool)
+    fixture_stack = session.config.config_layer_stack
+    fixture_catalog = {"llm": {"provider": "openai", "openai": {
+        "model": "fixture-model", "available_models": ["fixture-model"], "wire_api": "responses",
+    }}}
+    fixture_stack = replace(fixture_stack, layers=(
+        ConfigLayer(fixture_stack.layers[0].source, fixture_catalog), *fixture_stack.layers[1:],
+    ))
     session.config = replace(session.config, feature_flags=FeatureFlags({"token_budget": True}),
-        llm=replace(session.config.llm, api_key="test-key", provider="openai", model="fixture-model"))
+        llm=replace(session.config.llm, api_key="test-key", provider="openai", model="fixture-model"),
+        config_layer_stack=fixture_stack)
     monkeypatch.setenv("OPENAI_AVAILABLE_MODELS", "fixture-model")
     monkeypatch.setattr("backend.ws.agent_runner.load_config", lambda **_kwargs: session.config)
     monkeypatch.setattr("backend.ws.agent_runner._get_or_create_session_llm", lambda *_args, **_kwargs: model)
