@@ -2358,7 +2358,8 @@ class ContextBuilder:
                     LLMMessage(
                         role="developer",
                         content=current_perms,
-                        content_kind="world_state.permissions",
+                        content_kind="permissions.instructions",
+                        content_metadata={"provenance": {"type": "harness", "hook": False}},
                         private_model_only=True,
                     ),
                     raw_content=current_perms,
@@ -2382,7 +2383,8 @@ class ContextBuilder:
                     LLMMessage(
                         role="developer",
                         content=current_collab,
-                        content_kind="world_state.collaboration_mode",
+                        content_kind="collaboration_mode.instructions",
+                        content_metadata={"provenance": {"type": "harness", "hook": False}},
                         private_model_only=True,
                     ),
                     raw_content=current_collab,
@@ -2743,13 +2745,27 @@ class ContextBuilder:
             guidance = self._context_window_config.guidance_message
             if guidance:
                 messages.append(LLMMessage(role="developer", content=f"<context_window_guidance>\n{guidance}\n</context_window_guidance>"))
+        directory = self._environment_project_directory if self._execution_environment_snapshot() is not None else str(workspace_root) if workspace_root is not None else None
+        project_instructions = prompt_parts.render_user_instructions(directory)
+        if self._execution_environment_snapshot() is not None and self._environment_project_guidelines:
+            scope = f" for {directory}" if directory is not None else ""
+            project_instructions = f"# AGENTS.md instructions{scope}\n\n<INSTRUCTIONS>\n{self._environment_project_guidelines}\n</INSTRUCTIONS>"
+        if project_instructions:
+            messages.append(LLMMessage(role="user", content=project_instructions,
+                content_kind="agents_md.instructions", content_metadata={"provenance": {"type": "agents_md"}}))
+        if prompt_parts.permissions_instructions:
+            messages.append(LLMMessage(role="developer", content=prompt_parts.permissions_instructions,
+                content_kind="permissions.instructions", content_metadata={"provenance": {"type": "harness", "hook": False}},
+                private_model_only=True))
         if self._prompt_config_flag("include_collaboration_mode_instructions", state, default=True):
             if self._history_frozen_count > 0 and self._prefix_collaboration_mode is not None:
                 collab_block = self._prefix_collaboration_mode
             else:
                 collab_block = self._build_collaboration_mode_block(state)
                 self._pending_prefix_collaboration_mode = collab_block
-            messages.append(LLMMessage(role="developer", content=collab_block))
+            messages.append(LLMMessage(role="developer", content=collab_block,
+                content_kind="collaboration_mode.instructions", content_metadata={"provenance": {"type": "harness", "hook": False}},
+                private_model_only=True))
         context = self._tool_execution_context
         policy = context.metadata.get("_toolset_policy") if context is not None else None
         coordination = policy.coordination_options if policy is not None else None
@@ -2777,12 +2793,6 @@ class ContextBuilder:
             messages.append(
                 LLMMessage(role="developer", content=tool_runtime_instructions)
             )
-        project_instructions = prompt_parts.render_user_instructions()
-        if self._execution_environment_snapshot() is not None and self._environment_project_guidelines:
-            directory = f" for {self._environment_project_directory}" if self._environment_project_directory is not None else ""
-            project_instructions = f"# AGENTS.md instructions{directory}\n\n<INSTRUCTIONS>\n{self._environment_project_guidelines}\n</INSTRUCTIONS>"
-        if project_instructions:
-            messages.append(LLMMessage(role="user", content=project_instructions))
         tool_context = self._tool_execution_context
         app_runtime = (tool_context.run_context.mcp_app_runtime
             if tool_context is not None and tool_context.run_context is not None else None)

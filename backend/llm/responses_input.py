@@ -143,7 +143,8 @@ def agent_message_response_item(*, author: str, recipient: str, content: str = "
 def admitted_response_items(message: LLMMessage, item: dict[str, Any]) -> list[dict[str, Any]]:
     # ResponseInputItem::Message and ResponseItem::Message both serialize
     # content as Vec<ContentItem>, including synthesized and legacy input.
-    # This projection grants no admission identity or content attribution.
+    # Contextual fragments retain attribution explicitly supplied by their
+    # producer. This projection grants no admission identity.
     content = item["content"]
     parts = [{"type": "input_text", "text": content}] if isinstance(content, str) else content
     item = {"type": "message", **item, "content": parts}
@@ -151,6 +152,14 @@ def admitted_response_items(message: LLMMessage, item: dict[str, Any]) -> list[d
     goal_kind = (facts or {}).get("kind")
     user_goal = goal_kind in {"user.goal", "user.goal.omitted"}
     if not (message.is_user_input or user_goal) or facts is None or "order" not in facts or "model_item_id" not in facts:
+        if len(parts) == 1 and parts[0].get("type") == "input_text":
+            metadata: dict[str, Any] = {}
+            if message.content_kind:
+                metadata["content_item_kinds"] = [message.content_kind]
+            if message.content_metadata:
+                metadata["content_item_metadata"] = [deepcopy(message.content_metadata)]
+            if metadata:
+                item["internal_chat_message_metadata_passthrough"] = metadata
         return [item]
 
     # Runtime and task context keep their exact text and role, outside the

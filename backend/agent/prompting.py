@@ -201,22 +201,19 @@ class PromptParts:
     conditional_rules: str = ""
     skill_context: str = ""
     memory_context: str = ""
+    permissions_instructions: str = ""
 
     def render_system(self) -> str:
         parts = [self.stable, SYSTEM_PROMPT_DYNAMIC_BOUNDARY, self.context]
         return "\n\n".join(part for part in parts if part.strip())
 
-    def render_user_instructions(self) -> str:
+    def render_user_instructions(self, directory: str | None = None) -> str:
         instructions = "\n\n".join(
             part for part in (self.project_guidelines, self.conditional_rules)
             if part.strip()
         )
-        return (
-            "# Project instructions\n<INSTRUCTIONS>\n"
-            "The instruction content below has already been loaded by MiniCode for the listed sources and scopes. "
-            "Use it directly; reread its files only when the task requires inspecting, changing, or verifying them.\n\n"
-            f"{instructions}\n</INSTRUCTIONS>"
-        ) if instructions else ""
+        scope = f" for {directory}" if directory is not None else ""
+        return f"# AGENTS.md instructions{scope}\n\n<INSTRUCTIONS>\n{instructions}\n</INSTRUCTIONS>" if instructions else ""
 
     def render_skill_instructions(self) -> str:
         return (
@@ -230,7 +227,7 @@ class PromptParts:
             return "\n\n".join(
                 s.content for s in sections
                 if s.layer == layer
-                and s.name not in {"project_guidelines", "conditional_rules", "skill_context", "memory_context"}
+                and s.name not in {"project_guidelines", "conditional_rules", "skill_context", "memory_context", "permissions"}
                 and s.content.strip()
             )
 
@@ -248,6 +245,9 @@ class PromptParts:
             ),
             memory_context="\n\n".join(
                 s.content for s in sections if s.name == "memory_context" and s.content.strip()
+            ),
+            permissions_instructions="\n\n".join(
+                s.content for s in sections if s.name == "permissions" and s.content.strip()
             ),
         )
 
