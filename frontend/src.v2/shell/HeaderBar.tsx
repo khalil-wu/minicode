@@ -44,6 +44,8 @@ import { selectWorkbenchAppMode, SidebarModeMenu } from "./SidebarLeft";
 import { SourceNavigationButton, SourceNavigationChevronLeft } from "../components/SourceNavigationButton";
 
 interface HeaderBarProps {
+  sourceWorkbench?: boolean;
+  onSourceWorkbenchOverlayChange?: (open: boolean) => void;
   nativeTitlebar?: boolean;
   leadingWidth?: number;
   showConversationTitle?: boolean;
@@ -61,6 +63,8 @@ interface HeaderBarProps {
 }
 
 export const HeaderBar = ({
+  sourceWorkbench = false,
+  onSourceWorkbenchOverlayChange,
   nativeTitlebar = false,
   leadingWidth,
   showConversationTitle,
@@ -184,6 +188,10 @@ export const HeaderBar = ({
     return () => { window.removeEventListener("navigate-back", back); window.removeEventListener("navigate-forward", forward); };
   }, []);
   const [menu, setMenu] = useState<{ key: DesktopMenuKey; x: number; y: number } | null>(null);
+  useEffect(() => {
+    onSourceWorkbenchOverlayChange?.(Boolean(menu || codeModeMenu || customizeLayoutMenu));
+    return () => onSourceWorkbenchOverlayChange?.(false);
+  }, [menu, codeModeMenu, customizeLayoutMenu, onSourceWorkbenchOverlayChange]);
   const [windowState, setWindowState] = useState<DesktopWindowState>(() => ({
     isMaximized: false,
     isFocused: document.hasFocus(),
@@ -329,7 +337,7 @@ export const HeaderBar = ({
             <SquarePen />
           </SourceHeaderIconButton>
         )}
-        {isCodeChrome && leftPanelControls === "workbench-code-explorer" && (
+        {isCodeChrome && (sourceWorkbench || leftPanelControls === "workbench-code-explorer") && (
           <button
             ref={codeModeTriggerRef}
             type="button"
@@ -363,7 +371,7 @@ export const HeaderBar = ({
             }
           }}>{label}</button>)}
         </nav>}
-        {isCodeChrome ? (
+        {isCodeChrome && !sourceWorkbench ? (
           <div className="mc-code-command-center-wrap">
             {navGroupNode}
             <button
@@ -403,7 +411,15 @@ export const HeaderBar = ({
       </div>
 
       <div className="mc-header-end">
-        {isCodeChrome && <>
+        {sourceWorkbench && rightPanelAvailable && <SourceHeaderIconButton
+          label={rightPanelOpen ? tr("关闭右侧栏") : tr("打开右侧栏")}
+          onClick={onToggleRightPanel}
+          active={rightPanelOpen}
+          ariaControls={rightPanelControls}
+          expanded={rightPanelOpen}
+          className="mc-header-right-toggle"
+        ><PanelRight /></SourceHeaderIconButton>}
+        {isCodeChrome && !sourceWorkbench && <>
         <span
           role="img"
           aria-label={connection.accessibleLabel}

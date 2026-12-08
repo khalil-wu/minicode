@@ -2228,6 +2228,75 @@ function registerIpcHandlers() {
   // Browser / CDP
   // -----------------------------------------------------------------------
 
+  ipcMain.handle("minicode:vscodeWorkbench:show", withMainSender("minicode:vscodeWorkbench:show", async (event, payload = {}) => {
+    const win = getWin(event);
+    const record = getWindowRecord(win);
+    if (record.remoteHostId) throw new Error("The source VS Code workbench is not prepared for this connected host.");
+    if (typeof payload.workspaceRoot !== "string" || payload.workspaceRoot !== "" && !path.isAbsolute(payload.workspaceRoot)) {
+      throw new TypeError("Code workspace must be an absolute directory.");
+    }
+    if (!ctx.vscodeWorkbenchHost) throw new Error("The prepared Code OSS source runtime is unavailable.");
+    // Original WorkspaceProvider accepts ew=true for an empty workbench. No
+    // workspace is read or admitted until an actual folder is supplied.
+    if (payload.workspaceRoot === "") {
+      return ctx.vscodeWorkbenchHost.show(win, { workspaceRoot: "", bounds: payload.bounds, windowKey: record.windowOwnerId });
+    }
+    // Match the existing first-file-read consumer: a previously approved root
+    // is admitted from the main-process ledger without minting new trust.
+    restoreTrustedWorkspaceRoot(payload.workspaceRoot);
+    const workspaceRoot = fs.realpathSync(assertTrustedPath(payload.workspaceRoot, "Code workspace"));
+    // Resolve symlinks before applying the existing workspace admission boundary.
+    assertTrustedPath(workspaceRoot, "Code workspace");
+    if (!fs.statSync(workspaceRoot).isDirectory()) throw new TypeError("Code workspace must be a directory.");
+    return ctx.vscodeWorkbenchHost.show(win, { workspaceRoot, bounds: payload.bounds, windowKey: record.windowOwnerId });
+  }));
+  ipcMain.handle("minicode:vscodeWorkbench:openFile", withMainSender("minicode:vscodeWorkbench:openFile", async (event, payload = {}) => {
+    const win = getWin(event);
+    if (getWindowRecord(win).remoteHostId) throw new Error("The source VS Code workbench is not prepared for this connected host.");
+    const host = ctx.vscodeWorkbenchHost;
+    if (!host) throw new Error("The prepared Code OSS source runtime is unavailable.");
+    if (!payload || typeof payload.path !== "string" || !payload.path.trim() || typeof payload.workspaceRoot !== "string") {
+      throw new TypeError("Code file intent requires a path and workspace root.");
+    }
+    for (const key of ["line", "column", "endLine", "endColumn"]) {
+      if (payload[key] !== undefined && (!Number.isSafeInteger(payload[key]) || payload[key] < 1)) {
+        throw new TypeError("Code file selection must use positive integer positions.");
+      }
+    }
+    for (const key of ["preview", "preserveFocus"]) {
+      if (payload[key] !== undefined && typeof payload[key] !== "boolean") throw new TypeError("Invalid Code file option.");
+    }
+    const state = host.getState(win);
+    const requestedRoot = payload.workspaceRoot === "" ? "" : fs.realpathSync(assertTrustedPath(payload.workspaceRoot, "Code workspace"));
+    if (state.status !== "ready" || !state.visible || state.workspaceRoot !== requestedRoot) {
+      throw new Error("The Code file intent no longer belongs to the visible workspace.");
+    }
+    if (!requestedRoot && !path.isAbsolute(payload.path)) throw new TypeError("Code file path must be absolute without a workspace.");
+    const candidate = path.isAbsolute(payload.path) ? payload.path : path.join(requestedRoot, payload.path);
+    const filePath = fs.realpathSync(assertTrustedPath(candidate, "Code file"));
+    assertTrustedPath(filePath, "Code file");
+    if (!fs.statSync(filePath).isFile()) throw new TypeError("Code file intent must identify a file.");
+    // Pass only the original editor's file/selection options. The source
+    // embedder command and its editorService remain the actual consumer.
+    return host.openFile(win, { workspaceRoot: requestedRoot, path: filePath,
+      ...Object.fromEntries(["line", "column", "endLine", "endColumn", "preview", "preserveFocus"]
+        .filter(key => payload[key] !== undefined).map(key => [key, payload[key]])) });
+  }));
+  for (const action of ["hide", "resize", "getState", "setInputSurface"]) {
+    const channel = `minicode:vscodeWorkbench:${action}`;
+    ipcMain.handle(channel, withMainSender(channel, (event, bounds) => {
+      const win = getWin(event);
+      if (!ctx.vscodeWorkbenchHost) throw new Error("The prepared Code OSS source runtime is unavailable.");
+      if (action === "hide") ctx.vscodeWorkbenchHost.hide(win);
+      if (action === "resize") ctx.vscodeWorkbenchHost.resize(win, bounds);
+      if (action === "setInputSurface") {
+        if (bounds !== "chat" && bounds !== "workbench") throw new TypeError("Invalid Code input surface.");
+        ctx.vscodeWorkbenchHost.setInputSurface(win, bounds);
+      }
+      return ctx.vscodeWorkbenchHost.getState(win);
+    }));
+  }
+
   ipcMain.handle("minicode:browser:discover", withMainSender("minicode:browser:discover", async (_event, endpoint) => {
     return typeof discoverChromeCdp === "function" ? discoverChromeCdp(endpoint) : { status: "error" };
   }));

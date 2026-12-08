@@ -1,0 +1,66 @@
+import { useLayoutEffect, useRef, useState } from "react";
+
+type SashEvent = { startX: number; currentX: number };
+type Disposable = { dispose(): void };
+type SourceSash = Disposable & {
+  layout(): void;
+  onDidStart(listener: (event: SashEvent) => void): Disposable;
+  onDidChange(listener: (event: SashEvent) => void): Disposable;
+  onDidEnd(listener: () => void): Disposable;
+  onDidReset(listener: () => void): Disposable;
+};
+
+/** The original pinned source Sash owns pointer, hover and reset behavior.
+ * This adapter only converts its change event to the outer chat pane width.
+ * See NOTICE.source-vscode-workbench. */
+export function NativeVSCodeWorkbenchSash({ width, onResize, onReset }: {
+  width: number; onResize: (width: number) => void; onReset: () => void;
+}) {
+  const container = useRef<HTMLDivElement>(null);
+  const [loadError, setLoadError] = useState<Error | null>(null);
+  const current = useRef({ width, onResize, onReset });
+  current.current = { width, onResize, onReset };
+  useLayoutEffect(() => {
+    let disposed = false;
+    let sash: SourceSash | undefined;
+    const subscriptions: Disposable[] = [];
+    const element = container.current!;
+    // The source Sash listens on this renderer's window. Native child views
+    // are another input surface, so retain the same sash pointer when a drag
+    // crosses their boundary instead of losing its mousemove/mouseup events.
+    const capturePointer = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof HTMLElement && target.classList.contains("monaco-sash")) target.setPointerCapture?.(event.pointerId);
+    };
+    element.addEventListener("pointerdown", capturePointer);
+    const observer = new ResizeObserver(() => sash?.layout());
+    observer.observe(element);
+    // The source runtime preparation emits this original module and its CSS.
+    // @ts-expect-error The original source build emits JavaScript without declarations.
+    void import("../../../vendor/vscode/out/vs/base/browser/ui/sash/sash.js").then(module => {
+      if (disposed) return;
+      const source: SourceSash = new module.Sash(element, {
+        getVerticalSashLeft: () => 2,
+        getVerticalSashTop: () => 0,
+        getVerticalSashHeight: () => element.clientHeight,
+      }, { orientation: 0, size: 4 });
+      sash = source;
+      let startWidth = current.current.width;
+      subscriptions.push(source.onDidStart(() => { startWidth = current.current.width; }));
+      subscriptions.push(source.onDidChange(event => current.current.onResize(startWidth + event.startX - event.currentX)));
+      subscriptions.push(source.onDidReset(() => current.current.onReset()));
+      source.layout();
+    }).catch(error => {
+      if (!disposed) setLoadError(error instanceof Error ? error : new Error("The original Code workbench sash could not be loaded.", { cause: error }));
+    });
+    return () => {
+      disposed = true;
+      observer.disconnect();
+      element.removeEventListener("pointerdown", capturePointer);
+      subscriptions.forEach(subscription => subscription.dispose());
+      sash?.dispose();
+    };
+  }, []);
+  if (loadError) throw loadError;
+  return <div ref={container} className="mc-native-vscode-chat-sash" aria-hidden="true" />;
+}

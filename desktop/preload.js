@@ -169,6 +169,7 @@ const currentRuntimeSnapshot = {
   windowOwnerId: mainRuntimeConfig?.windowOwnerId || readRuntimeArgument("--minicode-window-owner-id="),
   windowInstanceId: mainRuntimeConfig?.windowInstanceId || readRuntimeArgument("--minicode-window-instance-id="),
   windowBindingToken: mainRuntimeConfig?.windowBindingToken || "",
+  vscodeWorkbench: mainRuntimeConfig?.vscodeWorkbench,
 };
 const runtimeUpdatedListeners = new Set();
 const updateActivityRendererInstanceId = globalThis.crypto?.randomUUID?.()
@@ -854,6 +855,14 @@ const runtimeConfig = {
       navigate: (endpoint, targetId, url) => ipcRenderer.invoke("minicode:browser:navigate", endpoint, targetId, url),
       click: (endpoint, targetId, selector) => ipcRenderer.invoke("minicode:browser:click", endpoint, targetId, selector),
       type: (endpoint, targetId, selector, text) => ipcRenderer.invoke("minicode:browser:type", endpoint, targetId, selector, text),
+    },
+    vscodeWorkbench: {
+      show: payload => ipcRenderer.invoke("minicode:vscodeWorkbench:show", payload),
+      openFile: payload => ipcRenderer.invoke("minicode:vscodeWorkbench:openFile", payload),
+      hide: () => ipcRenderer.invoke("minicode:vscodeWorkbench:hide"),
+      resize: bounds => ipcRenderer.invoke("minicode:vscodeWorkbench:resize", bounds),
+      getState: () => ipcRenderer.invoke("minicode:vscodeWorkbench:getState"),
+      setInputSurface: surface => ipcRenderer.invoke("minicode:vscodeWorkbench:setInputSurface", surface),
     },
     embeddedBrowser: {
       fileUrl: path => ipcRenderer.invoke("minicode:embeddedBrowser:fileUrl", path),

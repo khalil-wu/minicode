@@ -1,4 +1,4 @@
-const { app, BrowserWindow, clipboard, contentTracing, crashReporter, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, protocol, safeStorage, screen, session, shell, systemPreferences, Tray, webContents } = require("electron");
+const { app, BrowserWindow, WebContentsView, clipboard, contentTracing, crashReporter, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, protocol, safeStorage, screen, session, shell, systemPreferences, Tray, webContents } = require("electron");
 const fs = require("node:fs");
 const crypto = require("node:crypto");
 const path = require("node:path");
@@ -38,6 +38,8 @@ const security = require("./security");
 const backendSidecar = require("./backend-sidecar");
 const cdpBridge = require("./cdp-bridge");
 const embeddedBrowserManager = require("./embedded-browser-manager");
+const { createVSCodeWorkbenchHost } = require("./vscode-workbench-host");
+const { resolveVSCodeWorkbenchRuntime } = require("./vscode-workbench-runtime");
 const { ChromiumBrowserService } = require("./chromium-browser-service");
 const { createNativeBrowserProxy } = require("./native-browser-proxy");
 const embeddedBrowserBridge = require("./embedded-browser-bridge");
@@ -345,6 +347,16 @@ crashReporting.init({ crashReporter, app, logger: appendDesktopLog });
 function getAppRoot() {
   return app.isPackaged ? process.resourcesPath : path.resolve(__dirname, "..");
 }
+
+let preparedVSCodeWorkbenchRuntime = null;
+function getVSCodeWorkbenchRuntime() {
+  if (!preparedVSCodeWorkbenchRuntime) {
+    preparedVSCodeWorkbenchRuntime = resolveVSCodeWorkbenchRuntime({ appRoot: getAppRoot(), packaged: app.isPackaged });
+  }
+  return preparedVSCodeWorkbenchRuntime;
+}
+const vscodeWorkbenchHost = createVSCodeWorkbenchHost({ WebContentsView,
+  getRuntime: getVSCodeWorkbenchRuntime, getStateRoot: () => app.getPath("userData"), log: appendDesktopLog });
 
 const chromiumBrowserService = new ChromiumBrowserService({
   registryPath: path.join(getAppRoot(), "backend", "plugins", "bundled", "chrome", "scripts", "extension-ids.json"),
@@ -760,7 +772,8 @@ function getBackendRuntimeConfig() {
 
 function getWindowRuntimeConfig(window) {
   const record = windowManager.getWindowRecord(window) || windowManager.getAuxiliaryWindowRecord(window);
-  return { ...(record.remoteHostId ? record.runtime : getBackendRuntimeConfig()), windowOwnerId: record.windowOwnerId, windowInstanceId: record.windowInstanceId, windowBindingToken: record.windowBindingToken };
+  return { ...(record.remoteHostId ? record.runtime : getBackendRuntimeConfig()), windowOwnerId: record.windowOwnerId, windowInstanceId: record.windowInstanceId, windowBindingToken: record.windowBindingToken,
+    vscodeWorkbench: { available: !record.remoteHostId && !!getVSCodeWorkbenchRuntime() } };
 }
 
 const windowCleanupTasks = new Map();
@@ -1015,6 +1028,22 @@ function acknowledgeDeepLink(id, win) {
 
 function sendWorkbenchMenuEvent(channel, win = windowManager.getFocusedMainWindow(), payload) {
   if (!win || win.isDestroyed()) return false;
+  const sourceContents = vscodeWorkbenchHost.getActiveWebContents(win);
+  const sourceKey = {
+    "minicode:menu:undo-app-action": ["Z", false],
+    "minicode:menu:redo-app-action": process.platform === "darwin" ? ["Z", true] : ["Y", false],
+    "minicode:menu:find-in-thread": ["F", false],
+    "minicode:menu:close-tab": ["W", false],
+    "minicode:menu:settings": [",", false],
+    "minicode:menu:toggle-sidebar": ["B", false],
+    "minicode:menu:toggle-bottom-panel": ["J", false],
+  }[channel];
+  if (sourceContents && sourceKey && vscodeWorkbenchHost.getInputSurface(win) === "workbench") {
+    sourceContents.focus();
+    const modifiers = [process.platform === "darwin" ? "meta" : "control", ...(sourceKey[1] ? ["shift"] : [])];
+    for (const type of ["keyDown", "keyUp"]) sourceContents.sendInputEvent({ type, keyCode: sourceKey[0], modifiers });
+    return true;
+  }
   if (payload === undefined) win.webContents.send(channel);
   else win.webContents.send(channel, payload);
   windowManager.focusMainWindow(win);
@@ -2182,6 +2211,7 @@ windowManager.init({
     });
   },
   onMainWindowClosed: (_mainWindow, record) => {
+    void vscodeWorkbenchHost.dispose(_mainWindow);
     hideTabDragPreview();
     windowManager.closePresentationSlideshowsForOwner?.(_mainWindow);
     if (typeof codexAppPipe !== "undefined" && typeof codexAppPipe?.cancelRelaysForWindow === "function") {
@@ -2385,6 +2415,7 @@ async function writeLocalHistoryCompressionFeature(enabled) {
 }
 
 ipcHandlers.init({
+  vscodeWorkbenchHost,
   getAccessInputs: () => desktopAccessInputs?.inputs ?? null,
   getThreadReadState: () => desktopThreadReadState,
   appshots,
@@ -2454,9 +2485,11 @@ ipcHandlers.init({
     conversationId: payload?.conversationId || null,
     dispatchToMain: (targetWin, target) => dispatchDeepLink(target, targetWin),
   }),
-  popupApplicationMenu: (key, window) => {
+  popupApplicationMenu: async (key, window) => {
     buildApplicationMenu(window);
-    return popupApplicationMenu(Menu.getApplicationMenu(), key, window);
+    await popupApplicationMenu(Menu.getApplicationMenu(), key, window);
+    if (vscodeWorkbenchHost.getInputSurface(window) === "workbench") vscodeWorkbenchHost.focus(window);
+    else if (!window.isDestroyed()) window.webContents.focus();
   },
   setApplicationMenuState,
   executeApplicationMenuAction,
@@ -2783,6 +2816,9 @@ async function drainDesktopResources() {
     const pending = Array.from(windowCleanupTasks, ([record, task]) =>
       desktopCleanupFailed && record.cleanupError ? releaseWindowResources(record, true) : task);
     await Promise.all(pending);
+    // Closed windows have already left windowManager, while their original
+    // workbench process groups can still be draining. Await the host's owners.
+    await vscodeWorkbenchHost.disposeAll();
     await ptyManager.killAllSessions();
     petManager?.dispose();
     petManager = null;

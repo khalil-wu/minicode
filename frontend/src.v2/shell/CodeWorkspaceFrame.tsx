@@ -1,0 +1,141 @@
+import { type RefObject, useLayoutEffect, useRef, useState } from "react";
+import { useAppStore } from "../stores";
+import { desktop } from "../desktop/runtime";
+import { isMacDesktop } from "../desktop/platform";
+import { HeaderBar } from "./HeaderBar";
+import { NativeVSCodeWorkbench } from "./NativeVSCodeWorkbench";
+import { NativeVSCodeWorkbenchSash } from "./NativeVSCodeWorkbenchSash";
+import { ChatPane } from "../chat/ChatPane";
+import { OrdinaryVisualizationProvider } from "../chat/visualizations/OrdinaryVisualizationSurface";
+import { PanelVisibilityContext } from "./panelVisibility";
+import { SafeBoundary } from "./ChunkErrorBoundary";
+import { ChatErrorFallback } from "../components/ChatErrorFallback";
+import { useSpotlightStore } from "../overlays/spotlight-store";
+
+const noPanelToggle = () => {};
+
+// Reuse BrowserPanel's renderer-overlay geometry and observer lifecycle. A
+// WebContentsView sits above HTML z-index, including DialogService's body root.
+const rendererOverlays = '[role="menu"], [role="listbox"], [role="dialog"], .toast-container, .mc-browser-diagnostic-page, .mc-browser-zoom-banner, .mc-browser-download-peek, .mc-browser-cua-pip-popover';
+
+function useSourceWorkbenchOcclusion(split: RefObject<HTMLDivElement>) {
+  const [occluded, setOccluded] = useState(false);
+  useLayoutEffect(() => {
+    const surface = split.current?.querySelector<HTMLElement>('[data-source-workbench="vscode"]');
+    if (!surface) return;
+    const overlays = new Set<HTMLElement>();
+    const sync = () => {
+      const frame = surface.getBoundingClientRect();
+      const obscured = frame.width > 0 && frame.height > 0 && [...overlays].some(overlay => {
+        if (!overlay.isConnected || overlay.contains(surface) || overlay.closest('[hidden], [aria-hidden="true"]')) return false;
+        const bounds = overlay.getBoundingClientRect();
+        const style = getComputedStyle(overlay);
+        return bounds.width > 0 && bounds.height > 0 && style.visibility !== "hidden" && style.display !== "none"
+          && (overlay.getAttribute("aria-modal") === "true"
+            || (bounds.left < frame.right && bounds.right > frame.left && bounds.top < frame.bottom && bounds.bottom > frame.top));
+      });
+      setOccluded(current => current === obscured ? current : obscured);
+    };
+    const resize = new ResizeObserver(sync);
+    resize.observe(surface);
+    const track = (node: Node, added: boolean) => {
+      if (!(node instanceof HTMLElement)) return false;
+      const matches = [...node.querySelectorAll<HTMLElement>(rendererOverlays)];
+      if (node.matches(rendererOverlays)) matches.push(node);
+      for (const overlay of matches) {
+        if (added) { overlays.add(overlay); resize.observe(overlay); }
+        else { overlays.delete(overlay); resize.unobserve(overlay); }
+      }
+      return matches.length > 0;
+    };
+    track(document.body, true);
+    const mutations = new MutationObserver(records => {
+      let changed = false;
+      for (const record of records) {
+        if (record.type === "attributes" && record.target instanceof HTMLElement) {
+          const target = record.target;
+          if (target.matches(rendererOverlays) && !overlays.has(target)) {
+            overlays.add(target); resize.observe(target); changed = true;
+          } else if (overlays.has(target) && !target.matches(rendererOverlays)) {
+            overlays.delete(target); resize.unobserve(target); changed = true;
+          }
+          if ([...overlays].some(overlay => target === overlay || target.contains(overlay))) changed = true;
+        }
+        for (const node of record.addedNodes) changed = track(node, true) || changed;
+        for (const node of record.removedNodes) changed = track(node, false) || changed;
+      }
+      if (changed) sync();
+    });
+    // Text mutations do not scan the document or change native visibility.
+    mutations.observe(document.body, { childList: true, subtree: true, attributes: true,
+      attributeFilter: ["role", "aria-modal", "aria-hidden", "hidden", "style", "class"] });
+    const settle = (event: Event) => {
+      const target = event.target;
+      if (target instanceof HTMLElement && (target.contains(surface)
+        || [...overlays].some(overlay => target === overlay || target.contains(overlay) || overlay.contains(target)))) sync();
+    };
+    window.addEventListener("resize", sync);
+    document.addEventListener("scroll", sync, true);
+    document.addEventListener("animationend", settle, true);
+    document.addEventListener("transitionend", settle, true);
+    sync();
+    return () => {
+      mutations.disconnect(); resize.disconnect(); overlays.clear();
+      window.removeEventListener("resize", sync);
+      document.removeEventListener("scroll", sync, true);
+      document.removeEventListener("animationend", settle, true);
+      document.removeEventListener("transitionend", settle, true);
+    };
+  }, [split]);
+  return occluded;
+}
+
+/** App-level mode/window chrome surrounds the complete source Code workbench.
+ * The existing mode menu remains the return route to MiniCode. */
+export function CodeWorkspaceFrame() {
+  const workspaceRoot = useAppStore(state => state.workingDirectory);
+  const spotlightOpen = useSpotlightStore(state => state.open);
+  const overlayOpen = useAppStore(state => state.commandPaletteOpen || state.quickOpenVisible
+    || state.shortcutsHelpOpen || state.liveArtifactsOpen || state.taskRunnerOpen || state.testExplorerOpen || state.pullRequestsOpen);
+  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(true);
+  const [chatWidth, setChatWidth] = useState(() => Math.min(300, window.innerWidth / 4));
+  const chatRegion = useRef<HTMLElement>(null);
+  const split = useRef<HTMLDivElement>(null);
+  const occluded = useSourceWorkbenchOcclusion(split);
+  const shellVisible = !headerMenuOpen && !overlayOpen && !spotlightOpen;
+  const sourceVisible = shellVisible && !occluded;
+  // An overlapping chat menu must keep its own consumer active while the
+  // native view yields; making chat inactive would dismiss that same menu.
+  const chatVisible = chatOpen && shellVisible;
+  useLayoutEffect(() => { if (chatRegion.current) chatRegion.current.inert = !chatVisible; }, [chatVisible]);
+  const markChatInput = () => { void desktop()?.vscodeWorkbench?.setInputSurface("chat").catch(() => {}); };
+  const resizeChat = (width: number) => {
+    // Original AuxiliaryBarPart permits 170px; leave the source editor's
+    // original 220px minimum and the original 48px activity bar visible.
+    const available = split.current?.clientWidth ?? window.innerWidth;
+    setChatWidth(Math.max(170, Math.min(width, Math.max(170, available - 268))));
+  };
+  return <OrdinaryVisualizationProvider active={chatVisible}>
+  <div className="mc-desktop-shell mc-native-vscode-frame" data-app-mode="code" data-workbench="source-code"
+    data-native-titlebar={isMacDesktop() || undefined}>
+    <HeaderBar sourceWorkbench nativeTitlebar={isMacDesktop()} showConversationTitle={false}
+      leftPanelControls="workbench-code-explorer" leftPanelAvailable={false} leftPanelOpen={false}
+      rightPanelControls="workbench-main-chat" rightPanelAvailable rightPanelOpen={chatOpen}
+      onToggleLeftPanel={noPanelToggle} onToggleRightPanel={() => setChatOpen(open => !open)}
+      onSourceWorkbenchOverlayChange={setHeaderMenuOpen} />
+    <div ref={split} className="mc-native-vscode-split workbench-stage">
+      <NativeVSCodeWorkbench workspaceRoot={workspaceRoot} visible={sourceVisible} />
+      {chatOpen && <NativeVSCodeWorkbenchSash width={chatWidth} onResize={resizeChat}
+        onReset={() => resizeChat(Math.min(300, (split.current?.clientWidth ?? window.innerWidth) / 4))} />}
+      <aside ref={chatRegion} id="workbench-main-chat" className="mc-native-vscode-chat" data-source-code-chat="true" aria-label="MiniCode"
+        aria-hidden={!chatVisible || undefined} hidden={!chatOpen} style={{ width: chatWidth }}
+        onPointerDown={markChatInput} onFocusCapture={markChatInput}>
+        <PanelVisibilityContext.Provider value={chatVisible}>
+          <SafeBoundary fallback={<ChatErrorFallback />}><ChatPane active={chatVisible} /></SafeBoundary>
+        </PanelVisibilityContext.Provider>
+      </aside>
+    </div>
+  </div>
+  </OrdinaryVisualizationProvider>;
+}

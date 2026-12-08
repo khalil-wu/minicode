@@ -381,6 +381,27 @@ describe("useDesktopEvents open actions", () => {
     }
   });
 
+  it("keeps native Find in the source Code chat while the preserved legacy editor slot is focused", () => {
+    const chat = vi.fn(), editor = vi.fn(), chatNext = vi.fn();
+    useAppStore.setState({ appMode: "code", panelSlots: [{ id: "editor", kind: "editor", label: "Editor", focused: true }] });
+    window.addEventListener("chat:request-search", chat);
+    window.addEventListener("chat:find-next", chatNext);
+    window.addEventListener("editor:find", editor);
+    try {
+      const view = render(<><Harness /><aside data-source-code-chat="true"><textarea data-testid="source-chat-input" /></aside></>);
+      act(() => view.getByTestId("source-chat-input").focus());
+      fireEvent(window, new Event("find-in-thread"));
+      fireEvent(window, new Event("find-next-in-thread"));
+      expect(chat).toHaveBeenCalledTimes(1);
+      expect(chatNext).toHaveBeenCalledTimes(1);
+      expect(editor).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("chat:request-search", chat);
+      window.removeEventListener("chat:find-next", chatNext);
+      window.removeEventListener("editor:find", editor);
+    }
+  });
+
   it("opens the existing command, file and shortcut surfaces and navigates real non-archived chats", () => {
     const switchChat = vi.fn(async () => {});
     useAppStore.setState({ requestConversationSwitch: switchChat, conversations: [

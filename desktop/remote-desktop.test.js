@@ -448,6 +448,7 @@ for (const transport of ["connected", "closed"]) {
       embeddedBrowserBridge: { releaseWindow() {}, async stop() { events.push("bridge-stopped"); } },
       embeddedBrowserManager: { releaseWindow() {}, disposeAll() {} },
       ptyManager: { async killAllSessions() { events.push("local-terminals-stopped"); } },
+      vscodeWorkbenchHost: { async disposeAll() { events.push("source-workbenches-stopped"); } },
       backendSidecar: { async stopBackendSidecar() { events.push("backend-stopped"); }, getBackendProcess: () => null },
     };
     vm.runInNewContext(`${releaseCode}\n${drainCode}\nmodule.exports={releaseWindowResources,drainDesktopResources,windowCleanupTasks};`, context);
@@ -464,6 +465,7 @@ for (const transport of ["connected", "closed"]) {
     assert.equal(events.filter(event => event === "task-presence-stopped").length, 1);
     assert.equal(requests.length, 2, "the first failed shutdown does not retry");
     assert.equal(events.includes("backend-stopped"), false);
+    assert.equal(events.includes("source-workbenches-stopped"), false, "the first failed remote cleanup retains source owners");
     assert.equal(lifecycle.windowCleanupTasks.size, 1);
     if (transport === "closed") await host.close();
     const draining = outcome(lifecycle.drainDesktopResources());
@@ -484,6 +486,7 @@ for (const transport of ["connected", "closed"]) {
     assert.equal(lifecycle.windowCleanupTasks.size, 0);
     assert.equal(host.closed, true);
     assert.equal(events.includes("backend-stopped"), true);
+    assert.ok(events.indexOf("source-workbenches-stopped") < events.indexOf("backend-stopped"));
     assert.ok(logs.some(message => message.includes("cleanup failed") && message.includes("actual release rejected")), "the first actual failure remains in the desktop log");
     if (transport === "connected") {
       assert.equal(requests.length, 4);

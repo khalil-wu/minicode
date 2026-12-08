@@ -45,6 +45,7 @@ test("actual main drain retains a failed closed-window operation and retries it 
     windowManager: { clearWindowStateSaveTimer() {}, persistWindowState() {} },
     embeddedBrowserBridge: { releaseWindow() {}, async stop() { events.push("bridge-stopped"); } },
     embeddedBrowserManager: { releaseWindow() {}, disposeAll() {} },
+    vscodeWorkbenchHost: { async disposeAll() { events.push("source-workbenches-exited"); } },
     ptyManager: { async releaseWindow() { attempts++; if (attempts === 1) throw new Error("terminal has not reported exit"); events.push("window-pty-exited"); },
       async killAllSessions() { events.push("all-pty-exited"); } },
     async releaseEditorWindow() { events.push("editor-released"); },
@@ -58,11 +59,13 @@ test("actual main drain retains a failed closed-window operation and retries it 
   await assert.rejects(lifecycle.drainDesktopResources(), /has not reported exit/);
   assert.equal(events.filter(event => event === "popout-stopped").length, 1, "Popout shortcuts stop before a failed owned release aborts the drain");
   assert.equal(events.includes("backend-exited"), false);
+  assert.equal(events.includes("source-workbenches-exited"), false, "failed owned release retains the source workbenches until explicit retry");
   await lifecycle.drainDesktopResources();
   assert.equal(events.filter(event => event === "popout-stopped").length, 2, "the explicit retry also disposes Popout ownership");
   assert.equal(attempts, 2);
   assert.equal(lifecycle.windowCleanupTasks.size, 0);
   assert.ok(events.indexOf("window-pty-exited") < events.indexOf("backend-exited"));
+  assert.ok(events.indexOf("source-workbenches-exited") < events.indexOf("backend-exited"));
   assert.ok(events.indexOf("dictation-stopped") < events.indexOf("backend-exited"));
   assert.ok(events.indexOf("mini-disposed") < events.indexOf("appshots-disposed"));
   assert.ok(events.indexOf("task-presence-stopped") < events.indexOf("backend-exited"));

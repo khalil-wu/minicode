@@ -1108,6 +1108,33 @@ export interface RuntimeConfigSnapshot {
   windowOwnerId?: string;
   windowInstanceId?: string;
   windowBindingToken?: string;
+  vscodeWorkbench?: { available: boolean };
+}
+
+export interface VSCodeWorkbenchBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface VSCodeWorkbenchState {
+  workspaceRoot: string | null;
+  status: "idle" | "starting" | "ready" | "failed" | "closed";
+  visible: boolean;
+  serverPid: number | null;
+  reused: boolean;
+}
+
+export interface VSCodeWorkbenchFileIntent {
+  workspaceRoot: string;
+  path: string;
+  line?: number;
+  column?: number;
+  endLine?: number;
+  endColumn?: number;
+  preview?: boolean;
+  preserveFocus?: boolean;
 }
 
 export interface BrowserBookmark {
@@ -1426,6 +1453,14 @@ export type InitialSettingsTarget =
 export interface MiniCodeDesktop {
   getRuntimeConfig?(): RuntimeConfigSnapshot | null;
   onRuntimeUpdated?(callback: (snapshot: RuntimeConfigSnapshot) => void): (() => void) | void;
+  vscodeWorkbench?: {
+    show(payload: { workspaceRoot: string; bounds: VSCodeWorkbenchBounds }): Promise<VSCodeWorkbenchState>;
+    openFile(payload: VSCodeWorkbenchFileIntent): Promise<VSCodeWorkbenchState>;
+    hide(): Promise<VSCodeWorkbenchState>;
+    resize(bounds: VSCodeWorkbenchBounds): Promise<VSCodeWorkbenchState>;
+    getState(): Promise<VSCodeWorkbenchState>;
+    setInputSurface(surface: "chat" | "workbench"): Promise<VSCodeWorkbenchState>;
+  };
   quickChat?: {
     open(): Promise<boolean>;
     toggle?(): Promise<{ state: string; visible: boolean; focused: boolean; restoredExternalFocus?: boolean }>;
@@ -2043,6 +2078,7 @@ declare global {
       windowOwnerId?: string;
       windowInstanceId?: string;
       windowBindingToken?: string;
+      vscodeWorkbench?: { available: boolean };
       initialNavigation?: { conversationId: string | null; popout?: boolean; detached?: boolean; detachedKind?: string; workspaceRoot?: string; restoreLastConversation?: boolean;
         settingsTarget?: InitialSettingsTarget } | null;
       apiBaseUrl?: string;
@@ -2068,6 +2104,7 @@ export const runtime = () => {
     ...(typeof live.windowOwnerId === "string" ? { windowOwnerId: live.windowOwnerId } : {}),
     ...(typeof live.windowInstanceId === "string" ? { windowInstanceId: live.windowInstanceId } : {}),
     ...(typeof live.windowBindingToken === "string" ? { windowBindingToken: live.windowBindingToken } : {}),
+    ...(live.vscodeWorkbench ? { vscodeWorkbench: live.vscodeWorkbench } : {}),
     ...(live.remoteHost !== undefined ? { remoteHost: live.remoteHost ?? undefined } : {}),
   };
 };

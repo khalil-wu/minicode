@@ -1,0 +1,62 @@
+MiniCode embeds the complete Microsoft VS Code / Code OSS source workbench from
+https://github.com/microsoft/vscode at fd90a6deb021003d28f232fd2199a70348aa3d28
+(1.149.0), retained as the vendor/vscode submodule. Original source copyright,
+MIT License.txt, ThirdPartyNotices.txt and per-file declarations remain intact.
+
+Original workbench entry and real service chain:
+src/server-main.ts -> src/vs/server/node/server.main.ts ->
+src/vs/server/node/webClientServer.ts ->
+src/vs/code/browser/workbench/workbench.ts -> create() in
+src/vs/workbench/browser/web.api.ts. The original remote extension management,
+gallery service, extension-host connection and Node extension host are retained.
+See src/vs/server/node/remoteExtensionHostAgentServer.ts,
+src/vs/server/node/extensionHostConnection.ts, src/vs/workbench/api/node/extensionHostProcess.ts,
+src/vs/platform/extensionManagement/common/extensionGalleryService.ts and
+src/vs/workbench/services/extensionManagement/common/extensionManagementService.ts.
+
+vscode-workbench-host.js is MiniCode's Electron ownership/lifetime adapter. It
+does not implement an editor, extension catalog, extension manager or extension
+host. Host tests exercise a loopback process fixture; those tests alone do not
+validate the original workbench, pixel parity or complete desktop capabilities.
+
+scripts/prepare-vscode-workbench.js runs original frozen pnpm install, client
+build-fast and gulp transpile-extensions, compile-extension-media and node tasks.
+build/lib/node.ts and build/gulpfile.reh.ts supply the server Node path and the
+original verified download. Runtime receipt and application profiles stay local.
+
+patches/vscode-web-configuration-defaults.patch uses the original public
+IWorkbenchConstructionOptions.configurationDefaults field to default
+workbench.secondarySideBar.defaultVisibility to hidden in webClientServer.ts.
+The original web.api.ts configuration service resolves it; user configuration
+and source layout storage retain precedence. Preparation verifies original and
+patch SHA-256 identities, restores its known source edit in finally, and refuses
+to overwrite pre-existing or concurrent source changes. Runtime validates the
+configuration patch and compiled WebClientServer identities in its receipt.
+
+The source contents and server process lifetime have separate owners. The host
+retains the captured contents after Electron releases the WebContentsView
+property, then stops the complete dedicated server/extension/PTY process group.
+It waits for process-group disappearance after SIGKILL and retains profiles on
+failure. Source view focus, chat input IPC and main native menu routing share
+the host input-surface owner; geometry updates do not steal chat focus.
+
+Empty-window sessions omit --default-folder and use the original WorkspaceProvider
+ew query in src/vs/code/browser/workbench/workbench.ts. File intents reuse the
+original public commands facade from src/vs/workbench/browser/web.factory.ts;
+_workbench.open in src/vs/workbench/browser/parts/editor/editorCommands.ts receives
+the original vscode-remote URI and source text-editor options and calls the
+original editorService. No page reload or parallel editor service is introduced.
+The parent IPC admits canonical trusted files and fixed selection/preview/focus
+fields; hidden, switched and closed native owners reject late results.
+
+vscode-workbench-gallery.json contains only the extensionsGallery product field
+read from /Applications/Visual Studio Code.app/Contents/Resources/app/product.json
+at the same installed commit, through the original development product.overrides.json
+consumer in webClientServer.ts. No installed application's files or windows are
+modified. Original gallery and extension payload terms remain applicable.
+
+Known boundary: the source browser/server embedder differs from the original
+native desktop embedder. Connected-host integration, desktop-only services and
+all-page/extension/pixel acceptance remain open until independently exercised.
+Missing vsda resources are preserved as evidence; the original AbstractSignService
+fallback is retained without replacement signature code or synthetic resources.

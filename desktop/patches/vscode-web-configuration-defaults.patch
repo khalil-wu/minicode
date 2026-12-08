@@ -1,0 +1,15 @@
+diff --git a/src/vs/server/node/webClientServer.ts b/src/vs/server/node/webClientServer.ts
+index d7e01303c1d..002327c9580 100644
+--- a/src/vs/server/node/webClientServer.ts
++++ b/src/vs/server/node/webClientServer.ts
+@@ -437,6 +437,10 @@ export class WebClientServer {
+ 		}
+ 
+ 		const workbenchWebConfiguration = {
++			// MiniCode embeds its existing conversation beside the source workbench.
++			// Use the public construction defaults; explicit user settings and saved
++			// source layout still take precedence in WorkbenchLayoutStateModel.
++			configurationDefaults: { 'workbench.secondarySideBar.defaultVisibility': 'hidden' },
+ 			remoteAuthority,
+ 			serverBasePath: basePath,
+ 			_wrapWebWorkerExtHostInIframe,

@@ -238,7 +238,7 @@ export const useDesktopEvents = () => {
       }
       if (isTopLevelModalOpen(store) || isModalTarget(document.activeElement)) return;
       const editor = store.appMode === "code" && store.panelSlots.find(slot => slot.focused)?.kind === "editor"
-        && !document.activeElement?.closest(".mc-sidebar-right");
+        && !document.activeElement?.closest('.mc-sidebar-right, [data-source-code-chat="true"]');
       window.dispatchEvent(new Event(editor ? `editor:${action}` : action === "find" ? "chat:request-search" : `chat:${action}`));
     };
     const handlers: Record<string, (event: Event) => void> = {

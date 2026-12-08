@@ -1,0 +1,83 @@
+MiniCode Code mode embeds the original, complete Code OSS workbench from the
+Microsoft Visual Studio Code repository pinned at
+fd90a6deb021003d28f232fd2199a70348aa3d28 in vendor/vscode.
+Original files retain their Microsoft copyright headers and MIT license;
+see vendor/vscode/License.txt. No installed application files are modified.
+
+The source chain starts at src/server-main.ts and
+src/vs/server/node/server.main.ts, creates the original remote extension-host
+agent server, and serves src/vs/server/node/webClientServer.ts's original
+workbench page. That page loads src/vs/workbench/workbench.web.main.ts and the
+original file, editor, extension-management, gallery and extension-host
+services. desktop/vscode-workbench-host.js owns the native WebContentsView
+and original server process lifetime.
+
+NativeVSCodeWorkbench.tsx adapts the mounted Code region's bounds, workspace
+root and existing file intents through the desktop vscodeWorkbench API,
+presents preparation or failure status, and hides the native view while MiniCode's existing mode
+menu or overlays need the renderer surface. hide/show retain source working
+copies and the extension host. Native editor UI is not reimplemented here.
+CodeWorkspaceFrame and the sourceWorkbench HeaderBar parameter preserve the
+existing MiniCode mode-return and app-window chrome without mounting the old
+Code MainSlots, FileTree, status bar or self-written command/layout controls.
+
+The right pane is the existing MiniCode ChatPane, useAppStore and
+OrdinaryVisualizationProvider, with the same selected conversation, draft,
+execution state and WebSocket consumers. It remains mounted when folded and
+becomes hidden/inert. Third-party AI extensions keep their original VS Code
+views and sessions. NativeVSCodeWorkbenchSash imports the original emitted
+src/vs/base/browser/ui/sash/sash.ts module and its CSS; the adapter converts
+the source events into the right pane width and retains pointer capture while
+crossing the Electron child view. Minimum/default sizes come from the original
+AuxiliaryBarPart and editor/activity-bar layout. Dragging and input focus require
+acceptance on the combined native/renderer surfaces.
+
+Chat pointer/focus events call the admitted vscodeWorkbench.setInputSurface
+IPC. The main-process host records the last input surface, source contents
+focus records the workbench, and resize never changes that owner. Native menu
+commands and overlay focus restoration use that owner to reach the current
+chat or original editor consumer instead of the retired Monaco editor chain.
+
+CodeWorkspaceFrame's native-view occlusion adapter reuses the existing
+BrowserPanel renderer-overlay selector, geometry and MutationObserver /
+ResizeObserver / scroll / transition lifecycle. This includes the separate
+body-root created by DialogService.showConfirm -> mountDialog. Visible modal
+dialogs and intersecting menus or overlays yield the native workbench; closing
+them restores the retained source session. The right ChatPane stays mounted
+and visible while its menus or dialogs are active. Combined native/renderer
+visibility and interaction still require actual owned-window acceptance.
+
+The reproducible desktop/patches/vscode-web-configuration-defaults.patch adds
+only the public IWorkbenchConstructionOptions.configurationDefaults option to
+the original webClientServer.ts page configuration, setting
+workbench.secondarySideBar.defaultVisibility to hidden. The original
+web.api.ts configuration service and layout storage remain the consumers;
+explicit source-user configuration and saved layout retain precedence.
+Preparation verifies the original/patch bytes, restores only its known patch,
+and records the emitted server identity. Original vendor source stays intact.
+
+An empty workspace uses the original WorkspaceProvider's ew query parameter
+(src/vs/code/browser/workbench/workbench.ts), omits --default-folder and opens
+the original Welcome workbench. It has its own retained source authority and
+browser partition alongside folder sessions; no replacement empty editor is
+mounted here.
+
+Existing openEditorFile producers retain the same editorOpenRequests queue.
+NativeVSCodeWorkbench is its source-mode consumer and sends only file, selection,
+preview and focus options through the admitted desktop openFile IPC. The host
+imports the original web.factory.ts commands facade in the same live native
+source page and invokes editorCommands.ts's _workbench.open command using the
+original remote authority and file URI. The original editorService opens the
+resource without a page reload. Requests are serialized and retained on failure;
+workspace/session/conversation guards keep foreign and late results from being
+consumed under a different source owner. Old editor drafts remain preserved in
+their original store until safe source working-copy migration is accepted.
+
+Before first showing the native region, current MiniCode editor tabs are
+preserved through the existing persistEditorTabs/flushEditorDrafts IndexedDB
+chain. Existing drafts, history, preferences and old consumers remain intact;
+their migration and cleanup require separate source-consumer acceptance.
+
+This integration alone does not establish complete UI, marketplace,
+extension-installation, extension-host or recovery parity. Actual source
+workbench interactions and process evidence are required before acceptance.

@@ -1,0 +1,11 @@
+/* The source workbench draws the entire native region. These rules only size
+ * its host and present unavailable/startup failures before the view is ready.
+ * See NOTICE.source-vscode-workbench. */
+.mc-native-vscode-frame { position: fixed; inset: 0; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--surface-base); }
+.mc-native-vscode-workbench { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; background: var(--surface-base); }
+.mc-native-vscode-split { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.mc-native-vscode-chat { display: flex; flex: 0 0 auto; min-width: 170px; min-height: 0; overflow: hidden; background: var(--surface-base); }
+.mc-native-vscode-chat[hidden] { display: none; }
+.mc-native-vscode-chat-sash { position: relative; flex: 0 0 4px; width: 4px; min-height: 0; --vscode-sash-hoverBorder: var(--focus-ring, #007fd4); }
+.mc-native-vscode-status { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 12px; padding: 24px; box-sizing: border-box; color: var(--text-primary); }
+.mc-native-vscode-status p { margin: 0; }

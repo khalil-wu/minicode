@@ -96,7 +96,10 @@ test("new windows own distinct instances, captured callbacks and reusable persis
   // The configured menu owns accelerators. Its production dispatch helper
   // still targets the captured owner instead of the other focused window.
   const routeSource = fs.readFileSync(path.join(__dirname, "main.js"), "utf8").match(/function sendWorkbenchMenuEvent\([\s\S]*?\n\}/)[0];
-  const route = vm.runInNewContext(`${routeSource}\nsendWorkbenchMenuEvent;`, { windowManager: manager });
+  const route = vm.runInNewContext(`${routeSource}\nsendWorkbenchMenuEvent;`, {
+    windowManager: manager, process,
+    vscodeWorkbenchHost: { getActiveWebContents: () => null },
+  });
   assert.equal(route("minicode:shortcut:terminal", primary), true);
   assert.equal(primary.sent.at(-1).channel, "minicode:shortcut:terminal");
   assert.equal(secondary.sent.length, 0);

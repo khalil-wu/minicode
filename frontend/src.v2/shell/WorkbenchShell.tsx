@@ -32,6 +32,7 @@ import { usePlanSidePanels } from "../lib/plan-side-panel";
 import { PanelVisibilityContext } from "./panelVisibility";
 import { setCodeMainChatVisible, type CodeMainChatVisibility } from "./code-main-chat";
 import { isCodeWorkbenchPage } from "./workbench-page";
+import { CodeWorkspaceFrame } from "./CodeWorkspaceFrame";
 
 const SkillsMarketplace = lazy(() => import("../overlays/SkillsMarketplace").then((m) => ({ default: m.SkillsMarketplace })));
 const ProjectsPage = lazy(() => import("./ProjectsPage").then((m) => ({ default: m.ProjectsPage })));
@@ -486,6 +487,8 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
     toggleRightPanel();
   };
 
+  if (codeWorkbenchPage) return <CodeWorkspaceFrame />;
+
   return (
     <OrdinaryVisualizationProvider active={!settingsOpen && !projectsOpen && !skillsMarketplaceOpen && !automationsOpen}>
     <div
@@ -537,7 +540,7 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
             <div className="workbench-primary" data-floating={expandedRight ? "true" : "false"} hidden={skillsMarketplaceOpen || projectsOpen} style={{ flex: 1, minWidth: 0, minHeight: 0, display: skillsMarketplaceOpen || projectsOpen ? "none" : "flex", flexDirection: "column", overflow: "hidden" }} onFocusCapture={() => { if (compact) setCompactPanel(null); }}>
               <PanelVisibilityContext.Provider value={!settingsOpen && !automationsOpen && !skillsMarketplaceOpen && !projectsOpen}>
                 <div className="workbench-content" style={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", overflow: "hidden" }}>
-                  {appMode === "chat" ? <ChatModeShell /> : <WorkbenchModeShell mode={appMode === "code" ? "code" : "cowork"}
+                  {appMode === "code" ? null : appMode === "chat" ? <ChatModeShell /> : <WorkbenchModeShell mode="cowork"
                     floating={expandedRight}
                     bottomDock={dockInsideCodeEditor ? bottomDockNode : undefined}
                     rightSidebarInline={rightSidebarInline}

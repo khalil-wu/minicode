@@ -30,6 +30,13 @@ vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => 
 
 const reconnect = vi.hoisted(() => vi.fn());
 const workspaceRenders = vi.hoisted(() => vi.fn());
+const sourceWorkbenchRenders = vi.hoisted(() => vi.fn());
+vi.mock("./NativeVSCodeWorkbench", () => ({
+  NativeVSCodeWorkbench: (props: { workspaceRoot: string; visible: boolean }) => {
+    sourceWorkbenchRenders(props);
+    return <main data-testid="source-vscode-workbench" data-visible={String(props.visible)} data-workspace={props.workspaceRoot} />;
+  },
+}));
 vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ reconnect }) }));
 
 vi.mock("../composer/useComposerPlugins", () => ({ useComposerPlugins: () => ({ plugins: [], loading: false, error: "", refresh: vi.fn() }) }));
@@ -98,8 +105,23 @@ var nativeDesktop: {
   };
 } | null = null;
 
+// Code no longer consumes MainSlots/renderer IDE controls. These fixtures
+// explicitly use the main MiniCode shell for behaviors that still belong to it.
+const useMiniCodeShell = (native = false) => {
+  useAppStore.setState({ appMode: "cowork" });
+  if (native) {
+    nativeDesktop = { platformInfo: { platform: "darwin" }, windowControls: {
+      minimize: vi.fn(), maximize: vi.fn(), close: vi.fn(),
+      getState: async () => ({ isMaximized: false, zoomFactor: 1 }), onStateChanged: () => () => {},
+    } };
+    window.__MINICODE_RUNTIME__ = { runtimeToken: "test-token", desktop: nativeDesktop } as never;
+  }
+};
+const sourceWorkbench = () => screen.getByTestId("source-vscode-workbench");
+
 describe("WorkbenchShell narrow navigation", () => {
   beforeEach(() => {
+    sourceWorkbenchRenders.mockClear();
     closeAutomations();
     runtimeState = { runtimeToken: "test-token" };
     nativeDesktop = null;
@@ -148,6 +170,7 @@ describe("WorkbenchShell narrow navigation", () => {
   });
 
   it("keeps native window controls live while Settings hides the mounted workspace and sidebar", () => {
+    useMiniCodeShell();
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
     const minimize = vi.fn();
     nativeDesktop = { platformInfo: { platform: "darwin" }, windowControls: { minimize, maximize: vi.fn(), close: vi.fn(),
@@ -179,6 +202,7 @@ describe("WorkbenchShell narrow navigation", () => {
   });
 
   it("keeps a compact sidebar instance hidden during settings and restores its drawer", () => {
+    useMiniCodeShell();
     render(<WorkbenchShell />);
     fireEvent.click(screen.getByRole("button", { name: "打开左侧栏" }));
     const sidebar = leftSidebar()!;
@@ -192,6 +216,7 @@ describe("WorkbenchShell narrow navigation", () => {
   });
 
   it("keeps the workspace out of parent capability notifications", () => {
+    useMiniCodeShell();
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
     const Parent = () => { useAppStore(state => state.runtimeCapabilities); return <WorkbenchShell />; };
     render(<Parent />);
@@ -202,10 +227,11 @@ describe("WorkbenchShell narrow navigation", () => {
   });
 
   it("uses the existing side panel as the primary workspace and releases it for composer focus", () => {
+    useMiniCodeShell();
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
     useAppStore.setState({ rightStackTab: "browser" });
     const { container } = render(<WorkbenchShell />);
-    const workspace = screen.getByText("Code workspace");
+    const workspace = screen.getByText("Chat");
     const sidebar = screen.getByTestId("right-sidebar");
     act(() => useAppStore.getState().setRightPanelExpanded(true));
     expect(container.querySelector<HTMLElement>(".workbench-primary")!.dataset.floating).toBe("true");
@@ -216,10 +242,11 @@ describe("WorkbenchShell narrow navigation", () => {
     act(() => window.dispatchEvent(new Event("composer:focus")));
     expect(useAppStore.getState().rightPanelExpanded).toBe(false);
     expect(container.querySelector<HTMLElement>(".workbench-primary")!.style.display).toBe("flex");
-    expect(screen.getByText("Code workspace")).toBe(workspace);
+    expect(screen.getByText("Chat")).toBe(workspace);
   });
 
   it("expands a narrow drawer into the workspace without retaining a modal focus trap", () => {
+    useMiniCodeShell(true);
     useAppStore.setState({ rightStackTab: "browser" });
     render(<WorkbenchShell />);
     fireEvent.click(screen.getByRole("button", { name: "打开右侧栏" }));
@@ -232,9 +259,10 @@ describe("WorkbenchShell narrow navigation", () => {
   });
 
   it("preserves the workbench and sidebars while visiting plugins and skills", async () => {
+    useMiniCodeShell();
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
     render(<WorkbenchShell />);
-    const workspace = screen.getByText("Code workspace");
+    const workspace = screen.getByText("Chat");
     const sidebar = screen.getByTestId("right-sidebar");
     act(() => useAppStore.setState({ skillsMarketplaceOpen: true }));
     await screen.findByText("Extensions page");
@@ -243,11 +271,12 @@ describe("WorkbenchShell narrow navigation", () => {
     expect(screen.getByTestId("right-sidebar")).toBe(sidebar);
     expect(sidebar.dataset.visible).toBe("false");
     act(() => useAppStore.setState({ skillsMarketplaceOpen: false }));
-    expect(screen.getByText("Code workspace")).toBe(workspace);
+    expect(screen.getByText("Chat")).toBe(workspace);
     expect(sidebar.dataset.visible).toBe("true");
   });
 
   it("opens the existing sidebars as drawers and closes them with Escape", () => {
+    useMiniCodeShell(true);
     render(<WorkbenchShell />);
 
     expect(leftSidebar()).toBeNull();
@@ -264,6 +293,7 @@ describe("WorkbenchShell narrow navigation", () => {
   });
 
   it("releases the compact drawer when review or preview context returns to the composer", () => {
+    useMiniCodeShell(true);
     useAppStore.setState({ rightStackTab: "diff" });
     render(<WorkbenchShell />);
     fireEvent.click(screen.getByRole("button", { name: "打开右侧栏" }));
@@ -288,6 +318,7 @@ describe("WorkbenchShell narrow navigation", () => {
   });
 
   it("keeps the wide review visible when context is added to the composer", () => {
+    useMiniCodeShell();
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1600 });
     useAppStore.setState({ rightStackTab: "diff" });
     render(<WorkbenchShell />);
@@ -298,24 +329,20 @@ describe("WorkbenchShell narrow navigation", () => {
     expect(useAppStore.getState()).toMatchObject({ rightPanelOpen: true, rightStackTab: "diff" });
   });
 
-  it("uses semantic header icons and keeps the healthy connection status icon-only", () => {
+  it("uses the existing mode icon while the source workbench owns Code commands and status", () => {
     const { container } = render(<WorkbenchShell />);
-
-    const commandCenter = screen.getByRole("button", { name: /^命令面板/ });
-    expect(commandCenter.querySelector("svg[data-source-icon^='magnifying-glass']")).toBeTruthy();
-    expect(within(screen.getByRole("banner")).queryByRole("button", { name: /^设置/ })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "打开左侧栏" }));
-    expect(screen.getByRole("button", { name: "打开个人资料菜单" })).toBeTruthy();
-    // W10FW2-06: Command Center click opens QuickOpen (matching its Mod+P badge) and healthy status renders no Wifi SVG.
-    fireEvent.click(commandCenter);
-    expect(useAppStore.getState().quickOpenVisible).toBe(true);
-    const connectedImg = screen.getByRole("img", { name: "后端已连接" });
-    expect(connectedImg.textContent).toBe("");
-    expect(connectedImg.querySelector("svg")).toBeNull();
-    expect(container.querySelector('.mc-desktop-shell > span[role="status"]')!.textContent).toBe("后端已连接");
+    const mode = screen.getByRole("button", { name: "切换工作模式" });
+    expect(mode.querySelector("svg")).toBeTruthy();
+    expect(sourceWorkbench()).toBeTruthy();
+    expect(container.querySelector(".mc-code-command-center,.mc-connection-status,[data-testid='code-layout-controls']")).toBeNull();
+    fireEvent.click(mode);
+    expect(screen.getByRole("menuitem", { name: "MiniCode", exact: true })).toBeTruthy();
+    expect(sourceWorkbench().dataset.visible).toBe("false");
+    expect(useAppStore.getState().quickOpenVisible).toBe(false);
   });
 
   it("announces disconnect and recovery through one polite live region", () => {
+    useMiniCodeShell();
     render(<WorkbenchShell />);
     const status = screen.getByRole("status");
 
@@ -330,6 +357,7 @@ describe("WorkbenchShell narrow navigation", () => {
   });
 
   it("announces each transport reconnect attempt and terminal failure", () => {
+    useMiniCodeShell();
     render(<WorkbenchShell />);
 
     act(() => useAppStore.setState({
@@ -341,7 +369,7 @@ describe("WorkbenchShell narrow navigation", () => {
     }));
     expect(screen.getByRole("status").textContent).toBe("正在重连 1/5");
     expect(document.querySelector(".mc-connection-banner")?.textContent).toContain("正在重连 1/5");
-    expect(screen.getByRole("img", { name: "正在重连 1/5" }).getAttribute("data-kind")).toBe("reconnecting");
+    expect(document.querySelector(".mc-connection-banner")?.getAttribute("data-kind")).toBe("reconnecting");
 
     act(() => useAppStore.setState({
       connectionPhase: "failed",
@@ -363,6 +391,7 @@ describe("WorkbenchShell narrow navigation", () => {
   });
 
   it("uses drawer layout through the 1023px compact breakpoint", () => {
+    useMiniCodeShell();
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1023 });
     render(<WorkbenchShell />);
 
@@ -372,6 +401,7 @@ describe("WorkbenchShell narrow navigation", () => {
   });
 
   it("keeps sidebars in drawers while the window cannot fit the full context card", () => {
+    useMiniCodeShell();
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1199 });
     render(<WorkbenchShell />);
 
@@ -381,6 +411,7 @@ describe("WorkbenchShell narrow navigation", () => {
   });
 
   it("returns sidebars to the inline layout at 1600px", () => {
+    useMiniCodeShell();
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1600 });
     render(<WorkbenchShell />);
 
@@ -389,6 +420,7 @@ describe("WorkbenchShell narrow navigation", () => {
   });
 
   it("uses Chinese guidance when the browser preview has no desktop runtime token", () => {
+    useMiniCodeShell();
     runtimeState = null;
     useAppStore.setState({ isConnected: false });
 
@@ -398,30 +430,33 @@ describe("WorkbenchShell narrow navigation", () => {
     expect(screen.getByRole("status").textContent).toContain("浏览器预览模式");
     expect(banner?.textContent).toContain("桌面功能暂不可用");
     expect(banner?.getAttribute("data-kind")).toBe("preview");
-    expect(screen.getByRole("img", { name: "浏览器预览模式" }).querySelector("svg.lucide-monitor")).toBeTruthy();
+    expect(within(screen.getByRole("banner")).queryByRole("img", { name: "浏览器预览模式" })).toBeNull();
   });
 
-  it("keeps desktop tool regions mounted while their panels are closed", () => {
+  it("keeps old desktop tool state dormant while the source workbench owns Code tools", () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1600 });
-    useAppStore.setState({ rightPanelOpen: false, dockCollapsed: true });
+    useAppStore.setState({ rightPanelOpen: false, dockCollapsed: true, rightStackTab: "tasks" });
     render(<WorkbenchShell />);
-
-    expect(screen.getByTestId("right-sidebar")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "打开终端" })).toBeTruthy();
+    expect(sourceWorkbench()).toBeTruthy();
+    expect(screen.queryByTestId("right-sidebar")).toBeNull();
+    expect(screen.queryByRole("button", { name: "打开终端" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Terminal" })).toBeNull();
+    expect(useAppStore.getState()).toMatchObject({ rightPanelOpen: false, dockCollapsed: true, rightStackTab: "tasks" });
   });
 
-  it("keeps a 1000px workbench out of the compressed three-column layout", () => {
+  it("keeps 1000px source Code out of the old renderer three-column layout", () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1000 });
     render(<WorkbenchShell />);
 
     expect(leftSidebar()).toBeNull();
-    expect(screen.getByTestId("right-sidebar").getAttribute("data-visible")).toBe("false");
-    expect(screen.getByRole("button", { name: "打开左侧栏" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "打开右侧栏" })).toBeTruthy();
+    expect(sourceWorkbench()).toBeTruthy();
+    expect(screen.queryByTestId("right-sidebar")).toBeNull();
+    expect(screen.queryByRole("button", { name: "打开左侧栏" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "打开右侧栏" })).toBeNull();
   });
 
   it("switches an already mounted workbench into compact drawers after resize", () => {
+    useMiniCodeShell();
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1600, writable: true });
     render(<WorkbenchShell />);
     expect(leftSidebar()!).toBeTruthy();
@@ -436,6 +471,7 @@ describe("WorkbenchShell narrow navigation", () => {
   });
 
   it("opens the compact right drawer for programmatic Preview navigation", () => {
+    useMiniCodeShell();
     useAppStore.setState({ rightPanelOpen: false, rightStackTab: "tasks" });
     render(<WorkbenchShell />);
 
@@ -446,6 +482,7 @@ describe("WorkbenchShell narrow navigation", () => {
   });
 
   it("does not reopen a closed compact preview on async completion but opens a new request", () => {
+    useMiniCodeShell(true);
     useAppStore.setState({ rightPanelOpen: true, rightStackTab: "preview" });
     render(<WorkbenchShell />);
 
@@ -472,6 +509,7 @@ describe("WorkbenchShell narrow navigation", () => {
   });
 
   it("moves an open wide preview into the drawer when the viewport becomes compact", () => {
+    useMiniCodeShell();
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1600 });
     useAppStore.setState({ rightPanelOpen: true, rightStackTab: "preview", previewArtifact: {
       artifactId: "attachment-1", content: "", name: "first.pdf", loading: true, source: "attachment", loadedAt: 1,
@@ -482,38 +520,40 @@ describe("WorkbenchShell narrow navigation", () => {
     expect(screen.getByRole("dialog", { name: "右侧面板" })).toBeTruthy();
   });
 
-  it("keeps the desktop sidebar mounted when switching between Cowork and Code", () => {
+  it("restores the main sidebar state after the source Code workbench returns to MiniCode", () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1600 });
-    useAppStore.setState({ appMode: "cowork", conversations: [], messages: [] });
+    useAppStore.setState({ appMode: "cowork", conversations: [], messages: [], leftSidebarWidth: 412, leftSidebarExpandedWidth: 412 });
     render(<WorkbenchShell />);
-
-    const sidebar = leftSidebar()!;
+    expect(leftSidebar()).toBeTruthy();
     chooseMode("代码");
-
-    expect(leftSidebar()!).toBe(sidebar);
+    expect(leftSidebar()).toBeNull();
+    expect(sourceWorkbench()).toBeTruthy();
+    chooseMode("协作");
+    expect(sourceWorkbenchRenders).toHaveBeenCalled();
+    expect(screen.queryByTestId("source-vscode-workbench")).toBeNull();
+    expect(leftSidebar()).toBeTruthy();
+    expect(useAppStore.getState().leftSidebarWidth).toBe(412);
   });
 
-  it.each([390, 1199, 1600])("keeps the workspace and unsaved content through sidebar mode navigation and resizing from %s px", (width) => {
+  it.each([390, 1199, 1600])("keeps stored workspace and unsaved content through source mode navigation and resizing from %s px", (width) => {
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
     useAppStore.setState({ appMode: "cowork", editorTabs: [{ id: "retained-file", path: "src/main.ts", content: "unsaved", original: "disk", loading: false }], draft: "retained chat question" });
     render(<WorkbenchShell />);
-    const composer = screen.getByRole("textbox", { name: "主对话输入" }) as HTMLTextAreaElement;
-    fireEvent.change(composer, { target: { value: "local input draft" } });
     const messages = useAppStore.getState().messages;
+    const tabs = useAppStore.getState().editorTabs;
     chooseMode("代码");
     expect(useAppStore.getState().appMode).toBe("code");
-    // W10FW2-08: desktop Code IDE shell hides the 52px NavigationRail while compact viewports retain the drawer.
-    expect(screen.queryAllByRole("navigation", { name: "应用导航" })).toHaveLength(width >= 1200 ? 0 : 1);
-    expect(screen.getByRole("textbox", { name: "主对话输入" })).toBe(composer);
-    expect(useAppStore.getState().panelSlots.find((slot) => slot.focused)?.kind).toBe("editor");
+    expect(sourceWorkbench()).toBeTruthy();
+    expect(screen.queryAllByRole("navigation", { name: "应用导航" })).toHaveLength(0);
+    expect(screen.queryByRole("textbox", { name: "主对话输入" })).toBeNull();
+    expect(useAppStore.getState().editorTabs).toBe(tabs);
     act(() => { window.innerWidth = width < 1200 ? 1600 : 390; window.dispatchEvent(new Event("resize")); });
     chooseMode("协作");
     expect(useAppStore.getState().appMode).toBe("cowork");
     expect(screen.getByText("Chat")).toBeTruthy();
+    expect(screen.queryByTestId("source-vscode-workbench")).toBeNull();
     expect(screen.queryByRole("tablist", { name: "工作模式" })).toBeNull();
     expect(screen.queryByRole("tablist", { name: "主工作区" })).toBeNull();
-    expect(screen.getByRole("textbox", { name: "主对话输入" })).toBe(composer);
-    expect(composer.value).toBe("local input draft");
     expect(useAppStore.getState().messages).toBe(messages);
     expect(useAppStore.getState().conversationId).toBe("conversation-1");
     expect(useAppStore.getState().draft).toBe("retained chat question");
@@ -578,6 +618,7 @@ describe("WorkbenchShell narrow navigation", () => {
   });
 
   it("closes a narrow drawer after its content completes navigation", () => {
+    useMiniCodeShell();
     render(<WorkbenchShell />);
 
     fireEvent.click(screen.getByRole("button", { name: "打开左侧栏" }));
@@ -587,6 +628,7 @@ describe("WorkbenchShell narrow navigation", () => {
   });
 
   it("hides the narrow side-chat panel without closing its thread", () => {
+    useMiniCodeShell();
     render(<WorkbenchShell />);
     act(() => useAppStore.getState().toggleSideChat());
     expect(screen.getByRole("dialog", { name: "右侧面板" }).getAttribute("tabindex")).toBe("-1");
@@ -600,6 +642,7 @@ describe("WorkbenchShell narrow navigation", () => {
   });
 
   it("keeps Side Chat and narrow drawers mutually exclusive", () => {
+    useMiniCodeShell();
     render(<WorkbenchShell />);
     fireEvent.click(screen.getByRole("button", { name: "打开左侧栏" }));
     expect(screen.getByRole("dialog", { name: "左侧栏" })).toBeTruthy();
@@ -611,6 +654,7 @@ describe("WorkbenchShell narrow navigation", () => {
   });
 
   it("keeps the same right panel mounted when a desktop is narrowed and hidden", () => {
+    useMiniCodeShell(true);
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440, writable: true });
     render(<WorkbenchShell />);
     const panel = screen.getByTestId("right-sidebar");
@@ -646,18 +690,19 @@ describe("WorkbenchShell narrow navigation", () => {
     expect(screen.queryByText("Cowork")).toBeNull();
   });
 
-  it("keeps the tool entry but no open right card for an empty Code chat", () => {
+  it("keeps an empty Code entry on the source workbench without redirecting to an app tool page", () => {
     useAppStore.setState({ appMode: "code", conversationId: null, conversations: [], messages: [] });
     render(<WorkbenchShell />);
-
-    expect(screen.getByRole("button", { name: "打开左侧栏" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "打开右侧栏" })).toBeTruthy();
-    expect(screen.getByTestId("right-sidebar").getAttribute("data-visible")).toBe("false");
-    expect(screen.getByText("Code workspace")).toBeTruthy();
-    expect(screen.queryByText("Cowork")).toBeNull();
+    expect(sourceWorkbench()).toBeTruthy();
+    expect(screen.getByRole("button", { name: "切换工作模式" })).toBeTruthy();
+    expect(screen.queryByTestId("right-sidebar")).toBeNull();
+    expect(screen.queryByText("Code workspace")).toBeNull();
+    expect(useAppStore.getState().skillsMarketplaceOpen).toBe(false);
+    expect(useAppStore.getState().appMode).toBe("code");
   });
 
   it("opens Projects without remounting the hidden chat or discarding its draft", async () => {
+    useMiniCodeShell();
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
     render(<WorkbenchShell />);
     const input = screen.getByRole("textbox", { name: "主对话输入" }) as HTMLTextAreaElement;
@@ -703,7 +748,7 @@ describe("WorkbenchShell narrow navigation", () => {
     expect(screen.getByRole("textbox", { name: "Scheduled task draft" })).toBe(scheduledInput); expect(scheduledInput.value).toBe("unsubmitted Scheduled task");
   });
 
-  it("hides sidebar controls while a Code panel is maximized", () => {
+  it("preserves a stored maximized panel while source Code owns navigation and keeps the shared chat toggle available", () => {
     render(<WorkbenchShell />);
     act(() => {
       useAppStore.setState({
@@ -712,9 +757,16 @@ describe("WorkbenchShell narrow navigation", () => {
     });
 
     expect(screen.queryByRole("button", { name: /左侧栏/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: /右侧栏/ })).toBeNull();
+    expect(sourceWorkbench()).toBeTruthy();
+    expect(useAppStore.getState().panelSlots[0]).toMatchObject({ id: "editor", maximized: true });
+    const closeChat = screen.getByRole("button", { name: "关闭右侧栏" });
+    expect(closeChat.getAttribute("aria-controls")).toBe("workbench-main-chat");
+    fireEvent.click(closeChat);
+    expect(screen.getByRole("button", { name: "打开右侧栏" })).toBeTruthy();
+    expect(useAppStore.getState().panelSlots[0].maximized).toBe(true);
   });
   it("offers a keyboard-accessible reconnect action after transport failure", () => {
+    useMiniCodeShell();
     useAppStore.setState({ isConnected: false, connectionPhase: "failed", connectionError: "Service unavailable" });
     render(<WorkbenchShell />);
     const button = screen.getByRole("button", { name: "重新连接" });
@@ -737,43 +789,21 @@ describe("WorkbenchShell narrow navigation", () => {
     expect(workspace().getAttribute("data-app-shell-compact-page-gutter")).toBe("true");
   });
 
-  it("FE-CODE-ENTER-COLLAPSE-APP-SIDEBAR: collapses the app left sidebar when entering Code via mode menu, preserves expanded width, and restores cleanly", () => {
+  it("FE-CODE-ENTER-COLLAPSE-APP-SIDEBAR: retains main sidebar width and draft through source Code mode navigation", () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
-    useAppStore.setState({
-      appMode: "cowork",
-      leftSidebarWidth: 412,
-      leftSidebarExpandedWidth: 412,
-      codeModeAutoCollapsedLeftSidebar: false,
-      editorExplorerOpen: true,
-      draft: "Keep code sidebar draft",
-    });
+    useAppStore.setState({ appMode: "cowork", leftSidebarWidth: 412, leftSidebarExpandedWidth: 412,
+      codeModeAutoCollapsedLeftSidebar: false, editorExplorerOpen: true, draft: "Keep code sidebar draft" });
     render(<WorkbenchShell />);
-    const sidebar = leftSidebar()!;
-    expect(sidebar.style.width).toBe("calc(412px - var(--desktop-rail-width))");
-
+    expect(leftSidebar()!.style.width).toBe("calc(412px - var(--desktop-rail-width))");
     chooseMode("代码");
-    expect(useAppStore.getState()).toMatchObject({
-      appMode: "code",
-      leftSidebarWidth: 0,
-      leftSidebarExpandedWidth: 412,
-      codeModeAutoCollapsedLeftSidebar: true,
-      editorExplorerOpen: true,
-      draft: "Keep code sidebar draft",
-    });
-    expect(sidebar.style.width).toBe("0px");
-    expect(sidebar.getAttribute("aria-hidden")).toBe("true");
-    // W10FW2-08: Code IDE shell hides NavigationRail + SidebarLeft and wires top-left PanelLeft to editorExplorerOpen.
-    expect(sidebar.closest("[hidden]")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "收起左侧栏" }));
-    expect(useAppStore.getState().editorExplorerOpen).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "打开左侧栏" }));
-    expect(useAppStore.getState().editorExplorerOpen).toBe(true);
-
-    // Direct cowork -> code -> cowork round-trip auto-restores expanded width.
+    expect(useAppStore.getState()).toMatchObject({ appMode: "code", leftSidebarWidth: 0, leftSidebarExpandedWidth: 412,
+      codeModeAutoCollapsedLeftSidebar: true, editorExplorerOpen: true, draft: "Keep code sidebar draft" });
+    expect(sourceWorkbench()).toBeTruthy();
+    expect(leftSidebar()).toBeNull();
+    expect(screen.queryByRole("button", { name: "收起左侧栏" })).toBeNull();
     chooseMode("协作");
     expect(useAppStore.getState().leftSidebarWidth).toBe(412);
-    expect(sidebar.style.width).toBe("calc(412px - var(--desktop-rail-width))");
-    expect(sidebar.closest("[hidden]")).toBeNull();
+    expect(leftSidebar()!.style.width).toBe("calc(412px - var(--desktop-rail-width))");
     chooseMode("代码");
     expect(useAppStore.getState().leftSidebarWidth).toBe(0);
     chooseMode("协作");
@@ -781,103 +811,68 @@ describe("WorkbenchShell narrow navigation", () => {
     expect(useAppStore.getState().draft).toBe("Keep code sidebar draft");
   });
 
-  it("FE-CODE-PRIMARY-CHAT-RIGHT-PANE: native titlebar right toggle in Code mode controls right primary chat without opening a blank browser tab", () => {
+  it("FE-CODE-PRIMARY-CHAT-RIGHT-PANE: source Code keeps its shared chat mounted through the right toggle without creating a browser tab", () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
-    nativeDesktop = {
-      platformInfo: { platform: "darwin" },
-      windowControls: {
-        minimize: vi.fn(),
-        maximize: vi.fn(),
-        close: vi.fn(),
-        getState: vi.fn(async () => ({ isMaximized: false })),
-        onStateChanged: vi.fn(() => () => {}),
-      },
-    };
-    window.__MINICODE_RUNTIME__ = { runtimeToken: "test-token", desktop: nativeDesktop } as never;
     const onBrowserRequest = vi.fn();
     subscribeBrowserRequests(onBrowserRequest);
-
-    useAppStore.setState({
-      appMode: "code",
-      workbenchLayout: "tabs",
-      rightPanelOpen: false,
-      rightPanelExpanded: false,
-      rightStackTab: "tasks",
-      panelSlots: [
-        { id: "main-chat", kind: "chat", label: "Chat", focused: false },
-        { id: "main-editor", kind: "editor", label: "File", focused: true },
-      ],
-    });
+    useAppStore.setState({ appMode: "code", workbenchLayout: "tabs", rightPanelOpen: false, rightPanelExpanded: false, rightStackTab: "tasks",
+      panelSlots: [{ id: "main-chat", kind: "chat", label: "Chat", focused: false }, { id: "main-editor", kind: "editor", label: "File", focused: true }] });
     render(<WorkbenchShell />);
-
-    const openBtn = screen.getByRole("button", { name: "打开右侧栏" });
-    fireEvent.click(openBtn);
+    expect(sourceWorkbench()).toBeTruthy();
+    const chat = document.querySelector<HTMLElement>("#workbench-main-chat main")!;
+    expect(chat).toBeTruthy();
+    const close = screen.getByRole("button", { name: "关闭右侧栏" });
+    expect(close.getAttribute("aria-expanded")).toBe("true");
+    expect(chat.closest("aside")?.hidden).toBe(false);
+    expect(chat.closest("aside")?.inert).toBe(false);
+    fireEvent.click(close);
+    expect(chat.isConnected).toBe(true);
+    expect(chat.closest("aside")?.hidden).toBe(true);
+    expect(chat.closest("aside")?.inert).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "打开右侧栏" }));
+    expect(document.querySelector("#workbench-main-chat main")).toBe(chat);
+    expect(chat.closest("aside")?.hidden).toBe(false);
+    expect(chat.closest("aside")?.inert).toBe(false);
     expect(onBrowserRequest).not.toHaveBeenCalled();
-    expect(useAppStore.getState()).toMatchObject({
-      workbenchLayout: "split",
-      rightStackTab: "tasks",
-      rightPanelOpen: false,
-    });
-
-    const closeBtn = screen.getByRole("button", { name: "关闭右侧栏" });
-    fireEvent.click(closeBtn);
-    expect(onBrowserRequest).not.toHaveBeenCalled();
-    expect(useAppStore.getState().workbenchLayout).toBe("tabs");
+    expect(useAppStore.getState()).toMatchObject({ workbenchLayout: "tabs", rightStackTab: "tasks", rightPanelOpen: false });
   });
 
-  it("W10VSC-01 / W10VSC-05: mounts global bottom status bar and centered Command Center in Code mode", async () => {
+  it("W10VSC-01 / W10VSC-05: source Code owns its status bar and Command Center without renderer duplicates", () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
-    useAppStore.setState({
-      appMode: "code",
-      settingsOpen: false,
-      workingDirectory: "/workspace/demo",
-      workspaceGit: { branch: "codex/parity", isWorktree: false, currentPath: "/workspace/demo" },
-    });
+    useAppStore.setState({ appMode: "code", settingsOpen: false, workingDirectory: "/workspace/demo",
+      workspaceGit: { branch: "codex/parity", isWorktree: false, currentPath: "/workspace/demo" } });
     render(<WorkbenchShell />);
-
-    expect(screen.getByTestId("code-command-center")).toBeTruthy();
-    const statusBar = await screen.findByTestId("workbench-global-statusbar");
-    expect(statusBar.textContent).toContain("codex/parity");
-
-    act(() => useAppStore.setState({ appMode: "cowork" }));
-    expect(screen.queryByTestId("workbench-global-statusbar")).toBeNull();
+    expect(sourceWorkbench().dataset.workspace).toBe("/workspace/demo");
     expect(screen.queryByTestId("code-command-center")).toBeNull();
+    expect(screen.queryByTestId("workbench-global-statusbar")).toBeNull();
+    expect(useAppStore.getState().workspaceGit?.branch).toBe("codex/parity");
+    act(() => useAppStore.setState({ appMode: "cowork" }));
+    expect(screen.queryByTestId("source-vscode-workbench")).toBeNull();
+    expect(screen.getByText("Chat")).toBeTruthy();
   });
 
   it.each(["settings", "models", "projects", "plugins", "automations"] as const)(
-    "hides editor chrome on the %s page and restores the same workspace and unfinished input",
+    "releases source Code on the %s app page and restores the same stored workspace and unfinished input",
     async page => {
       Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
       const dirtyTab = { path: "/workspace/app.ts", content: "unsaved code", dirty: true };
-      useAppStore.setState({ appMode: "code", editorTabs: [dirtyTab as never], activeTabPath: dirtyTab.path, draft: "unfinished draft" });
-      const { container } = render(<WorkbenchShell />);
-      await screen.findByTestId("workbench-global-statusbar");
-      const shell = container.querySelector(".mc-desktop-shell")!;
-      const input = screen.getByRole("textbox", { name: "主对话输入" });
-      fireEvent.change(input, { target: { value: "unfinished input" } });
-      expect(screen.getByTestId("code-command-center")).toBeTruthy();
+      useAppStore.setState({ appMode: "code", workingDirectory: "/workspace", editorTabs: [dirtyTab as never], activeTabPath: dirtyTab.path, draft: "unfinished draft" });
+      render(<WorkbenchShell />);
+      expect(sourceWorkbench().dataset.workspace).toBe("/workspace");
       act(() => {
         if (page === "automations") openAutomations();
-        else useAppStore.setState({
-          settingsOpen: page === "settings", modelsOpen: page === "models",
-          projectsOpen: page === "projects", skillsMarketplaceOpen: page === "plugins",
-        });
+        else useAppStore.setState({ settingsOpen: page === "settings", modelsOpen: page === "models",
+          projectsOpen: page === "projects", skillsMarketplaceOpen: page === "plugins" });
       });
+      expect(screen.queryByTestId("source-vscode-workbench")).toBeNull();
       expect(screen.queryByTestId("code-command-center")).toBeNull();
       expect(screen.queryByTestId("workbench-global-statusbar")).toBeNull();
-      expect(shell.hasAttribute("data-workbench")).toBe(false);
-      expect(input.isConnected).toBe(true);
       expect(useAppStore.getState().editorTabs[0]).toBe(dirtyTab);
       expect(useAppStore.getState().draft).toBe("unfinished draft");
-      act(() => {
-        closeAutomations();
-        useAppStore.setState({ settingsOpen: false, modelsOpen: false, projectsOpen: false, skillsMarketplaceOpen: false });
-      });
-      expect(screen.getByRole("textbox", { name: "主对话输入" })).toBe(input);
-      expect((input as HTMLTextAreaElement).value).toBe("unfinished input");
-      expect(screen.getByTestId("code-command-center")).toBeTruthy();
-      expect(screen.getByTestId("workbench-global-statusbar")).toBeTruthy();
-      expect(shell.getAttribute("data-workbench")).toBe("code");
+      act(() => { closeAutomations(); useAppStore.setState({ settingsOpen: false, modelsOpen: false, projectsOpen: false, skillsMarketplaceOpen: false }); });
+      expect(sourceWorkbench().dataset.workspace).toBe("/workspace");
+      expect(useAppStore.getState().editorTabs[0]).toBe(dirtyTab);
+      expect(useAppStore.getState().draft).toBe("unfinished draft");
     },
   );
 
@@ -907,7 +902,7 @@ describe("WorkbenchShell narrow navigation", () => {
     expect(parseFloat(headerStart.style.minWidth)).toBeGreaterThanOrEqual(200);
   });
 
-  it("W10FW2-06: dispatches editor:navigate-back and editor:navigate-forward from Code header buttons", () => {
+  it("W10FW2-06: source Code owns navigation without dispatching old renderer editor events", () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
     useAppStore.setState({ appMode: "code", settingsOpen: false });
     publishWorkbenchEditorStatus({
@@ -936,10 +931,11 @@ describe("WorkbenchShell narrow navigation", () => {
     window.addEventListener("editor:navigate-forward", onForward);
     try {
       render(<WorkbenchShell />);
-      fireEvent.click(screen.getByRole("button", { name: "后退" }));
-      fireEvent.click(screen.getByRole("button", { name: "前进" }));
-      expect(onBack).toHaveBeenCalledOnce();
-      expect(onForward).toHaveBeenCalledOnce();
+      expect(sourceWorkbench()).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "后退" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "前进" })).toBeNull();
+      expect(onBack).not.toHaveBeenCalled();
+      expect(onForward).not.toHaveBeenCalled();
     } finally {
       window.removeEventListener("editor:navigate-back", onBack);
       window.removeEventListener("editor:navigate-forward", onForward);
@@ -1071,6 +1067,7 @@ describe("WorkbenchShell narrow navigation", () => {
   });
 
   it("UI13-11: ConnectionBanner renders manual Retry button in non-failed reconnecting state and ProjectDialog validates name length & exposes Remove project", async () => {
+    useMiniCodeShell();
     useAppStore.setState({
       isConnected: false,
       connectionPhase: "reconnecting",
