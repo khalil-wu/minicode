@@ -829,6 +829,13 @@ const runtimeConfig = {
       listBookmarks: (query) => ipcRenderer.invoke("minicode:browser:bookmarks", query),
     },
     browser: {
+      bookmarkLibrary: () => ipcRenderer.invoke("minicode:browser:bookmarkLibrary"),
+      bookmarkAction: (action) => ipcRenderer.invoke("minicode:browser:bookmarkAction", action),
+      onBookmarkLibraryChanged: (callback) => {
+        const listener = (_event, library) => callback(library);
+        ipcRenderer.on("minicode:browser:bookmarkLibraryChanged", listener);
+        return () => ipcRenderer.removeListener("minicode:browser:bookmarkLibraryChanged", listener);
+      },
       history: (query) => ipcRenderer.invoke("minicode:browser:history", query),
       removeHistory: (ids) => ipcRenderer.invoke("minicode:browser:removeHistory", ids),
       bookmarks: (query) => ipcRenderer.invoke("minicode:browser:bookmarks", query),

@@ -1,0 +1,19 @@
+Source browser bookmark model
+
+source-browser-bookmark-model.js contains the verbatim P4, P5, P6 and P8
+functions/classes from the installed Codex Desktop application archive:
+
+  /Applications/ChatGPT.app/Contents/Resources/app.asar
+  .vite/build/early-bootstrap-916-3539fd2a37f1bebe.js
+  Asset SHA256: 315d06c7a77bd4adee6d2c04041650e051449a239bd7bb04624a1dda36f26db2
+  UTF-8 byte range: [1189168, 1194080)
+  Excerpt SHA256: f45b0f461b3b7e9d0fc6bba376ca5f050e8f9b7272a020bd8d96dc91e82ba0bc
+
+The original declarations are retained. Only a CommonJS export is appended.
+The excerpt has no inline license declaration. This notice records provenance;
+it does not grant a license to the original source.
+
+browser-bookmarks.js adapts the existing MiniCode bookmark file to the native
+getTree/create/update/move/remove operations consumed by this source model.
+Stock Electron does not expose the source application's session.bookmarks API.
+That adapter and the MiniCode IPC bridge are not verbatim original native code.

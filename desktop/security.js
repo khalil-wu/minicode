@@ -406,6 +406,7 @@ const IPC_CAPABILITIES = new Set([
   "minicode:preferences:chooseTaskDirectory",
   "minicode:browser:history", "minicode:browser:removeHistory",
   "minicode:browser:bookmarks", "minicode:browser:addBookmark", "minicode:browser:updateBookmark", "minicode:browser:removeBookmarks", "minicode:browser:importBookmarks", "minicode:browser:clearBookmarks",
+  "minicode:browser:bookmarkLibrary", "minicode:browser:bookmarkAction",
   "minicode:browserProfileImport:list", "minicode:browserProfileImport:import", "minicode:browserProfileImport:isAllowed",
   "minicode:embeddedBrowser:getBrowsingDataSummary", "minicode:embeddedBrowser:clearBrowsingData", "minicode:embeddedBrowser:capture",
   "minicode:embeddedBrowser:pageCommand", "minicode:embeddedBrowser:downloads",

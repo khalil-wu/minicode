@@ -1680,14 +1680,22 @@ function registerIpcHandlers() {
   )));
   const broadcastBookmarksChanged = () => {
     const items = ctx.browserBookmarks?.list?.() ?? [];
+    const library = ctx.browserBookmarks?.getLibrary?.() ?? null;
     for (const window of ctx.getMainWindows?.() || []) {
       if (window && !window.isDestroyed?.()) {
         try {
           window.webContents?.send?.("minicode:browser:bookmarksChanged", items);
+          window.webContents?.send?.("minicode:browser:bookmarkLibraryChanged", library);
         } catch {}
       }
     }
   };
+  ipcMain.handle("minicode:browser:bookmarkLibrary", withMainSender("minicode:browser:bookmarkLibrary", () => ctx.browserBookmarks?.getLibrary?.() ?? null));
+  ipcMain.handle("minicode:browser:bookmarkAction", withMainSender("minicode:browser:bookmarkAction", async (_event, action) => {
+    const result = await ctx.browserBookmarks?.action?.(action) ?? { ok: false, reason: "storage-unavailable" };
+    if (result.ok) broadcastBookmarksChanged();
+    return result;
+  }));
   ipcMain.handle("minicode:browser:bookmarks", withMainSender("minicode:browser:bookmarks", (_event, query) => ctx.browserBookmarks?.list?.(query) ?? []));
   ipcMain.handle("minicode:browser:addBookmark", withMainSender("minicode:browser:addBookmark", (_event, item) => {
     const added = ctx.browserBookmarks?.add?.(item) ?? null;

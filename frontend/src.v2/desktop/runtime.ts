@@ -1120,6 +1120,54 @@ export interface BrowserBookmark {
   createdAt?: number;
 }
 
+// Codex Desktop P5/P6 library projection and Nb8b action dispatch.
+export interface BrowserBookmarkTreeNode {
+  id: string;
+  parentId?: string;
+  title: string;
+  dateAdded: number;
+  editable: boolean;
+  childrenEditable?: boolean;
+  folderType?: string;
+  storage?: string;
+  url?: string;
+  children?: BrowserBookmarkTreeNode[];
+}
+export interface BrowserBookmarkLibraryEntry {
+  id: string;
+  title: string;
+  createdAt: number;
+  folderId?: string;
+  editable: boolean;
+}
+export interface BrowserBookmarkLibraryBookmark extends BrowserBookmarkLibraryEntry {
+  kind: "bookmark";
+  url: string;
+}
+export interface BrowserBookmarkLibraryFolder extends BrowserBookmarkLibraryEntry {
+  kind: "folder";
+  childrenEditable: boolean;
+}
+export interface BrowserBookmarkLibrary {
+  tree: BrowserBookmarkTreeNode[];
+  bookmarks: BrowserBookmarkLibraryBookmark[];
+  folders: BrowserBookmarkLibraryFolder[];
+  defaultFolderId: string | null;
+  defaultFolderChildrenEditable: boolean;
+}
+export type BrowserBookmarkLibraryAction =
+  | { type: "save"; title: string; url: string; folderId?: string | null }
+  | { type: "update"; id: string; title?: string; folderId?: string | null }
+  | { type: "move"; id: string; parentId: string; beforeId?: string | null }
+  | { type: "remove"; id: string }
+  | { type: "create-folder"; title: string }
+  | { type: "rename-folder"; id: string; title: string }
+  | { type: "remove-folder"; id: string };
+export type BrowserBookmarkActionResult =
+  | { ok: true; value?: BrowserBookmarkLibraryBookmark | BrowserBookmarkLibraryFolder }
+  | { ok: false; reason: "invalid-url" | "invalid-title" | "missing-bookmark" | "missing-folder"
+      | "not-editable" | "invalid-destination" | "disabled" | "storage-unavailable" };
+
 export type ArtifactSessionType = "spreadsheet" | "presentation" | "document";
 
 export type ArtifactChartType =
@@ -1769,6 +1817,9 @@ export interface MiniCodeDesktop {
     listBookmarks?(): Promise<BrowserBookmark[]>;
   };
   browser: {
+    bookmarkLibrary?(): Promise<BrowserBookmarkLibrary | null>;
+    bookmarkAction?(action: BrowserBookmarkLibraryAction): Promise<BrowserBookmarkActionResult>;
+    onBookmarkLibraryChanged?(callback: (library: BrowserBookmarkLibrary | null) => void): () => void;
     history(query: { text?: string; source?: "all" | "agent" | "other" }): Promise<BrowserHistoryVisit[]>;
     removeHistory(ids: string[]): Promise<boolean>;
     bookmarks?(query?: { text?: string; folder?: string }): Promise<BrowserBookmark[]>;
@@ -2076,6 +2127,21 @@ export function desktopNotificationConversationVisible(conversationId: string, a
 export const onDesktopPreferencesChanged = (callback: (preferences: DesktopPreferences) => void) => desktop()!.preferences.onChanged(callback);
 export const browserHistorySearch = async (query: { text?: string; source?: "all" | "agent" | "other" }) => desktop()!.browser.history(query);
 export const browserHistoryRemove = async (ids: string[]) => desktop()!.browser.removeHistory(ids);
+export const browserBookmarkLibraryGet = async (): Promise<BrowserBookmarkLibrary | null> => {
+  const api = desktop()?.browser;
+  if (typeof api?.bookmarkLibrary !== "function") return null;
+  return (await api.bookmarkLibrary()) ?? null;
+};
+export const browserBookmarkLibraryAction = async (action: BrowserBookmarkLibraryAction): Promise<BrowserBookmarkActionResult> => {
+  const api = desktop()?.browser;
+  if (typeof api?.bookmarkAction !== "function") return { ok: false, reason: "storage-unavailable" };
+  try { return await api.bookmarkAction(action); }
+  catch { return { ok: false, reason: "storage-unavailable" }; }
+};
+export const onDesktopBrowserBookmarkLibraryChanged = (callback: (library: BrowserBookmarkLibrary | null) => void): (() => void) => {
+  const api = desktop()?.browser;
+  return typeof api?.onBookmarkLibraryChanged === "function" ? api.onBookmarkLibraryChanged(callback) : () => {};
+};
 export const browserBookmarksList = async (query?: { text?: string; folder?: string }): Promise<BrowserBookmark[]> => {
   const api = desktop();
   if (typeof api?.browser?.bookmarks === "function") {
