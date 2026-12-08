@@ -212,6 +212,11 @@ class MCPToolProxy(BaseTool):
         )
         self._server_contract = manager.get_server_contract(server_name) if manager is not None else None
         self._from_cached_catalog = manager.catalog_is_cached(server_name) if manager is not None else False
+        server_config = copy.deepcopy(
+            manager.get_server_config(server_name)
+            if manager is not None and hasattr(manager, "get_server_config")
+            else None
+        )
 
         sanitized_server = normalize_name_for_mcp(server_name)
         self.model_namespace = f"mcp__{sanitized_server}" if use_mcp_prefix else sanitized_server
@@ -260,7 +265,12 @@ class MCPToolProxy(BaseTool):
             raw_connector_id, raw_connector_name, raw_connector_description))
         namespace_description = (self._connector_description
             if server_name == "codex_apps" and has_connector_metadata else instructions)
-        namespace_search_description = str(namespace_description or "").strip()
+        # handlers/mcp.rs::effective_namespace_description caps Agent Plugins
+        # before trimming, for both namespace exposure and search consumers.
+        effective_description = str(namespace_description or "")
+        if getattr(server_config, "agent_plugin", False):
+            effective_description = effective_description.encode("utf-8")[:1000].decode("utf-8", errors="ignore")
+        namespace_search_description = effective_description.strip()
         self.model_namespace_description = namespace_search_description
         if not self.model_namespace_description and server_name == "codex_apps" and self._connector_name:
             self.model_namespace_description = f"Tools for working with {self._connector_name}."
@@ -286,11 +296,6 @@ class MCPToolProxy(BaseTool):
         # the only key with a cross-harness convention (cc Tool.ts).
         self.always_load = bool(meta.get("anthropic/alwaysLoad"))
 
-        server_config = (
-            manager.get_server_config(server_name)
-            if manager is not None and hasattr(manager, "get_server_config")
-            else None
-        )
         self._omit_tools_from = frozenset(server_config.omit_tools_from or ()) if server_config is not None else frozenset()
         self._supports_parallel_tool_calls = bool(
             getattr(server_config, "supports_parallel_tool_calls", False)

@@ -55,3 +55,12 @@ verified revision. They belong to tool namespace/search/Code Mode metadata,
 not an additional hand-written developer instruction block. The previous
 `tool_runtime_context` generator is removed; typed old history is retained on
 disk while its retired guidance is omitted from new provider projections.
+
+Agent Plugin namespace descriptions follow
+`core/src/tools/handlers/mcp.rs::effective_namespace_description` at the same
+revision: truncate to 1,000 UTF-8 bytes at a character boundary before trimming,
+for both namespace and search consumers. The format flag comes from the loaded
+plugin manifest and is captured with the admitted server contract; ordinary
+MCP servers, including legacy plugins, retain the ordinary namespace behavior.
+This does not establish parity for Agent Plugin tool-schema conversion or the
+remaining Apps name/connector transformations.

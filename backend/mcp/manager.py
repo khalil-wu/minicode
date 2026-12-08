@@ -217,6 +217,8 @@ class MCPServerConfig:
     selected_root_id: str | None = None
     plugin_id: str | None = None
     plugin_server_name: str | None = None
+    # Derived from the admitted plugin manifest, never a tool/server metadata hint.
+    agent_plugin: bool = False
     bearer_token_env_var: str | None = None
     env_http_headers: dict[str, str] = field(default_factory=dict)
 
@@ -1249,6 +1251,7 @@ class MCPServerManager:
                             plugin_server_name=str(name),
                             resolve_placeholders=not agent_plugin,
                         )
+                        config = replace(config, agent_plugin=agent_plugin)
                         from backend.mcp.cua_repl import is_cua_declaration
 
                         if is_cua_declaration(str(name), config.env):
@@ -3481,9 +3484,9 @@ def _filter_mcp_tools(
 def _same_runtime_config(left: MCPServerConfig, right: MCPServerConfig) -> bool:
     return (
         (left.environment_id, left.env_vars, left.credential_policy, left.selected_root_id, left.plugin_id,
-            left.plugin_server_name, left.bearer_token_env_var, left.env_http_headers) == (
+            left.plugin_server_name, left.agent_plugin, left.bearer_token_env_var, left.env_http_headers) == (
             right.environment_id, right.env_vars, right.credential_policy, right.selected_root_id, right.plugin_id,
-            right.plugin_server_name, right.bearer_token_env_var, right.env_http_headers)
+            right.plugin_server_name, right.agent_plugin, right.bearer_token_env_var, right.env_http_headers)
         and left.command == right.command
         and left.args == right.args
         and left.env == right.env
@@ -3554,7 +3557,7 @@ def _same_connection_config(left: MCPServerConfig, right: MCPServerConfig) -> bo
 def _mcp_server_identity(config: MCPServerConfig, *, include_scope: bool = True) -> tuple[Any, ...]:
     identity = (
         config.environment_id, config.env_vars, config.credential_policy, config.selected_root_id,
-        config.plugin_id, config.plugin_server_name, config.bearer_token_env_var, tuple(sorted(config.env_http_headers.items())),
+        config.plugin_id, config.plugin_server_name, config.agent_plugin, config.bearer_token_env_var, tuple(sorted(config.env_http_headers.items())),
         config.transport, config.command, tuple(config.args), config.cwd,
         tuple(sorted(config.env.items())), config.url,
         tuple(sorted(config.headers.items())), config.headers_helper,
