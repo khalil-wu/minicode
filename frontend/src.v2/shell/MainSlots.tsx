@@ -20,7 +20,6 @@ import { fileWorkspaceScope } from "../protocol/file-workspace";
 import { isCompactWorkbenchViewport } from "../stores/shared-helpers";
 import { PanelVisibilityContext, usePanelVisible } from "./panelVisibility";
 import { setCodeMainChatVisible, type CodeMainChatVisibility } from "./code-main-chat";
-import { CodeActivityBar } from "./CodeActivityBar";
 
 const loadEditorPanel = () => import("../panels/EditorPanel").then((module) => ({ default: module.EditorPanel }));
 
@@ -57,7 +56,6 @@ export const MainSlots = ({
   const nativeTitlebar = titlebarActions !== undefined;
   const storeFloating = useAppStore((s) => s.rightPanelExpanded && s.rightPanelOpen);
   const floating = floatingProp ?? storeFloating;
-  const editorExplorerOpen = useAppStore((s) => s.editorExplorerOpen);
   const forceChat = requestedForceChat || floating;
   const allPanelSlots = useAppStore((s) => s.panelSlots);
   const fileTabs = useAppStore((s) => s.workspaceFileTabs);
@@ -402,9 +400,6 @@ export const MainSlots = ({
                 onMouseDown={focusSlot}
                 onFocusCapture={() => { if (!slot.focused) focusSlot(); }}
               >
-                {appMode === "code" && isAuxiliarySlot && slot.kind === "editor" && !editorExplorerOpen && (
-                  <CodeActivityBar className="mc-code-collapsed-activity-bar" />
-                )}
                 {appMode === "code" && showEditorLayout && slot.kind === "chat" && (
                   <div className="mc-code-chat-header">
                     <span className="mc-code-chat-title mc-code-chat-tab" title={conversationTitle?.trim() || (isEn ? "Chat" : "聊天")}>

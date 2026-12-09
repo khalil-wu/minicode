@@ -587,7 +587,6 @@ export interface UISlice {
   resetShortcutBindings: () => ShortcutPersistResult;
   setAppMode: (m: AppMode) => void;
   setWorkbenchLayout: (layout: "tabs" | "split") => void;
-  ensureCodeLayout: () => void;
   setRightStackTab: (t: RightStackTab, options?: { automatic?: boolean }) => void;
   setRightStackTabLocked: (locked: boolean) => void;
   setFocusedSubagentId: (id: string | null, displayName?: string, owner?: { conversationId: string | null; workspaceRoot: string; readOnly?: boolean }) => void;

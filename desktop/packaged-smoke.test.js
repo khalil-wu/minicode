@@ -484,7 +484,6 @@ test("packaged Windows app boots renderer, preload, IPC, and managed Python side
 
       await evaluate(cdp, `(() => {
         const store = window.__zustandStore;
-        store.getState().ensureCodeLayout();
         store.setState({ previewOwnerConversationId: ${JSON.stringify(audioConversation)}, rightPanelOpen: true });
         store.getState().setConversationPreviewArtifact(${JSON.stringify(audioConversation)}, {
           artifactId: ${JSON.stringify(audio.artifact_id)}, name: "audio-smoke.wav", content: "", mediaType: "audio/wav", source: "artifact"

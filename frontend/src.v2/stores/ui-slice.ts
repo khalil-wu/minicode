@@ -632,13 +632,6 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
     writeLS(LS.layout.workbench, layout);
     set({ workbenchLayout: layout });
   },
-  ensureCodeLayout: () =>
-    set((s) => {
-      const panelSlots = ensureCodePanelSlots(s.panelSlots);
-      if (panelSlotsEqual(s.panelSlots, panelSlots)) return s;
-      persistPanelSlots(panelSlots);
-      return { panelSlots };
-    }),
   setRightStackTab: (t, options) =>
     set((s) => {
       // Legacy callers and replayed command results may still request a
