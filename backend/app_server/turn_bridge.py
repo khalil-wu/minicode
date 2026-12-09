@@ -3535,6 +3535,7 @@ async def run_thread_turn(
 
     repo = service.repository
     sdk_session: Any | None = None
+    sdk_query_iterator: Any | None = None
     artifact_store: ArtifactStore | None = None
     context_builder: Any | None = None
     owned_model_runtime: ModelRuntime | None = None
@@ -6186,7 +6187,10 @@ async def run_thread_turn(
                 iter_metadata["selected_skills"] = current_selected_skills
             if iter_metadata:
                 query_kwargs["metadata"] = iter_metadata
-            async for event in sdk_session.query(current_prompt, **query_kwargs):
+            # Keep the outer iterator owned until the shielded turn finalizer
+            # closes it before SDK resource cleanup can touch its inner stream.
+            sdk_query_iterator = sdk_session.query(current_prompt, **query_kwargs)
+            async for event in sdk_query_iterator:
                 etype = event.type
                 data = event.data or {}
                 if run_context is not None and run_context.goal_accounting is not None:
@@ -7154,6 +7158,7 @@ async def run_thread_turn(
 
         async def _finalize_turn() -> None:
             nonlocal completed_emitted, last_notified_goal_key, exited_review_emitted
+            nonlocal sdk_query_iterator
             if active_turn.suspended:
                 await _finish_retained_query()
                 # Codex Op::SuspendTurnAndShutdown parity (turn_suspension.rs:57-121):
@@ -7243,7 +7248,12 @@ async def run_thread_turn(
                 )
                 if sdk_session is not None:
                     try:
-                        await sdk_session.aclose()
+                        try:
+                            if sdk_query_iterator is not None:
+                                await sdk_query_iterator.aclose()
+                        finally:
+                            sdk_query_iterator = None
+                            await sdk_session.aclose()
                     except Exception:
                         pass
                 for extra_adapter in list(extra_owned_adapters):
@@ -7344,7 +7354,12 @@ async def run_thread_turn(
             await _finish_retained_query()
             if sdk_session is not None:
                 try:
-                    await sdk_session.aclose()
+                    try:
+                        if sdk_query_iterator is not None:
+                            await sdk_query_iterator.aclose()
+                    finally:
+                        sdk_query_iterator = None
+                        await sdk_session.aclose()
                 except Exception:
                     pass
             for extra_adapter in list(extra_owned_adapters):

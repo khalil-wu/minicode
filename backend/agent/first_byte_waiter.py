@@ -6,7 +6,7 @@ import asyncio
 from contextvars import Context
 from typing import Any
 
-from backend.async_cleanup import cancel_and_drain, cancel_and_drain_receipt
+from backend.async_cleanup import cancel_and_drain, cancel_and_drain_receipt, cancel_and_retire
 
 
 class ProviderStreamFailure(RuntimeError):
@@ -76,6 +76,14 @@ async def wait_for_provider_event(
             raise ProviderSteerWake
         raise asyncio.TimeoutError
     finally:
+        # Retain every watcher before the reader drain can be interrupted by
+        # a host Task.cancel() after the cancellation event already fired.
+        watchers = [
+            task for task in (cancel_task, steer_task)
+            if task is not None and not task.done()
+        ]
+        for task in watchers:
+            cancel_and_retire(task, owner=owner)
         # Task.cancel() can interrupt asyncio.wait itself. The read belongs to
         # this waiter on every exit, including cancellation by the host task.
         await cancel_and_drain_receipt(
@@ -84,10 +92,6 @@ async def wait_for_provider_event(
             label="provider stream read",
             owner=owner,
         )
-        watchers = [
-            task for task in (cancel_task, steer_task)
-            if task is not None and not task.done()
-        ]
         if watchers:
             await cancel_and_drain(
                 watchers,

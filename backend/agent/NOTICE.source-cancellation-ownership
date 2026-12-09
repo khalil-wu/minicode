@@ -1,0 +1,16 @@
+Cancellation ownership source reference
+
+first_byte_waiter.py cancels and retains existing cancel/steer watchers synchronously before the original reader cleanup await. It reuses cancel_and_retire and the existing cleanup owner, receipts and drain timeouts.
+
+Official source: https://github.com/openai/codex.git
+Tag: rust-v0.174.0-alpha.17
+Commit: 097a2c3a077df104c771fd85e4707ed8030b0579
+
+Ownership reference (cross-language semantics; not a literal Python transplant):
+- codex-rs/core/src/state/turn.rs:112-130: RunningTask handle/token/done ownership.
+- codex-rs/core/src/tasks/mod.rs:1218-1301: signal cancellation, join the same task handle, then run task cleanup.
+- codex-rs/core/src/session/turn.rs:3347-3401: inline owned receive future under cancellation.
+- codex-rs/core/src/client_common.rs:190-239: SamplingStream owner cancels consumer_dropped synchronously on Drop.
+- codex-rs/core/src/client.rs:3094-3286: original mapper task owns the upstream stream until termination.
+
+Fixed official source bytes, Git blob/SHA256 verification, original LICENSE/NOTICE and real causal traces are retained locally under output/takeover-20261209/chain-audit/cancellation-owner-source-candidate-01/. No original grace timeout or new cleanup chain is introduced.
