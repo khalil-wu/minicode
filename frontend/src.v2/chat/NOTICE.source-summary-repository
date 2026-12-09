@@ -1,0 +1,23 @@
+Reference: installed Codex 26.1201.41126 (33981), read-only webview.asar.
+YPvA.r9 -> cSlZ renders repositoryName · branchName, detached-worktree state,
+and x8co.S addition/deletion numbers; its onOpenReviewTab opens branch review.
+KRYX.cY -> LwKg.Hb/br -> branch-diff-stats, NdHc.Ko -> current-branch.
+
+Installed archive entry webview/assets/async/436644.0a9febfab8.js:
+SHA256 c3a1e3e58dbb1ff82cb1d7118d6343e02247e12f3f2515c93a693058b5feaeff.
+Exact factories, dependency entries, byte ranges and hashes are retained in
+output/takeover-20261209/ui/summary-source-01 in the main checkout.
+Original declarations in those source factories are preserved.
+
+SummaryRepositoryRow ports the source presentation and branch-summary consumer
+through the existing currentFileWorkspaceOwner/readFileWorkspaceChanges API,
+workspace service/file_review_diff/branch_comparison, and openGitReview consumer.
+It keeps the existing captured owner and pending-navigation guards, reads branch
+metrics independently of message turn diffs, and never changes the review source
+merely to obtain summary metrics. Last-turn-only mode retains useTurnChanges.
+No fixture stub, alternate backend service, provider or harness is used.
+
+This is a scoped consumer port, not a byte-identical original factory runtime.
+Original scope/query-cache/watch runtime, all repositories/worktree identities,
+menu actions, loading/error states, all-page interactions and pixel parity remain
+OPEN until independently verified. Existing source licenses and notices remain.
