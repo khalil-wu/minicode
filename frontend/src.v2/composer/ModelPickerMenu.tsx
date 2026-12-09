@@ -689,7 +689,10 @@ function EffortControl({ options, selected, active, disabled = false, onSelect, 
             </div>
           </div>
           <div className="composer-effort-thumb-rail" aria-hidden="true" style={{ visibility: hasSelection ? undefined : "hidden" }}>
-            <motion.span className="composer-effort-thumb" style={{ left: thumbLeft }}>
+            <motion.span ref={thumbRef} role="slider" aria-hidden="true" tabIndex={-1} className="composer-effort-thumb composer-effort-thumb-input"
+              aria-label={tr("推理强度")} aria-disabled={!active || undefined} aria-valuemin={0} aria-valuemax={lastIndex} aria-valuenow={hasSelection ? selectedIndex : undefined}
+              aria-valuetext={selected.label} style={{ left: thumbLeft }} onKeyDown={handleThumbKeyDown}
+              onBlur={endPointer} onPointerMove={() => { if (active) setThumbHovered(true); }} onPointerLeave={() => setThumbHovered(false)}>
               {maximum && maxBurstKey > 0 && !reducedMotion && <span className="composer-effort-max-burst"><EffortBurst key={maxBurstKey} /></span>}
               <motion.span className="composer-effort-thumb-spring" initial={false}
                 animate={{ scale: !reducedMotion && thumbActive ? 32 / 28 : 1 }}
@@ -700,10 +703,6 @@ function EffortControl({ options, selected, active, disabled = false, onSelect, 
               </motion.span>
             </motion.span>
           </div>
-          <motion.span ref={thumbRef} role="slider" aria-hidden="true" tabIndex={-1} className="composer-effort-thumb-input"
-            aria-label={tr("推理强度")} aria-disabled={!active || undefined} aria-valuemin={0} aria-valuemax={lastIndex} aria-valuenow={hasSelection ? selectedIndex : undefined}
-            aria-valuetext={selected.label} style={{ left: thumbLeft }} onKeyDown={handleThumbKeyDown}
-            onBlur={endPointer} onPointerMove={() => { if (active) setThumbHovered(true); }} onPointerLeave={() => setThumbHovered(false)} />
         </div>
       </div>
     </div>

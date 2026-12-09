@@ -40,7 +40,9 @@
   --codex-chart-orange: #fb6a22;
   --codex-text-chat-accent-purple: #c8a4fb;
   --codex-model-picker-background: color-mix(in oklab, var(--codex-surface-elevated-secondary) 90%, transparent);
-  --codex-model-picker-overlay-shadow: 0 0 0 var(--hairline-width) var(--codex-border-default), 0 8px 16px -4px #00000040;
+  --codex-model-picker-accent: #3a83f7;
+  --codex-model-picker-on-accent: #000000;
+  --codex-model-picker-overlay-shadow: 0 0 0 .5px var(--codex-border-default), 0 8px 16px -4px #0000001f;
   --codex-context-tooltip-background: var(--codex-surface-elevated-secondary);
   --codex-context-tooltip-text: var(--text-primary);
   --codex-surface-secondary: var(--surface-sunken);
@@ -544,7 +546,9 @@ html[data-desktop="true"] body {
   --codex-chart-orange: #fb6a22;
   --codex-text-chat-accent-purple: #7e14d0;
   --codex-model-picker-background: color-mix(in oklab, var(--codex-surface-elevated-secondary) 90%, transparent);
-  --codex-model-picker-overlay-shadow: 0 0 0 var(--hairline-width) var(--codex-border-default), 0 8px 16px -4px #0000001f;
+  --codex-model-picker-accent: #3a83f7;
+  --codex-model-picker-on-accent: #000000;
+  --codex-model-picker-overlay-shadow: 0 0 0 .5px var(--codex-border-default), 0 8px 16px -4px #0000001f;
   --codex-context-tooltip-background: var(--text-primary);
   --codex-context-tooltip-text: var(--codex-surface-elevated-secondary);
   --codex-surface-secondary: var(--surface-sunken);

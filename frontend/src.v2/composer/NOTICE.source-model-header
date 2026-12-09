@@ -23,3 +23,50 @@ output/resume-hi-20261209-current/ui/model-menu-source/
 The fixture uses the full bVeK barrel's exact original INk/aEL/h2I/gti exports;
 the smaller similarly named chunk does not export these icons.
 This declaration claims the header layout scope only, not full-menu parity.
+
+Model picker popup material (same original archive)
+
+erx1.Y passes ModelPickerDropdownContent-BBm8p1 and its inline background
+to rB0a.v → ZgGf.yl → ZgGf.Ab → ms.Content → Lhpx.MX("menu").
+The original content uses 90% elevated-secondary fill, blur(8px), 16px
+radius, a separate .5px overlay ring and --shadow-xl-spread. The spread
+contains another .5px border and 0px 8px 16px -4px #0000001f in both
+themes. Keep both ring layers; they are separate original utility shadows.
+
+The original NxwC.m(JcUM.WN[variant], variant) theme computation was
+executed in the isolated source host before comparison. Its default control
+fill resolves to rgb(255,255,255) / rgb(45,45,45), and border alpha to
+.078 / .084 for light / dark. Existing appearanceColorTokens supplies these
+same roles to MiniCode; custom theme ownership is preserved. The model-only
+shadow token now retains the original .5px width at any device scale.
+Source surface report 01 omitted runtime theme injection and is retained
+as an incomplete fixture; report 02 includes original theme computation.
+This port covers the model popup material, not other menus or full pixels.
+
+Power slider thumb and track (user screenshot follow-up)
+
+Original y5s7.Q plus its exact local helpers and state reducer were executed
+with original Radix YAOF / motion factories, original NxwC theme computation
+and the same 1229a9e5e1c2.css stylesheet in an isolated host.
+Class mapping: Container-qxn8NG → composer-effort-slider; Root-MhaajB →
+composer-effort-root; Track-eoFI82 → composer-effort-track; Range-CJS9gM →
+composer-effort-fill; Tick-pg_l_t → composer-effort-dot; ThumbScale-Hvw8Fr →
+composer-effort-thumb; ThumbSpring-tDZ1ke → composer-effort-thumb-spring;
+Thumb-hwJ5wX → composer-effort-thumb-surface.
+
+Port the 32px container with 2px/6px padding and 2px inline margins, 28px
+root/thumb, 24px track, 4px ticks, original .5px thumb border and 2px blur
+shadow. The original keyboard state adds a 2px ring with zero offset; the
+previous permanent 2px blue border and additional blue glow were not source
+styles. Existing 13px endpoint math and 32/28 hover spring consume the
+original dimensions. The default range accent is original chatgpt-blue-400
+(#3a83f7). Alternate original code-theme accent overrides remain open.
+
+Source slider report 01 retained a fixture callback error for null previews;
+report 02 handles the original nullable preview contract, records four
+light/dark and focus states, real 32px hover expansion and ArrowLeft commit.
+Actual pointer verification also found the separate thumb input below the tick
+rail: a tick intercepted hover, preventing the intended thumb drag branch.
+The input now wraps the visual spring inside the original z-index 4 thumb
+rail, and its children ignore pointer events, matching original Q/ThumbInput.
+Keyboard/pointer handlers and effort/provider ownership are retained.
