@@ -14,6 +14,7 @@ const draftRecovery = require("./vscode-workbench-draft-recovery.json");
 const { resolveVSCodeWorkbenchRuntime, resolveProductionVSCodeWorkbenchRuntime } = require("./vscode-workbench-runtime");
 const production = require("./vscode-workbench-production.json");
 const gallery = require("./vscode-workbench-gallery.json");
+const { WEBVIEW_CONSUMERS } = require("./vscode-webview-protocol");
 
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "minicode-source-configuration-"));
@@ -124,7 +125,7 @@ test("runtime admission requires the migration patch identity and every actual e
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "minicode-source-runtime-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const sourceRoot = path.join(root, "vendor/vscode");
-  const consumers = [...draftRecovery.emittedConsumers, "out/server-main.js", "out/vs/code/browser/workbench/workbench.js", "out/vs/server/node/webClientServer.js", "License.txt"];
+  const consumers = [...WEBVIEW_CONSUMERS, ...draftRecovery.emittedConsumers, "out/server-main.js", "out/vs/code/browser/workbench/workbench.js", "out/vs/server/node/webClientServer.js", "License.txt"];
   const hashes = {};
   for (const relative of consumers) {
     const value = await fs.readFile(path.join(__dirname, "../vendor/vscode", relative));
@@ -137,6 +138,7 @@ test("runtime admission requires the migration patch identity and every actual e
   const receiptPath = path.join(sourceRoot, ".build/minicode-workbench-runtime.json");
   const receipt = { ...source, platform: process.platform, arch: process.arch, configurationPatchSHA256: configuration.patchSHA256,
     nodeSha256: crypto.createHash("sha256").update("runtime identity fixture").digest("hex"), webClientServerSHA256: hashes["out/vs/server/node/webClientServer.js"],
+    webviewConsumers: Object.fromEntries(WEBVIEW_CONSUMERS.map(relative => [relative, hashes[relative]])),
     draftRecoveryPatchSHA256: draftRecovery.patchSHA256, draftRecoveryConsumers: Object.fromEntries(draftRecovery.emittedConsumers.map(relative => [relative, hashes[relative]])) };
   await fs.writeFile(receiptPath, JSON.stringify(receipt));
   assert.equal(resolveVSCodeWorkbenchRuntime({ appRoot: root }).migrationReady, true);
@@ -165,7 +167,7 @@ test("the original bundle exports its existing live facade and preserves its sou
 test("the formal artifact preserves its full physical dependency closure, blocks corruption and never downgrades a present artifact", async t => {
   const f = await fixture(t), root = path.join(f.root, "desktop/.tmp/vscode-workbench-production");
   const nodeFile = process.platform === "win32" ? "node.exe" : "node";
-  const required = [nodeFile, "out/server-main.js", "out/bootstrap-fork.js", production.facadeModule,
+  const required = [...WEBVIEW_CONSUMERS, nodeFile, "out/server-main.js", "out/bootstrap-fork.js", production.facadeModule,
     "out/vs/code/browser/workbench/workbench.html", "out/nls.messages.js", "out/vs/code/browser/workbench/workbench.css", "out/vs/workbench/api/node/extensionHostProcess.js",
     "out/vs/workbench/api/worker/extensionHostWorkerMain.js", "License.txt", "ThirdPartyNotices.txt", "node_modules/real-production-dependency/index.js", "extensions/git/dist/main.js"];
   const verifier = `node_modules/${production.signatureVerification.packageName}`;
@@ -185,6 +187,10 @@ test("the formal artifact preserves its full physical dependency closure, blocks
   assert.equal(resolveVSCodeWorkbenchRuntime({ appRoot: f.root }).isBuilt, true);
   assert.equal(resolveProductionVSCodeWorkbenchRuntime(root).facadeModule, production.facadeModule);
   assert.equal(resolveProductionVSCodeWorkbenchRuntime(root, { arch: "incorrect-arch" }), null);
+  const webview = path.join(root, WEBVIEW_CONSUMERS[0]), webviewBytes = await fs.readFile(webview);
+  await fs.writeFile(webview, "different shell handshake");
+  assert.equal(resolveVSCodeWorkbenchRuntime({ appRoot: f.root }), null);
+  await fs.writeFile(webview, webviewBytes);
   const signatureConsumer = path.join(root, verifier, production.signatureVerification.consumer), signatureBytes = await fs.readFile(signatureConsumer);
   await fs.unlink(signatureConsumer);
   assert.equal(resolveVSCodeWorkbenchRuntime({ appRoot: f.root }), null);

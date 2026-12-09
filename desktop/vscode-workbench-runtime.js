@@ -8,6 +8,7 @@ const configuration = require("./vscode-workbench-configuration.json");
 const draftRecovery = require("./vscode-workbench-draft-recovery.json");
 const production = require("./vscode-workbench-production.json");
 const gallery = require("./vscode-workbench-gallery.json");
+const { WEBVIEW_CONSUMERS } = require("./vscode-webview-protocol");
 const sha256 = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
 
 function resolveProductionVSCodeWorkbenchRuntime(sourceRoot, { platform = process.platform, arch = process.arch, verifyFullClosure = true } = {}) {
@@ -42,7 +43,7 @@ function resolveProductionVSCodeWorkbenchRuntime(sourceRoot, { platform = proces
       if (stat.isSymbolicLink() || !stat.isDirectory() && !stat.isFile()) return null;
     }
     const nodeFile = platform === "win32" ? "node.exe" : "node";
-    const required = [nodeFile, "package.json", "product.json", "out/server-main.js", "out/bootstrap-fork.js", production.facadeModule,
+    const required = [...WEBVIEW_CONSUMERS, nodeFile, "package.json", "product.json", "out/server-main.js", "out/bootstrap-fork.js", production.facadeModule,
       "out/vs/code/browser/workbench/workbench.html", "out/vs/code/browser/workbench/workbench.css", "out/nls.messages.js",
       "out/vs/workbench/api/node/extensionHostProcess.js", "out/vs/workbench/api/worker/extensionHostWorkerMain.js", "License.txt", "ThirdPartyNotices.txt",
       `node_modules/${production.signatureVerification.packageName}/package.json`,
@@ -111,6 +112,9 @@ function resolveVSCodeWorkbenchRuntime({ appRoot, packaged = false, platform = p
     for (const relative of draftRecovery.emittedConsumers) {
       const emittedHash = crypto.createHash("sha256").update(fs.readFileSync(path.join(sourceRoot, relative))).digest("hex");
       if (emittedHash !== receipt.draftRecoveryConsumers?.[relative]) return null;
+    }
+    for (const relative of WEBVIEW_CONSUMERS) {
+      if (receipt.webviewConsumers?.[relative] !== sha256(fs.readFileSync(path.join(sourceRoot, relative)))) return null;
     }
     return { sourceRoot, nodeExecutable, migrationReady: true, isBuilt: false,
       facadeModule: "out/vs/workbench/browser/web.factory.js" };

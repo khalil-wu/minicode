@@ -60,6 +60,7 @@ const browserBookmarks = require("./browser-bookmarks");
 const { createBrowserProfileImporter, isExternalBrowserImportAllowed } = require("./browser-profile-import");
 const { createBrowserPersonalData } = require("./browser-personal-data");
 const { registerSandboxSchemes, createSandboxServices } = require("./sandbox-services");
+const { VSCODE_WEBVIEW_SCHEME } = require("./vscode-webview-protocol");
 const platformResilience = require("./platform-resilience");
 const { startGeneralMaintenance } = require("./general-maintenance");
 const notificationSounds = require("./notification-sounds");
@@ -111,7 +112,7 @@ function getRosettaTranslated() {
   return cachedRosettaTranslated;
 }
 // Electron requires registerSchemesAsPrivileged to be called at most once before app ready.
-registerSandboxSchemes(protocol, [platformResilience.APP_PRIVILEGED_SCHEME]);
+registerSandboxSchemes(protocol, [platformResilience.APP_PRIVILEGED_SCHEME, VSCODE_WEBVIEW_SCHEME]);
 const petActionBridge = createPetActionBridge(windowManager.getWindowByInstanceId);
 const dictationHotkeys = createDictationHotkeys({ app, globalShortcut, systemPreferences, shell, getMainWindows: windowManager.getMainWindows,
   getFocusedMainWindow: windowManager.getFocusedMainWindow, getFocusedWebContents: () => webContents.getFocusedWebContents(),
@@ -356,6 +357,7 @@ function getVSCodeWorkbenchRuntime() {
   return preparedVSCodeWorkbenchRuntime;
 }
 const vscodeWorkbenchHost = createVSCodeWorkbenchHost({ WebContentsView,
+  getSessionRequestHandler: createdSession => managedSessionRequestHandlers.get(createdSession),
   getRuntime: getVSCodeWorkbenchRuntime, getStateRoot: () => app.getPath("userData"), log: appendDesktopLog });
 
 const chromiumBrowserService = new ChromiumBrowserService({
@@ -2973,6 +2975,7 @@ function readManagedBlockedHosts() {
   });
 }
 
+const managedSessionRequestHandlers = new WeakMap();
 function applyGlobalManagedSessionPolicy(createdSession) {
   if (!createdSession) return;
   try {
@@ -2989,7 +2992,7 @@ function applyGlobalManagedSessionPolicy(createdSession) {
   if (!createdSession.webRequest || typeof createdSession.webRequest.onBeforeRequest !== "function") {
     return;
   }
-  createdSession.webRequest.onBeforeRequest((details, callback) => {
+  const requestHandler = (details, callback) => {
     const blockedHosts = readManagedBlockedHosts();
     if (blockedHosts.size > 0 && security.isManagedBlockedUrl(details.url, blockedHosts)) {
       appendDesktopLog(`[desktop] managed network policy blocked ${String(details.url || "").slice(0, 200)}`);
@@ -2997,7 +3000,9 @@ function applyGlobalManagedSessionPolicy(createdSession) {
       return;
     }
     callback({ cancel: false });
-  });
+  };
+  managedSessionRequestHandlers.set(createdSession, requestHandler);
+  createdSession.webRequest.onBeforeRequest(requestHandler);
 }
 
 function hideTabDragPreview() {

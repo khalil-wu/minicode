@@ -7,6 +7,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const net = require("node:net");
 const { spawn: spawnProcess } = require("node:child_process");
+const { registerVSCodeWebviewProtocol } = require("./vscode-webview-protocol");
 
 const hash = value => crypto.createHash("sha256").update(value).digest("hex").slice(0, 24);
 const abortError = () => new Error("The Code workbench owner has closed.");
@@ -56,7 +57,7 @@ async function reservePort(serverData) {
 }
 
 function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, log = () => {},
-  spawn = spawnProcess, startupTimeoutMs = 120000, shutdownTimeoutMs = 2000 } = {}) {
+  getSessionRequestHandler = () => undefined, spawn = spawnProcess, startupTimeoutMs = 120000, shutdownTimeoutMs = 2000 } = {}) {
   if (!WebContentsView || typeof getRuntime !== "function" || typeof getStateRoot !== "function") {
     throw new TypeError("Code workbench requires WebContentsView, getRuntime and getStateRoot.");
   }
@@ -314,6 +315,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       // Electron may release WebContentsView.webContents while emitting the
       // destroyed event. Retain its event owner through final cleanup.
       record.contents = record.view.webContents;
+      registerVSCodeWebviewProtocol(record.contents, runtime.sourceRoot, getSessionRequestHandler(record.contents.session));
       record.contents.on("focus", () => setInputSurface(owner.win, "workbench"));
       record.view.setVisible(false);
       // The complete source workbench owns its keyboard bindings while focused.

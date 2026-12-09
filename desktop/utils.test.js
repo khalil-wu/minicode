@@ -1112,7 +1112,7 @@ test("W8DT1-13 & W8DT1-14: platform-resilience handles Rosetta, DMG move, Window
   assert.deepEqual(privilegedCalls[0].map(s => s.scheme), [MCP_APP_SCHEME, VISUALIZATION_SCHEME, "app"]);
   const mainSrc = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
   assert.equal(mainSrc.includes("platformResilience.registerAppProtocolScheme("), false, "main.js must not call registerSchemesAsPrivileged a second time");
-  assert.match(mainSrc, /registerSandboxSchemes\(protocol,\s*\[platformResilience\.APP_PRIVILEGED_SCHEME\]\)/);
+  assert.match(mainSrc, /registerSandboxSchemes\(protocol,\s*\[platformResilience\.APP_PRIVILEGED_SCHEME, VSCODE_WEBVIEW_SCHEME\]\)/);
 
   // W10DW6-02: maybeMoveToApplicationsWithRelaunchEvents serializes BOTH files and rawUrl BEFORE calling moveToApplicationsFolder, and clears on cancel
   const pendingEntries = [

@@ -10,6 +10,15 @@ diff --git a/src/vs/server/node/webClientServer.ts b/src/vs/server/node/webClien
  import { generateUuid } from '../../base/common/uuid.js';
  import { IProductService } from '../../platform/product/common/productService.js';
  import { ServerConnectionToken, ServerConnectionTokenType } from './serverConnectionToken.js';
+@@ -149,7 +149,7 @@
+ 		'media-src \'self\';',
+ 		`script-src 'self' 'unsafe-eval' ${nlsBaseUrl ?? ''} blob: 'nonce-${scriptNonce}' '${webWorkerExtensionHostIframeScriptSHA}' 'sha256-/r7rqQ+yrxt57sxLuQ6AMYcy/lUpvAIzHjIJt/OeLWU=' ${useTestResolver ? '' : `http://${remoteAuthority}`};`,  // the sha is the same as in src/vs/workbench/services/extensions/worker/webWorkerExtensionHostIframe.html
+ 		'child-src \'self\';',
+-		`frame-src 'self' https://*.vscode-cdn.net data:;`,
++		`frame-src 'self' vscode-webview: data:;`,
+ 		'worker-src \'self\' data: blob:;',
+ 		'style-src \'self\' \'unsafe-inline\';',
+ 		'connect-src \'self\' ws: wss: https:;',
 @@ -192,7 +192,7 @@
  				return await this._handleManifest(req, res);
  			}
@@ -31,10 +40,12 @@ diff --git a/src/vs/server/node/webClientServer.ts b/src/vs/server/node/webClien
  
  		// Strip the this._staticRoute from the path
  		const normalizedPathname = decodeURIComponent(resourcePath); // support paths that are uri-encoded (e.g. spaces => %20)
-@@ -437,6 +438,10 @@
+@@ -437,6 +438,12 @@
  		}
  
  		const workbenchWebConfiguration = {
++			// Original Electron WebviewProtocolProvider serves the matching packaged shell.
++			webviewEndpoint: 'vscode-webview://{{uuid}}',
 +			// MiniCode embeds its existing conversation beside the source workbench.
 +			// Use the public construction defaults; explicit user settings and saved
 +			// source layout still take precedence in WorkbenchLayoutStateModel.
@@ -42,7 +53,7 @@ diff --git a/src/vs/server/node/webClientServer.ts b/src/vs/server/node/webClien
  			remoteAuthority,
  			serverBasePath: basePath,
  			_wrapWebWorkerExtHostInIframe,
-@@ -502,6 +507,8 @@
+@@ -502,6 +509,8 @@
  		const cspDirectives = createWorkbenchContentSecurityPolicy(scriptNonce, WORKBENCH_NLS_BASE_URL, remoteAuthority, useTestResolver);
  
  		const headers: http.OutgoingHttpHeaders = {

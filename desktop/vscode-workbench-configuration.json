@@ -1,10 +1,12 @@
 {
   "sourceFile": "src/vs/server/node/webClientServer.ts",
   "originalSHA256": "cb22746942b950e505d546ea84900c98a6fd19847a26f0d353be2fb1c24c5d7a",
-  "patchedSHA256": "ae6b2da38a70ae01036de3c68af5309753a191c3972c8636695f89f80c5a17e9",
-  "patchSHA256": "397c74aba002f9d3a8ff39e8772340da5cd86b2db31c241a992f311400e559ad",
+  "patchedSHA256": "b8e9b79d8e765937e6ec35c394212f8290306ba7d4b1e04c41406258b193b73f",
+  "patchSHA256": "3a4baec07f07194624b50c14f88c879288703a46c78221a92e0ec9c6dec95095",
   "configurationDefaults": {
     "workbench.secondarySideBar.defaultVisibility": "hidden"
   },
-  "crossOriginIsolationSource": "src/vs/platform/protocol/electron-main/protocolMainService.ts:116"
+  "crossOriginIsolationSource": "src/vs/platform/protocol/electron-main/protocolMainService.ts:116",
+  "webviewEndpoint": "vscode-webview://{{uuid}}",
+  "webviewSource": "src/vs/platform/webview/electron-main/webviewProtocolProvider.ts"
 }

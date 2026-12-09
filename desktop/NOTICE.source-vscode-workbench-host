@@ -186,3 +186,28 @@ independent of MiniCode's trusted-path ledger. Browser/server source embedding i
 still distinct from the original native desktop embedder. This production build
 and its validated recovery cases do not establish all-page, native-desktop,
 extension, race-condition or pixel parity.
+
+Native webview shell adaptation (same fixed source revision):
+- src/vs/platform/webview/electron-main/webviewProtocolProvider.ts
+- src/mainImpl.ts:111 (vscode-webview scheme privileges)
+- src/vs/code/electron-main/app.ts:400 (managed renderer admission)
+- src/vs/code/electron-browser/workbench/workbench.html (frame CSP)
+- src/vs/base/common/network.ts:436 (COI response headers)
+- src/vs/workbench/browser/web.api.ts (public webviewEndpoint option)
+
+desktop/vscode-webview-protocol.js preserves the original copyright/license,
+three-resource allowlist, MIME/COI/CORP headers, error responses and index.html
+requesting-renderer process check. IFileService is replaced with the existing
+verified runtime's fs read; the original managed windows/default session lookup
+is scoped to MiniCode-owned Code WebContentsViews and their private sessions.
+Electron's single onBeforeRequest listener invokes the pre-existing managed
+network-policy handler after original webview admission; the last owner restores
+that same handler and unregisters the shell protocol. No second policy reader or
+replacement network-policy consumer is introduced.
+The original privileged scheme joins the existing single pre-ready registration.
+The source construction option selects vscode-webview://{{uuid}} and frame-src
+uses the original native protocol rather than the old external CDN shell.
+No HTTP connection-token exception or webview handshake/CSP bypass is added.
+Original source pre/index.html, fake.html and service-worker.js remain unchanged
+and are required runtime consumers. Their mountId/keyEventToken, parent-origin,
+resource-root and service-worker checks stay in the original workbench chain.

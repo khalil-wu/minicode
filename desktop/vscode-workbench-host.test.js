@@ -66,6 +66,7 @@ async function setup(t, options = {}) {
       this.visible = false;
       this.webContents = new EventEmitter();
       const contents = this.webContents;
+      contents.session = { protocol: { handle() {}, unhandle() {} }, webRequest: { onBeforeRequest() {} } };
       this.webContents.destroyed = false;
       this.webContents.isDestroyed = () => contents.destroyed;
       this.webContents.setWindowOpenHandler = handler => { this.openHandler = handler; };

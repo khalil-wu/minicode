@@ -10,6 +10,7 @@ const gallery = require("../vscode-workbench-gallery.json");
 const configuration = require("../vscode-workbench-configuration.json");
 const draftRecovery = require("../vscode-workbench-draft-recovery.json");
 const production = require("../vscode-workbench-production.json");
+const { WEBVIEW_CONSUMERS } = require("../vscode-webview-protocol");
 const execute = promisify(execFile);
 const sha256 = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
 
@@ -365,6 +366,8 @@ async function prepare({ sourceRoot = path.resolve(__dirname, "../../vendor/vsco
   const receipt = { ...source, platform: process.platform, arch: process.arch,
     nodeSha256: sha256(await fs.readFile(nodePath)), configurationPatchSHA256: configuration.patchSHA256,
     webClientServerSHA256: sha256(await fs.readFile(path.join(sourceRoot, "out/vs/server/node/webClientServer.js"))),
+    webviewConsumers: Object.fromEntries(await Promise.all(WEBVIEW_CONSUMERS.map(async relative =>
+      [relative, sha256(await fs.readFile(path.join(sourceRoot, relative)))]))),
     draftRecoveryPatchSHA256: draftRecovery.patchSHA256,
     draftRecoveryConsumers: Object.fromEntries(await Promise.all(draftRecovery.emittedConsumers.map(async relative =>
       [relative, sha256(await fs.readFile(path.join(sourceRoot, relative)))]))) };
