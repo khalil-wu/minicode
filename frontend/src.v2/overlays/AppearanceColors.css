@@ -105,10 +105,6 @@
 .appearance-segmented button { min-height: 28px; padding: 4px 10px; border: 0; border-radius: 999px; background: transparent; color: var(--text-secondary); font: inherit; font-size: var(--text-chrome); line-height: 18px; cursor: pointer; }
 .appearance-segmented button:hover { color: var(--text-primary); }
 .appearance-segmented button[aria-checked="true"] { background: var(--codex-background-secondary-soft-alpha); color: var(--text-primary); font-weight: var(--fw-medium); }
-.settings-appearance-advanced > .settings-appearance-advanced-trigger { width: 100%; justify-content: space-between; }
-.settings-appearance-advanced-trigger > span { display: inline-flex; align-items: center; gap: 5px; }
-.settings-appearance-advanced-trigger > span > svg { transform: rotate(-90deg); transition: transform var(--transition-fast); }
-.settings-appearance-advanced[open] > .settings-appearance-advanced-trigger > span > svg { transform: rotate(0); }
 .appearance-reset-advanced { padding: 2px 0; border: 0; background: transparent; color: var(--text-secondary); cursor: pointer; font: inherit; }
 .appearance-custom-font-trigger { box-sizing: border-box; display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; max-width: 144px; min-width: 0; height: 28px; overflow: hidden; padding: 0 8px; border: 1px solid var(--border-subtle); border-radius: 999px; corner-shape: round; background: transparent; color: var(--text-primary); font: inherit; font-size: 12px; line-height: 16px; cursor: pointer; }
 .appearance-custom-font-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
@@ -120,13 +116,11 @@
 .appearance-custom-font-menu input { min-width: 0; padding: 6px 8px; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--surface-base); color: inherit; font: inherit; }
 
 @media (prefers-reduced-motion: reduce) {
-  html:not([data-reduced-motion="false"]) .appearance-colors-advanced > summary > svg,
-  html:not([data-reduced-motion="false"]) .settings-appearance-advanced-trigger > span > svg {
+  html:not([data-reduced-motion="false"]) .appearance-colors-advanced > summary > svg {
     transition: none;
   }
 }
 
-html[data-reduced-motion="true"] .appearance-colors-advanced > summary > svg,
-html[data-reduced-motion="true"] .settings-appearance-advanced-trigger > span > svg {
+html[data-reduced-motion="true"] .appearance-colors-advanced > summary > svg {
   transition: none;
 }

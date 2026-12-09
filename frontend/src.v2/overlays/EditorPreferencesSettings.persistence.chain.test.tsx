@@ -56,7 +56,7 @@ afterEach(() => {
 
 function openSettings(locale: "zh-CN" | "en-US" = "zh-CN") {
   render(<LanguageProvider locale={locale}><EditorPreferencesSettings><span>Existing appearance controls</span></EditorPreferencesSettings><ToastContainer /></LanguageProvider>);
-  fireEvent.click(screen.getByText(locale === "zh-CN" ? "高级" : "Advanced").closest("summary")!);
+  fireEvent.click(screen.getByRole("button", { name: locale === "zh-CN" ? "高级" : "Advanced", exact: true }));
   const summary = document.querySelector(".settings-detail-block > summary")!;
   fireEvent.click(summary);
 }

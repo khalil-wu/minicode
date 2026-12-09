@@ -483,7 +483,12 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
       const pane = pageRef.current?.querySelector(`[data-settings-tab="${activeTab}"]`);
       const target = Array.from(pane?.querySelectorAll<HTMLElement>("h3, .settings-row-title, .settings-shortcut-action, .feature-flag-row span, [aria-label]") || [])
         .find((element) => [searchTarget.title, searchTarget.sourceTitle].includes(element.textContent?.trim() || "") || [searchTarget.title, searchTarget.sourceTitle].includes(element.getAttribute("aria-label") || ""));
-      if (!target) return;
+      if (!target) {
+        // The source Advanced button conditionally mounts its body. Use its
+        // existing click consumer; the observer then locates the real control.
+        pane?.querySelector<HTMLButtonElement>('.settings-appearance-advanced-trigger[aria-expanded="false"]')?.click();
+        return;
+      }
       for (let disclosure = target.closest("details"); disclosure; disclosure = disclosure.parentElement?.closest("details") ?? null) {
         disclosure.open = true;
       }

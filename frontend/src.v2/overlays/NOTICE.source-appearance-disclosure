@@ -1,0 +1,36 @@
+Source-based Appearance Advanced disclosure
+
+Read-only installation: /Applications/ChatGPT.app/Contents/Resources/webview.asar
+Appearance af caller: output/takeover-20261209/cleanup/full-concurrency-01/
+R17-ai-template-successor-01/original-functions/appearance-af-146825.literal.js
+Shared Button ygO2: webview/assets/async/23406.8b97ad7330.js
+exact module SHA256 74494f051d2a9c62d6ceb542d2c1b20a1058be1cc14ddb25dca5eccbbfc4d31a
+Section Header BSnr: webview/assets/async/180252.8630d7c083.js
+Artwork hQaj / Int8: webview/assets/async/459469.1711fd54a4.js
+hQaj exact SHA256 3c436a2813dd097b18fab396f6464c5a30ce8c6475ad8040b242518927a68ed7
+Int8 exact SHA256 9a3ffca4ba9ee91f8122ff3fc174bde19fb706fd0bac21f4094a2421d365c8ca
+Original full CSS: webview/assets/1fb245946cf5.css
+SHA256 950b2c7cf40adff9c44a1590b9f09870f047e7bb81966d2ce62541c63e903828
+Exact declarations and full source entries are preserved under
+output/takeover-20261209/ui/appearance-disclosure-source-01/.
+No separate license/copyright declaration occurs in these installed modules.
+Existing project and dependency notices are retained.
+
+Adaptation follows af's useId, default false useState, native button onClick,
+aria-controls/aria-expanded and conditional children. ygO2 resolves inline to
+border-0/p-0/gap-1, small to rounded-md, ghostTertiary to source text/hover
+roles. BSnr.Header supplies min-h-toolbar (46px), pb-1.5 (6px), title 14px/21px
+medium and actions gap-2. Both 16px artwork bodies are copied verbatim.
+The existing icon renderer and color/radius/focus tokens remain their owners.
+
+Original Button/Header/Icon factories, original React runtime and full CSS ran
+in a new owned fixture in light/dark and Chinese/English with actual click,
+Enter and Space; this fixture uses an isolated af-shaped disclosure state
+carrier and does not claim the complete original af page or its IPC.
+Evidence: output/takeover-20261209/ui/appearance-disclosure-source-fixture-02/.
+
+MiniCode's pending template and nested open state remain in their existing
+component owner outside conditional children. Existing AI/template/save/error
+behavior assertions are retained; only old details/summary DOM contracts
+migrate to the source button and conditional body. All-page pixel, original
+native settings/IPC, AI and full snippet migration parity remain OPEN.

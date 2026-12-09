@@ -1,7 +1,8 @@
 import { useI18n } from "../i18n";
-import { useState } from "react";
+import { useId, useState } from "react";
 import type { ReactNode } from "react";
-import { ChevronDown, Plus, RotateCcw, Trash2 } from "../lib/icons";
+import { Plus, RotateCcw, Trash2 } from "../lib/icons";
+import { AppearanceDisclosureDown, AppearanceDisclosureRight } from "../lib/appearance-disclosure-source-icons";
 import { useAppStore } from "../stores";
 import { SelectMenu } from "../components/SelectMenu";
 import { defaultWorkbenchPreferences, type CodeSnippet, type WorkbenchPreferences } from "../lib/workbench-preferences";
@@ -51,6 +52,9 @@ export function EditorPreferencesSettings({ children, canReset = false, resettin
   const update = useAppStore((state) => state.setWorkbenchPreferences);
   const models = useAppStore((state) => state.availableModels);
   const usage = useAppStore((state) => state.inlineCompletionUsage);
+  const advancedId = useId();
+  const [expanded, setExpanded] = useState(false);
+  const [snippetExpanded, setSnippetExpanded] = useState(false);
   const [snippet, setSnippet] = useState<CodeSnippet>({ id: "", language: "typescript", prefix: "", body: "", description: "" });
   const [saveFailed, setSaveFailed] = useState(false);
   const save = (patch: Partial<WorkbenchPreferences>) => {
@@ -58,10 +62,16 @@ export function EditorPreferencesSettings({ children, canReset = false, resettin
     setSaveFailed(!saved);
     return saved;
   };
-  return <div className="settings-appearance-advanced-shell" style={{ position: "relative" }}>
-    <details className="settings-appearance-advanced" data-settings-anchor="editor-advanced">
-      <summary className="settings-appearance-advanced-trigger" style={{ width: "fit-content" }}><span>{t("高级")}<ChevronDown size={15} aria-hidden="true" /></span></summary>
-      <div className="settings-appearance-advanced-body">
+  return <section className="settings-appearance-advanced-shell settings-appearance-advanced" data-settings-anchor="editor-advanced">
+    <div className="settings-appearance-advanced-header">
+      <div className="settings-appearance-advanced-title"><div className="settings-appearance-advanced-title-copy">
+        <button type="button" className="settings-appearance-advanced-trigger" aria-controls={advancedId} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {t("高级")}{expanded ? <AppearanceDisclosureDown size={16} aria-hidden="true" /> : <AppearanceDisclosureRight size={16} aria-hidden="true" />}
+        </button>
+      </div></div>
+      {canReset && <div className="settings-appearance-advanced-actions"><button type="button" className="appearance-reset-advanced" disabled={resetting} onClick={() => onReset?.()}>{t("重置为默认设置")}</button></div>}
+    </div>
+    {expanded && <div id={advancedId} className="settings-appearance-advanced-body">
     {children}
     {saveFailed && <p role="alert" className="settings-inline-error">{t("无法保存编辑器设置，请检查存储空间后重试。")}</p>}
     <section className="settings-group">
@@ -83,7 +93,7 @@ export function EditorPreferencesSettings({ children, canReset = false, resettin
           <div className="settings-row" key={key}><span className="settings-row-title">{label}</span><button type="button" className="settings-toggle" role="switch" aria-label={label}
             aria-checked={preferences[key]} data-active={preferences[key]} onClick={() => save({ [key]: !preferences[key] })}><span /></button></div>)}
       </div>
-      <details className="settings-detail-block"><summary>{t("自定义代码模板 · {count}", { count: preferences.snippets.length })}</summary>
+      <details className="settings-detail-block" open={snippetExpanded} onToggle={(event) => setSnippetExpanded(event.currentTarget.open)}><summary>{t("自定义代码模板 · {count}", { count: preferences.snippets.length })}</summary>
         <p className="settings-section-description">{t("输入前缀后选择模板，Tab 跳到下一处占位。支持 $1、$2 和 $0。")}</p>
         {preferences.snippets.map((item) => <div className="settings-row" key={item.id}><span>{item.prefix}<small> · {item.language} · {item.description}</small></span><button type="button" className="settings-icon-button" aria-label={t("删除模板 {name}", { name: item.prefix })} onClick={() => save({ snippets: preferences.snippets.filter((entry) => entry.id !== item.id) })}><Trash2 size={14} /></button></div>)}
         <form className="settings-snippet-form" onSubmit={(event) => {
@@ -109,8 +119,6 @@ export function EditorPreferencesSettings({ children, canReset = false, resettin
         save(Object.fromEntries(keys.map((key) => [key, defaultWorkbenchPreferences[key]])));
       }}><RotateCcw size={14} />{t("恢复编辑器默认设置")}</button></div>
     </section>
-      </div>
-    </details>
-    {canReset && <button type="button" className="appearance-reset-advanced" style={{ position: "absolute", top: 0, right: 0, padding: "6px 0" }} disabled={resetting} onClick={() => onReset?.()}>{t("重置为默认设置")}</button>}
-  </div>;
+    </div>}
+  </section>;
 }

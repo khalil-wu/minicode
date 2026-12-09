@@ -42,8 +42,9 @@ it("persists keyboard-selected theme and Source numeric sizes without modifying 
   expect(document.documentElement.getAttribute("data-theme")).toBe("light");
   expect(localStorage.getItem(LS.theme)).toBe("light");
   expect(within(theme).getAllByRole("radio").filter((node) => node.tabIndex === 0)).toHaveLength(1);
-  expect(screen.getByRole("spinbutton", { name: "代码字体大小" }).closest("details")).toHaveProperty("open", false);
-  fireEvent.click(screen.getByText("高级").closest("summary")!);
+  expect(screen.queryByRole("spinbutton", { name: "代码字体大小" })).toBeNull();
+  expect(screen.getByRole("button", { name: "高级", exact: true }).getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(screen.getByRole("button", { name: "高级", exact: true }));
   expect(screen.getAllByRole("spinbutton")).toHaveLength(2);
   fireEvent.change(screen.getByRole("spinbutton", { name: "界面字号" }), { target: { value: "16" } });
   expect(useAppStore.getState().textScale).toBe(1);
@@ -67,7 +68,7 @@ it("persists keyboard-selected theme and Source numeric sizes without modifying 
 
 it("commits native font-size drafts on blur, Enter and spinner release while retaining saved values during IME", () => {
   render(<AppearanceTab />);
-  fireEvent.click(screen.getByText("高级").closest("summary")!);
+  fireEvent.click(screen.getByRole("button", { name: "高级", exact: true }));
   const input = screen.getByRole("spinbutton", { name: "界面字号" });
   expect(input).toHaveProperty("step", "1");
   fireEvent.change(input, { target: { value: "1" } });
@@ -102,7 +103,7 @@ it("resets sizes separately from editing behavior and retains custom code snippe
       aiEnabled: true, aiModel: "saved-model", snippets: [snippet] } });
   render(<AppearanceTab />);
 
-  fireEvent.click(screen.getByText("高级").closest("summary")!);
+  fireEvent.click(screen.getByRole("button", { name: "高级", exact: true }));
 
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "重置为默认设置", exact: true })); });
 
@@ -116,21 +117,25 @@ it("resets sizes separately from editing behavior and retains custom code snippe
 
 it("retains the unfinished code template when advanced settings are collapsed and reopened", () => {
   render(<AppearanceTab />);
-  expect(screen.getByRole("spinbutton", { name: "代码字体大小" }).closest("details")).toHaveProperty("open", false);
-  const advanced = screen.getByText("高级").closest("summary")!;
-  const disclosure = advanced.closest("details") as HTMLDetailsElement;
-  expect(disclosure.open).toBe(false);
+  expect(screen.queryByRole("spinbutton", { name: "代码字体大小" })).toBeNull();
+  const advanced = screen.getByRole("button", { name: "高级", exact: true });
+  const bodyId = advanced.getAttribute("aria-controls")!;
+  expect(advanced.getAttribute("aria-expanded")).toBe("false");
+  expect(document.getElementById(bodyId)).toBeNull();
   fireEvent.click(advanced);
-  expect(disclosure.open).toBe(true);
+  expect(advanced.getAttribute("aria-expanded")).toBe("true");
+  expect(document.getElementById(bodyId)).toBeTruthy();
   expect(screen.getByRole("spinbutton", { name: "代码字体大小" })).toBeTruthy();
   expect(screen.getByRole("switch", { name: "AI 行内预测" })).toBeTruthy();
   fireEvent.click(screen.getByText("自定义代码模板 · 0"));
   fireEvent.change(screen.getByRole("textbox", { name: "模板前缀" }), { target: { value: "draft" } });
   fireEvent.change(screen.getByRole("textbox", { name: "模板正文" }), { target: { value: "console.log($1)" } });
   fireEvent.click(advanced);
-  expect(disclosure.open).toBe(false);
+  expect(advanced.getAttribute("aria-expanded")).toBe("false");
+  expect(document.getElementById(bodyId)).toBeNull();
   fireEvent.click(advanced);
-  expect(disclosure.open).toBe(true);
+  expect(advanced.getAttribute("aria-expanded")).toBe("true");
+  expect(document.getElementById(bodyId)).toBeTruthy();
   expect(screen.getByRole("textbox", { name: "模板前缀" })).toHaveProperty("value", "draft");
   expect(screen.getByRole("textbox", { name: "模板正文" })).toHaveProperty("value", "console.log($1)");
   expect(useAppStore.getState().workbenchPreferences.snippets).toHaveLength(0);

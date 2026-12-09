@@ -55,7 +55,7 @@ function bindAppearanceNative(platform = "darwin", previews: DockIconPreviews | 
 it("reveals both saved variants without changing mode or copying values between them", () => {
   act(() => useAppStore.getState().setAppearanceColor("dark", "surface", "#111122"));
   render(<AppearanceTab />);
-  const advanced = screen.getByText("高级").closest("summary")!; fireEvent.click(advanced);
+  const advanced = screen.getByRole("button", { name: "高级", exact: true }); fireEvent.click(advanced);
   expect(screen.queryByRole("textbox", { name: "浅色背景颜色" })).toBeNull();
   fireEvent.click(screen.getByRole("switch", { name: "分别设置浅色和深色模式" }));
   expect(screen.getByRole("textbox", { name: "浅色背景颜色" })).toBeTruthy();
@@ -71,7 +71,7 @@ it("reveals both saved variants without changing mode or copying values between 
 it("exposes Source advanced values and resets them without clearing existing prose or visual preferences", async () => {
   useAppStore.getState().setWorkbenchPreferences({ proseSize: 20 });
   document.documentElement.style.setProperty("--font-app", '"Authored Special Font"');
-  render(<AppearanceTab />); fireEvent.click(screen.getByText("高级").closest("summary")!);
+  render(<AppearanceTab />); fireEvent.click(screen.getByRole("button", { name: "高级", exact: true }));
   expect(screen.getByRole("spinbutton", { name: "界面字号" })).toHaveProperty("value", "14");
   expect(screen.getByRole("spinbutton", { name: "代码字体大小" })).toHaveProperty("value", "12");
   expect(screen.queryByRole("spinbutton", { name: "正文字号" })).toBeNull();
@@ -88,11 +88,11 @@ it("exposes Source advanced values and resets them without clearing existing pro
   expect(document.documentElement.dataset.pointerCursors).toBe("true");
   expect(document.documentElement.dataset.diffMarkerStyle).toBe("symbols");
   const reset = screen.getByRole("button", { name: "重置为默认设置", exact: true });
-  const details = screen.getByText("高级").closest("details")!;
+  const advanced = screen.getByRole("button", { name: "高级", exact: true });
   expect(reset.closest("summary")).toBeNull();
-  expect(details.open).toBe(true);
+  expect(advanced.getAttribute("aria-expanded")).toBe("true");
   await act(async () => { fireEvent.click(reset); });
-  expect(details.open).toBe(true);
+  expect(advanced.getAttribute("aria-expanded")).toBe("true");
   expect(useAppStore.getState()).toMatchObject({ reducedMotionPreference: "system", pointerCursors: false, diffMarkerStyle: "color" });
   expect(useAppStore.getState().workbenchPreferences.proseSize).toBe(20);
   expect(document.documentElement.style.getPropertyValue("--font-app")).toBe('"Authored Special Font"');
@@ -100,7 +100,7 @@ it("exposes Source advanced values and resets them without clearing existing pro
 
 it("shows two host-owned macOS Dock choices and persists platform values without rewriting local appearance", async () => {
   const bridge = bindAppearanceNative();
-  render(<AppearanceTab />); fireEvent.click(screen.getByText("高级").closest("summary")!);
+  render(<AppearanceTab />); fireEvent.click(screen.getByRole("button", { name: "高级", exact: true }));
   const group = await screen.findByRole("radiogroup", { name: "Dock 图标" });
   const defaultIcon = within(group).getByRole("radio", { name: "使用 MiniCode 默认 Dock 图标" });
   const systemIcon = within(group).getByRole("radio", { name: "使用 MiniCode 系统 Dock 图标" });
@@ -122,7 +122,7 @@ it("shows two host-owned macOS Dock choices and persists platform values without
 it("waits for advanced platform reset and preserves committed values and the real error after rejection", async () => {
   const bridge = bindAppearanceNative();
   bridge.publish({ ...bridge.getPreferences(), dockIconPreference: "minicode-system", useFontSmoothing: false });
-  render(<AppearanceTab />); fireEvent.click(screen.getByText("高级").closest("summary")!);
+  render(<AppearanceTab />); fireEvent.click(screen.getByRole("button", { name: "高级", exact: true }));
   await screen.findByRole("radiogroup", { name: "Dock 图标" });
   let fail!: (error: Error) => void;
   bridge.set.mockReturnValueOnce(new Promise<DesktopPreferences>((_resolve, reject) => { fail = reject; }));
@@ -152,14 +152,14 @@ it("waits for advanced platform reset and preserves committed values and the rea
 
 it("hides platform controls outside macOS and hides Dock choices when host previews are unavailable", async () => {
   const unsupported = bindAppearanceNative("linux");
-  const view = render(<AppearanceTab />); fireEvent.click(screen.getByText("高级").closest("summary")!);
+  const view = render(<AppearanceTab />); fireEvent.click(screen.getByRole("button", { name: "高级", exact: true }));
   await act(async () => {});
   expect(screen.queryByRole("radiogroup", { name: "Dock 图标" })).toBeNull();
   expect(screen.queryByRole("switch", { name: "字体平滑" })).toBeNull();
   expect(unsupported.getDockIconPreviews).not.toHaveBeenCalled();
   view.unmount();
   bindAppearanceNative("darwin", null);
-  render(<AppearanceTab />); fireEvent.click(screen.getByText("高级").closest("summary")!);
+  render(<AppearanceTab />); fireEvent.click(screen.getByRole("button", { name: "高级", exact: true }));
   await screen.findByRole("switch", { name: "字体平滑" });
   expect(screen.queryByRole("radiogroup", { name: "Dock 图标" })).toBeNull();
 });
@@ -170,7 +170,7 @@ it("shows stored UI and code sizes and renders the fixed 32% contrast slider tra
     useAppStore.getState().setCodeTextScale(15 / 12);
   });
   render(<AppearanceTab />);
-  fireEvent.click(screen.getByText("高级").closest("summary")!);
+  fireEvent.click(screen.getByRole("button", { name: "高级", exact: true }));
   expect(screen.getByRole("spinbutton", { name: "界面字号" })).toHaveProperty("value", "15");
   expect(screen.getByRole("spinbutton", { name: "代码字体大小" })).toHaveProperty("value", "15");
   const slider = screen.getByRole("slider", { name: "深色对比度" }) as HTMLInputElement;
@@ -185,7 +185,7 @@ it.each([11, 14, 14.5, 14.555, 16])("commits %spx UI sizes without rounding the 
     document.body.style.setProperty("--prose-font-size", "20px");
     useAppStore.getState().setWorkbenchPreferences({ proseSize: 20 });
     render(<AppearanceTab />);
-    fireEvent.click(screen.getByText("高级").closest("summary")!);
+    fireEvent.click(screen.getByRole("button", { name: "高级", exact: true }));
     const input = screen.getByRole("spinbutton", { name: "界面字号" });
     fireEvent.change(input, { target: { value: String(size) } });
     fireEvent.keyDown(input, { key: "Enter" });
@@ -208,7 +208,7 @@ it.each([8, 12, 13.555, 24])("commits %spx to the actual code-size variable whil
   const source = "first line\n  second line";
   useAppStore.getState().setCodeTextScale(1);
   render(<><AppearanceTab /><CodeThemeHighlighter language="text" resolvedTheme="dark" isStreaming>{source}</CodeThemeHighlighter></>);
-  fireEvent.click(screen.getByText("高级").closest("summary")!);
+  fireEvent.click(screen.getByRole("button", { name: "高级", exact: true }));
   const code = document.querySelector("pre code")!;
   const text = document.createTreeWalker(code, NodeFilter.SHOW_TEXT).nextNode()!;
   const range = document.createRange();
@@ -282,7 +282,7 @@ it("keeps the contrast slider track gradient fixed at the 32% accent stop across
     useAppStore.getState().setAppearanceColor("light", "surface", "#f2f3f7");
   });
   render(<AppearanceTab />);
-  fireEvent.click(screen.getByText("高级").closest("summary")!);
+  fireEvent.click(screen.getByRole("button", { name: "高级", exact: true }));
   const slider = screen.getByRole("slider", { name: "浅色对比度" }) as HTMLInputElement;
   const expected = "linear-gradient(90deg, color-mix(in srgb, rgb(55, 106, 224) 35%, rgb(242, 243, 247)) 0%, rgb(55, 106, 224) 32%, rgb(55, 106, 224) 100%)";
 
@@ -301,7 +301,7 @@ it("SETTINGS-06: tracks and resets fullWidthPages and smartPunctuation, and appl
       <MarkdownRenderer content={'He said "hello" -- wait... a -> b, x != y and `code -> "raw"`'} />
     </>,
   );
-  fireEvent.click(screen.getByText("高级").closest("summary")!);
+  fireEvent.click(screen.getByRole("button", { name: "高级", exact: true }));
   expect(screen.queryByRole("button", { name: "重置为默认设置", exact: true })).toBeNull();
 
   // Off by default: prose keeps straight quotes/arrows
@@ -347,7 +347,7 @@ it.each([false, true])("persists spell check and updates the existing composer w
   render(<><AppearanceTab /><RichComposerEditor ref={ref} value="left right" disabled={false} placeholder="Prompt" ariaLabel="Spell check prompt"
     enterBehavior="enter" plainTextMode={plainTextMode} initialSelection={{ start: 5, end: 5 }} initialFocus={false}
     onChange={onChange} onSelectionChange={vi.fn()} onFocusChange={vi.fn()} onKeyDown={vi.fn()} onPaste={vi.fn()} onDrop={vi.fn()} onCompositionChange={vi.fn()} /></>);
-  fireEvent.click(screen.getByText("高级").closest("summary")!);
+  fireEvent.click(screen.getByRole("button", { name: "高级", exact: true }));
   const input = screen.getByRole("textbox", { name: "Spell check prompt" });
   expect(input.getAttribute("spellcheck")).toBe("true");
   act(() => { expect(ref.current!.insertTextAtCursor("saved ")).toBe(true); });
@@ -369,7 +369,7 @@ it.each([false, true])("persists spell check and updates the existing composer w
 it("keeps the committed spell check value and reports the native error when persistence fails", () => {
   useAppStore.setState({ workbenchPreferences: { ...defaultWorkbenchPreferences } });
   render(<AppearanceTab />);
-  fireEvent.click(screen.getByText("高级").closest("summary")!);
+  fireEvent.click(screen.getByRole("button", { name: "高级", exact: true }));
   const setItem = Storage.prototype.setItem;
   vi.spyOn(Storage.prototype, "setItem").mockImplementation(function(key, value) {
     if (key === "minicode.workbench.preferences") throw new DOMException("full", "QuotaExceededError");
@@ -385,7 +385,7 @@ it("keeps reset available and reports an error when the spell check default cann
   useAppStore.setState({ workbenchPreferences: { ...defaultWorkbenchPreferences } });
   useAppStore.getState().setWorkbenchPreferences({ composerSpellCheck: false });
   render(<AppearanceTab />);
-  fireEvent.click(screen.getByText("高级").closest("summary")!);
+  fireEvent.click(screen.getByRole("button", { name: "高级", exact: true }));
   const setItem = Storage.prototype.setItem;
   vi.spyOn(Storage.prototype, "setItem").mockImplementation(function(key, value) {
     if (key === "minicode.workbench.preferences") throw new DOMException("full", "QuotaExceededError");
@@ -412,7 +412,7 @@ it("uses the desktop spell check owner, rolls back failed writes and consumes li
   render(<><Behavior /><AppearanceTab /><RichComposerEditor ref={ref} value="left right" disabled={false} placeholder="Prompt" ariaLabel="Native spell check prompt"
     enterBehavior="enter" plainTextMode={false} initialSelection={{ start: 5, end: 5 }} initialFocus={false}
     onChange={vi.fn()} onSelectionChange={vi.fn()} onFocusChange={vi.fn()} onKeyDown={vi.fn()} onPaste={vi.fn()} onDrop={vi.fn()} onCompositionChange={vi.fn()} /></>);
-  fireEvent.click(screen.getByText("高级").closest("summary")!);
+  fireEvent.click(screen.getByRole("button", { name: "高级", exact: true }));
   const input = screen.getByRole("textbox", { name: "Native spell check prompt" });
   const toggle = screen.getByRole("switch", { name: "拼写检查" });
   await waitFor(() => expect(input.getAttribute("spellcheck")).toBe("true"));
@@ -453,7 +453,7 @@ it("saves pointer cursors through the desktop owner, rolls back failures and kee
   localStorage.setItem("minicode.usePointerCursors", "1");
   function Behavior() { useDesktopBehaviorPreferences(); return null; }
   render(<><Behavior /><AppearanceTab /></>);
-  fireEvent.click(screen.getByText("高级").closest("summary")!);
+  fireEvent.click(screen.getByRole("button", { name: "高级", exact: true }));
   const toggle = screen.getByRole("switch", { name: "使用指针光标" });
   await waitFor(() => expect(toggle).toHaveProperty("disabled", false));
   expect(toggle.getAttribute("aria-checked")).toBe("false");
@@ -492,7 +492,7 @@ it("keeps pointer cursor reset available when the native setting cannot be saved
   bridge.publish({ ...bridge.getPreferences(), usePointerCursors: true });
   function Behavior() { useDesktopBehaviorPreferences(); return null; }
   render(<><Behavior /><AppearanceTab /></>);
-  fireEvent.click(screen.getByText("高级").closest("summary")!);
+  fireEvent.click(screen.getByRole("button", { name: "高级", exact: true }));
   const reset = await screen.findByRole("button", { name: "重置为默认设置", exact: true });
   let reject!: (error: Error) => void;
   bridge.set.mockReturnValueOnce(new Promise<DesktopPreferences>((_resolve, fail) => { reject = fail; }));
@@ -509,7 +509,7 @@ it("keeps pointer cursor reset available when the native setting cannot be saved
 
 it("preserves the web pointer preference and cursor token when its local save fails", async () => {
   render(<AppearanceTab />);
-  fireEvent.click(screen.getByText("高级").closest("summary")!);
+  fireEvent.click(screen.getByRole("button", { name: "高级", exact: true }));
   const toggle = screen.getByRole("switch", { name: "使用指针光标" });
   await act(async () => fireEvent.click(toggle));
   expect(localStorage.getItem("minicode.usePointerCursors")).toBe("1");

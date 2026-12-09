@@ -1094,12 +1094,18 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
 .settings-shortcut-search-action[aria-pressed="true"], .settings-shortcut-search-action:hover { background: var(--surface-hover); color: var(--text-primary); }
 
 .settings-preferences-actions { display: flex; justify-content: flex-end; }
-.settings-appearance-advanced { padding: 0; }
-.settings-appearance-advanced-trigger { display: flex; align-items: center; gap: 6px; width: fit-content; list-style: none; padding: 6px 0; color: var(--text-muted); cursor: pointer; }
-.settings-appearance-advanced-trigger::-webkit-details-marker { display: none; }
-.settings-appearance-advanced-trigger > svg { transform: rotate(-90deg); transition: transform var(--transition-fast); }
-.settings-appearance-advanced[open] > .settings-appearance-advanced-trigger > svg { transform: rotate(0); }
-.settings-appearance-advanced-body { display: grid; gap: 16px; padding-top: 16px; }
+/* Original af -> BSnr.Header -> ygO2.$ inline ghostTertiary disclosure. */
+.settings-appearance-advanced { display: flex; flex-direction: column; padding: 0; }
+.settings-appearance-advanced-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; box-sizing: border-box; min-height: 46px; padding-bottom: 6px; }
+.settings-appearance-advanced-title { display: flex; flex: 1; flex-direction: column; min-width: 0; gap: 2px; }
+.settings-appearance-advanced-title-copy { color: var(--text-primary); font-size: var(--text-base); font-weight: 500; line-height: 1.5; }
+.settings-appearance-advanced-actions { display: flex; align-items: center; gap: 8px; }
+.settings-appearance-advanced-trigger { display: flex; align-items: center; gap: 4px; width: fit-content; padding: 0; border: 0; border-radius: var(--radius-md); background: transparent; color: rgb(from var(--codex-base-ink) r g b / .5); cursor: pointer; font: inherit; white-space: nowrap; user-select: none; -webkit-app-region: no-drag; }
+.settings-appearance-advanced-trigger:hover { background: transparent; color: var(--text-primary); }
+.settings-appearance-advanced-trigger:focus { outline: none; }
+.settings-appearance-advanced-trigger:focus-visible { box-shadow: 0 0 0 2px var(--codex-ring-secondary); }
+.settings-appearance-advanced-trigger > svg { flex: none; }
+.settings-appearance-advanced-body { display: grid; gap: 16px; }
 
 .settings-shortcut-search {
   flex: 1;
