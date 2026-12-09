@@ -92,6 +92,44 @@ async function draftPatchFixture(t) {
   return { ...f, originals };
 }
 
+test("the original lifecycle preflight reuses finalVeto without unloading or flushing the still-live source", async t => {
+  const f = await draftPatchFixture(t);
+  await withLegacyDraftRecoveryPatch(f.root, async () => {
+    const text = await fs.readFile(path.join(f.root, "src/vs/workbench/services/lifecycle/browser/lifecycleService.ts"), "utf8");
+    const start = text.indexOf("\tprivate doShutdown(");
+    const end = text.indexOf("\n\tprivate onUnload():", start);
+    assert.ok(start >= 0 && end > start);
+    const typescript = require(require.resolve("typescript", { paths: [path.join(__dirname, "../frontend")] }));
+    const code = typescript.transpileModule(`class LifecycleProbe { ${text.slice(start, end)} }\nmodule.exports = LifecycleProbe;`, {
+      compilerOptions: { target: typescript.ScriptTarget.ES2022, module: typescript.ModuleKind.CommonJS },
+    }).outputText;
+    const box = { exports: {} };
+    require("node:vm").runInNewContext(code, { module: box, ShutdownReason: { QUIT: 1 }, WillSaveStateReason: { SHUTDOWN: 1 } });
+    const lifecycle = new box.exports();
+    let pendingBackup = true, flushed = 0, unloaded = 0, vetoed = 0;
+    lifecycle.logService = { error() {}, info() {} };
+    lifecycle.storageService = { flush() { flushed += 1; } };
+    lifecycle.onUnload = () => { unloaded += 1; };
+    lifecycle._onBeforeShutdown = { fire(event) { event.finalVeto(() => pendingBackup, "veto.backups"); } };
+    assert.equal(lifecycle.hasShutdownVeto(), true);
+    assert.equal(unloaded, 0);
+    assert.equal(flushed, 0);
+    lifecycle.doShutdown(() => { vetoed += 1; });
+    assert.equal(vetoed, 1);
+    assert.equal(unloaded, 0);
+    pendingBackup = false;
+    assert.equal(lifecycle.hasShutdownVeto(), false);
+    assert.equal(unloaded, 0);
+    assert.equal(flushed, 1);
+    lifecycle.doShutdown(() => { vetoed += 1; });
+    assert.equal(unloaded, 1);
+    assert.equal(vetoed, 1);
+    pendingBackup = true;
+    lifecycle.doShutdown();
+    assert.equal(unloaded, 2, "the original explicit shutdown retains its disabled-veto path");
+  });
+});
+
 test("the migration patch builds with the original startup and final bulk guards and restores only its exact source bytes", async t => {
   const f = await draftPatchFixture(t);
   const result = await withLegacyDraftRecoveryPatch(f.root, async () => {

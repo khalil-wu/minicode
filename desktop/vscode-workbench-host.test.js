@@ -14,6 +14,334 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 const bounds = { x: 12, y: 44, width: 900, height: 650 };
 
+test("the original public startup facade completes before source visibility and file admission", async t => {
+  const startup = deferred(), entered = deferred();
+  const f = await setup(t, { startupFacade(_view, script) { assert.match(script, /source.env.retrievePerformanceMarks/);entered.resolve();return startup.promise; } });
+  const showing = f.show();await entered.promise;
+  assert.equal(f.host.getState(f.owner).status, "starting");assert.equal(f.views[0].visible, false);
+  await assert.rejects(f.host.openFile(f.owner, { workspaceRoot: f.workspaceA, path: path.join(f.workspaceA, "notes.txt") }), /file owner is no longer active/);
+  startup.resolve([]);assert.equal((await showing).status, "ready");assert.equal(f.views[0].visible, true);
+});
+
+test("a stable original startup facade failure never becomes ready or admits a file", async t => {
+  const f = await setup(t, { startupFacade() { throw new Error("Original startup failed"); } });
+  await assert.rejects(f.show(), /original Code workbench startup/);
+  assert.equal(f.host.getState(f.owner).status, "failed");assert.equal(f.views[0].webContents.isDestroyed(), true);
+  await assert.rejects(f.host.openFile(f.owner, { workspaceRoot: f.workspaceA, path: path.join(f.workspaceA, "notes.txt") }), /file owner is no longer active/);
+});
+
+test("an unavailable original public startup result does not substitute readiness or preserve a visible source", async t => {
+  const f = await setup(t, { startupFacade() { return { unavailable: true }; } });
+  await assert.rejects(f.show(), /original Code workbench startup/);
+  assert.equal(f.host.getState(f.owner).status, "failed");assert.equal(f.host.getState(f.owner).visible, false);
+  assert.equal(f.views[0].webContents.isDestroyed(), true);
+});
+
+test("source close veto checks hidden original workspaces without closing or changing their working copies", async t => {
+  let allowed = false;
+  const f = await setup(t, { executeJavaScript(_view, script) {
+    assert.match(script, /_minicode\.checkWindowClose/);
+    return allowed;
+  } });
+  assert.equal(f.host.checkWindowClose(f.owner), true);
+  await f.show();
+  const contents = f.views[0].webContents;
+  f.host.hide(f.owner);
+  assert.equal(await f.host.checkWindowClose(f.owner), false);
+  assert.equal(contents.isDestroyed(), false);
+  assert.equal(f.host.getState(f.owner).status, "ready");
+  assert.equal(f.host.getState(f.owner).visible, false);
+  allowed = true;
+  assert.equal(await f.host.checkWindowClose(f.owner), true);
+  assert.equal(contents.isDestroyed(), false);
+  assert.equal(f.views[0].scripts.filter(script => script.includes("_minicode.checkWindowClose")).length, 2);
+});
+
+test("concurrent closes share only their pending original check and the next attempt checks fresh state", async t => {
+  let wait = deferred();
+  const f = await setup(t, { executeJavaScript() { return wait.promise; } });
+  await f.show();
+  const first = f.host.checkWindowClose(f.owner), second = f.host.checkWindowClose(f.owner);
+  assert.equal(first, second);
+  wait.resolve(true);
+  assert.equal(await first, true);
+  assert.equal(f.views[0].scripts.filter(script => script.includes("_minicode.checkWindowClose")).length, 1);
+  wait = deferred();
+  const next = f.host.checkWindowClose(f.owner);
+  assert.notEqual(next, first);
+  wait.resolve(false);
+  assert.equal(await next, false);
+  assert.equal(f.views[0].webContents.isDestroyed(), false);
+  assert.equal(f.views[0].scripts.filter(script => script.includes("_minicode.checkWindowClose")).length, 2);
+});
+
+test("an unavailable original close consumer fails closed and leaves the source view alive", async t => {
+  const f = await setup(t, { executeJavaScript() { throw new Error("source command unavailable"); } });
+  await f.show();
+  await assert.rejects(f.host.checkWindowClose(f.owner), /original Code draft recovery consumer/);
+  assert.equal(f.views[0].webContents.isDestroyed(), false);
+  assert.equal(f.host.getState(f.owner).status, "ready");
+});
+
+test("the committed source close observes its real veto and leaves the ready source alive", async t => {
+  const f = await setup(t, { executeJavaScript() { return true; }, close(view, options) {
+    if (!options.waitForBeforeUnload) { view.webContents.destroy(); return; }
+    assert.equal(options.waitForBeforeUnload, true);
+    view.webContents.emit("will-prevent-unload", { preventDefault() { assert.fail("the original veto must not be overridden"); } });
+  } });
+  await f.show();
+  assert.equal(await f.host.checkWindowClose(f.owner), true);
+  assert.equal(await f.host.closeWindowSources(f.owner), false);
+  assert.equal(f.views[0].webContents.isDestroyed(), false);
+  assert.equal(f.host.getState(f.owner).status, "ready");
+});
+
+test("a later source veto preserves it and reopens an already closed active workspace with the same original profile and receipt metadata", async t => {
+  const f = await setup(t, { executeJavaScript() { return true; }, close(view, options) {
+    if (options.waitForBeforeUnload && view === f.views[1]) view.webContents.emit("will-prevent-unload", {});
+    else view.webContents.destroy();
+  } });
+  f.runtime.migrationReady = true;
+  await f.show(f.workspaceA, { migration: draftAdmission(f.workspaceA) });
+  const original = await f.recordFor(f.processes[0]);
+  await f.show(f.workspaceB);
+  await f.show(f.workspaceA, { migration: draftAdmission(f.workspaceA) });
+  assert.equal(await f.host.closeWindowSources(f.owner), false);
+  assert.equal(f.views[0].webContents.isDestroyed(), true);
+  assert.equal(f.views[1].webContents.isDestroyed(), false);
+  assert.equal(f.host.getState(f.owner).status, "closed");
+  await f.host.restoreAfterCloseCancelled(f.owner);
+  assert.equal(f.host.getState(f.owner).status, "ready");
+  assert.equal(f.host.getState(f.owner).workspaceRoot, f.workspaceA);
+  assert.equal(f.views.length, 3);
+  const restored = await f.recordFor(f.processes[2]);
+  const argument = (record, key) => record.args[record.args.indexOf(key) + 1];
+  assert.equal(argument(restored, "--server-data-dir"), argument(original, "--server-data-dir"));
+  assert.equal(argument(restored, "--port"), argument(original, "--port"));
+  assert.notEqual(restored.pid, original.pid);
+  assertDead(original.pid);
+  const payload = JSON.parse(new URL(f.views[2].url).searchParams.get("payload")).minicodeLegacyDraftRecovery;
+  assert.equal(payload.candidates[0].allowFirstApply, false);
+  assert.equal(payload.candidates[0].attemptId, "source-attempt");
+  assert.equal(f.views[1].webContents.isDestroyed(), false);
+});
+
+test("a source that does not acknowledge real unload times out without destroying its view or forcing backup bypass", async t => {
+  const f = await setup(t, { close(_view, options) {
+    if (!options.waitForBeforeUnload) _view.webContents.destroy();
+  } });
+  await f.show();
+  await assert.rejects(f.host.closeWindowSources(f.owner), /original Code window did not acknowledge/);
+  assert.equal(f.views[0].webContents.isDestroyed(), false);
+  assert.equal(f.host.getState(f.owner).status, "ready");
+});
+
+test("the exact late original close after timeout recovers the visible owner without reissuing its pending close", async t => {
+  let finishOriginalClose, closeRequests = 0;
+  const f = await setup(t, { close(view, options) {
+    if (!options.waitForBeforeUnload) { view.webContents.destroy(); return; }
+    closeRequests += 1; finishOriginalClose = () => view.webContents.destroy();
+  } });
+  await f.show();const originalPid = f.host.getState(f.owner).serverPid;
+  await assert.rejects(f.host.closeWindowSources(f.owner), /original Code window did not acknowledge/);
+  assert.equal(await f.host.closeWindowSources(f.owner), false);
+  assert.equal(closeRequests, 1);assert.equal(f.views[0].webContents.isDestroyed(), false);
+  finishOriginalClose();assert.equal(f.host.getState(f.owner).status, "starting");
+  for (let i = 0; i < 400 && !(f.views.length === 2 && f.host.getState(f.owner).status === "ready"); i++) await delay(10);
+  assert.equal(f.host.getState(f.owner).status, "ready");assert.equal(f.host.getState(f.owner).visible, true);
+  assert.equal(f.views.length, 2);assert.notEqual(f.host.getState(f.owner).serverPid, originalPid);
+  assertDead(originalPid);
+});
+
+test("a pending original close cannot turn a server failure and forced view cleanup into a normal event-stream acknowledgement", async t => {
+  let events = [];
+  const f = await setup(t, { executeJavaScript(_view, script) {
+    return script.includes("_minicode.legacyDraftState") ? { events } : true;
+  }, close(view, options) { if (!options.waitForBeforeUnload) view.webContents.destroy(); } });
+  f.runtime.migrationReady = true;
+  await f.show(f.workspaceA, { migration: draftAdmission(f.workspaceA) });
+  const event = sourceEvent(f.host.getState(f.owner));events = [event];await f.host.getMigrationState(f.owner);
+  const closing = f.host.closeWindowSources(f.owner);
+  const exited = new Promise(resolve => f.processes[0].once("exit", resolve));
+  f.processes[0].kill("SIGTERM");await exited;
+  assert.equal(await closing, false);
+  await f.show(f.workspaceA, { migration: draftAdmission(f.workspaceA) });
+  assert.equal(await f.host.ackMigrationEvents(f.owner, [event]), false);
+});
+
+test("a later source veto leaves a previously hidden closed workspace hidden until its existing owner shows it", async t => {
+  const f = await setup(t, { close(view, options) {
+    if (options.waitForBeforeUnload && view === f.views[1]) view.webContents.emit("will-prevent-unload", {});
+    else view.webContents.destroy();
+  } });
+  await f.show(f.workspaceA);
+  await f.show(f.workspaceB);
+  await f.show(f.workspaceA);
+  f.host.hide(f.owner);
+  assert.equal(await f.host.closeWindowSources(f.owner), false);
+  assert.equal(f.views[0].webContents.isDestroyed(), true);
+  assert.equal(f.views[1].webContents.isDestroyed(), false);
+  await f.host.restoreAfterCloseCancelled(f.owner);
+  assert.equal(f.views.length, 2);
+  assert.equal(f.host.getState(f.owner).status, "closed");
+  assert.equal(f.host.getState(f.owner).visible, false);
+  assert.equal(f.host.getActiveWebContents(f.owner), null);
+  await f.show(f.workspaceA);
+  assert.equal(f.views.length, 3);
+  assert.equal(f.host.getState(f.owner).status, "ready");
+  assert.equal(f.host.getState(f.owner).visible, true);
+});
+
+
+test("an original metadata read interrupted by normal source close returns no stale events while a stable ready consumer error still fails", async t => {
+  let rejectRead;
+  const reading = new Promise((_resolve, reject) => { rejectRead = reject; });
+  const f = await setup(t, { executeJavaScript(_view, script) {
+    if (script.includes("_minicode.legacyDraftState")) return reading;
+    return true;
+  } });
+  f.runtime.migrationReady = true;
+  await f.show(f.workspaceA, { migration: draftAdmission(f.workspaceA) });
+  const state = f.host.getMigrationState(f.owner);
+  assert.equal(await f.host.closeWindowSources(f.owner), true);
+  rejectRead(new Error("Original source renderer closed"));
+  assert.deepEqual(await state, []);
+  assert.equal(f.host.getState(f.owner).status, "closed");
+  await f.host.restoreAfterCloseCancelled(f.owner);
+  await assert.rejects(f.host.getMigrationState(f.owner), /original Code draft recovery consumer/);
+  assert.equal(f.host.getState(f.owner).status, "ready");
+});
+
+test("actual original contents destruction ends an otherwise unresolved metadata read without replacing its live consumer result", async t => {
+  const f = await setup(t, { executeJavaScript(_view, script) {
+    return script.includes("_minicode.legacyDraftState") ? new Promise(() => {}) : true;
+  } });
+  f.runtime.migrationReady = true;
+  await f.show(f.workspaceA, { migration: draftAdmission(f.workspaceA) });
+  const reading = f.host.getMigrationState(f.owner);
+  assert.equal(await f.host.closeWindowSources(f.owner), true);
+  assert.deepEqual(await reading, []);
+  await f.host.restoreAfterCloseCancelled(f.owner);
+  assert.equal(f.host.getState(f.owner).status, "ready");
+});
+
+test("a crashed source renderer with a real close pending is not a normally ended migration stream", async t => {
+  let events = [];
+  const f = await setup(t, { executeJavaScript(_view, script) {
+    return script.includes("_minicode.legacyDraftState") ? { events } : true;
+  }, close(view, options) { if (!options.waitForBeforeUnload) view.webContents.destroy(); } });
+  f.runtime.migrationReady = true;
+  await f.show(f.workspaceA, { migration: draftAdmission(f.workspaceA) });
+  const event = sourceEvent(f.host.getState(f.owner)); events = [event];await f.host.getMigrationState(f.owner);
+  const closing = f.host.closeWindowSources(f.owner);
+  f.views[0].webContents.emit("render-process-gone", {}, { reason: "crashed" });
+  assert.equal(await closing, false);
+  await f.show(f.workspaceA, { migration: draftAdmission(f.workspaceA) });
+  assert.equal(await f.host.ackMigrationEvents(f.owner, [event]), false);
+});
+
+
+function sourceEvent(state) {
+  const scope = state.migrationScope, candidate = scope.candidates[0];
+  return { id: "source-event", windowKey: scope.windowKey, workspaceRoot: scope.workspaceRoot, epoch: scope.epoch,
+    path: candidate.path, legacyPath: candidate.legacyPath, attemptId: candidate.attemptId,
+    fingerprint: candidate.fingerprint, state: "owned", producer: "original-bulk-text-edit" };
+}
+
+test("an admitted receipt acknowledgement interrupted by actual normal source destruction finishes only that old stream", async t => {
+  let rejectAck, event;
+  const waiting = new Promise((_resolve, reject) => { rejectAck = reject; });
+  const f = await setup(t, { executeJavaScript(_view, script) {
+    if (script.includes("_minicode.legacyDraftState")) return { events: [event] };
+    return script.includes("_minicode.ackLegacyDraftEvents") ? waiting : true;
+  } });
+  f.runtime.migrationReady = true;
+  await f.show(f.workspaceA, { migration: draftAdmission(f.workspaceA) });
+  event = sourceEvent(f.host.getState(f.owner));
+  assert.deepEqual(await f.host.getMigrationState(f.owner), [event]);
+  const ack = f.host.ackMigrationEvents(f.owner, [event]);
+  assert.equal(await f.host.closeWindowSources(f.owner), true);
+  rejectAck(new Error("Original source was destroyed during acknowledgement"));
+  assert.equal(await ack, true);
+  await f.host.restoreAfterCloseCancelled(f.owner);
+  assert.equal(await f.host.ackMigrationEvents(f.owner, [event]), false, "the ended stream cannot acknowledge the same observed event twice");
+  assert.equal(f.views[1].scripts.filter(script => script.includes("_minicode.ackLegacyDraftEvents")).length, 0);
+});
+
+test("normal source scope identities survive repeated profile reopening while current and foreign acknowledgements still need the original consumer", async t => {
+  let events = [];
+  const f = await setup(t, { executeJavaScript(_view, script) {
+    if (script.includes("_minicode.legacyDraftState")) return { events };
+    return !script.includes("_minicode.ackLegacyDraftEvents");
+  } });
+  f.runtime.migrationReady = true;
+  await f.show(f.workspaceA, { migration: draftAdmission(f.workspaceA) });
+  const first = sourceEvent(f.host.getState(f.owner));events = [first];
+  await f.host.getMigrationState(f.owner);
+  await f.host.closeWindowSources(f.owner);await f.host.restoreAfterCloseCancelled(f.owner);
+  const second = sourceEvent(f.host.getState(f.owner));events = [second];
+  await f.host.getMigrationState(f.owner);
+  await f.host.closeWindowSources(f.owner);await f.host.restoreAfterCloseCancelled(f.owner);
+  assert.equal(await f.host.ackMigrationEvents(f.owner, [first]), true);
+  assert.equal(await f.host.ackMigrationEvents(f.owner, [second]), true);
+  assert.equal(await f.host.ackMigrationEvents(f.owner, [{ ...first, id: "fabricated-event" }]), false);
+  assert.equal(await f.host.ackMigrationEvents(f.owner, [{ ...first, producer: "fabricated-producer" }]), false);
+  for (const patch of [{ windowKey: "foreign" }, { workspaceRoot: f.workspaceB }, { path: path.join(f.workspaceA, "foreign.txt") },
+    { legacyPath: "foreign.txt" }, { attemptId: "other-attempt" }, { fingerprint: "b".repeat(64) }]) {
+    assert.equal(await f.host.ackMigrationEvents(f.owner, [{ ...first, ...patch }]), false);
+  }
+  const current = sourceEvent(f.host.getState(f.owner));
+  assert.equal(await f.host.ackMigrationEvents(f.owner, [current]), false);
+  assert.equal(f.views[2].scripts.filter(script => script.includes("_minicode.ackLegacyDraftEvents")).length, 1);
+});
+
+test("explicit false and stable acknowledgement errors before normal close do not turn into successful old-stream acknowledgements", async t => {
+  let stableError = false, events = [];
+  const f = await setup(t, { executeJavaScript(_view, script) {
+    if (script.includes("_minicode.legacyDraftState")) return { events };
+    if (!script.includes("_minicode.ackLegacyDraftEvents")) return true;
+    if (stableError) throw new Error("Stable original acknowledgement failure");
+    return false;
+  } });
+  f.runtime.migrationReady = true;
+  await f.show(f.workspaceA, { migration: draftAdmission(f.workspaceA) });
+  const first = sourceEvent(f.host.getState(f.owner));
+  events = [first]; await f.host.getMigrationState(f.owner);
+  assert.equal(await f.host.ackMigrationEvents(f.owner, [first]), false);
+  stableError = true;
+  const other = { ...first, id: "other-source-event" };
+  events = [other]; await f.host.getMigrationState(f.owner);
+  await assert.rejects(f.host.ackMigrationEvents(f.owner, [other]), /original Code draft recovery consumer/);
+  await f.host.closeWindowSources(f.owner);await f.host.restoreAfterCloseCancelled(f.owner);
+  assert.equal(await f.host.ackMigrationEvents(f.owner, [first]), false);
+  assert.equal(await f.host.ackMigrationEvents(f.owner, [other]), false);
+  const current = sourceEvent(f.host.getState(f.owner));
+  await assert.rejects(f.host.ackMigrationEvents(f.owner, [current]), /original Code draft recovery consumer/);
+});
+
+test("an event emitted by a failed source cannot end through its successor's normal close", async t => {
+  let events = [];
+  const f = await setup(t, { executeJavaScript(_view, script) {
+    if (script.includes("_minicode.legacyDraftState")) return { events };
+    return true;
+  } });
+  f.runtime.migrationReady = true;
+  await f.show(f.workspaceA, { migration: draftAdmission(f.workspaceA) });
+  const failedEvent = sourceEvent(f.host.getState(f.owner)); events = [failedEvent];
+  await f.host.getMigrationState(f.owner);
+  const exited = new Promise(resolve => f.processes[0].once("exit", resolve));
+  f.processes[0].kill("SIGTERM"); await exited;
+  assert.equal(f.host.getState(f.owner).status, "failed");
+  await f.show(f.workspaceA, { migration: draftAdmission(f.workspaceA) });
+  const normalEvent = sourceEvent(f.host.getState(f.owner)); events = [normalEvent];
+  await f.host.getMigrationState(f.owner);
+  assert.equal(await f.host.closeWindowSources(f.owner), true);
+  await f.host.restoreAfterCloseCancelled(f.owner);
+  assert.equal(await f.host.ackMigrationEvents(f.owner, [failedEvent]), false);
+  assert.equal(await f.host.ackMigrationEvents(f.owner, [normalEvent]), true);
+  assert.equal(f.views[2].scripts.filter(script => script.includes("_minicode.ackLegacyDraftEvents")).length, 0);
+});
+
 function draftAdmission(workspace) {
   return { ownerId: "stable-window", requestOwner: { session_id: "source-session", conversation_id: "source-task" }, candidates: [
     { path: path.join(workspace, "notes.txt"), legacyPath: "notes.txt", attemptId: "source-attempt", fingerprint: "a".repeat(64), allowFirstApply: true, receiptState: "reserved" },
@@ -80,9 +408,10 @@ async function setup(t, options = {}) {
       this.scripts = [];
       this.webContents.executeJavaScript = async script => {
         this.scripts.push(script);
+        if (script.includes("source.env.retrievePerformanceMarks")) return options.startupFacade?.(this, script) ?? [];
         return options.executeJavaScript?.(this, script);
       };
-      this.webContents.close = () => contents.destroy();
+      this.webContents.close = closeOptions => options.close ? options.close(this, closeOptions) : contents.destroy();
       this.webContents.destroy = () => {
         contents.destroyed = true;
         if (options.releaseContentsOnDestroy) this.webContents = undefined;
@@ -190,13 +519,13 @@ test("task invalidation during source startup reaches the original cancellation 
   current = false;
   f.host.setMigrationOwner(f.owner, { sessionId: "source-session", activeConversationId: "new-task" });
   f.host.hide(f.owner);
-  assert.equal(f.views[0].scripts.length, 0);
+  assert.equal(f.views[0].scripts.filter(script => script.includes("_minicode.")).length, 0);
   release.resolve();
   await rejected;
   assert.equal(f.views[0].visible, false);
-  assert.equal(f.views[0].scripts.length, 1);
-  assert.match(f.views[0].scripts[0], /_minicode\.cancelLegacyDrafts/);
-  assert.doesNotMatch(f.views[0].scripts[0], /_minicode\.activateLegacyDraftScope|_minicode\.restoreLegacyDraft/);
+  assert.equal(f.views[0].scripts.filter(script => script.includes("_minicode.")).length, 1);
+  assert.match(f.views[0].scripts.find(script => script.includes("_minicode.")), /_minicode\.cancelLegacyDrafts/);
+  assert.doesNotMatch(f.views[0].scripts.find(script => script.includes("_minicode.")), /_minicode\.activateLegacyDraftScope|_minicode\.restoreLegacyDraft/);
   assert.equal(f.processes.length, 1);
 });
 
@@ -260,11 +589,11 @@ test("file intents use the original live embedder command with source URI and se
   assert.equal(view.url, originalURL);
   assert.equal(view.focusCalls, 1);
   assert.equal(f.host.getInputSurface(f.owner), "chat");
-  assert.match(view.scripts[0], /browser\/web\.factory\.js/);
-  assert.ok(view.scripts[0].includes("source.commands.executeCommand('_workbench.open'"));
-  assert.ok(view.scripts[0].includes("scheme: 'vscode-remote', authority: config.remoteAuthority"));
-  assert.ok(view.scripts[0].includes(JSON.stringify(filename)));
-  assert.ok(view.scripts[0].includes(JSON.stringify({ pinned: true, preserveFocus: true,
+  assert.match(view.scripts.find(script => script.includes("_workbench.open")), /browser\/web\.factory\.js/);
+  assert.ok(view.scripts.find(script => script.includes("_workbench.open")).includes("source.commands.executeCommand('_workbench.open'"));
+  assert.ok(view.scripts.find(script => script.includes("_workbench.open")).includes("scheme: 'vscode-remote', authority: config.remoteAuthority"));
+  assert.ok(view.scripts.find(script => script.includes("_workbench.open")).includes(JSON.stringify(filename)));
+  assert.ok(view.scripts.find(script => script.includes("_workbench.open")).includes(JSON.stringify({ pinned: true, preserveFocus: true,
     selection: { startLineNumber: 4, startColumn: 2, endLineNumber: 5, endColumn: 7 } })));
   await f.host.openFile(f.owner, { workspaceRoot: f.workspaceA, path: filename });
   assert.equal(f.host.getInputSurface(f.owner), "workbench");

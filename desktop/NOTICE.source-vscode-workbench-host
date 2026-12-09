@@ -99,6 +99,25 @@ original editorService. No page reload or parallel editor service is introduced.
 The parent IPC admits canonical trusted files and fixed selection/preview/focus
 fields; hidden, switched and closed native owners reject late results.
 
+The original HTML load completes before all source workbench services restore.
+The host waits through the existing public env.retrievePerformanceMarks facade
+in src/vs/workbench/browser/web.factory.ts and web.main.ts before presenting a
+ready source or admitting file requests. That original call awaits TimerService's
+existing barrier in services/timer/browser/timerService.ts: installed extension
+registration, LifecyclePhase.Restored, layout/editor restoration and terminal
+backend readiness. It does not create a startup command, force a provider or
+replace input/model caches. Exact contents destruction ends a pending Electron
+executeJavaScript wait; original returned values and live-source failures remain
+their own outcomes. Performance marks are not a guarantee that every remote
+provider succeeded. Original startup errors remain failures.
+
+This ordering addresses the observed source TextResourceEditorInput.resolve
+error after an early _workbench.open: TextEditorService.createTextEditor can
+cache TextResourceEditorInput before RemoteFileSystemProviderClient registers
+vscode-remote after getRawEnvironment. Later resolve receives a file model and
+rejects it as an unexpected resource model; the original Try Again reuses that
+same input. Those original services, declarations and error states are retained.
+
 vscode-workbench-gallery.json contains only the extensionsGallery product field
 read from /Applications/Visual Studio Code.app/Contents/Resources/app/product.json
 at the same installed commit. Formal preparation uses the original distro product
@@ -144,6 +163,50 @@ writes backups. Original Save/Revert/dirty/unregister events determine protectio
 and acknowledgement. onDidSave is observed before the original save sequentializer
 ends PENDING_SAVE, and release awaits that original state. Source metadata events
 remain until the existing legacy receipt transaction resolves and is acknowledged.
+
+The same pinned patch extracts BrowserLifecycleService's existing synchronous
+_onBeforeShutdown/finalVeto check into hasShutdownVeto. Its original doShutdown
+retains the storage flush, veto callback, disabled-veto path and onUnload owner.
+The added _minicode.checkWindowClose command only invokes that original check;
+it does not flush, unload, save or write backups. The original
+BrowserWorkingCopyBackupTracker.onFinalBeforeShutdown remains the current-version
+backup veto consumer. MiniCode first checks every ready source, including hidden
+workspaces, after its user confirmation and macOS hide branches. The original
+parent captureUnloadIntent/resumeUnload acknowledgement then completes the
+existing composer/editor/dictation flush barrier. Its sourceUnloadRequired flag
+carries no authored content. After that acknowledgement, each source uses
+WebContents.close({ waitForBeforeUnload: true }); the original latest-backup
+veto and actual source destruction decide the same close lifecycle. The earlier
+preflight cannot authorize text subsequently entered in another workspace.
+
+A veto cancels through the existing close-cancelled/quit-reset owner. If another
+source already closed normally, its original stable origin, persistent partition,
+profile, port and receipt metadata reopen through the existing show owner, only
+when its visible intent remains current. First-body permission is disabled on
+reopen. Hidden workspaces without a visible intent remain hidden. The original
+parent will-prevent-unload hook also invokes this restoration if its final draft
+barrier vetoes after source drain; that hook does not reset the quit request.
+Source timeouts cancel the parent without forcing the source to close; the exact
+pending contents retain their late destruction/veto observation and restoration
+uses the same owner. Parent closed still owns final server/process-group cleanup.
+
+Legacy receipt acknowledgement remains in its existing transaction. The host
+retains only a complete emitted event's hash and its actual emitting record.
+After receipt commit, that old stream may end once its emitting source closed
+normally and its exact contents were destroyed; the hash is consumed once.
+An arbitrary old scope, a failed source or a normally closed successor does not
+authorize it. Stable source false/error acknowledgements, receipt failures and
+file-open failures remain failures. State reads obtain current host state after
+the original metadata await; the existing parent poll is serial and refreshes
+state after a receipt await. Recovered source lifecycle state cannot erase an
+unresolved receipt or file-open error.
+
+Validated normal-close cases do not establish the complete closing matrix.
+Abrupt crash before the original backup, additional restart/error scenarios and
+native-desktop lifecycle parity remain unaccepted until their original consumers
+and actual interactions are independently verified. Scoped active/hidden
+partial-close and parent-writer retry/restart cases retain their actual evidence;
+they do not establish every source, encoding, provider or extension outcome.
 
 Before body delivery the renderer flushes the original writer and checks its
 complete current cached/visible snapshot. Changes revoke the unused permission

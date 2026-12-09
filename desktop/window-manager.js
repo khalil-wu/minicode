@@ -90,7 +90,9 @@ let frontendDevUrl = "";
 let getAppRoot = () => process.cwd();
 let onMainWindowCreated = null;
 let onMainWindowClosed = null;
+let onBeforeMainWindowClose = null;
 let onMainWindowCloseCancelled = () => {};
+let onMainWindowUnloadPrevented = () => {};
 let onPrimaryWindowClosing = null;
 let isAppQuittingFn = null;
 let onDiagnosticIncident = null;
@@ -110,7 +112,9 @@ function init(deps) {
   if (typeof deps.getAppRoot === "function") getAppRoot = deps.getAppRoot;
   if (typeof deps.onMainWindowCreated === "function") onMainWindowCreated = deps.onMainWindowCreated;
   if (typeof deps.onMainWindowClosed === "function") onMainWindowClosed = deps.onMainWindowClosed;
+  if (typeof deps.onBeforeMainWindowClose === "function") onBeforeMainWindowClose = deps.onBeforeMainWindowClose;
   if (typeof deps.onMainWindowCloseCancelled === "function") onMainWindowCloseCancelled = deps.onMainWindowCloseCancelled;
+  if (typeof deps.onMainWindowUnloadPrevented === "function") onMainWindowUnloadPrevented = deps.onMainWindowUnloadPrevented;
   if (typeof deps.onPrimaryWindowClosing === "function") onPrimaryWindowClosing = deps.onPrimaryWindowClosing;
   if (typeof deps.isAppQuitting === "function") isAppQuittingFn = deps.isAppQuitting;
   if (typeof deps.onDiagnosticIncident === "function") onDiagnosticIncident = deps.onDiagnosticIncident;
@@ -131,6 +135,49 @@ function resetAppQuitting() {
 
 function getAppQuitting() {
   return isAppQuitting || (typeof isAppQuittingFn === "function" && isAppQuittingFn() === true);
+}
+
+function deferSourceWindowClose(window, record, event, resumed) {
+  if (!onBeforeMainWindowClose || resumed) return false;
+  if (record.sourceClosePending) {
+    record.sourceCloseRepeat = true;
+    event.preventDefault();
+    return true;
+  }
+  const cancel = error => {
+    record.sourceClosePending = false;
+    record.sourceCloseRepeat = false;
+    record.closeConfirmed = false;
+    record.nativeCloseAttempt = false;
+    record.parentDraftsCommitted = false;
+    record.sourceUnloadRequired = false;
+    if (window.isDestroyed?.()) return;
+    if (error) appendDesktopLog(`[desktop] original Code close check failed: ${error.message || error}`);
+    window.emit("close-cancelled");
+    onMainWindowCloseCancelled(window);
+  };
+  let first;
+  try { first = onBeforeMainWindowClose(window, record); }
+  catch (error) { event.preventDefault(); cancel(error); return true; }
+  if (first === true) return false;
+  event.preventDefault();
+  record.sourceClosePending = true;
+  record.sourceCloseRepeat = false;
+  void (async () => {
+    let allowed = await first;
+    while (allowed === true && record.sourceCloseRepeat && !window.isDestroyed?.()) {
+      record.sourceCloseRepeat = false;
+      allowed = await onBeforeMainWindowClose(window, record);
+    }
+    record.sourceClosePending = false;
+    if (window.isDestroyed?.()) return;
+    if (allowed !== true) { cancel(); return; }
+    // This allowance applies to this synchronous retry only. A parent draft
+    // barrier or user confirmation can veto it; the next close checks again.
+    record.sourceCloseResume = true;
+    window.close();
+  })().catch(cancel);
+  return true;
 }
 
 function isPrimaryMainWindowRecord(record) {
@@ -491,6 +538,8 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
   mainWindow.on("enter-full-screen", () => queueWindowStatePersist(mainWindow));
   mainWindow.on("leave-full-screen", () => queueWindowStatePersist(mainWindow));
   mainWindow.on("close", (event) => {
+    const sourceCloseResume = record.sourceCloseResume === true;
+    record.sourceCloseResume = false;
     const source = record.closeSource ?? "native";
     record.closeSource = undefined;
     if (record.closeDialogPending) {
@@ -529,11 +578,15 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
         record.closeDialogPending = false;
         if (response === 1) { record.closeConfirmed = true; mainWindow.close(); }
         else {
+          record.parentDraftsCommitted = false;
+          record.sourceUnloadRequired = false;
           if (!mainWindow.isDestroyed?.()) mainWindow.emit("close-cancelled");
           onMainWindowCloseCancelled(mainWindow);
         }
       }, () => {
         record.closeDialogPending = false;
+        record.parentDraftsCommitted = false;
+        record.sourceUnloadRequired = false;
         if (!mainWindow.isDestroyed?.()) mainWindow.emit("close-cancelled");
         onMainWindowCloseCancelled(mainWindow);
       });
@@ -552,6 +605,8 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
     ) {
       record.closeConfirmed = false;
       record.nativeCloseAttempt = false;
+      record.parentDraftsCommitted = false;
+      record.sourceUnloadRequired = false;
       record.hiddenOnClose = true;
       if (typeof onPrimaryWindowClosing === "function") {
         try { onPrimaryWindowClosing(mainWindow, record); } catch {}
@@ -574,6 +629,7 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
       mainWindow.hide();
       return;
     }
+    if (deferSourceWindowClose(mainWindow, record, event, sourceCloseResume)) return;
     record.nativeCloseAttempt = true;
     record.requestedReload = null;
   });
@@ -592,6 +648,7 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
   mainWindow.webContents.on("will-prevent-unload", () => {
     record.nativeCloseAttempt = false;
     record.closeConfirmed = false;
+    onMainWindowUnloadPrevented(mainWindow, record);
   });
   mainWindow.webContents.on("did-navigate", () => {
     record.nativeCloseAttempt = false;
@@ -600,6 +657,8 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
     record.closeConfirmed = false;
     record.closeDialogPending = false;
     record.closeSource = undefined;
+    record.parentDraftsCommitted = false;
+    record.sourceUnloadRequired = false;
     record.unsentReviewComments = { count: 0, conversationId: "", summary: "" };
   });
 
@@ -793,6 +852,9 @@ function captureUnloadIntent(window) {
   const record = getOwnedWindowRecord(window);
   const intent = { id: crypto.randomUUID(), action: record.nativeCloseAttempt ? "close" : "reload",
     ignoreCache: record.nativeCloseAttempt ? false : record.requestedReload === true };
+  if (intent.action === "close" && record.sourceUnloadRequired && !record.parentDraftsCommitted) {
+    intent.sourceUnloadRequired = true;
+  }
   record.requestedReload = null;
   record.unloadIntent = { ...intent, closeConfirmed: record.closeConfirmed };
   return intent;
@@ -811,7 +873,11 @@ function resumeUnload(window, intentId) {
   const intent = record.unloadIntent;
   if (!intent || intent.id !== intentId) return false;
   record.unloadIntent = null;
-  if (intent.action === "close") { record.closeConfirmed = intent.closeConfirmed; window.close(); }
+  if (intent.action === "close") {
+    record.closeConfirmed = intent.closeConfirmed;
+    if (intent.sourceUnloadRequired) record.parentDraftsCommitted = true;
+    window.close();
+  }
   else reloadWindow(window, intent.ignoreCache);
   return true;
 }

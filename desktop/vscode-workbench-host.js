@@ -29,6 +29,26 @@ function raceOwner(promise, signal) {
   });
 }
 
+function executeOriginalContents(contents, script) {
+  if (!contents || contents.isDestroyed()) return Promise.reject(abortError());
+  // Electron can leave an executeJavaScript promise pending when its renderer
+  // disappears. Only that actual source's destruction ends the wait; original
+  // fulfilled values and live-source failures retain their own result.
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (value, error, failed = false) => {
+      if (settled) return;
+      settled = true;
+      contents.removeListener("destroyed", destroyed);
+      if (failed) reject(error); else resolve(value);
+    };
+    const destroyed = () => finish(undefined, abortError(), true);
+    contents.once("destroyed", destroyed);
+    try { Promise.resolve(contents.executeJavaScript(script)).then(value => finish(value), error => finish(undefined, error, true)); }
+    catch (error) { finish(undefined, error, true); }
+  });
+}
+
 async function reservePort(serverData) {
   const filename = path.join(serverData, "server-port");
   let port = 0;
@@ -72,6 +92,130 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
 
   function getInputSurface(win) { return inputSurfaces.get(win) ?? "workbench"; }
 
+  const readyRecords = owner => [...owner.records.values()].filter(record =>
+    record.status === "ready" && record.contents && !record.contents.isDestroyed());
+
+  function hasReadySources(win) {
+    const owner = owners.get(win);
+    return !!owner && !owner.disposed && readyRecords(owner).length > 0;
+  }
+
+  function checkWindowClose(win) {
+    const owner = owners.get(win);
+    if (!owner || owner.disposed) return true;
+    const ready = () => readyRecords(owner);
+    if (!ready().length) return true;
+    if (owner.closeCheck) return owner.closeCheck;
+    owner.closeCheck = (async () => {
+      // The original browser lifecycle owns its working-copy/backup vetoes.
+      // Check hidden workspaces too, without shutting down a source while the
+      // parent renderer can still veto its own unload to commit authored drafts.
+      const records = ready();
+      for (const record of records) {
+        const contents = record.contents;
+        const allowed = await sourceCommand(owner, record, "_minicode.checkWindowClose");
+        if (owner.disposed || owner.controller.signal.aborted || owner.records.get(record.workspaceRoot) !== record
+          || record.contents !== contents || contents.isDestroyed()) return false;
+        if (allowed !== true) return false;
+      }
+      const current = ready();
+      return records.length === current.length && records.every(record => current.includes(record));
+    })().finally(() => { owner.closeCheck = null; });
+    return owner.closeCheck;
+  }
+
+  function closeOriginalContents(owner, record) {
+    if (record.unload) return record.unload;
+    if (record.pendingUnload) return Promise.resolve(false);
+    const contents = record.contents;
+    if (!contents || contents.isDestroyed()) return Promise.resolve(true);
+    record.pendingUnload = contents;
+    record.unload = new Promise((resolve, reject) => {
+      let timer, settled = false, timedOut = false;
+      const finish = (allowed, error, stillPending = false) => {
+        clearTimeout(timer);
+        if (!stillPending) {
+          contents.removeListener("destroyed", onClosed);
+          contents.removeListener("will-prevent-unload", onVeto);
+          owner.controller.signal.removeEventListener("abort", onAbort);
+          if (record.pendingUnload === contents) record.pendingUnload = null;
+        }
+        if (settled) return;
+        settled = true;
+        if (error) reject(error); else resolve(allowed);
+      };
+      const onClosed = () => {
+        // A server crash or forced owner cleanup is not an original lifecycle
+        // acknowledgement, even if it destroys a view with a close pending.
+        const normal = !record.serverExited && !record.rendererFailed && !record.closing && !owner.disposed;
+        if (normal) { record.closedNormally = true; record.status = "starting"; }
+        finish(normal);
+        if (normal && timedOut) {
+          // Timeout cancels the parent, but cannot revoke Electron's already
+          // dispatched source close. Observe that exact late close, then use
+          // the existing same-profile recovery owner; never keep a dead ready
+          // source or reopen a workspace that its parent kept hidden.
+          void cleanupRecord(owner, record).then(() => {
+            record.status = "closed";
+            if (owner.records.get(record.workspaceRoot) === record) return restoreAfterCloseCancelled(owner.win);
+          }).catch(() => log("Code workbench late close recovery failed."));
+        }
+      };
+      const onVeto = () => finish(false);
+      const onAbort = () => finish(false, abortError());
+      contents.once("destroyed", onClosed);
+      // Electron preserves the original renderer veto unless this event is
+      // prevented. Observe it without overriding the original beforeunload.
+      contents.once("will-prevent-unload", onVeto);
+      owner.controller.signal.addEventListener("abort", onAbort, { once: true });
+      timer = setTimeout(() => {
+        timedOut = true;
+        finish(false, new Error("The original Code window did not acknowledge closing."), true);
+      }, Math.max(shutdownTimeoutMs, 5000));
+      try { contents.close({ waitForBeforeUnload: true }); }
+      catch (error) { finish(false, error); }
+    }).finally(() => { record.unload = null; });
+    return record.unload;
+  }
+
+  function closeWindowSources(win) {
+    const owner = owners.get(win);
+    if (!owner || owner.disposed) return true;
+    if (owner.unloadCommit) return owner.unloadCommit;
+    const closed = [];
+    owner.unloadCommit = (async () => {
+      // The parent authored-draft acknowledgement precedes this phase. Each
+      // source now runs its real beforeunload and closes in the same lifecycle,
+      // so a previous workspace preflight cannot authorize a newer version.
+      for (const record of readyRecords(owner)) {
+        if (owner.records.get(record.workspaceRoot) !== record || owner.disposed) return false;
+        if (!await closeOriginalContents(owner, record)) return false;
+        record.closedNormally = true;
+        record.status = "starting";
+        closed.push(record);
+        await cleanupRecord(owner, record);
+      }
+      return !owner.disposed && readyRecords(owner).length === 0;
+    })().finally(() => {
+      for (const record of closed) record.status = "closed";
+      owner.unloadCommit = null;
+    });
+    return owner.unloadCommit;
+  }
+
+  function restoreAfterCloseCancelled(win) {
+    const owner = owners.get(win), record = owner?.active;
+    if (!owner || owner.disposed || win.isDestroyed?.() || record?.status !== "closed"
+      || owner.intent?.record !== record) return;
+    const scope = record.migrationScope;
+    if (scope && (!record.migrationActive || record.admissionCurrent && !record.admissionCurrent())) return;
+    record.status = "starting";
+    return show(win, { workspaceRoot: record.workspaceRoot, bounds: record.bounds, windowKey: owner.windowKey,
+      ...(scope ? { migration: { ownerId: scope.windowKey, requestOwner: scope.requestOwner,
+        candidates: scope.candidates.map(candidate => ({ ...candidate, allowFirstApply: false })) },
+        admissionCurrent: record.admissionCurrent } : {}) });
+  }
+
   function ownerFor(win, windowKey) {
     if (!win || win.isDestroyed?.()) throw abortError();
     if (typeof windowKey !== "string" || !windowKey.trim()) throw new TypeError("A main-process windowKey is required.");
@@ -102,8 +246,25 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       const source = await import(base + '/' + ${JSON.stringify(record.facadeModule || "out/vs/workbench/browser/web.factory.js")});
       return source.commands.executeCommand(${JSON.stringify(command)}, ...${JSON.stringify(args)});
     })()`;
-    try { return await raceOwner(record.contents.executeJavaScript(script), owner.controller.signal); }
+    try { return await raceOwner(executeOriginalContents(record.contents, script), owner.controller.signal); }
     catch { throw new Error("Unable to use the original Code draft recovery consumer."); }
+  }
+
+  async function waitForOriginalStartup(owner, record) {
+    const script = `(async () => {
+      const base = document.getElementById('vscode-workbench-web-base-url').getAttribute('data-settings');
+      const source = await import(base + '/' + ${JSON.stringify(record.facadeModule || "out/vs/workbench/browser/web.factory.js")});
+      return source.env.retrievePerformanceMarks();
+    })()`;
+    // The original public facade awaits TimerService.whenReady: installed
+    // extensions, lifecycle Restored and restored layout/visible editors.
+    // loadURL alone can expose commands before the remote file provider exists,
+    // caching a TextResourceEditorInput for a real file. Wait for the original
+    // startup owner before admitting any file intent or showing the source.
+    try {
+      const marks = await raceOwner(executeOriginalContents(record.contents, script), owner.controller.signal);
+      if (!Array.isArray(marks)) throw new Error("The original startup result is unavailable.");
+    } catch { throw new Error("Unable to await the original Code workbench startup."); }
   }
 
   function cancelMigration(owner, record) {
@@ -279,7 +440,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
         child.once("error", () => finish(new Error("Unable to start the prepared Code OSS server.")));
         child.once("exit", (code, reason) => {
           record.serverExited = true;
-          record.status = owner.disposed ? "closed" : "failed";
+          record.status = owner.disposed ? "closed" : record.closedNormally ? "starting" : "failed";
           record.visible = false;
           if (record.view && !record.contents.isDestroyed()) record.view.setVisible(false);
           finish(new Error(`Code OSS server exited before startup (${code ?? reason ?? "unknown"}).`));
@@ -317,6 +478,13 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       record.contents = record.view.webContents;
       registerVSCodeWebviewProtocol(record.contents, runtime.sourceRoot, getSessionRequestHandler(record.contents.session));
       record.contents.on("focus", () => setInputSurface(owner.win, "workbench"));
+      record.contents.on("render-process-gone", (_event, details) => {
+        if (details.reason === "clean-exit" || owner.disposed) return;
+        record.rendererFailed = true;
+        record.status = "failed";
+        record.visible = false;
+        void cleanupRecord(owner, record).catch(() => log("Code workbench renderer cleanup failed."));
+      });
       record.view.setVisible(false);
       // The complete source workbench owns its keyboard bindings while focused.
       // Do not let MiniCode's application accelerators open retired Code UI.
@@ -333,6 +501,9 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       catch { throw signal.aborted ? abortError() : new Error("Unable to load the Code OSS workbench."); }
       if (signal.aborted) throw abortError();
       if (record.serverExited) throw new Error("Code OSS server exited while loading the workbench.");
+      await waitForOriginalStartup(owner, record);
+      if (signal.aborted) throw abortError();
+      if (record.serverExited) throw new Error("Code OSS server exited while loading the workbench.");
       record.status = "ready";
       // A task or mode can change before the source command registry exists.
       // Replay that cancellation once the original startup contribution is
@@ -346,7 +517,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       await cleanupRecord(owner, record);
       // Runtime preparation and Electron errors can include private URLs. Only
       // host-owned stable messages cross the IPC boundary.
-      const safe = /^(The Code workbench owner|The prepared Code OSS|Code workbench state|Code OSS server|Unable to (start the prepared Code OSS|load the Code OSS))/.test(error?.message || "");
+      const safe = /^(The Code workbench owner|The prepared Code OSS|Code workbench state|Code OSS server|Unable to (start the prepared Code OSS|load the Code OSS|await the original Code workbench startup))/.test(error?.message || "");
       throw safe ? error : new Error("Unable to prepare the Code OSS workbench.");
     }
   }
@@ -364,8 +535,15 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     if (canonical && !(await raceOwner(fs.stat(canonical), owner.controller.signal)).isDirectory()) throw new TypeError("Code workspace must be a directory.");
     let record = owner.records.get(canonical);
     let reused = !!record;
-    if (record?.status === "failed") {
+    let closedMigrationScope = record?.closedMigrationScope;
+    const acknowledgementFailures = record?.acknowledgementFailures ?? new Set();
+    const observedAcknowledgements = record?.observedAcknowledgements ?? new Map();
+    if (record?.status === "failed" || record?.status === "closed" || record?.closedNormally) {
+      // A different source can veto after this source closed normally. The
+      // same original profile/authority and caller receipt metadata reopen it.
+      record.status = "starting";
       await cleanupRecord(owner, record);
+      if (record.closedNormally && record.contents?.isDestroyed()) closedMigrationScope = record.migrationScope ?? closedMigrationScope;
       if (owner.controller.signal.aborted) throw abortError();
       if (owner.records.get(canonical) === record) owner.records.delete(canonical);
       record = owner.records.get(canonical);
@@ -373,7 +551,8 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     }
     if (!record) {
       record = { workspaceRoot: canonical, status: "starting", visible: false, bounds: intent.bounds,
-        child: null, view: null, promise: null, stopping: null };
+        child: null, view: null, promise: null, stopping: null, closedMigrationScope,
+        acknowledgementFailures, observedAcknowledgements };
       owner.records.set(canonical, record);
       assignMigrationScope(owner, record, migration, admissionCurrent);
       record.promise = start(owner, record);
@@ -436,10 +615,18 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     const events = [];
     for (const record of owner.records.values()) {
       if (record.status !== "ready" || !record.migrationScope) continue;
-      const state = await sourceCommand(owner, record, "_minicode.legacyDraftState");
+      let state;
+      try { state = await sourceCommand(owner, record, "_minicode.legacyDraftState"); }
+      catch (error) {
+        if (record.closedNormally || record.unload && record.contents?.isDestroyed()) continue;
+        throw error;
+      }
       if (!state || !Array.isArray(state.events)) throw new Error("The original Code draft state is unavailable.");
       for (const event of state.events) {
         if (!admittedEvent(owner, record, event)) throw new Error("The original Code draft event identity changed.");
+        // Only complete events returned by this original consumer are known.
+        // Retain their emitting source lifecycle, not the event or its body.
+        record.observedAcknowledgements.set(acknowledgementIdentity(event), record);
         events.push(event);
       }
     }
@@ -452,9 +639,42 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     for (const event of events) {
       const record = owner.records.get(event?.workspaceRoot);
       if (!record || !admittedEvent(owner, record, event)) return false;
-      if (!await sourceCommand(owner, record, "_minicode.ackLegacyDraftEvents", [[event]])) return false;
+      const eventIdentity = acknowledgementIdentity(event);
+      const observedSource = record.observedAcknowledgements.get(eventIdentity);
+      // The caller commits the original receipt before acknowledging. An old
+      // event stream ends when its original source closes normally; its scope
+      // identities survive in this same workspace owner across profile reopen.
+      if (observedSource?.closedNormally && observedSource.contents?.isDestroyed()) {
+        if (!admittedEvent(owner, observedSource, event) || record.acknowledgementFailures.has(eventIdentity)) return false;
+        record.observedAcknowledgements.delete(eventIdentity);
+        continue;
+      }
+      // A successor's normal shutdown cannot authorize an event emitted by a
+      // crashed source. A duplicate ended event also has no live consumer.
+      if (record.closedNormally || observedSource && observedSource !== record
+        || record.closedMigrationScope && admittedEvent(owner, { workspaceRoot: record.workspaceRoot,
+          migrationScope: record.closedMigrationScope }, event)) return false;
+      const contents = record.contents;
+      try {
+        if (!await sourceCommand(owner, record, "_minicode.ackLegacyDraftEvents", [[event]])) {
+          record.acknowledgementFailures.add(eventIdentity); return false;
+        }
+        record.acknowledgementFailures.delete(eventIdentity);
+        record.observedAcknowledgements.delete(eventIdentity);
+      } catch (error) {
+        if (observedSource === record && contents?.isDestroyed()
+          && (record.closedNormally || record.unload && await record.unload)) {
+          record.observedAcknowledgements.delete(eventIdentity); continue;
+        }
+        record.acknowledgementFailures.add(eventIdentity);
+        throw error;
+      }
     }
     return true;
+  }
+
+  function acknowledgementIdentity(event) {
+    return crypto.createHash("sha256").update(JSON.stringify(event)).digest("hex");
   }
 
   async function openFile(win, request = {}) {
@@ -481,7 +701,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
         scheme: 'vscode-remote', authority: config.remoteAuthority, path: ${JSON.stringify(request.path)}
       }, [undefined, ${JSON.stringify(options)}]);
     })()`;
-    try { await raceOwner(record.contents.executeJavaScript(script), owner.controller.signal); }
+    try { await raceOwner(executeOriginalContents(record.contents, script), owner.controller.signal); }
     catch { throw new Error("Unable to open the file in the original Code workbench."); }
     if (owner.disposed || owner.active !== record || owner.controller.signal.aborted
       || !record.visible || record.status !== "ready") throw new Error("The Code workbench file owner is no longer active.");
@@ -551,7 +771,8 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     await Promise.all([...owners.keys()].map(win => dispose(win)));
   }
 
-  return { show, hide, resize, openFile, getState, updateMigrationScope, restoreLegacyDraft, getMigrationState,
+  return { show, hide, resize, openFile, getState, hasReadySources, checkWindowClose, closeWindowSources, restoreAfterCloseCancelled,
+    updateMigrationScope, restoreLegacyDraft, getMigrationState,
     ackMigrationEvents, setMigrationOwner, dispose, disposeAll, getActiveWebContents, focus, setInputSurface, getInputSurface };
 }
 

@@ -57,11 +57,13 @@ async function reserveSourceDrafts(workspaceRoot: string, current: () => boolean
   return candidates.length ? { admission: { ownerId, requestOwner, candidates } satisfies VSCodeDraftMigrationAdmission, snapshots, first, owned } : undefined;
 }
 
-async function commitSourceDraftEvents(events: VSCodeDraftMigrationEvent[] | undefined) {
+async function commitSourceDraftEvents(events: VSCodeDraftMigrationEvent[] | undefined,
+  outcome?: (event: VSCodeDraftMigrationEvent, committed: boolean) => void) {
   const api = desktop()?.vscodeWorkbench, ownerId = draftWindowOwnerId();
   if (!api || !events?.length) return;
   for (const event of events) {
     if (event.windowKey !== ownerId) continue;
+    try {
     const workspace = editorWorkspaceKey(event.workspaceRoot);
     const before = (await readEditorDraftMigrationReceipts(workspace, ownerId))[event.legacyPath];
     if (!before || before.attemptId !== event.attemptId || before.fingerprint !== event.fingerprint) continue;
@@ -69,7 +71,11 @@ async function commitSourceDraftEvents(events: VSCodeDraftMigrationEvent[] | und
     // A late owned observation can follow an already committed terminal ack.
     // Read that actual receipt; never downgrade it or remove its old snapshot.
     const ahead = !committed && event.state === "owned" && before.state !== "reserved" && before.state !== "owned";
-    if (committed || ahead) await api.ackMigrationEvents([event]);
+    if (committed || ahead) {
+      if (await api.ackMigrationEvents([event]) !== true) throw new Error("The original Code draft event was not acknowledged.");
+      outcome?.(event, true);
+    }
+    } catch (cause) { outcome?.(event, false); throw cause; }
   }
 }
 
@@ -121,6 +127,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true }: { works
   const [retry, setRetry] = useState(0);
   const [presentation, setPresentation] = useState<Presentation>("starting");
   const [error, setError] = useState("");
+  const errorOrigin = useRef<"other" | "lifecycle" | "state-read" | "event" | null>(null);
   const [serverPid, setServerPid] = useState<number | null>(null);
   const requests = useAppStore(state => state.editorOpenRequests);
   const conversationId = useAppStore(state => state.conversationId);
@@ -155,8 +162,12 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true }: { works
       return { x: Math.round(rect.x * zoom), y: Math.round(rect.y * zoom),
         width: Math.round(rect.width * zoom), height: Math.round(rect.height * zoom) };
     };
-    const failed = (cause: unknown) => {
+    const failed = (cause: unknown, origin: typeof errorOrigin.current = "other") => {
       if (cancelled) return;
+      // A retained file/body/geometry failure has no automatic lifecycle
+      // recovery. A later source read must not replace its owner or message.
+      if (errorOrigin.current === "other" && origin !== "other") return;
+      errorOrigin.current = origin;
       setPresentation("failed");
       setError(cause instanceof Error ? cause.message : String(cause));
     };
@@ -174,6 +185,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true }: { works
       resize();
     });
     setError("");
+    errorOrigin.current = null;
     if (!visible) {
       void api?.hide().catch(failed);
     } else if (!runtime()?.vscodeWorkbench?.available || !api) {
@@ -206,13 +218,56 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true }: { works
         await applySourceDrafts(prepared, result.migrationScope);
         if (cancelled) return;
         setPresentation("ready");
+        let lifecycleUnavailable = false, stateReadFailed = false;
+        const failedCommitEvents = new Set<string>();
+        const eventKey = (event: VSCodeDraftMigrationEvent) => JSON.stringify(event);
+        let sourcePid = result.serverPid;
+        let polling = false;
         timer = setInterval(() => {
-          void api.getState().then(async current => {
-            await commitSourceDraftEvents(current.migrationEvents);
-            if (!cancelled && (current.status === "failed" || current.status === "closed")) {
-              failed(new Error(locale === "en-US" ? "The VS Code workbench stopped." : "VS Code 工作台已停止。"));
+          if (polling) return;
+          polling = true;
+          void (async () => {
+            let current;
+            try { current = await api.getState(); }
+            catch (cause) { stateReadFailed = true; failed(cause, "state-read"); return; }
+            const observed = current;
+            let eventRecovered = false;
+            try {
+              await commitSourceDraftEvents(current.migrationEvents, (event, committed) => {
+                if (committed) eventRecovered = failedCommitEvents.delete(eventKey(event)) || eventRecovered;
+                else failedCommitEvents.add(eventKey(event));
+              });
+            } catch (cause) { failed(cause, "event"); return; }
+            if (cancelled) return;
+            if (failedCommitEvents.size) return;
+            if (observed.migrationEvents?.length) {
+              try { current = await api.getState(); }
+              catch (cause) { stateReadFailed = true; failed(cause, "state-read"); return; }
+              if (cancelled) return;
             }
-          }).catch(failed);
+            const ready = current.status === "ready" && current.visible && current.workspaceRoot === workspaceRoot;
+            if (current.status === "starting") {
+              lifecycleUnavailable = true;
+              if (!errorOrigin.current || errorOrigin.current === "lifecycle") setPresentation("starting");
+            } else if (current.status === "failed" || current.status === "closed") {
+              lifecycleUnavailable = true;
+              if (!errorOrigin.current || errorOrigin.current === "lifecycle") {
+                failed(new Error(locale === "en-US" ? "The VS Code workbench stopped." : "VS Code 工作台已停止。"), "lifecycle");
+              }
+            } else if ((lifecycleUnavailable && (!errorOrigin.current || errorOrigin.current === "lifecycle")
+              || stateReadFailed && current.serverPid !== sourcePid && errorOrigin.current === "state-read"
+              || eventRecovered && !stateReadFailed && errorOrigin.current === "event")
+              && ready) {
+              lifecycleUnavailable = false;
+              stateReadFailed = false;
+              sourcePid = current.serverPid;
+              setServerPid(current.serverPid);
+              setError("");
+              errorOrigin.current = null;
+              setPresentation("ready");
+            }
+            if (ready) { sourcePid = current.serverPid; setServerPid(current.serverPid); }
+          })().finally(() => { polling = false; });
         }, 2000);
       })().catch(failed);
     }
@@ -241,7 +296,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true }: { works
       // does not touch the independently owned original open-file queue below.
       const state = await api.updateMigrationScope({ workspaceRoot, migration: prepared.admission });
       await applySourceDrafts(prepared, state.migrationScope);
-    })().catch(cause => { if (!cancelled) { setError(cause instanceof Error ? cause.message : String(cause)); setPresentation("failed"); } });
+    })().catch(cause => { if (!cancelled) { errorOrigin.current = "other"; setError(cause instanceof Error ? cause.message : String(cause)); setPresentation("failed"); } });
     return () => { cancelled = true; };
   }, [editorTabs, presentation, workspaceRoot, conversationId, visible, requestSessionId, pendingConversationSwitchId]);
 
@@ -270,6 +325,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true }: { works
         if (mounted.current && ownerEpoch.current === epoch && owned(request)) useAppStore.getState().consumeEditorOpenRequest(request.id);
       }, cause => {
         if (mounted.current && ownerEpoch.current === epoch && owned(request)) {
+          errorOrigin.current = "other";
           setError(cause instanceof Error ? cause.message : String(cause));
           setPresentation("failed");
         }

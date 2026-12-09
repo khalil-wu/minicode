@@ -1764,7 +1764,7 @@ export interface MiniCodeDesktop {
     focus?(): Promise<boolean>;
     maximize(): Promise<void>;
     close(source?: DesktopWindowCloseSource): Promise<void>;
-    captureUnloadIntent(): { id: string; action: "close" | "reload"; ignoreCache: boolean };
+    captureUnloadIntent(): { id: string; action: "close" | "reload"; ignoreCache: boolean; sourceUnloadRequired?: boolean };
     resumeUnload(id: string): Promise<boolean>;
   };
   notify(payload: {

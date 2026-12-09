@@ -2378,7 +2378,8 @@ function registerIpcHandlers() {
       }
       const state = ctx.vscodeWorkbenchHost.getState(win);
       if (action === "getState" && ctx.vscodeWorkbenchHost.getMigrationState) {
-        return Promise.resolve(ctx.vscodeWorkbenchHost.getMigrationState(win)).then(migrationEvents => ({ ...state, migrationEvents }));
+        return Promise.resolve(ctx.vscodeWorkbenchHost.getMigrationState(win))
+          .then(migrationEvents => ({ ...ctx.vscodeWorkbenchHost.getState(win), migrationEvents }));
       }
       return state;
     }));

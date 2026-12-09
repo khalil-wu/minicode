@@ -52,7 +52,7 @@ function fixture(t) {
     getWindowRecord: () => record, getWindowMenuState: () => menuState, vscodeWorkbenchHost: host, getRemoteDesktop: () => ({ invokes: () => false }) });
   moduleBox.exports.registerIpcHandlers();
   const invoke = (action, payload, sender = event) => handlers.get(`minicode:vscodeWorkbench:${action}`)(sender, payload);
-  return { root, workspace, outside, win, event, record, nativeState, menuState, calls, invoke };
+  return { root, workspace, outside, win, event, record, nativeState, menuState, calls, invoke, host };
 }
 
 function migrationFixture(f) {
@@ -217,4 +217,16 @@ test("a cold source-workbench open restores only its existing approved workspace
   assert.equal(f.calls.length, 1);
   await assert.rejects(f.invoke("show", { ...payload, workspaceRoot: f.outside }), /outside the trusted workspace/);
   assert.deepEqual(JSON.parse(fs.readFileSync(ledger, "utf8")).roots, [f.workspace]);
+});
+
+ test("original metadata await returns the current source profile state instead of an earlier closed renderer snapshot", async t => {
+  const f = fixture(t);let finish;
+  f.host.getState = () => ({ ...f.nativeState });
+  f.host.getMigrationState = () => new Promise(resolve => { finish = resolve; });
+  f.nativeState.serverPid = 42;
+  const state = f.invoke("getState");
+  f.nativeState.status = "starting";f.nativeState.serverPid = 43;
+  finish([]);
+  const result = await state;
+  assert.equal(result.status, "starting");assert.equal(result.serverPid, 43);
 });

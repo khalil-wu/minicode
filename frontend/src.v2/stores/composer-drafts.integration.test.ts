@@ -6,7 +6,7 @@ import { flushEditorDrafts } from "./editor-drafts";
 import { buildUpdateActivitySnapshot } from "../desktop/updateActivityMirror";
 
 const close = vi.fn(async () => true);
-let intent: { id: string; action: "close" | "reload"; ignoreCache: boolean };
+let intent: { id: string; action: "close" | "reload"; ignoreCache: boolean; sourceUnloadRequired?: boolean };
 const captureUnloadIntent = vi.fn(() => intent);
 const resumeUnload = vi.fn(async (id: string) => id === intent.id);
 const attemptUnload = () => {
@@ -33,6 +33,19 @@ afterEach(async () => {
 });
 
 describe("composer recovery close and update boundary", () => {
+  it("acknowledges the same original draft barrier before source unload even with no pending writes, then permits the final native close", async () => {
+    intent = { id: "source-parent-ack", action: "close", ignoreCache: false, sourceUnloadRequired: true };
+    attemptUnload();
+    await vi.waitFor(() => expect(resumeUnload).toHaveBeenCalledExactlyOnceWith(intent.id));
+    expect(useAppStore.getState().composerDraftStoragePending).toBe(false);
+    intent = { id: "final-native-close", action: "close", ignoreCache: false };
+    const final = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(final);
+    expect(final.defaultPrevented).toBe(false);
+    expect(resumeUnload).toHaveBeenCalledOnce();
+    expect(close).not.toHaveBeenCalled();
+  });
+
   it.each(["close", "reload"] as const)("retains authored input and blocks %s/update after an actual abort, then resumes the captured native intent after commit", async action => {
     intent = { id: `fixture-${action}`, action, ignoreCache: action === "reload" };
     vi.spyOn(console, "error").mockImplementation(() => {});

@@ -1,6 +1,6 @@
 --- /dev/null
 +++ b/src/vs/workbench/contrib/files/browser/minicodeLegacyDraftRecovery.ts
-@@ -0,0 +1,319 @@
+@@ -0,0 +1,325 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Thin MiniCode transport adapter over the pinned Microsoft VS Code services.
 + *  Original consumers and their Copyright (c) Microsoft / MIT declarations remain unchanged.
@@ -22,6 +22,8 @@
 +import { IResolvedTextFileEditorModel, ITextFileService, TextFileEditorModelState } from '../../../services/textfile/common/textfiles.js';
 +import { IWorkingCopyBackupService } from '../../../services/workingCopy/common/workingCopyBackup.js';
 +import { IWorkingCopyService } from '../../../services/workingCopy/common/workingCopyService.js';
++import type { BrowserLifecycleService } from '../../../services/lifecycle/browser/lifecycleService.js';
++import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.js';
 +
 +interface RequestOwner { session_id: string; conversation_id: string; environment_id?: string; path_uri?: string }
 +type ReceiptState = 'reserved' | 'owned' | 'saved' | 'reverted' | 'unregistered' | 'cancelled-before-apply';
@@ -73,6 +75,10 @@
 +  this._register(CommandsRegistry.registerCommand('_minicode.restoreLegacyDraft', (accessor, request: RestoreRequest) =>
 +   this.restore(request, accessor.get(IBulkEditService), accessor.get(IEditorService))));
 +  this._register(CommandsRegistry.registerCommand('_minicode.activateLegacyDraftScope', (_accessor, scope: Scope) => this.activate(scope)));
++  // The embedder checks the original lifecycle before closing its parent window.
++  // It must not shut down this workbench while that parent can still veto unload.
++  this._register(CommandsRegistry.registerCommand('_minicode.checkWindowClose', accessor =>
++   !(accessor.get(ILifecycleService) as BrowserLifecycleService).hasShutdownVeto()));
 +  this._register(CommandsRegistry.registerCommand('_minicode.cancelLegacyDrafts', (_accessor, epoch: number) => {
 +   if (!this.scope || epoch !== this.scope.epoch) { return false; }
 +   this.active = false;
@@ -408,3 +414,55 @@
  			}
  			if (tasks.length === 1) {
  				// This edit touches a single model => keep things simple
+--- a/src/vs/workbench/services/lifecycle/browser/lifecycleService.ts
++++ b/src/vs/workbench/services/lifecycle/browser/lifecycleService.ts
+@@ -106,8 +106,6 @@
+ 	}
+ 
+ 	private doShutdown(vetoShutdown?: () => void): void {
+-		const logService = this.logService;
+-
+ 		// Optimistically trigger a UI state flush
+ 		// without waiting for it. The browser does
+ 		// not guarantee that this is being executed
+@@ -115,10 +113,24 @@
+ 		// to succeed.
+ 		this.storageService.flush(WillSaveStateReason.SHUTDOWN);
+ 
++		const veto = this.hasShutdownVeto(typeof vetoShutdown === 'function');
++
++		// Veto: handle if provided
++		if (veto && typeof vetoShutdown === 'function') {
++			return vetoShutdown();
++		}
++
++		// No veto, continue to shutdown
++		return this.onUnload();
++	}
++
++	hasShutdownVeto(vetoHandling = true): boolean {
++		const logService = this.logService;
++
+ 		let veto = false;
+ 
+ 		function handleVeto(vetoResult: boolean | Promise<boolean>, id: string) {
+-			if (typeof vetoShutdown !== 'function') {
++			if (!vetoHandling) {
+ 				return; // veto handling disabled
+ 			}
+ 
+@@ -146,13 +158,7 @@
+ 			}
+ 		});
+ 
+-		// Veto: handle if provided
+-		if (veto && typeof vetoShutdown === 'function') {
+-			return vetoShutdown();
+-		}
+-
+-		// No veto, continue to shutdown
+-		return this.onUnload();
++		return veto;
+ 	}
+ 
+ 	private onUnload(): void {

@@ -651,3 +651,199 @@ test("DESK-004: macOS closing the last primary window hides and preserves resour
   assert.equal(closedCallbacks, 2);
   assert.equal(manager.getMainWindows().length, 0);
 });
+
+async function sourceCloseFixture({ check, confirm = false, response = 0, beforeUnload, unloadPrevented } = {}) {
+  const vm = require("node:vm");
+  let cancelled = 0, closed = 0, dialogs = 0;
+  class CloseWindow extends EventEmitter {
+    constructor() {
+      super();
+      this.destroyed = false;
+      this.beforeUnloadVeto = false;
+      this.closeAttempts = 0;
+      this.webContents = Object.assign(new EventEmitter(), {
+        setWindowOpenHandler() {}, send() {}, isDestroyed: () => this.destroyed,
+      });
+    }
+    close() {
+      this.closeAttempts += 1;
+      const event = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+      this.emit("close", event);
+      if (event.defaultPrevented) return;
+      beforeUnload?.();
+      if (this.beforeUnloadVeto) {
+        this.webContents.emit("will-prevent-unload", { preventDefault() {} });
+        return;
+      }
+      this.destroyed = true;
+      this.emit("closed");
+    }
+    isDestroyed() { return this.destroyed; }
+    isMaximized() { return false; }
+    isFullScreen() { return false; }
+    getBounds() { return { x: 0, y: 0, width: 1280, height: 820 }; }
+    getNormalBounds() { return this.getBounds(); }
+    async loadURL() {}
+    async loadFile() {}
+  }
+  const electron = {
+    BrowserWindow: CloseWindow, shell: {}, nativeTheme: { shouldUseDarkColors: true },
+    app: { getPath: () => "/audit/close-fixture", getLocale: () => "en-US", isPackaged: false },
+    dialog: { async showMessageBox() { dialogs += 1; return { response }; } },
+  };
+  const box = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "window-manager.js"), "utf8"), {
+    module: box, exports: box.exports, process: { platform: "linux", cwd: () => "/audit", env: {} },
+    Buffer, URL, setTimeout: () => ({ unref() {} }), clearTimeout() {},
+    require(name) {
+      if (name === "node:fs") return { existsSync: () => false };
+      if (name === "electron") return electron;
+      if (name === "./preferences") return { getPreferences: () => ({}), needsCloseConfirmation: () => confirm };
+      if (name === "./utils") return { atomicWriteTextSync() {} };
+      return require(name);
+    },
+  });
+  const manager = box.exports;
+  manager.init({ frontendDevUrl: "http://fixture.invalid", onBeforeMainWindowClose: check,
+    onMainWindowClosed() { closed += 1; },
+    onMainWindowCloseCancelled() { cancelled += 1; manager.resetAppQuitting(); },
+    onMainWindowUnloadPrevented: unloadPrevented,
+  });
+  return { manager, win: await manager.createNewWindow(),
+    state: () => ({ cancelled, closed, dialogs }),
+    settle: () => new Promise(resolve => setImmediate(resolve)),
+  };
+}
+
+test("original source veto cancels quit, preserves the parent, and permits a fresh backup-complete retry", async () => {
+  let allowed = false, checks = 0;
+  const f = await sourceCloseFixture({ check: async () => { checks += 1; return allowed; } });
+  f.manager.markAppQuitting();
+  f.win.close();
+  await f.settle();
+  assert.equal(f.win.isDestroyed(), false);
+  assert.equal(f.manager.getAppQuitting(), false);
+  assert.deepEqual(f.state(), { cancelled: 1, closed: 0, dialogs: 0 });
+  allowed = true;
+  f.manager.markAppQuitting();
+  f.win.close();
+  await f.settle();
+  assert.equal(checks, 2);
+  assert.equal(f.win.isDestroyed(), true);
+  assert.equal(f.state().closed, 1);
+});
+
+test("a repeated request during a pending source check requires its newer veto before retrying close", async () => {
+  let resolveFirst, checks = 0;
+  const first = new Promise(resolve => { resolveFirst = resolve; });
+  const f = await sourceCloseFixture({ check() { checks += 1; return checks === 1 ? first : false; } });
+  f.win.close();
+  f.win.close();
+  assert.equal(checks, 1);
+  assert.equal(f.win.isDestroyed(), false);
+  resolveFirst(true);
+  await f.settle();
+  assert.equal(checks, 2);
+  assert.equal(f.win.closeAttempts, 2, "the stale allowance cannot trigger a native retry");
+  assert.equal(f.win.isDestroyed(), false);
+  assert.equal(f.state().cancelled, 1);
+});
+
+test("a parent draft unload veto consumes the allowance and the next close checks the newest source version", async () => {
+  let modifiedVersion = 1, backupVersion = 1;
+  const checkedVersions = [];
+  const f = await sourceCloseFixture({ check: async () => {
+    checkedVersions.push(modifiedVersion);
+    return modifiedVersion === backupVersion;
+  } });
+  f.win.beforeUnloadVeto = true;
+  f.win.close();
+  await f.settle();
+  assert.equal(f.win.isDestroyed(), false);
+  assert.deepEqual(checkedVersions, [1]);
+  assert.equal(f.win.closeAttempts, 2, "only the immediate retry consumes the source allowance");
+  modifiedVersion = 2;
+  f.win.beforeUnloadVeto = false;
+  f.win.close();
+  await f.settle();
+  assert.deepEqual(checkedVersions, [1, 2]);
+  assert.equal(f.win.isDestroyed(), false);
+  assert.equal(f.state().cancelled, 1);
+  backupVersion = 2;
+  f.win.close();
+  await f.settle();
+  assert.deepEqual(checkedVersions, [1, 2, 2]);
+  assert.equal(f.win.isDestroyed(), true);
+});
+
+test("cancelling the existing user confirmation does not start a source lifecycle check", async () => {
+  let checks = 0;
+  const f = await sourceCloseFixture({ confirm: true, response: 0, check: async () => { checks += 1; return true; } });
+  f.manager.markAppQuitting();
+  f.win.close();
+  await f.settle();
+  assert.equal(checks, 0);
+  assert.equal(f.win.isDestroyed(), false);
+  assert.equal(f.manager.getAppQuitting(), false);
+  assert.deepEqual(f.state(), { cancelled: 1, closed: 0, dialogs: 1 });
+});
+
+test("the original parent unload acknowledgement precedes source commit and is revoked after a source veto", async () => {
+  let intent, committed = false, commits = 0;
+  const stages = [];
+  const f = await sourceCloseFixture({ check(_win, record) {
+    record.sourceUnloadRequired = true;
+    stages.push(record.parentDraftsCommitted === true);
+    if (record.parentDraftsCommitted) { commits += 1; record.sourceUnloadRequired = !committed; return Promise.resolve(committed); }
+    return Promise.resolve(true);
+  }, beforeUnload() { intent = f.manager.captureUnloadIntent(f.win); } });
+  f.win.beforeUnloadVeto = true;
+  f.win.close();
+  await f.settle();
+  assert.equal(commits, 0);
+  assert.equal(intent.sourceUnloadRequired, true);
+  assert.equal(f.win.isDestroyed(), false);
+  f.manager.resumeUnload(f.win, intent.id);
+  await f.settle();
+  assert.equal(commits, 1);
+  assert.equal(f.win.isDestroyed(), false);
+  assert.equal(f.state().cancelled, 1);
+  f.win.close();
+  await f.settle();
+  assert.deepEqual(stages, [false, true, false], "cancelled commit cannot authorize the next parent draft barrier");
+  committed = true;
+  f.win.beforeUnloadVeto = false;
+  f.manager.resumeUnload(f.win, intent.id);
+  await f.settle();
+  assert.equal(commits, 2);
+  assert.equal(f.win.isDestroyed(), true);
+});
+
+test("a later parent draft barrier notifies the existing source recovery owner without resetting the original quit or acknowledgement", async () => {
+  let intent, commits = 0;
+  const observations = [];
+  const f = await sourceCloseFixture({ check(_win, record) {
+    record.sourceUnloadRequired = !record.parentDraftsCommitted;
+    if (record.parentDraftsCommitted) commits += 1;
+    return Promise.resolve(true);
+  }, beforeUnload() { intent = f.manager.captureUnloadIntent(f.win); }, unloadPrevented(_win, record) {
+    observations.push({ committed: !!record.parentDraftsCommitted, quitting: f.manager.getAppQuitting() });
+  } });
+  f.manager.markAppQuitting();
+  f.win.beforeUnloadVeto = true;
+  f.win.close();
+  await f.settle();
+  assert.equal(commits, 0);
+  assert.equal(intent.sourceUnloadRequired, true);
+  f.manager.resumeUnload(f.win, intent.id);
+  await f.settle();
+  assert.equal(commits, 1);
+  assert.equal(intent.sourceUnloadRequired, undefined);
+  assert.deepEqual(observations, [{ committed: false, quitting: true }, { committed: true, quitting: true }]);
+  assert.equal(f.state().cancelled, 0);
+  assert.equal(f.manager.getAppQuitting(), true);
+  f.win.beforeUnloadVeto = false;
+  f.manager.resumeUnload(f.win, intent.id);
+  await f.settle();
+  assert.equal(f.win.isDestroyed(), true);
+});

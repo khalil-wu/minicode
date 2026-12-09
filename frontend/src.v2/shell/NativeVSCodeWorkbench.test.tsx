@@ -46,7 +46,7 @@ beforeEach(() => {
   fixture.state.consumeEditorOpenRequest.mockImplementation((id: string) => { fixture.state.editorOpenRequests = fixture.state.editorOpenRequests.filter(request => request.id !== id); });
   fixture.show.mockResolvedValue({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42, reused: true });
   fixture.hide.mockResolvedValue(undefined); fixture.resize.mockResolvedValue(undefined);
-  fixture.getState.mockResolvedValue({ status: "ready", visible: true, serverPid: 42 });
+  fixture.getState.mockResolvedValue({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42 });
   fixture.flush.mockResolvedValue(undefined);
   fixture.readReceipts.mockImplementation(async () => fixture.receipts);
   fixture.reserve.mockImplementation(async (workspace: string, path: string, json: string, attemptId: string, fingerprint: string, ownerId: string) => {
@@ -181,6 +181,145 @@ describe("original draft owner to source command transport", () => {
 });
 
 describe("complete source workbench presentation", () => {
+
+  function captureStatePoll() {
+    let callback!: () => void;
+    vi.spyOn(globalThis, "setInterval").mockImplementation(handler => {
+      callback = handler as () => void;
+      return 1 as unknown as ReturnType<typeof setInterval>;
+    });
+    return async () => { expect(callback).toBeTypeOf("function"); await act(async () => { callback(); }); };
+  }
+
+  it("the existing state poll restores the same visible workspace after its normal close and original profile restart", async () => {
+    const poll = captureStatePoll();
+    const { container } = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(container.firstElementChild?.getAttribute("data-source-status")).toBe("ready"));
+    fixture.getState.mockResolvedValueOnce({ workspaceRoot: "/workspace", status: "closed", visible: false, serverPid: 42 });
+    await poll(); expect(screen.getByRole("alert").textContent).toContain("stopped");
+    fixture.getState.mockResolvedValueOnce({ workspaceRoot: "/workspace", status: "starting", visible: false, serverPid: 43 });
+    await poll(); expect(container.firstElementChild?.getAttribute("data-source-status")).toBe("starting");
+    fixture.getState.mockResolvedValueOnce({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 43 });
+    await poll(); expect(container.firstElementChild?.getAttribute("data-source-status")).toBe("ready");
+    expect(container.firstElementChild?.getAttribute("data-server-pid")).toBe("43");
+    expect(screen.queryByRole("alert")).toBeNull();expect(fixture.show).toHaveBeenCalledOnce();
+  });
+
+  it("an interrupted original state read recovers only after the original source owner changes, while a stable ready source error remains visible", async () => {
+    const poll = captureStatePoll();
+    const { container } = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(container.firstElementChild?.getAttribute("data-source-status")).toBe("ready"));
+    fixture.getState.mockRejectedValueOnce(new Error("Original state read unavailable"));
+    await poll();expect(screen.getByRole("alert").textContent).toContain("Original state read unavailable");
+    fixture.getState.mockResolvedValueOnce({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42 });
+    await poll();expect(screen.getByRole("alert").textContent).toContain("Original state read unavailable");
+    fixture.getState.mockResolvedValueOnce({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 43 });
+    await poll();expect(container.firstElementChild?.getAttribute("data-source-status")).toBe("ready");
+    expect(fixture.show).toHaveBeenCalledOnce();expect(fixture.ack).not.toHaveBeenCalled();
+  });
+
+  it.each(["receipt", "ack"] as const)("a %s failure stays failed across empty ready observations until the actual original event commits and acknowledges", async failure => {
+    const tab = legacyDraft(), snapshotJson = JSON.stringify(tab), poll = captureStatePoll();
+    fixture.receipts[tab.path] = { version: 1, ownerId: "owned-window", workspace: "/workspace", path: tab.path, state: "owned",
+      attemptId: "persisted-attempt", fingerprint: createHash("sha256").update(snapshotJson).digest("hex"), originalSnapshot: tab };
+    admitFixtureScope();
+    const { container } = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(container.firstElementChild?.getAttribute("data-source-status")).toBe("ready"));
+    fixture.getState.mockResolvedValueOnce({ workspaceRoot: "/workspace", status: "closed", visible: false, serverPid: 42 });
+    await poll();
+    const event = { id: "source-owned-event", windowKey: "owned-window", workspaceRoot: "/workspace", epoch: 1,
+      path: "/workspace/notes.txt", legacyPath: "notes.txt", attemptId: "persisted-attempt", fingerprint: fixture.receipts[tab.path].fingerprint, state: "owned", producer: "original-bulk-text-edit" };
+    const ready = { workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 43 };
+    fixture.getState.mockResolvedValue(ready);
+    if (failure === "receipt") fixture.updateReceipt.mockRejectedValueOnce(new Error("Original receipt transaction failed"));
+    else fixture.ack.mockRejectedValueOnce(new Error("Original source acknowledgement failed"));
+    fixture.getState.mockResolvedValueOnce({ ...ready, migrationEvents: [event] });
+    await poll();expect(screen.getByRole("alert").textContent).toContain(failure === "receipt" ? "receipt transaction failed" : "source acknowledgement failed");
+    fixture.getState.mockResolvedValueOnce(ready);
+    await poll();expect(container.firstElementChild?.getAttribute("data-source-status")).toBe("failed");
+    const otherTab = { ...tab, path: "other.txt" }, otherJson = JSON.stringify(otherTab);
+    fixture.receipts[otherTab.path] = { ...fixture.receipts[tab.path], path: otherTab.path, originalSnapshot: otherTab,
+      attemptId: "other-attempt", fingerprint: createHash("sha256").update(otherJson).digest("hex") };
+    const otherEvent = { ...event, id: "other-owned-event", path: "/workspace/other.txt", legacyPath: "other.txt",
+      attemptId: "other-attempt", fingerprint: fixture.receipts[otherTab.path].fingerprint };
+    fixture.getState.mockResolvedValueOnce({ ...ready, migrationEvents: [otherEvent] });
+    await poll();expect(container.firstElementChild?.getAttribute("data-source-status")).toBe("failed");
+    expect(fixture.ack).toHaveBeenCalledWith([otherEvent]);
+    for (const patch of [{ id: "same-candidate-new-event" }, { epoch: 2 }, { producer: "different-original-producer" }]) {
+      const differentIdentity = { ...event, ...patch };
+      fixture.getState.mockResolvedValueOnce({ ...ready, migrationEvents: [differentIdentity] });
+      await poll();expect(fixture.ack).toHaveBeenCalledWith([differentIdentity]);
+      expect(container.firstElementChild?.getAttribute("data-source-status")).toBe("failed");
+    }
+    fixture.getState.mockResolvedValueOnce({ ...ready, migrationEvents: [event] });
+    await poll();expect(container.firstElementChild?.getAttribute("data-source-status")).toBe("ready");
+    expect(fixture.receipts[tab.path].originalSnapshot).toEqual(tab);expect(fixture.restore).not.toHaveBeenCalled();
+  });
+
+  it("a stable read error on an already observed successor cannot recover through that same source PID", async () => {
+    const poll = captureStatePoll();
+    const { container } = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(container.firstElementChild?.getAttribute("data-source-status")).toBe("ready"));
+    const successor = { workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 43 };
+    fixture.getState.mockResolvedValue(successor);
+    await poll();expect(container.firstElementChild?.getAttribute("data-server-pid")).toBe("43");
+    fixture.getState.mockRejectedValueOnce(new Error("Stable successor read failure"));
+    await poll();await poll();
+    expect(screen.getByRole("alert").textContent).toContain("Stable successor read failure");
+    expect(container.firstElementChild?.getAttribute("data-source-status")).toBe("failed");
+  });
+
+  it("a blocked receipt commit keeps source polling serial and refreshes the actual source owner after acknowledging", async () => {
+    const tab = legacyDraft(), poll = captureStatePoll();
+    fixture.receipts[tab.path] = { version: 1, ownerId: "owned-window", workspace: "/workspace", path: tab.path, state: "owned",
+      attemptId: "persisted-attempt", fingerprint: createHash("sha256").update(JSON.stringify(tab)).digest("hex"), originalSnapshot: tab };
+    admitFixtureScope();
+    const { container } = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(container.firstElementChild?.getAttribute("data-source-status")).toBe("ready"));
+    const event = { id: "observed-before-close", windowKey: "owned-window", workspaceRoot: "/workspace", epoch: 1,
+      path: "/workspace/notes.txt", legacyPath: "notes.txt", attemptId: "persisted-attempt", fingerprint: fixture.receipts[tab.path].fingerprint,
+      state: "owned", producer: "original-bulk-text-edit" };
+    let release!: () => void;
+    fixture.updateReceipt.mockImplementationOnce(() => new Promise<boolean>(resolve => { release = () => resolve(true); }));
+    fixture.getState.mockResolvedValueOnce({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42, migrationEvents: [event] });
+    fixture.getState.mockResolvedValue({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 43 });
+    const before = fixture.getState.mock.calls.length;
+    await poll();await poll();expect(fixture.getState.mock.calls.length).toBe(before + 1);
+    expect(fixture.ack).not.toHaveBeenCalled();
+    await act(async () => release());
+    expect(fixture.ack).toHaveBeenCalledWith([event]);
+    expect(fixture.getState.mock.calls.length).toBe(before + 2);
+    expect(container.firstElementChild?.getAttribute("data-server-pid")).toBe("43");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("a rejected file intent remains failed through an unrelated ready source observation", async () => {
+    const poll = captureStatePoll();
+    const request: EditorOpenRequest = { id: "failed", path: "missing.ts" };
+    fixture.state.editorOpenRequests = [request];
+    fixture.openFile.mockRejectedValue(new Error("Original file owner rejected"));
+    render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Original file owner rejected"));
+    fixture.getState.mockResolvedValueOnce({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 43 });
+    await poll();expect(screen.getByRole("alert").textContent).toContain("Original file owner rejected");
+    expect(fixture.state.consumeEditorOpenRequest).not.toHaveBeenCalled();expect(fixture.state.editorOpenRequests).toEqual([request]);
+  });
+
+  it("a later source read failure and replacement do not overwrite or clear the retained rejected file intent", async () => {
+    const poll = captureStatePoll();
+    const request: EditorOpenRequest = { id: "failed", path: "missing.ts" };
+    fixture.state.editorOpenRequests = [request];
+    fixture.openFile.mockRejectedValue(new Error("Original missing file rejected"));
+    const { container } = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Original missing file rejected"));
+    fixture.getState.mockRejectedValueOnce(new Error("Later source read failure"));
+    await poll();
+    fixture.getState.mockResolvedValueOnce({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 43 });
+    await poll();
+    expect(screen.getByRole("alert").textContent).toContain("Original missing file rejected");
+    expect(container.firstElementChild?.getAttribute("data-source-status")).toBe("failed");
+    expect(fixture.state.editorOpenRequests).toEqual([request]);expect(fixture.state.consumeEditorOpenRequest).not.toHaveBeenCalled();
+  });
   it("consumes the existing file-intent queue only after the original source consumer succeeds", async () => {
     const request: EditorOpenRequest = { id: "open-owned", path: "src/a.ts", line: 3, column: 2, endLine: 4, endColumn: 7, preview: false,
       workspaceOwner: { session_id: "owned-session", conversation_id: "owned-conversation" } };

@@ -393,9 +393,13 @@ if (typeof window !== "undefined") {
     useAppStore.setState({ ...appearance, themeMode, resolvedTheme });
   });
   window.addEventListener("beforeunload", event => {
-    if (!hasPendingEditorDrafts() && useAppStore.getState().composerDraftsReady && !hasPendingComposerDrafts() && !dictationController.hasPendingAudio()) return;
+    const pending = hasPendingEditorDrafts() || !useAppStore.getState().composerDraftsReady || hasPendingComposerDrafts() || dictationController.hasPendingAudio();
     const desktop = window.__MINICODE_RUNTIME__?.desktop;
     const intent = desktop?.windowControls.captureUnloadIntent();
+    // The original native lifecycle acknowledges the parent before unloading
+    // its owned source windows. Reuse this same authored-draft barrier even
+    // when it is already committed; source beforeunload runs only after ack.
+    if (!pending && !intent?.sourceUnloadRequired) return;
     event.preventDefault();
     event.returnValue = "";
     if (desktop && intent) void Promise.all([composerRecovery, flushComposerDrafts(), flushEditorDrafts(), dictationController.settle()])

@@ -2168,6 +2168,14 @@ windowManager.init({
   frontendDevUrl: FRONTEND_DEV_URL,
   getAppRoot,
   isAppQuitting: () => appQuitRequested || rollbackPreparationInProgress,
+  onBeforeMainWindowClose: (mainWindow, record) => {
+    record.sourceUnloadRequired = vscodeWorkbenchHost.hasReadySources(mainWindow);
+    if (!record.sourceUnloadRequired || !record.parentDraftsCommitted) return vscodeWorkbenchHost.checkWindowClose(mainWindow);
+    return Promise.resolve(vscodeWorkbenchHost.closeWindowSources(mainWindow)).then(allowed => {
+      record.sourceUnloadRequired = vscodeWorkbenchHost.hasReadySources(mainWindow);
+      return allowed;
+    });
+  },
   onPrimaryWindowClosing: () => {
     hideTabDragPreview();
   },
@@ -2244,13 +2252,19 @@ windowManager.init({
       app.quit();
     }
   },
-  onMainWindowCloseCancelled: () => {
+  onMainWindowCloseCancelled: mainWindow => {
     appQuitRequested = false;
     quitCleanupStarted = false;
     windowManager.resetAppQuitting?.();
     dictationSetup.cancelClose();
     miniQuickChat.cancelClose();
     backendSidecar.resetStopRequested();
+    void Promise.resolve(vscodeWorkbenchHost.restoreAfterCloseCancelled(mainWindow))
+      .catch(error => appendDesktopLog(`[desktop] Code workspace recovery after close cancellation failed: ${error.message}`));
+  },
+  onMainWindowUnloadPrevented: mainWindow => {
+    void Promise.resolve(vscodeWorkbenchHost.restoreAfterCloseCancelled(mainWindow))
+      .catch(error => appendDesktopLog(`[desktop] Code workspace recovery after parent unload prevention failed: ${error.message}`));
   },
   onDiagnosticIncident: recordDiagnosticIncident,
 });
