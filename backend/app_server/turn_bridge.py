@@ -3810,6 +3810,24 @@ async def run_thread_turn(
                     "source": "partial" if persisted_terminal_status in {"interrupted", "in_progress"} else "model_final",
                     "status": "partial" if persisted_terminal_status in {"interrupted", "in_progress"} else "completed",
                 })
+            # Preserve first item position, as the source history creation ordinal does.
+            item_order = {iid: index for index, iid in enumerate(item_started_at_ms)}
+            positioned_blocks: list[tuple[int, dict[str, Any]]] = []
+            positioned_indices: list[int] = []
+            for index, block in enumerate(blocks):
+                if block.get("type") == "thread_item":
+                    block_id = str(block.get("item", {}).get("id") or "")
+                elif block.get("type") == "tool_call":
+                    block_id = str(block.get("record", {}).get("id") or "")
+                else:
+                    block_id = str(block.get("itemId") or "")
+                if block_id in item_order:
+                    positioned_indices.append(index)
+                    positioned_blocks.append((item_order[block_id], block))
+            for index, (_, block) in zip(
+                positioned_indices, sorted(positioned_blocks, key=lambda pair: pair[0])
+            ):
+                blocks[index] = block
             assistant_msg: dict[str, Any] = {
                 "id": assistant_msg_id,
                 "role": "assistant",

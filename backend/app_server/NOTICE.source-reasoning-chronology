@@ -1,0 +1,31 @@
+OpenAI Codex
+Copyright 2025 OpenAI
+
+MiniCode's existing turn writer adapts the creation-order invariant from the
+fixed Codex reference source at 37103d7f01e82162472c6fba7b4088d5a1303321,
+licensed under Apache-2.0. Original LICENSE, complete NOTICE, numbered source
+excerpts and hashes are retained in
+output/takeover-20261209/chain-audit/writer-interleaving-source-01/original-source/.
+
+app-server-protocol/src/protocol/thread_history.rs:94-100,652-823,1885-1930
+preserves rollout event chronology and the first same-ID item position.
+Native reasoning lifecycle materialization differs by history mode.
+thread-store/src/local/thread_history.rs:105-199,441-492 applies projections
+in rollout ordinal order and preserves the first item creation ordinal on
+same-ID updates. thread_history/segment_paging.rs:40-53,252-370,517-532 maps
+CreatedAtOrdinal to rollout_ordinal and orders the existing query by it.
+app-server/src/request_processors/thread_processor.rs:3813-3848 consumes that
+creation order through ascending thread/items/read.
+
+run_thread_turn::_persist_turn_progress uses the existing item_started_at_ms
+dictionary's first insertion order to permute known block identities within
+their existing slots. It does not sort timestamps; unknown blocks retain their
+slots. No additional persistent ordinal, journal or harness is introduced.
+The independent Responses HTTP/SSE -> SDKSession/QueryEngine -> ReadFileTool
+contracts cover partial/final warm/cold read/resume/turns/items, equal start
+milliseconds and existing same-ID tool announcements.
+
+This is a scoped adapter, not a literal Rust port. Installed native
+0.174.0-alpha.17 to fixed-source identity, mixed legacy/IDless ordering,
+arbitrary same-ID payload selection, crash recovery and UI pixel/interaction
+equivalence remain OPEN. Repeated item/started behavior is outside this change.
