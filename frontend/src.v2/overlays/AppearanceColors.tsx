@@ -30,6 +30,7 @@ export function AppearanceWindowCapabilitiesProvider({ children }: { children: R
   return <WindowCapabilities.Provider value={supportsTranslucency}>{children}</WindowCapabilities.Provider>;
 }
 
+// Source: installed Codex LnMb.eY, nzx4 and YLKE. See NOTICE.source-appearance-color-control.
 function ColorControl({ label, value, onChange, active }: { label: string; value: string; onChange: (value: string) => void; active: boolean }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
@@ -59,11 +60,14 @@ function ColorControl({ label, value, onChange, active }: { label: string; value
     const place = () => {
       const anchor = trigger.current!.getBoundingClientRect();
       const panel = popover.current!.getBoundingClientRect();
-      const below = anchor.bottom + 8;
-      const top = below + panel.height <= window.innerHeight - 8 ? below : anchor.top - panel.height - 8;
-      setPosition({ left: Math.max(8, Math.min(anchor.right - panel.width, window.innerWidth - panel.width - 8)), top: Math.max(8, top) });
+      const below = anchor.bottom + 5;
+      const top = below + panel.height <= window.innerHeight - 6 ? below : anchor.top - panel.height - 5;
+      setPosition({ left: Math.max(6, Math.min(anchor.right - panel.width, window.innerWidth - panel.width - 6)), top: Math.max(6, top) });
     };
     place();
+    // YLKE PopoverContentNonModal mounts a looping FocusScope and focuses its
+    // first tabbable control. The two TCPo sliders are the content tab stops.
+    popover.current!.querySelector<HTMLElement>('[role="slider"]')!.focus({ preventScroll: true });
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
     return () => { window.removeEventListener("resize", place); window.removeEventListener("scroll", place, true); };
@@ -79,8 +83,7 @@ function ColorControl({ label, value, onChange, active }: { label: string; value
       event.preventDefault(); event.stopPropagation();
       const sliders = [...popover.current!.querySelectorAll<HTMLElement>('[role="slider"]')];
       const next = sliders.indexOf(document.activeElement as HTMLElement) + (event.shiftKey ? -1 : 1);
-      if (next >= 0 && next < sliders.length) sliders[next].focus();
-      else { close(); (event.shiftKey ? trigger.current! : root.current!.querySelector("input")!).focus(); }
+      sliders[(next + sliders.length) % sliders.length].focus();
       return;
     }
     if (event.key !== "Escape" || !open) return;
@@ -91,10 +94,10 @@ function ColorControl({ label, value, onChange, active }: { label: string; value
   return <div ref={root} className="appearance-color-control" data-editing={draft !== null ? "true" : undefined} onKeyDown={onKeyDown} onBlur={event => {
     if (open && active && !root.current!.contains(event.relatedTarget) && !popover.current!.contains(event.relatedTarget)) close(!isSettingsNavigationTarget(event.relatedTarget));
   }}>
-    <button ref={trigger} type="button" className="appearance-color-swatch" style={{ backgroundColor: value }}
+    <button ref={trigger} type="button" className="appearance-color-trigger"
       aria-label={t("选择{color}", { color: label })} aria-expanded={open} aria-controls={open ? id : undefined}
-      aria-haspopup="dialog" onClick={() => { setDraft(null); setOpen(!open); }} />
-    <span className="appearance-color-semantic-label" aria-hidden="true">{(draft ?? value).toUpperCase()}</span>
+      aria-haspopup="dialog" onClick={() => { setOpen(!open); if (open) setDraft(null); }}><span className="sr-only">{label}</span></button>
+    <span className="appearance-color-swatch" aria-hidden="true" style={{ backgroundColor: value }} />
     <input aria-label={label} type="text" value={(draft ?? value).toUpperCase()} spellCheck={false}
       onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()} onBlur={event => {
         if (activeRef.current && !isSettingsNavigationTarget(event.relatedTarget)) setDraft(null);

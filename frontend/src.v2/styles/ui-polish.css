@@ -83,7 +83,8 @@ html[data-pointer-cursors] :is(body, #root) :where(button, a[href], [role="butto
   .subagents-row,
   .subagents-back,
   .subagents-show-more,
-  .mc-chat-context-card button
+  .mc-chat-context-card button,
+  .appearance-color-trigger
 )):focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
@@ -108,6 +109,7 @@ html[data-pointer-cursors] :is(body, #root) :where(button, a[href], [role="butto
     .chat-search-input,
     .voice-dictionary-entry input,
     .voice-shortcut-capture-input,
+    .appearance-color-control input,
     .automation-title,
     .mc-panel-tab-rename-input
   ),

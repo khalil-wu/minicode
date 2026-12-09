@@ -1,0 +1,44 @@
+Source-based Appearance color control
+
+Read-only source: /Applications/ChatGPT.app/Contents/Resources/webview.asar
+Appearance caller: /webview/assets/async/637510.b81ddb858b.js
+Chunk SHA-256: e4dba81fb9e6320aa1719f3ce6b2bc708ecb9fd838e06b27c4b51c5f5d5f77be
+LnMb module: bytes 57930..172853; eY: bytes 75249..77195
+eY exact source SHA-256: 12327c22cfde296769ef4e077744166b62b14aeaea0e4de545c8ea1c129b92ef
+
+nzx4: /webview/assets/async/766965.5c9c8179e0.js bytes 1146389..1151994
+SHA-256 e6826dab9cf71ea6b076952341b800f0d33e360c26e169f128add2cbeb4ebafa
+TCPo: /webview/assets/async/35623.e34f81dbcd.js bytes 45828..54045
+SHA-256 d399bc36fcd221408700ce30fd4262052528786a1fd04fdc4eaa42b51429a39d
+YLKE: /webview/assets/async/766965.5c9c8179e0.js bytes 1704768..1709796
+SHA-256 03534f4417b54cf202c5825f32394d88d6689a3e58992d07cd9f89f9ec9240c1
+
+The installed eY has no separate license/copyright declaration. Its exact source
+is retained in local output/resume-hi-20261209/ui-pages/appearance-colors-final.
+Existing react-colorful package notices remain in the project dependency notices.
+
+Ported structure: relative flex h-7 w-24 root, full absolute -inset-px trigger,
+pointer-events-none size-3.5 swatch, relative min-w-0 flex-1 text-xs tabular-nums
+input. The original six-digit hex sanitization, incomplete draft, immediate
+complete-value update and blur reset use the existing equivalent helpers.
+
+The source nzx4/YLKE nonmodal popover mounts a looping focus scope: first slider
+focus, Tab/Shift+Tab loop, Escape restores trigger; outside interaction closes
+without stealing focus. Original overlay side offset is 5 and collision padding
+6. Installed utilities resolve the overlay to padding 4, width 208 and the TCPo
+picker to 200, recorded from actual source DOM and screenshots.
+
+The retained SettingsCenter active/navigation owner keeps incomplete authored
+input across hidden pages, as covered by the existing production behavior tests.
+The existing chooser aria-label remains its production accessibility consumer.
+The component uses the existing React portal, resize/scroll owner and installed
+react-colorful; this does not embed the full extracted source RPC or React runtime.
+Full shell/original native preferences/other viewport parity remains open.
+
+The trigger's sr-only declaration is copied from the original global utility;
+it must not depend on the separately loaded visualization stylesheet. The
+original ring uses the existing codex-ring-secondary token. Global button and
+input focus overrides exclude these controls, whose parent owns the source ring.
+Actual 56 source/current states and complete MiniCode Settings entrance evidence:
+output/resume-hi-20261209-current/ui and appearance-live-03. Border/shadow color
+mixing and transition/caret pixels still differ; this is not full pixel parity.

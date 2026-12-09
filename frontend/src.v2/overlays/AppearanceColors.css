@@ -20,6 +20,8 @@
 .appearance-contrast-slider::-moz-range-thumb { width: 20px; height: 20px; border: 1px solid transparent; border-radius: 999px; background: currentColor; box-shadow: 0 1px 2px -1px #00000014; }
 @media (width < 40rem) { .appearance-contrast-control { width: 100%; min-width: 0; } }
 @media (max-width: 560px) { .appearance-theme-heading { flex-wrap: wrap; } .appearance-theme-heading-controls { flex-wrap: wrap; margin-left: auto; } }
+/* LnMb.eY: fixed w-24 root, full trigger, size-3.5 swatch and relative
+ * flex-1 input. See NOTICE.source-appearance-color-control. */
 .appearance-color-control {
   position: relative;
   display: flex;
@@ -27,66 +29,74 @@
   flex: 0 0 auto;
   gap: 8px;
   box-sizing: border-box;
-  min-width: calc(88px * var(--app-text-scale, 1));
-  width: auto;
+  width: 96px;
   height: 28px;
-  padding: 0 10px 0 8px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 999px;
+  padding: 0 8px;
+  border: 1px solid var(--codex-border-default, var(--border-subtle));
+  border-radius: 9999px;
   color: var(--text-primary);
 }
-.appearance-color-control:focus-within { box-shadow: 0 0 0 2px var(--accent-soft); }
+.appearance-color-control:focus-within { box-shadow: 0 0 0 2px var(--codex-ring-secondary); }
+.appearance-color-control > .appearance-color-trigger {
+  position: absolute;
+  inset: -1px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  border-radius: 9999px;
+  background: transparent;
+  cursor: pointer;
+}
+.appearance-color-trigger > .sr-only {
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border-width: 0;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  position: absolute;
+  overflow: hidden;
+}
 .appearance-color-control > .appearance-color-swatch {
   flex: 0 0 14px;
   width: 14px;
   height: 14px;
-  padding: 0;
-  border: 1px solid color-mix(in oklab, var(--text-primary) 24%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--surface-page) 16%, transparent);
-  border-radius: 50%;
-  cursor: pointer;
-}
-.appearance-color-control > .appearance-color-semantic-label {
-  font-size: calc(12px * var(--app-text-scale, 1));
-  line-height: 16px;
-  white-space: nowrap;
+  border: 1px solid var(--codex-border-default, var(--border-subtle));
+  border-radius: 9999px;
   pointer-events: none;
 }
 .appearance-color-control > input {
-  position: absolute;
-  inset: 0 8px 0 28px;
+  position: relative;
+  flex: 1;
   min-width: 0;
-  width: auto;
   border: 0;
   outline: 0;
   padding: 0;
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: calc(12px * var(--app-text-scale, 1));
+  font-size: 12px;
   line-height: 16px;
   font-variant-numeric: tabular-nums;
   text-transform: uppercase;
 }
-.appearance-color-control:not(:focus-within):not([data-editing="true"]) > input {
-  opacity: 0;
-  cursor: text;
-}
-.appearance-color-control:is(:focus-within, [data-editing="true"]) > .appearance-color-semantic-label {
-  visibility: hidden;
-}
+/* Original nzx4 overlay utilities: px-1/py-1 override p-3 in the installed
+ * stylesheet; TCPo's injected .react-colorful size overrides h-34/w-34. */
 .appearance-color-popover {
   position: fixed;
   z-index: var(--z-context-menu);
   box-sizing: border-box;
-  width: 162px;
-  padding: 12px;
-  border: 1px solid var(--border-subtle);
+  width: 208px;
+  padding: 4px;
+  border: 0;
+  outline: none;
   border-radius: 12px;
-  background: var(--surface-raised);
-  box-shadow: var(--shadow-panel);
+  background: var(--surface-base);
+  color: var(--text-primary);
+  box-shadow: 0 0 0 .5px var(--codex-border-default, var(--border-subtle)), 0 4px 8px -2px rgb(0 0 0 / 10%);
 }
-.appearance-color-popover .react-colorful { width: 136px; height: 136px; }
+.appearance-color-popover .react-colorful { width: 200px; height: 200px; }
 
 .appearance-font-controls { display: flex; min-width: 0; align-items: center; justify-content: flex-end; gap: 8px; }
 .appearance-font-picker { width: max-content; max-width: 144px; }
