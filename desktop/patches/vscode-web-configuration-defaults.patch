@@ -1,8 +1,37 @@
 diff --git a/src/vs/server/node/webClientServer.ts b/src/vs/server/node/webClientServer.ts
-index d7e01303c1d..002327c9580 100644
 --- a/src/vs/server/node/webClientServer.ts
 +++ b/src/vs/server/node/webClientServer.ts
-@@ -437,6 +437,10 @@ export class WebClientServer {
+@@ -13,7 +13,7 @@
+ import { ILogService, LogLevel } from '../../platform/log/common/log.js';
+ import { IServerEnvironmentService } from './serverEnvironmentService.js';
+ import { extname, dirname, join, normalize, posix, resolve } from '../../base/common/path.js';
+-import { FileAccess, connectionTokenCookieName, connectionTokenQueryName, Schemas, builtinExtensionsPath } from '../../base/common/network.js';
++import { COI, FileAccess, connectionTokenCookieName, connectionTokenQueryName, Schemas, builtinExtensionsPath } from '../../base/common/network.js';
+ import { generateUuid } from '../../base/common/uuid.js';
+ import { IProductService } from '../../platform/product/common/productService.js';
+ import { ServerConnectionToken, ServerConnectionTokenType } from './serverConnectionToken.js';
+@@ -192,7 +192,7 @@
+ 				return await this._handleManifest(req, res);
+ 			}
+ 			if (pathname.startsWith(STATIC_PATH) && pathname.charCodeAt(STATIC_PATH.length) === CharCode.Slash) {
+-				return this._handleStatic(req, res, pathname.substring(STATIC_PATH.length));
++				return this._handleStatic(req, res, pathname.substring(STATIC_PATH.length), parsedUrl);
+ 			}
+ 			if (pathname === '/') {
+ 				return this._handleRoot(req, res, parsedUrl);
+@@ -240,8 +240,9 @@
+ 	 * Handle HTTP requests for /static/*
+ 	 * @param resourcePath The path after /static/
+ 	 */
+-	private async _handleStatic(req: http.IncomingMessage, res: http.ServerResponse, resourcePath: string): Promise<void> {
+-		const headers: Record<string, string> = Object.create(null);
++	private async _handleStatic(req: http.IncomingMessage, res: http.ServerResponse, resourcePath: string, parsedUrl: URL): Promise<void> {
++		// Reuse the original ProtocolMainService resource isolation policy.
++		const headers: Record<string, string> = { ...COI.getHeadersFromQuery(parsedUrl) };
+ 
+ 		// Strip the this._staticRoute from the path
+ 		const normalizedPathname = decodeURIComponent(resourcePath); // support paths that are uri-encoded (e.g. spaces => %20)
+@@ -437,6 +438,10 @@
  		}
  
  		const workbenchWebConfiguration = {
@@ -13,3 +42,12 @@ index d7e01303c1d..002327c9580 100644
  			remoteAuthority,
  			serverBasePath: basePath,
  			_wrapWebWorkerExtHostInIframe,
+@@ -502,6 +507,8 @@
+ 		const cspDirectives = createWorkbenchContentSecurityPolicy(scriptNonce, WORKBENCH_NLS_BASE_URL, remoteAuthority, useTestResolver);
+ 
+ 		const headers: http.OutgoingHttpHeaders = {
++			// The original native workbench applies both policies to its root HTML.
++			...COI.CoopAndCoep,
+ 			'Content-Type': 'text/html',
+ 			'Content-Security-Policy': cspDirectives
+ 		};

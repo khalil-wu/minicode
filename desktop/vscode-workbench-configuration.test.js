@@ -8,7 +8,7 @@ const os = require("node:os");
 const crypto = require("node:crypto");
 const { execFileSync } = require("node:child_process");
 const configuration = require("./vscode-workbench-configuration.json");
-const { withWorkbenchConfigurationDefaults, withLegacyDraftRecoveryPatch, withWorkbenchFacadeExports, productionArtifactFiles, resolveBuildNodeExecutable, resolveProductionTemporaryRoot } = require("./scripts/prepare-vscode-workbench");
+const { withWorkbenchConfigurationDefaults, withLegacyDraftRecoveryPatch, withWorkbenchFacadeExports, productionArtifactFiles, verifyBrowserExtensionEntrypoints, resolveBuildNodeExecutable, resolveProductionTemporaryRoot } = require("./scripts/prepare-vscode-workbench");
 const source = require("./vscode-workbench-source.json");
 const draftRecovery = require("./vscode-workbench-draft-recovery.json");
 const { resolveVSCodeWorkbenchRuntime, resolveProductionVSCodeWorkbenchRuntime } = require("./vscode-workbench-runtime");
@@ -201,4 +201,15 @@ test("the formal artifact preserves its full physical dependency closure, blocks
   await fs.unlink(path.join(root, "unexpected-file"));
   await fs.unlink(dependency); await fs.symlink(path.join(f.root, "unrelated"), dependency);
   assert.equal(resolveProductionVSCodeWorkbenchRuntime(root), null);
+});
+
+test("formal preparation rejects a web extension whose declared browser consumer was never built", async t => {
+  const f = await fixture(t), root = path.join(f.root, "formal"), extension = path.join(root, "extensions", "typescript-language-features");
+  await fs.mkdir(path.join(extension, "dist"), { recursive: true });
+  await fs.writeFile(path.join(extension, "package.json"), JSON.stringify({ publisher: "vscode", name: "typescript-language-features", main: "./dist/extension", browser: "./dist/browser/extension" }));
+  await fs.writeFile(path.join(extension, "dist/extension.js"), "original node extension");
+  await assert.rejects(verifyBrowserExtensionEntrypoints(root), /Original web extension entry is missing/);
+  await fs.mkdir(path.join(extension, "dist/browser"));
+  await fs.writeFile(path.join(extension, "dist/browser/extension.js"), "original browser extension");
+  assert.deepEqual(await verifyBrowserExtensionEntrypoints(root), { "vscode.typescript-language-features": "extensions/typescript-language-features/dist/browser/extension.js" });
 });

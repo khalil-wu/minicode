@@ -97,6 +97,27 @@ async function productionArtifactFiles(root) {
   return files;
 }
 
+async function verifyBrowserExtensionEntrypoints(root) {
+  const entries = {};
+  for (const name of (await fs.readdir(path.join(root, "extensions"))).sort()) {
+    const extensionRoot = path.join(root, "extensions", name);
+    let manifest;
+    try { manifest = JSON.parse(await fs.readFile(path.join(extensionRoot, "package.json"), "utf8")); }
+    catch (error) { if (error.code === "ENOENT" || error.code === "ENOTDIR") continue; throw error; }
+    if (typeof manifest.browser !== "string") continue;
+    const entry = path.resolve(extensionRoot, manifest.browser);
+    if (!entry.startsWith(extensionRoot + path.sep)) throw new Error("Original web extension entry escapes its package.");
+    let emitted;
+    for (const candidate of [entry, entry + ".js"]) {
+      try { if ((await fs.lstat(candidate)).isFile()) { emitted = candidate; break; } }
+      catch (error) { if (error.code !== "ENOENT") throw error; }
+    }
+    if (!emitted) throw new Error(`Original web extension entry is missing: ${name}/${manifest.browser}`);
+    entries[`${manifest.publisher}.${manifest.name}`] = path.relative(root, emitted).split(path.sep).join("/");
+  }
+  return entries;
+}
+
 async function copyBuildDirectory(from, to) {
   // A new isolated directory receives the original source or packaged layout.
   // Darwin's copy-on-write copies do not share mutable directory entries.
@@ -203,6 +224,10 @@ async function prepareProduction({ sourceRoot = path.resolve(__dirname, "../../v
     if (JSON.stringify(JSON.parse(await fs.readFile(productPath)).builtInExtensions) !== JSON.stringify(original.builtInExtensions)) {
       throw new Error("Original product mixin did not preserve the fixed built-in extensions.");
     }
+    // The REH web bundler includes every manifest with a browser entry in its
+    // original built-in web registry. Build those entries with the original
+    // browser task before REH's vsce packaging collects their dist directories.
+    await run(["--experimental-strip-types", "--max-old-space-size=8192", "./node_modules/gulp/bin/gulp.js", "compile-web"]);
     await withLegacyDraftRecoveryPatch(snapshot, () => withWorkbenchConfigurationDefaults(snapshot, () =>
       withWorkbenchFacadeExports(snapshot, () => run(["--experimental-strip-types", "--max-old-space-size=8192", "./node_modules/gulp/bin/gulp.js",
         production.buildTask.replace("{platform}", process.platform).replace("{arch}", process.arch)]))));
@@ -219,7 +244,7 @@ async function prepareProduction({ sourceRoot = path.resolve(__dirname, "../../v
     configurationPatchSHA256: configuration.patchSHA256, draftRecoveryPatchSHA256: draftRecovery.patchSHA256,
     facadePatchSHA256: production.patchSHA256, gallerySHA256: sha256(await fs.readFile(path.resolve(__dirname, "../vscode-workbench-gallery.json"))),
     originalProductSHA256: sha256(originalProduct), mixedProductSHA256: mixedProductHash,
-    facadeModule: production.facadeModule, files: await productionArtifactFiles(artifact) };
+    facadeModule: production.facadeModule, browserExtensionEntries: await verifyBrowserExtensionEntrypoints(artifact), files: await productionArtifactFiles(artifact) };
   receipt.artifactSHA256 = sha256(JSON.stringify(receipt.files));
   await fs.writeFile(path.join(artifact, production.receiptFile), JSON.stringify(receipt, null, 2) + "\n", { flag: "wx" });
   await installProductionArtifact(artifact, destinationRoot, path.join(buildRoot, "previous-runtime"));
@@ -300,4 +325,4 @@ if (require.main === module) {
 }
 
 module.exports = { prepare, prepareProduction, withWorkbenchConfigurationDefaults, withLegacyDraftRecoveryPatch,
-  withWorkbenchFacadeExports, productionArtifactFiles, installProductionArtifact, resolveBuildNodeExecutable, resolveProductionTemporaryRoot };
+  withWorkbenchFacadeExports, productionArtifactFiles, verifyBrowserExtensionEntrypoints, installProductionArtifact, resolveBuildNodeExecutable, resolveProductionTemporaryRoot };

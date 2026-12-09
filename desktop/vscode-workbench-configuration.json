@@ -1,9 +1,10 @@
 {
   "sourceFile": "src/vs/server/node/webClientServer.ts",
   "originalSHA256": "cb22746942b950e505d546ea84900c98a6fd19847a26f0d353be2fb1c24c5d7a",
-  "patchedSHA256": "f7956573ee67733fc05b3ef596a4a1dee19ca25137bd8edd586ea4c1b2908e4e",
-  "patchSHA256": "29a4dcf2526ae07033c9caa014c7acbeb3899e8a47b457e840c74d95c1f4a39d",
+  "patchedSHA256": "ae6b2da38a70ae01036de3c68af5309753a191c3972c8636695f89f80c5a17e9",
+  "patchSHA256": "397c74aba002f9d3a8ff39e8772340da5cd86b2db31c241a992f311400e559ad",
   "configurationDefaults": {
     "workbench.secondarySideBar.defaultVisibility": "hidden"
-  }
+  },
+  "crossOriginIsolationSource": "src/vs/platform/protocol/electron-main/protocolMainService.ts:116"
 }
