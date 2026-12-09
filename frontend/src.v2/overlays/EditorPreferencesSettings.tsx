@@ -106,10 +106,7 @@ export function EditorPreferencesSettings({ children, canReset = false, resettin
           <option value="trailing">{t("尾随")}</option>
           <option value="all">{t("全部")}</option>
         </SelectMenu></label>
-        {([["insertSpaces", t("使用空格缩进")], ["detectIndentation", t("自动检测文件缩进")], ["formatOnSave", t("保存时格式化")],
-          ["lineNumbers", t("显示行号")], ["stickyScroll", t("固定作用域标题")], ["previewTabs", t("单击文件时使用预览标签")],
-          ["inlayHints", t("行内类型与参数提示")], ["linkedEditing", t("HTML/JSX 联动标签编辑")],
-          ["columnSelection", t("列选择模式")], ["gitBlameInline", t("行内 Git Blame")], ["terminalCopyOnSelect", t("终端选中自动复制")]] as const).map(([key, label]) =>
+        {([["formatOnSave", t("保存时格式化")]] as const).map(([key, label]) =>
           <div className="settings-row" key={key}><span className="settings-row-title">{label}</span><button type="button" className="settings-toggle" role="switch" aria-label={label}
             aria-checked={preferences[key]} data-active={preferences[key]} onClick={() => save({ [key]: !preferences[key] })}><span /></button></div>)}
       </div>

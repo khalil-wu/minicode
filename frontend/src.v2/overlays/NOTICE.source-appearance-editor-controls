@@ -1,0 +1,43 @@
+R15 — source-scoped removal of ten extra Appearance editor controls
+
+Original installed Appearance source, read only:
+/Applications/ChatGPT.app/Contents/Resources/webview.asar
+webview/assets/async/637510.b81ddb858b.js
+chunk SHA-256: e4dba81fb9e6320aa1719f3ce6b2bc708ecb9fd838e06b27c4b51c5f5d5f77be
+complete LEaj SHA-256: 7508fabf46faee7c61add2f7b7ce3e99644ad96bedd7c5a1554c0f50d3c227d9
+complete LnMb SHA-256: be2e613b994790d861858c5ade499bb55bf05bb7bd537e341dd66b6699fb08ce
+
+The complete original Appearance registry and renderer contain none of the
+recorded exact preference keys or unique Chinese/English labels for these ten
+MiniCode Appearance boolean rows: insertSpaces, detectIndentation, lineNumbers,
+stickyScroll, previewTabs, inlayHints, linkedEditing, columnSelection,
+gitBlameInline and terminalCopyOnSelect. This finding is scoped to Appearance,
+not whole-app absence, runtime behavior or pixel acceptance.
+
+This batch applies only R15-ten-tuples-preserve-retry.review-only.patch
+SHA-256: 302f8c4448ef948b6b6baad145e9b982ddc0cf8c67b4cd0e18f72ef9ce2e2eb0
+against EditorPreferencesSettings.tsx at HEAD
+8a4f5bd82847de3d5198517b3da371ea1fd8ff27.
+It removes only those ten mapped row entries. formatOnSave and its actual
+same-control persistence failure/retry and localized feedback remain. AI/select
+controls, original Appearance children, reset/default key sets, snippets,
+pending forms, saved preference types/values, storage/migration and every
+existing production consumer and valid behavior assertion remain unchanged.
+
+Independent native Code configuration and richer native setting domains remain
+owned by the existing VS Code workbench, pinned to
+fd90a6deb021003d28f232fd2199a70348aa3d28 (1.149.0).
+Existing vendor/vscode/LICENSE.txt, original declarations and earlier Appearance
+NOTICE files are preserved. No new configuration or harness bridge is added.
+
+Read-only audit and correction evidence:
+output/takeover-20261209/cleanup/full-concurrency-01/R15-appearance-editor-controls-01/
+The original af/aF filename collision artifacts and receipt remain preserved;
+source-slice-correction.receipt.json selects distinct purpose-prefixed exact
+function slices and verifies all seventeen owner/function/declaration slices.
+Applied validation is recorded separately under
+output/takeover-20261209/cleanup/full-concurrency-01/R15-appearance-editor-controls-applied-01/.
+
+Full original pixels, actual native Code configuration acceptance and remaining
+MC-UI-013 pages/controls stay OPEN. This statement grants no new license and does
+not assert complete 1:1 acceptance.
