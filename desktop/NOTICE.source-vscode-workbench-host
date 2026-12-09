@@ -19,10 +19,21 @@ does not implement an editor, extension catalog, extension manager or extension
 host. Host tests exercise a loopback process fixture; those tests alone do not
 validate the original workbench, pixel parity or complete desktop capabilities.
 
-scripts/prepare-vscode-workbench.js runs original frozen pnpm install, client
-build-fast and gulp transpile-extensions, compile-extension-media and node tasks.
-build/lib/node.ts and build/gulpfile.reh.ts supply the server Node path and the
-original verified download. Runtime receipt and application profiles stay local.
+scripts/prepare-vscode-workbench.js defaults to the original formal
+vscode-reh-web-{platform}-{arch}-min task in build/gulpfile.reh.ts. It builds an
+isolated copy of the fixed source with the original server-web bundler from
+build/next/index.ts, NLS, private-field transforms, all non-test original
+extensions and the complete production dependency layout. build/lib/node.ts
+supplies the original verified server Node download. The original distro
+build/azure-pipelines/distro/mixin-quality.ts supplies the approved gallery field
+while retaining builtInExtensions. Source product and known patches are restored
+by their exact identities. --development preserves the earlier build-fast and
+original extension/node tasks. Runtime receipts and application profiles stay
+local; original source out and previous valid runtimes remain preserved. Default
+build temporaries resolve through Git's verified common directory and registered
+main project into that project's short .tmp directory, preserving its volume
+from a long linked checkout. --tmp-root retains an explicit override for the
+original tsx Unix socket path limit.
 
 patches/vscode-web-configuration-defaults.patch uses the original public
 IWorkbenchConstructionOptions.configurationDefaults field to default
@@ -31,7 +42,8 @@ The original web.api.ts configuration service resolves it; user configuration
 and source layout storage retain precedence. Preparation verifies original and
 patch SHA-256 identities, restores its known source edit in finally, and refuses
 to overwrite pre-existing or concurrent source changes. Runtime validates the
-configuration patch and compiled WebClientServer identities in its receipt.
+configuration patch and compiled WebClientServer identity in development; in
+formal packaging that original server consumer is bundled into server-main.js.
 
 The source contents and server process lifetime have separate owners. The host
 retains the captured contents after Electron releases the WebContentsView
@@ -43,6 +55,9 @@ the host input-surface owner; geometry updates do not steal chat focus.
 Empty-window sessions omit --default-folder and use the original WorkspaceProvider
 ew query in src/vs/code/browser/workbench/workbench.ts. File intents reuse the
 original public commands facade from src/vs/workbench/browser/web.factory.ts;
+the formal workbench entry exports the same factory commands and env from
+workbench.web.main.internal.ts through vscode-workbench-facade-exports.patch.
+The original workbench bundle is the sole registry and BrowserMain owner;
 _workbench.open in src/vs/workbench/browser/parts/editor/editorCommands.ts receives
 the original vscode-remote URI and source text-editor options and calls the
 original editorService. No page reload or parallel editor service is introduced.
@@ -51,8 +66,9 @@ fields; hidden, switched and closed native owners reject late results.
 
 vscode-workbench-gallery.json contains only the extensionsGallery product field
 read from /Applications/Visual Studio Code.app/Contents/Resources/app/product.json
-at the same installed commit, through the original development product.overrides.json
-consumer in webClientServer.ts. No installed application's files or windows are
+at the same installed commit. Formal preparation uses the original distro product
+mixin; development retains the original product.overrides.json consumer in
+webClientServer.ts. No installed application's files or windows are
 modified. Original gallery and extension payload terms remain applicable.
 
 Known boundary: the source browser/server embedder differs from the original
@@ -66,7 +82,9 @@ describe the thin legacy-body transport contribution and its exact original and
 patched source identities. Preparation temporarily applies it to the pinned
 source, builds with the original tasks, verifies every patched file, then
 restores each original source file. Runtime checks the patch and all emitted
-contribution/bulk-edit consumer hashes before admitting recovery. The patch and
+contribution/bulk-edit consumer hashes before admitting recovery in development.
+The formal adapter checks the original workbench bundle containing those same
+contribution and guarded bulk-edit consumers. The patch and
 identity manifest are packaged with their actual runtime consumers.
 
 NativeVSCodeWorkbench reserves the complete old snapshot through the existing
@@ -74,7 +92,8 @@ editor-drafts IndexedDB owner transaction. Only the first committed reservation
 permits a body; metadata alone enters WorkspaceProvider's original payload.
 The original useWebSocket workspace reader feeds the existing menu-state
 producer and main WeakMap task consumer. The main admitted file/owner IPC and
-retained host invoke the original web.factory commands facade and CommandsRegistry.
+retained host invoke the original commands facade and CommandsRegistry from the
+same formal workbench bundle (web.factory.js in development).
 The added BlockStartup contribution synchronously takes the original
 IFilesConfigurationService.disableAutoSave resource override before backup
 restoration. It uses ITextFileService, IEditorService and one ResourceTextEdit
@@ -96,7 +115,39 @@ complete current cached/visible snapshot. Changes revoke the unused permission
 through the same original source scope consumer; dirty copies and backup holds
 stay protected. Task switches use the existing pending-switch menu producer and
 source cancellation consumer. Old snapshots and failed receipts stay intact.
+Cancellation during source startup is delivered again after its original command
+registry becomes ready. This releases the clean resource hold even when the task
+changed before the hidden workbench finished loading; the existing same-workspace
+server remains available for warm reuse and closes with its owning window.
 The initial body consumer supports exact UTF-8/LF text only. Other encodings,
 CRLF/BOM, remote/alias/recovery/large/readonly and native-dirty-only cases remain
 unaccepted; original legacy data and consumers are preserved. This bridge alone
 does not establish complete recovery, all-page or pixel parity.
+
+The formal artifact receipt records every physical file and its complete SHA-256
+closure. Preparation verifies the original artifact and its copied candidate
+before atomic installation and preserves a previous valid runtime in the build
+output. Package extraResources contains only that original formal closure.
+The existing scripts/release-identity.js beforePack/afterPack consumers hash the
+selected complete source payload, verify every copied byte and compare the
+packaged resource inventory. Full closure checks remain in these prepare,
+install and package phases.
+
+The original source server bootstrap does not scan and hash every extension and
+node_modules file at application startup. Runtime admission retains the existing
+Node, source, configuration, gallery, draft and actual-consumer identity boundary:
+original server/boot, the single workbench facade, HTML/CSS/NLS and both extension
+host entries. It validates the complete receipt digest and physical root layout,
+rejects a symlink in each actual consumer path and fails closed for a present
+invalid formal runtime. The existing main-process successful-runtime memo owns
+subsequent mode switches. Runtime does not claim to revalidate each unrelated
+packaged dependency after install; original extension scanning/cache and
+VSIX/signature-verification consumers remain unchanged.
+
+Formal launch uses the original built environment (NODE_ENV=production without
+VSCODE_DEV); its native extension-host fork uses original bootstrap-fork, with
+server.main bundled into server-main.js. Original web workspace-trust UI remains
+independent of MiniCode's trusted-path ledger. Browser/server source embedding is
+still distinct from the original native desktop embedder. This production build
+and its validated recovery cases do not establish all-page, native-desktop,
+extension, race-condition or pixel parity.

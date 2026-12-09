@@ -40,6 +40,7 @@
     "runtime:execpolicy:build": "node scripts/build-native-execpolicy.js",
     "runtime:network": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/prepare-network-runtime.ps1",
     "runtime:vscode-workbench": "node scripts/prepare-vscode-workbench.js",
+    "runtime:vscode-workbench:development": "node scripts/prepare-vscode-workbench.js --development",
     "runtime:app-server": "node scripts/prepare-app-server-runtime.js",
     "test:source-access-inputs:native": "node --test source-native-access-inputs.test.js",
     "test:source-access-inputs": "node --test source-app-server-auth.test.js source-app-server-transport.test.js source-access-context.test.js source-http-fetch.test.js source-access-inputs.test.js source-desktop-access-inputs.test.js scripts/prepare-app-server-runtime.test.js"
@@ -228,8 +229,10 @@
       "vscode-workbench-gallery.json",
       "vscode-workbench-configuration.json",
       "vscode-workbench-draft-recovery.json",
+      "vscode-workbench-production.json",
       "patches/vscode-web-configuration-defaults.patch",
       "patches/vscode-legacy-draft-recovery.patch",
+      "patches/vscode-workbench-facade-exports.patch",
       "NOTICE.source-vscode-workbench-host"
     ],
     "extraResources": [
@@ -355,9 +358,9 @@
         ]
       },
       {
-        "from": "../vendor/vscode",
+        "from": ".tmp/vscode-workbench-production",
         "to": "vscode-workbench",
-        "filter": ["**/*", ".build/**", "!.git", "!.git/**", "!**/.cache/**", "!**/.git/**", "!.build/electron/**"]
+        "filter": ["**/*"]
       }
     ],
     "mac": {

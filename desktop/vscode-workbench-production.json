@@ -1,0 +1,13 @@
+{
+  "buildTask": "vscode-reh-web-{platform}-{arch}-min",
+  "sourceFile": "src/vs/code/browser/workbench/workbench.ts",
+  "originalSHA256": "6830a1c61337c8d0a154b65cd7a773a820b0cb9fb3e879a1832f3137f7b89ac4",
+  "patchedSHA256": "eb31436244117b432292d6e0a95a06fd533069d13c503743ce6e0960a7c09a96",
+  "patchSHA256": "13ba6f982cc512ea0fd3f4405195b4e6abaafbc4aaa341642f5d1d92cf232d70",
+  "facadeModule": "out/vs/code/browser/workbench/workbench.js",
+  "exports": [
+    "commands",
+    "env"
+  ],
+  "receiptFile": "minicode-workbench-runtime.json"
+}

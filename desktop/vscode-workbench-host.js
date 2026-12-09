@@ -98,7 +98,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     if (owner.disposed || owner.controller.signal.aborted || !record.contents || record.contents.isDestroyed()) throw abortError();
     const script = `(async () => {
       const base = document.getElementById('vscode-workbench-web-base-url').getAttribute('data-settings');
-      const source = await import(base + '/out/vs/workbench/browser/web.factory.js');
+      const source = await import(base + '/' + ${JSON.stringify(record.facadeModule || "out/vs/workbench/browser/web.factory.js")});
       return source.commands.executeCommand(${JSON.stringify(command)}, ...${JSON.stringify(args)});
     })()`;
     try { return await raceOwner(record.contents.executeJavaScript(script), owner.controller.signal); }
@@ -230,6 +230,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
         throw new Error("The prepared Code OSS source runtime is unavailable.");
       }
       record.migrationReady = runtime.migrationReady === true;
+      record.facadeModule = runtime.facadeModule || "out/vs/workbench/browser/web.factory.js";
       if (record.migrationScope && (!record.migrationReady || record.admissionCurrent && !record.admissionCurrent())) {
         throw new Error("The prepared Code OSS draft recovery consumer is unavailable.");
       }
@@ -252,6 +253,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       await reservation.release();
       if (signal.aborted) throw abortError();
       const env = { ...process.env, VSCODE_DEV: "1", NODE_ENV: "development" };
+      if (runtime.isBuilt === true) { delete env.VSCODE_DEV; env.NODE_ENV = "production"; }
       delete env.ELECTRON_RUN_AS_NODE;
       delete env.NODE_OPTIONS;
       record.child = spawn(runtime.nodeExecutable, [entry, "--host", "127.0.0.1", "--port", String(reservation.port),
@@ -330,6 +332,13 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       if (signal.aborted) throw abortError();
       if (record.serverExited) throw new Error("Code OSS server exited while loading the workbench.");
       record.status = "ready";
+      // A task or mode can change before the source command registry exists.
+      // Replay that cancellation once the original startup contribution is
+      // ready, so its clean autosave hold cannot survive an abandoned owner.
+      if (record.migrationScope && (!record.migrationActive || record.admissionCurrent && !record.admissionCurrent())) {
+        record.migrationActive = false;
+        await sourceCommand(owner, record, "_minicode.cancelLegacyDrafts", [record.migrationScope.epoch]);
+      }
     } catch (error) {
       record.status = owner.disposed ? "closed" : "failed";
       await cleanupRecord(owner, record);
@@ -464,7 +473,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     const script = `(async () => {
       const base = document.getElementById('vscode-workbench-web-base-url').getAttribute('data-settings');
       const config = JSON.parse(document.getElementById('vscode-workbench-web-configuration').getAttribute('data-settings'));
-      const source = await import(base + '/out/vs/workbench/browser/web.factory.js');
+      const source = await import(base + '/' + ${JSON.stringify(record.facadeModule || "out/vs/workbench/browser/web.factory.js")});
       if (!config.remoteAuthority) throw new Error('The original remote file authority is unavailable.');
       await source.commands.executeCommand('_workbench.open', {
         scheme: 'vscode-remote', authority: config.remoteAuthority, path: ${JSON.stringify(request.path)}

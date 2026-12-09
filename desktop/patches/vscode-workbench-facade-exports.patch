@@ -1,0 +1,7 @@
+diff --git a/src/vs/code/browser/workbench/workbench.ts b/src/vs/code/browser/workbench/workbench.ts
+--- a/src/vs/code/browser/workbench/workbench.ts
++++ b/src/vs/code/browser/workbench/workbench.ts
+@@ -633,0 +634,3 @@
++
++// Retain the original embedder facade from this same live workbench bundle.
++export { commands, env } from '../../../workbench/workbench.web.main.internal.js';

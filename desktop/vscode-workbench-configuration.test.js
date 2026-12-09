@@ -8,10 +8,12 @@ const os = require("node:os");
 const crypto = require("node:crypto");
 const { execFileSync } = require("node:child_process");
 const configuration = require("./vscode-workbench-configuration.json");
-const { withWorkbenchConfigurationDefaults, withLegacyDraftRecoveryPatch, resolveBuildNodeExecutable } = require("./scripts/prepare-vscode-workbench");
+const { withWorkbenchConfigurationDefaults, withLegacyDraftRecoveryPatch, withWorkbenchFacadeExports, productionArtifactFiles, resolveBuildNodeExecutable, resolveProductionTemporaryRoot } = require("./scripts/prepare-vscode-workbench");
 const source = require("./vscode-workbench-source.json");
 const draftRecovery = require("./vscode-workbench-draft-recovery.json");
-const { resolveVSCodeWorkbenchRuntime } = require("./vscode-workbench-runtime");
+const { resolveVSCodeWorkbenchRuntime, resolveProductionVSCodeWorkbenchRuntime } = require("./vscode-workbench-runtime");
+const production = require("./vscode-workbench-production.json");
+const gallery = require("./vscode-workbench-gallery.json");
 
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "minicode-source-configuration-"));
@@ -33,6 +35,17 @@ test("preparation prefers an explicit Node, then the original downloaded server 
   assert.equal(await resolveBuildNodeExecutable(f.root), sourceNode);
   assert.equal(await resolveBuildNodeExecutable(f.root, "./explicit-source-node"), path.resolve("./explicit-source-node"));
   await assert.rejects(resolveBuildNodeExecutable(f.root, ""), /explicit --node/);
+});
+
+test("formal build temporaries resolve to the original main project volume from a linked checkout and preserve an explicit override", async t => {
+  const f = await fixture(t);
+  execFileSync("git", ["add", configuration.sourceFile], { cwd: f.root });
+  execFileSync("git", ["-c", "user.name=MiniCode fixture", "-c", "user.email=fixture@localhost", "commit", "--quiet", "-m", "original temporary-root fixture"], { cwd: f.root });
+  const linked = path.join(f.root, "long-linked-checkout", "MiniCode");
+  execFileSync("git", ["worktree", "add", "--quiet", "--detach", linked], { cwd: f.root });
+  assert.equal(await resolveProductionTemporaryRoot(undefined, linked), path.join(await fs.realpath(f.root), ".tmp"));
+  assert.equal(await resolveProductionTemporaryRoot(path.join(f.root, "explicit-tmp"), linked), path.join(f.root, "explicit-tmp"));
+  await assert.rejects(resolveProductionTemporaryRoot("", linked), /explicit --tmp-root/);
 });
 
 test("the public workbench-default patch is used only for its build and restores the original source bytes", async t => {
@@ -132,4 +145,60 @@ test("runtime admission requires the migration patch identity and every actual e
   await fs.writeFile(receiptPath, JSON.stringify(receipt));
   await fs.appendFile(path.join(sourceRoot, draftRecovery.emittedConsumers.at(-1)), "\n// changed final bulk admission\n");
   assert.equal(resolveVSCodeWorkbenchRuntime({ appRoot: root }), null);
+});
+
+test("the original bundle exports its existing live facade and preserves its source on a failed build", async t => {
+  const f = await fixture(t), filename = path.join(f.root, production.sourceFile);
+  const original = await fs.readFile(path.join(__dirname, "../vendor/vscode", production.sourceFile));
+  await fs.mkdir(path.dirname(filename), { recursive: true }); await fs.writeFile(filename, original);
+  await assert.rejects(withWorkbenchFacadeExports(f.root, async () => {
+    const bytes = await fs.readFile(filename);
+    assert.equal(crypto.createHash("sha256").update(bytes).digest("hex"), production.patchedSHA256);
+    assert.match(bytes.toString(), /export \{ commands, env \} from '\.\.\/\.\.\/\.\.\/workbench\/workbench\.web\.main\.internal\.js'/);
+    throw new Error("original bundle failed");
+  }), /original bundle failed/);
+  assert.deepEqual(await fs.readFile(filename), original);
+  await assert.rejects(withWorkbenchFacadeExports(f.root, async () => { await fs.appendFile(filename, "\n// preserved concurrent source\n"); }), /preserve the current source/);
+  assert.match(await fs.readFile(filename, "utf8"), /preserved concurrent source/);
+});
+
+test("the formal artifact preserves its full physical dependency closure, blocks corruption and never downgrades a present artifact", async t => {
+  const f = await fixture(t), root = path.join(f.root, "desktop/.tmp/vscode-workbench-production");
+  const nodeFile = process.platform === "win32" ? "node.exe" : "node";
+  const required = [nodeFile, "out/server-main.js", "out/bootstrap-fork.js", production.facadeModule,
+    "out/vs/code/browser/workbench/workbench.html", "out/nls.messages.js", "out/vs/code/browser/workbench/workbench.css", "out/vs/workbench/api/node/extensionHostProcess.js",
+    "out/vs/workbench/api/worker/extensionHostWorkerMain.js", "License.txt", "ThirdPartyNotices.txt", "node_modules/real-production-dependency/index.js", "extensions/git/dist/main.js"];
+  for (const relative of required) { await fs.mkdir(path.dirname(path.join(root, relative)), { recursive: true }); await fs.writeFile(path.join(root, relative), "original task output: " + relative); }
+  await fs.writeFile(path.join(root, "package.json"), JSON.stringify({ version: source.version }));
+  await fs.writeFile(path.join(root, "product.json"), JSON.stringify({ commit: source.commit, version: source.version, ...gallery }));
+  const files = await productionArtifactFiles(root);
+  const receipt = { ...source, layout: "reh-web-production", platform: process.platform, arch: process.arch,
+    configurationPatchSHA256: configuration.patchSHA256, draftRecoveryPatchSHA256: draftRecovery.patchSHA256,
+    facadePatchSHA256: production.patchSHA256, facadeModule: production.facadeModule,
+    gallerySHA256: crypto.createHash("sha256").update(await fs.readFile(path.join(__dirname, "vscode-workbench-gallery.json"))).digest("hex"), files,
+    artifactSHA256: crypto.createHash("sha256").update(JSON.stringify(files)).digest("hex") };
+  await fs.writeFile(path.join(root, production.receiptFile), JSON.stringify(receipt));
+  assert.equal(resolveVSCodeWorkbenchRuntime({ appRoot: f.root }).isBuilt, true);
+  assert.equal(resolveProductionVSCodeWorkbenchRuntime(root).facadeModule, production.facadeModule);
+  assert.equal(resolveProductionVSCodeWorkbenchRuntime(root, { arch: "incorrect-arch" }), null);
+  const dependency = path.join(root, "node_modules/real-production-dependency/index.js"), original = await fs.readFile(dependency);
+  await fs.appendFile(dependency, "changed dependency");
+  assert.equal(resolveProductionVSCodeWorkbenchRuntime(root), null);
+  // Runtime keeps the original necessary-consumer pins; full dependency content
+  // verification belongs to preparation/install/package admission.
+  assert.equal(resolveVSCodeWorkbenchRuntime({ appRoot: f.root }).isBuilt, true);
+  await fs.writeFile(dependency, original);
+  const consumer = path.join(root, production.facadeModule), consumerBytes = await fs.readFile(consumer);
+  await fs.appendFile(consumer, "changed actual recovery consumer");
+  assert.equal(resolveVSCodeWorkbenchRuntime({ appRoot: f.root }), null);
+  await fs.writeFile(consumer, consumerBytes);
+  await fs.rename(consumer, consumer + ".preserved");
+  await fs.symlink(consumer + ".preserved", consumer);
+  assert.equal(resolveVSCodeWorkbenchRuntime({ appRoot: f.root }), null);
+  await fs.unlink(consumer); await fs.rename(consumer + ".preserved", consumer);
+  await fs.writeFile(path.join(root, "unexpected-file"), "not in the original closure");
+  assert.equal(resolveProductionVSCodeWorkbenchRuntime(root), null);
+  await fs.unlink(path.join(root, "unexpected-file"));
+  await fs.unlink(dependency); await fs.symlink(path.join(f.root, "unrelated"), dependency);
+  assert.equal(resolveProductionVSCodeWorkbenchRuntime(root), null);
 });

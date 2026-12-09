@@ -9,6 +9,7 @@ const source = require("../vscode-workbench-source.json");
 const gallery = require("../vscode-workbench-gallery.json");
 const configuration = require("../vscode-workbench-configuration.json");
 const draftRecovery = require("../vscode-workbench-draft-recovery.json");
+const production = require("../vscode-workbench-production.json");
 const execute = promisify(execFile);
 const sha256 = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
 
@@ -60,6 +61,170 @@ async function withWorkbenchConfigurationDefaults(sourceRoot, build) {
     }
     await fs.writeFile(filename, original);
   }
+}
+
+async function withWorkbenchFacadeExports(sourceRoot, build) {
+  const filename = path.join(sourceRoot, production.sourceFile);
+  const patch = path.resolve(__dirname, "../patches/vscode-workbench-facade-exports.patch");
+  const original = await fs.readFile(filename);
+  if (sha256(original) !== production.originalSHA256 || sha256(await fs.readFile(patch)) !== production.patchSHA256) {
+    throw new Error("VS Code workbench facade source or patch differs; preserve it and reconcile the pinned source.");
+  }
+  await execute("git", ["apply", "--check", patch], { cwd: sourceRoot });
+  await execute("git", ["apply", patch], { cwd: sourceRoot });
+  try { return await build(); }
+  finally {
+    if (sha256(await fs.readFile(filename)) !== production.patchedSHA256) {
+      throw new Error("VS Code workbench facade source changed during its build; preserve the current source and reconcile it.");
+    }
+    await fs.writeFile(filename, original);
+  }
+}
+
+async function productionArtifactFiles(root) {
+  const files = {};
+  async function visit(relative) {
+    const filename = path.join(root, relative);
+    const stat = await fs.lstat(filename);
+    if (stat.isSymbolicLink()) throw new Error("The original packaged Code dependency closure contains an unresolved symbolic link.");
+    if (stat.isDirectory()) {
+      for (const name of (await fs.readdir(filename)).sort()) await visit(path.posix.join(relative, name));
+    } else if (stat.isFile()) {
+      if (relative !== production.receiptFile) files[relative] = sha256(await fs.readFile(filename));
+    } else throw new Error("The original packaged Code dependency closure contains an unsupported entry.");
+  }
+  for (const name of (await fs.readdir(root)).sort()) await visit(name);
+  return files;
+}
+
+async function copyBuildDirectory(from, to) {
+  // A new isolated directory receives the original source or packaged layout.
+  // Darwin's copy-on-write copies do not share mutable directory entries.
+  if (process.platform === "darwin") await execute("cp", ["-cR", from, to]);
+  else await fs.cp(from, to, { recursive: true, verbatimSymlinks: true, errorOnExist: true, force: false });
+}
+
+async function installProductionArtifact(artifact, destinationRoot, previousRoot) {
+  const { resolveProductionVSCodeWorkbenchRuntime } = require("../vscode-workbench-runtime");
+  if (!resolveProductionVSCodeWorkbenchRuntime(artifact)) throw new Error("Original production artifact verification failed; preserve its build output.");
+  await fs.mkdir(path.dirname(destinationRoot), { recursive: true });
+  const candidate = destinationRoot + `-candidate-${process.pid}`;
+  try { await fs.access(candidate); throw new Error("Existing Code runtime candidate differs; preserve it before installation."); }
+  catch (error) { if (error.code !== "ENOENT") throw error; }
+  await copyBuildDirectory(artifact, candidate);
+  if (!resolveProductionVSCodeWorkbenchRuntime(candidate)) throw new Error("Copied production artifact verification failed; preserve its candidate.");
+  try {
+    await fs.access(destinationRoot);
+    if (!resolveProductionVSCodeWorkbenchRuntime(destinationRoot)) throw new Error("Existing Code runtime differs; preserve it before installation.");
+    await fs.rename(destinationRoot, previousRoot);
+  } catch (error) { if (error.code !== "ENOENT") throw error; }
+  await fs.rename(candidate, destinationRoot);
+}
+
+async function resolveProductionTemporaryRoot(temporaryRoot, projectRoot = path.resolve(__dirname, "../..")) {
+  if (temporaryRoot !== undefined) {
+    if (typeof temporaryRoot !== "string" || !temporaryRoot.trim()) throw new TypeError("An explicit --tmp-root path is required.");
+    return path.resolve(temporaryRoot);
+  }
+  // Linked checkouts can exceed macOS's Unix socket path limit. Resolve the
+  // actual main project through Git's common metadata and registered worktree,
+  // so original build temporaries stay on the project volume at a short path.
+  const commonArgs = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+  const { stdout: common } = await execute("git", commonArgs, { cwd: projectRoot });
+  const { stdout: worktrees } = await execute("git", ["worktree", "list", "--porcelain", "-z"], { cwd: projectRoot });
+  const mainRecord = worktrees.split("\0").find(record => record.startsWith("worktree "));
+  const mainProject = mainRecord?.slice("worktree ".length);
+  if (!mainProject || !path.isAbsolute(mainProject)) throw new Error("The original main project temporary directory cannot be resolved.");
+  const { stdout: mainCommon } = await execute("git", commonArgs, { cwd: mainProject });
+  if (await fs.realpath(common.trim()) !== await fs.realpath(mainCommon.trim())) throw new Error("The temporary directory belongs to another Git project.");
+  return path.join(mainProject, ".tmp");
+}
+
+async function prepareProduction({ sourceRoot = path.resolve(__dirname, "../../vendor/vscode"), nodeExecutable,
+  buildRoot, temporaryRoot, destinationRoot = path.resolve(__dirname, "../.tmp/vscode-workbench-production") } = {}) {
+  sourceRoot = path.resolve(sourceRoot);
+  destinationRoot = path.resolve(destinationRoot);
+  const { stdout: head } = await execute("git", ["rev-parse", "HEAD"], { cwd: sourceRoot });
+  if (head.trim() !== source.commit) throw new Error(`VS Code source must be pinned to ${source.commit}.`);
+  const { stdout: changes } = await execute("git", ["status", "--porcelain", "--untracked-files=normal"], { cwd: sourceRoot });
+  if (changes.trim()) throw new Error("VS Code source has existing changes; preserve them before preparing an isolated production build.");
+  nodeExecutable = await resolveBuildNodeExecutable(sourceRoot, nodeExecutable);
+  const { stdout: nodeVersion } = await execute(nodeExecutable, ["--version"]);
+  if (nodeVersion.trim() !== `v${source.nodeVersion}`) throw new Error(`Preparing VS Code requires Node.js ${source.nodeVersion}.`);
+  if (!buildRoot) {
+    const output = path.resolve(__dirname, "../../output/vscode-workbench-production");
+    await fs.mkdir(output, { recursive: true });
+    buildRoot = await fs.mkdtemp(path.join(output, `${process.platform}-${process.arch}-`));
+  } else {
+    buildRoot = path.resolve(buildRoot);
+    if (buildRoot === sourceRoot || buildRoot.startsWith(sourceRoot + path.sep)) throw new Error("The production build must be isolated from the original source directory.");
+    await fs.mkdir(buildRoot); // A build must never reuse or clean another output.
+  }
+  if (buildRoot === sourceRoot || buildRoot.startsWith(sourceRoot + path.sep)) throw new Error("The production build must be isolated from the original source directory.");
+  temporaryRoot = await resolveProductionTemporaryRoot(temporaryRoot);
+  const snapshot = path.join(buildRoot, "vscode");
+  await copyBuildDirectory(sourceRoot, snapshot);
+  // Nested submodules can have a .git file pointing at the parent checkout.
+  // Replace only this newly copied metadata with an independent local clone.
+  const gitClone = path.join(buildRoot, "source-git");
+  await execute("git", ["clone", "--shared", sourceRoot, gitClone]);
+  await fs.rm(path.join(snapshot, ".git"), { recursive: true, force: true });
+  await fs.rename(path.join(gitClone, ".git"), path.join(snapshot, ".git"));
+  await fs.rm(gitClone, { recursive: true, force: true });
+  const node = nodeExecutable;
+  // The original tsx postinstall opens a Unix-domain socket under os.tmpdir().
+  // Keep that path short; callers can select a temporary directory on their
+  // requested volume without changing any original build or extension script.
+  temporaryRoot = path.resolve(temporaryRoot); await fs.mkdir(temporaryRoot, { recursive: true });
+  const tmp = await fs.mkdtemp(path.join(temporaryRoot, "vscode-"));
+  const env = { ...process.env, PATH: `${path.dirname(node)}${path.delimiter}${process.env.PATH || ""}`, TMPDIR: tmp, TMP: tmp, TEMP: tmp };
+  delete env.ELECTRON_RUN_AS_NODE; delete env.NODE_OPTIONS; delete env.VSCODE_DEV;
+  // getVersion() reads the fixed independent Git HEAD. CI publication variables
+  // belong to the original release pipeline, which this local build does not run.
+  delete env.BUILD_SOURCEVERSION; delete env.VSCODE_QUALITY;
+  const run = args => new Promise((resolve, reject) => {
+    const child = spawn(node, args, { cwd: snapshot, env, stdio: "inherit" });
+    child.once("error", reject);
+    child.once("exit", code => code === 0 ? resolve() : reject(new Error(`Original VS Code production build failed with exit ${code}.`)));
+  });
+  const productPath = path.join(snapshot, "product.json"), originalProduct = await fs.readFile(productPath);
+  const original = JSON.parse(originalProduct);
+  if (original.version && original.version !== source.version) throw new Error("VS Code product version differs from the fixed source.");
+  const mixin = path.join(snapshot, ".build/distro/mixin/minicode"); await fs.mkdir(mixin, { recursive: true });
+  const mixedProduct = { ...original, ...gallery, builtInExtensions: undefined };
+  await fs.writeFile(path.join(mixin, "product.json"), JSON.stringify(mixedProduct, null, 2) + "\n", { flag: "wx" });
+  let mixedProductHash;
+  const started = Date.now();
+  try {
+    env.VSCODE_QUALITY = "minicode";
+    await run(["build/azure-pipelines/distro/mixin-quality.ts"]);
+    delete env.VSCODE_QUALITY;
+    mixedProductHash = sha256(await fs.readFile(productPath));
+    if (JSON.stringify(JSON.parse(await fs.readFile(productPath)).builtInExtensions) !== JSON.stringify(original.builtInExtensions)) {
+      throw new Error("Original product mixin did not preserve the fixed built-in extensions.");
+    }
+    await withLegacyDraftRecoveryPatch(snapshot, () => withWorkbenchConfigurationDefaults(snapshot, () =>
+      withWorkbenchFacadeExports(snapshot, () => run(["--experimental-strip-types", "--max-old-space-size=8192", "./node_modules/gulp/bin/gulp.js",
+        production.buildTask.replace("{platform}", process.platform).replace("{arch}", process.arch)]))));
+  } finally {
+    if (mixedProductHash && sha256(await fs.readFile(productPath)) !== mixedProductHash) throw new Error("VS Code product changed during its isolated build; preserve the current source.");
+    await fs.writeFile(productPath, originalProduct);
+  }
+  const artifact = path.join(buildRoot, `vscode-reh-web-${process.platform}-${process.arch}`);
+  // The original OSS REH task's optional remote/LICENSE is absent in this
+  // source checkout. Retain the actual source licenses with the original package.
+  for (const name of ["License.txt", "ThirdPartyNotices.txt"]) await fs.copyFile(path.join(sourceRoot, name), path.join(artifact, name));
+  const receipt = { ...source, layout: "reh-web-production", platform: process.platform, arch: process.arch,
+    task: production.buildTask.replace("{platform}", process.platform).replace("{arch}", process.arch), elapsedMs: Date.now() - started,
+    configurationPatchSHA256: configuration.patchSHA256, draftRecoveryPatchSHA256: draftRecovery.patchSHA256,
+    facadePatchSHA256: production.patchSHA256, gallerySHA256: sha256(await fs.readFile(path.resolve(__dirname, "../vscode-workbench-gallery.json"))),
+    originalProductSHA256: sha256(originalProduct), mixedProductSHA256: mixedProductHash,
+    facadeModule: production.facadeModule, files: await productionArtifactFiles(artifact) };
+  receipt.artifactSHA256 = sha256(JSON.stringify(receipt.files));
+  await fs.writeFile(path.join(artifact, production.receiptFile), JSON.stringify(receipt, null, 2) + "\n", { flag: "wx" });
+  await installProductionArtifact(artifact, destinationRoot, path.join(buildRoot, "previous-runtime"));
+  await fs.rm(tmp, { recursive: true, force: true });
+  return { ...receipt, buildRoot, artifact, destinationRoot };
 }
 
 async function resolveBuildNodeExecutable(sourceRoot, nodeExecutable) {
@@ -124,9 +289,15 @@ async function prepare({ sourceRoot = path.resolve(__dirname, "../../vendor/vsco
 
 if (require.main === module) {
   const index = process.argv.indexOf("--node");
-  prepare({ nodeExecutable: index < 0 ? undefined : process.argv[index + 1] ?? "" }).then(receipt => {
+  const buildIndex = process.argv.indexOf("--build-root");
+  const temporaryIndex = process.argv.indexOf("--tmp-root");
+  const prepareRuntime = process.argv.includes("--development") ? prepare : prepareProduction;
+  prepareRuntime({ nodeExecutable: index < 0 ? undefined : process.argv[index + 1] ?? "",
+    buildRoot: buildIndex < 0 ? undefined : process.argv[buildIndex + 1] ?? "",
+    temporaryRoot: temporaryIndex < 0 ? undefined : process.argv[temporaryIndex + 1] ?? "" }).then(receipt => {
     process.stdout.write(JSON.stringify(receipt, null, 2) + "\n");
   }).catch(error => { process.stderr.write(error.message + "\n"); process.exitCode = 1; });
 }
 
-module.exports = { prepare, withWorkbenchConfigurationDefaults, withLegacyDraftRecoveryPatch, resolveBuildNodeExecutable };
+module.exports = { prepare, prepareProduction, withWorkbenchConfigurationDefaults, withLegacyDraftRecoveryPatch,
+  withWorkbenchFacadeExports, productionArtifactFiles, installProductionArtifact, resolveBuildNodeExecutable, resolveProductionTemporaryRoot };

@@ -132,6 +132,24 @@ test("migration boot contains only immutable admission metadata and an unatteste
   assert.equal(f.processes.length, 0); assert.equal(f.views.length, 0);
 });
 
+test("a verified formal runtime uses the original built environment and the facade exported by the same workbench bundle", async t => {
+  const f = await setup(t, { executeJavaScript: () => true });
+  f.runtime.isBuilt = true;
+  f.runtime.migrationReady = true;
+  f.runtime.facadeModule = "out/vs/code/browser/workbench/workbench.js";
+  await f.show(f.workspaceA, { migration: draftAdmission(f.workspaceA), admissionCurrent: () => true });
+  const processRecord = await f.recordFor(f.processes[0]);
+  assert.equal(processRecord.env.VSCODE_DEV, undefined);
+  assert.equal(processRecord.env.NODE_ENV, "production");
+  const liveScript = f.views[0].scripts.at(-1);
+  assert.match(liveScript, /out\/vs\/code\/browser\/workbench\/workbench\.js/);
+  assert.doesNotMatch(liveScript, /web\.factory\.js/);
+  assert.match(liveScript, /_minicode\.activateLegacyDraftScope/);
+  await f.host.openFile(f.owner, { workspaceRoot: f.workspaceA, path: path.join(f.workspaceA, "file.txt") });
+  assert.match(f.views[0].scripts.at(-1), /out\/vs\/code\/browser\/workbench\/workbench\.js/);
+  assert.match(f.views[0].scripts.at(-1), /_workbench\.open/);
+});
+
 test("draft body admission is single use and new candidates reuse the original source view, command facade and session", async t => {
   const calls = [];
   const f = await setup(t, { executeJavaScript(_view, script) {
@@ -158,6 +176,27 @@ test("draft body admission is single use and new candidates reuse the original s
   assert.equal(updated.migrationScope.epoch > first.migrationScope.epoch, true);
   assert.equal(f.views.length, 1); assert.equal(f.processes.length, 1); assert.equal(updated.serverPid, first.serverPid);
   await assert.rejects(f.host.restoreLegacyDraft(f.owner, request), /owner is no longer active/);
+});
+
+test("task invalidation during source startup reaches the original cancellation consumer before the hidden workbench is retained", async t => {
+  const loading = deferred(), release = deferred();
+  let current = true;
+  const f = await setup(t, { afterLoad: async () => { loading.resolve(); await release.promise; }, executeJavaScript: () => true });
+  f.runtime.migrationReady = true;
+  const show = f.show(f.workspaceA, { migration: draftAdmission(f.workspaceA), admissionCurrent: () => current });
+  const rejected = assert.rejects(show, /owner is no longer active/);
+  await loading.promise;
+  current = false;
+  f.host.setMigrationOwner(f.owner, { sessionId: "source-session", activeConversationId: "new-task" });
+  f.host.hide(f.owner);
+  assert.equal(f.views[0].scripts.length, 0);
+  release.resolve();
+  await rejected;
+  assert.equal(f.views[0].visible, false);
+  assert.equal(f.views[0].scripts.length, 1);
+  assert.match(f.views[0].scripts[0], /_minicode\.cancelLegacyDrafts/);
+  assert.doesNotMatch(f.views[0].scripts[0], /_minicode\.activateLegacyDraftScope|_minicode\.restoreLegacyDraft/);
+  assert.equal(f.processes.length, 1);
 });
 
 test("original task invalidation cancels the source epoch while old metadata events remain bound to their original attempt until ack", async t => {
