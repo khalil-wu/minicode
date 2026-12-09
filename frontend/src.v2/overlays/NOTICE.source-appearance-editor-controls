@@ -41,3 +41,32 @@ output/takeover-20261209/cleanup/full-concurrency-01/R15-appearance-editor-contr
 Full original pixels, actual native Code configuration acceptance and remaining
 MC-UI-013 pages/controls stay OPEN. This statement grants no new license and does
 not assert complete 1:1 acceptance.
+
+R16 — source-scoped removal of six extra Appearance editor selector rows
+
+The complete original Appearance registry, renderer and exact owner/function
+slices were checked for autoSave, autoSaveDelay, tabSize, rulers, lineHeightRatio
+and renderWhitespace and their unique recorded Chinese/English row labels.
+None is present within that original Appearance source scope. The read-only
+R16 control matrix retains seventeen exact original source records; it does not
+assert whole-app absence, native behavior or original pixel acceptance.
+
+This batch applies only R16-editor-selects-only.review-only.patch
+SHA-256: 68c24a66a02ef3c9300ca63077b31948b8d734894ad79a171297e5027d4ec486
+against EditorPreferencesSettings.tsx at HEAD
+e2b983204b53881dd10b95aac4fb8cd40a6a12eb.
+It removes only the contiguous six mapped selector row definitions, including
+the conditional automatic-save delay row. All other TSX bytes are retained.
+The formatOnSave row, same-control save failure/retry and localized feedback,
+AI section, Appearance children, reset/default key sets, snippet subtree and
+pending forms remain. Saved preference types, values, storage/migration and
+every existing production consumer and valid behavior assertion are retained.
+
+Read-only audit:
+output/takeover-20261209/cleanup/full-concurrency-01/R16-appearance-ai-selects-01/
+Applied validation:
+output/takeover-20261209/cleanup/full-concurrency-01/R16-editor-selects-applied-01/
+The actual task-owned pre-application UI saved all six values as nondefaults
+and preserved the complete preferences, stored snippet and unsent draft.
+Pending-form cold restore, dirty-file/native acceptance and full original
+pixels remain OPEN. Earlier source declarations and license files are retained.
