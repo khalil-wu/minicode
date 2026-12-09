@@ -1,0 +1,29 @@
+Source-scoped Appearance advanced editor preferences cleanup
+
+Read-only original: /Applications/ChatGPT.app/Contents/Resources/webview.asar
+Entry: webview/assets/async/637510.b81ddb858b.js
+Chunk SHA-256: e4dba81fb9e6320aa1719f3ce6b2bc708ecb9fd838e06b27c4b51c5f5d5f77be
+LnMb module SHA-256: be2e613b994790d861858c5ade499bb55bf05bb7bd537e341dd66b6699fb08ce
+Appearance entry: LnMb exports $:()=>af; eF=a("LEaj") reads the original
+Appearance registration. Neither that registration nor LnMb includes minimap.
+Lowercase af literal: UTF-8 bytes 146825..149300 in the chunk
+SHA-256: 63f92f542abbb55991083b4edafd5f13d9041f855978350d82d4e59e49862d77
+
+Only the extra minimap toggle is removed from the Appearance advanced row
+array. Existing preference type/default/reset/storage, the MiniCode preview
+menu and primary/secondary Monaco consumers remain. Complete Code mode uses
+the original VS Code editor.minimap.enabled registration and native action;
+this change does not migrate or erase either preference owner or user data.
+Existing source declarations and valid production behavior assertions remain.
+
+Source evidence is retained in local output/takeover-20261209/cleanup/
+full-concurrency-01/R12-appearance-minimap-01. This volume resolves filenames
+case-insensitively: earlier af.function.source.js and aF.function.source.js
+refer to one file containing uppercase aF (diff markers). The audit extracts
+the actual lowercase af and uppercase aF separately from the verified chunk
+into purpose-qualified filenames and verifies each literal's bytes and SHA:
+source-appearance-entry-af.literal.js and source-diff-markers-aF.literal.js.
+Earlier evidence files are preserved.
+
+This scoped removal does not establish full Appearance pixels, every settings
+control, original Code menu interaction, or complete application parity.
