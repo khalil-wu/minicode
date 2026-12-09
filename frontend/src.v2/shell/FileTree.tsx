@@ -108,7 +108,6 @@ import {
 } from "../lib/workspace-path";
 import { useCodeSidebarStore, setCodeSidebarView } from "./codeSidebarStore";
 import { CodeActivityBar } from "./CodeActivityBar";
-export { CodeActivityBar };
 import { PanelSkeleton } from "./PanelSkeleton";
 import { isUntrustedWorkspaceError, WorkspaceTrustCard } from "./WorkspaceTrustCard";
 import * as workspaceProblemsModule from "../panels/workspaceProblems";

@@ -3,7 +3,6 @@ import "../../node_modules/monaco-editor/esm/vs/base/browser/ui/codicons/codicon
 import { useAppStore } from "../stores";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
-import { visitNavigationRoot } from "../lib/page-navigation";
 import { useCodeSidebarStore, setCodeSidebarView, type CodeSidebarView } from "./codeSidebarStore";
 
 export const CodeActivityBar = ({ className }: { className?: string }) => {
@@ -87,24 +86,6 @@ export const CodeActivityBar = ({ className }: { className?: string }) => {
         onClick={() => activateSidebarView("debug")}
       >
         <span className="file-tree-activity-icon" aria-hidden="true">{"\ueb91"}</span>
-      </button>
-      <button
-        type="button"
-        className="file-tree-activity-btn"
-        data-testid="code-activity-extensions"
-        aria-label={isEn ? "Extensions" : "扩展"}
-        title={isEn ? "Extensions" : "扩展"}
-        aria-pressed={skillsMarketplaceOpen}
-        onClick={() => {
-          const store = useAppStore.getState();
-          if (store.skillsMarketplaceOpen) {
-            store.toggleSkillsMarketplace("app", "plugins");
-          } else {
-            visitNavigationRoot("plugins");
-          }
-        }}
-      >
-        <span className="file-tree-activity-icon" aria-hidden="true">{"\ueae6"}</span>
       </button>
       <button
         type="button"
