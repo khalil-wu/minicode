@@ -35,6 +35,7 @@ from backend.llm.reasoning_effort import reasoning_effort_wire_map
 from backend.llm.provider_models import ProviderModelsStorage
 from backend.llm.provider_contracts import (
     ModelDefinition,
+    ModelOrigin,
     MAX_SAFE_INTEGER,
     ProviderRegistrationError,
     TokenNumber,
@@ -1055,6 +1056,7 @@ def _base_model(
     base_url: str,
     max_tokens: int,
     settings: Mapping[str, Any],
+    origin: ModelOrigin = ModelOrigin.SYNTHETIC,
 ) -> ModelDefinition:
     from backend.llm.model_metadata import source_guardian_model_metadata, source_model_metadata_source
 
@@ -1118,6 +1120,7 @@ def _base_model(
             **copy_model_info_metadata(declared),
         },
         source_model_metadata=source_model_metadata_source(model_id),
+        origin=origin,
         supports_hosted_web_search=metadata["supports_hosted_web_search"],
         responses_websocket=metadata["responses_websocket"],
         native_compaction=metadata["native_compaction"],
@@ -1162,7 +1165,8 @@ def _native_fallback_model_info(slug: str) -> dict[str, Any]:
         "max_context_window": 272_000, "experimental_supported_tools": []}]}, explicit=False)[0]
 
 
-def _native_catalog_model(provider_id: str, record: Mapping[str, Any], provider: Mapping[str, Any]) -> ModelDefinition:
+def _native_catalog_model(provider_id: str, record: Mapping[str, Any], provider: Mapping[str, Any], *,
+                          origin: ModelOrigin | None = None) -> ModelDefinition:
     """Adapt a validated ModelInfo without borrowing a same-slug bundled descriptor."""
     levels = tuple(value["effort"] for value in record["supported_reasoning_levels"])
     return ModelDefinition(provider=provider_id, id=record["slug"], name=record["display_name"],
@@ -1181,7 +1185,8 @@ def _native_catalog_model(provider_id: str, record: Mapping[str, Any], provider:
         supports_image_detail_original=record["supports_image_detail_original"],
         supports_search_tool=record["supports_search_tool"],
         responses_websocket=bool(provider.get("supports_websockets")),
-        comp_hash=record.get("comp_hash"), tool_mode=record.get("tool_mode") or "")
+        comp_hash=record.get("comp_hash"), tool_mode=record.get("tool_mode") or "",
+        origin=ModelOrigin.SYNTHETIC if origin is None else origin)
 
 
 def _build_base_provider_definition(
@@ -1226,6 +1231,7 @@ def _build_base_provider_definition(
                 base_url=_clean_text(settings.get("base_url")),
                 max_tokens=max_tokens,
                 settings=settings,
+                origin=ModelOrigin.EXPLICIT_CONFIG,
             )
             for model in models
         ),

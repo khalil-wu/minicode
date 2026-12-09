@@ -25,7 +25,7 @@ from backend.llm.model_runtime import (
     model_thinking_levels,
 )
 from backend.llm.provider_auth import ProviderAuthStorage
-from backend.llm.provider_contracts import ReasoningPolicy
+from backend.llm.provider_contracts import ModelOrigin, ReasoningPolicy
 from backend.llm.provider_models import ProviderModelsStorage
 
 
@@ -87,6 +87,93 @@ def test_base_provider_runtime_projects_saved_proxy_mode(monkeypatch) -> None:
 
     assert providers["custom"]["proxy_mode"] == "direct"
     assert providers["openai"]["proxy_mode"] == "inherit"
+
+
+def test_model_origin_is_host_owned_and_never_serialized() -> None:
+    model = replace(_model(), origin=ModelOrigin.BUNDLED, extra={"origin": "provider", "userExtension": True})
+    assert model.origin is ModelOrigin.BUNDLED and "origin" not in model.extra
+    assert replace(model, name="renamed").origin is ModelOrigin.BUNDLED
+    for payload in (model.to_dict(), model.to_public_dict(), model.to_extension_dict()):
+        assert "origin" not in payload
+    with pytest.raises(ProviderRegistrationError, match="catalog owner"):
+        replace(model, origin="provider")
+
+
+@pytest.mark.parametrize("provider", ["ollama", "lmstudio"])
+def test_runtime_distinguishes_bundled_oss_default_and_explicit_same_slug(tmp_path, provider) -> None:
+    default = ModelRuntime(settings_snapshot={"features": {"hooks": False}}, provider_configs={}, cwd=tmp_path)
+    explicit = ModelRuntime(settings_snapshot={"llm": {provider: {"model": "gpt-oss:20b"}},
+        "features": {"hooks": False}}, provider_configs={}, cwd=tmp_path)
+    try:
+        assert default.get_model(provider, "gpt-oss:20b").origin is ModelOrigin.BUNDLED
+        assert explicit.get_model(provider, "gpt-oss:20b").origin is ModelOrigin.EXPLICIT_CONFIG
+        assert default.resolve_adapter_spec(provider, "unknown-local-model").model.origin is ModelOrigin.SYNTHETIC
+    finally:
+        default.retire()
+        explicit.retire()
+
+
+def test_environment_model_declaration_remains_explicit_config(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_MODEL", "env-declared-model")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://fixture.example/v1")
+    runtime = ModelRuntime(settings_snapshot={"features": {"hooks": False}}, provider_configs={}, cwd=tmp_path)
+    try:
+        assert runtime.get_model("anthropic", "env-declared-model").origin is ModelOrigin.EXPLICIT_CONFIG
+    finally:
+        runtime.retire()
+
+
+def test_actual_gcp_static_catalog_origin_and_explicit_models_json_layers(tmp_path) -> None:
+    from types import SimpleNamespace
+    from backend.agent.guardian.config import review_model_for_execution
+
+    runtime = ModelRuntime(settings_snapshot={"features": {"hooks": False}}, provider_configs={}, cwd=tmp_path)
+    try:
+        assert all(model.origin is ModelOrigin.PROVIDER for model in runtime.get_models("gcp"))
+        parent = SimpleNamespace(model_runtime=runtime, model_info=runtime.get_model("gcp", "gpt-6-astra"),
+            provider="gcp", model="gpt-6-astra", llm=None, thinking_level="medium",
+            config=SimpleNamespace(llm=SimpleNamespace(api_key="")))
+        assert review_model_for_execution(parent).model == "gpt-6-luna"
+        # Full StaticModelsManager unknown lookup remains an open parity gap.
+        assert runtime.get_model("gcp", "vertex-test-model") is None
+        with pytest.raises(ProviderRegistrationError, match="Unknown model"):
+            runtime.resolve_adapter_spec("gcp", "vertex-test-model")
+    finally:
+        runtime.retire()
+    for config in ({"base_url": "https://fixture.example/v1", "models": [{"id": "gpt-6-luna", "context_window": 150_000}]},
+                   {"model_overrides": {"gpt-6-luna": {"context_window": 150_000}}}):
+        models_path = tmp_path / "gcp-user-models.json"
+        models_path.write_text(json.dumps({"providers": {"gcp": config}}), encoding="utf-8")
+        runtime = ModelRuntime(settings_snapshot={"features": {"hooks": False}}, models_path=models_path, cwd=tmp_path)
+        try:
+            assert runtime.get_error() is None
+            model = runtime.get_model("gcp", "gpt-6-luna")
+            assert model.origin is ModelOrigin.EXPLICIT_CONFIG and model.context_window == 150_000
+        finally:
+            runtime.retire()
+
+
+def test_actual_models_json_and_extension_origins_preserve_user_model_data(tmp_path) -> None:
+    messages = {"instructions_template": "User template {base_instructions}"}
+    auto_review = {"policy": "User policy", "policy_template": "User template {policy}"}
+    definition = {"id": "owned", "api": "openai-responses", "base_url": "https://fixture.example/v1",
+        "context_window": 123_000, "model_messages": messages, "auto_review": auto_review, "origin": "bundled"}
+    models_path = tmp_path / "user-models.json"
+    models_path.write_text(json.dumps({"providers": {"fixture": {"models": [definition],
+        "model_overrides": {"owned": {"name": "User override"}}}}}), encoding="utf-8")
+    runtime = ModelRuntime(models_path=models_path, settings_snapshot={"features": {"hooks": False}}, cwd=tmp_path)
+    try:
+        model = runtime.get_model("fixture", "owned")
+        assert model.origin is ModelOrigin.EXPLICIT_CONFIG
+        assert model.extra["model_messages"] == messages and model.extra["auto_review"] == auto_review
+        assert model.context_window == 123_000 and model.name == "User override"
+        runtime.register_provider("fixture", {"models": [definition]})
+        assert runtime.get_model("fixture", "owned").origin is ModelOrigin.EXPLICIT_CONFIG
+        runtime.register_provider("provider-only", {"models": [definition]})
+        provider_model = runtime.get_model("provider-only", "owned")
+        assert provider_model.origin is ModelOrigin.PROVIDER and "origin" not in provider_model.extra
+    finally:
+        runtime.retire()
 
 
 class _SettingsAdapter:

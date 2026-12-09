@@ -43,6 +43,7 @@ from backend.llm.model_selection import (
 )
 from backend.llm.provider_contracts import (
     ModelDefinition,
+    ModelOrigin,
     TokenBudgetAuthContext,
     ProviderAdapterSpec,
     ProviderDefinition,
@@ -302,7 +303,7 @@ class ModelRuntime:
             extract_model_provider_overrides,
             resolve_provider_headers,
         )
-        from backend.config_helpers import _load_effective_settings_json
+        from backend.config_helpers import _coerce_model_list, _get_llm_section, _load_effective_settings_json
         settings = self._settings_snapshot
         if settings is None:
             settings = _load_effective_settings_json()
@@ -318,6 +319,10 @@ class ModelRuntime:
             )
             providers["openai"]["name"] = "OpenAI"
             providers["gcp"] = base_provider(settings)
+            # gcp/mod.rs:150-176 assigns Provider to its default static catalog,
+            # even though the records originate in the bundled ModelInfo file.
+            providers["gcp"]["models"] = tuple(replace(model, origin=ModelOrigin.PROVIDER)
+                for model in providers["gcp"].get("models", ()))
             # Apply Codex `[model_providers.<id>]` overrides onto built-in base definitions
             # without expanding secret env vars into metadata definitions.
             for builtin_id in ("openai", "anthropic", "custom", "gcp"):
@@ -394,6 +399,26 @@ class ModelRuntime:
                     existing_ids=frozenset(providers),
                 )
             )
+            # oss_providers.py supplies gpt-oss:20b when no model was declared.
+            # Preserve that bundled source after normalization; an explicit
+            # same-slug model/metadata still belongs to the user's config.
+            llm_settings = _get_llm_section(settings)
+            active_hint = _clean_text(llm_settings.get("provider") or settings.get("model_provider")).lower()
+            for provider_id in ("ollama", "lmstudio"):
+                raw = llm_settings.get(provider_id)
+                raw = raw if isinstance(raw, Mapping) else {}
+                explicit_ids = set(_coerce_model_list(raw.get("available_models")))
+                configured_model = _clean_text(raw.get("model") or (
+                    settings.get("model") if not active_hint or active_hint == provider_id else None))
+                if configured_model:
+                    explicit_ids.add(configured_model)
+                metadata = raw.get("model_metadata")
+                if isinstance(metadata, Mapping):
+                    explicit_ids.update(metadata)
+                definition = providers.get(provider_id)
+                if isinstance(definition, dict):
+                    definition["models"] = tuple(replace(model, origin=ModelOrigin.EXPLICIT_CONFIG
+                        if model.id in explicit_ids else ModelOrigin.BUNDLED) for model in definition.get("models", ()))
             # The merged native definition is captured once, separately from
             # redacted UI settings and model-level extension headers.
             openai_raw = (settings.get("llm") or {}).get("openai") or {}
@@ -510,9 +535,10 @@ class ModelRuntime:
                 await owner.refresh(RefreshStrategy.parse(strategy, default=RefreshStrategy.ONLINE_IF_UNCACHED))
             self._changed(provider_id, "native_catalog")
             if originator is not None:
-                records = owner.selected_models()
-                if records is not None:
-                    return tuple(_native_catalog_model(provider_id, record, self._native_catalog_model_provider(provider_id)) for record in records)
+                catalog = owner.model_catalog()
+                if catalog is not None:
+                    return tuple(_native_catalog_model(provider_id, entry.model, self._native_catalog_model_provider(provider_id),
+                        origin=entry.origin) for entry in catalog)
         return self.get_models(provider_id)
 
     def _provider_lock(self, provider_id: str, *, oauth: bool) -> asyncio.Lock:
@@ -604,6 +630,14 @@ class ModelRuntime:
             and isinstance(credentials, Mapping)
             and credentials.get("type") == "oauth"
         )
+
+    def current_auth_uses_codex_backend(self, model: ModelDefinition | str) -> bool:
+        """Source AuthManager gate: ordinary OAuth is not Codex backend auth."""
+        from backend.services.llm_provider_service import _NATIVE_BACKEND_AUTH_MODES, _native_auth_mode
+
+        self.assert_active()
+        provider_id = model.provider if isinstance(model, ModelDefinition) else str(model)
+        return _native_auth_mode(self._stored_credential(provider_id)) in _NATIVE_BACKEND_AUTH_MODES
 
     def token_budget_auth_context(self, model: ModelDefinition | str) -> TokenBudgetAuthContext:
         """Capture Source experimental-context facts without inferring an account."""
@@ -2250,9 +2284,10 @@ class ModelRuntime:
             return ()
         catalog = self._native_catalogs.get((provider_id, None))
         if catalog is not None:
-            records = catalog.selected_models()
-            if records is not None:
-                return tuple(_native_catalog_model(provider_id, record, self._native_catalog_model_provider(provider_id)) for record in records)
+            selected = catalog.model_catalog()
+            if selected is not None:
+                return tuple(_native_catalog_model(provider_id, entry.model, self._native_catalog_model_provider(provider_id),
+                    origin=entry.origin) for entry in selected)
         models = base.get("models")
         return tuple(models) if isinstance(models, tuple) else ()
 
@@ -2347,6 +2382,7 @@ class ModelRuntime:
                 field=f"Model {model_id}: supports_search_tool", default=defaults.supports_search_tool if defaults is not None else source_context_metadata(model_id)["supports_search_tool"]),
             extra={**dict(defaults.extra if defaults is not None else {**source_guardian_model_metadata(model_id), "model_messages": source_context_metadata(model_id)["model_messages"]}), **_extension_model_extra(definition)},
             source_model_metadata=defaults.source_model_metadata if defaults is not None else source_model_metadata_source(model_id),
+            origin=ModelOrigin.EXPLICIT_CONFIG,
             truncation_policy=definition.get("truncation_policy", defaults.truncation_policy if defaults is not None else source_context_metadata(model_id)["truncation_policy"]),
             supports_image_detail_original=_declared_boolean(definition.get("supports_image_detail_original"),
                 field=f"Model {model_id}: supports_image_detail_original", default=defaults.supports_image_detail_original if defaults is not None else source_context_metadata(model_id)["supports_image_detail_original"]),
@@ -2621,6 +2657,7 @@ class ModelRuntime:
                     supports_experimental_context=_declared_boolean(
                         override.get("supports_experimental_context"), field=f"Model {model.id}: supports_experimental_context",
                         default=model.supports_experimental_context),
+                    origin=ModelOrigin.EXPLICIT_CONFIG if raw_override is not None else model.origin,
                     extra={**dict(model.extra), **_extension_model_extra(override)},
                     truncation_policy=override.get("truncation_policy", model.truncation_policy),
                     supports_search_tool=_declared_boolean(override.get("supports_search_tool"),
@@ -2877,6 +2914,7 @@ class ModelRuntime:
                     headers=headers,
                     extra={**dict(defaults.extra if defaults is not None else {**source_guardian_model_metadata(model_id), "model_messages": source_context_metadata(model_id)["model_messages"]}), **_extension_model_extra(model)},
                     source_model_metadata=defaults.source_model_metadata if defaults is not None else source_model_metadata_source(model_id),
+                    origin=ModelOrigin.PROVIDER,
                     truncation_policy=model.get("truncation_policy", defaults.truncation_policy if defaults is not None else source_context_metadata(model_id)["truncation_policy"]),
                     supports_search_tool=_declared_boolean(model.get("supports_search_tool"),
                         field=f"Model {model_id}: supports_search_tool", default=defaults.supports_search_tool if defaults is not None else source_context_metadata(model_id)["supports_search_tool"]),
@@ -3003,21 +3041,22 @@ class ModelRuntime:
         if (not native_metadata or provider_id in self._model_configs
                 or provider_id in self._extension_providers or not clean_model):
             return None
-        candidates = owner.selected_models() or []
+        candidates = owner.model_catalog() or []
         def longest_prefix(value):
-            matches = [record for record in candidates if value.startswith(record["slug"])]
-            return max(matches, key=lambda record: len(record["slug"])) if matches else None
+            matches = [entry for entry in candidates if value.startswith(entry.model["slug"])]
+            return max(matches, key=lambda entry: len(entry.model["slug"])) if matches else None
         # Explicit catalogs use exact metadata lookup. Missing metadata still
         # becomes ModelOrigin::Synthetic in construct_model_info, including
         # when a configured model is absent from the visible model list.
-        record = None if explicit else longest_prefix(clean_model)
-        if not explicit and record is None and "/" in clean_model:
+        entry = None if explicit else longest_prefix(clean_model)
+        if not explicit and entry is None and "/" in clean_model:
             namespace, suffix = clean_model.split("/", 1)
             if namespace and "/" not in suffix and all(char.isascii() and (char.isalnum() or char in "_-") for char in namespace):
-                record = longest_prefix(suffix)
-        synthetic = record is None
-        record = _native_fallback_model_info(clean_model) if synthetic else {**deepcopy(record), "slug": clean_model}
-        model = _native_catalog_model(provider_id, record, self._native_catalog_model_provider(provider_id))
+                entry = longest_prefix(suffix)
+        synthetic = entry is None
+        record = _native_fallback_model_info(clean_model) if synthetic else {**deepcopy(entry.model), "slug": clean_model}
+        model = _native_catalog_model(provider_id, record, self._native_catalog_model_provider(provider_id),
+            origin=ModelOrigin.SYNTHETIC if synthetic else entry.origin)
         return replace(model, context_window_source="native_fallback_model_info", context_window_verified=False,
             max_context_window_source="native_fallback_model_info", max_context_window_verified=False) if synthetic else model
 

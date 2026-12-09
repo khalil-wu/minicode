@@ -26,7 +26,7 @@ from backend.artifact.store import ArtifactStore
 from backend.config import AppConfig, LLMSettings, TokenBudget
 from backend.feature_flags import FeatureFlags
 from backend.llm.base import LLMAdapter, StreamEvent, StreamEventType
-from backend.llm.provider_contracts import ModelDefinition
+from backend.llm.provider_contracts import ModelDefinition, ModelOrigin
 from backend.permissions.context import PermissionContext, ToolExecutionContext
 from backend.sandbox.policy import (
     SandboxPolicy, FileSystemPath, FileSystemAccessMode, FileSystemSandboxEntry,
@@ -34,9 +34,9 @@ from backend.sandbox.policy import (
 )
 
 
-def model_definition(model="parent", **extra):
+def model_definition(model="parent", *, origin=ModelOrigin.SYNTHETIC, **extra):
     return ModelDefinition(provider="custom", id=model, name=model, api="openai-responses", base_url="http://model-fixture", reasoning=True,
-        reasoning_effort_levels=("low", "medium"), default_reasoning_effort="medium", context_window=128000, extra=extra)
+        reasoning_effort_levels=("low", "medium"), default_reasoning_effort="medium", context_window=128000, extra=extra, origin=origin)
 
 
 class FixtureModel(LLMAdapter):
@@ -205,13 +205,56 @@ def test_source_utf8_truncation_has_fixed_marker_and_both_ends():
 
 def test_catalog_review_choice_uses_low_or_model_default_and_parent_fallback(tmp_path):
     ctx, _ = guardian_context(tmp_path)
-    preferred = model_definition("codex-auto-review")
+    # This fixture represents a provider catalog entry, not fallback metadata.
+    preferred = model_definition("codex-auto-review", origin=ModelOrigin.PROVIDER)
     picked = select_review_model(ctx.model_execution, (preferred,))
     assert picked.model == "codex-auto-review" and picked.reasoning_effort == "low"
     no_low = replace(preferred, reasoning_effort_levels=("high",), default_reasoning_effort="high")
     assert select_review_model(ctx.model_execution, (no_low,)).reasoning_effort == "high"
     fallback = select_review_model(ctx.model_execution, ())
     assert fallback.model == ctx.model_execution.model and not fallback.catalog_contains_auto_review
+
+
+@pytest.mark.parametrize("origin,supported,backend,override,expected", [
+    (ModelOrigin.BUNDLED, True, False, False, False),
+    (ModelOrigin.SYNTHETIC, True, False, False, False),
+    (ModelOrigin.PROVIDER, True, False, False, True),
+    (ModelOrigin.EXPLICIT_CONFIG, True, False, False, True),
+    (ModelOrigin.PROVIDER, False, False, False, False),
+    (ModelOrigin.PROVIDER, False, True, False, True),
+    (ModelOrigin.BUNDLED, True, True, False, False),
+    (ModelOrigin.BUNDLED, True, False, True, True),
+    (ModelOrigin.SYNTHETIC, True, False, True, True),
+    (ModelOrigin.BUNDLED, False, False, True, False),
+    (ModelOrigin.BUNDLED, False, True, True, True),
+])
+def test_review_catalog_source_and_auth_predicate(tmp_path, origin, supported, backend, override, expected):
+    ctx, _ = guardian_context(tmp_path)
+    info = model_definition(auto_review_model_override="codex-auto-review") if override else ctx.model_execution.model_info
+    calls = []
+    def current_auth(provider):
+        calls.append(provider)
+        return backend
+    parent = replace(ctx.model_execution, model_info=info,
+        model_runtime=SimpleNamespace(current_auth_uses_codex_backend=current_auth))
+    preferred = model_definition("codex-auto-review", origin=origin, supported_in_api=supported)
+    picked = select_review_model(parent, (preferred,))
+    assert calls == [parent.provider]
+    assert picked.catalog_contains_auto_review is expected
+    assert picked.model_overridden is override
+    if expected:
+        assert picked.model == preferred.id and picked.model_info is preferred
+    elif not override:
+        assert picked.model == parent.model and picked.model_info is info
+
+
+def test_untrusted_extra_origin_cannot_admit_bundled_reviewer(tmp_path):
+    ctx, _ = guardian_context(tmp_path)
+    preferred = replace(model_definition("codex-auto-review", origin=ModelOrigin.BUNDLED),
+        extra={"origin": "provider", "supported_in_api": True})
+    assert preferred.origin is ModelOrigin.BUNDLED and "origin" not in preferred.extra
+    picked = select_review_model(ctx.model_execution, (preferred,))
+    assert picked.model == ctx.model_execution.model and not picked.catalog_contains_auto_review
 
 
 def test_source_readonly_ceiling_preserves_denies_and_never_changes_parent(tmp_path):

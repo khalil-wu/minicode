@@ -1,6 +1,7 @@
 """37103d7f ConfigToml → provider owner → native HTTP/catalog/cache consumers."""
 import asyncio
 from copy import deepcopy
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import sys
@@ -14,8 +15,10 @@ import httpx
 import pytest
 
 from backend.app_server import service as app_server
+from backend.agent.guardian.config import select_review_model
 from backend.config_helpers import SettingsError, load_llm_settings
 from backend.llm.model_runtime import ModelRuntime
+from backend.llm.provider_contracts import ModelOrigin
 from backend.llm.oss_providers import configured_model_providers_map
 from backend.services import llm_provider_helpers as helpers
 from backend.services import llm_provider_service as provider_service
@@ -592,5 +595,72 @@ def test_native_default_model_lookup_keeps_literal_slug_and_longest_prefix_metad
         for slug in (" custom/gpt-6.1-sol-future ", "one/two/gpt-6.1-sol-future"):
             model = runtime.resolve_adapter_spec("openai", slug).model
             assert model.id == slug and model.context_window_source == "native_fallback_model_info"
+    finally:
+        runtime.retire()
+
+
+def test_actual_runtime_preserves_catalog_origin_and_reviewer_parent_fallback(isolated):
+    runtime = ModelRuntime(settings_snapshot={"model_provider": "openai", "features": {"hooks": False}},
+        provider_configs={}, cwd=isolated)
+    try:
+        owner = runtime._native_catalog("openai")
+        bundled = owner.selected_models()
+        reviewer = next(record for record in bundled if record["slug"] == "codex-auto-review")
+        parent_model = runtime.get_model("openai", "gpt-5.5")
+        parent = SimpleNamespace(model_info=parent_model, provider="openai", model="gpt-5.5",
+            model_runtime=runtime, llm=None, thinking_level="medium")
+        assert all(model.origin is ModelOrigin.BUNDLED for model in runtime.get_models("openai"))
+        fallback = select_review_model(parent, runtime.get_models("openai"))
+        assert fallback.model == parent.model and fallback.model_info is parent_model
+        assert not fallback.catalog_contains_auto_review
+        provider_record = {**deepcopy(reviewer), "display_name": "Provider reviewer"}
+        owner.entry = ModelsCacheEntry(fetched_at=datetime.now(timezone.utc).isoformat(), models=[reviewer["slug"]],
+            native_models=[provider_record], identity=owner._identity(), client_version=owner.client_version)
+        catalog = owner.model_catalog()
+        origins = {entry.model["slug"]: entry.origin for entry in catalog}
+        assert origins[reviewer["slug"]] is ModelOrigin.PROVIDER
+        assert origins["gpt-5.5"] is ModelOrigin.BUNDLED
+        assert owner.selected_models() == [dict(entry.model) for entry in catalog]
+        assert all("origin" not in record for record in owner.selected_models())
+        picked = select_review_model(parent, runtime.get_models("openai"))
+        assert picked.model == reviewer["slug"] and picked.catalog_contains_auto_review
+        assert picked.model_info.origin is ModelOrigin.PROVIDER
+        for slug in (reviewer["slug"] + "-future", "fixture/" + reviewer["slug"] + "-future"):
+            assert runtime.get_model("openai", slug).origin is ModelOrigin.PROVIDER
+        assert runtime.get_model("openai", "unlisted-future-model").origin is ModelOrigin.SYNTHETIC
+        owner.cache.store(owner.entry)
+        disk = json.loads(owner.cache.cache_path.read_text())
+        assert "origin" not in disk and all("origin" not in record for record in disk["models"])
+        assert owner.cache.load(owner.client_version, identity=owner._identity()).native_models == [provider_record]
+        owner.entry = replace(owner.entry, identity="stale-provider-identity")
+        assert all(entry.origin is ModelOrigin.BUNDLED for entry in owner.model_catalog())
+        assert not select_review_model(parent, runtime.get_models("openai")).catalog_contains_auto_review
+    finally:
+        runtime.retire()
+
+
+@pytest.mark.parametrize("credential,backend", [
+    (None, False),
+    ({"type": "oauth", "access": "ordinary-oauth"}, False),
+    ({"type": "oauth", "auth_mode": "chatgpt", "access": "backend-auth"}, True),
+    ({"type": "oauth", "auth_mode": "chatgptAuthTokens", "access": "backend-tokens"}, True),
+    ({"type": "api_key", "key": "fixture-key", "auth_mode": "chatgpt"}, False),
+])
+def test_actual_runtime_review_api_support_uses_real_auth_mode(isolated, monkeypatch, credential, backend):
+    monkeypatch.setattr(ModelRuntime, "_stored_credential", lambda *_: deepcopy(credential))
+    runtime = ModelRuntime(settings_snapshot={"model_provider": "openai", "features": {"hooks": False}},
+        provider_configs={}, cwd=isolated)
+    try:
+        owner = runtime._native_catalog("openai")
+        reviewer = next(record for record in owner.fallback_models if record["slug"] == "codex-auto-review")
+        record = {**deepcopy(reviewer), "supported_in_api": False}
+        owner.entry = ModelsCacheEntry(fetched_at=datetime.now(timezone.utc).isoformat(), models=[record["slug"]],
+            native_models=[record], identity=owner._identity(), client_version=owner.client_version)
+        parent = SimpleNamespace(model_info=runtime.get_model("openai", "gpt-5.5"), provider="openai", model="gpt-5.5",
+            model_runtime=runtime, llm=None, thinking_level="medium")
+        assert runtime.current_auth_uses_codex_backend("openai") is backend
+        picked = select_review_model(parent, runtime.get_models("openai"))
+        assert picked.catalog_contains_auto_review is backend
+        assert picked.model == (record["slug"] if backend else parent.model)
     finally:
         runtime.retire()

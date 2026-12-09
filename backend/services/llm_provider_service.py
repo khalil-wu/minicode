@@ -42,7 +42,7 @@ from backend.config_helpers import (
     _profile_api_key,
     validate_provider_base_url,
 )
-from backend.llm.provider_contracts import normalize_model_limit
+from backend.llm.provider_contracts import CatalogModel, ModelOrigin, normalize_model_limit
 from backend.llm.reasoning_effort import normalize_reasoning_effort, reasoning_effort_levels
 from backend.llm.proxy_policy import normalize_provider_proxy_mode
 from backend.application_network import ApplicationNetworkDenied, SourceHttpOptions
@@ -1328,12 +1328,23 @@ class NativeModelsCatalog:
             return None
 
     def selected_models(self) -> list[dict[str, Any]] | None:
+        catalog = self.model_catalog()
+        return None if catalog is None else [dict(entry.model) for entry in catalog]
+
+    def model_catalog(self) -> list[CatalogModel] | None:
+        """Source CatalogState keeps provider IDs beside the merged snapshot.
+
+        Assign origins from the selected local state, not fields supplied by
+        a provider. selected_models and ModelsCacheEntry keep their wire shape.
+        """
         provider, credential, auth = self.capture()
-        if (not self.discovery_disabled(provider, credential) and self.entry is not None
-                and self.entry.identity == compute_native_models_cache_identity(provider, credential, auth)):
-            records = deepcopy(self.entry.native_models or [])
+        entry = self.entry
+        if (not self.discovery_disabled(provider, credential) and entry is not None
+                and entry.identity == compute_native_models_cache_identity(provider, credential, auth)):
+            records = deepcopy(entry.native_models or [])
+            provider_model_ids = {model["slug"] for model in records}
             if self.fallback_models is None or self._remote_only(provider, credential, records):
-                return records
+                return [CatalogModel(model, ModelOrigin.PROVIDER) for model in records]
             bundled = deepcopy(self.fallback_models)
             positions = {model["slug"]: index for index, model in enumerate(bundled)}
             for model in records:
@@ -1342,9 +1353,11 @@ class NativeModelsCatalog:
                     bundled.append(model)
                 else:
                     bundled[index] = model
-            return bundled
+            return [CatalogModel(model, ModelOrigin.PROVIDER if model["slug"] in provider_model_ids
+                else ModelOrigin.BUNDLED) for model in bundled]
         # Explicit provider catalogs are authoritative, with no bundled/fuzzy fallback.
-        return [] if provider.get("model_catalog_url") is not None else deepcopy(self.fallback_models)
+        fallback = [] if provider.get("model_catalog_url") is not None else deepcopy(self.fallback_models)
+        return None if fallback is None else [CatalogModel(model, ModelOrigin.BUNDLED) for model in fallback]
 
     @staticmethod
     def _remote_only(provider, credential, records) -> bool:

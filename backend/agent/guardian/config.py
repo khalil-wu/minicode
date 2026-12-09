@@ -11,6 +11,7 @@ from backend.agent.context_window import ContextWindowConfig
 from backend.feature_flags import FeatureFlags
 from backend.llm.model_request_policy import resolve_model_request_policy
 from backend.llm.model_selection import model_thinking_levels
+from backend.llm.provider_contracts import ModelOrigin
 from backend.sandbox.policy import (
     FileSystemAccessMode, FileSystemPath, FileSystemSandboxEntry, FileSystemSandboxPolicy,
     FileSystemSandboxKind, FileSystemSpecialPath, NetworkSandboxPolicy, PermissionProfile,
@@ -179,13 +180,8 @@ def _model_supported_in_api(model: Any) -> bool:
 
 
 def _model_origin_allowed(model: Any) -> bool:
-    extra = getattr(model, "extra", None)
     origin = getattr(model, "origin", None)
-    if origin is None and isinstance(extra, dict):
-        origin = extra.get("origin")
-    if origin is None:
-        return True
-    return str(origin).strip().lower() in {"provider", "explicit_config", "explicit", "catalog"}
+    return isinstance(origin, ModelOrigin) and origin in {ModelOrigin.PROVIDER, ModelOrigin.EXPLICIT_CONFIG}
 
 
 def _model_priority(model: Any) -> int:
@@ -241,8 +237,15 @@ def select_review_model(parent, available_models: tuple[Any, ...], *, default_re
     raw_override = extra.get("auto_review_model_override")
     override = raw_override.strip() if isinstance(raw_override, str) and raw_override.strip() else None
     preferred = override if override is not None else default_review_model_id
+    runtime = getattr(parent, "model_runtime", None)
+    auth_gate = getattr(runtime, "current_auth_uses_codex_backend", None)
+    uses_codex_backend = bool(auth_gate(parent.provider)) if callable(auth_gate) else False
+    # core/src/guardian/reviewer_config.rs:195-203 (37103d7f): retain
+    # supported API entries or real backend auth; explicit overrides may
+    # resolve bundled/synthetic metadata, otherwise require catalog authority.
     eligible_models = tuple(
-        model for model in available_models if _model_supported_in_api(model) and _model_origin_allowed(model)
+        model for model in available_models if (uses_codex_backend or _model_supported_in_api(model))
+        and (override is not None or _model_origin_allowed(model))
     )
     matching = [model for model in eligible_models if model.id == preferred]
     selected = min(matching, key=_model_priority) if matching else None

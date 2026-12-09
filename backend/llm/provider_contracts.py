@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from copy import deepcopy
+from enum import Enum
 import math
 from typing import Any, Mapping
 from urllib.parse import urlparse
@@ -132,6 +133,23 @@ class ModelMetadataSource:
     catalog_file: str
 
 
+class ModelOrigin(str, Enum):
+    """Host-owned `protocol/src/openai_models.rs::ModelOrigin` (37103d7f)."""
+
+    BUNDLED = "bundled"
+    PROVIDER = "provider"
+    EXPLICIT_CONFIG = "explicit_config"
+    SYNTHETIC = "synthetic"
+
+
+@dataclass(frozen=True)
+class CatalogModel:
+    """Native ModelInfo and its local source; never a wire/cache field."""
+
+    model: Mapping[str, Any]
+    origin: ModelOrigin
+
+
 @dataclass(frozen=True)
 class ModelDefinition:
     provider: str
@@ -175,14 +193,17 @@ class ModelDefinition:
     # Host-owned catalog provenance. It is neither accepted from a model's
     # extension dictionary nor projected back into that dictionary.
     source_model_metadata: ModelMetadataSource | None = field(default=None, repr=False)
+    origin: ModelOrigin = field(default=ModelOrigin.SYNTHETIC, repr=False)
 
     def __post_init__(self) -> None:
+        if not isinstance(self.origin, ModelOrigin):
+            raise ProviderRegistrationError("model origin must be assigned by its catalog owner")
         if not isinstance(self.supports_experimental_context, bool):
             raise ProviderRegistrationError("supports_experimental_context must be a boolean")
         if self.extra.get("model_messages") is not None and not isinstance(self.extra["model_messages"], Mapping):
             raise ProviderRegistrationError("model_messages must be an object")
         object.__setattr__(self, "extra", deepcopy({key: value for key, value in self.extra.items()
-            if key not in {"source_model_metadata", "used_fallback_model_metadata"}}))
+            if key not in {"source_model_metadata", "used_fallback_model_metadata", "origin"}}))
         if self.truncation_policy is not None:
             if (
                 not isinstance(self.truncation_policy, Mapping)
