@@ -21,3 +21,24 @@ This is a scoped consumer port, not a byte-identical original factory runtime.
 Original scope/query-cache/watch runtime, all repositories/worktree identities,
 menu actions, loading/error states, all-page interactions and pixel parity remain
 OPEN until independently verified. Existing source licenses and notices remain.
+
+The scoped repository-row layout follows original MIZk Item/ItemTrigger/Leading
+and x8co.S from the actual original main-runtime fixture. It uses 28px minimum
+height, 4px block padding and trigger gap, 8px leading margin, and 13px diff
+digits with original tracking/features. Existing SidebarMarqueeText supplies
+the previously ported original overflow measurement/mask/hover animation.
+Only the repository row receives these styles; other environment rows remain.
+Original Git roles are scoped to this row: light #00a240/#ba2623 and dark
+#40c977/#fa423e, as measured in original runtime light/dark captures.
+
+Branch and detached artwork is copied verbatim from original Wz4W.K and dmdM.T,
+selected by cSlZ -> bVeK.uH1 / bVeK.bxT. Installed entry:
+webview/assets/async/475694.7a62fe1312.js
+SHA256 5ecc585d0893cac114cc1791098c2c43c20db5ae88ac5f5e7a0c86fbed33f76b.
+Wz4W byte offset 246945, length 1742, factory SHA256
+7ca8c51046aef234994c9d05ddb17d512d467c2a79719a416e26777b9cffc882.
+dmdM byte offset 151060, length 1557, factory SHA256
+bf4119ba745bf94dfe2c74d25d8866166fa2dc9f65eed7daf806ab82c1ae6b36.
+Exact factory declarations, loaded-runtime hashes, original light/dark states,
+actual production baseline and pixels remain in output/takeover-20261209/ui.
+Loading/unavailable/muted provider states and complete parent/card remain OPEN.

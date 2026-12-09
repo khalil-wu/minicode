@@ -790,6 +790,50 @@ button.mc-chat-context-source:hover::before,
 }
 
 .mc-chat-context-environment-row:has(.mc-chat-context-change-stats) { color: var(--text-primary); }
+
+/* Original MIZk Item/ItemTrigger/ItemLeading and x8co.S, summary variant. */
+.mc-summary-repository-row {
+  --color-codex-git-added: #40c977;
+  --color-codex-git-deleted: #fa423e;
+  min-height: 28px;
+  padding-block: 4px;
+  gap: 4px;
+  color: var(--text-primary);
+}
+
+:root[data-theme="light"] .mc-summary-repository-row {
+  --color-codex-git-added: #00a240;
+  --color-codex-git-deleted: #ba2623;
+}
+
+.mc-summary-repository-row .chat-change-added { color: var(--color-codex-git-added); }
+.mc-summary-repository-row .chat-change-deleted { color: var(--color-codex-git-deleted); }
+
+.mc-summary-repository-row > svg {
+  flex-shrink: 0;
+  margin-inline-end: 8px;
+}
+
+.mc-summary-repository-row > .mc-chat-context-change-stats {
+  gap: 4px;
+  font-size: var(--text-sm);
+  line-height: 1;
+  letter-spacing: -.025em;
+  font-feature-settings: "cv01" on, "cv02" on;
+}
+
+.mc-summary-repository-row > span:not(.mc-chat-context-change-stats) {
+  overflow: visible;
+}
+
+.mc-summary-repository-row:hover .mc-sidebar-marquee[data-marquee-overflowing] .mc-sidebar-marquee-track {
+  animation: mc-sidebar-marquee-scroll var(--marquee-duration) var(--marquee-scroll-timing) forwards;
+  will-change: transform;
+}
+
+.mc-summary-repository-row:hover .mc-sidebar-marquee[data-marquee-overflowing] .mc-sidebar-marquee-clip {
+  animation: mc-sidebar-marquee-fade var(--marquee-duration) linear forwards;
+}
 .mc-chat-context-workspace { justify-content: flex-start; color: var(--text-muted); }
 .mc-chat-context-workspace > span { flex: 0 1 auto !important; }
 .mc-chat-context-source-disclosure { opacity: 1; transform: rotate(-90deg); transition: transform var(--transition-fast); }

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useI18n } from "../i18n";
-import { GitBranch, GitCommitHorizontal } from "../lib/icons";
+import { SummaryRepositoryBranchIcon, SummaryDetachedWorktreeIcon } from "../lib/thread-summary-source-icons";
+import { SidebarMarqueeText } from "../shell/SidebarMarqueeText";
 import { captureWorkspaceGitRefreshOwner, isWorkspaceGitRefreshCurrent, type WorkspaceGitRefreshOwner } from "../lib/refreshWorkspaceGitSnapshot";
 import { normalizeWorkspacePath } from "../lib/workspace-path";
 import { useFileChangeRevision } from "../hooks/useFileChangeRevision";
@@ -61,7 +62,7 @@ export function SummaryRepositoryRow() {
   }, { repositoryName: repositoryName ?? "", branchName: git.branch }) : formatMessage({
     id: "codex.localConversation.gitSummary.detachedWorktree", defaultMessage: "Detached worktree",
   });
-  const Icon = git?.branch ? GitBranch : GitCommitHorizontal;
+  const Icon = git?.branch ? SummaryRepositoryBranchIcon : SummaryDetachedWorktreeIcon;
   const openReview = () => {
     const captured = captureWorkspaceGitRefreshOwner(workspaceRoot);
     if (!isWorkspaceGitRefreshCurrent(captured)) return;
@@ -69,10 +70,10 @@ export function SummaryRepositoryRow() {
     state.openGitReview({ conversationId, workspaceRoot: root, path: "", section: "working",
       source: "branch", baseBranch: selection.baseBranch, fileOwner: currentFileWorkspaceOwner(state) });
   };
-  return <button type="button" className="mc-chat-context-environment-row" data-thread-summary-repository=""
+  return <button type="button" className="mc-chat-context-environment-row mc-summary-repository-row" data-thread-summary-repository=""
     onClick={openReview}>
     <Icon size={16} aria-hidden="true" />
-    <span>{label}</span>
+    <span><SidebarMarqueeText>{label}</SidebarMarqueeText></span>
     {metrics && <span className="mc-chat-context-change-stats" data-thread-find-skip="true">
       <span className="chat-change-added">{formatMessage({ id: "wham.message.modal.repoAndDiffStats.linesAdded",
         defaultMessage: "+{linesAdded}" }, { linesAdded: metrics.additions.toLocaleString(locale) })}</span>
