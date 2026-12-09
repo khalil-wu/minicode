@@ -449,6 +449,95 @@ describe("hydrateMessages", () => {
     ]);
   });
 
+  it("restores the retained registered DynamicTool history summaries and native timing carrier", () => {
+    // Reduced from native-dynamic-consumer-candidate-01/current-public-transcript.json;
+    // timing comes from the retained .174 completed item, not inferred message time.
+    const [message] = hydrateMessages([{
+      id: "ast_e09f639146924262ab3760ad406edd8a",
+      role: "assistant",
+      turn_id: "turn_a9defa3f9984",
+      timestamp: 1796837003109,
+      blocks: [
+        { type: "thread_item", item: { id: "reason-before", type: "reasoning", summary: ["Before registered dynamic call"], content: [] } },
+        { type: "tool_call", record: {
+          id: "call-read", name: "audit_echo", args: { input: "owned dynamic fixture" }, status: "completed",
+          summary: "Owned local dynamic response", startedAtMs: 1796838792488, completedAtMs: 1796838792504, durationMs: 16,
+        } },
+        { type: "thread_item", item: { id: "reason-between", type: "reasoning", summary: ["Provider reasoning after committed call"], content: [] } },
+        { type: "thread_item", item: { id: "reason-after", type: "reasoning", summary: ["After registered dynamic call"], content: [] } },
+        { type: "text", content: "Actual dynamic response accepted", source: "model_final", status: "completed" },
+      ],
+    }]);
+
+    expect(message.blocks?.map((block) => block.type)).toEqual(["thinking", "tool_call", "thinking", "thinking", "text"]);
+    expect(message.blocks?.filter((block) => block.type === "thinking")).toEqual([
+      expect.objectContaining({ content: "Before registered dynamic call", item_id: "reason-before", content_index: 0, providerReasoningType: "reasoning_summary_text" }),
+      expect.objectContaining({ content: "Provider reasoning after committed call", item_id: "reason-between", content_index: 0, providerReasoningType: "reasoning_summary_text" }),
+      expect.objectContaining({ content: "After registered dynamic call", item_id: "reason-after", content_index: 0, providerReasoningType: "reasoning_summary_text" }),
+    ]);
+    expect(message.blocks?.[1]).toMatchObject({ type: "tool_call", record: {
+      id: "call-read", startedAt: 1796838792488, finishedAt: 1796838792504, durationMs: 16,
+    } });
+  });
+
+  it("preserves canonical summary part indices and text without restoring reasoning content", () => {
+    const [message] = hydrateMessages([{
+      role: "assistant",
+      blocks: [{ type: "thread_item", transcriptIndex: 4, item: {
+        id: "reason-parts", type: "reasoning", summary: ["", "  Public summary\n", "", "Second part"],
+        content: ["private provider body"], encrypted_content: "private encrypted body",
+      } }],
+    }]);
+
+    expect(message.blocks).toEqual([
+      expect.objectContaining({ type: "thinking", content: "  Public summary\n", item_id: "reason-parts", content_index: 1, transcriptIndex: 4 }),
+      expect.objectContaining({ type: "thinking", content: "Second part", item_id: "reason-parts", content_index: 3, transcriptIndex: 4 }),
+    ]);
+    expect(JSON.stringify(message.blocks)).not.toContain("private");
+  });
+
+  it("rejects hidden, raw, malformed and untyped reasoning carriers", () => {
+    const item = { id: "reason-hidden", type: "reasoning", summary: ["hidden summary"], content: [] };
+    const [message] = hydrateMessages([{
+      role: "assistant",
+      blocks: [
+        { type: "thread_item", visibility: "hidden", item },
+        { type: "thread_item", isRawProviderReasoning: true, item },
+        { type: "thread_item", item: { ...item, visibility: "internal" } },
+        { type: "thread_item", item: { ...item, is_raw_provider_reasoning: true } },
+        { type: "thread_item", providerReasoningType: "reasoning_text", item },
+        { type: "thread_item", item: { ...item, provider_reasoning_type: "reasoning_content" } },
+        { type: "thread_item", item: { ...item, summary: ["public", { type: "text", text: "private body" }] } },
+        { type: "thread_item", item: { summary: ["untyped summary"] } },
+        { type: "thread_item", item: { ...item, id: "" } },
+        { type: "thinking", content: "untyped provider body", source: "provider" },
+        { type: "text", content: "Final", source: "model_final", status: "completed" },
+      ],
+    }]);
+
+    expect(message.blocks).toEqual([expect.objectContaining({ type: "text", content: "Final" })]);
+  });
+
+  it("keeps existing timing precedence and zero values when millisecond aliases are present", () => {
+    const [message] = hydrateMessages([{
+      role: "assistant",
+      tool_calls: [
+        { id: "existing", name: "audit_echo", status: "completed", startedAt: 0, started_at: 2, startedAtMs: 3,
+          completed_at_ms: 0, finishedAt: 5, finished_at: 6, completedAtMs: 7 },
+        { id: "snake", name: "audit_echo", status: "completed", started_at: 10, startedAtMs: 11, finished_at: 20, completedAtMs: 21 },
+        { id: "camel", name: "audit_echo", status: "completed", startedAt: 30, startedAtMs: 31, finishedAt: 40, completedAtMs: 41 },
+        { id: "zero-carrier", name: "audit_echo", status: "completed", startedAtMs: 0, completedAtMs: 0 },
+      ],
+    }]);
+
+    expect(message.blocks?.filter((block) => block.type === "tool_call")).toEqual([
+      expect.objectContaining({ record: expect.objectContaining({ id: "existing", startedAt: 0, finishedAt: 0 }) }),
+      expect.objectContaining({ record: expect.objectContaining({ id: "snake", startedAt: 10, finishedAt: 20 }) }),
+      expect.objectContaining({ record: expect.objectContaining({ id: "camel", startedAt: 30, finishedAt: 40 }) }),
+      expect.objectContaining({ record: expect.objectContaining({ id: "zero-carrier", startedAt: 0, finishedAt: 0 }) }),
+    ]);
+  });
+
   it("filters raw provider reasoning from blocks-first transcripts", () => {
     const messages = hydrateMessages([{
       id: "assistant-provider-thinking",

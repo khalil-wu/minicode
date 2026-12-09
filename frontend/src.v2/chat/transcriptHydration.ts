@@ -15,6 +15,7 @@ import {
 } from "../lib/tool-call-reducer";
 import { workspacePathComparisonKey } from "../lib/workspace-path";
 import {
+  PROVIDER_REASONING_SUMMARY_TYPE,
   isHiddenProviderReasoning,
   isTransientProviderReasoning,
   providerReasoningType,
@@ -525,10 +526,10 @@ export const toToolCallRecord = (value: unknown): ToolCallRecord | null => {
         ? tool.iteration_id
         : undefined,
     phase: typeof tool.phase === "string" ? tool.phase : undefined,
-    startedAt: toTimestamp(tool.startedAt ?? tool.started_at),
+    startedAt: toTimestamp(tool.startedAt ?? tool.started_at ?? tool.startedAtMs),
     finishedAt: typeof tool.completed_at_ms === "number" ? tool.completed_at_ms
-      : tool.finishedAt != null || tool.finished_at != null
-      ? toTimestamp(tool.finishedAt ?? tool.finished_at)
+      : tool.finishedAt != null || tool.finished_at != null || tool.completedAtMs != null
+      ? toTimestamp(tool.finishedAt ?? tool.finished_at ?? tool.completedAtMs)
       : undefined,
     outputPreview: typeof tool.outputPreview === "string"
       ? tool.outputPreview
@@ -581,6 +582,43 @@ export const normalizeContentBlocks = (value: unknown): ContentBlock[] | undefin
     }
     if (type === "guardian_assessment" && isGuardianAssessment(item.review)) { pushBlock({ type, review: item.review }); continue; }
     if (type === "guardian_warning" && typeof item.message === "string" && typeof item.turnId === "string") { pushBlock({ type, message: item.message, turnId: item.turnId, interruption: booleanValue(item.interruption) }); continue; }
+    if (type === "thread_item") {
+      if (!item.item || typeof item.item !== "object" || Array.isArray(item.item)) continue;
+      const reasoning = item.item as Record<string, unknown>;
+      const itemId = stringValue(reasoning.id);
+      const wrapperReasoningType = providerReasoningType(item);
+      const reasoningType = providerReasoningType(reasoning);
+      if (
+        reasoning.type !== "reasoning"
+        || !itemId
+        || isHiddenProviderReasoning(item)
+        || isHiddenProviderReasoning(reasoning)
+        || item.is_raw_provider_reasoning === true
+        || item.isRawProviderReasoning === true
+        || reasoning.is_raw_provider_reasoning === true
+        || reasoning.isRawProviderReasoning === true
+        || (wrapperReasoningType && wrapperReasoningType !== PROVIDER_REASONING_SUMMARY_TYPE)
+        || (reasoningType && reasoningType !== PROVIDER_REASONING_SUMMARY_TYPE)
+      ) continue;
+      const summary = reasoning.summary;
+      if (!Array.isArray(summary) || !summary.every((part): part is string => typeof part === "string")) continue;
+      // public_projection.py retains summary strings in canonical part order.
+      // Restore these public summaries without exposing the reasoning content.
+      summary.forEach((content, contentIndex) => {
+        if (!content) return;
+        pushBlock({
+          type: "thinking",
+          content,
+          source: "provider",
+          visibility: "timeline",
+          phase: "model",
+          providerReasoningType: PROVIDER_REASONING_SUMMARY_TYPE,
+          item_id: itemId,
+          content_index: contentIndex,
+        });
+      });
+      continue;
+    }
     if (type === "thinking") {
       if (isHiddenProviderReasoning(item) || isTransientProviderReasoning(item)) continue;
       const reasoningType = providerReasoningType(item);
