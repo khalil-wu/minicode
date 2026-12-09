@@ -1336,6 +1336,9 @@ def _extract_transcript_turns(
             continue
 
         if role == "assistant":
+            message_item_offset = len(turn["items"])
+            message_entry_offset = len(entries)
+            block_item_ids: dict[int, str] = {}
             terminal = str(msg.get("terminal_status") or "").strip().lower()
             if turn["id"] not in active_set:
                 if terminal in {"interrupted", "cancelled", "in_progress", "partial", "running"}:
@@ -1353,6 +1356,13 @@ def _extract_transcript_turns(
                     turn["error"] = None
 
             blocks = msg.get("blocks")
+            tool_block_positions: dict[str, int] = {}
+            for b_idx, block in enumerate(blocks if isinstance(blocks, list) else ()):
+                if isinstance(block, dict) and block.get("type") == "tool_call" and isinstance(block.get("record"), dict):
+                    record = block["record"]
+                    record_id = str(record.get("id") or record.get("tool_call_id") or record.get("toolCallId") or "").strip()
+                    if record_id:
+                        tool_block_positions.setdefault(record_id, b_idx)
             has_typed_reasoning = isinstance(blocks, list) and any(
                 isinstance(block, dict)
                 and block.get("type") == "thread_item"
@@ -1565,10 +1575,14 @@ def _extract_transcript_turns(
                     started_at_ms=tool_started_ms,
                     completed_at_ms=tool_completed_ms,
                 )
+                block_position = tool_block_positions.get(call_id.strip())
+                if block_position is not None:
+                    block_item_ids[block_position] = call_id
 
             for b_idx, block in enumerate(blocks if isinstance(blocks, list) else ()):
                 if not isinstance(block, dict):
                     continue
+                previous_item_count = len(turn["items"])
                 if block.get("type") == "text" and block.get("delivery") == "async":
                     aid = str(block.get("itemId") or block.get("item_id") or block.get("id") or f"{msg_id}_async_{b_idx}")
                     if aid not in {str(existing.get("id") or "") for existing in turn["items"]}:
@@ -1677,6 +1691,25 @@ def _extract_transcript_turns(
                             started_at_ms=msg_started_ms,
                             completed_at_ms=msg_completed_ms,
                         )
+                if len(turn["items"]) > previous_item_count:
+                    block_item_ids[b_idx] = str(turn["items"][-1]["id"])
+
+            # Keep the existing canonical tool records and stable-ID rules,
+            # but use their persisted block positions for history chronology.
+            # Items without an explicit block position retain their old slots.
+            block_ranks = {item_id: position for position, item_id in block_item_ids.items()}
+            block_slots = [
+                offset for offset, item in enumerate(turn["items"][message_item_offset:])
+                if str(item.get("id") or "") in block_ranks
+            ]
+            block_pairs = [
+                (turn["items"][message_item_offset + offset], entries[message_entry_offset + offset])
+                for offset in block_slots
+            ]
+            block_pairs.sort(key=lambda pair: block_ranks[str(pair[0]["id"])])
+            for offset, (item, entry) in zip(block_slots, block_pairs):
+                turn["items"][message_item_offset + offset] = item
+                entries[message_entry_offset + offset] = entry
 
             text = str(msg.get("content") or "")
             if text:

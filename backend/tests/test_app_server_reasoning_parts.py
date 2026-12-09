@@ -137,6 +137,110 @@ async def test_provider_reasoning_parts_match_stream_completed_and_cold_history(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("block_order", [
+    ("reason-before", "call-one", "reason-after"),
+    ("call-one", "reason-after"),
+    ("reason-before", "call-one", "reason-after", "call-two", "reason-last"),
+])
+async def test_interleaved_typed_reasoning_keeps_persisted_block_order_across_history_consumers(
+    tmp_path, block_order,
+):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = tmp_path / "repository"
+    repository = ConversationRepository(base_dir=store)
+    service = AppServerService(repository=repository, default_workspace=workspace)
+    rpc = _RPC()
+    turn_id = "turn-interleaved"
+    tid = ""
+    try:
+        tid = (await service.handle_thread_start({"cwd": str(workspace)}, rpc))["thread"]["id"]
+        repository.upsert_transcript_message(tid, {"id": "user", "role": "user", "content": "Inspect order",
+            "turn_id": turn_id, "startedAtMs": 1_700_000_001_000})
+
+        async def assert_history(owner, expected_ids, expected_reasoning, status):
+            read = await owner.handle_thread_read({"threadId": tid, "includeTurns": True}, _RPC())
+            resumed = await owner.handle_thread_resume({"threadId": tid}, _RPC())
+            listed = await owner.handle_thread_turns_list({"threadId": tid, "itemsView": "full"}, _RPC())
+            expected_items = read["thread"]["turns"][0]["items"]
+            for turns in (read["thread"]["turns"], resumed["thread"]["turns"], listed["data"]):
+                assert len(turns) == 1
+                assert turns[0]["status"] == status
+                assert [item["id"] for item in turns[0]["items"]] == expected_ids
+                assert turns[0]["items"] == expected_items
+            assert _reasoning_items(read) == expected_reasoning
+            for item in expected_items:
+                if item["id"].startswith("call-"):
+                    assert item["aggregatedOutput"] == f"Canonical {item['id']}"
+
+            # Exercise the entries consumer and opaque cursor, not just the
+            # turn array: each item must retain its own payload and timestamps.
+            entries = []
+            cursor = None
+            while True:
+                params = {"threadId": tid, "turnId": turn_id, "limit": 2}
+                if cursor is not None:
+                    params["cursor"] = cursor
+                page = await owner.handle_thread_items_list(params, _RPC())
+                entries.extend(page["data"])
+                cursor = page["nextCursor"]
+                if cursor is None:
+                    break
+            assert [entry["item"] for entry in entries] == expected_items
+            for entry in entries:
+                if entry["item"]["id"].startswith("call-"):
+                    assert (entry["startedAtMs"], entry["completedAtMs"]) == (1_700_000_002_000, 1_700_000_003_000)
+            reverse = await owner.handle_thread_items_list(
+                {"threadId": tid, "turnId": turn_id, "sortDirection": "desc"}, _RPC())
+            assert [entry["item"]["id"] for entry in reverse["data"]] == expected_ids[::-1]
+            anchored = await owner.handle_thread_items_list({"threadId": tid, "turnId": turn_id,
+                "cursor": {"type": "item", "itemId": "call-one"}}, _RPC())
+            assert [entry["item"]["id"] for entry in anchored["data"]] == expected_ids[expected_ids.index("call-one") + 1:]
+
+        # Both snapshots use the production repository upsert/sanitizer. This
+        # contract covers explicit stored chronology; it does not fabricate
+        # stream events or claim that the writer supports arbitrary interleaving.
+        for terminal in ("partial", "completed"):
+            expected_reasoning = [{"id": item_id, "type": "reasoning", "summary": [f"{item_id} {terminal}"],
+                "content": ["", f"Content {terminal}"]} for item_id in block_order if item_id.startswith("reason-")]
+            reasoning_by_id = {item["id"]: item for item in expected_reasoning}
+            canonical_calls = [{"id": item_id, "name": "run_command", "args": {"command": f"echo {item_id}"},
+                "status": "completed", "summary": f"Canonical {item_id}", "startedAtMs": 1_700_000_002_000,
+                "completedAtMs": 1_700_000_003_000} for item_id in reversed(block_order) if item_id.startswith("call-")]
+            blocks = [{"type": "thread_item", "item": deepcopy(reasoning_by_id[item_id])}
+                if item_id.startswith("reason-") else {"type": "tool_call", "record": {
+                    "id": item_id, "name": "run_command", "args": {"command": "wrong duplicate"},
+                    "status": "failed", "summary": "Wrong duplicate"}} for item_id in block_order]
+            # Existing stable-ID rules keep the first block position and the
+            # top-level canonical tool record when duplicate copies occur later.
+            blocks.extend([{"type": "tool_call", "record": deepcopy(blocks[block_order.index("call-one")]["record"])},
+                {"type": "thread_item", "item": {"id": expected_reasoning[0]["id"], "type": "reasoning",
+                    "summary": ["Wrong duplicate"], "content": []}}])
+            repository.upsert_transcript_message(tid, {"id": "assistant", "role": "assistant",
+                "content": "Accepted answer" if terminal == "completed" else "", "turn_id": turn_id,
+                "terminal_status": terminal, "startedAtMs": 1_700_000_001_500,
+                "completedAtMs": 1_700_000_004_000 if terminal == "completed" else None,
+                "tool_calls": canonical_calls, "blocks": blocks})
+            expected_ids = ["user", *block_order, *(["assistant"] if terminal == "completed" else [])]
+            active_key = (tid, turn_id)
+            if terminal == "partial":
+                service._active_turns[active_key] = ActiveTurn(tid, turn_id, asyncio.Event())
+            else:
+                service._active_turns.pop(active_key, None)
+            await assert_history(service, expected_ids, expected_reasoning,
+                "inProgress" if terminal == "partial" else "completed")
+            cold = AppServerService(repository=ConversationRepository(base_dir=store), default_workspace=workspace)
+            try:
+                await assert_history(cold, expected_ids, expected_reasoning,
+                    "interrupted" if terminal == "partial" else "completed")
+            finally:
+                await cold.shutdown()
+    finally:
+        service._active_turns.pop((tid, turn_id), None)
+        await service.shutdown()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("field", ["content_index", "summary_index"])
 @pytest.mark.parametrize("index", [-1, True, 9_007_199_254_740_992])
 async def test_invalid_sdk_reasoning_index_does_not_mutate_or_fail_the_turn(tmp_path, monkeypatch, field, index):
