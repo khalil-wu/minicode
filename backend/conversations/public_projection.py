@@ -436,6 +436,19 @@ def project_public_tool_call(value: Any) -> dict[str, Any]:
     if not isinstance(arguments, Mapping):
         arguments = source.get("arguments")
     projected["args"] = _public_json(arguments if isinstance(arguments, Mapping) else {})
+    dynamic_tool = source.get("dynamicTool")
+    if isinstance(dynamic_tool, str) and dynamic_tool.strip():
+        # Source: thread_history.rs retains the canonical Dynamic payload,
+        # including an explicit null namespace and a valid empty content list.
+        projected["dynamicTool"] = public_text(dynamic_tool, max_chars=512, single_line=True)
+        if "dynamicNamespace" in source:
+            dynamic_namespace = source["dynamicNamespace"]
+            if dynamic_namespace is None:
+                projected["dynamicNamespace"] = None
+            elif isinstance(dynamic_namespace, str):
+                projected["dynamicNamespace"] = public_text(dynamic_namespace, max_chars=512, single_line=True)
+        if isinstance(source.get("contentItems"), list):
+            projected["contentItems"] = _public_json(source["contentItems"], preserve_data_urls=True)
     for key in ("durationMs", "seq", "startedAt", "finishedAt", "startedAtMs", "completedAtMs", "artifactBytes", "executionStartedAt"):
         raw = source.get(key)
         if raw is None:

@@ -3691,17 +3691,46 @@ async def run_thread_turn(
             flags.append("waitingOnUserInput")
         return flags
 
-    async def _emit_item_started(item_payload: dict[str, Any], *, safe: bool = False) -> None:
+    def _prepare_dynamic_item_started(item_payload: dict[str, Any]) -> dict[str, Any]:
+        # Source: core/session/mod.rs prepare_item_started and turn_timing.rs.
+        # Prepare once so durable history and the notification share the first start.
         now_ms = int(time.time() * 1000)
         iid = str(item_payload.get("id") or "")
-        if iid:
-            item_started_at_ms.setdefault(iid, now_ms)
-            started_ms = item_started_at_ms[iid]
-        else:
-            started_ms = now_ms
+        started_ms = item_started_at_ms.setdefault(iid, now_ms) if iid else now_ms
         enriched = dict(item_payload)
         enriched["startedAtMs"] = started_ms
-        enriched.setdefault("completedAtMs", None)
+        enriched["completedAtMs"] = None
+        return enriched
+
+    def _prepare_dynamic_item_completed(item_payload: dict[str, Any]) -> dict[str, Any]:
+        # Source: canonical ItemCompleted is prepared before persistence/delivery.
+        now_ms = int(time.time() * 1000)
+        iid = str(item_payload.get("id") or "")
+        started_ms = item_started_at_ms.get(iid) if iid else None
+        enriched = dict(item_payload)
+        enriched["startedAtMs"] = started_ms
+        enriched["completedAtMs"] = now_ms
+        if started_ms is not None and enriched.get("durationMs") is None:
+            enriched["durationMs"] = max(0, now_ms - started_ms)
+        return enriched
+
+    async def _emit_item_started(
+        item_payload: dict[str, Any], *, safe: bool = False, prepared_dynamic_timing: bool = False,
+    ) -> None:
+        if prepared_dynamic_timing and item_payload.get("type") == "dynamicToolCall":
+            enriched = dict(item_payload)
+            started_ms = enriched["startedAtMs"]
+        else:
+            now_ms = int(time.time() * 1000)
+            iid = str(item_payload.get("id") or "")
+            if iid:
+                item_started_at_ms.setdefault(iid, now_ms)
+                started_ms = item_started_at_ms[iid]
+            else:
+                started_ms = now_ms
+            enriched = dict(item_payload)
+            enriched["startedAtMs"] = started_ms
+            enriched.setdefault("completedAtMs", None)
         payload = {
             "threadId": thread_id,
             "turnId": turn_id,
@@ -3718,19 +3747,25 @@ async def run_thread_turn(
             )
             await session.notify("item/started", outgoing)
 
-    async def _emit_item_completed(item_payload: dict[str, Any], *, safe: bool = False) -> None:
-        now_ms = int(time.time() * 1000)
-        iid = str(item_payload.get("id") or "")
-        started_ms = item_started_at_ms.get(iid) if iid else None
-        enriched = dict(item_payload)
-        enriched["startedAtMs"] = started_ms
-        enriched["completedAtMs"] = now_ms
-        if (
-            started_ms is not None
-            and enriched.get("type") in {"commandExecution", "mcpToolCall", "dynamicToolCall"}
-            and enriched.get("durationMs") is None
-        ):
-            enriched["durationMs"] = max(0, now_ms - started_ms)
+    async def _emit_item_completed(
+        item_payload: dict[str, Any], *, safe: bool = False, prepared_dynamic_timing: bool = False,
+    ) -> None:
+        if prepared_dynamic_timing and item_payload.get("type") == "dynamicToolCall":
+            enriched = dict(item_payload)
+            now_ms = enriched["completedAtMs"]
+        else:
+            now_ms = int(time.time() * 1000)
+            iid = str(item_payload.get("id") or "")
+            started_ms = item_started_at_ms.get(iid) if iid else None
+            enriched = dict(item_payload)
+            enriched["startedAtMs"] = started_ms
+            enriched["completedAtMs"] = now_ms
+            if (
+                started_ms is not None
+                and enriched.get("type") in {"commandExecution", "mcpToolCall", "dynamicToolCall"}
+                and enriched.get("durationMs") is None
+            ):
+                enriched["durationMs"] = max(0, now_ms - started_ms)
         turn_completed_items.append(copy.deepcopy(enriched))
         payload = {
             "threadId": thread_id,
@@ -6328,7 +6363,11 @@ async def run_thread_turn(
                         "interaction_notified": interaction_already_sent,
                         "command_actions": cmd_actions,
                         "cwd": cmd_cwd,
-                        "started_at_ms": prior_entry.get("started_at_ms") or int(time.time() * 1000),
+                        "started_at_ms": (
+                            prior_entry["started_at_ms"]
+                            if is_dyn_tool and prior_entry.get("started_at_ms") is not None
+                            else prior_entry.get("started_at_ms") or int(time.time() * 1000)
+                        ),
                         "dynamic_namespace": dyn_ns,
                         "dynamic_tool": dyn_tool_name,
                         "is_dynamic_tool": is_dyn_tool,
@@ -6348,8 +6387,7 @@ async def run_thread_turn(
                             in_progress_record["commandSource"] = command_source
                         if is_dyn_tool and dyn_tool_name:
                             in_progress_record["dynamicTool"] = dyn_tool_name
-                            if dyn_ns is not None:
-                                in_progress_record["dynamicNamespace"] = dyn_ns
+                            in_progress_record["dynamicNamespace"] = dyn_ns
                         if cmd_actions:
                             in_progress_record["commandActions"] = copy.deepcopy(cmd_actions)
                         if cmd_cwd:
@@ -6358,22 +6396,34 @@ async def run_thread_turn(
                             in_progress_record["visibility"] = tool_visibility
                         if tool_private_only:
                             in_progress_record["private_model_only"] = True
+                        prepared_dynamic_start = None
+                        if is_dyn_tool and map_tool_name_to_v2_item_type(tname) == "dynamicToolCall":
+                            prepared_dynamic_start = _prepare_dynamic_item_started(
+                                build_v2_tool_item(
+                                    call_id, tname, targs, status="inProgress",
+                                    dynamic_namespace=dyn_ns, dynamic_tool_name=dyn_tool_name,
+                                )
+                            )
+                            in_progress_record["startedAtMs"] = prepared_dynamic_start["startedAtMs"]
                         _record_turn_tool_call(in_progress_record)
                         await _persist_turn_progress("in_progress")
-                        await _emit_item_started(
-                            build_v2_tool_item(
-                                call_id,
-                                tname,
-                                targs,
-                                status="inProgress",
-                                command_source=command_source,
-                                command_actions=cmd_actions,
-                                cwd=cmd_cwd or None,
-                                sender_thread_id=thread_id,
-                                dynamic_namespace=dyn_ns if is_dyn_tool else None,
-                                dynamic_tool_name=dyn_tool_name if is_dyn_tool else None,
+                        if prepared_dynamic_start is not None:
+                            await _emit_item_started(prepared_dynamic_start, prepared_dynamic_timing=True)
+                        else:
+                            await _emit_item_started(
+                                build_v2_tool_item(
+                                    call_id,
+                                    tname,
+                                    targs,
+                                    status="inProgress",
+                                    command_source=command_source,
+                                    command_actions=cmd_actions,
+                                    cwd=cmd_cwd or None,
+                                    sender_thread_id=thread_id,
+                                    dynamic_namespace=dyn_ns if is_dyn_tool else None,
+                                    dynamic_tool_name=dyn_tool_name if is_dyn_tool else None,
+                                )
                             )
-                        )
                 elif etype == "tool_output_delta":
                     call_id = str(data.get("id") or data.get("tool_call_id") or item_id)
                     delta = str(data.get("output") if data.get("output") is not None else (data.get("delta") or ""))
@@ -6625,8 +6675,7 @@ async def run_thread_turn(
                     }
                     if res_is_dyn and res_dyn_tool:
                         call_record["dynamicTool"] = res_dyn_tool
-                        if res_dyn_ns is not None:
-                            call_record["dynamicNamespace"] = res_dyn_ns
+                        call_record["dynamicNamespace"] = res_dyn_ns
                         dyn_meta: dict[str, Any] = {
                             "namespace": res_dyn_ns,
                             "tool": res_dyn_tool,
@@ -6668,12 +6717,36 @@ async def run_thread_turn(
                         call_record["exitCode"] = exit_code
                     if data.get("external_context") is True or data.get("externalContext") is True:
                         call_record["external_context"] = True
+                    prepared_dynamic_completion = None
+                    if res_is_dyn and v2_item_type == "dynamicToolCall" and not tool_hidden:
+                        tool_started_ms = prior.get("started_at_ms")
+                        if tool_started_ms is None:
+                            tool_started_ms = item_started_at_ms.get(call_id)
+                        # Retain the existing wall-duration measurement/source. The SDK
+                        # handler duration is a separate measurement, outside this port.
+                        tool_duration_ms = (
+                            max(0, int(time.time() * 1000) - int(tool_started_ms))
+                            if isinstance(tool_started_ms, (int, float))
+                            else None
+                        )
+                        prepared_dynamic_completion = _prepare_dynamic_item_completed(
+                            build_v2_tool_item(
+                                call_id, tname, targs, status=item_status, output=output_text,
+                                is_error=is_error, duration_ms=tool_duration_ms,
+                                dynamic_content_items=raw_dynamic_content_items,
+                                dynamic_namespace=res_dyn_ns, dynamic_tool_name=res_dyn_tool,
+                            )
+                        )
+                        for timing_key in ("startedAtMs", "completedAtMs", "durationMs"):
+                            call_record[timing_key] = prepared_dynamic_completion[timing_key]
                     _record_turn_tool_call(call_record)
                     immediate_pollution = pollution_sources_from_tool_calls([call_record])
                     if immediate_pollution:
                         await _persist_memory_pollution(immediate_pollution)
                     await _persist_turn_progress("in_progress")
-                    if not tool_hidden:
+                    if prepared_dynamic_completion is not None:
+                        await _emit_item_completed(prepared_dynamic_completion, prepared_dynamic_timing=True)
+                    elif not tool_hidden:
                         tool_started_ms = prior.get("started_at_ms") or item_started_at_ms.get(call_id)
                         tool_duration_ms = (
                             max(0, int(time.time() * 1000) - int(tool_started_ms))
@@ -7339,8 +7412,7 @@ async def run_thread_turn(
                         interrupted_record["commandSource"] = pending_entry.get("command_source")
                     if pending_is_dyn and pending_dyn_tool:
                         interrupted_record["dynamicTool"] = pending_dyn_tool
-                        if pending_dyn_ns is not None:
-                            interrupted_record["dynamicNamespace"] = pending_dyn_ns
+                        interrupted_record["dynamicNamespace"] = pending_dyn_ns
                         turn_dynamic_tool_calls[pending_call_id] = {
                             "namespace": pending_dyn_ns,
                             "tool": pending_dyn_tool,
@@ -7353,9 +7425,30 @@ async def run_thread_turn(
                         interrupted_record["visibility"] = pending_visibility
                     if pending_private_only:
                         interrupted_record["private_model_only"] = True
+                    prepared_pending_dynamic = None
+                    if (
+                        pending_is_dyn and not pending_hidden
+                        and map_tool_name_to_v2_item_type(pending_name) == "dynamicToolCall"
+                    ):
+                        # Pending cancellation keeps its existing first-start wall fallback.
+                        prepared_pending_dynamic = _prepare_dynamic_item_completed(
+                            build_v2_tool_item(
+                                pending_call_id, pending_name, pending_args, status="failed",
+                                output=pending_output, is_error=True, dynamic_content_items=[],
+                                dynamic_namespace=pending_dyn_ns, dynamic_tool_name=pending_dyn_tool,
+                            )
+                        )
+                        for timing_key in ("startedAtMs", "completedAtMs", "durationMs"):
+                            interrupted_record[timing_key] = prepared_pending_dynamic[timing_key]
+                        interrupted_record["contentItems"] = prepared_pending_dynamic["contentItems"]
                     _record_turn_tool_call(interrupted_record)
                     recorded_ids.add(pending_call_id)
-                    if not pending_hidden:
+                    if prepared_pending_dynamic is not None:
+                        await _persist_turn_progress("in_progress")
+                        await _emit_item_completed(
+                            prepared_pending_dynamic, safe=True, prepared_dynamic_timing=True,
+                        )
+                    elif not pending_hidden:
                         await _emit_item_completed(
                             build_v2_tool_item(
                                 pending_call_id,

@@ -60,6 +60,7 @@ from backend.config import (
     load_config_layer_stack,
 )
 from backend.terminal.manager import BackgroundCommandManager
+from backend.conversations.public_projection import _nonnegative_int
 from backend.conversations.read_state import initial_read_state
 from backend.conversations.repository import ConversationRepository
 from backend.feature_flags import feature_flags_payload, load_feature_flags
@@ -1457,24 +1458,39 @@ def _extract_transcript_turns(
                     or call.get("command_id")
                     or ""
                 ).strip() or None
-                tool_started_ms = _normalize_timestamp_ms(
-                    call.get("startedAtMs") or call.get("startedAt") or call.get("started_at")
-                ) or msg_started_ms
-                tool_completed_ms = (
-                    None
-                    if v2_status == "inProgress"
-                    else (
-                        _normalize_timestamp_ms(
-                            call.get("completedAtMs")
-                            or call.get("finishedAt")
-                            or call.get("completedAt")
-                            or call.get("finished_at")
-                            or call.get("completed_at")
-                        )
-                        or msg_completed_ms
-                        or tool_started_ms
+                is_dynamic_item = map_tool_name_to_v2_item_type(tool_name) == "dynamicToolCall"
+                tool_duration_ms = None
+                if is_dynamic_item:
+                    # Source: ThreadItem's optional lifecycle envelope and the stored
+                    # item's exact Ms columns. Unknown times stay unknown; zero is valid.
+                    tool_started_ms = _nonnegative_int(
+                        call.get("startedAtMs") if call.get("startedAtMs") is not None else call.get("started_at_ms")
                     )
-                )
+                    tool_completed_ms = None if v2_status == "inProgress" else _nonnegative_int(
+                        call.get("completedAtMs") if call.get("completedAtMs") is not None else call.get("completed_at_ms")
+                    )
+                    tool_duration_ms = _nonnegative_int(
+                        call.get("durationMs") if call.get("durationMs") is not None else call.get("duration_ms")
+                    )
+                else:
+                    tool_started_ms = _normalize_timestamp_ms(
+                        call.get("startedAtMs") or call.get("startedAt") or call.get("started_at")
+                    ) or msg_started_ms
+                    tool_completed_ms = (
+                        None
+                        if v2_status == "inProgress"
+                        else (
+                            _normalize_timestamp_ms(
+                                call.get("completedAtMs")
+                                or call.get("finishedAt")
+                                or call.get("completedAt")
+                                or call.get("finished_at")
+                                or call.get("completed_at")
+                            )
+                            or msg_completed_ms
+                            or tool_started_ms
+                        )
+                    )
                 raw_mcp_result = call.get("mcpResult") if isinstance(call.get("mcpResult"), Mapping) else (
                     call.get("mcp_result") if isinstance(call.get("mcp_result"), Mapping) else (
                         call.get("result") if isinstance(call.get("result"), Mapping) and isinstance(call.get("result", {}).get("content"), list) else None
@@ -1547,31 +1563,36 @@ def _extract_transcript_turns(
                         dyn_ns, dyn_tool = dynamic_tool_identities[call_key]
                     elif tool_name in dynamic_tool_identities:
                         dyn_ns, dyn_tool = dynamic_tool_identities[tool_name]
+                tool_item = build_v2_tool_item(
+                    call_id,
+                    tool_name,
+                    args,
+                    status=v2_status,
+                    output=output,
+                    is_error=is_error,
+                    exit_code=exit_code if isinstance(exit_code, int) else None,
+                    process_id=process_id,
+                    duration_ms=tool_duration_ms,
+                    command_source=call.get("commandSource") or None,
+                    command_actions=raw_cmd_actions,
+                    cwd=raw_cmd_cwd,
+                    mcp_result=raw_mcp_result,
+                    mcp_source=raw_mcp_source,
+                    mcp_app=raw_mcp_app,
+                    mcp_app_ui=raw_mcp_app_ui,
+                    mcp_app_resource_uri=raw_mcp_app_resource_uri,
+                    image_generation=raw_image_generation,
+                    web_search=raw_web_search,
+                    dynamic_content_items=raw_dynamic_content_items,
+                    dynamic_namespace=dyn_ns,
+                    dynamic_tool_name=dyn_tool,
+                )
+                if is_dynamic_item:
+                    tool_item["startedAtMs"] = tool_started_ms
+                    tool_item["completedAtMs"] = tool_completed_ms
                 _append_item(
                     turn,
-                    build_v2_tool_item(
-                        call_id,
-                        tool_name,
-                        args,
-                        status=v2_status,
-                        output=output,
-                        is_error=is_error,
-                        exit_code=exit_code if isinstance(exit_code, int) else None,
-                        process_id=process_id,
-                        command_source=call.get("commandSource") or None,
-                        command_actions=raw_cmd_actions,
-                        cwd=raw_cmd_cwd,
-                        mcp_result=raw_mcp_result,
-                        mcp_source=raw_mcp_source,
-                        mcp_app=raw_mcp_app,
-                        mcp_app_ui=raw_mcp_app_ui,
-                        mcp_app_resource_uri=raw_mcp_app_resource_uri,
-                        image_generation=raw_image_generation,
-                        web_search=raw_web_search,
-                        dynamic_content_items=raw_dynamic_content_items,
-                        dynamic_namespace=dyn_ns,
-                        dynamic_tool_name=dyn_tool,
-                    ),
+                    tool_item,
                     started_at_ms=tool_started_ms,
                     completed_at_ms=tool_completed_ms,
                 )

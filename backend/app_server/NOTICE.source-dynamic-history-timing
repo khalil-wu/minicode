@@ -1,0 +1,47 @@
+Dynamic lifecycle timing retention
+
+This behavior is adapted from OpenAI Codex, licensed under Apache License 2.0.
+Copyright 2025 OpenAI
+
+Official source: https://github.com/openai/codex
+Tag: rust-v0.174.0-alpha.17
+Tag object: 9b68de713ac181a6680e33b3bb3b58cb79441eaa
+Commit: 097a2c3a077df104c771fd85e4707ed8030b0579
+
+Source locations:
+  codex-rs/core/src/session/mod.rs:3180-3282,3087-3152,5727-5761
+    Prepare one canonical ItemStarted/ItemCompleted event before persistence
+    and client delivery, retaining the recorded start.
+  codex-rs/core/src/turn_timing.rs:206-218
+    Preserve the first item start without suppressing repeated notifications.
+  codex-rs/app-server-protocol/src/protocol/v2/item.rs:257-309,450-460,1039-1055
+    Optional lifecycle timestamps; independent durationMs, including zero.
+    Convert namespace/tool/content_items by presence without a text fallback.
+  codex-rs/app-server-protocol/src/protocol/thread_history.rs:104-140,762-811,943-986,1983-2029
+    Restore recorded optional times for the same item identity; legacy/default
+    integer timestamp zero denotes missing at that event conversion boundary.
+    Preserve the Dynamic payload's namespace, tool and content_items, including
+    an empty content list independently of the diagnostic output text.
+  codex-rs/thread-store/src/local/live_writer.rs:539-599
+    Canonical persistence and flush precede history materialization and delivery.
+  codex-rs/thread-store/src/local/thread_history.rs:484-533
+    Store payload and lifecycle times without inferring duration from wall times.
+  codex-rs/app-server/src/request_processors/thread_processor.rs:6627-6641,6694-6706
+    Restore the recorded times into both ThreadItem and ThreadItemEntry.
+
+The Python port retains MiniCode's existing Dynamic wall-duration calculation
+and pending-cancellation fallback. It does not port handler Instant timing or
+change SDK duration, non-Dynamic emit behavior, tool registration, or started
+notification counts. Already optional API milliseconds are read by presence;
+legacy/default-zero conversion remains separate from a valid duration zero.
+The existing public tool-record projector now retains canonical dynamicTool,
+dynamicNamespace (explicit null by presence) and contentItems (including []).
+It reuses MiniCode's existing _public_json media/text budgets and secret
+redaction. This does not change those policies or non-Dynamic projection.
+
+Original LICENSE and NOTICE, fixed-commit Git blob hashes, signed-native rollout
+and full history evidence are preserved locally under:
+  output/takeover-20261209/chain-audit/dynamic-history-timing-source-candidate-01/
+  output/takeover-20261209/chain-audit/native-dynamic-result-runtime-01/
+The Dynamic branches match the owned signed native package; whole binary to
+commit identity and the production peer remain separate unclosed boundaries.
