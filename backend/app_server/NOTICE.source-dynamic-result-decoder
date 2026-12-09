@@ -32,3 +32,20 @@ It does not advertise supportedResultFormat while optional observers and Code
 Mode remain unverified. General JSON byte-serializer equivalence, complete
 signed-native-to-source build mapping, full legacy media validation, production
 peer acceptance and UI pixel/interaction parity remain OPEN.
+
+The successful advanced observer adaptation additionally preserves the single
+selected result from codex-rs/core/src/tools/handlers/dynamic.rs:171-235,266-271:
+the original structured JSON (including a present null) and canonical text are
+owned independently in the MCP-shaped observer. Error variants retain their
+original error text without a structuredContent field. Legacy and invalid
+results retain their existing public content-item projection. The existing
+runtime_metadata.hook_output consumer is used only when success is true,
+following dynamic.rs:289-311 and registry.rs:1059-1088,1251-1285. MiniCode's
+separate PostToolUseFailure extension continues to consume the original string.
+No mcp_result, code_mode_result, result-format advertisement, host transport or
+generic Code Mode projection is added by this scoped change. Exact source blobs,
+complete original LICENSE/NOTICE and the observer audit are retained in
+output/takeover-20261209/chain-audit/
+dynamic-result-advertisement-observer-candidate-01/official-source/ and
+source-provenance.json; scoped ownership/runtime evidence is in
+dynamic-success-observer-fix-01/.

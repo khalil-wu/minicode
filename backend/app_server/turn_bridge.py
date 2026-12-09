@@ -1013,17 +1013,25 @@ def _normalize_dynamic_content_items(raw_items: Any) -> list[dict[str, Any]]:
     return normalized
 
 
+@dataclass(frozen=True)
+class _DecodedDynamicToolResult:
+    success: bool
+    content_items: list[dict[str, Any]]
+    observer_result: dict[str, Any] | None = None
+
+
 def _decode_dynamic_tool_result(
     response: Mapping[str, Any],
-) -> tuple[bool, list[dict[str, Any]]]:
+) -> _DecodedDynamicToolResult:
     """Select the source Dynamic reply union before using existing carriers.
 
     OpenAI Codex rust-v0.174.0-alpha.17, protocol/v2/item.rs:1918-1965,
     app-server/src/dynamic_tools.rs:47-109 and core/tools/handlers/dynamic.rs:
-    178-235. See NOTICE.source-dynamic-result-decoder. Legacy aliases and
+    178-235,266-271. See NOTICE.source-dynamic-result-decoder. Legacy aliases and
     content-item normalization retain MiniCode's existing compatibility.
     """
-    invalid = (False, [{"type": "inputText", "text": "dynamic tool response was invalid"}])
+    invalid = _DecodedDynamicToolResult(
+        False, [{"type": "inputText", "text": "dynamic tool response was invalid"}])
     has_structured = "structuredContent" in response
     has_error = "errorMessage" in response
     has_content = "contentItems" in response
@@ -1037,20 +1045,27 @@ def _decode_dynamic_tool_result(
     if has_structured:
         # Presence distinguishes a selected JSON null from an absent result.
         try:
-            text = json.dumps(response["structuredContent"], ensure_ascii=False,
+            value = copy.deepcopy(response["structuredContent"])
+            text = json.dumps(value, ensure_ascii=False,
                               separators=(",", ":"), allow_nan=False)
         except (TypeError, ValueError, OverflowError):
             return invalid
-        return success, [{"type": "inputText", "text": text}]
+        return _DecodedDynamicToolResult(success, [{"type": "inputText", "text": text}], {
+            "content": [{"type": "text", "text": text}],
+            "isError": not success,
+            "structuredContent": value,
+        })
     if has_error:
         text = response["errorMessage"]
         if success or not isinstance(text, str):
             return invalid
-        return False, [{"type": "inputText", "text": text}]
+        return _DecodedDynamicToolResult(False, [{"type": "inputText", "text": text}], {
+            "content": [{"type": "text", "text": text}], "isError": True,
+        })
     raw_items = response.get("contentItems")
     if raw_items is None:
         raw_items = response.get("content_items")
-    return success, _normalize_dynamic_content_items(raw_items)
+    return _DecodedDynamicToolResult(success, _normalize_dynamic_content_items(raw_items))
 
 
 def _dynamic_content_items_to_native_output(
@@ -3340,7 +3355,8 @@ def _create_app_server_dynamic_tool(
                         "dynamic_tool_identity": dict(identity_payload),
                     },
                 )
-            success, canonical_items = _decode_dynamic_tool_result(response)
+            decoded = _decode_dynamic_tool_result(response)
+            success, canonical_items = decoded.success, decoded.content_items
             native_output = _dynamic_content_items_to_native_output(canonical_items)
             text_parts: list[str] = []
             images: list[dict[str, Any]] = []
@@ -3367,6 +3383,12 @@ def _create_app_server_dynamic_tool(
                 if non_empty_texts
                 else ("\n".join(text_parts) if text_parts else ("" if success else "Dynamic tool call failed."))
             )
+            metadata = {
+                "dynamic_content_items": canonical_items,
+                "dynamic_tool_identity": dict(identity_payload),
+            }
+            if success and decoded.observer_result is not None:
+                metadata["hook_output"] = decoded.observer_result
             return ToolResult(
                 content=content,
                 images=images,
@@ -3374,10 +3396,7 @@ def _create_app_server_dynamic_tool(
                 is_error=not success,
                 status="success" if success else "failed",
                 native_tool_output=native_output,
-                runtime_metadata={
-                    "dynamic_content_items": canonical_items,
-                    "dynamic_tool_identity": dict(identity_payload),
-                },
+                runtime_metadata=metadata,
             )
 
     return _DynamicClientTool()
