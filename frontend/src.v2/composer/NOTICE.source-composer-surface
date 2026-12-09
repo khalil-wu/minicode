@@ -28,3 +28,12 @@ contexts and children are fixture inputs; the original app is not controlled.
 This port covers the surface material. The existing file-drop overlay,
 embedded/floating layouts, home placement and remaining composer contents
 still require their own interaction and pixel acceptance.
+
+Surface focus behavior: original module eFJR.Y is ported verbatim in control
+flow to focusComposerSurface.ts (descriptive names and React/DOM types only).
+The original Root calls this onMouseDown handler. Left-clicking noninteractive
+space focuses its ProseMirror input and prevents the browser from clearing
+focus. Input descendants, links, buttons, editable/draggable/focusable nodes,
+non-left buttons and already-prevented events retain their original behavior.
+The exact original handler ran in the component host; real MiniCode before
+the port lost focus to the body on the same padding click.

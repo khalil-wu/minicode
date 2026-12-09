@@ -39,6 +39,7 @@ import { FooterRow } from "./FooterRow";
 import { ProjectScopePicker } from "./ProjectScopePicker";
 import { QueuedMessageList } from "./QueuedMessageList";
 import { cancelQueuedMessageEdit, installQueuedEditRecovery } from "./queued-message-edit";
+import { focusComposerSurface } from "./focusComposerSurface";
 import { cancelRetainedInputEdit, completeRetainedInputEdit, discardRetainedComposerInput, installRetainedInputEditRecovery, retainFailedComposerInput, retainPendingComposerInput } from "./retainedComposerInputs";
 import {
   appendPromptHistory,
@@ -3132,6 +3133,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       <GoalBar hidden={hasPendingApproval || Boolean(planImplementation)} />
       <div
         ref={containerRef}
+        onMouseDown={focusComposerSurface}
         onDragOver={(e) => {
           if (hasPendingApproval || pendingConversationSwitchId) return;
           const kind = detectComposerDragKind(e.dataTransfer);
