@@ -88,8 +88,6 @@
     "remark-gfm": "^4.0.0",
     "remark-math": "^6.0.0",
     "rrule": "2.8.1",
-    "string-argv": "^0.3.2",
-    "strip-ansi": "^7.2.0",
     "zod": "4.6.7",
     "zustand": "^5.0.0"
   },
