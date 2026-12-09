@@ -5017,7 +5017,17 @@ class SessionAgentRunnerMixin:
                 # Override active: keep using selected_model
                 run_model = request_snapshot.selected_model
 
-            if run_available_models and run_model and run_model not in run_available_models:
+            run_runtime_model = (
+                run_model_runtime.get_model(run_provider, run_model)
+                if run_model_runtime is not None and run_provider and run_model
+                else None
+            )
+            if (
+                run_available_models
+                and run_model
+                and run_model not in run_available_models
+                and run_runtime_model is None
+            ):
                 raise RuntimeError(
                     "provider_error_type=model: "
                     f"Selected model '{run_provider}/{run_model}' is unavailable "
@@ -5065,11 +5075,7 @@ class SessionAgentRunnerMixin:
             if has_explicit_service_tier or effective_service_tier is not None:
                 from backend.llm.model_request_policy import resolve_model_request_policy
 
-                tier_definition = (
-                    run_model_runtime.get_model(run_provider, run_model)
-                    if run_model_runtime is not None and run_provider and run_model
-                    else None
-                )
+                tier_definition = run_runtime_model
                 run_config = replace(
                     run_config,
                     model_request_policy=resolve_model_request_policy(
@@ -5094,11 +5100,7 @@ class SessionAgentRunnerMixin:
                 elif getattr(run_llm, "current_service_tier", lambda: None)() not in {None, "", "default"}:
                     from backend.llm.model_request_policy import resolve_model_request_policy
 
-                    tier_definition = (
-                        run_model_runtime.get_model(run_provider, run_model)
-                        if run_model_runtime is not None and run_provider and run_model
-                        else None
-                    )
+                    tier_definition = run_runtime_model
                     reset_policy = resolve_model_request_policy(
                         run_config,
                         model=run_model,
@@ -5108,11 +5110,6 @@ class SessionAgentRunnerMixin:
                     run_config = replace(run_config, model_request_policy=reset_policy)
                     run_llm.apply_model_request_policy(reset_policy)
             run_context.active_final_output_json_schema = run_config.model_request_policy.final_output_json_schema if run_config.model_request_policy is not None else None
-            run_runtime_model = (
-                run_model_runtime.get_model(run_provider, run_model)
-                if run_model_runtime is not None and run_provider and run_model
-                else None
-            )
             run_thinking_levels = model_thinking_levels(run_runtime_model, run_llm)
             requested_run_thinking = str(
                 getattr(getattr(run_config, "llm", None), "reasoning_effort", "")

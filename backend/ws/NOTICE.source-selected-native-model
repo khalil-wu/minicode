@@ -1,0 +1,33 @@
+Selected native model handling follows the original OpenAI Codex source at
+revision 37103d7f01e82162472c6fba7b4088d5a1303321. Original source declarations
+and licenses are retained in the local reference tree; the upstream source is
+https://github.com/openai/codex.
+
+codex-rs/app-server-protocol/src/protocol/v2/thread.rs defines explicit model
+selection and allow_provider_model_fallback with its false serde default.
+core/src/session/mod.rs::resolve_startup_model obtains the selected model from
+ModelsManager, rejects an empty slug and then consumes get_model_info without
+rejecting an explicit model solely because it is absent from the visible list.
+
+models-manager/src/manager.rs::ModelsManager::get_default_model preserves an
+explicit model. StaticModelsManager changes an unknown explicit selection only
+when provider fallback is requested. OpenAiModelsManager::get_model_info uses
+the default catalog's prefix/namespace matching or an explicit provider's exact
+metadata match, then calls the existing construct_model_info for a Synthetic
+unknown model. model_info.rs::model_info_from_slug defines that source metadata.
+
+backend/ws/agent_runner.py reuses MiniCode's existing ModelRuntime.get_model
+result before visible-catalog membership validation, retaining its current
+native-owner and provider-config/extension override boundaries. The same
+definition supplies request policy, thinking and ModelExecutionSnapshot.
+No new provider roster, adapter, or synthetic metadata fallback is introduced.
+
+test_source_selected_native_slug_ws.py exercises the production dispatcher and
+recording WebSocket transport, existing lifecycle/extension registry, actual
+local HTTP/SSE adapter, REST transcript and cold repository reopening. This
+does not assert browser/TCP WebSocket or remote provider acceptance, complete
+Codex Session/auth parity, or equality of extra/nullable metadata JSON fields.
+The rejection controls retain empty selection, provider deletion, real
+registered API-key/OAuth callback failures and the original base-provider
+model-filter capability. Extension filter_models is not promoted to a native
+filter; this follows the existing ModelRuntime consumer and regression fixture.
