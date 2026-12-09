@@ -133,6 +133,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true }: { works
   const conversationId = useAppStore(state => state.conversationId);
   const requestSessionId = useAppStore(() => workspaceRequestOwner()?.session_id ?? "");
   const pendingConversationSwitchId = useAppStore(state => state.pendingConversationSwitchId);
+  const composerDraftsReady = useAppStore(state => state.composerDraftsReady);
   const editorTabs = useAppStore(state => state.editorTabs);
   const opening = useRef(new Set<EditorOpenRequest>());
   const requestRoots = useRef(new WeakMap<EditorOpenRequest, string>());
@@ -141,7 +142,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true }: { works
   const [queueRevision, setQueueRevision] = useState(0);
 
   useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  useLayoutEffect(() => { ownerEpoch.current += 1; }, [workspaceRoot, visible, conversationId, requestSessionId, pendingConversationSwitchId, serverPid]);
+  useLayoutEffect(() => { ownerEpoch.current += 1; }, [workspaceRoot, visible, conversationId, requestSessionId, pendingConversationSwitchId, composerDraftsReady, serverPid]);
   useLayoutEffect(() => {
     for (const request of requests) if (!requestRoots.current.has(request)) requestRoots.current.set(request, workspaceRoot);
   }, [requests, workspaceRoot]);
@@ -172,7 +173,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true }: { works
       setError(cause instanceof Error ? cause.message : String(cause));
     };
     const resize = () => {
-      if (cancelled || !visible || !api) return;
+      if (cancelled || !visible || !composerDraftsReady || pendingConversationSwitchId || !api) return;
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => { void api.resize(bounds()).catch(failed); });
     };
@@ -186,7 +187,8 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true }: { works
     });
     setError("");
     errorOrigin.current = null;
-    if (!visible) {
+    if (!visible || !composerDraftsReady || pendingConversationSwitchId) {
+      setPresentation("starting");
       void api?.hide().catch(failed);
     } else if (!runtime()?.vscodeWorkbench?.available || !api) {
       setPresentation("unavailable");
@@ -195,7 +197,8 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true }: { works
       setPresentation("starting");
       void (async () => {
         const state = await controls?.getState();
-        if (cancelled || useAppStore.getState().pendingConversationSwitchId) return;
+        if (cancelled || !useAppStore.getState().composerDraftsReady || useAppStore.getState().appMode !== "code"
+          || useAppStore.getState().pendingConversationSwitchId) return;
         zoom = state && Number.isFinite(state.zoomFactor) && state.zoomFactor > 0 ? state.zoomFactor : 1;
         const owner = useAppStore.getState();
         if (owner.workingDirectory === workspaceRoot && owner.editorTabs.length) {
@@ -205,9 +208,11 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true }: { works
         catch { throw new Error(locale === "en-US" ? "Unable to preserve the current editor drafts." : "无法保全当前编辑器草稿。"); }
         if (cancelled) return;
         const prepared = await reserveSourceDrafts(workspaceRoot, () => !cancelled && useAppStore.getState().workingDirectory === workspaceRoot
-          && useAppStore.getState().conversationId === conversationId && !useAppStore.getState().pendingConversationSwitchId);
+          && useAppStore.getState().conversationId === conversationId && useAppStore.getState().composerDraftsReady
+          && useAppStore.getState().appMode === "code" && !useAppStore.getState().pendingConversationSwitchId);
         if (cancelled || workspaceRoot && useAppStore.getState().workingDirectory !== workspaceRoot || useAppStore.getState().conversationId !== conversationId
           || useAppStore.getState().pendingConversationSwitchId
+          || !useAppStore.getState().composerDraftsReady || useAppStore.getState().appMode !== "code"
           || (workspaceRequestOwner()?.session_id ?? "") !== requestSessionId) return;
         // URL admission contains metadata only. Body delivery uses the existing
         // main host -> web.factory -> original CommandsRegistry service path.
@@ -282,7 +287,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true }: { works
       // The main-process owner alone disposes them when its window closes.
       void api?.hide().catch(() => {});
     };
-  }, [workspaceRoot, visible, revision, retry, locale, conversationId, requestSessionId, pendingConversationSwitchId]);
+  }, [workspaceRoot, visible, revision, retry, locale, conversationId, requestSessionId, pendingConversationSwitchId, composerDraftsReady]);
 
   useEffect(() => {
     const api = desktop()?.vscodeWorkbench;

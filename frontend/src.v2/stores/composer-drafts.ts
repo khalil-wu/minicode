@@ -1,4 +1,4 @@
-import type { AgentMode, AppStore, ChatMessage, ComposerAttachment, ComposerQuote, ComposerSlice, ConversationDraftContext, SkillContextRef } from "./types";
+import type { AgentMode, AppMode, AppStore, ChatMessage, ComposerAttachment, ComposerQuote, ComposerSlice, ConversationDraftContext, SkillContextRef } from "./types";
 import { normalizeWorkspaceRoot } from "../lib/workspace-path";
 import { draftWindowOwnerId } from "./draft-window-owner";
 import { committed, result } from "./indexedDB";
@@ -107,9 +107,9 @@ type AttachmentRecord = Omit<ComposerAttachment, "localFile"> & { localFileId?: 
 type StoredComposerDraft = Omit<ComposerDraft, "attachments" | "queuedEdit" | "retainedInputEdit"> & { attachments: AttachmentRecord[];
   queuedEdit?: Omit<QueuedMessageEdit, "backup"> & { backup: StoredComposerDraft };
   retainedInputEdit?: Omit<RetainedInputEdit, "backup"> & { backup: StoredComposerDraft } };
-type StoredDraft = { key: string; windowOwnerId: string; owner: DraftOwner; draft: StoredComposerDraft; retainedInput?: Pick<RetainedComposerInput, "message" | "comments" | "sourceInputId" | "unconfirmed">; draftContext?: ConversationDraftContext; side?: Pick<AppStore["sideChats"][string], "inheritedContext" | "parentConversationId" | "selectedContext" | "contextRefs" | "model" | "permissionMode" | "hasHistory"> };
+type StoredDraft = { key: string; windowOwnerId: string; owner: DraftOwner; draft: StoredComposerDraft; appMode?: AppMode; retainedInput?: Pick<RetainedComposerInput, "message" | "comments" | "sourceInputId" | "unconfirmed">; draftContext?: ConversationDraftContext; side?: Pick<AppStore["sideChats"][string], "inheritedContext" | "parentConversationId" | "selectedContext" | "contextRefs" | "model" | "permissionMode" | "hasHistory"> };
 type RecoveredDraft = Omit<StoredDraft, "draft"> & { draft: ComposerDraft };
-type DraftSource = { draft: ComposerDraft; side?: StoredDraft["side"]; context?: ConversationDraftContext; workspaceRoot: string; retainedInput?: RetainedComposerInput };
+type DraftSource = { draft: ComposerDraft; appMode?: AppMode; side?: StoredDraft["side"]; context?: ConversationDraftContext; workspaceRoot: string; retainedInput?: RetainedComposerInput };
 type DraftSnapshot = { records: Map<string, StoredDraft>; files: Map<string, File>; sources: Map<string, DraftSource>; revision: number };
 type FileRecord = { id: string; file: Blob; name: string; lastModified: number };
 type StorageStatus = { pending: boolean; revision: number; error: string | null };
@@ -128,6 +128,16 @@ const storedFileReferences = new Set<string>();
 const deletions = new Map<string, { promise?: Promise<void>; error?: unknown }>();
 const deletedConversationOwners = new Set<string>();
 export const isComposerConversationDeleted = (id: string): boolean => deletedConversationOwners.has(id);
+
+const validAppMode = (value: unknown): AppMode | undefined =>
+  value === "cowork" || value === "code" || value === "chat" ? value : undefined;
+/** Mode is owner metadata, never authored input or a queued-input backup. */
+export const recoveredComposerAppMode = (record: Pick<StoredDraft, "owner" | "appMode" | "draftContext">): AppMode | undefined => {
+  const context = record.draftContext;
+  const matchingContext = record.owner.kind === "draft" ? context?.id === record.owner.id
+    : record.owner.kind === "conversation" && context?.conversationId === record.owner.id;
+  return validAppMode(matchingContext ? context?.appMode : undefined) ?? validAppMode(record.appMode);
+};
 
 const storedAttachmentRecords = (draft: StoredComposerDraft): AttachmentRecord[] => [
   ...draft.attachments, ...(draft.queuedEdit ? storedAttachmentRecords(draft.queuedEdit.backup) : []),
@@ -187,7 +197,7 @@ export async function loadComposerDrafts(): Promise<RecoveredDraft[]> {
   })()]);
   const files = new Map(fileRecords.filter((record): record is FileRecord => Boolean(record)).map(record => [record.id, record]));
   files.forEach(record => storedFiles.add(record.id));
-  records.forEach(record => storedKeys.add(record.key));
+  records.forEach(record => { storedKeys.add(record.key); storedRecords.set(record.key, record); });
   records.forEach(record => storedAttachmentRecords(record.draft).forEach(attachment => {
     if (attachment.localFileId) storedFileReferences.add(attachment.localFileId);
   }));
@@ -209,22 +219,28 @@ export async function loadComposerDrafts(): Promise<RecoveredDraft[]> {
     .map(record => ({ ...record, draft: restore(record.draft) }));
 }
 
-export function collectComposerDrafts(state: AppStore, revision: number): DraftSnapshot {
+export function collectComposerDrafts(state: AppStore, revision: number,
+  restoringMode?: { conversationId: string | null; draftId: string | null; appMode: AppMode }): DraftSnapshot {
   const records = new Map<string, StoredDraft>();
   const files = new Map<string, File>();
   const sources = new Map<string, DraftSource>();
   const workspaces = new Map(state.conversations.map(conversation => [conversation.id, conversation.workspaceRoot || ""]));
-  const add = (owner: DraftOwner, draft: ComposerDraft, side?: StoredDraft["side"], draftContext?: ConversationDraftContext, retainedInput?: RetainedComposerInput) => {
+  const add = (owner: DraftOwner, draft: ComposerDraft, side?: StoredDraft["side"], draftContext?: ConversationDraftContext, retainedInput?: RetainedComposerInput, liveAppMode?: AppMode) => {
     const key = retainedInput ? JSON.stringify([composerWindowOwnerId(), "retained-input", retainedInput.message.id]) : draftKey(owner);
+    const previousRecord = collectedSnapshot?.records.get(key) ?? storedRecords.get(key);
+    const appMode = retainedInput || owner.kind === "side" ? undefined
+      : validAppMode(liveAppMode) ?? recoveredComposerAppMode({ owner, draftContext })
+        ?? (previousRecord ? recoveredComposerAppMode(previousRecord) : undefined);
     records.delete(key);
     sources.delete(key);
-    if (!retainedInput && !draftContext && !hasComposerDraft(draft) && !(side?.selectedContext || side?.contextRefs?.length || side?.hasHistory)) return;
-    const source = { draft: composerDraftOf(draft), side, context: draftContext, workspaceRoot: owner.workspaceRoot, retainedInput };
+    if (!retainedInput && !draftContext && !hasComposerDraft(draft) && appMode !== "code" && appMode !== "chat"
+      && !(side?.selectedContext || side?.contextRefs?.length || side?.hasHistory)) return;
+    const source = { draft: composerDraftOf(draft), appMode, side, context: draftContext, workspaceRoot: owner.workspaceRoot, retainedInput };
     sources.set(key, source);
     const previous = collectedSnapshot?.sources.get(key);
     // Store updates preserve immutable draft fields. Reuse their serialized
     // records so typing in one chat does not clone/write every dormant draft.
-    if (previous && previous.retainedInput === retainedInput && previous.context === draftContext && previous.workspaceRoot === owner.workspaceRoot
+    if (previous && previous.retainedInput === retainedInput && previous.context === draftContext && previous.appMode === appMode && previous.workspaceRoot === owner.workspaceRoot
       && sameDraft(previous.draft, source.draft) && sameSideDraft(previous.side, side)) {
       const record = collectedSnapshot!.records.get(key)!;
       records.set(key, record);
@@ -244,9 +260,10 @@ export function collectComposerDrafts(state: AppStore, revision: number): DraftS
       }),
     });
     records.set(key, { key, windowOwnerId: composerWindowOwnerId(), owner, side,
+      ...(appMode ? { appMode } : {}),
       ...(retainedInput ? { retainedInput: { comments: retainedInput.comments, sourceInputId: retainedInput.sourceInputId, unconfirmed: retainedInput.unconfirmed, message: { ...retainedInput.message,
         attachmentRefs: retainedInput.message.attachmentRefs?.map(ref => ({ ...ref, dataUrl: ref.dataUrl?.startsWith("blob:") ? undefined : ref.dataUrl })) } } } : {}),
-      draftContext: draftContext ? { ...draftContext, pendingUserMessage: undefined } : undefined,
+      draftContext: draftContext ? { ...draftContext, ...(appMode ? { appMode } : {}), pendingUserMessage: undefined } : undefined,
       draft: serialize(draft) });
   };
   for (const [id, draft] of Object.entries(state.workspaceComposerDrafts)) {
@@ -262,11 +279,18 @@ export function collectComposerDrafts(state: AppStore, revision: number): DraftS
     }, { inheritedContext: thread.inheritedContext, parentConversationId: thread.parentConversationId, selectedContext: thread.selectedContext, contextRefs: thread.contextRefs,
       model: thread.model, permissionMode: thread.permissionMode, hasHistory });
   }
-  const context = state.activeConversationDraftId ? state.conversationDrafts[state.activeConversationDraftId] : undefined;
+  const context = state.activeConversationDraftId ? state.conversationDrafts[state.activeConversationDraftId]
+    : state.conversationId ? Object.values(state.conversationDrafts).find(draft => draft.adopted && draft.conversationId === state.conversationId) : undefined;
   const boundOwner = context?.adopted ? context.conversationId : state.conversationId;
+  // The adopted-draft recovery command temporarily selects cowork before
+  // its authoritative event arrives. Do not commit that causal placeholder
+  // over the same record's still-pending recovered mode.
+  const activeMode = restoringMode && (restoringMode.conversationId
+    ? restoringMode.conversationId === boundOwner
+    : restoringMode.draftId === context?.id) ? restoringMode.appMode : state.appMode;
   add(boundOwner ? { kind: "conversation", id: boundOwner, workspaceRoot: state.workingDirectory }
     : context ? { kind: "draft", id: context.id, workspaceRoot: context.workspaceRoot }
-    : { kind: "workspace", id: composerWorkspaceKey(state.workingDirectory), workspaceRoot: state.workingDirectory }, state, undefined, context);
+    : { kind: "workspace", id: composerWorkspaceKey(state.workingDirectory), workspaceRoot: state.workingDirectory }, state, undefined, context, undefined, activeMode);
   for (const input of Object.values(state.retainedComposerInputs)) {
     add(input.owner, input.draft, undefined, input.owner.kind === "draft" ? state.conversationDrafts[input.owner.id] : undefined, input);
   }
@@ -282,14 +306,14 @@ const sameDraftMap = (left: Record<string, ComposerDraft>, right: Record<string,
   Object.keys(left).length === Object.keys(right).length && Object.keys(left).every(key => right[key] && sameDraft(left[key], right[key]))
 );
 export const selectComposerDraftInputs = (state: AppStore) => ({
-  ready: state.composerDraftsReady, conversationId: state.conversationId, workspace: state.workingDirectory,
+  ready: state.composerDraftsReady, appMode: state.appMode, conversationId: state.conversationId, workspace: state.workingDirectory,
   activeDraftId: state.activeConversationDraftId, draftContexts: state.conversationDrafts,
   retainedInputs: state.retainedComposerInputs,
   main: composerDraftOf(state), projects: state.workspaceComposerDrafts,
   workbenches: state.conversationWorkbenchStates, sideChats: state.sideChats,
 });
 export const composerDraftInputsEqual = (left: ReturnType<typeof selectComposerDraftInputs>, right: ReturnType<typeof selectComposerDraftInputs>) => (
-  left.ready === right.ready && left.conversationId === right.conversationId && left.workspace === right.workspace
+  left.ready === right.ready && left.appMode === right.appMode && left.conversationId === right.conversationId && left.workspace === right.workspace
   && left.activeDraftId === right.activeDraftId && left.draftContexts === right.draftContexts
   && left.retainedInputs === right.retainedInputs
   && sameDraft(left.main, right.main) && sameDraftMap(left.projects, right.projects) && sameDraftMap(left.workbenches, right.workbenches)

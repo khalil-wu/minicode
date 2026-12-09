@@ -1,5 +1,5 @@
 import { useI18n, type Translate } from "../i18n";
-import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { RefreshCw, X } from "../lib/icons";
 import { getWebSocket } from "../hooks/useWebSocket";
@@ -17,7 +17,7 @@ import { isCompactWorkbenchViewport, LEFT_SIDEBAR_RAIL_MIN_WIDTH } from "../stor
 import { effectiveLeftSidebarWidth } from "./useLeftSidebarResize";
 import { SafeBoundary } from "./ChunkErrorBoundary";
 import { ChatErrorFallback } from "../components/ChatErrorFallback";
-import { isDesktop, runtime } from "../desktop/runtime";
+import { desktop, isDesktop, runtime } from "../desktop/runtime";
 import { isMacDesktop } from "../desktop/platform";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
@@ -347,6 +347,12 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
   }, []);
   const codePrimaryChatOpen = appMode === "code" && !rightPanelOpen && codeChatVisibility.visible;
   const codeWorkbenchPage = isCodeWorkbenchPage({ appMode, settingsOpen, projectsOpen, skillsMarketplaceOpen }, automationsOpen);
+  useLayoutEffect(() => {
+    // Reloading directly into MiniCode has no prior Code component cleanup.
+    // Use the existing native visibility owner; NativeVSCodeWorkbench remains
+    // the sole renderer path which shows/starts the original source.
+    if (!codeWorkbenchPage) void desktop()?.vscodeWorkbench?.hide().catch(() => {});
+  }, [codeWorkbenchPage]);
   const { preferences: desktopPreferences } = useDesktopPreferences();
   const showBottomPanel = useAppStore((s) => s.showBottomPanel);
   useEffect(() => {

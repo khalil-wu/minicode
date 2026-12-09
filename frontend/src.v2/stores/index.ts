@@ -1,10 +1,11 @@
 import { create } from "zustand";
 import { subscribeWithSelector } from "zustand/middleware";
-import type { AppStore } from "./types";
+import type { AppMode, AppStore } from "./types";
 import { changedTranscriptOwner, conversationTranscriptMembership } from "./conversation-transcript-cache";
 import { activeDraftStorageKey, conversationDraftTargetKey, draftSelectionView, newConversationDraftContext } from "./conversation-drafts";
 
-import { createUISlice } from "./ui-slice";
+import { createUISlice, currentAppModeActionRevision } from "./ui-slice";
+import { foregroundNavigationIntent } from "../protocol/command-projection";
 import { createWorkspaceSlice } from "./workspace-slice";
 import { createChatSlice, cleanupEvictedConversationMaps, stripInactiveTranscriptBase64Images } from "./chat-slice";
 import { createComposerSlice } from "./composer-slice";
@@ -31,6 +32,7 @@ import {
   loadComposerDrafts, collectComposerDrafts, scheduleComposerDraftPersist, watchComposerDraftStorage,
   selectComposerDraftInputs, composerDraftInputsEqual, composerWorkspaceKey,
   hasComposerDraft, hasPendingComposerDrafts, flushComposerDrafts, composerDraftOf,
+  recoveredComposerAppMode,
 } from "./composer-drafts";
 
 export const useAppStore = create<AppStore>()(
@@ -72,7 +74,51 @@ watchComposerDraftStorage(status => {
   ));
   if (status.error) pushToast(`无法保存输入草稿：${status.error}。请保留窗口和未发送内容。`, "error");
 });
+let modeChangeRevision = 0;
+useAppStore.subscribe(state => state.appMode, appMode => {
+  modeChangeRevision += 1;
+  // Existing file/search/workspace actions can write appMode directly.
+  // Keep a real selected context in step without manufacturing one.
+  const state = useAppStore.getState();
+  const context = state.activeConversationDraftId ? state.conversationDrafts[state.activeConversationDraftId]
+    : state.conversationId ? Object.values(state.conversationDrafts).find(draft => draft.adopted && draft.conversationId === state.conversationId) : undefined;
+  if (context && context.appMode !== appMode) useAppStore.setState({
+    conversationDrafts: { ...state.conversationDrafts, [context.id]: { ...context, appMode } },
+  });
+});
+const modeRecoveryReceipt = () => ({ action: currentAppModeActionRevision(), mode: modeChangeRevision,
+  navigation: foregroundNavigationIntent() });
+let recoveryModeReceipt = modeRecoveryReceipt();
+const recoveryModeUnchanged = () => {
+  const current = modeRecoveryReceipt();
+  return current.action === recoveryModeReceipt.action && current.mode === recoveryModeReceipt.mode
+    && current.navigation === recoveryModeReceipt.navigation;
+};
+let runningRecoveryModeAction = false;
+let tryRestoreComposerAppMode = () => {};
+let pendingComposerAppMode: { conversationId: string | null; draftId: string | null; appMode: AppMode } | undefined;
+const requestRecoveredConversationSwitch = (id: string) => {
+  const unchanged = recoveryModeUnchanged();
+  // This existing adopted-draft recovery action itself selects cowork and
+  // creates a foreground receipt. It belongs to the same recovery, not a
+  // later human selection. A pre-existing later intent is never rebaselined.
+  runningRecoveryModeAction = true;
+  try { useAppStore.getState().requestConversationSwitch(id); }
+  finally {
+    runningRecoveryModeAction = false;
+    if (unchanged) recoveryModeReceipt = modeRecoveryReceipt();
+  }
+  tryRestoreComposerAppMode();
+};
 const composerRecovery = loadComposerDrafts().then(records => {
+  const conversationModes = new Map<string, AppMode>();
+  const draftModes = new Map<string, AppMode>();
+  for (const record of records) {
+    const mode = recoveredComposerAppMode(record);
+    if (!mode || record.retainedInput) continue;
+    if (record.owner.kind === "conversation") conversationModes.set(record.owner.id, mode);
+    else if (record.owner.kind === "draft") draftModes.set(record.owner.id, mode);
+  }
   const legacyCommentMigrations: { root: string; draftId: string }[] = [];
   useAppStore.setState(state => {
     const workspaceComposerDrafts = { ...state.workspaceComposerDrafts };
@@ -90,14 +136,18 @@ const composerRecovery = loadComposerDrafts().then(records => {
       }
       if (record.owner.kind === "draft") {
         const context = conversationDrafts[record.owner.id]
-          ?? { ...record.draftContext!, materializing: false, selectionLoading: true, preferencesLoading: false };
+          ?? { ...record.draftContext!, appMode: recoveredComposerAppMode(record) ?? "cowork",
+            materializing: false, selectionLoading: true, preferencesLoading: false };
         conversationDrafts[context.id] = context;
         const body = state.workspaceComposerDrafts[record.owner.id] ?? record.draft;
         workspaceComposerDrafts[context.id] = { ...body, attachments: body.attachments.map(item => ({ ...item, draftId: context.id })) };
         const key = conversationDraftTargetKey(context.workspaceRoot, context.sidebarSectionId);
         if (!homeConversationDraftIds[key] || state.activeConversationDraftId === context.id) homeConversationDraftIds[key] = context.id;
       } else if (record.owner.kind === "workspace") {
-        const context = newConversationDraftContext(state, record.owner.workspaceRoot, Boolean(record.owner.workspaceRoot));
+        const mode = recoveredComposerAppMode(record);
+        const context = newConversationDraftContext(state, record.owner.workspaceRoot, Boolean(record.owner.workspaceRoot),
+          { appMode: mode ?? "cowork" });
+        if (mode) draftModes.set(context.id, mode);
         legacyCommentMigrations.push({ root: context.workspaceRoot, draftId: context.id });
         conversationDrafts[context.id] = context;
         const body = state.workspaceComposerDrafts[record.owner.id] ?? record.draft;
@@ -110,7 +160,8 @@ const composerRecovery = loadComposerDrafts().then(records => {
           ...emptyConversationWorkbenchState(), ...conversationWorkbenchStates[record.owner.id], ...record.draft,
         };
         if (record.draftContext) conversationDrafts[record.draftContext.id] = {
-          ...record.draftContext, materializing: false, selectionLoading: false, preferencesLoading: false,
+          ...record.draftContext, appMode: recoveredComposerAppMode(record) ?? "cowork",
+          materializing: false, selectionLoading: false, preferencesLoading: false,
         };
       }
       else sideChats[record.owner.id] = {
@@ -158,18 +209,53 @@ const composerRecovery = loadComposerDrafts().then(records => {
   reconcileRecoveredInputOutcomes();
   for (const migration of legacyCommentMigrations) transferDiffComments(getDiffCommentScope(null, migration.root), getDiffCommentScope(migration.draftId, migration.root));
   const recovered = useAppStore.getState();
+  const navigation = window.__MINICODE_RUNTIME__?.initialNavigation;
+  const activeContext = recovered.activeConversationDraftId ? recovered.conversationDrafts[recovered.activeConversationDraftId] : undefined;
+  const targetConversationId = navigation?.conversationId || recovered.pendingConversationSwitchId || recovered.conversationId
+    || (activeContext?.adopted ? activeContext.conversationId : null)
+    || (!activeContext && navigation?.restoreLastConversation !== false ? readLS(LS.conversation.activeId) : null);
+  const mode = targetConversationId ? conversationModes.get(targetConversationId)
+    : recovered.activeConversationDraftId ? draftModes.get(recovered.activeConversationDraftId) : undefined;
+  if (mode && recoveryModeUnchanged()) {
+    const targetDraftId = targetConversationId ? null : recovered.activeConversationDraftId;
+    pendingComposerAppMode = { conversationId: targetConversationId || null, draftId: targetDraftId, appMode: mode };
+    let stop = () => {};
+    tryRestoreComposerAppMode = () => {
+      if (runningRecoveryModeAction) return;
+      const current = useAppStore.getState();
+      const selectedContext = current.activeConversationDraftId ? current.conversationDrafts[current.activeConversationDraftId] : undefined;
+      if (!recoveryModeUnchanged() || current.pendingConversationCreateId
+        || (current.pendingConversationSwitchId && current.pendingConversationSwitchId !== targetConversationId)
+        || (targetConversationId && current.activeConversationDraftId && selectedContext?.conversationId !== targetConversationId)
+        || (!targetConversationId && (current.conversationId || current.activeConversationDraftId !== targetDraftId))) {
+        stop();
+        pendingComposerAppMode = undefined;
+        tryRestoreComposerAppMode = () => {};
+        return;
+      }
+      // The existing session/conversation event remains the owner authority.
+      // Stored workspace metadata cannot activate a task or start VS Code.
+      if (current.pendingConversationSwitchId || (targetConversationId
+        && (current.conversationId !== targetConversationId || current.activeConversationDraftId))) return;
+      stop();
+      pendingComposerAppMode = undefined;
+      tryRestoreComposerAppMode = () => {};
+      current.setAppMode(mode);
+    };
+    stop = useAppStore.subscribe(() => tryRestoreComposerAppMode());
+  }
   if (recovered.activeConversationDraftId) {
     writeLS(activeDraftStorageKey(), recovered.activeConversationDraftId);
     const recoveredId = recovered.activeConversationDraftId;
     const context = recovered.conversationDrafts[recoveredId];
     if (context.adopted && context.conversationId) {
-      if (recovered.isConnected) recovered.requestConversationSwitch(context.conversationId);
+      if (recovered.isConnected) requestRecoveredConversationSwitch(context.conversationId);
       else {
         const stop = useAppStore.subscribe(state => {
           if (state.activeConversationDraftId !== recoveredId) { stop(); return; }
           if (!state.isConnected) return;
           stop();
-          state.requestConversationSwitch(context.conversationId!);
+          requestRecoveredConversationSwitch(context.conversationId!);
         });
       }
     } else if (recovered.isConnected) {
@@ -183,6 +269,7 @@ const composerRecovery = loadComposerDrafts().then(records => {
       });
     }
   }
+  tryRestoreComposerAppMode();
 }).catch(error => {
   const message = error instanceof Error ? error.message : String(error);
   useAppStore.setState({ composerDraftStorageError: message });
@@ -196,7 +283,12 @@ export const waitComposerDraftRecovery = () => composerRecovery;
 useAppStore.subscribe(selectComposerDraftInputs, () => {
   if (!useAppStore.getState().composerDraftsReady) return;
   // Collect at write time so a typing burst persists its latest draft once.
-  scheduleComposerDraftPersist(() => collectComposerDrafts(useAppStore.getState(), ++composerSnapshotRevision));
+  scheduleComposerDraftPersist(() => {
+    // A same-value action may have no state notification. Recheck its action
+    // receipt before preserving a pending mode in this existing write.
+    tryRestoreComposerAppMode();
+    return collectComposerDrafts(useAppStore.getState(), ++composerSnapshotRevision, pendingComposerAppMode);
+  });
 }, { equalityFn: composerDraftInputsEqual });
 
 useAppStore.subscribe(

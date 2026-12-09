@@ -9,7 +9,7 @@ import { createHash, webcrypto } from "node:crypto";
 const fixture = vi.hoisted(() => ({
   available: true,
   zoom: 1,
-  state: { appMode: "code", conversationId: "owned-conversation", pendingConversationSwitchId: null as string | null, workingDirectory: "/workspace", editorOpenRequests: [] as EditorOpenRequest[],
+  state: { appMode: "code", composerDraftsReady: true, conversationId: "owned-conversation", pendingConversationSwitchId: null as string | null, workingDirectory: "/workspace", editorOpenRequests: [] as EditorOpenRequest[],
     activeEditorOpenRequestId: null as string | null, consumeEditorOpenRequest: vi.fn(),
     editorTabs: [{ id: "dirty", path: "draft.ts", content: "unsaved source" }], activeTabPath: "draft.ts", activeEditorPath: "draft.ts" },
   show: vi.fn(), hide: vi.fn(), resize: vi.fn(), openFile: vi.fn(), getState: vi.fn(), persist: vi.fn(), flush: vi.fn(), openFolder: vi.fn(),
@@ -40,7 +40,7 @@ beforeEach(() => {
   fixture.available = true; fixture.zoom = 1;
   fixture.drafts.clear(); fixture.receipts = {};
   fixture.state.workingDirectory = "/workspace"; fixture.state.conversationId = "owned-conversation";
-  fixture.state.pendingConversationSwitchId = null;
+  fixture.state.pendingConversationSwitchId = null; fixture.state.composerDraftsReady = true;
   fixture.state.editorTabs = [{ id: "dirty", path: "draft.ts", content: "unsaved source" }];
   fixture.state.editorOpenRequests = []; fixture.state.activeEditorOpenRequestId = null;
   fixture.state.consumeEditorOpenRequest.mockImplementation((id: string) => { fixture.state.editorOpenRequests = fixture.state.editorOpenRequests.filter(request => request.id !== id); });
@@ -376,6 +376,22 @@ describe("complete source workbench presentation", () => {
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Original file owner rejected"));
     expect(fixture.state.consumeEditorOpenRequest).not.toHaveBeenCalled();
     expect(fixture.state.editorOpenRequests).toEqual([request]);
+  });
+
+  it("hides the retained source while composer recovery is unknown and admits it only after the same recovery is ready", async () => {
+    fixture.state.composerDraftsReady = false;
+    const view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await act(async () => {});
+    expect(fixture.hide).toHaveBeenCalled();
+    expect(fixture.show).not.toHaveBeenCalled();
+    expect(fixture.persist).not.toHaveBeenCalled();
+    expect(fixture.flush).not.toHaveBeenCalled();
+    expect(fixture.reserve).not.toHaveBeenCalled();
+    expect(fixture.state.editorTabs[0].content).toBe("unsaved source");
+    fixture.state.composerDraftsReady = true;
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.show).toHaveBeenCalledOnce());
+    expect(fixture.state.editorTabs[0].content).toBe("unsaved source");
   });
 
   it("shows the original empty-window Welcome without requiring or granting a folder", async () => {

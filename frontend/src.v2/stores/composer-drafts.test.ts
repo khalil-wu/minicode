@@ -243,4 +243,114 @@ describe("durable owned composer drafts", () => {
     await storage.flushComposerDrafts();
     expect(await storage.loadComposerDrafts()).toEqual([]);
   });
+
+
+  it("keeps an empty direct conversation owner's Code mode in the existing database without inventing a context or authored input", async () => {
+    const first = await renderer("direct-mode-window");
+    const direct = state({ appMode: "code", conversationId: "direct-owner", workingDirectory: "", composerDraftsReady: true });
+    expect(first.hasComposerDraft(direct)).toBe(false);
+    expect(first.composerDraftOf(direct)).not.toHaveProperty("appMode");
+    await save(first, direct);
+    await first.resetComposerDraftStorageForTests(true);
+    const cold = await renderer("direct-mode-window");
+    const records = await cold.loadComposerDrafts();
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ windowOwnerId: "direct-mode-window", owner: { kind: "conversation", id: "direct-owner", workspaceRoot: "" }, appMode: "code" });
+    expect(records[0].draftContext).toBeUndefined();
+    expect(cold.hasComposerDraft(records[0].draft)).toBe(false);
+    expect(cold.recoveredComposerAppMode(records[0])).toBe("code");
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("minicode-composer-drafts", 1);
+      request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
+    });
+    expect(db.version).toBe(1);
+    expect(Array.from(db.objectStoreNames)).toEqual(["deletedConversations", "drafts", "files"]);
+    db.close();
+  });
+
+  it("an explicit empty Code to cowork selection removes its mode-only row despite a dormant copy", async () => {
+    const storage = await renderer("empty-mode-window");
+    const code = state({ appMode: "code", conversationId: "direct-owner" });
+    await save(storage, code);
+    await save(storage, state({ appMode: "cowork", conversationId: "direct-owner",
+      conversationWorkbenchStates: { "direct-owner": storage.emptyComposerDraft() as never } }), 2);
+    await storage.resetComposerDraftStorageForTests(true);
+    expect(await storage.loadComposerDrafts()).toEqual([]);
+  });
+
+  it("captures current mode into the real context and prefers that context over conflicting fallback metadata", async () => {
+    const storage = await renderer("context-mode-window");
+    const context = { id: "real-draft", appMode: "cowork", workspaceRoot: "C:/draft-project", adopted: true, conversationId: "real-owner" };
+    await save(storage, state({ appMode: "code", conversationId: "real-owner", conversationDrafts: { "real-draft": context as never } }));
+    const record = (await storage.loadComposerDrafts())[0];
+    expect(record.owner).toMatchObject({ kind: "conversation", id: "real-owner" });
+    expect(record.draftContext).toMatchObject({ id: "real-draft", appMode: "code", conversationId: "real-owner" });
+    expect(storage.recoveredComposerAppMode({ ...record, appMode: "cowork" })).toBe("code");
+    expect(storage.recoveredComposerAppMode({ ...record, appMode: "cowork",
+      draftContext: { ...record.draftContext!, conversationId: "another-owner" } })).toBe("cowork");
+  });
+
+  it.each([undefined, null, "invented-mode", 0, {}])("ignores missing or corrupt mode metadata without replacing valid authored data: %j", async invalidMode => {
+    const storage = await renderer("old-mode-window");
+    const original = state({ conversationId: "old-owner", draft: "old schema authored body",
+      attachments: [attachment("original-file", new File([new Uint8Array([0, 128, 255])], "original.bin"), "ready")] });
+    await save(storage, original);
+    const record = (await storage.loadComposerDrafts())[0];
+    expect(storage.recoveredComposerAppMode({ ...record, appMode: invalidMode as never })).toBeUndefined();
+    expect(storage.recoveredComposerAppMode({ ...record, appMode: invalidMode as never,
+      draftContext: { id: "corrupt-context", appMode: invalidMode } as never })).toBeUndefined();
+    expect(record.draft.draft).toBe(original.draft);
+    expect(new Uint8Array(await record.draft.attachments[0].localFile!.arrayBuffer())).toEqual(new Uint8Array([0, 128, 255]));
+    expect(storage.recoveredComposerAppMode({ ...record, appMode: "chat" })).toBe("chat");
+  });
+
+  it("retains only the matching pending recovery mode while storing the original body and File bytes once", async () => {
+    const storage = await renderer("pending-mode-window");
+    const file = new File([new Uint8Array([0, 128, 255])], "pending.bin", { lastModified: 42 });
+    const context = { id: "adopted", appMode: "cowork", workspaceRoot: "C:/draft-project", adopted: true, conversationId: "owner-A" };
+    const pending = state({ appMode: "cowork", activeConversationDraftId: "adopted", conversationDrafts: { adopted: context as never },
+      pendingConversationSwitchId: "owner-A", draft: "pending original body", attachments: [attachment("pending-file", file, "ready")] });
+    storage.persistComposerDrafts(storage.collectComposerDrafts(pending, 1, { conversationId: "owner-A", draftId: null, appMode: "code" }));
+    await storage.flushComposerDrafts();
+    const records = await storage.loadComposerDrafts();
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ owner: { kind: "conversation", id: "owner-A" }, appMode: "code", draftContext: { id: "adopted", appMode: "code" } });
+    expect(records[0].draft.draft).toBe(pending.draft);
+    expect(new Uint8Array(await records[0].draft.attachments[0].localFile!.arrayBuffer())).toEqual(new Uint8Array([0, 128, 255]));
+    const other = storage.collectComposerDrafts(state({ appMode: "cowork", conversationId: "owner-B", draft: "B body" }), 2,
+      { conversationId: "owner-A", draftId: null, appMode: "code" });
+    const ownerB = [...other.records.values()].find(record => record.owner.id === "owner-B")!;
+    expect(ownerB.appMode).toBe("cowork");
+    expect(ownerB.draft.draft).toBe("B body");
+  });
+
+  it("keeps a loaded dormant mode-only owner without cloning its mode into another window or task", async () => {
+    const first = await renderer("primary-mode");
+    await save(first, state({ appMode: "code", conversationId: "same-owner" }));
+    await first.resetComposerDraftStorageForTests(true);
+    const cold = await renderer("primary-mode");
+    await cold.loadComposerDrafts();
+    await save(cold, state({ appMode: "cowork", conversationId: "another-owner", draft: "another body",
+      conversationWorkbenchStates: { "same-owner": cold.emptyComposerDraft() as never } }));
+    const primaryRecords = await cold.loadComposerDrafts();
+    expect(primaryRecords.find(record => record.owner.id === "same-owner")!.appMode).toBe("code");
+    expect(primaryRecords.find(record => record.owner.id === "another-owner")!.appMode).toBe("cowork");
+    const secondary = await renderer("secondary-mode");
+    await save(secondary, state({ appMode: "cowork", conversationId: "same-owner", draft: "secondary body" }));
+    expect((await secondary.loadComposerDrafts()).map(record => [record.owner.id, record.appMode])).toEqual([["same-owner", "cowork"]]);
+  });
+
+  it("observes a mode-only selection without marking a queued backup as mode metadata", async () => {
+    const storage = await renderer("mode-inputs-window");
+    const cowork = state({ appMode: "cowork", composerDraftsReady: true });
+    const code = { ...cowork, appMode: "code" as const };
+    expect(storage.composerDraftInputsEqual(storage.selectComposerDraftInputs(cowork), storage.selectComposerDraftInputs(code))).toBe(false);
+    expect(storage.hasComposerDraft(code)).toBe(false);
+    const queued = { ...storage.emptyComposerDraft(), queuedEdit: { ownerId: "owner", workspaceRoot: "", original: { id: "original", role: "user", content: "sent input" },
+      backup: { ...storage.emptyComposerDraft(), draft: "original backup" }, backupDiffComments: [] } };
+    const retained = storage.composerDraftOf({ ...code, ...queued } as never);
+    expect(retained).not.toHaveProperty("appMode");
+    expect(retained.queuedEdit!.backup).not.toHaveProperty("appMode");
+    expect(retained.queuedEdit!.backup.draft).toBe("original backup");
+  });
 });

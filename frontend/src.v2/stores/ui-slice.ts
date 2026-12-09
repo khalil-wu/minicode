@@ -75,6 +75,11 @@ import { readDiffViewPreference } from "../chat/diff/diff-view-preferences";
 import { threadSummaryDisplayMode } from "../chat/thread-summary-layout";
 import { visitNavigationRoot } from "../lib/page-navigation";
 
+// A same-value mode selection still supersedes pending automatic recovery.
+// This is an in-memory action receipt, not another durable mode store.
+let appModeActionRevision = 0;
+export const currentAppModeActionRevision = () => appModeActionRevision;
+
 const CLOSED_OVERLAYS = {
   commandPaletteOpen: false,
   commandPaletteInitialQuery: "",
@@ -601,10 +606,15 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
     set({ shortcutKeymap: [], shortcutBindings: resolveShortcutKeymap([]) });
     return { ok: true };
   },
-  setAppMode: (m) =>
+  setAppMode: (m) => {
+    appModeActionRevision += 1;
     set((s) => {
+      const context = s.activeConversationDraftId ? s.conversationDrafts[s.activeConversationDraftId]
+        : s.conversationId ? Object.values(s.conversationDrafts).find(draft => draft.adopted && draft.conversationId === s.conversationId) : undefined;
+      const contextPatch = context && context.appMode !== m
+        ? { conversationDrafts: { ...s.conversationDrafts, [context.id]: { ...context, appMode: m } } } : {};
       if (m !== "code") {
-        if (s.appMode === m) return s;
+        if (s.appMode === m) return Object.keys(contextPatch).length ? contextPatch : s;
         const restoreSidebar =
           s.appMode === "code"
           && m === "cowork"
@@ -612,7 +622,7 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
           && s.leftSidebarWidth === 0
             ? { leftSidebarWidth: s.leftSidebarExpandedWidth }
             : {};
-        return { appMode: m, codeModeAutoCollapsedLeftSidebar: false, ...restoreSidebar };
+        return { appMode: m, codeModeAutoCollapsedLeftSidebar: false, ...restoreSidebar, ...contextPatch };
       }
       const alreadyHasCodeSlots = s.appMode === "code"
         && s.panelSlots.some((slot) => slot.kind === "chat")
@@ -620,14 +630,16 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
       const panelSlots = alreadyHasCodeSlots ? s.panelSlots : ensureCodePanelSlots(s.panelSlots);
       const layoutChanged = !panelSlotsEqual(s.panelSlots, panelSlots);
       const sidebarPatch = s.appMode !== "code" ? collapseLeftSidebarForCodeEntry(s) : {};
-      if (!layoutChanged && s.appMode === m && Object.keys(sidebarPatch).length === 0) return s;
+      if (!layoutChanged && s.appMode === m && Object.keys(sidebarPatch).length === 0) return Object.keys(contextPatch).length ? contextPatch : s;
       if (layoutChanged) persistPanelSlots(panelSlots);
       return {
         appMode: m,
         ...(layoutChanged ? { panelSlots } : {}),
         ...sidebarPatch,
+        ...contextPatch,
       };
-    }),
+    });
+  },
   setWorkbenchLayout: (layout) => {
     writeLS(LS.layout.workbench, layout);
     set({ workbenchLayout: layout });
