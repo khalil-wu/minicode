@@ -40,10 +40,6 @@
   flex-shrink: 0;
 }
 
-.file-tree-activity-bar.mc-code-collapsed-activity-bar {
-  border-radius: 8px;
-}
-
 .file-tree-activity-btn {
   position: relative;
   width: 36px;

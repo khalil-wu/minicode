@@ -2244,9 +2244,7 @@ html #root .mc-desktop-shell[data-app-mode="code"] .mc-sidebar-right:not([data-e
 }
 
 .mc-desktop-shell[data-app-mode="code"] .mc-main-slot-frame[data-panel-slot-kind="editor"][data-slot-visible="true"] .mc-editor-explorer,
-.mc-desktop-shell[data-app-mode="code"] .mc-main-slot-frame[data-panel-slot-kind="editor"][data-slot-visible="true"] > .mc-code-collapsed-activity-bar,
-.mc-main-surface[data-app-mode="code"] .mc-main-slot-frame[data-panel-slot-kind="editor"][data-slot-visible="true"] .mc-editor-explorer,
-.mc-main-surface[data-app-mode="code"] .mc-main-slot-frame[data-panel-slot-kind="editor"][data-slot-visible="true"] > .mc-code-collapsed-activity-bar {
+.mc-main-surface[data-app-mode="code"] .mc-main-slot-frame[data-panel-slot-kind="editor"][data-slot-visible="true"] .mc-editor-explorer {
   grid-column: 1;
   grid-row: 1 / 3;
   height: 100%;
