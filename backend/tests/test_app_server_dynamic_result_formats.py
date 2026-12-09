@@ -24,6 +24,7 @@ from backend.llm.openai_adapter import OpenAIAdapter
 from backend.memory.settings import MemorySettings
 from backend.sdk import SDKSession
 from backend.tests.guardian_http_fixture import http_endpoint, send_sse
+from backend.tools.base import CodeModeToolResult, CodeModeToolResultFormat
 from backend.tools.registry import ToolRegistry
 
 
@@ -48,6 +49,47 @@ SPEC = {"name": "audit_echo", "description": "Owned Dynamic audit fixture",
         "inputSchema": {"type": "object", "properties": {"input": {"type": "string"}}, "required": ["input"]}}
 ARGUMENTS = {"input": "owned dynamic fixture"}
 INVALID = "dynamic tool response was invalid"
+
+
+def _frozen_code_mode_value(reply, text):
+    """Expected values for these frozen fixtures, from .174 Dynamic/session source."""
+    if text == INVALID:
+        return text
+    if "structuredContent" in reply:
+        return {"content": [{"type": "text", "text": text}], "isError": not reply["success"],
+            "structuredContent": deepcopy(reply["structuredContent"])}
+    if "errorMessage" in reply:
+        return {"content": [{"type": "text", "text": text}], "isError": True}
+    return text
+
+
+# Same owned 1x1 PNG / 1ms WAV used in the frozen native source review.
+OWNED_IMAGE_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
+OWNED_AUDIO_URL = "data:audio/wav;base64,UklGRjQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YRAAAAAAAAAAAAAAAAAAAAAAAAAA"
+SOURCE_USER_FIELDS = {"runtime_metadata": {"owned": "user JSON"}, "hook_output": [1, None],
+    "code_mode_result": {"keep": True}, "mcp_result": "user value"}
+SOURCE_USER_TEXT = '{"runtime_metadata":{"owned":"user JSON"},"hook_output":[1,null],"code_mode_result":{"keep":true},"mcp_result":"user value"}'
+SOURCE_ORDERED_ITEMS = [
+    {"type": "inputText", "text": "owned A"}, {"type": "inputText", "text": " \t"},
+    {"type": "inputImage", "imageUrl": OWNED_IMAGE_URL}, {"type": "inputText", "text": "owned B"},
+    {"type": "inputAudio", "audioUrl": OWNED_AUDIO_URL},
+]
+SOURCE_ORDERED_NATIVE = [
+    {"type": "input_text", "text": "owned A"}, {"type": "input_text", "text": " \t"},
+    {"type": "input_image", "image_url": OWNED_IMAGE_URL, "detail": "high"},
+    {"type": "input_text", "text": "owned B"}, {"type": "input_audio", "audio_url": OWNED_AUDIO_URL},
+]
+SOURCE_ORDERED_VALUE = "owned A\n" + OWNED_IMAGE_URL + "\nowned B\n" + OWNED_AUDIO_URL
+SOURCE_EDGE_RESULTS = [
+    pytest.param({"success": True, "contentItems": [{"type": "inputText", "text": " \t\n"}]},
+        " \t\n", " \t\n", " \t\n", id="single-whitespace"),
+    pytest.param({"success": True, "contentItems": []}, "", [], "", id="empty-content-items"),
+    pytest.param({"success": True, "contentItems": SOURCE_ORDERED_ITEMS}, "owned A\nowned B",
+        SOURCE_ORDERED_NATIVE, SOURCE_ORDERED_VALUE, id="ordered-text-image-audio"),
+    pytest.param({"success": True, "structuredContent": SOURCE_USER_FIELDS}, SOURCE_USER_TEXT, SOURCE_USER_TEXT,
+        {"content": [{"type": "text", "text": SOURCE_USER_TEXT}], "isError": False,
+            "structuredContent": SOURCE_USER_FIELDS}, id="user-internal-field-names"),
+]
 
 
 async def execute_reply(reply):
@@ -80,7 +122,12 @@ async def test_frozen_native_dynamic_result_uses_existing_direct_carriers(reply,
     assert result.is_error is (not reply["success"])
     assert result.status == ("success" if reply["success"] else "failed")
     assert result.mcp_result is None
-    assert "code_mode_result" not in result.runtime_metadata
+    typed = result.runtime_metadata["code_mode_result"]
+    assert isinstance(typed, CodeModeToolResult)
+    expected = _frozen_code_mode_value(reply, text)
+    assert typed.format is (CodeModeToolResultFormat.MCP_CALL_TOOL_RESULT if isinstance(expected, dict)
+        else CodeModeToolResultFormat.JSON)
+    assert typed.into_json() == expected
     items = [{"type": "inputText", "text": text}]
     assert result.runtime_metadata["dynamic_content_items"] == items
     assert result.runtime_metadata["dynamic_tool_identity"] == {"namespace": None, "tool": "audit_echo"}
@@ -96,6 +143,38 @@ async def test_frozen_native_dynamic_result_uses_existing_direct_carriers(reply,
     assert notifications == [{"method": "serverRequest/resolved", "params": {
         "threadId": "direct-thread", "requestId": "actual-direct-request",
     }}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply,text,native,source_value", SOURCE_EDGE_RESULTS)
+async def test_source_code_mode_edges_keep_canonical_native_and_private_owned_value(reply, text, native, source_value):
+    # context.rs:647-658 keeps a single InputText unchanged; tool_output.rs:280-339
+    # filters whitespace only within ContentItems, then joins text/image/audio in order.
+    result, requests, notifications = await execute_reply(reply)
+    assert result.content == text and result.native_tool_output == native
+    assert not result.is_error and result.status == "success" and result.mcp_result is None
+    typed = result.runtime_metadata["code_mode_result"]
+    assert isinstance(typed, CodeModeToolResult)
+    assert typed.format is (CodeModeToolResultFormat.MCP_CALL_TOOL_RESULT if isinstance(source_value, dict)
+        else CodeModeToolResultFormat.JSON)
+    assert typed.into_json() == source_value
+    items = reply.get("contentItems", [{"type": "inputText", "text": text}])
+    assert result.runtime_metadata["dynamic_content_items"] == items
+    assert result.runtime_metadata["dynamic_tool_identity"] == {"namespace": None, "tool": "audit_echo"}
+    item = build_v2_tool_item("call-read", "audit_echo", ARGUMENTS, status="completed",
+        output=text, is_error=False, dynamic_content_items=items, dynamic_namespace=None, dynamic_tool_name="audit_echo")
+    assert item["contentItems"] == items and item["aggregatedOutput"] == text and item["success"] is True
+    assert len(requests) == 1 and requests[0]["method"] == "item/tool/call"
+    assert requests[0]["params"] == {"threadId": "direct-thread", "turnId": "direct-turn", "callId": "call-read",
+        "namespace": None, "tool": "audit_echo", "arguments": ARGUMENTS}
+    assert "supportedResultFormat" not in requests[0]["params"]
+    assert notifications == [{"method": "serverRequest/resolved", "params": {
+        "threadId": "direct-thread", "requestId": "actual-direct-request"}}]
+    if native == SOURCE_ORDERED_NATIVE:
+        assert result.images == [{"media_type": "image/png", "data": OWNED_IMAGE_URL.split(",", 1)[1]}]
+        assert result.audios == [{"media_type": "audio/wav", "data": OWNED_AUDIO_URL.split(",", 1)[1]}]
+    else:
+        assert result.images == result.audios == []
 
 
 @pytest.mark.asyncio

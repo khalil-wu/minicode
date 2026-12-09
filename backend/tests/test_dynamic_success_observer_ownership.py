@@ -31,7 +31,11 @@ from backend.llm.openai_adapter import OpenAIAdapter
 from backend.memory.settings import MemorySettings
 from backend.sdk import SDKSession
 from backend.tests.guardian_http_fixture import http_endpoint, send_sse
-from backend.tests.test_app_server_dynamic_result_formats import ARGUMENTS, FROZEN_NATIVE_RESULTS, INVALID, SPEC, _frozen_provider_frames
+from backend.tests.test_app_server_dynamic_result_formats import (
+    ARGUMENTS, FROZEN_NATIVE_RESULTS, INVALID, OWNED_AUDIO_URL, SOURCE_EDGE_RESULTS,
+    SOURCE_ORDERED_NATIVE, SPEC, _frozen_code_mode_value, _frozen_provider_frames,
+)
+from backend.tools.base import CodeModeToolResult, CodeModeToolResultFormat
 
 
 STRUCTURED_SUCCESS = FROZEN_NATIVE_RESULTS[1:4]
@@ -248,13 +252,20 @@ def _assert_preserved(receipt):
     else:
         assert len(receipt["delegateResponses"]) == 1
         value = receipt["delegateResponses"][0]["result"]["value"]["result"]
-        assert value["content"] == text and len(value) == 34
-        assert "runtime_metadata" not in value and "hook_output" not in value
-        assert "mcp_result" not in value and "code_mode_result" not in value
+        source_expected = _frozen_code_mode_value(receipt["reply"], text)
+        assert value == source_expected
+        assert (value["content"][0]["text"] if isinstance(value, dict) else value) == text
+        envelope = receipt["delegateResponses"][0]["result"]["value"]
+        assert set(envelope) == {"type", "result"} and envelope["type"] == "tool/result"
+        assert value == source_expected  # Exact public source value excludes private carriers.
         blocks = outputs[0]["output"]
         observed = json.loads(blocks[1]["text"])
-        assert observed == {"observedType": "object", "returned": value}
-        assert json.loads(blocks[2]["text"]) == json.loads(blocks[3]["text"]) == value
+        assert observed == {"observedType": "object" if isinstance(source_expected, dict) else "string", "returned": value}
+        if isinstance(source_expected, dict):
+            assert json.loads(blocks[2]["text"]) == json.loads(blocks[3]["text"]) == value
+        else:
+            assert blocks[2]["text"] == value
+            assert json.loads(blocks[3]["text"]) == {str(index): character for index, character in enumerate(value)}
     for history in [receipt["warmHistory"], receipt["coldHistory"]]:
         consumers = [
             [entry for turn in history["read"]["thread"]["turns"] for entry in turn["items"]],
@@ -310,6 +321,93 @@ async def test_legacy_hook_and_existing_nested_value_remain_plain(tmp_path, monk
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("surface", SURFACES)
+@pytest.mark.parametrize("reply,text,native,source_value", SOURCE_EDGE_RESULTS)
+async def test_source_edges_use_actual_consumers_and_record_independent_audio_gap(
+    tmp_path, monkeypatch, reply, text, native, source_value, surface,
+):
+    receipt = await _actual_scene(tmp_path, monkeypatch, reply, text, surface)
+    outputs = _outputs(receipt["httpRequests"][1]["body"]["input"])
+    completed = [entry["params"]["item"] for entry in receipt["notifications"] if entry["method"] == "item/completed"
+        and entry["params"]["item"].get("type") == "dynamicToolCall" and entry["params"]["item"].get("tool") == "audit_echo"]
+    public = []
+    for temperature in ["warmHistory", "coldHistory"]:
+        history = receipt[temperature]
+        consumers = {
+            "read": [entry for turn in history["read"]["thread"]["turns"] for entry in turn["items"]],
+            "resume": [entry for turn in history["resume"]["thread"]["turns"] for entry in turn["items"]],
+            "turns": [entry for turn in history["turns"]["data"] for entry in turn["items"]],
+            "items": [entry["item"] for entry in history["items"]["data"]],
+        }
+        for name, entries in consumers.items():
+            values = [entry for entry in entries if entry.get("type") == "dynamicToolCall" and entry.get("tool") == "audit_echo"]
+            public.append({"temperature": temperature, "consumer": name, "items": values, "equalToLive": values == completed})
+    audio_gap = native == SOURCE_ORDERED_NATIVE
+    acceptance = {"sourceExpectedValue": source_value, "actualSnapshotEqualsActualNextRequest":
+        receipt["restoredProviderToolOutputs"] == outputs, "publicConsumers": public,
+        "audioPublicEquality": "OPEN: unsupported audio data URL policy" if audio_gap else "equal",
+        "audioPlaybackAndArtifactSelection": "untested; owned 1ms fixture only" if audio_gap else "not present"}
+    (tmp_path / "source-edge-acceptance.json").write_text(json.dumps(acceptance, indent=2) + "\n")
+
+    assert receipt["completed"] and receipt["queryIdentityUnchangedThroughTeardown"]
+    assert receipt["endpointClosed"] and receipt["httpClientClosed"]
+    assert receipt["fixtureErrors"] == receipt["loopErrors"] == []
+    assert len(receipt["sdkResourcesAfterTurn"]) == 1 and all(receipt["sdkResourcesAfterTurn"][0].values())
+    assert all(not child["aliveAfterAwaitedCommand"] for child in receipt["hookCommandProcesses"])
+    assert len(receipt["nativeHostResources"]) == (1 if surface == "native-exec-json" else 0)
+    for child in receipt["nativeHostResources"]:
+        assert child["returncode"] == 0 and child["closed"] and child["readerDone"] and child["stderrDone"]
+        assert child["pendingCount"] == child["initialCount"] == child["delegateSessionCount"] == child["sessionCount"] == 0
+        assert not _process_alive(child["pid"])
+    assert len(receipt["dynamicRequests"]) == 1
+    request = receipt["dynamicRequests"][0]
+    assert request["method"] == "item/tool/call" and request["params"]["arguments"] == ARGUMENTS
+    assert request["params"]["namespace"] is None and request["params"]["tool"] == "audit_echo"
+    assert "supportedResultFormat" not in request["params"]
+    assert len(receipt["httpRequests"]) == 2 and acceptance["actualSnapshotEqualsActualNextRequest"]
+    assert receipt["warmHistory"] == receipt["coldHistory"]
+    assert len(completed) == 1
+    item = completed[0]
+    expected_items = reply.get("contentItems", [{"type": "inputText", "text": text}])
+    assert item["contentItems"] == expected_items and item["aggregatedOutput"] == text
+    assert item["success"] is True and item["status"] == "completed"
+    assert len(receipt["hooks"]) == 1
+    hook = receipt["hooks"][0]
+    assert hook["hook_event_name"] == "PostToolUse" and hook["tool_input"] == ARGUMENTS
+    assert hook["tool_response"] == (source_value if isinstance(source_value, dict) else text)
+    if surface == "direct":
+        assert receipt["delegateResponses"] == []
+        assert outputs == [{"type": "function_call_output", "call_id": "call-read", "output": native}]
+    else:
+        assert len(receipt["delegateResponses"]) == 1 and len(outputs) == 1
+        envelope = receipt["delegateResponses"][0]["result"]["value"]
+        assert set(envelope) == {"type", "result"} and envelope["type"] == "tool/result"
+        assert envelope["result"] == source_value
+        blocks = outputs[0]["output"]
+        assert json.loads(blocks[1]["text"]) == {
+            "observedType": "object" if isinstance(source_value, dict) else "string", "returned": source_value}
+        if isinstance(source_value, dict):
+            assert json.loads(blocks[2]["text"]) == json.loads(blocks[3]["text"]) == source_value
+        elif source_value == "":
+            # Original .168 output-truncation/src/lib.rs:337 removes empty
+            # InputText emitted by text(""); text({...returned}) still emits {}.
+            assert len(blocks) == 3 and json.loads(blocks[2]["text"]) == {}
+        else:
+            assert blocks[2]["text"] == source_value
+            assert json.loads(blocks[3]["text"]) == {str(index): character for index, character in enumerate(source_value)}
+    assert len(public) == 8
+    if audio_gap:
+        # Record the independent OPEN equality gate without weakening existing
+        # full public/live equality assertions in _assert_preserved.
+        assert item["contentItems"][4]["audioUrl"] == OWNED_AUDIO_URL
+        expected_public = deepcopy(item)
+        expected_public["contentItems"][4]["audioUrl"] = "[public data URL omitted: unsupported type or size limit exceeded]"
+        assert all(entry["equalToLive"] is False and entry["items"] == [expected_public] for entry in public)
+    else:
+        assert all(entry["equalToLive"] is True and entry["items"] == [item] for entry in public)
+
+
+@pytest.mark.asyncio
 async def test_selected_observer_owns_rpc_json_and_cannot_change_model_media_carriers():
     class SingleReadReply(dict):
         reads = 0
@@ -343,7 +441,10 @@ async def test_selected_observer_owns_rpc_json_and_cannot_change_model_media_car
     assert result.runtime_metadata["dynamic_content_items"] == [{"type": "inputText", "text": text}]
     assert result.content == result.native_tool_output == text
     assert result.images == result.audios == [] and result.artifact_id is None and result.mcp_result is None
-    assert "code_mode_result" not in result.runtime_metadata
+    typed = result.runtime_metadata["code_mode_result"]
+    assert isinstance(typed, CodeModeToolResult) and typed.format is CodeModeToolResultFormat.MCP_CALL_TOOL_RESULT
+    assert typed.into_json() == {"content": [{"type": "text", "text": text}], "isError": False,
+        "structuredContent": {"nested": {"values": [1, None, True]}}}
 
 
 def test_selected_failure_variant_preserves_json_null_error_and_invalid_fallback():

@@ -49,3 +49,15 @@ output/takeover-20261209/chain-audit/
 dynamic-result-advertisement-observer-candidate-01/official-source/ and
 source-provenance.json; scoped ownership/runtime evidence is in
 dynamic-success-observer-fix-01/.
+
+The scoped Dynamic Code Mode adaptation uses the source CodeModeToolResult
+variants Json/McpCallToolResult and into_json from code-mode-protocol/src/
+session.rs:27-41. Dynamic advanced/error values come from the single selected
+decoder observer; legacy values come from the existing model-facing native
+output using tools/src/tool_output.rs:280-339. The source default false dedup
+gate (features/src/lib.rs:1437-1441 and core/src/tools/code_mode/mod.rs:428-456)
+preserves the full JSON value. Only source-typed private handoffs bypass the
+existing untyped success gate; media ownership and hook rejection run first.
+No V1 format tag, V8 marker, feature advertisement, generic tool projection or
+MCP model-budget carrier is changed. Exact source/host value evidence is in
+output/takeover-20261209/chain-audit/code-mode-source-projection-review-01/.

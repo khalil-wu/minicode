@@ -22,7 +22,7 @@ from backend.async_cleanup import CANCELLATION_DRAIN_TIMEOUT_SECONDS, cancel_and
 from backend.llm.base import ToolCallEvent
 from backend.permissions.checker import PermissionChecker
 from backend.permissions.context import ToolCallSource, ToolExecutionContext
-from backend.tools.base import ToolResult, artifact_owner_workspace_root
+from backend.tools.base import CodeModeToolResult, ToolResult, artifact_owner_workspace_root
 from backend.tools.registry import ToolRegistry
 from backend.tools.schema import code_mode_tool_description, code_mode_tool_name
 from backend.tools.toolsets import ACTIVE_TOOLSET_POLICY_METADATA_KEY, ToolsetPolicy
@@ -382,7 +382,12 @@ class CodeExecutionRuntime:
                             value["audios"] = [{**audio, "audio_url": f"data:{audio['media_type']};base64,{audio['data']}"} for audio in result.audios]
                         if result.mcp_result is not None:
                             value = deepcopy(result.mcp_result)
-                        if not result.is_error and "code_mode_result" in result.runtime_metadata:
+                        code_mode_result = result.runtime_metadata.get("code_mode_result")
+                        if isinstance(code_mode_result, CodeModeToolResult):
+                            # Source default false: MCP tag becomes Json; full value survives.
+                            # Current pinned V1 host consumes the JSON value, without typed tags.
+                            value = deepcopy(code_mode_result.into_json())
+                        elif not result.is_error and "code_mode_result" in result.runtime_metadata:
                             value = deepcopy(result.runtime_metadata["code_mode_result"])
                         await deliver({"id": request_ids[call_id], "value": value, "tool_call_id": call_id})
 

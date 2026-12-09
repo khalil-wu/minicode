@@ -61,6 +61,29 @@ class ToolCallAborted:
 ToolCallOutcome: TypeAlias = ToolCallCompleted | ToolCallFailed | ToolCallBlocked | ToolCallAborted
 
 
+class CodeModeToolResultFormat(Enum):
+    """Source variants: code-mode-protocol/src/session.rs:27-41."""
+
+    JSON = "Json"
+    MCP_CALL_TOOL_RESULT = "McpCallToolResult"
+
+
+@dataclass(frozen=True)
+class CodeModeToolResult:
+    """Private source-defined value; full JSON survives the default-false gate.
+
+    OpenAI Codex 097a2c3a077df104c771fd85e4707ed8030b0579,
+    code-mode-protocol/src/session.rs:27-41. See
+    backend/app_server/NOTICE.source-dynamic-result-decoder.
+    """
+
+    format: CodeModeToolResultFormat
+    value: Any
+
+    def into_json(self) -> Any:
+        return self.value
+
+
 @dataclass(frozen=True)
 class PostToolUseOutput:
     feedback: str

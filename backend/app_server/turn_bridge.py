@@ -1097,6 +1097,21 @@ def _dynamic_content_items_to_native_output(
     return native_items
 
 
+def _dynamic_native_output_to_code_mode_json(
+    native_output: str | list[dict[str, Any]],
+) -> str:
+    """Source tools/src/tool_output.rs:280-339, scoped to Dynamic inline items."""
+    if isinstance(native_output, str):
+        return native_output
+    values = []
+    for item in native_output:
+        field = {"input_text": "text", "input_image": "image_url", "input_audio": "audio_url"}.get(item["type"])
+        value = item.get(field, "") if field else ""
+        if value.strip():
+            values.append(value)
+    return "\n".join(values)
+
+
 def build_v2_tool_item(
     call_id: str,
     tool_name: str,
@@ -3209,6 +3224,8 @@ def _create_app_server_dynamic_tool(
 ) -> Any:
     from backend.tools.base import (
         BaseTool,
+        CodeModeToolResult,
+        CodeModeToolResultFormat,
         PermissionLevel,
         ToolResult,
         ToolSchema,
@@ -3389,6 +3406,14 @@ def _create_app_server_dynamic_tool(
             }
             if success and decoded.observer_result is not None:
                 metadata["hook_output"] = decoded.observer_result
+            # The already selected response owns both advanced and error values.
+            # Clone the optional observer once; do not read the RPC payload again.
+            metadata["code_mode_result"] = CodeModeToolResult(
+                CodeModeToolResultFormat.MCP_CALL_TOOL_RESULT if decoded.observer_result is not None
+                else CodeModeToolResultFormat.JSON,
+                copy.deepcopy(decoded.observer_result) if decoded.observer_result is not None
+                else _dynamic_native_output_to_code_mode_json(native_output),
+            )
             return ToolResult(
                 content=content,
                 images=images,
