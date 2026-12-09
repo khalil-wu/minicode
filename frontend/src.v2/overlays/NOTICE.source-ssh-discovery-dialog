@@ -1,0 +1,45 @@
+SSH discovery dialog frame provenance
+
+Source: read-only installed Codex Desktop archive
+/Applications/ChatGPT.app/Contents/Resources/webview.asar.
+Original archive and declarations remain unchanged. Original CSS retains
+its Tailwind CSS v4.3.3 MIT declaration in the local source evidence.
+
+webview/assets/async/243112.ba65c53170.js
+Chunk SHA-256: a3b848a2dcc6c1d854d8fd3c8f73df640dda245734f29463830a23852c9277a3
+eG function SHA-256: 0bc0f79246fb8a8f61b0f5a1d403421098dd2e725ff4b9d1f540b2326d601a4a
+eX function SHA-256: 90c0e44064bbc629cb9934338a70fcf28bad3e9ea7d56a2c2fb4acaeadc0e37e
+eX renders the SSH alias discovery controls through eG. eG retains a
+300px list and uses JNtf.lG's default dialog, mUDD.R4's form body,
+mUDD.OO sections and mUDD.c7 heading.
+
+webview/assets/async/766965.5c9c8179e0.js
+Chunk SHA-256: ce4c7c437d6a4e05a8b05d65f70cd1d4f220f1f0350e2a866dd2910e82382857
+JNtf factory SHA-256: d79606d86d25e1fcbdc892d6feb21d36c76a28d92bdeea9fc7bafe45dc44c7cf
+mUDD factory SHA-256: c9c93bf8b6edc5606735edc818088f2303f2d4e375ee88957c2ce647abac7145
+JNtf uses w-130 (520px), max-w-[92vw], rounded-3xl (20px at default
+scale), ring-[0.5px] ring-border, shadow-lg (0 4px 8px -2px #0000001a),
+bg-surface-elevated-secondary/90 and backdrop-blur-xl (24px). Its default
+overlay uses color-dialog-overlay (#0002). The close control is top-4,
+right-4, p-1, rounded, with the 16px icon (24px outer size).
+mUDD.c7 uses heading-dialog, font-semibold (20px/28px, weight 600).
+
+webview/assets/async/d1e3f924f5a0.css
+SHA-256: fdf34ec0f3c7513e66fbbddc5d626312abd105fc705b9e4d8ce6c30fc53c44a2
+body-ADRAW0 supplies 20px padding; section-zmz5Xf supplies 12px top
+padding except on the first section. ConnectionsTab's existing direct
+header/list/footer use the equivalent 12px flex gap and 20px body padding.
+The frame totals 520 x 428 with the original 300px list retained.
+
+ConnectionsTab.css ports these frame declarations using existing source
+color/radius tokens; it does not change shared dialog styles. SshDiscovery
+selects the existing default overlay variant. All existing callbacks flow
+through ConnectionsTab's discoverSsh/addManually/saveDiscovered consumers,
+desktop.connections, preload connectionCommand, IPC, and RemoteDesktop.
+
+The owned source host executes the verbatim eG/eX and their original
+dialog/layout/row/checkbox/button factories and CSS, with local alias and
+callback state. The production host executes the actual MiniCode settings
+route. Evidence lives in output/resume-hi-20261209-current/ui/connections-source/.
+Full discovery row, checkbox, icon, footer button and transition parity
+are separate unfinished scopes; matching frame geometry does not close them.

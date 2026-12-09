@@ -77,8 +77,26 @@
 .remote-connection-detail-row dt { flex-shrink: 0; color: var(--text-secondary); }
 .remote-connection-detail-row dd { min-width: 0; max-width: 80%; margin: 0; color: var(--text-primary); text-align: end; }
 .remote-connection-detail-value { display: block; max-width: 100%; overflow: hidden; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: end; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
-.remote-connection-discovery { max-height: calc(100dvh - 48px); }
-.remote-connection-discovery-list { height: 300px; min-height: 0; overflow-y: auto; }
+/* Original eG -> JNtf default dialog and mUDD body/section layout. */
+.mc-dialog-panel.remote-connection-discovery {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: min(520px, 92vw);
+  max-height: calc(100dvh - 48px);
+  padding: 20px;
+  gap: 12px;
+  border: 0;
+  border-radius: var(--radius-3xl);
+  corner-shape: round;
+  background: color-mix(in oklab, var(--codex-surface-elevated-secondary) 90%, transparent);
+  box-shadow: 0 0 0 .5px var(--color-border), 0 4px 8px -2px #0000001a;
+  backdrop-filter: blur(24px);
+}
+.remote-connection-discovery h3 { font-size: 20px; font-weight: var(--fw-semibold); line-height: 28px; }
+.remote-connection-discovery header .mc-icon-btn { position: absolute; top: 16px; right: 16px; width: 24px; height: 24px; padding: 4px; border-radius: 4px; }
+.remote-connection-discovery-list { height: 300px; min-height: 0; flex-shrink: 0; overflow-y: auto; }
 .remote-connection-discovery .remote-connection-discovery-row { grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border-subtle); cursor: pointer; }
 .remote-connection-discovery-row > svg { color: var(--text-secondary); }
 .remote-connection-discovery-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

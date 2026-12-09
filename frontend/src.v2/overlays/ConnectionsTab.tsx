@@ -874,7 +874,7 @@ function SshDiscovery({ active = true, aliases, selectedAliases, refreshing, sav
   const focus = useFocusTrap(active);
   useEscapeKey(() => { if (!saving) onClose(); }, active, focus);
   if (!active) return null;
-  return createPortal(<div ref={focus} className="mc-dialog-backdrop remote-connection-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
+  return createPortal(<div ref={focus} className="mc-dialog-backdrop remote-connection-backdrop" data-dialog-variant="default" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
     <form className="mc-dialog-panel remote-connection-dialog remote-connection-discovery" role="dialog" aria-modal="true" aria-label={tr("添加 SSH 连接")}
       onKeyDown={event => {
         if (event.key !== "Escape" || event.defaultPrevented) return;
