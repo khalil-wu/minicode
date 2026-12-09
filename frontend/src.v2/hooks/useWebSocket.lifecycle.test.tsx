@@ -728,6 +728,86 @@ describe("useWebSocketConnection socket ownership", () => {
     expect(MockWebSocket.instances).toHaveLength(6);
   });
 
+  it("wakes the pending initial socket on the existing desktop ready receipt without resetting its budget or draft", () => {
+    let progress!: (event: { stage: string }) => void;
+    const unsubscribe = vi.fn();
+    vi.stubGlobal("__MINICODE_RUNTIME__", { desktop: { startup: { onProgress: (callback: (event: { stage: string }) => void) => {
+      progress = callback; return unsubscribe;
+    } } } });
+    useAppStore.setState({ draft: "Keep the authored startup draft" });
+    const view = render(<Harness />);
+    act(() => vi.advanceTimersByTime(0));
+    const first = MockWebSocket.instances[0];
+    act(() => first.emit("close", 1006));
+    expect(useAppStore.getState().reconnectAttempt).toBe(1);
+    act(() => progress({ stage: "backend" }));
+    expect(MockWebSocket.instances).toHaveLength(1);
+    act(() => progress({ stage: "ready" }));
+    expect(MockWebSocket.instances).toHaveLength(2);
+    expect(MockWebSocket.instances[1].url).toBe(first.url);
+    expect(useAppStore.getState()).toMatchObject({ reconnectAttempt: 1, isConnected: false, draft: "Keep the authored startup draft" });
+    act(() => progress({ stage: "ready" }));
+    act(() => vi.advanceTimersByTime(30_000));
+    expect(MockWebSocket.instances).toHaveLength(2);
+    act(() => openWithInitialSync(MockWebSocket.instances[1]));
+    expect(useAppStore.getState()).toMatchObject({ isConnected: true, reconnectAttempt: 0, draft: "Keep the authored startup draft" });
+    act(() => MockWebSocket.instances[1].emit("close", 1006));
+    act(() => progress({ stage: "ready" }));
+    expect(MockWebSocket.instances).toHaveLength(2);
+    view.unmount();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    act(() => progress({ stage: "ready" }));
+    expect(MockWebSocket.instances).toHaveLength(2);
+  });
+
+  it.each([1002, 1008, 4001, 4003])("does not bypass terminal admission rejection %i on desktop ready", code => {
+    let progress!: (event: { stage: string }) => void;
+    vi.stubGlobal("__MINICODE_RUNTIME__", { desktop: { startup: { onProgress: (callback: (event: { stage: string }) => void) => {
+      progress = callback; return () => {};
+    } } } });
+    render(<Harness />);
+    act(() => vi.advanceTimersByTime(0));
+    act(() => MockWebSocket.instances[0].emit("close", code));
+    act(() => progress({ stage: "ready" }));
+    act(() => vi.advanceTimersByTime(30_000));
+    expect(MockWebSocket.instances).toHaveLength(1);
+    expect(useAppStore.getState().connectionPhase).toBe("failed");
+  });
+
+  it("keeps a remote host's pending retry independent from local desktop readiness", () => {
+    let progress!: (event: { stage: string }) => void;
+    vi.stubGlobal("__MINICODE_RUNTIME__", { remoteHost: { id: "remote-owner" }, desktop: { startup: { onProgress: (callback: (event: { stage: string }) => void) => {
+      progress = callback; return () => {};
+    } } } });
+    render(<Harness />);
+    act(() => vi.advanceTimersByTime(0));
+    act(() => MockWebSocket.instances[0].emit("close", 1006));
+    act(() => progress({ stage: "ready" }));
+    expect(MockWebSocket.instances).toHaveLength(1);
+    act(() => vi.advanceTimersByTime(1_250));
+    expect(MockWebSocket.instances).toHaveLength(2);
+  });
+
+  it("retains all five initial retry slots and their exhaustion despite repeated desktop ready receipts", () => {
+    let progress!: (event: { stage: string }) => void;
+    vi.stubGlobal("__MINICODE_RUNTIME__", { desktop: { startup: { onProgress: (callback: (event: { stage: string }) => void) => {
+      progress = callback; return () => {};
+    } } } });
+    render(<Harness />);
+    act(() => vi.advanceTimersByTime(0));
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+      act(() => MockWebSocket.instances.at(-1)!.emit("close", 1006));
+      act(() => progress({ stage: "ready" }));
+      expect(MockWebSocket.instances).toHaveLength(attempt + 1);
+      expect(useAppStore.getState().reconnectAttempt).toBe(attempt);
+    }
+    act(() => MockWebSocket.instances.at(-1)!.emit("close", 1006));
+    act(() => progress({ stage: "ready" }));
+    act(() => vi.advanceTimersByTime(600_001));
+    expect(MockWebSocket.instances).toHaveLength(6);
+    expect(useAppStore.getState()).toMatchObject({ connectionPhase: "failed", reconnectAttempt: 5 });
+  });
+
   it("replays submitted steer commands with their original turn fences after a new run appears", async () => {
     const owner = "steer-replay-owner";
     useAppStore.setState({ conversationId: owner, draft: "keep authored draft", workingDirectory: "C:/steer-owner", composerDraftsReady: true,

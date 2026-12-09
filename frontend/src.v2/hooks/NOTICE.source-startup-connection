@@ -1,0 +1,29 @@
+Initial managed desktop connection readiness
+
+Original reference: openai/codex 37103d7f01e82162472c6fba7b4088d5a1303321
+codex-rs/app-server/src/lib.rs: match AppServerTransport awaits the original
+start_websocket_acceptor before continuing runtime startup.
+codex-rs/app-server-transport/src/transport/websocket.rs: start_websocket_acceptor
+awaits TcpListener::bind before spawning the accept task.
+codex-rs/app-server-client/src/lib.rs: InProcessAppServerClient::start returns
+after the original in-process runtime starts; its request/event owner is retained.
+The original copyright and Apache-2.0 license remain in the read-only reference.
+No original function is copied by this small transport adaptation.
+
+MiniCode's existing main.js startup path starts the managed sidecar concurrently
+with its renderer. Promise.allSettled waits for backend/window readiness and the
+existing emitStartupProgress("ready", ...) receipt is forwarded by preload.js
+desktop.startup.onProgress. A pre-listener WebSocket failure can otherwise leave
+the ready local backend idle until the next exponential retry.
+
+useWebSocketConnection consumes that existing receipt only when the first local
+connection has a scheduled retry and no active socket. It cancels that timer and
+calls the existing connect function without resetting the finite retry count or
+budget. The existing session.sync/restore snapshot still decides readiness.
+Established sessions, remote hosts, terminal auth/protocol rejection, active
+handshakes and disposed owners are excluded. No new IPC, API, event, backend
+initialization path, plugin task or parallel harness is introduced.
+
+Evidence: output/resume-hi-20261209-current/minicode-startup-01 and harness/.
+The source transport is not MiniCode's HTTP/WebSocket bootstrap; full original
+transport and backend startup parity remains open.

@@ -1355,6 +1355,18 @@ export const useWebSocketConnection = () => {
         singleton?.reconnect();
       }
     });
+    // The managed desktop warms this renderer while its local listener starts.
+    // Use its existing ready receipt to wake only a pending first connection;
+    // session recovery, established connections and the retry budget keep their
+    // existing owners. See NOTICE.source-startup-connection.
+    const unsubscribeStartupProgress = window.__MINICODE_RUNTIME__?.desktop?.startup?.onProgress(event => {
+      if (event.stage !== "ready" || !alive || hasConnectedOnce || reconnectExhausted
+        || window.__MINICODE_RUNTIME__?.remoteHost || timer === null
+        || ref.current !== null) return;
+      window.clearTimeout(timer);
+      timer = null;
+      connect();
+    });
     const unsubscribeLocaleUpdates = subscribeAppLocale(() => {
       const nextLocale = getAppLocale();
       if (!alive || nextLocale === lastSyncedLocale) return;
@@ -1369,6 +1381,7 @@ export const useWebSocketConnection = () => {
     });
 
     return () => {
+      unsubscribeStartupProgress?.();
       unsubscribeLocaleUpdates();
       unsubscribeRuntimeUpdates();
       realtimeController.onTransportClosed();
