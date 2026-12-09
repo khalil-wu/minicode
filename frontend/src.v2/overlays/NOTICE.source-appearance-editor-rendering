@@ -1,0 +1,33 @@
+Source-scoped Appearance editor-rendering row cleanup
+
+Read-only original: /Applications/ChatGPT.app/Contents/Resources/webview.asar
+Entry: webview/assets/async/637510.b81ddb858b.js
+Chunk SHA-256: e4dba81fb9e6320aa1719f3ce6b2bc708ecb9fd838e06b27c4b51c5f5d5f77be
+Complete Appearance LEaj registration SHA-256:
+7508fabf46faee7c61add2f7b7ce3e99644ad96bedd7c5a1554c0f50d3c227d9
+Complete LnMb renderer SHA-256:
+be2e613b994790d861858c5ade499bb55bf05bb7bd537e341dd66b6699fb08ce
+Neither exact Appearance owner contains fontLigatures or scrollBeyondLastLine.
+
+Only those two extra Appearance toggle tuples are removed.
+WorkbenchPreferences fields/defaults, reset keys, localStorage persistence,
+Monaco main/split/group consumers, independent diff/search/SCM options,
+Markdown per-document settings and FileViewer preferences remain unchanged.
+Earlier minimap and wordWrap notices remain intact. No data migration or
+preference deletion is performed.
+
+The pinned original VS Code is fd90a6deb021003d28f232fd2199a70348aa3d28,
+version 1.149.0. Its editor.fontLigatures boolean/string configuration,
+validation and font-feature-settings/render-line consumers remain unchanged.
+Its editor.scrollBeyondLastLine boolean configuration and content-height
+calculation remain unchanged. All original Microsoft/MIT notices remain.
+Native user configuration is independent of the existing MiniCode booleans;
+this change does not add a new bridge or collapse their distinct owners.
+
+Exact source slices, reference inventory, complete consumer snapshots,
+historical issue preservation, reviewed patch and verification matrix:
+local output/takeover-20261209/cleanup/full-concurrency-01/
+R14-appearance-editor-rendering-01.
+
+This scoped removal does not establish all original pixels, complete
+preview/native interactions, all settings controls/states or full parity.
