@@ -486,7 +486,10 @@ class QueryEngine:
                     llm=session.llm,
                     images=turn_ctx.state.attachments or None,
                 )
-                await to_thread_cancel_safe(journal.record_turn_started)
+                await to_thread_cancel_safe(
+                    journal.record_turn_started,
+                    continuing=bool(turn_ctx.turn_kernel is not None and turn_ctx.turn_kernel.started),
+                )
                 async with aclosing(observe_with_events(await_preflight(
                     lifecycle.start(), deadline=deadline, cancel_event=turn_ctx.cancel_event,
                     run_context=turn_ctx.run_context, llm=session.llm,

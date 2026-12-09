@@ -58,13 +58,37 @@ class QueryTerminalTransaction:
     observed_tool_statuses: list[str] = field(default_factory=list)
     observed_visible_result: bool = False
     _result: QueryTerminalResult | None = None
+    _retained_result: QueryTerminalResult | None = None
     _suspended: bool = False
     _suspend_reason: str = ""
     _interrupt_hooks_ran: bool = False
 
     @property
     def finalized(self) -> bool:
-        return self._result is not None or self._suspended
+        return self._result is not None or self._retained_result is not None or self._suspended
+
+    async def finish_retained(
+        self, *, status: str, reason: str = "", error: dict | None = None,
+    ) -> QueryTerminalResult | None:
+        """Finish the retained transaction after its host closes input admission."""
+        retained = self._retained_result
+        if retained is None:
+            return self._result
+        owner = self.turn_ctx.run_context
+        if owner.retain_completed_query is not None and owner.retain_completed_query(self):
+            raise RuntimeError("Cannot finish a turn while its host still accepts input")
+        self._retained_result = None
+        if owner.retained_query_terminal is self:
+            owner.retained_query_terminal = None
+        if status == "suspended":
+            await self.suspend(reason=reason or "session_shutdown")
+            return None
+        event = retained.terminal_event
+        if status != retained.status:
+            self._apply_status(event, status, reason or status)
+        if error is not None:
+            event.data["error"] = error
+        return await self.commit(event, validate=False)
 
     @property
     def suspended(self) -> bool:
@@ -230,6 +254,7 @@ class QueryTerminalTransaction:
             return self._result
 
         evidence_events: list[AgentEvent] = []
+        journal_errors: list[BaseException] = []
         status = str(terminal_event.data.get("status") or "completed")
         reason = str(terminal_event.data.get("reason") or "")
         abort_error = self.turn_ctx.run_context.turn_abort_error
@@ -285,13 +310,30 @@ class QueryTerminalTransaction:
             status = "partial"
             self._apply_status(terminal_event, status, reason)
 
+        retain = self.turn_ctx.run_context.retain_completed_query
+        if status == "completed" and retain is not None and retain(self):
+            # This is a sampling/query result, not the host's task completion.
+            # Retain the same canonical transaction and running TurnKernel so
+            # late accepted input can continue without reopening a sealed run.
+            try:
+                await self.journal.flush_progress()
+            except Exception as exc:
+                journal_errors.append(exc)
+                logger.error("Could not flush the completed query before retaining its host turn", exc_info=True)
+            else:
+                self._retained_result = QueryTerminalResult(
+                    status=status, reason=reason, terminal_event=terminal_event,
+                    completion_event=None, evidence_events=tuple(evidence_events),
+                )
+                self.turn_ctx.run_context.retained_query_terminal = self
+                return self._retained_result
+
         status, reason = await self._finalize_retained_checkpoint(
             terminal_event,
             status=status,
             reason=reason,
         )
 
-        journal_errors: list[BaseException] = []
         terminal_event.data.update(self.turn_ctx.run_context.lifecycle_cleanup_evidence())
         try:
             await self.journal.flush_progress()

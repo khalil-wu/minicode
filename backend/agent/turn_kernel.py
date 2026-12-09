@@ -201,6 +201,29 @@ class TurnKernel:
             metadata["conversation_id"] = run_record.conversation_id
             state.conversation_id = run_record.conversation_id
         try:
+            retained = owner_context.retained_query_terminal
+            if retained is not None:
+                kernel = retained.turn_ctx.turn_kernel
+                if (
+                    kernel is None or kernel.runtime is not runtime
+                    or kernel.run_record.run_id != run_record.run_id
+                    or kernel._run_completed_emitted or kernel._suspended
+                ):
+                    raise RuntimeError("Retained turn does not own this running query")
+                # The strict runtime.start_run owner check above has already
+                # admitted this continuation. Keep the task, mailbox binding,
+                # provider counters and started fact; only sampling input changes.
+                owner_context.retained_query_terminal = None
+                kernel.run_record = run_record
+                kernel.metadata = metadata
+                kernel.state = state
+                kernel.emit_event = emit_event
+                kernel._next_user_message = initial_user_message
+                kernel._next_user_attachments = None
+                kernel._scheduled_steer = None
+                kernel._tool_context = None
+                kernel.accept_mailbox_for_current_turn()
+                return kernel
             return cls(
                 runtime=runtime,
                 run_record=run_record,
@@ -273,6 +296,10 @@ class TurnKernel:
             "error": str(error), "terminal_commit_failed": True,
         })
         return event
+
+    @property
+    def started(self) -> bool:
+        return self._run_started_emitted
 
     def start_events(self) -> tuple[AgentEvent, ...]:
         if self._run_started_emitted:

@@ -101,6 +101,7 @@ from .turn_bridge import (
     _format_turn_input,
     _is_hidden_visibility,
     _parse_turn_input,
+    _retained_text_input,
     build_restored_context_builder,
     build_v2_tool_item,
     map_tool_name_to_v2_item_type,
@@ -1931,7 +1932,12 @@ def _synthesize_clean_snapshot_from_transcript(
         role = str(msg.get("role") or "").strip().lower()
         if role not in {"user", "assistant"}:
             continue
-        content = str(msg.get("content") or "")
+        raw_content = msg.get("content")
+        content = (
+            _parse_turn_input(raw_content, cwd=cwd)[0]
+            if role == "user" and isinstance(raw_content, list)
+            else str(raw_content or "")
+        )
         if role == "user":
             if not content:
                 continue
@@ -9714,7 +9720,15 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 None,
             )
         if active is None:
-            raise JsonRpcError(INVALID_PARAMS, f"Active turn not found: {tid}/{turn_id}")
+            # Preserve the existing expected-ID validation while keeping the
+            # native inactive error distinct for a task that has been removed.
+            if any(
+                item.accepting_steer and not item.cancel_event.is_set()
+                and not item.turn_input_queue.sealed
+                for item in self._all_active_turns_for(tid)
+            ):
+                raise JsonRpcError(INVALID_PARAMS, f"Active turn not found: {tid}/{turn_id}")
+            raise JsonRpcError(INVALID_REQUEST, "no active turn to steer")
         if not active.accepting_steer or active.cancel_event.is_set() or active.turn_input_queue.sealed:
             active_kind = str(getattr(active, "task_kind", "") or "").strip().lower()
             err_data = (
@@ -9723,8 +9737,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 else None
             )
             raise JsonRpcError(
-                INVALID_PARAMS,
-                f"Turn can no longer accept steer: {tid}/{turn_id}",
+                INVALID_PARAMS if err_data is not None else INVALID_REQUEST,
+                f"Turn can no longer accept steer: {tid}/{turn_id}" if err_data is not None else "no active turn to steer",
                 data=err_data,
             )
         try:
@@ -9750,6 +9764,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
             "attachments": steer_attachments,
             "user_message_id": client_msg_id or f"usr_{uuid.uuid4().hex}",
         }
+        retained_steer_input = _retained_text_input(params.get("input"))
+        if retained_steer_input is not None:
+            cmd_data["input"] = retained_steer_input
         if client_msg_id:
             cmd_data["client_user_message_id"] = client_msg_id
         if steer_skills:
@@ -10207,6 +10224,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     "cwd": str(init_state.get("cwd") or (active.cwd or "")),
                     "pending_initial_input": {
                         "prompt": str(init_state.get("prompt") or ""),
+                        **({"input": copy.deepcopy(init_state["input"])} if "input" in init_state else {}),
                         "attachments": copy.deepcopy(init_state.get("attachments") or []),
                         "selected_skills": copy.deepcopy(init_state.get("selected_skills") or []),
                         "additional_context": copy.deepcopy(init_state.get("additional_context") or []),

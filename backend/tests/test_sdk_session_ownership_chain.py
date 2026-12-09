@@ -544,7 +544,7 @@ def test_app_server_turn_steer_delivers_normalized_input_once_and_rejects_invali
     from copy import deepcopy
     from unittest.mock import patch
     from backend.agent.message import AgentEvent
-    from backend.app_server.protocol import INVALID_PARAMS, JsonRpcError
+    from backend.app_server.protocol import INVALID_PARAMS, INVALID_REQUEST, JsonRpcError
     from backend.app_server.service import AppServerService
     from backend.app_server.turn_bridge import ActiveTurn, run_thread_turn
     from backend.conversations.repository import ConversationRepository
@@ -622,7 +622,10 @@ def test_app_server_turn_steer_delivers_normalized_input_once_and_rejects_invali
                     {"threadId": tid, "expectedTurnId": active.turn_id, "input": [{"type": "text", "text": "TOO_LATE"}]},
                     rpc_session,
                 )
-            assert finished_steer.value.code == INVALID_PARAMS
+            # Fixed Codex turn_processor.rs:1139,1208 uses invalid_request
+            # for NoActiveTurn, preserving the installed frontend's fallback.
+            assert finished_steer.value.code == INVALID_REQUEST
+            assert finished_steer.value.message == "no active turn to steer"
 
             # 2. Native QueryEngine tool loop consumes steer mid-turn exactly once without duplicate replay.
             seen_batches: list[list[str]] = []

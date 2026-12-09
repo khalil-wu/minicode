@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from backend.agent.message import AgentEvent
     from backend.agent.execution_journal import ExecutionJournal
     from backend.agent.provider_lifecycle import ProviderLifecycleRuntime
+    from backend.agent.query_terminal import QueryTerminalTransaction
     from backend.agent.runtime import AgentRuntime
     from backend.agent.turn_input import RealtimeDelegationCommand, ScheduledInputCommand, TurnInputQueue
     from backend.conversations.repository import ConversationRepository
@@ -179,6 +180,10 @@ class RunContext:
     accept_scheduled_input: Callable[..., Any] | None = None
     turn_terminal_receipt: asyncio.Future[dict[str, Any]] | None = None
     turn_started_receipt: asyncio.Future[dict[str, Any]] | None = None
+    # Codex tasks/mod.rs:718-761 keeps the task alive after sampling finishes
+    # until its host has atomically closed same-turn input admission.
+    retain_completed_query: Callable[[QueryTerminalTransaction], bool] | None = None
+    retained_query_terminal: QueryTerminalTransaction | None = None
     active_final_output_json_schema: dict[str, Any] | None = None
     apply_pending_turn_settings: Callable[[], Awaitable[None]] | None = None
     conversation_revision: int | None = None

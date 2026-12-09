@@ -83,26 +83,28 @@ class QueryJournalRecorder:
             return None
         return self.journal.append_lifecycle(name, payload)
 
-    def record_turn_started(self) -> None:
+    def record_turn_started(self, *, continuing: bool = False) -> None:
         self.projection_base_snapshot, self.projection_history_revision = self.context_builder.capture_recovery_snapshot()
         if self.journal is None:
             return
-        started, _ = self.journal.append_once_many([
-            ("system", {
+        records = []
+        if not continuing:
+            records.append(("system", {
                 "lifecycle": "turn_started",
                 "conversation_id": self.conversation_id,
                 "run_id": str(self.metadata.get("run_id") or ""),
                 "turn_id": str(self.metadata.get("turn_id") or self.metadata.get("run_id") or ""),
                 "context_snapshot": self.projection_base_snapshot,
-            }, uuid4().hex),
-            ("system", {
-                "lifecycle": "provider_claimed",
-                "conversation_id": self.conversation_id,
-            }, uuid4().hex),
-        ])
-        # Both startup facts are durable before provider execution. Reuse the
-        # journal-owned recovery base for later admission/terminal deltas.
-        self.projection_base_snapshot = started.payload["context_snapshot"]
+            }, uuid4().hex))
+        records.append(("system", {
+            "lifecycle": "provider_claimed",
+            "conversation_id": self.conversation_id,
+        }, uuid4().hex))
+        written = self.journal.append_once_many(records)
+        # Each sampling query records its provider claim. A host continuation
+        # retains the original turn-start fact and captures its current history.
+        if not continuing:
+            self.projection_base_snapshot = written[0].payload["context_snapshot"]
         self.context_builder.retain_recovery_snapshot(self.projection_base_snapshot, self.projection_history_revision)
 
     def capture_context_snapshot(self) -> dict[str, Any]:

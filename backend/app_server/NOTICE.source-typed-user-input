@@ -1,0 +1,68 @@
+Typed text input retention follows the installed Codex desktop 26.1201.41126
+(build 33981), read-only from /Applications/ChatGPT.app/Contents/Resources.
+Source archive webview.asar SHA-256:
+b6a93f6112445258f41c4b1b629bf8af689b76f89d9541e104f5060d70c8a2a1.
+
+Original webview/assets/async/710843.f4148803f3.js SHA-256:
+fc241d9aa9a1150f67c3e90ed5e6c481e712259e909853f936292a023a5f39ed.
+njnN.p preserves each text item's UTF-8 byteRange and placeholder; njnN.R reads
+those spans to restore the original library-link text. v1wE.i counts UTF-8 bytes.
+The original factory declarations remain in
+output/takeover-20261209/chain-audit/user-input-source-01/sourceEvidence.json.
+The executed module IDs and results remain in the same directory's
+original-browser-results.json and restored-original-results.json.
+Original source copyright/license declarations are preserved in that evidence;
+no installed application's files or windows were changed.
+
+The same installed native TurnStartParams UserInput/TextElement JSON schema
+records type=text, text and text_elements, with byteRange start/end and optional
+placeholder. Its schema SHA-256 is
+230cfc155a9e682ea0527f296e0ffcba992b2c4c03fff68d1a4d90618bf3c29f.
+53 original modules in total, including the njnN.p/R and v1wE.i roots and their
+dependencies, were executed in a separate empty Chromium page. Actual multi-item input,
+emoji byte offsets, library-link placeholder and empty text round trips were
+recorded without network requests or an installed native model turn.
+
+turn_bridge.py retains multi-item or spanned text-only requests in the existing
+transcript.content field and copies them into the existing initial and suspended
+pending input state. service.py carries the original items in UserCommand.data
+through the existing steer queue and its suspension fallback. No additional body
+store, queue, provider adapter or harness is registered. The existing
+display_content field keeps the existing title and MiniCode text hydration.
+Plain single text, string input, media and skill paths retain their current
+representation. The provider prompt remains the existing _parse_turn_input
+nonempty text join. Both existing transcript-to-context fallback consumers use
+that same parser, without Python list representations in model-visible text.
+
+Local SDKSession/QueryEngine/OpenAIAdapter HTTP/SSE, real Repository persistence,
+new-service cold read/resume, rollback and suspension tests validate this scoped
+retention. Native provider item boundaries, frontend span rendering and the
+existing cross-WebSocket admission/retry message identity gap remain OPEN.
+This adapter does not claim complete native input, harness or UI parity.
+
+The host-owned same-turn continuation boundary is grounded in the fixed Codex
+reference repository at 37103d7f01e82162472c6fba7b4088d5a1303321:
+core/src/session/turn_input.rs:953-1046 checks the active task and appends input;
+core/src/tasks/mod.rs:743-751 returns continuation requirements before taking
+that task when accepted input is pending; :464-472 reuses its TurnContext and
+RegularTask without another TurnStarted. Once the task is taken, steer rejects
+NoActiveTurn even before the outgoing completion notification arrives.
+app-server/src/request_processors/turn_processor.rs:1139,1208 gives that
+inactive case the exact invalid-request message "no active turn to steer".
+Original source excerpts, complete installed frontend factories, LICENSE and
+NOTICE are retained in output/takeover-20261209/chain-audit/late-steer-source-01.
+
+Within MiniCode's existing SDK chain, a successful query owned by ActiveTurn
+retains its canonical QueryTerminalTransaction and running TurnKernel until the
+host consumes pending explicit input or atomically closes admission. Continuation
+uses the existing strict runtime.start_run owner check, the same kernel/queue
+epoch and one durable turn_started fact. Finalization calls the existing terminal
+transaction, runtime CAS, journal and suspension consumers. Independent SDK,
+failed/cancelled query and unsettled-cleanup guards keep their original consumers.
+There is no new registry, runtime guard bypass, provider or transport chain.
+
+The installed native 0.174.0-alpha.17 to fixed-reference source mapping, installed
+runtime race evidence, full expected-turn mismatch/frontend retry mapping, native
+provider input boundaries, frontend span rendering and UI pixel/interaction
+parity remain OPEN. Deterministic SDK and loopback HTTP/SSE contracts establish
+the scoped MiniCode behavior; they do not establish installed native equivalence.

@@ -1479,7 +1479,12 @@ def build_restored_context_builder(
             continue
         if role == "developer" and msg.get("client_authored") is not True:
             continue
-        content = str(msg.get("content") or "")
+        raw_content = msg.get("content")
+        content = (
+            _parse_turn_input(raw_content, cwd=workspace_root)[0]
+            if role == "user" and isinstance(raw_content, list)
+            else str(raw_content or "")
+        )
         if role == "assistant":
             calls = msg.get("tool_calls") or []
             summaries = [
@@ -2177,6 +2182,30 @@ def _format_turn_input(raw_input: Any) -> tuple[str, list[dict[str, Any]]]:
     """Convert Codex v2 turn/start or turn/steer `input` items into MiniCode prompt text + attachments."""
     prompt, attachments, _skills = _parse_turn_input(raw_input)
     return prompt, attachments
+
+
+def _retained_text_input(raw_input: Any) -> list[dict[str, Any]] | None:
+    """Retain native text item boundaries and UI byte spans in transcript content.
+
+    Source: installed 26.1201.41126 UserInput/TextElement schema and njnN.p/R.
+    Keep the legacy single plain-text representation and all media/skill paths.
+    The provider prompt still comes exclusively from `_parse_turn_input`.
+    """
+    if not isinstance(raw_input, list) or not raw_input:
+        return None
+    if any(
+        not isinstance(item, dict)
+        or item.get("type") != "text"
+        or not isinstance(item.get("text"), str)
+        or not isinstance(item.get("text_elements", []), list)
+        for item in raw_input
+    ):
+        return None
+    if len(raw_input) == 1 and not raw_input[0].get("text_elements"):
+        return None
+    return [{"type": "text", "text": item["text"],
+             "text_elements": copy.deepcopy(item.get("text_elements", []))}
+            for item in raw_input]
 
 
 def _parse_mcp_tool_identity(tool_name: str, args: Mapping[str, Any]) -> tuple[str, str]:
@@ -3926,6 +3955,11 @@ async def run_thread_turn(
             and isinstance(recovery_pending_input, Mapping)
             and recovery_pending_input.get("already_recorded", True)
         )
+        retained_text_input = _retained_text_input(
+            recovery_pending_input.get("input")
+            if is_recovery_turn and isinstance(recovery_pending_input, Mapping)
+            else params.get("input")
+        )
         if is_recovery_turn and isinstance(recovery_pending_input, Mapping) and not recovery_already_recorded:
             prompt = str(recovery_pending_input.get("prompt") or "")
             attachments = [dict(a) for a in (recovery_pending_input.get("attachments") or []) if isinstance(a, Mapping)]
@@ -3992,6 +4026,8 @@ async def run_thread_turn(
             "params": preserved_turn_params,
             "cwd": str(cwd),
         }
+        if retained_text_input is not None:
+            active_turn.initial_input_state["input"] = copy.deepcopy(retained_text_input)
 
         async def _flush_turn_persistence() -> None:
             await _persist_turn_progress("in_progress", persist_empty_assistant=True)
@@ -4655,11 +4691,13 @@ async def run_thread_turn(
                 user_transcript_entry: dict[str, Any] = {
                     "id": raw_client_msg_id or f"usr_{uuid.uuid4().hex}",
                     "role": "user",
-                    "content": prompt,
+                    "content": copy.deepcopy(retained_text_input) if retained_text_input is not None else prompt,
                     "attachments": attachments,
                     "turn_id": turn_id,
                     "turn_status": "in_progress",
                 }
+                if retained_text_input is not None:
+                    user_transcript_entry["display_content"] = prompt
                 if raw_client_msg_id:
                     user_transcript_entry["client_user_message_id"] = raw_client_msg_id
                 if clean_responses_meta:
@@ -4898,16 +4936,20 @@ async def run_thread_turn(
             steer_skills: tuple[dict[str, str], ...] | list[dict[str, str]] = (),
             steer_client_msg_id: str = "",
             steer_responses_meta: Mapping[str, Any] | None = None,
+            steer_input: Any = None,
         ) -> None:
             _pop_steer_mirror(active_turn.steer_queue, steer_content)
+            retained_steer_input = _retained_text_input(steer_input)
             steer_entry: dict[str, Any] = {
                 "id": steer_client_msg_id or user_msg_id or f"usr_{uuid.uuid4().hex}",
                 "role": "user",
-                "content": steer_content,
+                "content": retained_steer_input if retained_steer_input is not None else steer_content,
                 "attachments": [dict(a) for a in steer_attachments],
                 "turn_id": turn_id,
                 "steered": True,
             }
+            if retained_steer_input is not None:
+                steer_entry["display_content"] = steer_content
             if steer_client_msg_id:
                 steer_entry["client_user_message_id"] = steer_client_msg_id
             if isinstance(steer_responses_meta, Mapping) and steer_responses_meta:
@@ -4934,6 +4976,7 @@ async def run_thread_turn(
                 item.selected_skills,
                 steer_client_msg_id=str(cmd_map.get("client_user_message_id") or "").strip(),
                 steer_responses_meta=cmd_map.get("responsesapi_client_metadata") if isinstance(cmd_map.get("responsesapi_client_metadata"), Mapping) else None,
+                steer_input=cmd_map.get("input"),
             )
 
         goals_enabled = config.feature_flags.enabled("goals")
@@ -5207,6 +5250,10 @@ async def run_thread_turn(
             execution_journal=journal,
             turn_input_queue=active_turn.turn_input_queue,
             acknowledge_consumed_turn_input=_on_steer_consumed,
+            retain_completed_query=lambda _terminal: (
+                active_turn.accepting_steer and not active_turn.finalizing
+                and not active_turn.cancel_event.is_set()
+            ),
             model_execution=model_execution,
             active_final_output_json_schema=copy.deepcopy(output_schema),
             apply_pending_turn_settings=_apply_pending_turn_settings,
@@ -6830,6 +6877,11 @@ async def run_thread_turn(
                 break
             next_steer = active_turn.turn_input_queue.pop_steer()
             if next_steer is None:
+                # Codex on_task_finished claims the task under the same lock
+                # as steering admission. No await separates our empty queue
+                # check from closing this event-loop-owned ActiveTurn.
+                active_turn.accepting_steer = False
+                active_turn.finalizing = True
                 break
             raw_next_data = getattr(next_steer.original_command, "data", None)
             next_cmd_map = raw_next_data if isinstance(raw_next_data, Mapping) else {}
@@ -6861,6 +6913,7 @@ async def run_thread_turn(
                 next_steer.selected_skills,
                 steer_client_msg_id=str(next_cmd_map.get("client_user_message_id") or "").strip(),
                 steer_responses_meta=next_resp_meta if isinstance(next_resp_meta, Mapping) else None,
+                steer_input=next_cmd_map.get("input"),
             )
             if isinstance(next_steer.content, str) and next_steer.content:
                 turn_input_messages.append(next_steer.content)
@@ -6923,9 +6976,59 @@ async def run_thread_turn(
             # already notified and are not an error attached to the abort.
             error_payload = None
 
+        async def _finish_retained_query() -> None:
+            nonlocal status, done_status, done_reason, error_payload
+            terminal = run_context.retained_query_terminal if run_context is not None else None
+            if terminal is None:
+                return
+            # The ActiveTurn stopped admission before any finalization await.
+            # Use the query's existing journal/runtime transaction exactly once.
+            terminal_status = "cancelled" if status == "interrupted" else status
+            if status == "interrupted":
+                terminal_reason = "user_interrupted"
+            elif status == "failed":
+                terminal_reason = active_turn.termination_reason or "runtime_error"
+            elif status == "suspended":
+                terminal_reason = "session_shutdown"
+            else:
+                terminal_reason = done_reason
+            result = await terminal.finish_retained(
+                status=terminal_status, reason=terminal_reason, error=error_payload,
+            )
+            if result is None:
+                return
+            done_status, done_reason = result.status, result.reason
+            if result.status == "failed":
+                status = "failed"
+            elif result.status == "cancelled":
+                status = "interrupted"
+            events = [*result.evidence_events]
+            if result.completion_event is not None:
+                events.append(result.completion_event)
+            for event in events:
+                if event.type != "error":
+                    continue
+                from backend.conversations.public_projection import build_structured_turn_error
+
+                data = event.data or {}
+                projected = build_structured_turn_error(
+                    str(data.get("message") or data.get("error") or "Turn failed"),
+                    error_type=str(data.get("error_type") or ""),
+                    error_code=str(data.get("error_code") or ""),
+                    codex_error_info=data.get("codexErrorInfo") or data.get("codex_error_info"),
+                )
+                if not bool(data.get("recoverable")):
+                    status = "failed"
+                    error_payload = projected
+                await _safe_notify("error", {
+                    "threadId": thread_id, "turnId": turn_id,
+                    "willRetry": bool(data.get("recoverable")), "error": projected,
+                })
+
         async def _finalize_turn() -> None:
             nonlocal completed_emitted, last_notified_goal_key, exited_review_emitted
             if active_turn.suspended:
+                await _finish_retained_query()
                 # Codex Op::SuspendTurnAndShutdown parity (turn_suspension.rs:57-121):
                 # Do not emit TurnAborted / turn/completed / Interrupt hooks / failed tool items.
                 # Reconcile dangling tool calls, record unclaimed initial input with abort_reason=None,
@@ -6972,7 +7075,8 @@ async def run_thread_turn(
                             {
                                 "id": str(init_state.get("client_user_message_id") or f"usr_{uuid.uuid4().hex}"),
                                 "role": "user",
-                                "content": init_prompt,
+                                "content": copy.deepcopy(init_state.get("input", init_prompt)),
+                                **({"display_content": init_prompt} if "input" in init_state else {}),
                                 "attachments": copy.deepcopy(init_state.get("attachments") or []),
                                 "turn_id": turn_id,
                                 "turn_status": "in_progress",
@@ -6988,6 +7092,7 @@ async def run_thread_turn(
                     "cwd": str(init_state.get("cwd") or (active_turn.cwd or "")),
                     "pending_initial_input": {
                         "prompt": init_prompt,
+                        **({"input": copy.deepcopy(init_state["input"])} if "input" in init_state else {}),
                         "attachments": copy.deepcopy(init_state.get("attachments") or []),
                         "selected_skills": copy.deepcopy(init_state.get("selected_skills") or []),
                         "additional_context": copy.deepcopy(init_state.get("additional_context") or []),
@@ -7098,6 +7203,10 @@ async def run_thread_turn(
                         "steered": True,
                         "pending_input_preserved": True,
                     }
+                    retained_pending_input = _retained_text_input(cmd_data.get("input"))
+                    if retained_pending_input is not None:
+                        pending_entry["content"] = retained_pending_input
+                        pending_entry["display_content"] = content
                     if cmd_data.get("client_user_message_id"):
                         pending_entry["client_user_message_id"] = str(cmd_data["client_user_message_id"])
                     try:
@@ -7105,6 +7214,7 @@ async def run_thread_turn(
                     except Exception:
                         pass
                 active_turn.drained_pending_inputs.clear()
+            await _finish_retained_query()
             if sdk_session is not None:
                 try:
                     await sdk_session.aclose()
