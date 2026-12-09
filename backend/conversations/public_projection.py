@@ -34,6 +34,7 @@ _PUBLIC_DATA_URL_PREFIXES = (
     "data:image/gif;base64,",
     "data:image/webp;base64,",
     "data:application/pdf;base64,",
+    "data:audio/wav;base64,",
 )
 _MESSAGE_ROLES = frozenset(
     {

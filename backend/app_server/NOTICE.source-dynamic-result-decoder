@@ -61,3 +61,19 @@ existing untyped success gate; media ownership and hook rejection run first.
 No V1 format tag, V8 marker, feature advertisement, generic tool projection or
 MCP model-budget carrier is changed. Exact source/host value evidence is in
 output/takeover-20261209/chain-audit/code-mode-source-projection-review-01/.
+
+The scoped inline WAV public-history adaptation follows the original canonical
+Dynamic InputAudio audio_url String ownership. The API conversion copies the
+URL unchanged; paginated history preserves the complete Dynamic payload through
+the existing SQLite item_json serialization and hydration. Fixed source URLs:
+https://github.com/openai/codex/blob/097a2c3a077df104c771fd85e4707ed8030b0579/codex-rs/app-server-protocol/src/protocol/v2/item.rs
+https://github.com/openai/codex/blob/097a2c3a077df104c771fd85e4707ed8030b0579/codex-rs/app-server-protocol/src/protocol/thread_history.rs
+https://github.com/openai/codex/blob/097a2c3a077df104c771fd85e4707ed8030b0579/codex-rs/thread-store/src/local/thread_history.rs
+MiniCode admits only the data:audio/wav;base64, prefix through its existing
+public data URL opt-in; URL, text, depth, item-count budgets and sensitive-field
+redaction are unchanged. Provider model-input admission remains separately
+owned. Exact source blobs, complete LICENSE/NOTICE and before evidence are in
+output/takeover-20261209/chain-audit/audio-public-provider-owner-source-review-01/;
+scoped WAV runtime evidence is in audio-public-wav-owner-runtime-fix-01/.
+All-audio MIME/size parity, playback, artifact selection, production Dynamic
+peer acceptance and signed whole-binary-to-source build mapping remain OPEN.

@@ -345,7 +345,7 @@ async def test_source_edges_use_actual_consumers_and_record_independent_audio_ga
     audio_gap = native == SOURCE_ORDERED_NATIVE
     acceptance = {"sourceExpectedValue": source_value, "actualSnapshotEqualsActualNextRequest":
         receipt["restoredProviderToolOutputs"] == outputs, "publicConsumers": public,
-        "audioPublicEquality": "OPEN: unsupported audio data URL policy" if audio_gap else "equal",
+        "audioPublicEquality": "equal",
         "audioPlaybackAndArtifactSelection": "untested; owned 1ms fixture only" if audio_gap else "not present"}
     (tmp_path / "source-edge-acceptance.json").write_text(json.dumps(acceptance, indent=2) + "\n")
 
@@ -397,12 +397,10 @@ async def test_source_edges_use_actual_consumers_and_record_independent_audio_ga
             assert json.loads(blocks[3]["text"]) == {str(index): character for index, character in enumerate(source_value)}
     assert len(public) == 8
     if audio_gap:
-        # Record the independent OPEN equality gate without weakening existing
-        # full public/live equality assertions in _assert_preserved.
+        # Source paginated history preserves the WAV URL and the complete
+        # canonical Dynamic item through every warm/cold public consumer.
         assert item["contentItems"][4]["audioUrl"] == OWNED_AUDIO_URL
-        expected_public = deepcopy(item)
-        expected_public["contentItems"][4]["audioUrl"] = "[public data URL omitted: unsupported type or size limit exceeded]"
-        assert all(entry["equalToLive"] is False and entry["items"] == [expected_public] for entry in public)
+        assert all(entry["equalToLive"] is True and entry["items"] == [item] for entry in public)
     else:
         assert all(entry["equalToLive"] is True and entry["items"] == [item] for entry in public)
 
