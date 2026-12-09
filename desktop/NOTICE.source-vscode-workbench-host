@@ -173,14 +173,23 @@ remain until the existing legacy receipt transaction resolves and is acknowledge
 The same pinned patch extracts BrowserLifecycleService's existing synchronous
 _onBeforeShutdown/finalVeto check into hasShutdownVeto. Its original doShutdown
 retains the storage flush, veto callback, disabled-veto path and onUnload owner.
-The added _minicode.checkWindowClose command only invokes that original check;
-it does not flush, unload, save or write backups. The original
+The initial _minicode.checkWindowClose call only invokes that original veto
+check; it does not flush, unload, save or write backups. At the existing final
+parent-draft acknowledgement point, its commitOriginalState request awaits the
+original BrowserLifecycleService.withExpectedShutdown(ShutdownReason.CLOSE).
+The numeric overload sets the original reason and returns the existing
+storageService.flush(SHUTDOWN) promise. That path emits onWillSaveState and awaits
+the original IndexedDB ItemTable transaction completion; it does not remove
+beforeUnload, invoke doShutdown/onWillShutdown, suspend backups or dispose the
+workbench. The final native beforeUnload still checks the latest source veto. The original
 BrowserWorkingCopyBackupTracker.onFinalBeforeShutdown remains the current-version
 backup veto consumer. MiniCode first checks every ready source, including hidden
 workspaces, after its user confirmation and macOS hide branches. The original
 parent captureUnloadIntent/resumeUnload acknowledgement then completes the
 existing composer/editor/dictation flush barrier. Its sourceUnloadRequired flag
-carries no authored content. After that acknowledgement, each source uses
+carries no authored content. The existing main record identity, parentDraftsCommitted and sourceUnloadRequired
+are checked again after that await. A revoked acknowledgement cannot dispatch
+source close. After the original state owner completes, each source uses
 WebContents.close({ waitForBeforeUnload: true }); the original latest-backup
 veto and actual source destruction decide the same close lifecycle. The earlier
 preflight cannot authorize text subsequently entered in another workspace.
@@ -192,9 +201,11 @@ when its visible intent remains current. First-body permission is disabled on
 reopen. Hidden workspaces without a visible intent remain hidden. The original
 parent will-prevent-unload hook also invokes this restoration if its final draft
 barrier vetoes after source drain; that hook does not reset the quit request.
-Source timeouts cancel the parent without forcing the source to close; the exact
-pending contents retain their late destruction/veto observation and restoration
-uses the same owner. Parent closed still owns final server/process-group cleanup.
+Source timeouts cancel the parent without forcing the source to close. An
+expired preparation result cannot dispatch a later native close. Only an already
+dispatched native close retains its exact late destruction/veto observation;
+normal-close receipt classification requires that real dispatch, and recovery
+uses the same original owner. Parent closed still owns final server/process-group cleanup.
 
 Legacy receipt acknowledgement remains in its existing transaction. The host
 retains only a complete emitted event's hash and its actual emitting record.

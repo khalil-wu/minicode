@@ -1,6 +1,6 @@
 --- /dev/null
 +++ b/src/vs/workbench/contrib/files/browser/minicodeLegacyDraftRecovery.ts
-@@ -0,0 +1,325 @@
+@@ -0,0 +1,332 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Thin MiniCode transport adapter over the pinned Microsoft VS Code services.
 + *  Original consumers and their Copyright (c) Microsoft / MIT declarations remain unchanged.
@@ -23,7 +23,7 @@
 +import { IWorkingCopyBackupService } from '../../../services/workingCopy/common/workingCopyBackup.js';
 +import { IWorkingCopyService } from '../../../services/workingCopy/common/workingCopyService.js';
 +import type { BrowserLifecycleService } from '../../../services/lifecycle/browser/lifecycleService.js';
-+import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.js';
++import { ILifecycleService, ShutdownReason } from '../../../services/lifecycle/common/lifecycle.js';
 +
 +interface RequestOwner { session_id: string; conversation_id: string; environment_id?: string; path_uri?: string }
 +type ReceiptState = 'reserved' | 'owned' | 'saved' | 'reverted' | 'unregistered' | 'cancelled-before-apply';
@@ -77,8 +77,15 @@
 +  this._register(CommandsRegistry.registerCommand('_minicode.activateLegacyDraftScope', (_accessor, scope: Scope) => this.activate(scope)));
 +  // The embedder checks the original lifecycle before closing its parent window.
 +  // It must not shut down this workbench while that parent can still veto unload.
-+  this._register(CommandsRegistry.registerCommand('_minicode.checkWindowClose', accessor =>
-+   !(accessor.get(ILifecycleService) as BrowserLifecycleService).hasShutdownVeto()));
++  this._register(CommandsRegistry.registerCommand('_minicode.checkWindowClose', async (accessor, request?: { commitOriginalState?: boolean }) => {
++   const lifecycle = accessor.get(ILifecycleService) as BrowserLifecycleService;
++   if (lifecycle.hasShutdownVeto()) { return false; }
++   // At the existing final native-close point, reuse the original awaited state
++   // persistence path. It keeps beforeUnload and backup tracking alive so the
++   // actual native close still checks the latest working-copy/source veto.
++   if (request?.commitOriginalState === true) { await lifecycle.withExpectedShutdown(ShutdownReason.CLOSE); }
++   return true;
++  }));
 +  this._register(CommandsRegistry.registerCommand('_minicode.cancelLegacyDrafts', (_accessor, epoch: number) => {
 +   if (!this.scope || epoch !== this.scope.epoch) { return false; }
 +   this.active = false;

@@ -124,14 +124,14 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     return owner.closeCheck;
   }
 
-  function closeOriginalContents(owner, record) {
+  function closeOriginalContents(owner, record, isCurrent) {
     if (record.unload) return record.unload;
     if (record.pendingUnload) return Promise.resolve(false);
     const contents = record.contents;
     if (!contents || contents.isDestroyed()) return Promise.resolve(true);
     record.pendingUnload = contents;
     record.unload = new Promise((resolve, reject) => {
-      let timer, settled = false, timedOut = false;
+      let timer, settled = false, timedOut = false, nativeCloseDispatched = false;
       const finish = (allowed, error, stillPending = false) => {
         clearTimeout(timer);
         if (!stillPending) {
@@ -147,7 +147,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       const onClosed = () => {
         // A server crash or forced owner cleanup is not an original lifecycle
         // acknowledgement, even if it destroys a view with a close pending.
-        const normal = !record.serverExited && !record.rendererFailed && !record.closing && !owner.disposed;
+        const normal = nativeCloseDispatched && !record.serverExited && !record.rendererFailed && !record.closing && !owner.disposed;
         if (normal) { record.closedNormally = true; record.status = "starting"; }
         finish(normal);
         if (normal && timedOut) {
@@ -170,15 +170,26 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       owner.controller.signal.addEventListener("abort", onAbort, { once: true });
       timer = setTimeout(() => {
         timedOut = true;
-        finish(false, new Error("The original Code window did not acknowledge closing."), true);
+        finish(false, new Error("The original Code window did not acknowledge closing."), nativeCloseDispatched);
       }, Math.max(shutdownTimeoutMs, 5000));
-      try { contents.close({ waitForBeforeUnload: true }); }
-      catch (error) { finish(false, error); }
+      // Reuse the existing source consumer and its original awaited state owner.
+      // A cancelled/expired prepare must not dispatch a late native close. Actual
+      // late close recovery remains owned by onClosed only after native dispatch.
+      void sourceCommand(owner, record, "_minicode.checkWindowClose", [{ commitOriginalState: true }]).then(allowed => {
+        if (settled || owner.disposed || owner.controller.signal.aborted || owner.records.get(record.workspaceRoot) !== record
+          || record.contents !== contents || contents.isDestroyed()) return;
+        try { if (!isCurrent()) { finish(false); return; } }
+        catch (error) { finish(false, error); return; }
+        if (allowed !== true) { finish(false); return; }
+        nativeCloseDispatched = true;
+        try { contents.close({ waitForBeforeUnload: true }); }
+        catch (error) { finish(false, error); }
+      }, error => finish(false, error));
     }).finally(() => { record.unload = null; });
     return record.unload;
   }
 
-  function closeWindowSources(win) {
+  function closeWindowSources(win, { isCurrent = () => true } = {}) {
     const owner = owners.get(win);
     if (!owner || owner.disposed) return true;
     if (owner.unloadCommit) return owner.unloadCommit;
@@ -188,8 +199,8 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       // source now runs its real beforeunload and closes in the same lifecycle,
       // so a previous workspace preflight cannot authorize a newer version.
       for (const record of readyRecords(owner)) {
-        if (owner.records.get(record.workspaceRoot) !== record || owner.disposed) return false;
-        if (!await closeOriginalContents(owner, record)) return false;
+        if (owner.records.get(record.workspaceRoot) !== record || owner.disposed || !isCurrent()) return false;
+        if (!await closeOriginalContents(owner, record, isCurrent)) return false;
         record.closedNormally = true;
         record.status = "starting";
         closed.push(record);

@@ -14,6 +14,73 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 const bounds = { x: 12, y: 44, width: 900, height: 650 };
 
+test("original state persistence completes before dispatching native source close", async t => {
+  const ready = deferred(), entered = deferred(); let closes = 0;
+  const f = await setup(t, { executeJavaScript(_view, script) {
+    if (script.includes('"commitOriginalState":true')) { entered.resolve(); return ready.promise; }
+    return true;
+  }, close(view, options) { closes += 1; assert.equal(options.waitForBeforeUnload, true); view.webContents.destroy(); } });
+  await f.show(); const closing = f.host.closeWindowSources(f.owner); await entered.promise;
+  assert.equal(closes, 0); assert.equal(f.views[0].webContents.isDestroyed(), false);
+  assert.equal(f.host.getState(f.owner).status, "ready"); ready.resolve(true);
+  assert.equal(await closing, true); assert.equal(closes, 1);
+});
+
+test("current original shutdown veto cancels preparation without native source dispatch", async t => {
+  let closes = 0;
+  const f = await setup(t, { executeJavaScript(_view, script) { return !script.includes('"commitOriginalState":true'); },
+    close() { closes += 1; } });
+  await f.show(); assert.equal(await f.host.checkWindowClose(f.owner), true);
+  assert.equal(await f.host.closeWindowSources(f.owner), false); assert.equal(closes, 0);
+  assert.equal(f.host.getState(f.owner).status, "ready"); assert.equal(f.views[0].webContents.isDestroyed(), false);
+});
+
+test("revoked parent acknowledgement during original preparation prevents native source dispatch", async t => {
+  const prepared = deferred(), entered = deferred(); let current = true, closes = 0;
+  const f = await setup(t, { executeJavaScript(_view, script) {
+    if (script.includes('"commitOriginalState":true')) { entered.resolve(); return prepared.promise; }
+    return true;
+  }, close() { closes += 1; } });
+  await f.show();
+  const closing = f.host.closeWindowSources(f.owner, { isCurrent: () => current });
+  await entered.promise; current = false; prepared.resolve(true);
+  assert.equal(await closing, false); assert.equal(closes, 0);
+  assert.equal(f.views[0].webContents.isDestroyed(), false); assert.equal(f.host.getState(f.owner).status, "ready");
+});
+
+test("expired original preparation cannot dispatch into a newer close retry", async t => {
+  const old = deferred(), current = deferred(); let preparations = 0, closes = 0;
+  const f = await setup(t, { executeJavaScript(_view, script) {
+    if (!script.includes('"commitOriginalState":true')) return true;
+    preparations += 1; return preparations === 1 ? old.promise : current.promise;
+  }, close(view, options) { closes += 1; assert.equal(options.waitForBeforeUnload, true); view.webContents.destroy(); } });
+  await f.show(); await assert.rejects(f.host.closeWindowSources(f.owner), /did not acknowledge/);
+  assert.equal(closes, 0); assert.equal(f.views[0].webContents.isDestroyed(), false);
+  const retry = f.host.closeWindowSources(f.owner); old.resolve(true); await delay(25);
+  assert.equal(preparations, 2); assert.equal(closes, 0); current.resolve(true);
+  assert.equal(await retry, true); assert.equal(closes, 1);
+});
+
+test("a later original prepare veto retains partial recovery and original receipt metadata", async t => {
+  const f = await setup(t, { executeJavaScript(view, script) {
+    if (script.includes('"commitOriginalState":true') && view === f.views[1]) return false;
+    return true;
+  } });
+  f.runtime.migrationReady = true;
+  await f.show(f.workspaceA, { migration: draftAdmission(f.workspaceA) });
+  const original = await f.recordFor(f.processes[0]); await f.show(f.workspaceB);
+  await f.show(f.workspaceA, { migration: draftAdmission(f.workspaceA) });
+  assert.equal(await f.host.closeWindowSources(f.owner), false);
+  assert.equal(f.views[0].webContents.isDestroyed(), true); assert.equal(f.views[1].webContents.isDestroyed(), false);
+  await f.host.restoreAfterCloseCancelled(f.owner); assert.equal(f.host.getState(f.owner).status, "ready");
+  const restored = await f.recordFor(f.processes[2]);
+  const argument = (record, key) => record.args[record.args.indexOf(key) + 1];
+  assert.equal(argument(original, "--server-data-dir"), argument(restored, "--server-data-dir"));
+  assert.equal(argument(original, "--port"), argument(restored, "--port"));
+  const receipt = JSON.parse(new URL(f.views[2].url).searchParams.get("payload")).minicodeLegacyDraftRecovery;
+  assert.equal(receipt.candidates[0].allowFirstApply, false); assert.equal(receipt.candidates[0].attemptId, "source-attempt");
+});
+
 test("the original public startup facade completes before source visibility and file admission", async t => {
   const startup = deferred(), entered = deferred();
   const f = await setup(t, { startupFacade(_view, script) { assert.match(script, /source.env.retrievePerformanceMarks/);entered.resolve();return startup.promise; } });
@@ -127,7 +194,7 @@ test("a later source veto preserves it and reopens an already closed active work
 });
 
 test("a source that does not acknowledge real unload times out without destroying its view or forcing backup bypass", async t => {
-  const f = await setup(t, { close(_view, options) {
+  const f = await setup(t, { executeJavaScript() { return true; }, close(_view, options) {
     if (!options.waitForBeforeUnload) _view.webContents.destroy();
   } });
   await f.show();
@@ -138,7 +205,7 @@ test("a source that does not acknowledge real unload times out without destroyin
 
 test("the exact late original close after timeout recovers the visible owner without reissuing its pending close", async t => {
   let finishOriginalClose, closeRequests = 0;
-  const f = await setup(t, { close(view, options) {
+  const f = await setup(t, { executeJavaScript() { return true; }, close(view, options) {
     if (!options.waitForBeforeUnload) { view.webContents.destroy(); return; }
     closeRequests += 1; finishOriginalClose = () => view.webContents.destroy();
   } });
@@ -170,7 +237,7 @@ test("a pending original close cannot turn a server failure and forced view clea
 });
 
 test("a later source veto leaves a previously hidden closed workspace hidden until its existing owner shows it", async t => {
-  const f = await setup(t, { close(view, options) {
+  const f = await setup(t, { executeJavaScript() { return true; }, close(view, options) {
     if (options.waitForBeforeUnload && view === f.views[1]) view.webContents.emit("will-prevent-unload", {});
     else view.webContents.destroy();
   } });

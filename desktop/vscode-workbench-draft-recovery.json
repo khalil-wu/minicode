@@ -1,9 +1,9 @@
 {
-  "patchSHA256": "85736a188815855c00ac7cb8bad1de598365c635574a205461539b39f7fde4c9",
+  "patchSHA256": "cc68af657910dc197637d21e9aa91ed9aac10eeb09f2cf12badd3deda66bee3e",
   "sources": {
     "src/vs/workbench/contrib/files/browser/minicodeLegacyDraftRecovery.ts": {
       "originalSHA256": null,
-      "patchedSHA256": "58afe1785f8d703c9e2c1238926d10ef60c08631287c78f175c1964bbacaeaa8"
+      "patchedSHA256": "67fda1abd753e4ab876ffe8aa5f449f3048f1012cccbb12084fa400a0a02dcf6"
     },
     "src/vs/workbench/contrib/files/browser/files.contribution.ts": {
       "originalSHA256": "dbe5191fc4c5e9d07d1cbe01c34a4a7518cc7f4c6e74857e6df3b789dff4b486",

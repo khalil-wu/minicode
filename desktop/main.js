@@ -2174,7 +2174,10 @@ windowManager.init({
   onBeforeMainWindowClose: (mainWindow, record) => {
     record.sourceUnloadRequired = vscodeWorkbenchHost.hasReadySources(mainWindow);
     if (!record.sourceUnloadRequired || !record.parentDraftsCommitted) return vscodeWorkbenchHost.checkWindowClose(mainWindow);
-    return Promise.resolve(vscodeWorkbenchHost.closeWindowSources(mainWindow)).then(allowed => {
+    return Promise.resolve(vscodeWorkbenchHost.closeWindowSources(mainWindow, {
+      isCurrent: () => windowManager.getWindowRecord(mainWindow) === record
+        && record.parentDraftsCommitted === true && record.sourceUnloadRequired === true,
+    })).then(allowed => {
       record.sourceUnloadRequired = vscodeWorkbenchHost.hasReadySources(mainWindow);
       return allowed;
     });
