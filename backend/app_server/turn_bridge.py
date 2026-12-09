@@ -1013,6 +1013,46 @@ def _normalize_dynamic_content_items(raw_items: Any) -> list[dict[str, Any]]:
     return normalized
 
 
+def _decode_dynamic_tool_result(
+    response: Mapping[str, Any],
+) -> tuple[bool, list[dict[str, Any]]]:
+    """Select the source Dynamic reply union before using existing carriers.
+
+    OpenAI Codex rust-v0.174.0-alpha.17, protocol/v2/item.rs:1918-1965,
+    app-server/src/dynamic_tools.rs:47-109 and core/tools/handlers/dynamic.rs:
+    178-235. See NOTICE.source-dynamic-result-decoder. Legacy aliases and
+    content-item normalization retain MiniCode's existing compatibility.
+    """
+    invalid = (False, [{"type": "inputText", "text": "dynamic tool response was invalid"}])
+    has_structured = "structuredContent" in response
+    has_error = "errorMessage" in response
+    has_content = "contentItems" in response
+    if not has_structured and not has_error:
+        # The existing snake-case alias belongs only to the legacy branch;
+        # the source advanced union ignores it as an unknown client extension.
+        has_content = has_content or "content_items" in response
+    success = response.get("success")
+    if not isinstance(success, bool) or sum((has_content, has_structured, has_error)) != 1:
+        return invalid
+    if has_structured:
+        # Presence distinguishes a selected JSON null from an absent result.
+        try:
+            text = json.dumps(response["structuredContent"], ensure_ascii=False,
+                              separators=(",", ":"), allow_nan=False)
+        except (TypeError, ValueError, OverflowError):
+            return invalid
+        return success, [{"type": "inputText", "text": text}]
+    if has_error:
+        text = response["errorMessage"]
+        if success or not isinstance(text, str):
+            return invalid
+        return False, [{"type": "inputText", "text": text}]
+    raw_items = response.get("contentItems")
+    if raw_items is None:
+        raw_items = response.get("content_items")
+    return success, _normalize_dynamic_content_items(raw_items)
+
+
 def _dynamic_content_items_to_native_output(
     canonical_items: list[dict[str, Any]],
 ) -> str | list[dict[str, Any]]:
@@ -3300,11 +3340,7 @@ def _create_app_server_dynamic_tool(
                         "dynamic_tool_identity": dict(identity_payload),
                     },
                 )
-            success = bool(response.get("success", False))
-            raw_items = response.get("contentItems")
-            if raw_items is None:
-                raw_items = response.get("content_items")
-            canonical_items = _normalize_dynamic_content_items(raw_items)
+            success, canonical_items = _decode_dynamic_tool_result(response)
             native_output = _dynamic_content_items_to_native_output(canonical_items)
             text_parts: list[str] = []
             images: list[dict[str, Any]] = []

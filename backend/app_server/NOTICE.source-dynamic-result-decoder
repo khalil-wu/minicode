@@ -1,0 +1,34 @@
+OpenAI Codex
+Copyright 2025 OpenAI
+
+MiniCode's existing direct DynamicTool result normalization adapts the reply
+union from the official OpenAI Codex tag rust-v0.174.0-alpha.17, commit
+097a2c3a077df104c771fd85e4707ed8030b0579, licensed under Apache-2.0:
+
+codex-rs/app-server-protocol/src/protocol/v2/item.rs:1918-1965 counts selected
+result fields by presence, requires boolean success, ignores client extensions,
+accepts structured JSON including null, and requires success:false for errors.
+codex-rs/app-server/src/dynamic_tools.rs:47-109 selects the invalid-response
+error from the reply format; advertised support does not force legacy clients
+to choose structured results.
+codex-rs/core/src/tools/handlers/dynamic.rs:178-235 converts structured JSON to
+compact text and preserves errorMessage text in exactly one public inputText.
+Its :253-262 model output is that text, independent of the MCP-shaped optional
+observer and Code Mode value returned at :266-284.
+
+Original source, line-numbered excerpts, hashes, complete LICENSE and NOTICE
+are retained in output/takeover-20261209/chain-audit/
+native-dynamic-result-runtime-01/source-excerpts/ and source-provenance.json.
+The original complete NOTICE also includes the following declaration:
+This project includes code derived from Ratatui, licensed under the MIT license.
+Copyright (c) 2016-2022 Florian Dehau
+Copyright (c) 2023-2025 The Ratatui Developers
+
+This scoped adapter retains MiniCode's existing content_items/content-item
+aliases and multimodal normalization. It uses the existing ToolResult,
+native_tool_output, dynamic_content_items, identity, SDK and durable writer
+consumers. It adds no peer, reducer, event ordering, MCP budgeting or harness.
+It does not advertise supportedResultFormat while optional observers and Code
+Mode remain unverified. General JSON byte-serializer equivalence, complete
+signed-native-to-source build mapping, full legacy media validation, production
+peer acceptance and UI pixel/interaction parity remain OPEN.
