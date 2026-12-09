@@ -1,0 +1,37 @@
+Source-scoped Appearance advanced word-wrap cleanup
+
+Read-only original: /Applications/ChatGPT.app/Contents/Resources/webview.asar
+Entry: webview/assets/async/637510.b81ddb858b.js
+Chunk SHA-256: e4dba81fb9e6320aa1719f3ce6b2bc708ecb9fd838e06b27c4b51c5f5d5f77be
+Appearance registration LEaj SHA-256:
+7508fabf46faee7c61add2f7b7ce3e99644ad96bedd7c5a1554c0f50d3c227d9
+Renderer LnMb SHA-256:
+be2e613b994790d861858c5ade499bb55bf05bb7bd537e341dd66b6699fb08ce
+LnMb exports $:()=>af and reads LEaj through eF=a("LEaj"). Neither the
+complete Appearance registry nor that renderer contains wordWrap.
+Lowercase af UTF-8 bytes 146825..149300, SHA-256:
+63f92f542abbb55991083b4edafd5f13d9041f855978350d82d4e59e49862d77
+
+Only the extra wordWrap toggle tuple in the Appearance advanced row array
+is removed. The existing WorkbenchPreferences type, default, reset key,
+localStorage owner, preview toolbar/compact menu/Alt+Z, Monaco consumers,
+Markdown per-tab overrides, independent file-viewer wrapCodeDiff.2 owner,
+and valid original behavior assertions remain. No preference migration or
+user-data deletion is performed. The earlier minimap NOTICE stays intact.
+
+The pinned original VS Code is fd90a6deb021003d28f232fd2199a70348aa3d28,
+version 1.149.0; its Microsoft/MIT notices remain. The native Alt+Z and
+View Word Wrap action in toggleWordWrap.ts writes transient per-model
+ICodeEditorService state, then applies wordWrapOverride2. It does not write
+IConfigurationService or settings.json. The original editor.wordWrap enum
+configuration and its separate consumer chain remain unchanged.
+
+Exact source slices, complete production consumer snapshots, historical
+issue preservation and the reviewed candidate are retained under local
+output/takeover-20261209/cleanup/full-concurrency-01/
+R13-appearance-wordwrap-01. Raw literal files match source bytes; the prior
+R12 output literals have an appended transport newline, documented there.
+Purpose-qualified af filenames avoid the earlier case-insensitive alias.
+
+This scoped row removal does not establish all settings controls/states,
+original pixels, complete preview/native menu interactions, or full parity.
