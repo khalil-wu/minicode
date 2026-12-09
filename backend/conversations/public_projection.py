@@ -617,6 +617,18 @@ def _project_block(value: Any) -> dict[str, Any] | None:
         item_id = public_text(raw_item.get("id"), max_chars=1_024, single_line=True)
         if not item_id:
             return None
+        if item_type == "reasoning":
+            parts: dict[str, list[str]] = {}
+            for field in ("summary", "content"):
+                raw_parts = raw_item.get(field, [])
+                if not isinstance(raw_parts, list) or not all(isinstance(part, str) for part in raw_parts):
+                    return None
+                # Empty entries retain the canonical part indices.
+                parts[field] = [public_text(part, max_chars=262_144) for part in raw_parts]
+            return {
+                "type": "thread_item",
+                "item": {"id": item_id, "type": "reasoning", **parts},
+            }
         if item_type == "hookPrompt":
             frags: list[dict[str, str]] = []
             for frag in (raw_item.get("fragments") if isinstance(raw_item.get("fragments"), list) else ()):

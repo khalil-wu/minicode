@@ -3688,7 +3688,7 @@ async def run_thread_turn(
         if active_reasoning_item_id is None:
             return
         rsn_id = active_reasoning_item_id
-        content_text = "".join(active_reasoning_chunks)
+        content_parts = list(active_reasoning_chunks)
         summaries = list(active_reasoning_summaries)
         active_reasoning_item_id = None
         active_reasoning_chunks = []
@@ -3698,7 +3698,7 @@ async def run_thread_turn(
                 "id": rsn_id,
                 "type": "reasoning",
                 "summary": summaries,
-                "content": [content_text] if content_text else [],
+                "content": content_parts,
             },
             safe=safe,
         )
@@ -3722,6 +3722,18 @@ async def run_thread_turn(
         persisted_terminal_status = "in_progress" if terminal_status == "suspended" else terminal_status
         assistant_text = "".join(final_chunks)
         reasoning_text = "".join(reasoning_chunks)
+        reasoning_items = [
+            copy.deepcopy(item)
+            for item in turn_completed_items
+            if item.get("type") == "reasoning"
+        ]
+        if active_reasoning_item_id is not None:
+            reasoning_items.append({
+                "id": active_reasoning_item_id,
+                "type": "reasoning",
+                "summary": list(active_reasoning_summaries),
+                "content": list(active_reasoning_chunks),
+            })
         if (
             persist_empty_assistant
             or assistant_text
@@ -3734,13 +3746,8 @@ async def run_thread_turn(
             or bool(error_obj)
         ):
             blocks: list[dict[str, Any]] = []
-            if reasoning_text:
-                blocks.append({
-                    "type": "thinking",
-                    "content": reasoning_text,
-                    "source": "summary",
-                    "provider_reasoning_type": "reasoning_summary_text",
-                })
+            for reasoning_item in reasoning_items:
+                blocks.append({"type": "thread_item", "item": reasoning_item})
             for call in turn_tool_calls:
                 blocks.append({"type": "tool_call", "record": call})
             for extra_item in turn_extra_items:
@@ -6098,6 +6105,24 @@ async def run_thread_turn(
                     visibility = str(data.get("visibility") or "").strip().lower()
                     delta = str(data.get("content") if data.get("content") is not None else (data.get("delta") or ""))
                     if delta and visibility not in {"hidden", "internal", "redacted", "debug"}:
+                        raw_content_idx = data.get("content_index", data.get("contentIndex", 0))
+                        content_index = raw_content_idx if raw_content_idx is not None else 0
+                        provider_rsn_type = str(data.get("provider_reasoning_type") or "").strip().lower()
+                        is_summary_delta = (
+                            provider_rsn_type == "reasoning_summary_text"
+                            or str(data.get("kind") or "").strip().lower() == "reasoning_summary"
+                        )
+                        # Match the SDK and original desktop part-index
+                        # contract before a delta creates or mutates an item.
+                        if isinstance(content_index, bool) or not isinstance(content_index, int) or not 0 <= content_index <= 9_007_199_254_740_991:
+                            continue
+                        if is_summary_delta:
+                            # Provider summaries retain their native part index
+                            # in the shared SDK content_index field.
+                            raw_sum_idx = data.get("summary_index", data.get("summaryIndex", content_index))
+                            summary_index = raw_sum_idx if raw_sum_idx is not None else content_index
+                            if isinstance(summary_index, bool) or not isinstance(summary_index, int) or not 0 <= summary_index <= 9_007_199_254_740_991:
+                                continue
                         reasoning_chunks.append(delta)
                         explicit_rsn_id = str(data.get("item_id") or data.get("id") or "").strip()
                         if active_reasoning_item_id is None or (
@@ -6121,16 +6146,7 @@ async def run_thread_turn(
                                 "summary": [],
                                 "content": [],
                             })
-                        raw_content_idx = data.get("content_index", data.get("contentIndex"))
-                        content_index = int(raw_content_idx) if isinstance(raw_content_idx, int) and not isinstance(raw_content_idx, bool) else 0
-                        provider_rsn_type = str(data.get("provider_reasoning_type") or "").strip().lower()
-                        is_summary_delta = (
-                            provider_rsn_type == "reasoning_summary_text"
-                            or str(data.get("kind") or "").strip().lower() == "reasoning_summary"
-                        )
                         if is_summary_delta:
-                            raw_sum_idx = data.get("summary_index", data.get("summaryIndex"))
-                            summary_index = int(raw_sum_idx) if isinstance(raw_sum_idx, int) and not isinstance(raw_sum_idx, bool) else 0
                             while len(active_reasoning_summaries) <= summary_index:
                                 part_idx = len(active_reasoning_summaries)
                                 active_reasoning_summaries.append("")
@@ -6149,7 +6165,9 @@ async def run_thread_turn(
                                 "summaryIndex": summary_index,
                             })
                         else:
-                            active_reasoning_chunks.append(delta)
+                            while len(active_reasoning_chunks) <= content_index:
+                                active_reasoning_chunks.append("")
+                            active_reasoning_chunks[content_index] += delta
                             await session.notify("item/reasoning/textDelta", {
                                 "threadId": thread_id,
                                 "turnId": turn_id,

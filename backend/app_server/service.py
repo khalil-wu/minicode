@@ -1351,15 +1351,22 @@ def _extract_transcript_turns(
                     turn["status"] = "completed"
                     turn["error"] = None
 
-            reasoning_emitted = False
             blocks = msg.get("blocks")
+            has_typed_reasoning = isinstance(blocks, list) and any(
+                isinstance(block, dict)
+                and block.get("type") == "thread_item"
+                and isinstance(block.get("item"), dict)
+                and block["item"].get("type") == "reasoning"
+                for block in blocks
+            )
+            reasoning_emitted = has_typed_reasoning
             if isinstance(blocks, list):
                 for b_idx, block in enumerate(blocks):
                     if not isinstance(block, dict):
                         continue
                     btype = str(block.get("type") or "")
                     bsource = str(block.get("source") or "").strip().lower()
-                    if btype == "thinking" or (btype == "process" and bsource in {"thinking", "reasoning"}):
+                    if not has_typed_reasoning and (btype == "thinking" or (btype == "process" and bsource in {"thinking", "reasoning"})):
                         rtext = str(block.get("content") or "")
                         if rtext:
                             _append_item(
@@ -1609,6 +1616,7 @@ def _extract_transcript_turns(
                     ti_type = str(raw_ti.get("type") or "")
                     ti_id = str(raw_ti.get("id") or f"{msg_id}_ti_{b_idx}")
                     if ti_type in {
+                        "reasoning",
                         "hookPrompt",
                         "functionCallOutput",
                         "subAgentActivity",
