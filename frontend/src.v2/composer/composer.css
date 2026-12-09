@@ -15,11 +15,34 @@
  * shadow) comes from ui-polish; only positioning context and spacing polish
  * does not set live here. */
 .composer-container {
+  /* Original osar ComposerLayoutRoot/ComposerSurface material; see NOTICE.source-composer-surface. */
+  --composer-layout-surface-background: var(--codex-surface-elevated-secondary);
+  --composer-layout-surface-fill: var(--composer-layout-surface-background);
+  --composer-layout-surface-backdrop-filter: none;
+  --composer-layout-surface-shadow: var(--elevation-composer);
   container: composer / inline-size;
   position: relative;
   isolation: isolate;
   flex-shrink: 0;
   margin-top: 10px;
+}
+
+:root[data-theme="dark"] .composer-container {
+  --composer-layout-surface-background: var(--codex-background-composer-surface);
+  --composer-layout-surface-shadow: var(--elevation-composer-dark);
+}
+
+@supports (backdrop-filter: blur(1px)) {
+  @media (forced-colors: none) and (not (prefers-reduced-transparency: reduce)) {
+    [data-thread-composer-backdrop] .composer-container:not([data-drag-over="true"]) {
+      --composer-layout-surface-fill: color-mix(in srgb, var(--composer-layout-surface-background) 95%, transparent);
+      --composer-layout-surface-backdrop-filter: blur(12px);
+    }
+  }
+}
+
+:root .composer-container[data-drag-over="true"] {
+  --composer-layout-surface-background: color-mix(in oklab, var(--codex-surface-elevated-secondary) 50%, transparent);
 }
 
 :root #root :is(.chat-pane, .workbench-home-composer) .composer-container:has(> .composer-surface-card) {
@@ -42,24 +65,14 @@
   box-sizing: border-box;
   border: none !important;
   border-radius: 22px !important;
-  background: light-dark(#ffffff, #252628) !important;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  box-shadow:
-    rgba(0, 0, 0, 0.04) 0px 0px 0px 1px,
-    rgba(0, 0, 0, 0.04) 0px 2px 8px 0px,
-    rgba(0, 0, 0, 0.024) 0px 4px 80px 8px !important;
+  background: var(--composer-layout-surface-fill) !important;
+  -webkit-backdrop-filter: var(--composer-layout-surface-backdrop-filter);
+  backdrop-filter: var(--composer-layout-surface-backdrop-filter);
+  box-shadow: var(--composer-layout-surface-shadow) !important;
   transition:
     background var(--duration-base) var(--easing-standard),
     border-color var(--duration-slow) var(--easing-standard),
     box-shadow var(--duration-base) var(--easing-standard);
-}
-
-:root[data-theme="dark"] .composer-surface-card {
-  box-shadow:
-    rgba(255, 255, 255, 0.08) 0px 0px 0px 1px,
-    rgba(0, 0, 0, 0.32) 0px 2px 8px 0px,
-    rgba(0, 0, 0, 0.22) 0px 4px 80px 8px !important;
 }
 
 .composer-surface-card[hidden] {
@@ -87,20 +100,18 @@
 :root #root .composer-container:not(:has(> .composer-surface-card)):not([data-approval-replacement="true"]) {
   border: none !important;
   border-radius: 22px !important;
-  background: light-dark(#ffffff, #252628) !important;
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-  box-shadow:
-    rgba(0, 0, 0, 0.04) 0px 0px 0px 1px,
-    rgba(0, 0, 0, 0.04) 0px 2px 8px 0px,
-    rgba(0, 0, 0, 0.024) 0px 4px 80px 8px !important;
+  background: var(--composer-layout-surface-fill) !important;
+  -webkit-backdrop-filter: var(--composer-layout-surface-backdrop-filter) !important;
+  backdrop-filter: var(--composer-layout-surface-backdrop-filter) !important;
+  box-shadow: var(--composer-layout-surface-shadow) !important;
 }
 
-:root[data-theme="dark"] #root .composer-container:not(:has(> .composer-surface-card)):not([data-approval-replacement="true"]) {
-  box-shadow:
-    rgba(255, 255, 255, 0.08) 0px 0px 0px 1px,
-    rgba(0, 0, 0, 0.32) 0px 2px 8px 0px,
-    rgba(0, 0, 0, 0.22) 0px 4px 80px 8px !important;
+@media (forced-colors: active) {
+  .composer-surface-card,
+  :root #root .composer-container:not(:has(> .composer-surface-card)):not([data-approval-replacement="true"]) {
+    outline: 1px solid CanvasText;
+    box-shadow: none !important;
+  }
 }
 
 /* Home wrapper width is not governed by polish (only the inner container is). */

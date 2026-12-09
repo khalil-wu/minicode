@@ -504,6 +504,7 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
             />
           )}
           <div className="chat-pane-composer-region" ref={node => { setComposerRegionEl(node); if (node) node.inert = Boolean(switchPreviewId); }}
+            data-thread-composer-backdrop={hasMessages || undefined}
             aria-hidden={Boolean(switchPreviewId) || undefined} style={switchPreviewId ? { visibility: "hidden" } : undefined}>
             {archivedPreview ? (
               <div

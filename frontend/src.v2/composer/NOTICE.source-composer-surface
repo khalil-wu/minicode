@@ -1,0 +1,30 @@
+Composer surface material
+
+Source: read-only /Applications/ChatGPT.app/Contents/Resources/webview.asar,
+webview/assets/async/267245.4d4fe11f9e.js, module osar Root and Body;
+webview/assets/async/001d0ff72934.css, ComposerLayoutRoot-XCKS7O and
+ComposerSurface-kBJVbE. Original source declarations are retained in the
+local output/resume-hi-20261209-current/ui/composer-surface-source archive
+extracts; this is a selector/token adaptation of those material rules.
+
+The original thread layout at 674184.8c1dcf9225.js:37223 supplies
+data-thread-composer-backdrop when footerPlacement is bottom. Home uses a
+home footer placement. MiniCode's existing message ownership supplies the
+equivalent home/thread distinction in ChatPane; it does not depend on draft
+text or the MiniCode/Code mode switch.
+
+Original default/opaque surface uses color-surface-elevated-secondary, with
+color-background-composer-surface in dark mode. Existing appearance tokens
+provide these original theme roles, including custom palette changes.
+Dark material uses elevation-composer-dark (inset 0 0 1px 0 #fff3).
+Only eligible thread composers use 95% srgb fill and 12px backdrop blur,
+subject to backdrop support, forced-colors:none and reduced transparency.
+Dragging disables the backdrop branch and uses elevated-secondary at 50%
+in oklab. Forced colors removes shadow and adds a CanvasText outline.
+
+The original exact Root/Body functions were executed with original React,
+motion, CSS and NxwC theme modules in an isolated component host. Layout
+contexts and children are fixture inputs; the original app is not controlled.
+This port covers the surface material. The existing file-drop overlay,
+embedded/floating layouts, home placement and remaining composer contents
+still require their own interaction and pixel acceptance.
