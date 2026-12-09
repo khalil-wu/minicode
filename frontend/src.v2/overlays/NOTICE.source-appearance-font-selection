@@ -1,0 +1,31 @@
+Source-based Appearance font selection
+
+Read-only original: /Applications/ChatGPT.app/Contents/Resources/webview.asar
+Entry: /webview/assets/async/637510.b81ddb858b.js
+Chunk SHA-256: e4dba81fb9e6320aa1719f3ce6b2bc708ecb9fd838e06b27c4b51c5f5d5f77be
+LnMb module bytes 57930..172853
+Module SHA-256: be2e613b994790d861858c5ade499bb55bf05bb7bd537e341dd66b6699fb08ce
+Exact eX function retained at local
+output/resume-hi-20261208/ui-pages/appearance-fonts-next/eX.function.source.js.
+The installed function contains no separate license/copyright declaration.
+
+Original family item: onSelect:()=>{e.family!==f?.family&&N(e,e.faces[0])}
+Original style item: onSelect:()=>{e.postscriptName!==p?.postscriptName&&N(f,e)}
+Original default: onSelect:()=>{(null!=v||null!=h)&&y(null,void 0)}
+These guards prevent selecting the current family from resetting a saved face.
+The existing SelectMenu consumer still closes the menu and restores focus.
+
+Original catalog chain: LnMb.eX -> queryFn -> appServices.systemFonts
+-> eDb.getFontFamilies -> Electron systemPreferences.getFontFamilies.
+MiniCode's existing catalog adapter uses windowControls.listFontFamilies
+-> minicode:window:fontFamilies -> ipc-handlers -> system-fonts.listFontFamilies
+-> NSFontManager on macOS. This batch does not replace that platform adapter.
+
+MiniCode selection -> AppearanceColors.patchAppearanceTheme -> ui-slice
+-> prepareThemeFonts -> writeAppearanceVariant -> minicode.appearance.light/dark
+-> applyAppearanceColors. The existing saved theme and FontFace consumers are
+retained; no parallel preference store is added.
+
+Actual native catalog / family / style / reselection / restart evidence:
+output/resume-hi-20261209-current/appearance-font-before-01 and subsequent runs.
+The original full font menu and complete settings pixels remain open.

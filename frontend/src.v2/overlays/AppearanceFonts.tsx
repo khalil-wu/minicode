@@ -121,13 +121,20 @@ export function AppearanceFonts({ variant, fonts, onChange, advanced = false, ac
       <div className="settings-row-control appearance-font-controls">
         {loading ? <span role="status" aria-label={t("正在读取字体…")}><LoaderCircle className="settings-spin" size={13} aria-hidden="true" /></span> : <>
           {!(advanced && key === "ui") && (families?.length ? <SelectMenu className="settings-select appearance-font-picker" value={firstFamily ? cssFontFamily(firstFamily) : value || ""}
-            ariaLabel={familyAria} align="end" menuWidth={240} menuMaxHeight={350} disabled={!active} onValueChange={family => update(key, family || null)}>
+            ariaLabel={familyAria} align="end" menuWidth={240} menuMaxHeight={350} disabled={!active} onValueChange={family => {
+              // LnMb.eX preserves a chosen face when its family is selected again.
+              // See NOTICE.source-appearance-font-selection.
+              if (!family) {
+                if (value !== null || fonts?.[`${key}Face`] != null) update(key, null);
+              } else if (family !== (selected && cssFontFamily(selected.family))) update(key, family);
+            }}>
             <option value="">{defaultLabel}</option>
             <hr />
             {families.filter(allowed).map(family => <option key={family.family} value={cssFontFamily(family.family)}>{family.family}</option>)}
           </SelectMenu> : <CustomFontFamily label={familyAria} defaultLabel={defaultLabel} value={value} onChange={family => update(key, family)} active={active} />)}
           {advanced && <SelectMenu className="settings-select appearance-font-style-picker" value={selectedFace?.postscriptName || ""} ariaLabel={styleAria} align="end" menuWidth={208} menuMaxHeight={350}
             disabled={!active || !selected || !allowed(selected)} onValueChange={postscriptName => {
+              if (postscriptName === selectedFace?.postscriptName) return;
               const face = selected!.faces.find(face => face.postscriptName === postscriptName)!;
               update(key, cssFontFamily(selected!.family), face === selected!.faces[0] ? undefined : { family: selected!.family, fullName: face.fullName, postscriptName: face.postscriptName });
             }}>

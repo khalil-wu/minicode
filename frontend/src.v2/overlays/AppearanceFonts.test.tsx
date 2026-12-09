@@ -50,6 +50,34 @@ it("filters code families by every real face's monospace metadata", async () => 
     codeFace: { family: "Fixture Mono", fullName: "Fixture Mono Medium Oblique", postscriptName: "FixtureMono-MediumOblique" } }));
 });
 
+it.each([
+  ["ui", "界面字体", "Fixture UI", "Condensed Medium", "Fixture-CondensedMedium"],
+  ["content", "内容字体", "Fixture UI", "Condensed Medium", "Fixture-CondensedMedium"],
+  ["code", "代码字体", "Fixture Mono", "Medium Oblique", "FixtureMono-MediumOblique"],
+] as const)("preserves the saved %s face when selecting the same family or face again", async (key, label, family, style, postscriptName) => {
+  render(<Harness />);
+  const familyButton = await screen.findByRole("button", { name: new RegExp(`^浅色${label}，当前`) });
+  fireEvent.click(familyButton);
+  fireEvent.click(screen.getByRole("option", { name: family, exact: true }));
+  const styleButton = screen.getByRole("button", { name: new RegExp(`^浅色${label}样式，当前`) });
+  fireEvent.click(styleButton);
+  fireEvent.click(screen.getByRole("option", { name: style, exact: true }));
+  expect(native.changed).toHaveBeenLastCalledWith(expect.objectContaining({
+    [key]: `"${family}"`, [`${key}Face`]: expect.objectContaining({ postscriptName }),
+  }));
+  native.changed.mockClear();
+  fireEvent.click(familyButton);
+  fireEvent.click(screen.getByRole("option", { name: family, exact: true }));
+  expect(styleButton.textContent).toContain(style);
+  fireEvent.click(styleButton);
+  fireEvent.click(screen.getByRole("option", { name: style, exact: true }));
+  expect(native.changed).not.toHaveBeenCalled();
+  fireEvent.click(familyButton);
+  fireEvent.click(screen.getByRole("option", { name: key === "content" ? "与界面字体相同" : "系统", exact: true }));
+  expect(native.changed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ [key]: null, [`${key}Face`]: undefined }));
+  expect(styleButton).toHaveProperty("disabled", true);
+});
+
 it("uses Source's manual CSS-family entry only when native enumeration is unavailable", async () => {
   native.families.mockResolvedValue(null);
   render(<Harness />);
