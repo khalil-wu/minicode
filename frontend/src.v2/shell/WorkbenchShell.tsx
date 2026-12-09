@@ -138,25 +138,18 @@ const ChatModeShell = () => (
 );
 
 const WorkbenchModeShell = ({
-  mode,
   floating,
   bottomDock,
   titlebarActions,
   rightSidebarInline = false,
   onCodeChatVisibilityChange,
 }: {
-  mode: "cowork" | "code";
   floating?: boolean;
   bottomDock?: ReactNode;
   titlebarActions?: HTMLDivElement | null;
   rightSidebarInline?: boolean;
   onCodeChatVisibilityChange?: (visibility: CodeMainChatVisibility) => void;
 }) => {
-  const ensureCodeLayout = useAppStore((s) => s.ensureCodeLayout);
-  const workbenchLayout = useAppStore((s) => s.workbenchLayout);
-  useEffect(() => {
-    if (mode === "code") ensureCodeLayout();
-  }, [ensureCodeLayout, mode]);
   return (
     <>
       <div
@@ -164,8 +157,8 @@ const WorkbenchModeShell = ({
         style={{ flex: 1, display: "flex", overflow: "hidden", minWidth: 0, minHeight: 0 }}
       >
         <MainSlots
-          mode={mode === "cowork" ? "tabs" : workbenchLayout}
-          forceChat={mode === "cowork"}
+          mode="tabs"
+          forceChat
           floating={floating}
           bottomDock={bottomDock}
           titlebarActions={titlebarActions}
@@ -529,7 +522,7 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
             <div className="workbench-primary" data-floating={expandedRight ? "true" : "false"} hidden={skillsMarketplaceOpen || projectsOpen} style={{ flex: 1, minWidth: 0, minHeight: 0, display: skillsMarketplaceOpen || projectsOpen ? "none" : "flex", flexDirection: "column", overflow: "hidden" }} onFocusCapture={() => { if (compact) setCompactPanel(null); }}>
               <PanelVisibilityContext.Provider value={!settingsOpen && !automationsOpen && !skillsMarketplaceOpen && !projectsOpen}>
                 <div className="workbench-content" style={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", overflow: "hidden" }}>
-                  {appMode === "code" ? null : appMode === "chat" ? <ChatModeShell /> : <WorkbenchModeShell mode="cowork"
+                  {appMode === "code" ? null : appMode === "chat" ? <ChatModeShell /> : <WorkbenchModeShell
                     floating={expandedRight}
                     bottomDock={dockInsideCodeEditor ? bottomDockNode : undefined}
                     rightSidebarInline={rightSidebarInline}
