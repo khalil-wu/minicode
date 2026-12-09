@@ -931,6 +931,7 @@
   "settings.remoteConnections.discoveryDialog.empty": "No SSH connections found",
   "settings.remoteConnections.discoveryDialog.title": "Add SSH Connection",
   "settings.remoteConnections.save.error": "Failed to save remote connections",
+  "settings.remoteConnections.ssh.header.title": "SSH connections from this Mac",
   "settings.remoteConnections.ssh.header.title.windows": "SSH connections from this PC",
   "settings.remoteConnections.wsl.header.title": "WSL connections",
   "settings.search.label": "Search settings",

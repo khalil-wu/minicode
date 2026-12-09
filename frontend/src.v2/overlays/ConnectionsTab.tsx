@@ -179,7 +179,7 @@ export const ConnectionsTab = ({
   deepLinkIntent?: SettingsDeepLinkIntent | null;
   onDeepLinkHandled?: () => void;
 }) => {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
   const api = desktop()?.connections as ExtendedConnectionsApi | undefined;
   const [connections, setConnections] = useState<ExtendedRemoteConnection[]>([]);
   const [kind, setKind] = useState<"ssh" | "wsl">("ssh");
@@ -532,7 +532,11 @@ export const ConnectionsTab = ({
       <button type="button" aria-pressed={kind === "wsl"} onClick={() => setKind("wsl")}>WSL</button>
     </nav>}
     <section className="settings-group remote-connections">
-      <header className="remote-connections-heading"><h3 className="settings-group-title">{kind === "ssh" ? tr("此电脑的 SSH 连接") : tr("WSL 连接")}</h3>
+      <header className="remote-connections-heading"><h3 className="settings-group-title">{formatMessage({ id: kind === "wsl"
+        ? "settings.remoteConnections.wsl.header.title"
+        : desktop()?.platformInfo.platform === "darwin"
+          ? "settings.remoteConnections.ssh.header.title"
+          : "settings.remoteConnections.ssh.header.title.windows" })}</h3>
         {kind === "ssh" && visible.length > 0 && <button type="button" className="settings-action-button" disabled={adding} aria-busy={discovering} onClick={add}><Plus size={14} />{tr("添加")}</button>}</header>
       {loading ? <p className="settings-note">{tr("正在读取连接…")}</p> : visible.length === 0 && availableWsl.length === 0 ? <div className="remote-connections-empty">
         <div className="remote-connections-empty-icon" aria-hidden="true"><Laptop size={24} /><MoreHorizontal size={14} /><Server size={24} /></div><p>{kind === "ssh" ? tr("通过 SSH 连接到远程设备") : tr("未发现 WSL 连接")}</p>

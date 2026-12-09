@@ -1,0 +1,29 @@
+Remote connection platform heading provenance
+
+Source: installed Codex Desktop webview archive, read-only:
+/Applications/ChatGPT.app/Contents/Resources/webview.asar
+webview/assets/async/243112.ba65c53170.js
+SHA-256: a3b848a2dcc6c1d854d8fd3c8f73df640dda245734f29463830a23852c9277a3
+Header expression at byte offset 155360 in the extracted chunk.
+No license declaration is present in this expression. The original archive
+and its existing declarations remain unchanged.
+
+The original remote connections header chooses the WSL message for WSL,
+the PC message for platforms other than macOS, and the Mac message for
+macOS. ConnectionsTab uses the same three source message IDs with the
+existing desktop platformInfo.platform (Node darwin maps to macOS).
+The existing preload platformInfo is derived from process.platform.
+
+Source Mac ID: settings.remoteConnections.ssh.header.title
+Source default: SSH connections from this Mac
+Source zh-CN catalog value: 来自这台 Mac 的 SSH 连接
+Source locale key/value index: 37270 (zero-based).
+Both strings are copied into the existing source catalog defaults/seed;
+formatMessage remains the existing locale catalog consumer.
+
+This changes the platform-dependent label only. The existing connections
+list and discovery consumers remain ConnectionsTab -> desktop.connections
+-> preload minicode:connections:* -> ipc-handlers -> RemoteDesktop in
+desktop/remote-desktop.js.
+Read-only source excerpts and actual owned MiniCode interaction captures
+are retained in output/resume-hi-20261209-current/ui/connections-source/.

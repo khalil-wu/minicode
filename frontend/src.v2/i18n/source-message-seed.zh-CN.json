@@ -931,6 +931,7 @@
   "settings.remoteConnections.discoveryDialog.empty": "未发现 SSH 连接",
   "settings.remoteConnections.discoveryDialog.title": "添加 SSH 连接",
   "settings.remoteConnections.save.error": "无法保存远程连接",
+  "settings.remoteConnections.ssh.header.title": "来自这台 Mac 的 SSH 连接",
   "settings.remoteConnections.ssh.header.title.windows": "来自此电脑的 SSH 连接",
   "settings.remoteConnections.wsl.header.title": "WSL 连接",
   "settings.search.label": "搜索设置",
