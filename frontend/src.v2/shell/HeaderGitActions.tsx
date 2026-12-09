@@ -1,7 +1,6 @@
 import { lazy, Suspense, useState } from "react";
 import {
   ChevronDown,
-  FileDiff,
   GitBranch,
   GitCommitHorizontal,
   GitPullRequest,
@@ -183,11 +182,6 @@ export function HeaderGitActions() {
       label: isEn ? "View Pull Requests" : "查看 Pull Requests",
       icon: <GitPullRequest size={14} />,
       onClick: handleOpenPullRequests,
-    },
-    {
-      label: isEn ? "Open Changes & Diff" : "查看变更与 Diff",
-      icon: <FileDiff size={14} />,
-      onClick: handleOpenCommitPanel,
     },
   ];
 
