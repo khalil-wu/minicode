@@ -164,10 +164,14 @@ function Hint({ content, open: controlledOpen, onOpenChange, side = "top", align
       const preferred = preferredSide === "top" ? above : below;
       const alternate = preferredSide === "top" ? below : above;
       const top = preferred < 8 || preferred + hint.height > window.innerHeight - 8 ? alternate : preferred;
+      // Original q1q2 Popper style rounds both coordinates to the owning
+      // window's physical pixels. See NOTICE.source-tooltip.
+      const pixelRatio = anchor.current!.ownerDocument.defaultView?.devicePixelRatio || 1;
+      const round = (value: number) => Math.round(value * pixelRatio) / pixelRatio;
       setPosition({
-        left: Math.max(8, Math.min(align === "start" ? target.left : target.left + (target.width - hint.width) / 2,
-          window.innerWidth - hint.width - 8)),
-        top: Math.max(8, Math.min(top, window.innerHeight - hint.height - 8)),
+        left: round(Math.max(8, Math.min(align === "start" ? target.left : target.left + (target.width - hint.width) / 2,
+          window.innerWidth - hint.width - 8))),
+        top: round(Math.max(8, Math.min(top, window.innerHeight - hint.height - 8))),
       });
     };
     place();

@@ -1,0 +1,29 @@
+Tooltip material and physical pixel coordinates
+
+Read-only source: /Applications/ChatGPT.app/Contents/Resources/webview.asar.
+Original factories ZDhX.m (Tooltip), VVhE (tooltip primitives), NvZw.N and
+gbEN.l (native side offset 2 / collision padding 8), and q1q2.
+Original factories and source declarations remain unchanged in the local
+output/takeover-20261209/ui/ extracts; hashes are in source-manifest.json.
+No license declaration was present in the extracted ZDhX factory.
+
+Original CSS: webview/assets/async/2bd275f9bdd1.css and 729a7f9e70ed.css,
+Tooltip-cmvRDH; source-original.css supplies the native theme roles.
+The foreground uses color-text-neutral-solid in light mode and color-text
+in dark mode. The background uses color-background-neutral-solid in light
+mode and color-surface-elevated-secondary in dark mode. Existing MiniCode
+opaque-control, text-primary and elevated-secondary roles supply those
+default native colors. The border follows the foreground at 5% in oklab.
+The unrelated workbench-tool role is no longer used for tooltip material.
+
+Original q1q2 rounds Popper coordinates with Math.round(value * pixelRatio)
+/ pixelRatio, using the target's ownerDocument.defaultView.devicePixelRatio
+and falling back to 1. Tooltip's existing viewport placement retains its
+handlers and uses that exact rounding when writing the position.
+
+The original exact tooltip factories, original React/theme/CSS and current
+production function are compared in owned Electron fixture windows. Matching
+trigger coordinates are controlled fixture inputs, not original full pages.
+This change covers default light/dark material and physical pixel placement.
+All tooltip variants, custom palettes, caller coverage, clipping/detachment,
+font scaling and complete page interactions remain separately unfinished.

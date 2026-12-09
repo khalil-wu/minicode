@@ -18,14 +18,14 @@
 }
 
 .mc-tip-bubble {
-  --mc-tooltip-text: light-dark(var(--workbench-tool), var(--text-primary));
+  --mc-tooltip-text: light-dark(var(--codex-background-control-opaque), var(--text-primary));
   position: fixed;
   z-index: var(--z-tooltip);
   padding: 5px 12px;
   border: 1px solid color-mix(in oklab, var(--mc-tooltip-text) 5%, transparent);
   border-radius: calc(1rem * var(--corner-radius-scale));
   corner-shape: var(--codex-corner-shape);
-  background: light-dark(var(--text-primary), var(--workbench-tool));
+  background: light-dark(var(--text-primary), var(--codex-surface-elevated-secondary));
   color: var(--mc-tooltip-text);
   font-family: var(--font-ui);
   font-size: var(--text-sm);
