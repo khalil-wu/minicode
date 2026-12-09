@@ -890,7 +890,7 @@ function SshDiscovery({ active = true, aliases, selectedAliases, refreshing, sav
         </label>)}
       </div>
       {error && <p className="settings-note remote-connection-error" role="alert">{error}</p>}
-      <footer><button type="button" className="mc-icon-btn" aria-label={tr("刷新")} disabled={refreshing || saving} aria-busy={refreshing} onClick={onRefresh}><RefreshCw size={16} className={refreshing ? "remote-connection-refreshing" : undefined} /></button>
+      <footer><button type="button" className="mc-icon-btn" aria-label={tr("刷新")} disabled={refreshing || saving} aria-busy={refreshing} onClick={onRefresh}><RefreshCw size={20} className={refreshing ? "remote-connection-refreshing" : undefined} /></button>
         <button type="button" className="remote-connection-add-manually" onClick={onAddManually}>{tr("手动添加")}</button>
         <button type="submit" className="settings-action-button" data-primary="true" disabled={saving || !aliases.some(alias => selectedAliases.includes(alias))}>{tr("添加")}</button></footer>
     </form>

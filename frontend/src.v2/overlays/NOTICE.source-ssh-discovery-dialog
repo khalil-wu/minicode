@@ -41,5 +41,12 @@ The owned source host executes the verbatim eG/eX and their original
 dialog/layout/row/checkbox/button factories and CSS, with local alias and
 callback state. The production host executes the actual MiniCode settings
 route. Evidence lives in output/resume-hi-20261209-current/ui/connections-source/.
-Full discovery row, checkbox, icon, footer button and transition parity
-are separate unfinished scopes; matching frame geometry does not close them.
+The eX footer uses ygO2.$ with large Add (px-5 py-2, rounded-full,
+text-base/18px), icon Refresh (electron:p-1, transparent 1px border), and
+inline Add manually (text-sm). The existing RefreshCw source icon selects
+the same arrows-clockwise-rotate-lg-light-20 asset as StE5.p:
+StE5 factory SHA-256: 3d97d37cef6558da90d2baf18388a1c709d473dfdf34fb36412ac5730a5fd364.
+The resulting Refresh control is 30px and the Add control is 36px tall.
+Footer dimensions and the existing source icon are ported to these controls.
+Full discovery row, checkbox, footer interaction-state pixels and transition
+parity remain unfinished scopes; matching geometry does not close them.

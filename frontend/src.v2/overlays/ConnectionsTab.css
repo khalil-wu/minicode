@@ -104,7 +104,16 @@
 .remote-connection-discovery-row:has(input:disabled), .remote-connection-discovery-row input:disabled { cursor: not-allowed; }
 .remote-connection-discovery-empty { display: grid; place-items: center; height: 100%; margin: 0; color: var(--text-muted); }
 .remote-connection-discovery footer { gap: 12px; }
+.remote-connection-discovery footer .mc-icon-btn { width: 30px; height: 30px; padding: 4px; border: 1px solid transparent; }
+.remote-connection-discovery footer .settings-action-button {
+  padding: 8px 20px;
+  border-radius: var(--radius-full);
+  corner-shape: round;
+  font-size: var(--text-base);
+  line-height: 18px;
+}
 .remote-connection-add-manually { flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--text-muted); font: inherit; text-align: start; cursor: pointer; }
+.remote-connection-discovery .remote-connection-add-manually { color: var(--text-primary); font-size: var(--text-sm); line-height: calc(1.42857 * var(--text-sm)); }
 .remote-connection-add-manually:hover { color: var(--text-primary); }
 .remote-connection-refreshing { animation: spin var(--duration-spin) linear infinite; }
 @media (prefers-reduced-motion: reduce) { html:not([data-reduced-motion="false"]) .remote-connection-refreshing { animation: none; } }
