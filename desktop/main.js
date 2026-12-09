@@ -1035,6 +1035,8 @@ function sendWorkbenchMenuEvent(channel, win = windowManager.getFocusedMainWindo
     "minicode:menu:undo-app-action": ["Z", false],
     "minicode:menu:redo-app-action": process.platform === "darwin" ? ["Z", true] : ["Y", false],
     "minicode:menu:find-in-thread": ["F", false],
+    "minicode:menu:find-next-in-thread": process.platform === "darwin" ? ["G", false] : ["F3", false],
+    "minicode:menu:find-previous-in-thread": process.platform === "darwin" ? ["G", true] : ["F3", true],
     "minicode:menu:close-tab": ["W", false],
     "minicode:menu:settings": [",", false],
     "minicode:menu:toggle-sidebar": ["B", false],
@@ -1042,7 +1044,8 @@ function sendWorkbenchMenuEvent(channel, win = windowManager.getFocusedMainWindo
   }[channel];
   if (sourceContents && sourceKey && vscodeWorkbenchHost.getInputSurface(win) === "workbench") {
     sourceContents.focus();
-    const modifiers = [process.platform === "darwin" ? "meta" : "control", ...(sourceKey[1] ? ["shift"] : [])];
+    // Original findController.ts binds F3 / Shift+F3 without Control.
+    const modifiers = [...(sourceKey[0] === "F3" ? [] : [process.platform === "darwin" ? "meta" : "control"]), ...(sourceKey[1] ? ["shift"] : [])];
     for (const type of ["keyDown", "keyUp"]) sourceContents.sendInputEvent({ type, keyCode: sourceKey[0], modifiers });
     return true;
   }

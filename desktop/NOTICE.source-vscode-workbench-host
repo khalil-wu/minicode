@@ -86,6 +86,12 @@ property, then stops the complete dedicated server/extension/PTY process group.
 It waits for process-group disappearance after SIGKILL and retains profiles on
 failure. Source view focus, chat input IPC and main native menu routing share
 the host input-surface owner; geometry updates do not steal chat focus.
+Find Next/Previous menu clicks use the original bindings registered by
+src/vs/editor/contrib/find/browser/findController.ts through
+registerMultiEditorAction and EditorContextKeys.focus: Cmd+G / Cmd+Shift+G on
+macOS, F3 / Shift+F3 on Windows and Linux. The same source keybinding service
+and matchFindAction consumers handle the input. Existing browser finder and
+MiniCode chat routing retain their input-surface ownership.
 
 Empty-window sessions omit --default-folder and use the original WorkspaceProvider
 ew query in src/vs/code/browser/workbench/workbench.ts. File intents reuse the

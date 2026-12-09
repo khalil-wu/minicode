@@ -29,8 +29,8 @@ function fixture(platform = "darwin") {
 
 test("source editor history and find receive their original keyboard commands", () => {
   const f = fixture();
-  for (const [action, key, shifted] of [["undo", "Z", false], ["redo", "Z", true], ["find", "F", false]]) {
-    assert.equal(f.route(`minicode:menu:${action === "find" ? "find-in-thread" : `${action}-app-action`}`), true);
+  for (const [action, key, shifted] of [["undo-app-action", "Z", false], ["redo-app-action", "Z", true], ["find-in-thread", "F", false], ["find-next-in-thread", "G", false], ["find-previous-in-thread", "G", true]]) {
+    assert.equal(f.route(`minicode:menu:${action}`), true);
     const inputs = f.keys.splice(0);
     assert.deepEqual(inputs.map(input => input.type), ["keyDown", "keyUp"]);
     for (const input of inputs) {
@@ -44,7 +44,7 @@ test("source editor history and find receive their original keyboard commands", 
 test("MiniCode chat history and find stay in its renderer while the source editor remains visible", () => {
   const f = fixture();
   f.setSurface("chat");
-  for (const channel of ["minicode:menu:undo-app-action", "minicode:menu:redo-app-action", "minicode:menu:find-in-thread"]) {
+  for (const channel of ["minicode:menu:undo-app-action", "minicode:menu:redo-app-action", "minicode:menu:find-in-thread", "minicode:menu:find-next-in-thread", "minicode:menu:find-previous-in-thread"]) {
     assert.equal(f.route(channel), true);
     assert.equal(f.events.at(-1).channel, channel);
   }
@@ -55,8 +55,10 @@ test("MiniCode chat history and find stay in its renderer while the source edito
 test("a hidden source view releases menu ownership to the main renderer", () => {
   const f = fixture();
   f.setVisible(false);
-  assert.equal(f.route("minicode:menu:undo-app-action"), true);
-  assert.equal(f.events.at(-1).channel, "minicode:menu:undo-app-action");
+  for (const channel of ["minicode:menu:undo-app-action", "minicode:menu:find-next-in-thread", "minicode:menu:find-previous-in-thread"]) {
+    assert.equal(f.route(channel), true);
+    assert.equal(f.events.at(-1).channel, channel);
+  }
   assert.equal(f.keys.length, 0);
 });
 
@@ -77,3 +79,19 @@ test("Windows source redo uses the original Control+Y binding", () => {
   assert.equal(f.keys[0].keyCode, "Y");
   assert.deepEqual(Array.from(f.keys[0].modifiers), ["control"]);
 });
+
+for (const platform of ["win32", "linux"]) {
+  test(`${platform} source Find Next and Previous use original F3 bindings without Control`, () => {
+    const f = fixture(platform);
+    for (const [channel, modifiers] of [["find-next-in-thread", []], ["find-previous-in-thread", ["shift"]]]) {
+      assert.equal(f.route(`minicode:menu:${channel}`), true);
+      const inputs = f.keys.splice(0);
+      assert.deepEqual(inputs.map(input => input.type), ["keyDown", "keyUp"]);
+      for (const input of inputs) {
+        assert.equal(input.keyCode, "F3");
+        assert.deepEqual(Array.from(input.modifiers), modifiers);
+      }
+    }
+    assert.equal(f.events.length, 0);
+  });
+}
