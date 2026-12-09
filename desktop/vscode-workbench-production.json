@@ -9,5 +9,13 @@
     "commands",
     "env"
   ],
-  "receiptFile": "minicode-workbench-runtime.json"
+  "receiptFile": "minicode-workbench-runtime.json",
+  "signatureVerification": {
+    "lockfile": "build/pnpm-lock.yaml",
+    "lockfileSHA256": "4a3e8a90cb2dcba2f85b0219473e7ffa94cfee1205cd3e8db3f8b2f55c7d10c6",
+    "packageName": "@vscode/vsce-sign",
+    "version": "2.1.1",
+    "consumer": "src/main.js",
+    "consumerSHA256": "0c9307a30aa7dee8aae701cd798dab43cb8801255a91817296f16b6a60d72449"
+  }
 }

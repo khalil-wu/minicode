@@ -46,6 +46,20 @@ entries, must exist before a runtime can be installed. Preparation verifies
 every manifest.browser path and records the emitted entries in its full receipt;
 the original extension-kind selection, registry and worker host remain unchanged.
 
+The original built extension installer dynamically imports @vscode/vsce-sign in
+src/vs/platform/extensionManagement/node/extensionSignatureVerificationService.ts.
+Formal preparation takes its exact 2.1.1 wrapper and native optional dependency
+from the fixed source's build/pnpm-lock.yaml, using the original pnpm parser and
+its SHA-512 package identities. Original package declarations and LICENSE.txt
+remain intact. The original postinstall copies its verified platform executable;
+build/azure-pipelines/distro/mixin-npm.ts and build/lib/dependencies.ts include it
+through the existing distro remote production dependency path. The original
+download, verification, publisher trust and install consumers remain unchanged.
+Runtime admission pins the verifier package, wrapper, executable and license;
+complete dependency closure is checked during preparation/install/packaging.
+These Microsoft packages retain their own license terms, separate from the
+Code OSS MIT source. Local verification does not grant redistribution rights.
+
 patches/vscode-web-configuration-defaults.patch uses the original public
 IWorkbenchConstructionOptions.configurationDefaults field to default
 workbench.secondarySideBar.defaultVisibility to hidden in webClientServer.ts.

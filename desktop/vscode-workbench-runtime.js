@@ -24,6 +24,7 @@ function resolveProductionVSCodeWorkbenchRuntime(sourceRoot, { platform = proces
       JSON.stringify(product.extensionsGallery) !== JSON.stringify(gallery.extensionsGallery) ||
       receipt.configurationPatchSHA256 !== configuration.patchSHA256 || receipt.draftRecoveryPatchSHA256 !== draftRecovery.patchSHA256 ||
       receipt.facadePatchSHA256 !== production.patchSHA256 || receipt.facadeModule !== production.facadeModule ||
+      receipt.signatureVerificationSHA256 !== sha256(JSON.stringify(production.signatureVerification)) ||
       receipt.gallerySHA256 !== sha256(fs.readFileSync(path.join(__dirname, "vscode-workbench-gallery.json"))) ||
       !receipt.files || typeof receipt.files !== "object" || Array.isArray(receipt.files) ||
       sha256(JSON.stringify(receipt.files)) !== receipt.artifactSHA256) return null;
@@ -43,7 +44,11 @@ function resolveProductionVSCodeWorkbenchRuntime(sourceRoot, { platform = proces
     const nodeFile = platform === "win32" ? "node.exe" : "node";
     const required = [nodeFile, "package.json", "product.json", "out/server-main.js", "out/bootstrap-fork.js", production.facadeModule,
       "out/vs/code/browser/workbench/workbench.html", "out/vs/code/browser/workbench/workbench.css", "out/nls.messages.js",
-      "out/vs/workbench/api/node/extensionHostProcess.js", "out/vs/workbench/api/worker/extensionHostWorkerMain.js", "License.txt", "ThirdPartyNotices.txt"];
+      "out/vs/workbench/api/node/extensionHostProcess.js", "out/vs/workbench/api/worker/extensionHostWorkerMain.js", "License.txt", "ThirdPartyNotices.txt",
+      `node_modules/${production.signatureVerification.packageName}/package.json`,
+      `node_modules/${production.signatureVerification.packageName}/${production.signatureVerification.consumer}`,
+      `node_modules/${production.signatureVerification.packageName}/bin/vsce-sign${platform === "win32" ? ".exe" : ""}`,
+      `node_modules/${production.signatureVerification.packageName}/LICENSE.txt`];
     // Keep the existing runtime pin/consumer boundary and main-process memo.
     // The original server does not hash every packaged extension/dependency at
     // startup. Full closure verification remains mandatory during preparation,

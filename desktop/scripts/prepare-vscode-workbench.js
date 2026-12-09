@@ -118,6 +118,60 @@ async function verifyBrowserExtensionEntrypoints(root) {
   return entries;
 }
 
+async function prepareSignatureVerification(snapshot, node, env, buildRoot) {
+  const pin = production.signatureVerification;
+  const lock = await fs.readFile(path.join(snapshot, pin.lockfile));
+  if (sha256(lock) !== pin.lockfileSHA256) throw new Error("Original signature dependency lockfile differs.");
+  // Read the pinned lock with the original pnpm parser. The original distro
+  // dependency consumer, not a separate server dependency loader, packages it.
+  const { stdout } = await execute(node, ["--input-type=module", "-e",
+    "import fs from 'node:fs'; import {parsePnpmLockfile} from './build/lib/pnpmLock.ts'; console.log(JSON.stringify(parsePnpmLockfile(fs.readFileSync(process.argv[1], 'utf8'))));", pin.lockfile], { cwd: snapshot, env });
+  const parsed = JSON.parse(stdout), key = `${pin.packageName}@${pin.version}`;
+  const nativeName = `${pin.packageName}-${process.platform}-${process.arch}`;
+  const nativeVersion = parsed.snapshots[key]?.optionalDependencies?.[nativeName];
+  if (!nativeVersion) throw new Error("Original signature verifier does not support this platform.");
+  const packages = [[pin.packageName, pin.version], [nativeName, nativeVersion]];
+  const distro = path.join(snapshot, ".build/distro/npm/remote");
+  await fs.mkdir(distro, { recursive: true });
+  // The platform package feeds the original postinstall. The installed VS Code
+  // layout retains the wrapper with its bin, not a duplicate native package.
+  await fs.writeFile(path.join(distro, "package.json"), JSON.stringify({ dependencies: { [pin.packageName]: pin.version } }, null, 2) + "\n", { flag: "wx" });
+  const tar = require(require.resolve("tar", { paths: [snapshot] }));
+  const receipts = {};
+  for (const [name, version] of packages) {
+    const integrity = parsed.packages[`${name}@${version}`]?.resolution?.integrity;
+    if (!/^sha512-[A-Za-z0-9+/]+=*$/.test(integrity || "")) throw new Error("Original signature package integrity is missing.");
+    const url = `https://registry.npmjs.org/${name}/-/${name.split("/").at(-1)}-${version}.tgz`;
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`Original signature package download failed: ${response.status}`);
+    const archive = Buffer.from(await response.arrayBuffer());
+    if (`sha512-${crypto.createHash("sha512").update(archive).digest("base64")}` !== integrity) throw new Error("Original signature package integrity differs.");
+    const archivePath = path.join(buildRoot, `${name.split("/").at(-1)}-${version}.tgz`);
+    await fs.writeFile(archivePath, archive, { flag: "wx" });
+    await tar.t({ file: archivePath, onReadEntry(entry) {
+      if (!entry.path.startsWith("package/") || entry.path.split("/").includes("..") || !["File", "Directory"].includes(entry.type)) {
+        throw new Error("Original signature package has an unsupported archive entry.");
+      }
+    } });
+    const destination = path.join(distro, "node_modules", name);
+    await fs.mkdir(destination, { recursive: true });
+    await tar.x({ file: archivePath, cwd: destination, strip: 1 });
+    const manifest = JSON.parse(await fs.readFile(path.join(destination, "package.json"), "utf8"));
+    if (manifest.name !== name || manifest.version !== version) throw new Error("Original signature package identity differs.");
+    receipts[name] = { version, integrity, url };
+  }
+  const wrapper = path.join(distro, "node_modules", pin.packageName);
+  if (sha256(await fs.readFile(path.join(wrapper, pin.consumer))) !== pin.consumerSHA256) throw new Error("Original signature verifier consumer differs.");
+  // The original postinstall resolves its already verified native optional
+  // dependency and copies the executable to the original wrapper's bin path.
+  await execute(node, [path.join(wrapper, "src/postinstall.js")], { cwd: wrapper, env: { ...env, npm_config_arch: process.arch } });
+  const binary = `bin/vsce-sign${process.platform === "win32" ? ".exe" : ""}`;
+  const nativeBinary = await fs.readFile(path.join(distro, "node_modules", nativeName, binary));
+  if (!(await fs.readFile(path.join(wrapper, binary))).equals(nativeBinary)) throw new Error("Original signature postinstall did not retain the verified executable.");
+  await execute(node, ["build/azure-pipelines/distro/mixin-npm.ts"], { cwd: snapshot, env });
+  return { packages: receipts, binarySHA256: sha256(nativeBinary) };
+}
+
 async function copyBuildDirectory(from, to) {
   // A new isolated directory receives the original source or packaged layout.
   // Darwin's copy-on-write copies do not share mutable directory entries.
@@ -214,7 +268,7 @@ async function prepareProduction({ sourceRoot = path.resolve(__dirname, "../../v
   const mixin = path.join(snapshot, ".build/distro/mixin/minicode"); await fs.mkdir(mixin, { recursive: true });
   const mixedProduct = { ...original, ...gallery, builtInExtensions: undefined };
   await fs.writeFile(path.join(mixin, "product.json"), JSON.stringify(mixedProduct, null, 2) + "\n", { flag: "wx" });
-  let mixedProductHash;
+  let mixedProductHash, signatureVerification;
   const started = Date.now();
   try {
     env.VSCODE_QUALITY = "minicode";
@@ -224,6 +278,7 @@ async function prepareProduction({ sourceRoot = path.resolve(__dirname, "../../v
     if (JSON.stringify(JSON.parse(await fs.readFile(productPath)).builtInExtensions) !== JSON.stringify(original.builtInExtensions)) {
       throw new Error("Original product mixin did not preserve the fixed built-in extensions.");
     }
+    signatureVerification = await prepareSignatureVerification(snapshot, node, env, buildRoot);
     // The REH web bundler includes every manifest with a browser entry in its
     // original built-in web registry. Build those entries with the original
     // browser task before REH's vsce packaging collects their dist directories.
@@ -239,12 +294,17 @@ async function prepareProduction({ sourceRoot = path.resolve(__dirname, "../../v
   // The original OSS REH task's optional remote/LICENSE is absent in this
   // source checkout. Retain the actual source licenses with the original package.
   for (const name of ["License.txt", "ThirdPartyNotices.txt"]) await fs.copyFile(path.join(sourceRoot, name), path.join(artifact, name));
+  // Original .moduleignore packages only the verifier's consumer and executable;
+  // retain this component's original separate license beside them as well.
+  await fs.copyFile(path.join(snapshot, "remote/node_modules", production.signatureVerification.packageName, "LICENSE.txt"),
+    path.join(artifact, "node_modules", production.signatureVerification.packageName, "LICENSE.txt"));
   const receipt = { ...source, layout: "reh-web-production", platform: process.platform, arch: process.arch,
     task: production.buildTask.replace("{platform}", process.platform).replace("{arch}", process.arch), elapsedMs: Date.now() - started,
     configurationPatchSHA256: configuration.patchSHA256, draftRecoveryPatchSHA256: draftRecovery.patchSHA256,
     facadePatchSHA256: production.patchSHA256, gallerySHA256: sha256(await fs.readFile(path.resolve(__dirname, "../vscode-workbench-gallery.json"))),
     originalProductSHA256: sha256(originalProduct), mixedProductSHA256: mixedProductHash,
-    facadeModule: production.facadeModule, browserExtensionEntries: await verifyBrowserExtensionEntrypoints(artifact), files: await productionArtifactFiles(artifact) };
+    facadeModule: production.facadeModule, signatureVerificationSHA256: sha256(JSON.stringify(production.signatureVerification)), signatureVerification,
+    browserExtensionEntries: await verifyBrowserExtensionEntrypoints(artifact), files: await productionArtifactFiles(artifact) };
   receipt.artifactSHA256 = sha256(JSON.stringify(receipt.files));
   await fs.writeFile(path.join(artifact, production.receiptFile), JSON.stringify(receipt, null, 2) + "\n", { flag: "wx" });
   await installProductionArtifact(artifact, destinationRoot, path.join(buildRoot, "previous-runtime"));

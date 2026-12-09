@@ -168,6 +168,9 @@ test("the formal artifact preserves its full physical dependency closure, blocks
   const required = [nodeFile, "out/server-main.js", "out/bootstrap-fork.js", production.facadeModule,
     "out/vs/code/browser/workbench/workbench.html", "out/nls.messages.js", "out/vs/code/browser/workbench/workbench.css", "out/vs/workbench/api/node/extensionHostProcess.js",
     "out/vs/workbench/api/worker/extensionHostWorkerMain.js", "License.txt", "ThirdPartyNotices.txt", "node_modules/real-production-dependency/index.js", "extensions/git/dist/main.js"];
+  const verifier = `node_modules/${production.signatureVerification.packageName}`;
+  required.push(`${verifier}/package.json`, `${verifier}/${production.signatureVerification.consumer}`,
+    `${verifier}/bin/vsce-sign${process.platform === "win32" ? ".exe" : ""}`, `${verifier}/LICENSE.txt`);
   for (const relative of required) { await fs.mkdir(path.dirname(path.join(root, relative)), { recursive: true }); await fs.writeFile(path.join(root, relative), "original task output: " + relative); }
   await fs.writeFile(path.join(root, "package.json"), JSON.stringify({ version: source.version }));
   await fs.writeFile(path.join(root, "product.json"), JSON.stringify({ commit: source.commit, version: source.version, ...gallery }));
@@ -175,12 +178,19 @@ test("the formal artifact preserves its full physical dependency closure, blocks
   const receipt = { ...source, layout: "reh-web-production", platform: process.platform, arch: process.arch,
     configurationPatchSHA256: configuration.patchSHA256, draftRecoveryPatchSHA256: draftRecovery.patchSHA256,
     facadePatchSHA256: production.patchSHA256, facadeModule: production.facadeModule,
+    signatureVerificationSHA256: crypto.createHash("sha256").update(JSON.stringify(production.signatureVerification)).digest("hex"),
     gallerySHA256: crypto.createHash("sha256").update(await fs.readFile(path.join(__dirname, "vscode-workbench-gallery.json"))).digest("hex"), files,
     artifactSHA256: crypto.createHash("sha256").update(JSON.stringify(files)).digest("hex") };
   await fs.writeFile(path.join(root, production.receiptFile), JSON.stringify(receipt));
   assert.equal(resolveVSCodeWorkbenchRuntime({ appRoot: f.root }).isBuilt, true);
   assert.equal(resolveProductionVSCodeWorkbenchRuntime(root).facadeModule, production.facadeModule);
   assert.equal(resolveProductionVSCodeWorkbenchRuntime(root, { arch: "incorrect-arch" }), null);
+  const signatureConsumer = path.join(root, verifier, production.signatureVerification.consumer), signatureBytes = await fs.readFile(signatureConsumer);
+  await fs.unlink(signatureConsumer);
+  assert.equal(resolveVSCodeWorkbenchRuntime({ appRoot: f.root }), null);
+  await fs.writeFile(signatureConsumer, "changed signature consumer");
+  assert.equal(resolveVSCodeWorkbenchRuntime({ appRoot: f.root }), null);
+  await fs.writeFile(signatureConsumer, signatureBytes);
   const dependency = path.join(root, "node_modules/real-production-dependency/index.js"), original = await fs.readFile(dependency);
   await fs.appendFile(dependency, "changed dependency");
   assert.equal(resolveProductionVSCodeWorkbenchRuntime(root), null);
