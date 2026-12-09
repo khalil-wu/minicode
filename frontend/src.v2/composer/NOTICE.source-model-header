@@ -1,0 +1,25 @@
+Model picker header layout source
+
+Read-only original archive: /Applications/ChatGPT.app/Contents/Resources/webview.asar
+Original module: /webview/assets/async/18290.0bce0f21f6.js, y5s7.ew
+Chunk SHA-256: c32a195a10636d95723a438341c1854ab3d1177634484fb3651c4e05a864e6d8
+Original CSS: /webview/assets/async/1229a9e5e1c2.css
+CSS SHA-256: f3bb71bc526ec37775516fdc2b3e3d7f2567523d822bd867b5862c6ddd7e62f6
+Class mapping: Y3D7 ViewControls, ViewToggle, ViewToggleContent,
+ViewToggleModelLabel, ViewToggleEffortLabel, ViewToggleIcon, ResetToDefault.
+
+The original explicit selection uses a two-row grid: effort above the model
+label, with the chevron beside the model. Ported CSS retains the original
+36px minimum header, 32px controls, 4px button padding, 2px/4px content
+padding, 14px/20px header text and 12px/16px model sublabel. Token values
+are the original resolved Electron values; colors map to existing theme tokens.
+Original HeaderShortcuts' speed-control placement is applied to the existing
+direct speed button. Third-party account identity headers retain their layout.
+Selection/reset/service-tier callbacks and the backend model owners are unchanged.
+
+Original factories, source hashes, real isolated component clicks, owned
+MiniCode screenshots and remaining scope are under the local audit directory:
+output/resume-hi-20261209-current/ui/model-menu-source/
+The fixture uses the full bVeK barrel's exact original INk/aEL/h2I/gti exports;
+the smaller similarly named chunk does not export these icons.
+This declaration claims the header layout scope only, not full-menu parity.

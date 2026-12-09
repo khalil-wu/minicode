@@ -228,7 +228,9 @@ export function ModelPickerMenu({
         {...(advanced ? { inert: "" } : {})}>
         <div ref={simpleRef} className="composer-model-view-panel">
           <div className="composer-model-title-motion" data-active={!advanced}>
-            <div className="composer-effort-heading" data-explicit-model={Boolean(activeOfficialBinding) || selectionMode !== "default"}>
+            <div className="composer-effort-heading" data-explicit-model={Boolean(activeOfficialBinding) || selectionMode !== "default"}
+              data-source-model-header={!activeOfficialBinding} data-effort-header={canSlide}
+              data-has-speed-control={hasSpeedControl && (hasSpeedCatalog || Boolean(fastTier))}>
               <button type="button" role="menuitem" aria-label={tr("选择模型")} className="composer-model-view-toggle"
                 onClick={() => onViewChange("advanced")}>
                 <span className="composer-model-view-toggle-content">
