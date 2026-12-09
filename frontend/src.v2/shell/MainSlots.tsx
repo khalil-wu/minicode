@@ -359,7 +359,7 @@ export const MainSlots = ({
           </div>
         )}
         {!nativeTitlebar && codeWorkspaceClean && (hasCodeCompactControls || Boolean(maximizedRightAction)) && (
-          <div className="mc-workbench-toolbar" data-code-workspace="true" data-code-compact-strip="true">
+          <div className="mc-workbench-toolbar" data-code-workspace="true">
             {codeCompactLayoutActions}
             <div className="mc-workbench-task-actions">{maximizedRightAction}</div>
           </div>
