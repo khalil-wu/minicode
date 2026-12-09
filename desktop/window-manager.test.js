@@ -652,7 +652,7 @@ test("DESK-004: macOS closing the last primary window hides and preserves resour
   assert.equal(manager.getMainWindows().length, 0);
 });
 
-async function sourceCloseFixture({ check, confirm = false, response = 0, beforeUnload, unloadPrevented } = {}) {
+async function sourceCloseFixture({ check, confirm = false, response = 0, beforeUnload, unloadPrevented, messageBox } = {}) {
   const vm = require("node:vm");
   let cancelled = 0, closed = 0, dialogs = 0;
   class CloseWindow extends EventEmitter {
@@ -689,12 +689,12 @@ async function sourceCloseFixture({ check, confirm = false, response = 0, before
   const electron = {
     BrowserWindow: CloseWindow, shell: {}, nativeTheme: { shouldUseDarkColors: true },
     app: { getPath: () => "/audit/close-fixture", getLocale: () => "en-US", isPackaged: false },
-    dialog: { async showMessageBox() { dialogs += 1; return { response }; } },
+    dialog: { showMessageBox(...args) { dialogs += 1; return messageBox ? messageBox(...args) : Promise.resolve({ response }); } },
   };
   const box = { exports: {} };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "window-manager.js"), "utf8"), {
     module: box, exports: box.exports, process: { platform: "linux", cwd: () => "/audit", env: {} },
-    Buffer, URL, setTimeout: () => ({ unref() {} }), clearTimeout() {},
+    AbortController, Buffer, URL, setTimeout: () => ({ unref() {} }), clearTimeout() {},
     require(name) {
       if (name === "node:fs") return { existsSync: () => false };
       if (name === "electron") return electron;
@@ -785,6 +785,102 @@ test("cancelling the existing user confirmation does not start a source lifecycl
   assert.equal(f.win.isDestroyed(), false);
   assert.equal(f.manager.getAppQuitting(), false);
   assert.deepEqual(f.state(), { cancelled: 1, closed: 0, dialogs: 1 });
+});
+
+test("a native confirmation belongs to the current renderer and its old result cannot close a replacement", async () => {
+  const requests = [];
+  let checks = 0;
+  const f = await sourceCloseFixture({ confirm: true, check: async () => { checks += 1; return true; },
+    messageBox(_window, options) {
+      return new Promise(resolve => requests.push({ resolve, signal: options.signal }));
+    },
+  });
+  f.win.close();
+  const first = requests[0];
+  f.win.webContents.emit("did-start-navigation", {}, "http://fixture.invalid/#settings", true, true);
+  f.win.webContents.emit("did-start-navigation", {}, "http://subframe.invalid", false, false);
+  assert.equal(first.signal.aborted, false, "in-place and subframe navigation preserve the current confirmation");
+  f.win.webContents.emit("did-start-navigation", {}, "http://fixture.invalid/replacement", false, true);
+  assert.equal(first.signal.aborted, true, "main-frame navigation cancels the old native dialog");
+  f.win.close();
+  assert.equal(requests.length, 2);
+  first.resolve({ response: 1 });
+  await f.settle();
+  assert.equal(f.win.isDestroyed(), false);
+  assert.equal(checks, 0, "a stale confirmation cannot start the source close check");
+  assert.equal(f.state().cancelled, 0, "a stale response cannot cancel the replacement renderer's request");
+  f.win.close();
+  assert.equal(requests.length, 2, "the old result cannot release the replacement request's mutex");
+  requests[1].resolve({ response: 1 });
+  await f.settle();
+  assert.equal(checks, 1);
+  assert.equal(f.win.isDestroyed(), true);
+});
+
+test("navigation, renderer loss and window destruction revoke a native confirmation before it returns", async t => {
+  for (const event of ["did-navigate", "render-process-gone", "destroyed", "closed"]) {
+    await t.test(event, async () => {
+      let resolve, signal;
+      const f = await sourceCloseFixture({ confirm: true,
+        messageBox(_window, options) { signal = options.signal; return new Promise(done => { resolve = done; }); },
+      });
+      f.win.close();
+      if (event === "closed") {
+        f.win.destroyed = true;
+        f.win.emit(event);
+      } else if (event === "render-process-gone") {
+        f.win.webContents.emit(event, {}, { reason: "crashed", exitCode: 1 });
+      } else {
+        f.win.webContents.emit(event);
+      }
+      assert.equal(signal.aborted, true);
+      resolve({ response: 1 });
+      await f.settle();
+      assert.equal(f.win.closeAttempts, 1, "the obsolete result cannot retry closing");
+      assert.equal(f.state().cancelled, 0, "the obsolete result cannot run current-window recovery");
+      assert.equal(f.state().closed, event === "closed" ? 1 : 0);
+    });
+  }
+});
+
+test("a rejected obsolete dialog cannot release a newer confirmation and a current failure keeps recovery effective", async () => {
+  const requests = [];
+  const f = await sourceCloseFixture({ confirm: true,
+    messageBox(_window, options) {
+      return new Promise((resolve, reject) => requests.push({ resolve, reject, signal: options.signal }));
+    },
+  });
+  f.win.close();
+  f.win.webContents.emit("did-navigate");
+  f.win.close();
+  requests[0].reject(new Error("old renderer"));
+  await f.settle();
+  f.win.close();
+  assert.equal(requests.length, 2);
+  assert.equal(f.state().cancelled, 0);
+  requests[1].reject(new Error("current dialog unavailable"));
+  await f.settle();
+  assert.equal(f.state().cancelled, 1);
+  f.win.close();
+  assert.equal(requests.length, 3, "current failure permits a new protected attempt");
+  requests[2].resolve({ response: 0 });
+  await f.settle();
+  assert.equal(f.state().cancelled, 2);
+  assert.equal(f.win.isDestroyed(), false);
+});
+
+test("a synchronous native dialog failure releases confirmation and preserves the source lifecycle", async () => {
+  let checks = 0;
+  const f = await sourceCloseFixture({ confirm: true, check: async () => { checks += 1; return true; },
+    messageBox() { throw new Error("native dialog unavailable"); },
+  });
+  f.win.close();
+  assert.equal(f.state().cancelled, 1);
+  assert.equal(checks, 0);
+  assert.equal(f.win.isDestroyed(), false);
+  f.win.close();
+  assert.equal(f.state().dialogs, 2);
+  assert.equal(f.state().cancelled, 2);
 });
 
 test("app quit skips the close preference while the original source veto and backup-complete retry remain effective", async () => {

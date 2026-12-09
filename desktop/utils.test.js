@@ -852,7 +852,7 @@ test("W10DW5-04: tabDragPreview avoids reloading HTML on pure move, auto-hides o
   const wmFile = require.resolve("./window-manager");
   vm.runInNewContext(fs.readFileSync(wmFile, "utf8"), {
     module: wmBox, exports: wmBox.exports, __dirname, __filename: wmFile,
-    process, console, setTimeout, clearTimeout, URL, Buffer,
+    process, console, setTimeout, clearTimeout, URL, Buffer, AbortController,
     require(name) {
       if (name === "electron") {
         return {

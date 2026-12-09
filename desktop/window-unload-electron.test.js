@@ -6,14 +6,22 @@ const path = require("node:path");
 const os = require("node:os");
 
 if (process.env.MINICODE_UNLOAD_TEST_CHILD === "1") {
-  const { app, BrowserWindow, screen } = require("electron"), http = require("node:http"), vm = require("node:vm");
+  const { app, BrowserWindow, WebContentsView, screen } = require("electron"), http = require("node:http"), vm = require("node:vm");
   const windows = require("./window-manager"), ipc = require("./ipc-handlers");
+  const { createVSCodeWorkbenchHost } = require("./vscode-workbench-host");
+  const { resolveVSCodeWorkbenchRuntime } = require("./vscode-workbench-runtime");
   const { createPetManager } = require("./pet-manager");
   const browserHistory = require("./browser-history");
   const { createMiniQuickChat } = require("./mini-quick-chat");
   const profile = process.env.MINICODE_UNLOAD_TEST_PROFILE;
   const reading = process.env.MINICODE_UNLOAD_TEST_MODE === "read";
   app.setPath("userData", profile);
+  // The actual main close consumer disposes this real controller even when
+  // the window never entered Code mode. Preserve its real owner graph here.
+  const vscodeWorkbenchHost = createVSCodeWorkbenchHost({ WebContentsView,
+    getRuntime: () => resolveVSCodeWorkbenchRuntime({ appRoot: path.resolve(__dirname, ".."), packaged: app.isPackaged }),
+    getStateRoot: () => app.getPath("userData"),
+  });
   app.whenReady().then(async () => {
     process.stdout.write(`[unload] ${reading ? "read" : "write"} process ready\n`);
     const commits = [], captures = [], resumes = [];
@@ -106,7 +114,7 @@ if (process.env.MINICODE_UNLOAD_TEST_CHILD === "1") {
     const closeStart = mainSource.indexOf("  onMainWindowClosed:");
     const closedOwner = mainSource.slice(closeStart, mainSource.indexOf("  onMainWindowCloseCancelled:", closeStart)).trim().replace(/,$/, "");
     mainWindowClosed = vm.runInNewContext(`${drain}\n${quit}\n${allClosed}\n({${closedOwner}}).onMainWindowClosed;`, {
-      app, windowManager: windows, process, quitCleanupComplete: false, quitCleanupStarted: false, appQuitRequested: false,
+      app, windowManager: windows, vscodeWorkbenchHost, process, quitCleanupComplete: false, quitCleanupStarted: false, appQuitRequested: false,
       rollbackPreparationInProgress: false, startupRetryInFlight: false, desktopCleanupFailed: false,
       hideTabDragPreview() {},
       popoutWindow: { dispose() { popoutDisposed = true; process.stdout.write("[unload] Popout ownership disposed\n"); } },
@@ -134,19 +142,29 @@ if (process.env.MINICODE_UNLOAD_TEST_CHILD === "1") {
       async createStartupFailureWindow(error) { throw error; }, serializeError: error => error,
     });
     app.on("will-quit", () => {
+      // beforeunload captures both the pending-draft barrier and its successful
+      // native replay. Only the barrier's own intent is acknowledged/resumed.
+      const committedIntents = resumes.map(id => captures.find(intent => intent.id === id));
       fs.writeFileSync(path.join(profile, `unload-${reading ? "read" : "write"}-receipt.json`), JSON.stringify({
         verified, backendStopped, popoutDisposed, closedCount, actions: captures.map((intent) => intent.action),
         miniOpened: Boolean(miniWindow), miniVisibleAtQuit, miniDisposed: miniWindow.isDestroyed(), releasedWindowIds,
         ignoreCache: captures.map((intent) => intent.ignoreCache),
-        resumedOwnIntents: resumes.length === captures.length && resumes.every((id, index) => id === captures[index].id),
+        captures, resumes, committedIntents,
+        resumedOwnIntents: new Set(resumes).size === resumes.length
+          && committedIntents.every((intent, index) => intent?.id === resumes[index]),
         committed: commits.at(-1),
       }), "utf8");
       assert.equal(verified, true); assert.equal(backendStopped, true); assert.equal(popoutDisposed, true); assert.equal(closedCount, 1);
       assert.equal(miniWindow.isDestroyed(), true); assert.equal(releasedWindowIds.length, 1);
       if (!reading) {
-        assert.deepEqual(captures.map((intent) => intent.action), ["reload", "reload", "close"]);
-        assert.deepEqual(captures.map((intent) => intent.ignoreCache), [false, true, false]);
-        assert.deepEqual(resumes, captures.map((intent) => intent.id));
+        assert.deepEqual(captures.map((intent) => intent.action), ["reload", "reload", "reload", "reload", "close", "close"]);
+        assert.deepEqual(captures.map((intent) => intent.ignoreCache), [false, false, true, true, false, false]);
+        assert.equal(new Set(captures.map(intent => intent.id)).size, 6);
+        assert.equal(new Set(resumes).size, 3);
+        assert.deepEqual(resumes, [captures[0].id, captures[2].id, captures[4].id]);
+        assert.deepEqual(committedIntents.map(intent => intent.action), ["reload", "reload", "close"]);
+        assert.deepEqual(committedIntents.map(intent => intent.ignoreCache), [false, true, false]);
+        assert.deepEqual(committedIntents.map(intent => intent.id), resumes);
       }
       process.stdout.write(reading ? "Cold process read preserved the committed 2 MiB attachment and authored close content.\n"
         : "Real runtime-change reload and native cache-bypassing reload each committed a pending 2 MiB draft without closing; native Quit committed before backend stop and exited normally.\n");
@@ -213,8 +231,14 @@ if (process.env.MINICODE_UNLOAD_TEST_CHILD === "1") {
           assert.equal(receipt.miniOpened, true); assert.equal(receipt.miniVisibleAtQuit, mode === "write");
           assert.equal(receipt.miniDisposed, true); assert.equal(receipt.releasedWindowIds.length, 1);
           if (mode === "write") {
-            assert.deepEqual(receipt.actions, ["reload", "reload", "close"]);
-            assert.deepEqual(receipt.ignoreCache, [false, true, false]);
+            assert.deepEqual(receipt.actions, ["reload", "reload", "reload", "reload", "close", "close"]);
+            assert.deepEqual(receipt.ignoreCache, [false, false, true, true, false, false]);
+            assert.equal(new Set(receipt.captures.map(intent => intent.id)).size, 6);
+            assert.equal(new Set(receipt.resumes).size, 3);
+            assert.deepEqual(receipt.resumes, [receipt.captures[0].id, receipt.captures[2].id, receipt.captures[4].id]);
+            assert.deepEqual(receipt.committedIntents.map(intent => intent.action), ["reload", "reload", "close"]);
+            assert.deepEqual(receipt.committedIntents.map(intent => intent.ignoreCache), [false, true, false]);
+            assert.deepEqual(receipt.committedIntents.map(intent => intent.id), receipt.resumes);
             assert.equal(receipt.resumedOwnIntents, true);
             assert.deepEqual(receipt.committed, { text: "native-close-content", size: 2 * 1024 * 1024 });
           }

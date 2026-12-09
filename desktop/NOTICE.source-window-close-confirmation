@@ -11,13 +11,37 @@ d1e0ad1fa65f3f4d6516bb2eff3c5ca120d597ebbecba5916c6bd36efe9c9de6.
 Original complete declarations and entry headers are preserved under local
 output/takeover-20261209/code/confirmation-source-review-01.
 
-window-manager.js reuses only the original app-quitting predicate through
-its existing getAppQuitting() consumer. Parent authored-draft flush, source
-working-copy/backup veto, receipt acknowledgement and close recovery retain
-their existing lifecycle. Existing unsent-review-comment handling is preserved.
+The original confirmWindowClose consumer in that same entry, byte offset
+3767474, length 1081, rejects a completed response after its AppView has been
+replaced or its window destroyed. Consumer slice SHA256:
+e3205ee2158329c781dcec5c5e3a062ff0404fdc644a0ea1fdd2fa70a5ac46df.
+Original ebn at byte offset 2753062, length 439, retires a renderer lifetime
+on destroyed, render-process-gone, main-frame non-in-place did-start-navigation
+or did-navigate. Lifetime declaration SHA256:
+6cdde3849bf09c05caad03fecc17c34e9ada0773d8b40097fc5f8858be17bfcf.
+Raw source declarations, entry headers and provenance are preserved under
+output/takeover-20261209/code/confirmation-source-review-01 and
+output/takeover-20261209/code/full-concurrency-close-01.
+
+window-manager.js keeps the original app-quitting predicate through its
+existing getAppQuitting() consumer and adapts the original stale-response
+guard to the existing registered native window record and an AbortController
+owned by each pending Electron message box. Original renderer lifetime events
+revoke that request before cancellation. A retired success or rejection cannot
+close a replacement renderer, release its pending confirmation or run its
+close recovery. In-place and subframe navigation preserve the current request.
+Parent authored-draft flush, source working-copy/backup veto, receipt
+acknowledgement, close recovery and unsent-review-comment handling continue
+through their existing production consumers.
 
 This scoped adaptation does not establish original isMainWindow classification,
-original dialog/scope/abort equivalence or native/pixel parity. The installed
+original AppHost/AppView/provider/readiness or dialog/scope/abort equivalence,
+or native/pixel parity. The installed
 EvW7 WindowCloseConfirmationDialog and CDgO AppView service have separate
 Do not ask me again and setting flush consumers. MiniCode's current Electron
 two-button dialog has not been replaced or accepted as that original component.
+The original settings bootstrap (Webpack module 149) constructs settingsStore
+from config.toml and global state via module 50135. Its close-policy checkbox
+sets confirmBeforeClose to never and awaits settings.flush(); that durable
+configClient path has not been migrated. MiniCode's actual preferences
+get/set, atomic persistence and IPC broadcast consumers remain in use.

@@ -137,6 +137,14 @@ function getAppQuitting() {
   return isAppQuitting || (typeof isAppQuittingFn === "function" && isAppQuittingFn() === true);
 }
 
+function invalidateCloseDialog(record) {
+  const request = record.closeDialogRequest;
+  record.closeDialogRequest = null;
+  record.closeDialogPending = false;
+  record.closeConfirmed = false;
+  request?.abort();
+}
+
 function deferSourceWindowClose(window, record, event, resumed) {
   if (!onBeforeMainWindowClose || resumed) return false;
   if (record.sourceClosePending) {
@@ -508,7 +516,7 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
     detachedTarget: detachedTarget || null,
     deferShow: Boolean(deferShow), readyToShow: false,
     nativeCloseAttempt: false, requestedReload: null, unloadIntent: null,
-    closeDialogPending: false,
+    closeDialogPending: false, closeDialogRequest: null,
     unsentReviewComments: { count: 0, conversationId: "", summary: "" } };
   mainWindows.set(record.webContents, record);
   if (isPrimaryMainWindowRecord(record)) {
@@ -553,6 +561,25 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
     if (!record.closeConfirmed && (unsentCount > 0 || needsClosePref)) {
       event.preventDefault();
       record.closeDialogPending = true;
+      const request = new AbortController();
+      record.closeDialogRequest = request;
+      // Original confirmWindowClose rejects the result of a replaced AppView.
+      // This native-dialog adaptation uses the existing registered record and
+      // pending request, revoked by the original ebn navigation lifecycle.
+      const isCurrent = () => record.closeDialogRequest === request
+        && !request.signal.aborted
+        && mainWindows.get(record.webContents) === record
+        && !mainWindow.isDestroyed?.()
+        && !record.webContents.isDestroyed?.();
+      const cancel = () => {
+        if (!isCurrent()) return;
+        record.closeDialogRequest = null;
+        record.closeDialogPending = false;
+        record.parentDraftsCommitted = false;
+        record.sourceUnloadRequired = false;
+        mainWindow.emit("close-cancelled");
+        onMainWindowCloseCancelled(mainWindow);
+      };
       const locale = desktopPreferences.getPreferences().localeOverride ?? require("electron").app.getLocale();
       const chinese = /^zh(?:[-_](?:cn|sg|hans.*))?$/i.test(locale);
       const summary = typeof record.unsentReviewComments?.summary === "string" ? record.unsentReviewComments.summary.trim() : "";
@@ -576,22 +603,18 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
             defaultId: 0,
             cancelId: 0,
           };
-      void dialog.showMessageBox(mainWindow, boxOptions).then(({ response }) => {
-        record.closeDialogPending = false;
-        if (response === 1) { record.closeConfirmed = true; mainWindow.close(); }
-        else {
-          record.parentDraftsCommitted = false;
-          record.sourceUnloadRequired = false;
-          if (!mainWindow.isDestroyed?.()) mainWindow.emit("close-cancelled");
-          onMainWindowCloseCancelled(mainWindow);
-        }
-      }, () => {
-        record.closeDialogPending = false;
-        record.parentDraftsCommitted = false;
-        record.sourceUnloadRequired = false;
-        if (!mainWindow.isDestroyed?.()) mainWindow.emit("close-cancelled");
-        onMainWindowCloseCancelled(mainWindow);
-      });
+      try {
+        void dialog.showMessageBox(mainWindow, { ...boxOptions, signal: request.signal }).then(({ response }) => {
+          if (!isCurrent()) return;
+          if (response !== 1) { cancel(); return; }
+          record.closeDialogRequest = null;
+          record.closeDialogPending = false;
+          record.closeConfirmed = true;
+          mainWindow.close();
+        }, cancel);
+      } catch {
+        cancel();
+      }
       return;
     }
     clearWindowStateSaveTimer(mainWindow);
@@ -637,6 +660,7 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
   });
 
   mainWindow.on("closed", () => {
+    invalidateCloseDialog(record);
     clearWindowStateSaveTimer(mainWindow);
     if (lastActivePrimaryWindow === mainWindow) {
       lastActivePrimaryWindow = null;
@@ -652,12 +676,16 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
     record.closeConfirmed = false;
     onMainWindowUnloadPrevented(mainWindow, record);
   });
+  mainWindow.webContents.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) invalidateCloseDialog(record);
+  });
+  mainWindow.webContents.on("render-process-gone", () => invalidateCloseDialog(record));
+  mainWindow.webContents.once("destroyed", () => invalidateCloseDialog(record));
   mainWindow.webContents.on("did-navigate", () => {
+    invalidateCloseDialog(record);
     record.nativeCloseAttempt = false;
     record.requestedReload = null;
     record.unloadIntent = null;
-    record.closeConfirmed = false;
-    record.closeDialogPending = false;
     record.closeSource = undefined;
     record.parentDraftsCommitted = false;
     record.sourceUnloadRequired = false;
