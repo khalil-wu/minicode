@@ -58,6 +58,14 @@ source dirty-worktree recovery dialog are not supplied by this scope. The existi
 backend rejects failed checkout and its error is shown without a forced checkout,
 stash, buffer discard or workspace change. These remain open parity work.
 
+Retired adapter consumer (2026-12-09): nativeCodeGitCheckout.ts and its only
+production caller, the unreachable legacy WorkbenchStatusBar, were removed
+after the complete source workbench became the Code page. The descriptions
+above retain the original provenance. Current encoding/command quick-input
+consumers and valid ownership assertions remain. The two stale Git-response
+UI assertions now exercise GitBranchSwitcherModal's existing POST -> refresh
+consumer. The original source workbench owns its live Git status and checkout.
+
 MIT License
 
 Permission is hereby granted, free of charge, to any person obtaining a copy

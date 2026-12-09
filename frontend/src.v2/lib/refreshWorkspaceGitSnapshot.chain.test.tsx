@@ -3,7 +3,6 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { bindWorkspaceOwnerRuntime } from "../protocol/workspace-owner";
-import { WorkbenchStatusBar } from "../shell/WorkbenchStatusBar";
 import { HeaderGitActions } from "../shell/HeaderGitActions";
 import { GitBranchSwitcherModal } from "../overlays/GitBranchSwitcherModal";
 import { PullRequestsModal } from "../overlays/PullRequestsModal";
@@ -25,7 +24,6 @@ const response = (value: unknown, status = 200) => new Response(JSON.stringify(v
   status, headers: { "content-type": "application/json" },
 });
 const status = { is_git_repo: true, branch: "refreshed-A", modified: [], staged: [], untracked: [] };
-const syncButton = () => screen.getByRole("button", { name: /^(同步更改|刷新 Git 状态)$/ }) as HTMLButtonElement;
 const selectB = (workingDirectory = ROOT) => {
   runtime = { ...runtime, conversation_id: "B", workspace_root: workingDirectory };
   useAppStore.setState({ conversationId: "B", workingDirectory,
@@ -117,15 +115,32 @@ describe("manual Git refresh transport and selection ownership", () => {
 });
 
 describe("public manual Git buttons", () => {
-  it.each([200, 502])("status bar ignores a late response after same-directory chat switch, HTTP %s", async code => {
-    render(<WorkbenchStatusBar />);
-    fireEvent.click(syncButton());
-    await waitFor(() => expect(pending).toHaveLength(1));
+  it.each([200, 502])("branch creation refresh ignores a late response after same-directory chat switch, HTTP %s", async code => {
+    const changed = vi.fn(), closed = vi.fn();
+    render(<GitBranchSwitcherModal workspaceRoot={ROOT} initialMode="create" onChanged={changed} onClose={closed} />);
+    await waitFor(() => expect(pending).toHaveLength(3));
+    await act(async () => {
+      for (const operation of pending) operation.resolve(response(operation.url.pathname.endsWith("/branches")
+        ? { branches: ["initial-A"], current_branch: "initial-A" }
+        : operation.url.pathname.endsWith("/delivery")
+          ? { is_git_repo: true, branch: "initial-A", registration_id: "registration-A" }
+          : { is_git_repo: true, current_path: ROOT, worktrees: [] }));
+    });
+    fireEvent.change(screen.getByRole("textbox", { name: "新分支名称" }), { target: { value: "codex/new" } });
+    fireEvent.click(screen.getByRole("button", { name: "创建并检出", exact: true }));
+    await waitFor(() => expect(pending).toHaveLength(4));
+    await act(async () => pending[3].resolve(response({ ok: true })));
+    await waitFor(() => expect(pending).toHaveLength(5));
+    expect(pending[4].url.pathname).toBe("/api/workspace/git/status");
+    expect(pending[4].url.searchParams.get("conversation_id")).toBe("A");
+    expect(pending[4].url.searchParams.get("session_id")).toBe("session-A");
     act(() => selectB());
-    await act(async () => pending[0].resolve(response(code === 200 ? status : { detail: "old failure" }, code)));
-    await waitFor(() => expect(syncButton().disabled).toBe(false));
+    await act(async () => pending[4].resolve(response(code === 200 ? status : { detail: "old failure" }, code)));
+    await waitFor(() => expect(screen.getByRole("button", { name: "创建并检出", exact: true }).hasAttribute("disabled")).toBe(false));
     expect(useAppStore.getState().workspaceGit?.branch).toBe("selected-B");
-    expect(request).not.toHaveBeenCalled(); expect(feedback.toast).not.toHaveBeenCalled();
+    expect(pending).toHaveLength(5); expect(changed).not.toHaveBeenCalled(); expect(closed).toHaveBeenCalledOnce();
+    expect(request).not.toHaveBeenCalled(); expect(invalidate).not.toHaveBeenCalled(); expect(bump).not.toHaveBeenCalled();
+    expect(feedback.toast).not.toHaveBeenCalled();
   });
 
   it("header push retires the delivery read before confirmation and POST when the chat changes", async () => {
