@@ -22,6 +22,12 @@ import "./GeneralTab.css";
 import { setPluginsFeatureEnabled, usePluginsFeature } from "../hooks/usePluginsFeature";
 import { openFeedbackDiagnosticsModal } from "../lib/feedback-diagnostics-navigation";
 
+// These source permission descriptions name the current app literally. Keep
+// their original catalogs and rich links; adapt only this consumer's app name.
+const miniCodePermissionDescription = (value: ReactNode): ReactNode =>
+  typeof value === "string" ? value.replaceAll("ChatGPT", "MiniCode")
+    : Array.isArray(value) ? value.map(miniCodePermissionDescription) : value;
+
 const SEND_SHORTCUT_CHOICES = [
   { id: "enter", messageId: "settings.general.enterBehavior.enter" },
   { id: "cmdIfMultiline", messageId: "settings.general.enterBehavior.cmdIfMultiline" },
@@ -272,14 +278,14 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
   if (!preferences) return <p className="settings-page-note" role="status">{t("正在读取桌面设置…")}</p>;
   return <>
     <SettingsGroup title={formatMessage({ id: "settings.agent.permissionsMode.groupTitle" })}>
-      <SettingsRow title={formatMessage({ id: "settings.agent.permissionsMode.default.title" })} description={formatMessage({ id: "settings.agent.permissionsMode.default.description" }) }>
+      <SettingsRow title={formatMessage({ id: "settings.agent.permissionsMode.default.title" })} description={miniCodePermissionDescription(formatMessage({ id: "settings.agent.permissionsMode.default.description" })) }>
         <button type="button" className="settings-toggle" role="switch" aria-label={formatMessage({ id: "settings.agent.permissionsMode.default.toggle" })} aria-checked="true" data-active="true" disabled><span /></button>
       </SettingsRow>
-      <SettingsRow title={formatMessage({ id: "settings.agent.permissionsMode.fullAccess.title" })} description={formatRichMessage({ id: "settings.agent.permissionsMode.fullAccess.description" }, {
+      <SettingsRow title={formatMessage({ id: "settings.agent.permissionsMode.fullAccess.title" })} description={miniCodePermissionDescription(formatRichMessage({ id: "settings.agent.permissionsMode.fullAccess.description" }, {
         a: chunks => <a href={PERMISSIONS_LEARN_MORE_URL} className="settings-full-access-learn-more" onClick={event => {
           event.preventDefault(); void import("../lib/open-preferred-target").then(({ openPreferredWebLink }) => openPreferredWebLink(PERMISSIONS_LEARN_MORE_URL));
         }}>{chunks}</a>,
-      })}>
+      }))}>
         <button type="button" className="settings-toggle" role="switch" aria-label={formatMessage({ id: "settings.agent.permissionsMode.fullAccess.toggle" })} aria-checked={preferences.showFullAccess} data-active={preferences.showFullAccess}
           onClick={() => preferences.showFullAccess ? void update({ showFullAccess: false }) : setFullAccessConfirmation(true)}><span /></button>
       </SettingsRow>
@@ -1243,7 +1249,7 @@ const FullAccessAvailabilityDialog = ({ onClose, onConfirm }: { onClose: () => v
       <form onSubmit={event => { event.preventDefault(); onConfirm(); }}>
         <h3><ShieldAlert size={16} aria-hidden="true" />{title}</h3>
         <div className="settings-full-access-copy">
-          <p>{formatMessage({ id: "settings.agent.permissionsMode.fullAccess.confirm.body" })}</p>
+          <p>{miniCodePermissionDescription(formatMessage({ id: "settings.agent.permissionsMode.fullAccess.confirm.body" }))}</p>
           <p>{formatRichMessage({ id: "settings.agent.permissionsMode.fullAccess.confirm.availabilityDescription" }, {
             a: chunks => <a href={PERMISSIONS_LEARN_MORE_URL} onClick={event => {
               event.preventDefault(); void desktop()!.openExternal(PERMISSIONS_LEARN_MORE_URL);

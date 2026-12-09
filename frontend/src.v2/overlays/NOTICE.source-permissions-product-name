@@ -1,0 +1,29 @@
+Current application name in source permission descriptions
+
+Original descriptors and translations are retained in the existing source
+catalogs. The installed Codex archive is only read:
+/Applications/ChatGPT.app/Contents/Resources/webview.asar.
+Source permission-row callsite:
+webview/assets/async/637510.b81ddb858b.js, byte offset 48759
+SHA-256: e4dba81fb9e6320aa1719f3ce6b2bc708ecb9fd838e06b27c4b51c5f5d5f77be
+The source zh-CN key/value entries are:
+33126 settings.agent.permissionsMode.default.description
+33134 settings.agent.permissionsMode.fullAccess.description
+33130 settings.agent.permissionsMode.fullAccess.confirm.body
+All three source descriptions literally name ChatGPT as the current app.
+
+GeneralTab adapts that literal name to MiniCode after the existing locale
+formatter, only at these three current-application description consumers.
+Original warning text, ICU formatting, rich link elements and links remain.
+Original catalogs, provider names, authentication labels and user text are
+not rewritten. The formatter still owns locale selection and loading.
+
+The existing full-access availability control opens FullAccessAvailabilityDialog;
+Cancel/Escape only close it. Confirmation updates showFullAccess through
+useDesktopPreferences -> desktop.preferences.set -> preload -> preferences IPC
+-> desktop/preferences.js. Availability does not itself select full access.
+This change adds no permission action, preference, IPC or harness consumer.
+
+The original source messages and actual owned MiniCode English/Chinese route
+and cancellation evidence are recorded locally in
+output/resume-hi-20261209-current/ui/permissions-product-name/.
