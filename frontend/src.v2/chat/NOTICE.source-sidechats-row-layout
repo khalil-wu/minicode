@@ -1,0 +1,38 @@
+Side chats compact row presentation
+
+Source read only from /Applications/ChatGPT.app/Contents/Resources/webview.asar.
+Archive SHA-256: b6a93f6112445258f41c4b1b629bf8af689b76f89d9541e104f5060d70c8a2a1
+
+OMEl Side chats uses o4bv Item/ItemTrigger/ItemLeading/ItemLabel/ItemMeta and
+interaction ItemActions. The compact MIZk row has minimum height 28px,
+4px block padding/gap, an 18px leading slot with 8px end margin, and trailing
+section-status metadata. The expanded section hides its count suffix.
+The existing source factory/slot declarations remain in local evidence:
+  webview/assets/async/436644.0a9febfab8.js OMEl, byte 131108 length 1894
+  webview/assets/async/278911.ab61805a9f.js MIZk, byte 33988 length 16792
+  webview/assets/async/604859.2e701414b4.js o4bv, byte 17620 length 23139
+  webview/assets/async/156033.8a12215bda.js j89V, byte 53702 length 720
+
+The exact plain-chat artwork is copied from sUSr.A in
+webview/assets/async/710843.f4148803f3.js, byte 122474 length 957.
+Entry SHA-256: fc241d9aa9a1150f67c3e90ed5e6c481e712259e909853f936292a023a5f39ed
+Factory SHA-256: 883838efa4f6a856a16878c604e5ce25e2e453ed41b4edfdb61e3ad49e6e9371
+The older shared ChatBubbleIcon differs in its original path coordinates and
+is retained for existing consumers. Only this Side chats row uses sUSr art.
+OMEl -> j89V.N -> JHLi.u -> Kg7g.E reaches the working indicator.
+The existing LoadingIndicator artwork (loading-indicator-24) has the exact
+two path declarations and viewBox found in the original working DOM;
+loading-artwork-preflight.json records that comparison. This row reuses it
+at the original rendered 16px size and keeps existing streaming input.
+
+Original declarations, actual original six state geometry and source hashes
+are retained under output/takeover-20261209/ui/summary-sidechats-source-01,
+sidechats-source-layout-candidate-01 and sidechats-row-layout-fix-01.
+All original license and source notices elsewhere in the project remain.
+
+This scoped presentation port keeps the current open-history, unread,
+streaming, close-confirmation and discard consumers. The current close action
+is permanent deletion; its trash icon, label and effective Cancel assertions
+are retained until the original archive/unarchive/undo owner is migrated.
+Saved discovery, original host RPC archival behavior, marquee, working-state
+semantics and all-page pixels remain separate open acceptance boundaries.

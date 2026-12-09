@@ -1,5 +1,7 @@
 import { useI18n } from "../i18n";
 import { SummaryRepositoryRow } from "./SummaryRepositoryRow";
+import { SummarySideChatIcon } from "../lib/thread-summary-source-icons";
+import { LoadingIndicator } from "../lib/codex-source-icons";
 import { isGitBasedReviewEnabled, subscribeGitBasedReviewEnabled } from "../protocol/git-preferences";
 import {
   GitBranch,
@@ -847,7 +849,7 @@ export const ChatContextCard = ({ displayMode = threadSummaryDisplayMode(window.
                 onClick={() => setSideChatsExpanded((value) => !value)}
               >
                 <span>{locale === "en-US" ? "Side chats" : "侧边聊天"}</span>
-                <span className="mc-chat-context-section-count">
+                <span className="mc-chat-context-section-count" hidden={sideChatsExpanded}>
                   <span aria-hidden="true">·</span>
                   <span>{new Intl.NumberFormat(locale).format(ownedSideChats.length)}</span>
                 </span>
@@ -859,33 +861,35 @@ export const ChatContextCard = ({ displayMode = threadSummaryDisplayMode(window.
                 {ownedSideChats.map((sc) => (
                   <div
                     key={sc.id}
-                    className="mc-chat-context-environment-row"
+                    className="mc-chat-context-environment-row mc-summary-side-chat-row"
                     data-side-chat-id={sc.id}
                     data-active={activeSideChatId === sc.id ? "true" : undefined}
-                    style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}
                   >
                     <button
                       type="button"
+                      className="mc-summary-side-chat-trigger"
+                      aria-busy={sc.isStreaming}
                       aria-label={locale === "en-US" ? `Open side chat: ${sc.title}` : `打开侧边聊天：${sc.title}`}
-                      style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: "6px", background: "transparent", border: "none", color: "inherit", textAlign: "left", padding: 0, cursor: "pointer" }}
                       onClick={() => reopenSideChatThread(sc.id)}
                     >
-                      {sc.isStreaming ? (
-                        <LoaderCircle size={13} className="animate-spin" aria-hidden="true" />
+                      <span className="mc-summary-side-chat-leading"><SummarySideChatIcon size={18} aria-hidden="true" /></span>
+                      <span className="mc-summary-side-chat-label">{sc.title}</span>
+                      <span className="mc-summary-side-chat-meta">{sc.isStreaming ? (
+                        <span role="status" aria-label={locale === "en-US" ? "Working" : "正在工作"} data-loading-indicator="" className="mc-summary-side-chat-loading animate-spin"><LoadingIndicator size={16} aria-hidden="true" /></span>
                       ) : sc.unread ? (
                         <span
                           aria-label={locale === "en-US" ? "Unread reply" : "未读回复"}
                           data-side-chat-unread="true"
-                          style={{ width: "7px", height: "7px", borderRadius: "50%", background: "var(--accent-primary)", flexShrink: 0 }}
+                          className="mc-summary-side-chat-unread"
                         />
                       ) : (
-                        <MessageCirclePlus size={13} aria-hidden="true" />
-                      )}
-                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{sc.title}</span>
+                        null
+                      )}</span>
                     </button>
+                    <span className="mc-summary-side-chat-actions" role="presentation">
                     <button
                       type="button"
-                      className="mc-icon-btn"
+                      className="mc-icon-btn mc-summary-side-chat-close"
                       aria-label={locale === "en-US" ? `Archive side chat ${sc.title}` : `归档侧边聊天 ${sc.title}`}
                       title={locale === "en-US" ? "Close side chat" : "关闭并清理侧边聊天"}
                       onClick={async () => {
@@ -936,6 +940,7 @@ export const ChatContextCard = ({ displayMode = threadSummaryDisplayMode(window.
                     >
                       <Trash2 size={12} aria-hidden="true" />
                     </button>
+                    </span>
                   </div>
                 ))}
               </div>
