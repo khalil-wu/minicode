@@ -1,0 +1,36 @@
+Source provenance for the provider request authentication recovery adapter
+
+Reference: OpenAI Codex, commit
+37103d7f01e82162472c6fba7b4088d5a1303321.
+OpenAI Codex, Copyright 2025 OpenAI. Apache License 2.0.
+Included license: ../agent/guardian/resources/LICENSE.
+
+Source codex-rs/core/src/client.rs, ResponsesHttpExecutor::stream_responses_http
+(lines 1979-1998 and 2114-2143) catches the provider's typed transport 401 before
+obtaining a response stream. handle_unauthorized (lines 3050-3124) executes
+provider recovery or UnauthorizedRecovery::next and retries the request loop.
+Source codex-rs/model-provider/src/provider.rs (lines 192-196) identifies typed
+HTTP Unauthorized as the default recoverable authentication failure.
+
+Source codex-rs/login/src/auth/manager.rs, UnauthorizedRecovery::next
+(lines 2164-2223) permits one ExternalRefresh, then marks that recovery Done.
+AuthManager::refresh_external_auth (lines 3680-3703) calls the real external
+credential refresher. Source codex-rs/login/src/auth/external_bearer.rs
+(lines 58-66) executes the configured command and publishes its new token.
+Source codex-rs/model-provider/src/gcp/gcp_tests.rs (lines 200-235) verifies that
+UnauthorizedRecovery::next updates the provider's actual cached credentials.
+
+CommandBearerAuth and _openai_http_stream are MiniCode integration code, not
+unchanged copies of the complete Rust authentication manager or executor.
+The adapter keeps the existing captured command owner and generation lock.
+A host-only HTTPX request extension identifies the generation actually sent;
+it is not a provider header, request body field or model catalog/cache field.
+SourceHttpClient and the native Source TransportError semantics are unchanged.
+
+Only the explicitly selected Responses HTTP stream and nonstream callers
+enable this recovery adapter. Simple, side-query and HTTP fallback requests
+use the existing Responses stream caller. A prepared request retries at most
+once before a Response exists; response reads and published stream events do
+not enter the recovery catch. Existing ordinary HTTPX Response401 recovery
+uses the same command owner. Guardian sampling/pools, WebSocket recovery,
+search, images, chat, audio and response cancellation are outside this change.

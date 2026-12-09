@@ -22,6 +22,7 @@ AuthRecoveryListener = Callable[[Literal["started", "completed"], str, str], obj
 _AUTH_RECOVERY_LISTENER: ContextVar[AuthRecoveryListener | None] = ContextVar(
     "minicode_auth_recovery_listener", default=None
 )
+_COMMAND_AUTH_REQUEST_STATE = "minicode.command_auth"
 
 
 @contextmanager
@@ -203,24 +204,39 @@ class CommandBearerAuth(httpx.Auth):
             raise ValueError("Provider auth command must produce a single-line token")
         return token
 
+    async def recover_from_unauthorized(self, request: httpx.Request) -> bool:
+        """Refresh the captured request owner, following Source ExternalRefresh.
+
+        See NOTICE.source-command-auth-recovery. The rejected generation stays
+        in host-owned extensions, never in provider headers or the request body.
+        """
+        state = request.extensions.get(_COMMAND_AUTH_REQUEST_STATE)
+        if not isinstance(state, tuple) or len(state) != 2 or state[0] is not self:
+            return False
+        self.network_policy.acquire(str(request.url)).check()
+        provider_label = self.provider_id or "custom"
+        notify_auth_recovery(
+            "started",
+            provider=provider_label,
+            message=f"Refreshing {provider_label} authentication credentials...",
+        )
+        refreshed, generation = await self._token_with_generation(rejected_generation=state[1])
+        notify_auth_recovery(
+            "completed",
+            provider=provider_label,
+            message=f"Refreshed {provider_label} authentication credentials.",
+        )
+        request.headers["authorization"] = "Bearer " + refreshed
+        request.extensions[_COMMAND_AUTH_REQUEST_STATE] = (self, generation)
+        return True
+
     async def async_auth_flow(self, request):
         self.network_policy.acquire(str(request.url)).check()
         tok, generation = await self._token_with_generation()
         request.headers["authorization"] = "Bearer " + tok
+        request.extensions[_COMMAND_AUTH_REQUEST_STATE] = (self, generation)
         response = yield request
         if response.status_code == 401:
             await response.aread()
-            provider_label = self.provider_id or "custom"
-            notify_auth_recovery(
-                "started",
-                provider=provider_label,
-                message=f"Refreshing {provider_label} authentication credentials...",
-            )
-            refreshed, _ = await self._token_with_generation(rejected_generation=generation)
-            notify_auth_recovery(
-                "completed",
-                provider=provider_label,
-                message=f"Refreshed {provider_label} authentication credentials.",
-            )
-            request.headers["authorization"] = "Bearer " + refreshed
-            yield request
+            if await self.recover_from_unauthorized(request):
+                yield request

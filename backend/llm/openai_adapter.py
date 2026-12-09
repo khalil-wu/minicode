@@ -31,8 +31,9 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from uuid import uuid4
 
 import httpx
-from backend.application_network import SourceHttpOptions
-from backend.network.native import SourceTransportError
+from backend.application_network import SourceHttpClient, SourceHttpOptions
+from backend.network.native import SourceHttpStatusError, SourceTransportError
+from backend.llm.command_auth import CommandBearerAuth
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from backend.config import LLMSettings
@@ -697,6 +698,7 @@ async def _openai_http_stream(
     headers: dict[str, Any],
     json_payload: dict[str, Any],
     compress_zstd: bool = False,
+    request_auth: httpx.Auth | None = None,
 ) -> AsyncIterator[Any]:
     """Open a raw stream with an explicit response close boundary.
 
@@ -730,7 +732,18 @@ async def _openai_http_stream(
             timeout=None,
             **request_kwargs,
         )
-        response = await send(request, stream=True)
+        try:
+            response = await send(request, stream=True)
+        except SourceHttpStatusError as error:
+            # Source ResponsesHttpExecutor consumes typed401 before a stream
+            # exists, then performs one ExternalRefresh for this request owner.
+            # See NOTICE.source-command-auth-recovery; read/yield never replay.
+            if (not isinstance(client, SourceHttpClient)
+                    or not isinstance(request_auth, CommandBearerAuth)
+                    or error.status_code != 401
+                    or not await request_auth.recover_from_unauthorized(request)):
+                raise
+            response = await send(request, stream=True)
         try:
             yield response
         finally:
@@ -3798,6 +3811,7 @@ class OpenAIAdapter(LLMAdapter):
             self._responses_url(),
             headers=headers,
             json_payload=sent_payload,
+            request_auth=self._provider_request_auth,
         ) as response:
             self._remember_responses_turn_state(metadata, getattr(response, "headers", None))
             await emit_provider_lifecycle_response(
@@ -3848,6 +3862,7 @@ class OpenAIAdapter(LLMAdapter):
             headers=_responses_sse_headers(headers),
             json_payload=sent_payload,
             compress_zstd=self._should_compress_request(target_url),
+            request_auth=self._provider_request_auth,
         ) as response:
             if update_turn_state:
                 self._remember_responses_turn_state(metadata, getattr(response, "headers", None))
