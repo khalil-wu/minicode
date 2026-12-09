@@ -779,13 +779,35 @@ test("a parent draft unload veto consumes the allowance and the next close check
 test("cancelling the existing user confirmation does not start a source lifecycle check", async () => {
   let checks = 0;
   const f = await sourceCloseFixture({ confirm: true, response: 0, check: async () => { checks += 1; return true; } });
-  f.manager.markAppQuitting();
   f.win.close();
   await f.settle();
   assert.equal(checks, 0);
   assert.equal(f.win.isDestroyed(), false);
   assert.equal(f.manager.getAppQuitting(), false);
   assert.deepEqual(f.state(), { cancelled: 1, closed: 0, dialogs: 1 });
+});
+
+test("app quit skips the close preference while the original source veto and backup-complete retry remain effective", async () => {
+  let allowed = false, checks = 0;
+  const f = await sourceCloseFixture({ confirm: true, response: 0, check: async () => {
+    checks += 1;
+    return allowed;
+  } });
+  f.manager.markAppQuitting();
+  f.win.close();
+  await f.settle();
+  assert.equal(checks, 1);
+  assert.equal(f.win.isDestroyed(), false);
+  assert.equal(f.manager.getAppQuitting(), false);
+  assert.deepEqual(f.state(), { cancelled: 1, closed: 0, dialogs: 0 });
+
+  allowed = true;
+  f.manager.markAppQuitting();
+  f.win.close();
+  await f.settle();
+  assert.equal(checks, 2);
+  assert.equal(f.win.isDestroyed(), true);
+  assert.deepEqual(f.state(), { cancelled: 1, closed: 1, dialogs: 0 });
 });
 
 test("the original parent unload acknowledgement precedes source commit and is revoked after a source veto", async () => {

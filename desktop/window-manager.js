@@ -547,7 +547,9 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
       return;
     }
     const unsentCount = Number(record.unsentReviewComments?.count) || 0;
-    const needsClosePref = desktopPreferences.needsCloseConfirmation(source);
+    // Installed Codex's close listener bypasses this preference during app quit.
+    // The existing parent-draft and original source unload checks still run.
+    const needsClosePref = !getAppQuitting() && desktopPreferences.needsCloseConfirmation(source);
     if (!record.closeConfirmed && (unsentCount > 0 || needsClosePref)) {
       event.preventDefault();
       record.closeDialogPending = true;

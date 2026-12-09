@@ -1,0 +1,23 @@
+Source: installed Codex Desktop 26.1201.41126, build 33981, read-only
+/Applications/ChatGPT.app/Contents/Resources/app.asar.
+
+The original .vite/build/early-bootstrap-916-3539fd2a37f1bebe.js,
+Webpack module 46455, line 1023, byte offset 3883931 contains the primary
+window close listener. Its first predicate is !this.isAppQuitting before
+isMainWindow(N) and windowCloseConfirmation.shouldPreventClose(N).
+Entry SHA256: 315d06c7a77bd4adee6d2c04041650e051449a239bd7bb04624a1dda36f26db2.
+Original listener slice SHA256:
+d1e0ad1fa65f3f4d6516bb2eff3c5ca120d597ebbecba5916c6bd36efe9c9de6.
+Original complete declarations and entry headers are preserved under local
+output/takeover-20261209/code/confirmation-source-review-01.
+
+window-manager.js reuses only the original app-quitting predicate through
+its existing getAppQuitting() consumer. Parent authored-draft flush, source
+working-copy/backup veto, receipt acknowledgement and close recovery retain
+their existing lifecycle. Existing unsent-review-comment handling is preserved.
+
+This scoped adaptation does not establish original isMainWindow classification,
+original dialog/scope/abort equivalence or native/pixel parity. The installed
+EvW7 WindowCloseConfirmationDialog and CDgO AppView service have separate
+Do not ask me again and setting flush consumers. MiniCode's current Electron
+two-button dialog has not been replaced or accepted as that original component.
