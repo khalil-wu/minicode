@@ -1,0 +1,44 @@
+Source: installed Codex Desktop 26.1201.41126, build 33981, read-only
+/Applications/ChatGPT.app/Contents/Resources/app.asar.
+ASAR SHA256: 05840a4e07133d80d22cb1653841c1679c903090bd230d0f59f523f0be1541ce.
+
+The original .vite/build/early-bootstrap-916-3539fd2a37f1bebe.js contains
+eip.subscribe at byte 1849832, length 1452. It increments n for every async
+read and invokes the duplicated RPC callback only while i && request === n.
+eig cleanup at byte 1851285, length 166, sets the subscription inactive,
+removes its store listener and disposes the callback. RPC broken performs
+the same unsubscribe. ei_ at byte 1860573, length 3287, connects the keyed
+settings read/write service to the original store change listener.
+Entry SHA256: 315d06c7a77bd4adee6d2c04041650e051449a239bd7bb04624a1dda36f26db2.
+subscribe slice SHA256:
+df1db70f7e87b707bb43fec6aade4812b96b6c8ad0e66c0e66cbd7f086213f93.
+cleanup slice SHA256:
+0364a67ed6da4b2c64d603750167e798da6b0b4c061167ed9f8ec824c43e1823.
+settings service slice SHA256:
+8401711c3a669fd196666d55057f00fe8e3bfee15712f5c23d73223f1e418e3b.
+
+Original store module 50135 in early-bootstrap-404-dd4d5648f2632cdc.js
+notifies listeners after setValue and identity-checked failed-write rollback.
+Entry SHA256: a642b7494b4662b54a41e4370003d87ae9c4c0690bbc8229fb569fbd9548ba4e.
+Raw declarations, entry headers, byte positions and source-only execution
+are preserved in local output/takeover-20261209/code/owner-readiness-map-01.
+The before sources and native Electron reproduction are frozen separately
+in output/takeover-20261209/code/preference-publication-fix-01/before.
+
+ipc-handlers.js adapts the original latest-read predicate within its existing
+preference snapshot/publication closure. Successful durable mutations and
+rollback invalidate older feature reads before awaiting native side effects;
+a pending feature write also invalidates earlier reads. Obsolete completion
+cannot update the shared feature cache. Receipts and publication read current
+preferences after awaiting the feature service. A separate publication
+sequence preserves saved change delivery when a getter starts a newer read.
+Each recipient is obtained and checked against the existing current main and
+auxiliary window registry after the wait, including window and WebContents
+destruction. All ten existing changed publication paths use this closure.
+
+Existing durable-before-publication, native side effects, rollback, get/set/
+changed IPC, authenticated sender, preload and renderer preference owner
+remain their production consumers. No new owner, RPC or version schema is
+introduced. The original optimistic keyed settings store, AppHost/AppView
+services, provider/readiness and full settings UI/pixel equivalence remain
+unverified; this scoped adaptation does not establish their parity.

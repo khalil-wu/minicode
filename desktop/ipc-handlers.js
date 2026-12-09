@@ -682,11 +682,11 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:quickChat:setHotkey", withMainSender("minicode:quickChat:setHotkey", async (_event, hotkey) => {
     const normalized = hotkey === null || hotkey === undefined ? null : String(hotkey).trim();
     ctx.desktopPreferences.setPreferences({ miniQuickChatHotkey: normalized });
+    invalidatePreferenceReads();
     const state = typeof ctx.miniQuickChat.registerGlobalHotkeyAsync === "function"
       ? await ctx.miniQuickChat.registerGlobalHotkeyAsync(normalized)
       : ctx.miniQuickChat.registerGlobalHotkey(normalized);
-    const snapshot = await preferencesSnapshot();
-    for (const window of ctx.getPreferenceWindows()) window.webContents.send("minicode:preferences:changed", snapshot);
+    await publishPreferences();
     return state;
   }));
   ipcMain.on("minicode:miniQuickChat:runtime", withMiniSyncSender("minicode:miniQuickChat:runtime", null, event => {
@@ -794,8 +794,8 @@ function registerIpcHandlers() {
       if (Object.keys(prefSync).length > 0 && typeof ctx.desktopPreferences?.setPreferences === "function") {
         try {
           ctx.desktopPreferences.setPreferences(prefSync);
-          const snapshot = await preferencesSnapshot();
-          for (const window of ctx.getPreferenceWindows?.() || []) window.webContents.send("minicode:preferences:changed", snapshot);
+          invalidatePreferenceReads();
+          await publishPreferences();
         } catch { /* ignore secondary preference sync errors */ }
       }
     }
@@ -807,8 +807,8 @@ function registerIpcHandlers() {
     if (typeof ctx.desktopPreferences?.setPreferences === "function") {
       try {
         ctx.desktopPreferences.setPreferences({ openAvatarOverlayShortcut: state.openAvatarOverlayShortcut });
-        const snapshot = await preferencesSnapshot();
-        for (const window of ctx.getPreferenceWindows?.() || []) window.webContents.send("minicode:preferences:changed", snapshot);
+        invalidatePreferenceReads();
+        await publishPreferences();
       } catch { /* ignore secondary preference sync errors */ }
     }
     return state;
@@ -827,14 +827,11 @@ function registerIpcHandlers() {
         } else {
           ctx.desktopPreferences?.unmuteThread?.(request.conversationId);
         }
+        invalidatePreferenceReads();
         const mutedThreadIds = ctx.desktopPreferences?.getMutedThreadIds?.() ?? state.mutedConversationIds ?? [];
-        const windows = ctx.getPreferenceWindows?.() || ctx.getMainWindows?.() || [];
-        for (const window of windows) {
-          window.webContents?.send?.("minicode:notifications:mutedThreadsChanged", mutedThreadIds);
-        }
+        sendToPreferenceWindows("minicode:notifications:mutedThreadsChanged", mutedThreadIds);
         if (typeof ctx.desktopPreferences?.getPreferences === "function") {
-          const snapshot = await preferencesSnapshot();
-          for (const window of windows) window.webContents?.send?.("minicode:preferences:changed", snapshot);
+          await publishPreferences();
         }
       } catch { /* ignore secondary preference sync errors */ }
     }
@@ -1397,6 +1394,7 @@ function registerIpcHandlers() {
     const mutedThreadIds = muted
       ? (ctx.desktopPreferences?.muteThread?.(id) ?? [id])
       : (ctx.desktopPreferences?.unmuteThread?.(id) ?? []);
+    invalidatePreferenceReads();
     if (typeof ctx.getPetManager === "function") {
       try {
         const manager = await ctx.getPetManager();
@@ -1406,13 +1404,9 @@ function registerIpcHandlers() {
     if (muted && typeof hideDesktopNotifications === "function") {
       try { hideDesktopNotifications({ conversationId: id }, null); } catch { /* ignore */ }
     }
-    const windows = ctx.getPreferenceWindows?.() || ctx.getMainWindows?.() || [];
-    for (const window of windows) {
-      window.webContents?.send?.("minicode:notifications:mutedThreadsChanged", mutedThreadIds);
-    }
+    sendToPreferenceWindows("minicode:notifications:mutedThreadsChanged", mutedThreadIds);
     if (typeof ctx.desktopPreferences?.getPreferences === "function") {
-      const snapshot = await preferencesSnapshot();
-      for (const window of windows) window.webContents?.send?.("minicode:preferences:changed", snapshot);
+      await publishPreferences();
     }
     return { conversationId: id, muted, mutedThreadIds };
   };
@@ -1434,23 +1428,59 @@ function registerIpcHandlers() {
       coexistenceGroups: ctx.desktopPreferences?.SHORTCUT_COEXISTENCE_GROUPS ?? [],
     };
   }));
-  const preferencesSnapshot = async () => {
+  // Source eip.subscribe's latest async read and live callback guards; see NOTICE.
+  let preferenceReadSequence = 0;
+  let preferencePublicationSequence = 0;
+  let localHistoryCompressionEnabled;
+  let localHistoryCompressionLocked;
+  const invalidatePreferenceReads = () => {
+    preferenceReadSequence++;
+    localHistoryCompressionEnabled = undefined;
+  };
+  const currentPreferencesSnapshot = () => {
     const base = { ...ctx.desktopPreferences.getPreferences(), systemLocale: app.getLocale() };
+    if (typeof localHistoryCompressionEnabled === "boolean") {
+      base.localHistoryCompression = localHistoryCompressionEnabled;
+    }
+    if (typeof localHistoryCompressionLocked === "boolean") {
+      base.localHistoryCompressionLocked = localHistoryCompressionLocked;
+    }
+    return base;
+  };
+  const preferencesSnapshot = async () => {
+    const request = ++preferenceReadSequence;
     if (typeof ctx.readLocalHistoryCompressionFeature === "function") {
       try {
         const feature = await ctx.readLocalHistoryCompressionFeature();
-        if (feature && typeof feature.enabled === "boolean") {
-          base.localHistoryCompression = feature.enabled;
-          if (typeof feature.locked === "boolean") {
-            base.localHistoryCompressionLocked = feature.locked;
-          }
+        if (request === preferenceReadSequence && feature && typeof feature.enabled === "boolean") {
           ctx.desktopPreferences.syncLocalHistoryCompressionCache?.(feature.enabled);
+          localHistoryCompressionEnabled = feature.enabled;
+          localHistoryCompressionLocked = feature.locked;
         }
       } catch {
-        // Preserve existing snapshot when feature config read is temporarily unavailable.
+        // Keep the latest committed cache when feature config is temporarily unavailable.
       }
     }
-    return base;
+    return currentPreferencesSnapshot();
+  };
+  const preferenceWindows = () => ctx.getPreferenceWindows?.() || ctx.getMainWindows?.() || [];
+  const sendToPreferenceWindows = (channel, snapshot) => {
+    for (const window of preferenceWindows()) {
+      const contents = window?.webContents;
+      if (!contents || window.isDestroyed?.() || contents.isDestroyed?.()) continue;
+      if (!preferenceWindows().some(current => current === window && current.webContents === contents)) continue;
+      contents.send?.(channel, snapshot);
+    }
+  };
+  const publishPreferences = async () => {
+    const request = ++preferencePublicationSequence;
+    await preferencesSnapshot();
+    const snapshot = currentPreferencesSnapshot();
+    // A getter can supersede a feature read without cancelling a saved change.
+    if (request === preferencePublicationSequence) {
+      sendToPreferenceWindows("minicode:preferences:changed", snapshot);
+    }
+    return snapshot;
   };
   let discoveringPreferenceTargets;
   const preferenceTargets = () => {
@@ -1535,9 +1565,8 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:dictation:migratePreferences", withMainSender("minicode:dictation:migratePreferences", async (event, legacy) => {
     const record = getWindowRecord(getWin(event));
     ctx.desktopPreferences.migrateDictationPreferences(record.remoteHostId ? `remote:${record.remoteHostId}` : "local", legacy);
-    const snapshot = await preferencesSnapshot();
-    for (const window of ctx.getPreferenceWindows()) window.webContents.send("minicode:preferences:changed", snapshot);
-    return snapshot;
+    invalidatePreferenceReads();
+    return publishPreferences();
   }));
   ipcMain.handle("minicode:dictation:configure", withMainSender("minicode:dictation:configure", (_event, patch) => {
     if (Object.keys(patch).some(key => !["holdHotkey", "toggleHotkey"].includes(key)) || Object.values(patch).some(value => typeof value !== "string")) throw new Error("Invalid dictation shortcut configuration");
@@ -1571,14 +1600,14 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:preferences:importNotificationSound", withMainSender("minicode:preferences:importNotificationSound", async (_event, payload) => {
     const sound = notificationSounds.importSound(payload, app.getPath("userData"));
     ctx.desktopPreferences.setPreferences({ notificationSound: sound });
-    const snapshot = await preferencesSnapshot();
-    for (const window of ctx.getPreferenceWindows()) window.webContents.send("minicode:preferences:changed", snapshot);
-    return snapshot;
+    invalidatePreferenceReads();
+    return publishPreferences();
   }));
   ipcMain.handle("minicode:preferences:set", withMainSender("minicode:preferences:set", async (_event, patch) => {
     const previousPrefs = ctx.desktopPreferences.getPreferences();
     let effectivePatch = patch && typeof patch === "object" ? { ...patch } : {};
     if ("localHistoryCompression" in effectivePatch && typeof ctx.writeLocalHistoryCompressionFeature === "function") {
+      invalidatePreferenceReads();
       const requested = Boolean(effectivePatch.localHistoryCompression);
       const written = await ctx.writeLocalHistoryCompressionFeature(requested);
       const confirmed = typeof written === "boolean"
@@ -1588,6 +1617,7 @@ function registerIpcHandlers() {
     }
     if ("popoutWindowShortcut" in effectivePatch) ctx.popoutWindow.update(effectivePatch);
     else ctx.desktopPreferences.setPreferences(effectivePatch);
+    invalidatePreferenceReads();
     if ("dockIconPreference" in effectivePatch) ctx.dockIcon.sync();
     if ("localeOverride" in effectivePatch) ctx.onLocaleChanged();
     if ("macMenuBarEnabled" in effectivePatch || "preventSleepWhileRunning" in effectivePatch) ctx.taskPresence.syncPreferences();
@@ -1615,7 +1645,10 @@ function registerIpcHandlers() {
           const rollback = {};
           if ("petVisibility" in patch) rollback.petVisibility = previousPrefs.petVisibility;
           if ("openAvatarOverlayShortcut" in patch) rollback.openAvatarOverlayShortcut = previousPrefs.openAvatarOverlayShortcut;
-          try { ctx.desktopPreferences.setPreferences(rollback); } catch { /* ignore rollback error */ }
+          try {
+            ctx.desktopPreferences.setPreferences(rollback);
+            invalidatePreferenceReads();
+          } catch { /* ignore rollback error */ }
           throw error;
         }
       }
@@ -1645,9 +1678,7 @@ function registerIpcHandlers() {
             try { hideDesktopNotifications({ conversationId: id }, null); } catch { /* ignore */ }
           }
         }
-        for (const window of ctx.getPreferenceWindows?.() || ctx.getMainWindows?.() || []) {
-          window.webContents?.send?.("minicode:notifications:mutedThreadsChanged", nextMutedIds);
-        }
+        sendToPreferenceWindows("minicode:notifications:mutedThreadsChanged", nextMutedIds);
       }
     }
     if ("shortcutKeymap" in patch && patch.shortcutKeymap && typeof patch.shortcutKeymap === "object") {
@@ -1657,23 +1688,21 @@ function registerIpcHandlers() {
         } catch (error) {
           try {
             ctx.desktopPreferences.setPreferences({ shortcutKeymap: previousPrefs.shortcutKeymap });
+            invalidatePreferenceReads();
           } catch { /* ignore rollback error */ }
           throw error;
         }
       }
     }
-    const snapshot = await preferencesSnapshot();
-    for (const window of ctx.getPreferenceWindows()) window.webContents.send("minicode:preferences:changed", snapshot);
-    return snapshot;
+    return publishPreferences();
   }));
   ipcMain.handle("minicode:preferences:chooseTaskDirectory", withMainSender("minicode:preferences:chooseTaskDirectory", async (event) => {
     const result = await dialog.showOpenDialog(getWin(event), { title: "无项目任务文件夹", properties: ["openDirectory", "createDirectory"], defaultPath: ctx.desktopPreferences.getPreferences().defaultTaskDirectory });
     if (result.canceled) return null;
     const selected = fs.realpathSync(result.filePaths[0]);
     ctx.desktopPreferences.setPreferences({ defaultTaskDirectory: selected });
-    const snapshot = await preferencesSnapshot();
-    for (const window of ctx.getPreferenceWindows()) window.webContents.send("minicode:preferences:changed", snapshot);
-    return snapshot;
+    invalidatePreferenceReads();
+    return publishPreferences();
   }));
   ipcMain.handle("minicode:browser:history", withMainSender("minicode:browser:history", (_event, query) => ctx.browserHistory.search(query)));
   ipcMain.handle("minicode:browser:removeHistory", withMainSender("minicode:browser:removeHistory", (_event, ids) => (
@@ -1844,8 +1873,8 @@ function registerIpcHandlers() {
     const persistPreferredTarget = async () => {
       const preferredPath = assertReadablePath(options.persistPreferredTargetPath, "Preferred file open workspace");
       ctx.desktopPreferences.setPreferredFileOpenTarget(preferredPath, targetId);
-      const snapshot = await preferencesSnapshot();
-      for (const window of ctx.getPreferenceWindows()) window.webContents.send("minicode:preferences:changed", snapshot);
+      invalidatePreferenceReads();
+      await publishPreferences();
     };
     if (targetId === "minicode") {
       if (shouldPersistPreferredTarget) await persistPreferredTarget();

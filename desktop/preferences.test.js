@@ -230,6 +230,243 @@ test("owned preference IPC broadcasts saved values and rejects a foreign frame",
   assert.equal(preferences.getPreferences().showFullUrl, false);
 });
 
+function deferredPreferenceIpc(t, dependencies = {}) {
+  const { directory, file } = fixture();
+  preferences.setPreferences({});
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const handlers = new Map(), reads = [], waiting = [];
+  let windows = [];
+  const addWindow = (auxiliary = false) => {
+    const messages = [];
+    const window = { auxiliary, messages, isDestroyed: () => false,
+      webContents: { mainFrame: {}, isDestroyed: () => false,
+        send: (channel, value) => messages.push({ channel, value, saved: JSON.parse(fs.readFileSync(file, "utf8")) }) } };
+    windows.push(window);
+    return window;
+  };
+  const window = addWindow();
+  const moduleValue = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "ipc-handlers.js"), "utf8"), { module: moduleValue, process, console,
+    require(name) { return name === "electron" ? {
+      app: { getLocale: () => "zh-CN", getPath: () => directory },
+      ipcMain: { on() {}, handle: (channel, handler) => handlers.set(channel, handler) },
+      dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [directory] }) },
+    } : require(name); },
+  });
+  moduleValue.exports.init({ desktopPreferences: preferences,
+    getMainWindows: () => windows.filter(candidate => !candidate.auxiliary), getPreferenceWindows: () => windows,
+    getWindowForSender: sender => windows.find(candidate => !candidate.auxiliary && candidate.webContents === sender),
+    getWindowRecord: () => ({ windowInstanceId: "preference-race-owner" }),
+    readLocalHistoryCompressionFeature: () => new Promise((resolve, reject) => {
+      reads.push({ resolve, reject });
+      for (let i = waiting.length - 1; i >= 0; i--) {
+        if (reads.length >= waiting[i].count) {
+          waiting[i].resolve();
+          waiting.splice(i, 1);
+        }
+      }
+    }), ...dependencies });
+  moduleValue.exports.registerIpcHandlers();
+  return { directory, file, window, reads, addWindow,
+    replaceWindows: next => { windows = next; },
+    whenReads: count => reads.length >= count ? Promise.resolve() : new Promise(resolve => waiting.push({ count, resolve })),
+    invoke: (channel, ...args) => handlers.get(`minicode:${channel}`)({ sender: window.webContents, senderFrame: window.webContents.mainFrame }, ...args),
+    changed: () => window.messages.filter(message => message.channel === "minicode:preferences:changed") };
+}
+
+test("late preference publication cannot undo a newer durable setting or feature cache receipt", async (t) => {
+  const ipc = deferredPreferenceIpc(t);
+  const first = ipc.invoke("preferences:set", { showFullUrl: true });
+  await ipc.whenReads(1);
+  const second = ipc.invoke("preferences:set", { showFullUrl: false });
+  await ipc.whenReads(2);
+  ipc.reads[1].resolve({ enabled: false, locked: true });
+  const secondReceipt = await second;
+  ipc.reads[0].resolve({ enabled: true, locked: false });
+  const firstReceipt = await first;
+  assert.deepEqual(ipc.changed().map(message => message.value.showFullUrl), [false]);
+  assert.equal(ipc.changed()[0].saved.showFullUrl, false);
+  for (const receipt of [firstReceipt, secondReceipt]) {
+    assert.equal(receipt.showFullUrl, false);
+    assert.equal(receipt.localHistoryCompression, false);
+    assert.equal(receipt.localHistoryCompressionLocked, true);
+  }
+  assert.equal(preferences.getPreferences().localHistoryCompression, false);
+  assert.equal(JSON.parse(fs.readFileSync(ipc.file, "utf8")).showFullUrl, false);
+});
+
+test("a newer getter preserves saved change delivery and old feature failure preserves the newest receipt", async (t) => {
+  for (const getterFirst of [true, false]) {
+    const ipc = deferredPreferenceIpc(t);
+    const write = ipc.invoke("preferences:set", { showFullUrl: true });
+    await ipc.whenReads(1);
+    const get = ipc.invoke("preferences:get");
+    await ipc.whenReads(2);
+    if (getterFirst) {
+      ipc.reads[1].resolve({ enabled: true, locked: true });
+      assert.equal((await get).localHistoryCompression, true);
+    }
+    ipc.reads[0].reject(new Error("obsolete feature read unavailable"));
+    const receipt = await write;
+    assert.deepEqual(ipc.changed().map(message => message.value.showFullUrl), [true]);
+    assert.equal(receipt.showFullUrl, true);
+    if (getterFirst) {
+      assert.equal(receipt.localHistoryCompression, true);
+      assert.equal(receipt.localHistoryCompressionLocked, true);
+    } else {
+      ipc.reads[1].resolve({ enabled: true, locked: true });
+      assert.equal((await get).localHistoryCompression, true);
+    }
+    assert.equal(preferences.getPreferences().localHistoryCompression, true);
+  }
+});
+
+test("a successful write invalidates old feature reads before an awaited native side effect finishes", async (t) => {
+  let completeHotkey;
+  const ipc = deferredPreferenceIpc(t, { miniQuickChat: { registerGlobalHotkeyAsync: () => new Promise(resolve => { completeHotkey = resolve; }) } });
+  const read = ipc.invoke("preferences:get");
+  await ipc.whenReads(1);
+  const write = ipc.invoke("quickChat:setHotkey", "CommandOrControl+Shift+Space");
+  assert.equal(JSON.parse(fs.readFileSync(ipc.file, "utf8")).miniQuickChatHotkey, "CommandOrControl+Shift+Space");
+  ipc.reads[0].resolve({ enabled: true, locked: false });
+  assert.equal((await read).localHistoryCompression, false);
+  assert.equal(preferences.getPreferences().localHistoryCompression, false);
+  const hotkeyState = { registered: true };
+  completeHotkey(hotkeyState);
+  await ipc.whenReads(2);
+  ipc.reads[1].resolve({ enabled: false, locked: true });
+  assert.equal(await write, hotkeyState);
+  assert.equal(ipc.changed()[0].value.localHistoryCompression, false);
+});
+
+test("a feature write invalidates an outstanding feature read before the backend receipt arrives", async (t) => {
+  let completeFeatureWrite;
+  const maintenance = [];
+  const ipc = deferredPreferenceIpc(t, {
+    writeLocalHistoryCompressionFeature: () => new Promise(resolve => { completeFeatureWrite = resolve; }),
+    getGeneralMaintenance: () => ({ syncPreferences: patch => maintenance.push(patch.localHistoryCompression) }),
+  });
+  const oldRead = ipc.invoke("preferences:get");
+  await ipc.whenReads(1);
+  const write = ipc.invoke("preferences:set", { localHistoryCompression: true });
+  ipc.reads[0].resolve({ enabled: true, locked: false });
+  assert.equal((await oldRead).localHistoryCompression, false);
+  assert.equal(preferences.getPreferences().localHistoryCompression, false);
+  completeFeatureWrite({ enabled: false });
+  await ipc.whenReads(2);
+  ipc.reads[1].resolve({ enabled: false, locked: true });
+  const receipt = await write;
+  assert.equal(receipt.localHistoryCompression, false);
+  assert.equal(receipt.localHistoryCompressionLocked, true);
+  assert.deepEqual(maintenance, [false]);
+  assert.equal(JSON.parse(fs.readFileSync(ipc.file, "utf8")).localHistoryCompression, false);
+});
+
+test("every existing changed publisher shares fresh snapshot delivery across an older pending set", async (t) => {
+  const wav = Buffer.alloc(46);
+  wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(24000, 24); wav.writeUInt32LE(48000, 28); wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34); wav.write("data", 36); wav.writeUInt32LE(2, 40);
+  const petState = { petVisibility: "on-demand", openAvatarOverlayShortcut: "CommandOrControl+Shift+P", mutedConversationIds: ["thread-pet"] };
+  const cases = [
+    ["quickChat:setHotkey", () => ["CommandOrControl+Shift+Space"], receipt => assert.equal(receipt.registered, true)],
+    ["pets:update", () => [{ petVisibility: "on-demand" }], receipt => assert.equal(receipt, petState)],
+    ["pets:setOpenAvatarOverlayShortcut", () => [petState.openAvatarOverlayShortcut], receipt => assert.equal(receipt, petState)],
+    ["pets:setNotificationMuted", () => [{ conversationId: "thread-pet", muted: true }], receipt => assert.equal(receipt, petState)],
+    ["notifications:muteThread", () => ["thread-native"], receipt => assert.equal(receipt.muted, true)],
+    ["notifications:unmuteThread", () => ["thread-native"], receipt => assert.equal(receipt.muted, false)],
+    ["dictation:migratePreferences", () => [preferences.getDictationPreferences()], receipt => assert.equal(receipt.dictationMigratedPartitions.includes("local"), true)],
+    ["preferences:importNotificationSound", () => [{ name: "race.wav", wav: [...wav] }], receipt => assert.equal(receipt.notificationSound.name, "race.wav")],
+    ["preferences:chooseTaskDirectory", () => [], (receipt, ipc) => assert.equal(receipt.taskDirectoryOverride, fs.realpathSync(ipc.directory))],
+    ["openPreferredPath", ipc => [ipc.directory, null, { targetId: "minicode", persistPreferredTargetPath: ipc.directory }], receipt => assert.equal(receipt.openInEditor, true)],
+  ];
+  for (const [channel, args, assertReceipt] of cases) {
+    await t.test(channel, async (t) => {
+      const ipc = deferredPreferenceIpc(t, {
+        miniQuickChat: { registerGlobalHotkey: () => ({ registered: true }) },
+        getPetManager: async () => ({ update: async () => petState, setOpenAvatarOverlayShortcut: () => petState, setNotificationMuted: () => petState }),
+      });
+      if (channel === "notifications:unmuteThread") preferences.muteThread("thread-native");
+      if (channel === "openPreferredPath") {
+        security.init({ initialRoots: [ipc.directory] });
+        t.after(() => security.init({}));
+      }
+      const old = ipc.invoke("preferences:set", { showFullUrl: true });
+      await ipc.whenReads(1);
+      const latest = ipc.invoke(channel, ...args(ipc));
+      await ipc.whenReads(2);
+      ipc.reads[1].resolve({ enabled: false, locked: true });
+      assertReceipt(await latest, ipc);
+      ipc.reads[0].resolve({ enabled: true, locked: false });
+      const oldReceipt = await old;
+      assert.equal(oldReceipt.localHistoryCompression, false);
+      assert.equal(oldReceipt.localHistoryCompressionLocked, true);
+      assert.equal(ipc.changed().length, 1);
+      assert.equal(ipc.changed()[0].saved.showFullUrl, true);
+      assert.equal(ipc.changed()[0].value.localHistoryCompression, false);
+      assert.equal(preferences.getPreferences().localHistoryCompression, false);
+    });
+  }
+});
+
+test("publication rechecks current main and auxiliary window identities after feature waits", async (t) => {
+  for (const channel of ["preferences:set", "notifications:muteThread", "pets:setNotificationMuted"]) {
+    await t.test(channel, async (t) => {
+      const ipc = deferredPreferenceIpc(t, { getPetManager: async () => ({ setNotificationMuted: () => ({ mutedConversationIds: ["released"] }) }) });
+      const destroyedContents = ipc.addWindow(true);
+      const destroyedWindow = ipc.addWindow(true);
+      const args = channel === "preferences:set" ? [{ showFullUrl: true }]
+        : channel === "notifications:muteThread" ? ["released"] : [{ conversationId: "released", muted: true }];
+      const pending = ipc.invoke(channel, ...args);
+      await ipc.whenReads(1);
+      const liveMain = ipc.addWindow(), liveAuxiliary = ipc.addWindow(true);
+      destroyedContents.webContents.isDestroyed = () => true;
+      destroyedWindow.isDestroyed = () => true;
+      ipc.replaceWindows([destroyedContents, destroyedWindow, liveMain, liveAuxiliary]);
+      ipc.reads[0].resolve({ enabled: false, locked: false });
+      await pending;
+      for (const released of [ipc.window, destroyedContents, destroyedWindow]) {
+        assert.equal(released.messages.filter(message => message.channel === "minicode:preferences:changed").length, 0);
+      }
+      for (const live of [liveMain, liveAuxiliary]) {
+        assert.equal(live.messages.filter(message => message.channel === "minicode:preferences:changed").length, 1);
+      }
+    });
+  }
+});
+
+test("failed durable IPC writes keep effective native side effects and broadcasts untouched", async (t) => {
+  let dockSyncs = 0;
+  const ipc = deferredPreferenceIpc(t, { dockIcon: { sync: () => { dockSyncs++; } } });
+  const saved = fs.readFileSync(ipc.file, "utf8");
+  t.mock.method(fs, "renameSync", () => { throw new Error("IPC preference disk failure"); });
+  await assert.rejects(ipc.invoke("preferences:set", { dockIconPreference: "minicode-system", showFullUrl: true }), /IPC preference disk failure/);
+  assert.equal(fs.readFileSync(ipc.file, "utf8"), saved);
+  assert.equal(preferences.getPreferences().showFullUrl, false);
+  assert.equal(dockSyncs, 0);
+  assert.equal(ipc.reads.length, 0);
+  assert.equal(ipc.changed().length, 0);
+});
+
+test("pet and shortcut side effect rejection retains durable rollback and does not broadcast", async (t) => {
+  for (const kind of ["pet", "shortcut"]) {
+    const ipc = deferredPreferenceIpc(t, {
+      getPetManager: async () => ({ update: async () => { throw new Error("pet registration failure"); } }),
+      dictationHotkeys: { syncFromKeymap: async () => { throw new Error("shortcut registration failure"); } },
+    });
+    const previous = preferences.getPreferences();
+    const patch = kind === "pet" ? { petVisibility: "on-demand" } : { shortcutKeymap: { newChat: "CommandOrControl+K" } };
+    await assert.rejects(ipc.invoke("preferences:set", patch), /registration failure/);
+    assert.equal(preferences.getPreferences().petVisibility, previous.petVisibility);
+    assert.deepEqual(preferences.getPreferences().shortcutKeymap, previous.shortcutKeymap);
+    assert.equal(JSON.parse(fs.readFileSync(ipc.file, "utf8")).petVisibility, previous.petVisibility);
+    assert.deepEqual(JSON.parse(fs.readFileSync(ipc.file, "utf8")).shortcutKeymap, previous.shortcutKeymap);
+    assert.equal(ipc.reads.length, 0);
+    assert.equal(ipc.changed().length, 0);
+  }
+});
+
 test("live preference reads and writes finish independently of a shared fresh application discovery", async () => {
   fixture();
   const handlers = new Map(), broadcasts = [];
