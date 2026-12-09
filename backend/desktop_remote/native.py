@@ -233,13 +233,16 @@ def _is_forbidden_remote_attachment_path(
 _FOLDER_FILE_COUNT_LIMIT = 1000
 
 
+# Source NOTICE: Codex desktop 26.1201.41126/build33981, app.asar
+# .vite/build/early-bootstrap-404-dd4d5648f2632cdc.js, module77757.$mc (i1).
+# Child directory-read errors propagate to the existing host HTTP error mapping.
 def _count_folder_files(
     folder_path: str,
     *,
     daemon_dir: Path | None = None,
     state_root: Path | None = None,
 ) -> int | None:
-    """Count regular files under a remote folder (1:1 mirror of desktop/folder-file-count.js)."""
+    """Count regular files under a remote folder using the source traversal limits."""
     if not isinstance(folder_path, str) or not folder_path.strip():
         raise HTTPException(422, "folder path is required")
     target = Path(folder_path).expanduser().resolve(strict=True)
@@ -252,14 +255,9 @@ def _count_folder_files(
 
     directories_remaining = _FOLDER_FILE_COUNT_LIMIT
 
-    def walk(directory: Path, files_remaining: int, depth: int = 0) -> int | None:
+    def walk(directory: Path, files_remaining: int) -> int | None:
         nonlocal directories_remaining
-        try:
-            entries = list(os.scandir(directory))
-        except (PermissionError, OSError):
-            if depth == 0:
-                raise
-            return 0
+        entries = list(os.scandir(directory))
         count = 0
         for entry in entries:
             try:
@@ -277,7 +275,7 @@ def _count_folder_files(
             if directories_remaining == 0:
                 return None
             directories_remaining -= 1
-            child_count = walk(Path(entry.path), files_remaining - count, depth + 1)
+            child_count = walk(Path(entry.path), files_remaining - count)
             if child_count is None:
                 return None
             count += child_count
@@ -285,7 +283,7 @@ def _count_folder_files(
                 break
         return count
 
-    return walk(target, _FOLDER_FILE_COUNT_LIMIT, 0)
+    return walk(target, _FOLDER_FILE_COUNT_LIMIT)
 
 
 def _directory_entries(

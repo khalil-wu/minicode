@@ -1,0 +1,126 @@
+Folder file count source provenance
+
+Installed reference inspected on 2026-12-09:
+  Application: /Applications/ChatGPT.app
+  Bundle identifier: com.openai.codex
+  Desktop version: 26.1201.41126
+  Build: 33981
+  app.asar package: openai-codex-electron 26.1201.41126
+  Package author declaration: OpenAI
+  Archive: /Applications/ChatGPT.app/Contents/Resources/app.asar
+  Archive SHA-256:
+    05840a4e07133d80d22cb1653841c1679c903090bd230d0f59f523f0be1541ce
+  package.json SHA-256:
+    57ff0ec0a8e472815334fc954858cd420e06e662025f1413b69240555871248b
+
+Original production call chain:
+  FileAttachments.countFolderFiles({folderPath:e,hostId:t})
+  -> imported module77757 via var tb=r(77757)
+  -> tb.$mc(e,this.executionHostRegistry.get(t))
+  -> module77757 export $mc:()=>i1
+  -> async function i1(e,t)
+  -> fsUtils S.readdir / S.stat -> ExecutionHost.readDirectory / stat
+  -> local execution-host Node fs.promises.readdir / lstat.
+  Module94965 exports ENM:()=>1e3, used for the file cap and shared
+  directory traversal budget. Directory-read and lstat failures propagate.
+
+Original archive entries and complete entry SHA-256:
+  .vite/build/early-bootstrap-916-3539fd2a37f1bebe.js
+    315d06c7a77bd4adee6d2c04041650e051449a239bd7bb04624a1dda36f26db2
+  .vite/build/early-bootstrap-404-dd4d5648f2632cdc.js
+    a642b7494b4662b54a41e4370003d87ae9c4c0690bbc8229fb569fbd9548ba4e
+  .vite/build/early-bootstrap.js
+    fbdb48140d1ce1963c5876be32935f8b4f8feda07745e2ffec420febae30a69f
+
+Exact factory hashes include the numeric webpack method key, parameter
+list and both braces, excluding the adjacent comma. Byte offsets are
+zero-based within the UTF-8 archive entry. Factories were compiled for
+syntax without execution; their complete dependency closures were not run.
+  Module77757, early-bootstrap-404-dd4d5648f2632cdc.js:
+    byte offset 505188, 244602 bytes
+    1c08cdf25d53c5eb43e626ebcd6a16076f0a41820fe3ce2674916ee7be475582
+  Module94965, early-bootstrap.js:
+    byte offset 101051, 118607 bytes
+    6f68d9c01356e9cdc22461caf2356c684297380c22a5a7897f0c21b20a88df6c
+
+Exact source slices were hashed as UTF-8 with no added semicolon, newline,
+binding or renaming. Except where noted, these occur in the shared
+early-bootstrap-404-dd4d5648f2632cdc.js entry.
+  async function i1(e,t), including its complete body:
+    byte offset 667913, 432 bytes
+    ac0174afa0eb7872d0e2b7e8233acf170a95c10a161a06ceff45e815ce1724c0
+  $mc:()=>i1 export token:
+    byte offset 505783, 10 bytes
+    a07137b6351fc274ac4ac909d741ddcf00c22c6ea258e642c3d2569ef1ee6c2a
+  ENM:()=>1e3 token in early-bootstrap.js:
+    byte offset 102307, 11 bytes
+    59a0ce5f6553ead158cfbad93604ebc8fdeef1927b69cba45b3f9e6358c5fc24
+  FileAttachments countFolderFiles method in early-bootstrap-916:
+    byte offset 2662970, 96 bytes
+    876c20363155074638591c32caaca474e143b8b4e64c4c429501fe1671b04b02
+  var tb=r(77757) token in early-bootstrap-916:
+    byte offset 283111, 15 bytes
+    f09e34d589b3dc9d1afe2d4c7fd696cd165e7faa24196092b8af90c813125121
+  fsUtils S object:
+    byte offset 514149, 881 bytes
+    3c495ff81604304148929a8efdca5d63c4399bcb4c8cdd2aaa4e7b9b660f38db
+  Local getFileSystemPath method:
+    byte offset 691358, 209 bytes
+    7ad234e3f000f52523fb5da3f2bb935bfb7cce8aedd79daa928d29804ad65da3
+  Local stat method:
+    byte offset 694453, 114 bytes
+    2cc8c485272e27bd2189559ca3f736e3e6fea481a023e827ac72364098c40512
+  Local readDirectory method:
+    byte offset 694639, 90 bytes
+    52e57c6ae5dcf5a41f628986c3d90496a74f13e74c09367a729aa36f00e3638b
+  Local platformPath method:
+    byte offset 695693, 95 bytes
+    079a0126f4050aba5fa141bc5f680cbc1c8a29c49dd5b88160276a2d8cb038bc
+
+Observed original declarations:
+  The archive package.json declares author OpenAI. Its license and
+  copyright fields are absent. The cited factory and exact slice source
+  contains no individual copyright or license declaration. No root or
+  .vite/build archive entry named for a license or notice was found.
+  The installed application separately supplies:
+    /Applications/ChatGPT.app/Contents/Resources/THIRD_PARTY_NOTICES.txt
+    SHA-256 20c46d1c8a108c2e4ba2cc21d1c0786b69378a63c3ef6940ff53a1068ce63826
+  That file identifies third-party software notices; it does not identify
+  these folder-count source slices or factories. This provenance notice
+  assigns no license to them. The unmatched Rust repository's license is
+  not applied to the installed desktop JavaScript source.
+
+MiniCode adapter and audit boundaries:
+  desktop/folder-file-count.js keeps the original traversal and uses direct
+  Node filesystem calls with descriptive local names. Its child permission
+  error suppression was removed to follow the original propagation.
+  backend/desktop_remote/native.py uses the corresponding Python traversal
+  with existing path validation, window binding and HTTP error mapping.
+  Its child scandir error suppression was removed. Its separate per-entry
+  metadata OSError skip is unchanged and remains an open parity boundary.
+
+  The original consumer probe executes only the exact i1, fsUtils and local
+  filesystem method slices retained in original-reference.cjs. Audit bindings
+  supply Node fs/path, ENM=1000 and runsInsideWsl=false; this is not a complete
+  original ExecutionHost or the running original application.
+  MiniCode probes execute its production preload, IPC handler, security and
+  count bodies through an owned registrar/ipcRenderer transport adapter.
+  Remote probes use the production APIRouter and actual loopback binding
+  client. Permission and disappearance probes use real owned filesystems.
+  Native Electron IPC serialization, live UI and an actual remote host remain
+  open. This notice does not close MC-UI-008 or all historical issues.
+
+Local evidence and fixed acceptance report (not production runtime data):
+  /Volumes/D/MiniCode/output/takeover-20261209/chain-audit/
+    folder-count-source-01/sourceEvidence.json
+    folder-count-source-01/original-reference.cjs
+    folder-count-fixed-01/REPORT.md
+    folder-count-fixed-01/acceptance.json
+    folder-count-fixed-01/checks-initial.json
+    folder-count-fixed-01/checks-final.json
+    folder-count-fixed-01/notice-source-hashes.json
+  The fixed report records seven matching original-versus-desktop filesystem
+  cases, six current remote API cases, the preload/IPC body probe, retained
+  file and trust-ledger bytes, 7 desktop tests, 3 remote tests and 37 composer
+  tests. It also retains the initial pytest fixture-setup failure and all
+  boundaries that were not exercised.

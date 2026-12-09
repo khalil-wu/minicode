@@ -101,7 +101,7 @@ test("skips a directory that becomes a symlink between enumeration and lstat", {
   assert.equal(await count(folder), 0);
 });
 
-test("preload and native IPC enforce trusted path boundaries, route remote windows to remoteDesktop, and skip unreadable subdirectories", async t => {
+test("preload and native IPC enforce trusted path boundaries, route remote windows to remoteDesktop, and propagate unreadable subdirectories", async t => {
   const { RemoteDesktop } = require("./remote-desktop");
   const directory = temporaryDirectory(t);
   const trusted = path.join(directory, "trusted-workspace");
@@ -183,20 +183,33 @@ test("preload and native IPC enforce trusted path boundaries, route remote windo
   assert.throws(() => count({ sender: contents, senderFrame: {} }, trusted), { code: "ERR_UNTRUSTED_IPC_SENDER" });
   assert.throws(() => count({ sender: { id: 999 }, senderFrame: frame }, trusted), { code: "ERR_UNTRUSTED_IPC_SENDER" });
 
-  // 6. Unreadable subdirectory (EACCES) degrades gracefully instead of aborting parent walk
-  const restrictedParent = path.join(directory, "restricted-parent");
+  // 6. Source module77757.$mc (i1) propagates child directory-read errors.
+  const restrictedParent = path.join(trusted, "restricted-parent");
   const unreadableSub = path.join(restrictedParent, "denied-sub");
   fs.mkdirSync(unreadableSub, { recursive: true });
   fs.writeFileSync(path.join(restrictedParent, "ok.txt"), "ok");
-  const tolerantCount = countWithMetadata({
+  const readError = Object.assign(new Error("EACCES"), { code: "EACCES" });
+  const countWithReadError = countWithMetadata({
     ...fs.promises,
     readdir: async (dir, opts) => {
-      if (dir === unreadableSub) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+      if (dir === unreadableSub) throw readError;
       return fs.promises.readdir(dir, opts);
     },
   });
-  assert.equal(await tolerantCount(restrictedParent), 1);
+  await assert.rejects(countWithReadError(restrictedParent), error => error === readError);
+  if (process.platform !== "win32" && process.getuid?.() !== 0) {
+    fs.chmodSync(unreadableSub, 0);
+    try {
+      const denied = error => error.code === "EACCES" || error.code === "EPERM";
+      await assert.rejects(fs.promises.readdir(unreadableSub), denied);
+      await assert.rejects(runtime.desktop.attachments.countFolderFiles(restrictedParent), denied);
+    } finally {
+      fs.chmodSync(unreadableSub, 0o700);
+    }
+  }
 
+  assert.deepEqual(fs.readFileSync(trustedFile), bytes);
+  assert.deepEqual(fs.readFileSync(pickedFile), bytes);
   assert.deepEqual(fs.readFileSync(outsideFile), bytes);
   assert.deepEqual(fs.readFileSync(ledger), ledgerBytes);
 });

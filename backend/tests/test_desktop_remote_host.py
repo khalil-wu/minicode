@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from contextlib import asynccontextmanager
+import errno
 import json
 import os
 import re
@@ -139,6 +140,87 @@ async def _daemon(tmp_path, *, settings=None):
 
 async def _native(client, window, channel, args, **kwargs):
     return await client.post("/api/desktop-host/native", json={**window, "channel": "minicode:" + channel, "args": args}, **kwargs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["permission", "disappeared"])
+async def test_remote_folder_count_route_propagates_real_child_filesystem_failures(tmp_path, monkeypatch, failure):
+    """Production API and loopback binding; real kernel errors, without a daemon or model."""
+    from fastapi import FastAPI
+    from backend.desktop_remote import native as native_module
+
+    if failure == "permission" and (os.name == "nt" or os.getuid() == 0):
+        pytest.skip("The owned chmod0 probe requires an unprivileged POSIX host")
+    root = tmp_path / "count-folder"
+    child = root / "child"
+    child.mkdir(parents=True)
+    file = root / "unchanged.bin"
+    content = b"owned folder-count data\x00\xff"
+    file.write_bytes(content)
+    if failure == "permission":
+        (child / "nested.bin").write_bytes(content)
+    window = {"window_instance_id": "folder-count-window", "window_owner_id": "primary", "window_binding_token": "owned-folder-count-binding"}
+    binding_requests = []
+
+    async def bind(reader, writer):
+        head = await reader.readuntil(b"\r\n\r\n")
+        lines = head.decode("ascii").split("\r\n")
+        headers = {name.lower(): value for name, value in (line.split(": ", 1) for line in lines[1:] if line)}
+        body = json.loads(await reader.readexactly(int(headers["content-length"])))
+        binding_requests.append(body)
+        valid = lines[0] == "POST /v1/window-binding HTTP/1.1" and body == window
+        payload = json.dumps({"ok": valid}).encode()
+        writer.write(b"HTTP/1.1 " + (b"200 OK" if valid else b"403 Forbidden")
+                     + b"\r\nContent-Type: application/json\r\nContent-Length: "
+                     + str(len(payload)).encode() + b"\r\nConnection: close\r\n\r\n" + payload)
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    bridge = await asyncio.start_server(bind, "127.0.0.1", 0)
+    native = native_module.RemoteNative(lambda *_args: None, f"http://127.0.0.1:{bridge.sockets[0].getsockname()[1]}",
+        "owned-folder-count-only", daemon_dir=tmp_path / "daemon", state_root=tmp_path / "state")
+    app = FastAPI()
+    app.include_router(native.router)
+    changed_permissions = False
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://owned-folder-count") as client:
+            initial = await _native(client, window, "attachments:countFolderFiles", [str(root)])
+            assert initial.status_code == 200
+            assert initial.json() == (2 if failure == "permission" else 1)
+            forged = {**window, "window_binding_token": "wrong-window-binding"}
+            assert (await _native(client, forged, "attachments:countFolderFiles", [str(root)])).status_code == 403
+            if failure == "permission":
+                child.chmod(0)
+                changed_permissions = True
+                with pytest.raises(OSError) as denied:
+                    list(os.scandir(child))
+                assert denied.value.errno in {errno.EACCES, errno.EPERM}
+                expected_status = 403
+            else:
+                original_scandir = os.scandir
+
+                def remove_before_actual_scan(directory):
+                    if Path(directory) == child:
+                        child.rmdir()
+                    return original_scandir(directory)
+
+                monkeypatch.setattr(native_module.os, "scandir", remove_before_actual_scan)
+                expected_status = 404
+            response = await _native(client, window, "attachments:countFolderFiles", [str(root)])
+            assert response.status_code == expected_status, response.text
+            assert "child" in response.json()["detail"]
+            assert binding_requests == [window, forged, window]
+            assert not native.terminals.sessions
+    finally:
+        if changed_permissions:
+            child.chmod(0o700)
+        await native.close()
+        bridge.close()
+        await bridge.wait_closed()
+    assert file.read_bytes() == content
+    if failure == "permission":
+        assert (child / "nested.bin").read_bytes() == content
 
 
 @pytest.mark.asyncio
