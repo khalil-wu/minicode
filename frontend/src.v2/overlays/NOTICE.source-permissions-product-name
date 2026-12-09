@@ -24,6 +24,13 @@ useDesktopPreferences -> desktop.preferences.set -> preload -> preferences IPC
 -> desktop/preferences.js. Availability does not itself select full access.
 This change adds no permission action, preference, IPC or harness consumer.
 
+The same source chunk's td link renderer uses
+className:"inline-flex cursor-interaction text-link-primary!". The existing
+permission description and confirmation links retain that inline-flex layout
+and pointer cursor, so the localized Learn more label stays one inline box
+when the Chinese paragraph wraps. Navigation handlers remain the existing
+openPreferredWebLink / desktop.openExternal consumers.
+
 The original source messages and actual owned MiniCode English/Chinese route
 and cancellation evidence are recorded locally in
 output/resume-hi-20261209-current/ui/permissions-product-name/.
