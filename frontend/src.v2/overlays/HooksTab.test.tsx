@@ -253,7 +253,7 @@ it("scopes hook load warnings and errors into source rows, collapsible detail ba
 
   // Source rows show per-source issue + review badges without flat top-level warning paragraphs.
   const userRow = await screen.findByRole("button", { name: "用户配置", exact: true });
-  expect(within(userRow).getByText("1 个问题 · 1 个需要审查")).toBeTruthy();
+  expect(within(userRow).getByText("1 个问题 · 1 项待审核")).toBeTruthy();
   expect(document.querySelector(".settings-hooks-warning")).toBeNull();
   expect(screen.queryByText("未找到钩子")).toBeNull();
 
@@ -264,7 +264,7 @@ it("scopes hook load warnings and errors into source rows, collapsible detail ba
 
   // Opening User config shows collapsed-by-default collapsible issues box that expands to show warnings.
   const userDialog = await openSource("用户配置");
-  const userIssuesToggle = within(userDialog).getByRole("button", { name: "加载此来源的钩子时出现 1 个问题" });
+  const userIssuesToggle = within(userDialog).getByRole("button", { name: "此源有 1 个钩子加载问题" });
   expect(userIssuesToggle.getAttribute("aria-expanded")).toBe("false");
   expect(within(userDialog).queryByText("Invalid hook handler skipped")).toBeNull();
   fireEvent.click(userIssuesToggle);
@@ -276,7 +276,7 @@ it("scopes hook load warnings and errors into source rows, collapsible detail ba
   const unknownDialog = await openSource("未知来源");
   expect(within(unknownDialog).getByText("全部项目")).toBeTruthy();
   expect(within(unknownDialog).queryByRole("region")).toBeNull();
-  const unknownIssuesToggle = within(unknownDialog).getByRole("button", { name: "加载此来源的钩子时出现 1 个问题" });
+  const unknownIssuesToggle = within(unknownDialog).getByRole("button", { name: "此源有 1 个钩子加载问题" });
   expect(unknownIssuesToggle.getAttribute("aria-expanded")).toBe("false");
   fireEvent.click(unknownIssuesToggle);
   expect(within(unknownDialog).getByText("/repo/.minicode/hooks.json: invalid JSON: Expecting value")).toBeTruthy();

@@ -1176,5 +1176,9 @@
   "sidebarHelp.whatsNew": "新功能",
   "sidebarHelp.submenu": "帮助",
   "sidebarHelp.keyboardShortcuts": "键盘快捷键",
-  "codex.profileDropdown.settingsPage": "设置"
+  "codex.profileDropdown.settingsPage": "设置",
+  "settings.hooks.source.hookCount": "{count, plural, one {# 个钩子} other {# 个钩子}}",
+  "settings.hooks.summary.issueCounts": "{issueCount, plural, one {# 个问题} other {# 个问题}}",
+  "settings.hooks.summary.reviewCounts": "{needsReview, plural, one {# 项待审核} other {# 项待审核}}",
+  "settings.hooks.issues.summary": "{count, plural, one {此源有 # 个钩子加载问题} other {此源有 # 个钩子加载问题}}"
 }

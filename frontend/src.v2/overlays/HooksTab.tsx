@@ -42,7 +42,7 @@ const projectFromHook = (hook: Hook) => hook.source_path.replaceAll("\\", "/").r
 const sourceIcon = (source: string) => source === "plugin" ? "plugins" : source === "project" ? "environmentProject" : source === "user" ? "personalization" : "config";
 const normalizeSource = (source: string) => source === "sessionFlags" ? "session_flags" : source;
 export function HooksTab({ active = true, toolbarHost }: { active?: boolean; toolbarHost?: HTMLElement | null }) {
-  const { t, locale } = useI18n();
+  const { t, locale, formatMessage } = useI18n();
   const { hostId, selectedHost, selectHost } = useSettingsHost(active);
   const [snapshotState, setSnapshotState] = useState<{ hostId: string; data: Snapshot } | null>(null);
   const [errorState, setErrorState] = useState<{ hostId: string; message: string }>({ hostId, message: "" });
@@ -314,10 +314,10 @@ export function HooksTab({ active = true, toolbarHost }: { active?: boolean; too
       const reviewCount = entry.hooks.filter(hookNeedsTrust).length;
       const issueCount = entry.warnings.length + entry.errors.length;
       const attentionParts = [
-        issueCount > 0 ? t("{count} 个问题", { count: issueCount }) : "",
-        reviewCount > 0 ? t("{count} 个需要审查", { count: reviewCount }) : "",
+        issueCount > 0 ? formatMessage({ id: "settings.hooks.summary.issueCounts", defaultMessage: "{issueCount, plural, one {# issue} other {# issues}}" }, { issueCount }) : "",
+        reviewCount > 0 ? formatMessage({ id: "settings.hooks.summary.reviewCounts", defaultMessage: "{needsReview, plural, one {# needs review} other {# need review}}" }, { needsReview: reviewCount }) : "",
       ].filter(Boolean);
-      return <button type="button" className="settings-row settings-hooks-source" key={entry.key} aria-label={entry.title} onClick={event => { sourceTrigger.current = event.currentTarget; setExpandedHooks({}); setIssuesExpanded(false); setSelectedKey(entry.key); }}><SettingsSourceIcon icon={sourceIcon(entry.source)} /><span className="settings-row-copy"><span className="settings-row-title">{entry.title}</span><span className="settings-row-description">{t("{count} 个钩子", { count: entry.hooks.length })}</span></span><span className="settings-hooks-source-trailing">{attentionParts.length > 0 && <span className="settings-hooks-review-count"><CircleAlert size={16} /><span>{attentionParts.join(" · ")}</span></span>}<ChevronRight size={14} /></span></button>;
+      return <button type="button" className="settings-row settings-hooks-source" key={entry.key} aria-label={entry.title} onClick={event => { sourceTrigger.current = event.currentTarget; setExpandedHooks({}); setIssuesExpanded(false); setSelectedKey(entry.key); }}><SettingsSourceIcon icon={sourceIcon(entry.source)} /><span className="settings-row-copy"><span className="settings-row-title">{entry.title}</span><span className="settings-row-description">{formatMessage({ id: "settings.hooks.source.hookCount", defaultMessage: "{count, plural, one {# hook} other {# hooks}}" }, { count: entry.hooks.length })}</span></span><span className="settings-hooks-source-trailing">{attentionParts.length > 0 && <span className="settings-hooks-review-count"><CircleAlert size={16} /><span>{attentionParts.join(" · ")}</span></span>}<ChevronRight size={14} /></span></button>;
     })}</div></section>)}</div>
     {dialogOpen && createPortal(<div className="settings-hooks-backdrop" onClick={event => { if (event.target === event.currentTarget) setSelectedKey(null); }}><div className="settings-hooks-dialog" role="dialog" aria-modal="true" aria-labelledby={dialogTitleId} ref={dialogRef} tabIndex={-1}>
       <header className="settings-hooks-dialog-heading"><h2 id={dialogTitleId}>{selected && <SettingsSourceIcon icon={sourceIcon(selected.source)} size={20} />}{selected?.title || t("来源")}</h2><p>{selected?.subtitle}</p><button type="button" className="settings-hooks-close" aria-label={t("关闭")} onClick={() => setSelectedKey(null)}><X size={14} /></button></header>
@@ -328,7 +328,7 @@ export function HooksTab({ active = true, toolbarHost }: { active?: boolean; too
         {!selected && loading ? <p role="status">{t("正在加载钩子…")}</p> : !selected ? <p>{t("未找到钩子")}</p> : <>
           {selectedIssueCount > 0 && <div className="settings-hooks-issues">
             <button type="button" className="settings-hooks-issues-toggle" aria-expanded={issuesExpanded} onClick={() => setIssuesExpanded(value => !value)}>
-              <span className="settings-hooks-issues-summary"><CircleAlert size={16} /><span>{t("加载此来源的钩子时出现 {count} 个问题", { count: selectedIssueCount })}</span></span>
+              <span className="settings-hooks-issues-summary"><CircleAlert size={16} /><span>{formatMessage({ id: "settings.hooks.issues.summary", defaultMessage: "{count, plural, one {# issue loading hooks for this source} other {# issues loading hooks for this source}}" }, { count: selectedIssueCount })}</span></span>
               <ChevronDown size={14} className="settings-hooks-issues-chevron" data-expanded={issuesExpanded} aria-hidden="true" />
             </button>
             {issuesExpanded && <div className="settings-hooks-issues-body">

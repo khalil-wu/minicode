@@ -1,0 +1,30 @@
+Hooks count messages provenance
+
+Source: installed Codex Desktop 26.1201.41126 (33981), read-only
+/Applications/ChatGPT.app/Contents/Resources/webview.asar.
+No license declaration was present in the extracted factory. The original
+archive and its declarations remain unchanged.
+
+/webview/assets/async/518427.288dd0e07f.js, VwOf (HooksSettings)
+Chunk SHA-256: cce6cc75ab8a3f11ccbf497742e00360610c0b7b7c042877941a02c3a8f87a2a
+Extracted factory SHA-256: eb373016561fe2f1e95a963b29b031ef982ad21666f18daa6a71316cec8f7d2e
+ew renders settings.hooks.source.hookCount; eS formats per-source issue
+and review counts; er renders the source loading issue summary. Their
+message IDs, ICU defaults and value names are copied verbatim into the
+existing HooksTab formatter consumers. No count or hook state is changed.
+
+The four Chinese seed values are copied verbatim from the same archive:
+/webview/assets/locales/keys.4b3fe023b4a1cd76.json.codex-gzip
+SHA-256: 4b3fe023b4a1cd76c25d4399defbd920189857efc80db92dca4180033a23d0ce
+/webview/assets/locales/zh-CN.keys.4b3fe023b4a1cd76.568fc325f482a18b.json.codex-gzip
+SHA-256: 568fc325f482a18befb068eac6440b25c3a20937669cdaa4e073ba68c9cd40ec
+
+HooksTab uses the existing useI18n.formatMessage / react-intl path and
+loaded original locale catalogs. The Chinese seed preserves source
+messages while an isolated component has no loaded catalog. Existing
+diagnostic tests retain every interaction and state assertion; only three
+expected labels change to the verified original Chinese messages.
+
+Read-only source, catalog mapping and actual settings evidence are kept
+in output/takeover-20261209/ui/. This change does not claim complete
+Hooks-page or all-locale pixels, all hook handlers, or full harness parity.
