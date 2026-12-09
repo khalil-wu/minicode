@@ -93,3 +93,23 @@ separate acceptance requirements until the actual bridge is verified.
 This integration alone does not establish complete UI, marketplace,
 extension-installation, extension-host or recovery parity. Actual source
 workbench interactions and process evidence are required before acceptance.
+
+The body bridge uses that same original receipt, flush and cached-draft chain.
+Its metadata admission reaches the original WorkspaceProvider payload; the
+complete body crosses only the admitted main/host IPC into web.factory's
+CommandsRegistry facade. See desktop/patches/vscode-legacy-draft-recovery.patch
+and desktop/NOTICE.source-vscode-workbench-host for original service paths,
+the original autosave override, working-copy/bulk-edit/backup/terminal consumers
+and reproducible source/emitted identities. Source events are acknowledged only
+after the original owner receipt update resolves. Before body delivery the
+complete cached snapshot and any current visible tab are compared again after
+the original writer flushes. A changed or closed row revokes its unused
+permission through the existing scope consumer. No body is automatically replayed
+from an existing receipt. The original useWebSocket workspace reader supplies
+sessionId to the existing menu-state producer and main task consumer; original
+pending-conversation-switch state blocks late admission.
+
+The first supported body subset is exact UTF-8/LF text. All other complete old
+snapshots and recovery consumers remain intact and require their own actual
+source-consumer acceptance. Build, unit tests and this admission adapter alone
+cannot close original service races or complete recovery/pixel acceptance.

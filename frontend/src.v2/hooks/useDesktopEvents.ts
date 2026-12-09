@@ -33,6 +33,7 @@ import { commandResultSucceeded } from "../protocol/ws-outbox";
 import { dispatchImagePreviewZoomCommand, imagePreviewIsOpen, subscribeImagePreviewContext, type ImagePreviewZoomCommand } from "../lib/image-preview-zoom";
 import { currentNewConversationOptions } from "../lib/new-conversation";
 import { parseThreadReviewDeepLink, useStandaloneRouteStore } from "../lib/standalone-routes";
+import { workspaceRequestOwner } from "../protocol/workspace-owner";
 
 const markViewedConversationRead = (isWindowFocused: () => boolean, pendingReads: Set<string>) => {
   const state = useAppStore.getState();
@@ -406,6 +407,7 @@ export const useDesktopEvents = () => {
         shortcutRecording: Boolean(document.querySelector('[data-shortcut-recording="true"]')),
         workspaceRoot: state.workingDirectory,
         activeConversationId: state.conversationId || null,
+        sessionId: workspaceRequestOwner()?.session_id || null,
       };
       const serialized = JSON.stringify(menuState);
       if (serialized === lastMenuState) return;
@@ -1276,7 +1278,7 @@ export const useDesktopEvents = () => {
       if (desktopRuntime) {
         const state = useAppStore.getState();
         void desktopRuntime.menu.setState({ terminalEnabled: false, bottomPanelToggleEnabled: false, newProjectEnabled: false, editorFocused: false, terminalFocused: false, textInputFocused: false, editableFocused: false, imagePreviewOpen: false,
-          accelerators: nativeMenuAccelerators(state.shortcutBindings), acceleratorBindings: nativeMenuBindings(state.shortcutBindings), shortcutOverrides: shortcutKeymapActions(state.shortcutKeymap), shortcutRecording: false, workspaceRoot: state.workingDirectory, activeConversationId: null } as Parameters<typeof desktopRuntime.menu.setState>[0]);
+          accelerators: nativeMenuAccelerators(state.shortcutBindings), acceleratorBindings: nativeMenuBindings(state.shortcutBindings), shortcutOverrides: shortcutKeymapActions(state.shortcutKeymap), shortcutRecording: false, workspaceRoot: state.workingDirectory, activeConversationId: null, sessionId: null } as Parameters<typeof desktopRuntime.menu.setState>[0]);
       }
       dotPrefsAlive = false;
       removeDotPrefsListener?.();

@@ -859,6 +859,9 @@ const runtimeConfig = {
     vscodeWorkbench: {
       show: payload => ipcRenderer.invoke("minicode:vscodeWorkbench:show", payload),
       openFile: payload => ipcRenderer.invoke("minicode:vscodeWorkbench:openFile", payload),
+      updateMigrationScope: payload => ipcRenderer.invoke("minicode:vscodeWorkbench:updateMigrationScope", payload),
+      restoreLegacyDraft: payload => ipcRenderer.invoke("minicode:vscodeWorkbench:restoreLegacyDraft", payload),
+      ackMigrationEvents: events => ipcRenderer.invoke("minicode:vscodeWorkbench:ackMigrationEvents", events),
       hide: () => ipcRenderer.invoke("minicode:vscodeWorkbench:hide"),
       resize: bounds => ipcRenderer.invoke("minicode:vscodeWorkbench:resize", bounds),
       getState: () => ipcRenderer.invoke("minicode:vscodeWorkbench:getState"),

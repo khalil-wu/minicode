@@ -2416,6 +2416,7 @@ async function writeLocalHistoryCompressionFeature(enabled) {
 
 ipcHandlers.init({
   vscodeWorkbenchHost,
+  getWindowMenuState: win => applicationMenuStates.get(win),
   getAccessInputs: () => desktopAccessInputs?.inputs ?? null,
   getThreadReadState: () => desktopThreadReadState,
   appshots,

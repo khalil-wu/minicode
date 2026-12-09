@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const vm = require("node:vm");
+const crypto = require("node:crypto");
 const security = require("./security");
 
 function fixture(t) {
@@ -30,20 +31,90 @@ function fixture(t) {
   const event = { sender: webContents, senderFrame: mainFrame };
   const record = { windowOwnerId: "main-owned-window", windowInstanceId: "owned-instance", remoteHostId: null };
   const nativeState = { status: "ready", visible: true, workspaceRoot: workspace };
+  const menuState = { sessionId: "owned-session", activeConversationId: "owned-conversation", workspaceRoot: workspace, newProjectEnabled: true };
   const host = {
-    show(owner, payload) { calls.push({ action: "show", owner, payload }); return { status: "ready", workspaceRoot: payload.workspaceRoot }; },
+    show(owner, payload) {
+      calls.push({ action: "show", owner, payload });
+      if (payload.migration) nativeState.migrationScope = { version: 1, windowKey: record.windowOwnerId, workspaceRoot: payload.workspaceRoot,
+        epoch: 1, requestOwner: payload.migration.requestOwner, candidates: payload.migration.candidates };
+      return { status: "ready", workspaceRoot: payload.workspaceRoot };
+    },
     hide(owner) { calls.push({ action: "hide", owner }); },
     resize(owner, bounds) { calls.push({ action: "resize", owner, bounds }); },
     getState(owner) { calls.push({ action: "getState", owner }); return nativeState; },
     openFile(owner, payload) { calls.push({ action: "openFile", owner, payload }); return nativeState; },
     setInputSurface(owner, surface) { calls.push({ action: "setInputSurface", owner, surface }); },
+    updateMigrationScope(owner, payload) { calls.push({ action: "updateMigrationScope", owner, payload }); return nativeState; },
+    restoreLegacyDraft(owner, payload) { calls.push({ action: "restoreLegacyDraft", owner, payload }); return { status: "applied-backed-up", legacyRetained: true }; },
+    ackMigrationEvents(owner, events) { calls.push({ action: "ackMigrationEvents", owner, events }); return true; },
   };
   moduleBox.exports.init({ getWindowForSender: sender => sender === webContents ? win : null,
-    getWindowRecord: () => record, vscodeWorkbenchHost: host, getRemoteDesktop: () => ({ invokes: () => false }) });
+    getWindowRecord: () => record, getWindowMenuState: () => menuState, vscodeWorkbenchHost: host, getRemoteDesktop: () => ({ invokes: () => false }) });
   moduleBox.exports.registerIpcHandlers();
   const invoke = (action, payload, sender = event) => handlers.get(`minicode:vscodeWorkbench:${action}`)(sender, payload);
-  return { root, workspace, outside, win, event, record, nativeState, calls, invoke };
+  return { root, workspace, outside, win, event, record, nativeState, menuState, calls, invoke };
 }
+
+function migrationFixture(f) {
+  const filename = path.join(f.workspace, "notes.txt"), snapshot = { id: "original-id", path: "notes.txt", content: "unsaved legacy\n",
+    original: "disk baseline\n", loading: false, encoding: "utf8", lastActivated: 42 };
+  fs.writeFileSync(filename, snapshot.original);
+  const snapshotJson = JSON.stringify(snapshot), fingerprint = crypto.createHash("sha256").update(snapshotJson).digest("hex");
+  const requestOwner = { session_id: f.menuState.sessionId, conversation_id: f.menuState.activeConversationId };
+  const migration = { ownerId: f.record.windowOwnerId, requestOwner, candidates: [{ path: snapshot.path, legacyPath: snapshot.path,
+    fingerprint, attemptId: "original-attempt", allowFirstApply: true, receiptState: "reserved" }] };
+  return { filename, snapshot, snapshotJson, fingerprint, requestOwner, migration,
+    show: { workspaceRoot: f.workspace, bounds: { x: 0, y: 40, width: 800, height: 600 }, migration },
+    restore: { workspaceRoot: f.workspace, epoch: 1, path: filename, attemptId: "original-attempt", fingerprint, snapshotJson,
+      ownerId: f.record.windowOwnerId, requestOwner } };
+}
+
+test("draft admission uses the original main task owner and canonical file while stripping body fields from boot metadata", async t => {
+  const f = fixture(t), m = migrationFixture(f);
+  m.migration.candidates[0].content = "must not enter URL"; m.migration.requestOwner.unrelatedBody = "must not enter owner metadata";
+  await f.invoke("show", m.show);
+  const admitted = f.calls[0].payload.migration;
+  assert.equal(admitted.candidates[0].path, m.filename); assert.equal(admitted.candidates[0].legacyPath, "notes.txt");
+  assert.equal("content" in admitted.candidates[0], false); assert.equal("unrelatedBody" in admitted.requestOwner, false);
+  assert.equal(f.calls[0].payload.admissionCurrent(), true);
+  await f.invoke("restoreLegacyDraft", m.restore);
+  const body = f.calls.find(call => call.action === "restoreLegacyDraft").payload;
+  assert.equal(body.snapshotJson, m.snapshotJson); assert.equal(body.fingerprint, m.fingerprint);
+  assert.equal(fs.readFileSync(m.filename, "utf8"), m.snapshot.original);
+  f.menuState.activeConversationId = "new-conversation";
+  assert.equal(f.calls[0].payload.admissionCurrent(), false);
+  await assert.rejects(f.invoke("restoreLegacyDraft", m.restore), /task owner/);
+});
+
+test("full snapshot metadata, source epoch, window identity and symlink changes cannot bypass the draft consumer", async t => {
+  const f = fixture(t), m = migrationFixture(f);
+  await f.invoke("show", m.show);
+  const modified = JSON.stringify({ ...m.snapshot, lastActivated: 43 });
+  await assert.rejects(f.invoke("restoreLegacyDraft", { ...m.restore, snapshotJson: modified }), /immutable snapshot/);
+  await assert.rejects(f.invoke("restoreLegacyDraft", { ...m.restore, epoch: 2 }), /task owner/);
+  await assert.rejects(f.invoke("restoreLegacyDraft", { ...m.restore, ownerId: "foreign-window" }), /task owner/);
+  await assert.rejects(f.invoke("show", { ...m.show, migration: { ...m.migration, ownerId: "foreign-window" } }), /task owner/);
+  fs.unlinkSync(m.filename); const outside = path.join(f.outside, "notes.txt"); fs.writeFileSync(outside, m.snapshot.original); fs.symlinkSync(outside, m.filename);
+  await assert.rejects(f.invoke("restoreLegacyDraft", m.restore), /outside the trusted workspace/);
+  assert.equal(f.calls.filter(call => call.action === "restoreLegacyDraft").length, 0);
+});
+
+test("migration metadata rejects duplicate canonical candidates and files from another admitted workspace", async t => {
+  const f = fixture(t), m = migrationFixture(f);
+  await assert.rejects(f.invoke("show", { ...m.show, migration: { ...m.migration, candidates: [...m.migration.candidates, ...m.migration.candidates] } }), /one file/);
+  f.menuState.workspaceRoot = f.outside;
+  await assert.rejects(f.invoke("show", m.show), /task owner/);
+  assert.equal(f.calls.length, 0);
+});
+
+test("the original pending-switch menu producer invalidates both source admission and old-body delivery", async t => {
+  const f = fixture(t), m = migrationFixture(f);
+  await f.invoke("show", m.show);
+  f.menuState.newProjectEnabled = false;
+  await assert.rejects(f.invoke("show", m.show), /task owner/);
+  await assert.rejects(f.invoke("restoreLegacyDraft", m.restore), /task owner/);
+  assert.equal(f.calls.some(call => call.action === "restoreLegacyDraft"), false);
+});
 
 test("source workbench IPC uses admitted canonical workspace and main-process owner identity", async t => {
   const f = fixture(t), bounds = { x: 0, y: 40, width: 800, height: 600 };

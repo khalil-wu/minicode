@@ -1124,6 +1124,56 @@ export interface VSCodeWorkbenchState {
   visible: boolean;
   serverPid: number | null;
   reused: boolean;
+  migrationScope?: VSCodeDraftMigrationScope;
+  migrationEvents?: VSCodeDraftMigrationEvent[];
+}
+
+export interface VSCodeDraftMigrationCandidate {
+  path: string;
+  legacyPath: string;
+  fingerprint: string;
+  attemptId: string;
+  allowFirstApply: boolean;
+  receiptState: "reserved" | "owned" | "saved" | "reverted" | "unregistered" | "cancelled-before-apply";
+}
+
+export interface VSCodeDraftMigrationAdmission {
+  ownerId: string;
+  requestOwner: WorkspaceRequestOwner;
+  candidates: VSCodeDraftMigrationCandidate[];
+}
+
+export interface VSCodeDraftMigrationScope {
+  version: 1;
+  windowKey: string;
+  workspaceRoot: string;
+  epoch: number;
+  requestOwner: WorkspaceRequestOwner;
+  candidates: VSCodeDraftMigrationCandidate[];
+}
+
+export interface VSCodeDraftMigrationEvent {
+  id: string;
+  windowKey: string;
+  workspaceRoot: string;
+  epoch: number;
+  path: string;
+  legacyPath: string;
+  attemptId: string;
+  fingerprint: string;
+  state: VSCodeDraftMigrationCandidate["receiptState"];
+  producer: string;
+}
+
+export interface VSCodeDraftMigrationRequest {
+  workspaceRoot: string;
+  epoch: number;
+  path: string;
+  attemptId: string;
+  fingerprint: string;
+  snapshotJson: string;
+  ownerId: string;
+  requestOwner: WorkspaceRequestOwner;
 }
 
 export interface VSCodeWorkbenchFileIntent {
@@ -1454,8 +1504,11 @@ export interface MiniCodeDesktop {
   getRuntimeConfig?(): RuntimeConfigSnapshot | null;
   onRuntimeUpdated?(callback: (snapshot: RuntimeConfigSnapshot) => void): (() => void) | void;
   vscodeWorkbench?: {
-    show(payload: { workspaceRoot: string; bounds: VSCodeWorkbenchBounds }): Promise<VSCodeWorkbenchState>;
+    show(payload: { workspaceRoot: string; bounds: VSCodeWorkbenchBounds; migration?: VSCodeDraftMigrationAdmission }): Promise<VSCodeWorkbenchState>;
     openFile(payload: VSCodeWorkbenchFileIntent): Promise<VSCodeWorkbenchState>;
+    updateMigrationScope(payload: { workspaceRoot: string; migration: VSCodeDraftMigrationAdmission }): Promise<VSCodeWorkbenchState>;
+    restoreLegacyDraft(payload: VSCodeDraftMigrationRequest): Promise<{ status: string; legacyRetained: true; reason?: string }>;
+    ackMigrationEvents(events: VSCodeDraftMigrationEvent[]): Promise<boolean>;
     hide(): Promise<VSCodeWorkbenchState>;
     resize(bounds: VSCodeWorkbenchBounds): Promise<VSCodeWorkbenchState>;
     getState(): Promise<VSCodeWorkbenchState>;

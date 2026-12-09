@@ -80,7 +80,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       if (owner.disposed) throw abortError();
       return owner;
     }
-    owner = { win, windowKey, records: new Map(), intent: null, active: null, disposed: false,
+    owner = { win, windowKey, records: new Map(), intent: null, active: null, disposed: false, migrationEpoch: 0,
       controller: new AbortController(), disposal: null };
     owner.closed = () => { void dispose(win); };
     win.once("closed", owner.closed);
@@ -90,7 +90,48 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
 
   function publicState(record, reused = true) {
     return { workspaceRoot: record?.workspaceRoot ?? null, status: record?.status ?? "idle",
-      visible: !!record?.visible, serverPid: record?.child?.pid ?? null, reused };
+      visible: !!record?.visible, serverPid: record?.child?.pid ?? null, reused,
+      ...(record?.migrationScope ? { migrationScope: record.migrationScope } : {}) };
+  }
+
+  async function sourceCommand(owner, record, command, args = []) {
+    if (owner.disposed || owner.controller.signal.aborted || !record.contents || record.contents.isDestroyed()) throw abortError();
+    const script = `(async () => {
+      const base = document.getElementById('vscode-workbench-web-base-url').getAttribute('data-settings');
+      const source = await import(base + '/out/vs/workbench/browser/web.factory.js');
+      return source.commands.executeCommand(${JSON.stringify(command)}, ...${JSON.stringify(args)});
+    })()`;
+    try { return await raceOwner(record.contents.executeJavaScript(script), owner.controller.signal); }
+    catch { throw new Error("Unable to use the original Code draft recovery consumer."); }
+  }
+
+  function cancelMigration(owner, record) {
+    record.migrationActive = false;
+    if (record.status === "ready" && record.migrationScope) {
+      void sourceCommand(owner, record, "_minicode.cancelLegacyDrafts", [record.migrationScope.epoch])
+        .catch(() => log("Code draft recovery cancellation was not acknowledged."));
+    }
+  }
+
+  function setMigrationOwner(win, state) {
+    const owner = owners.get(win);
+    if (!owner || owner.disposed) return;
+    for (const record of owner.records.values()) {
+      const scope = record.migrationScope;
+      if (scope && (scope.requestOwner.session_id !== state?.sessionId
+        || scope.requestOwner.conversation_id !== state?.activeConversationId
+        || record.admissionCurrent && !record.admissionCurrent())) cancelMigration(owner, record);
+    }
+  }
+
+  function assignMigrationScope(owner, record, migration, admissionCurrent) {
+    if (!migration) return;
+    if (migration.ownerId !== owner.windowKey || !migration.requestOwner || !Array.isArray(migration.candidates)
+      || admissionCurrent && !admissionCurrent()) throw new Error("The Code draft migration owner is no longer active.");
+    record.admissionCurrent = admissionCurrent;
+    record.migrationScope = { version: 1, windowKey: owner.windowKey, workspaceRoot: record.workspaceRoot,
+      epoch: ++owner.migrationEpoch, requestOwner: migration.requestOwner, candidates: migration.candidates };
+    record.migrationActive = true;
   }
 
   function present(owner, record, bounds, restoreFocus = false) {
@@ -188,6 +229,10 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       if (!runtime || !path.isAbsolute(runtime.sourceRoot || "") || !path.isAbsolute(runtime.nodeExecutable || "")) {
         throw new Error("The prepared Code OSS source runtime is unavailable.");
       }
+      record.migrationReady = runtime.migrationReady === true;
+      if (record.migrationScope && (!record.migrationReady || record.admissionCurrent && !record.admissionCurrent())) {
+        throw new Error("The prepared Code OSS draft recovery consumer is unavailable.");
+      }
       const entry = path.join(runtime.sourceRoot, "out", "server-main.js");
       await raceOwner(Promise.all([fs.access(entry), fs.access(runtime.nodeExecutable)]), signal);
       const stateRoot = await raceOwner(getStateRoot(), signal);
@@ -276,6 +321,9 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       const url = new URL(`http://127.0.0.1:${port}/`);
       url.searchParams.set("tkn", record.token);
       if (!record.workspaceRoot) url.searchParams.set("ew", "true");
+      // Original WorkspaceProvider payload admission precedes BlockStartup.
+      // Only URI/owner/attempt/fingerprint/epoch metadata is placed in the URL.
+      if (record.migrationScope) url.searchParams.set("payload", JSON.stringify({ minicodeLegacyDraftRecovery: record.migrationScope }));
       record.contents.setWindowOpenHandler(() => ({ action: "deny" }));
       try { await raceOwner(record.contents.loadURL(url.toString()), signal); }
       catch { throw signal.aborted ? abortError() : new Error("Unable to load the Code OSS workbench."); }
@@ -292,7 +340,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     }
   }
 
-  async function show(win, { workspaceRoot, bounds, windowKey } = {}) {
+  async function show(win, { workspaceRoot, bounds, windowKey, migration, admissionCurrent } = {}) {
     if (typeof workspaceRoot !== "string" || (workspaceRoot !== "" && !path.isAbsolute(workspaceRoot))) throw new TypeError("Code workspace must be an absolute directory or the original empty window.");
     const owner = ownerFor(win, windowKey);
     const intent = { bounds: normalizeBounds(bounds) };
@@ -316,12 +364,86 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       record = { workspaceRoot: canonical, status: "starting", visible: false, bounds: intent.bounds,
         child: null, view: null, promise: null, stopping: null };
       owner.records.set(canonical, record);
+      assignMigrationScope(owner, record, migration, admissionCurrent);
       record.promise = start(owner, record);
+    } else if (migration) {
+      assignMigrationScope(owner, record, migration, admissionCurrent);
     }
     intent.record = record;
     await record.promise;
+    if (migration && record.status === "ready") {
+      if (!record.migrationReady || !record.migrationActive || record.admissionCurrent && !record.admissionCurrent()) {
+        throw new Error("The Code draft migration owner is no longer active.");
+      }
+      if (!await sourceCommand(owner, record, "_minicode.activateLegacyDraftScope", [record.migrationScope])) {
+        throw new Error("The original Code draft scope was not admitted.");
+      }
+    }
     if (!owner.disposed && owner.intent === intent) present(owner, record, intent.bounds, true);
     return publicState(record, reused);
+  }
+
+  async function updateMigrationScope(win, { workspaceRoot, migration, admissionCurrent } = {}) {
+    const owner = owners.get(win), record = owner?.active;
+    if (!owner || owner.disposed || !record || record.status !== "ready" || !record.visible
+      || record.workspaceRoot !== workspaceRoot || !record.migrationReady) throw new Error("The Code draft migration owner is no longer active.");
+    assignMigrationScope(owner, record, migration, admissionCurrent);
+    if (!await sourceCommand(owner, record, "_minicode.activateLegacyDraftScope", [record.migrationScope])) {
+      cancelMigration(owner, record); throw new Error("The original Code draft scope was not admitted.");
+    }
+    return publicState(record);
+  }
+
+  async function restoreLegacyDraft(win, request) {
+    const owner = owners.get(win), record = owner?.active, scope = record?.migrationScope;
+    if (!owner || owner.disposed || !record || record.status !== "ready" || !record.visible || !record.migrationActive
+      || !scope || scope.epoch !== request.epoch || scope.workspaceRoot !== request.workspaceRoot
+      || record.admissionCurrent && !record.admissionCurrent()) throw new Error("The Code draft migration owner is no longer active.");
+    const candidate = scope.candidates.find(item => item.path === request.path && item.attemptId === request.attemptId && item.fingerprint === request.fingerprint);
+    if (!candidate?.allowFirstApply) return { status: "retained", reason: "durable-receipt-prevents-automatic-replay", legacyRetained: true };
+    // Consume the main transport permission before crossing into the existing
+    // source event loop; source independently enforces the same single use.
+    candidate.allowFirstApply = false;
+    return sourceCommand(owner, record, "_minicode.restoreLegacyDraft", [{ windowKey: owner.windowKey,
+      workspaceRoot: scope.workspaceRoot, epoch: scope.epoch, path: candidate.path, attemptId: candidate.attemptId,
+      fingerprint: candidate.fingerprint, snapshotJson: request.snapshotJson }]);
+  }
+
+  function admittedEvent(owner, record, event) {
+    const scope = record.migrationScope;
+    return !!scope && event?.windowKey === owner.windowKey && event.workspaceRoot === record.workspaceRoot
+      && Number.isSafeInteger(event.epoch) && event.epoch > 0 && event.epoch <= scope.epoch
+      && typeof event.id === "string" && typeof event.producer === "string"
+      && ["owned", "saved", "reverted", "unregistered", "cancelled-before-apply"].includes(event.state)
+      && scope.candidates.some(item => item.path === event.path && item.legacyPath === event.legacyPath
+        && item.attemptId === event.attemptId && item.fingerprint === event.fingerprint);
+  }
+
+  async function getMigrationState(win) {
+    const owner = owners.get(win);
+    if (!owner || owner.disposed) return [];
+    const events = [];
+    for (const record of owner.records.values()) {
+      if (record.status !== "ready" || !record.migrationScope) continue;
+      const state = await sourceCommand(owner, record, "_minicode.legacyDraftState");
+      if (!state || !Array.isArray(state.events)) throw new Error("The original Code draft state is unavailable.");
+      for (const event of state.events) {
+        if (!admittedEvent(owner, record, event)) throw new Error("The original Code draft event identity changed.");
+        events.push(event);
+      }
+    }
+    return events;
+  }
+
+  async function ackMigrationEvents(win, events) {
+    const owner = owners.get(win);
+    if (!owner || owner.disposed || !Array.isArray(events)) return false;
+    for (const event of events) {
+      const record = owner.records.get(event?.workspaceRoot);
+      if (!record || !admittedEvent(owner, record, event)) return false;
+      if (!await sourceCommand(owner, record, "_minicode.ackLegacyDraftEvents", [[event]])) return false;
+    }
+    return true;
   }
 
   async function openFile(win, request = {}) {
@@ -361,6 +483,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     if (!owner) return;
     owner.intent = null;
     for (const record of owner.records.values()) {
+      cancelMigration(owner, record);
       record.visible = false;
       if (record.view && !record.contents.isDestroyed()) record.view.setVisible(false);
     }
@@ -417,7 +540,8 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     await Promise.all([...owners.keys()].map(win => dispose(win)));
   }
 
-  return { show, hide, resize, openFile, getState, dispose, disposeAll, getActiveWebContents, focus, setInputSurface, getInputSurface };
+  return { show, hide, resize, openFile, getState, updateMigrationScope, restoreLegacyDraft, getMigrationState,
+    ackMigrationEvents, setMigrationOwner, dispose, disposeAll, getActiveWebContents, focus, setInputSurface, getInputSurface };
 }
 
 module.exports = { createVSCodeWorkbenchHost };

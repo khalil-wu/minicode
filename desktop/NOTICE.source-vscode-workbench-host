@@ -60,3 +60,43 @@ native desktop embedder. Connected-host integration, desktop-only services and
 all-page/extension/pixel acceptance remain open until independently exercised.
 Missing vsda resources are preserved as evidence; the original AbstractSignService
 fallback is retained without replacement signature code or synthetic resources.
+
+patches/vscode-legacy-draft-recovery.patch and vscode-workbench-draft-recovery.json
+describe the thin legacy-body transport contribution and its exact original and
+patched source identities. Preparation temporarily applies it to the pinned
+source, builds with the original tasks, verifies every patched file, then
+restores each original source file. Runtime checks the patch and all emitted
+contribution/bulk-edit consumer hashes before admitting recovery. The patch and
+identity manifest are packaged with their actual runtime consumers.
+
+NativeVSCodeWorkbench reserves the complete old snapshot through the existing
+editor-drafts IndexedDB owner transaction. Only the first committed reservation
+permits a body; metadata alone enters WorkspaceProvider's original payload.
+The original useWebSocket workspace reader feeds the existing menu-state
+producer and main WeakMap task consumer. The main admitted file/owner IPC and
+retained host invoke the original web.factory commands facade and CommandsRegistry.
+The added BlockStartup contribution synchronously takes the original
+IFilesConfigurationService.disableAutoSave resource override before backup
+restoration. It uses ITextFileService, IEditorService and one ResourceTextEdit
+through the original IBulkEditService, preserving the original undo stack.
+
+The optional validateBeforeApply callback passes through the original
+bulkEditService.ts and bulkTextEdits.ts consumers and runs synchronously after
+their model-reference await/version/token checks and before text/undo mutation.
+Original decoded/raw disk baseline, encoding, model version, readonly,
+pending-save/conflict/orphan/error state and current scope guard the edit.
+The contribution only reads IWorkingCopyBackupService; the original tracker
+writes backups. Original Save/Revert/dirty/unregister events determine protection
+and acknowledgement. onDidSave is observed before the original save sequentializer
+ends PENDING_SAVE, and release awaits that original state. Source metadata events
+remain until the existing legacy receipt transaction resolves and is acknowledged.
+
+Before body delivery the renderer flushes the original writer and checks its
+complete current cached/visible snapshot. Changes revoke the unused permission
+through the same original source scope consumer; dirty copies and backup holds
+stay protected. Task switches use the existing pending-switch menu producer and
+source cancellation consumer. Old snapshots and failed receipts stay intact.
+The initial body consumer supports exact UTF-8/LF text only. Other encodings,
+CRLF/BOM, remote/alias/recovery/large/readonly and native-dirty-only cases remain
+unaccepted; original legacy data and consumers are preserved. This bridge alone
+does not establish complete recovery, all-page or pixel parity.

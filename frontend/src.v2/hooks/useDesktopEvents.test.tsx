@@ -10,6 +10,7 @@ import { readBrowserWorkbench, writeBrowserWorkbench } from "../stores/browser-w
 import type { EmbeddedBrowserState } from "../desktop/runtime";
 import { DEFAULT_SHORTCUT_BINDINGS } from "../lib/keyboard-shortcuts";
 import { registerImagePreviewZoomHandler, retainImagePreviewContext } from "../lib/image-preview-zoom";
+import { bindWorkspaceOwnerRuntime } from "../protocol/workspace-owner";
 
 vi.hoisted(() => {
   Object.defineProperty(globalThis, "matchMedia", {
@@ -507,6 +508,39 @@ describe("useDesktopEvents open actions", () => {
     expect(setState).toHaveBeenLastCalledWith(expect.objectContaining({ shortcutRecording: false }));
     act(() => useAppStore.getState().setShortcutBinding("terminal", ""));
     expect(setState).toHaveBeenLastCalledWith(expect.objectContaining({ accelerators: expect.objectContaining({ terminal: null }) }));
+  });
+
+  it("publishes the original workspace reader's session with task changes and reconnects, then clears it on unmount", () => {
+    const setState = vi.fn(async () => {});
+    let sessionId = "";
+    bindWorkspaceOwnerRuntime(() => ({ session_id: sessionId,
+      conversation_id: useAppStore.getState().conversationId ?? "", workspace_root: useAppStore.getState().workingDirectory }));
+    window.__MINICODE_RUNTIME__ = { desktop: { menu: { setState },
+      windowControls: { getState: async () => ({ isFocused: false }), onStateChanged: () => () => {} },
+      onDeepLink: () => () => {}, hideNotifications: vi.fn(async () => 0),
+    } } as never;
+    const view = render(<Harness />);
+    try {
+      expect(setState).toHaveBeenLastCalledWith(expect.objectContaining({ activeConversationId: "native-current", sessionId: null }));
+      sessionId = "original-session-a";
+      act(() => useAppStore.setState({ isConnected: true }));
+      expect(setState).toHaveBeenLastCalledWith(expect.objectContaining({ activeConversationId: "native-current", sessionId: "original-session-a" }));
+      act(() => useAppStore.setState({ conversationId: "native-next", workingDirectory: "/original-next-workspace" }));
+      expect(setState).toHaveBeenLastCalledWith(expect.objectContaining({ activeConversationId: "native-next", workspaceRoot: "/original-next-workspace", sessionId: "original-session-a" }));
+      act(() => useAppStore.setState({ isConnected: false }));
+      sessionId = "original-session-b";
+      act(() => useAppStore.setState({ isConnected: true }));
+      expect(setState).toHaveBeenLastCalledWith(expect.objectContaining({ activeConversationId: "native-next", sessionId: "original-session-b" }));
+      act(() => useAppStore.setState({ conversationId: null }));
+      expect(setState).toHaveBeenLastCalledWith(expect.objectContaining({ activeConversationId: null, sessionId: null }));
+      act(() => useAppStore.setState({ conversationId: "native-next" }));
+      expect(setState).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: "original-session-b" }));
+      view.unmount();
+      expect(setState).toHaveBeenLastCalledWith(expect.objectContaining({ activeConversationId: null, sessionId: null }));
+    } finally {
+      view.unmount();
+      bindWorkspaceOwnerRuntime(() => undefined);
+    }
   });
 
   it("publishes the real image-preview owner, forwards zoom commands, and clears routing on shell unmount", () => {

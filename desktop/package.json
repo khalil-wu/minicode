@@ -227,7 +227,9 @@
       "vscode-workbench-source.json",
       "vscode-workbench-gallery.json",
       "vscode-workbench-configuration.json",
+      "vscode-workbench-draft-recovery.json",
       "patches/vscode-web-configuration-defaults.patch",
+      "patches/vscode-legacy-draft-recovery.patch",
       "NOTICE.source-vscode-workbench-host"
     ],
     "extraResources": [

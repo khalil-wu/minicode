@@ -2,25 +2,34 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EditorOpenRequest } from "../stores/types";
+import type { EditorTab } from "../stores/types";
+import type { SourceDraftMigrationReceipt } from "../stores/editor-drafts";
+import { createHash, webcrypto } from "node:crypto";
 
 const fixture = vi.hoisted(() => ({
   available: true,
   zoom: 1,
-  state: { appMode: "code", conversationId: "owned-conversation", workingDirectory: "/workspace", editorOpenRequests: [] as EditorOpenRequest[],
+  state: { appMode: "code", conversationId: "owned-conversation", pendingConversationSwitchId: null as string | null, workingDirectory: "/workspace", editorOpenRequests: [] as EditorOpenRequest[],
     activeEditorOpenRequestId: null as string | null, consumeEditorOpenRequest: vi.fn(),
     editorTabs: [{ id: "dirty", path: "draft.ts", content: "unsaved source" }], activeTabPath: "draft.ts", activeEditorPath: "draft.ts" },
   show: vi.fn(), hide: vi.fn(), resize: vi.fn(), openFile: vi.fn(), getState: vi.fn(), persist: vi.fn(), flush: vi.fn(), openFolder: vi.fn(),
+  reserve: vi.fn(), readReceipts: vi.fn(), updateReceipt: vi.fn(), restore: vi.fn(), updateScope: vi.fn(), ack: vi.fn(),
+  drafts: new Map<string, EditorTab>(), receipts: {} as Record<string, SourceDraftMigrationReceipt>,
 }));
 vi.mock("../desktop/runtime", () => ({
   runtime: () => ({ vscodeWorkbench: { available: fixture.available } }),
-  desktop: () => ({ vscodeWorkbench: { show: fixture.show, hide: fixture.hide, resize: fixture.resize, openFile: fixture.openFile, getState: fixture.getState },
+  desktop: () => ({ vscodeWorkbench: { show: fixture.show, hide: fixture.hide, resize: fixture.resize, openFile: fixture.openFile, getState: fixture.getState,
+    restoreLegacyDraft: fixture.restore, updateMigrationScope: fixture.updateScope, ackMigrationEvents: fixture.ack },
     windowControls: { getState: async () => ({ zoomFactor: fixture.zoom }), onStateChanged: () => () => {} } }),
   subscribeRuntimeUpdates: () => () => {},
 }));
 vi.mock("../stores", () => ({ useAppStore: Object.assign((selector: (state: typeof fixture.state) => unknown) => selector(fixture.state), { getState: () => fixture.state }) }));
 vi.mock("../protocol/workspace-owner", () => ({ workspaceRequestOwner: () => ({ session_id: "owned-session", conversation_id: fixture.state.conversationId }), workspaceViewRoot: () => fixture.state.workingDirectory }));
-vi.mock("../stores/shared-helpers", () => ({ persistEditorTabs: fixture.persist }));
-vi.mock("../stores/editor-drafts", () => ({ flushEditorDrafts: fixture.flush, resetEditorDraftStorageForTests: async () => {} }));
+vi.mock("../stores/shared-helpers", () => ({ persistEditorTabs: fixture.persist, editorWorkspaceKey: (root: string) => root, restoreWorkspaceEditorDrafts: async () => [] }));
+vi.mock("../stores/editor-drafts", () => ({ flushEditorDrafts: fixture.flush, resetEditorDraftStorageForTests: async () => {},
+  cachedEditorDrafts: () => fixture.drafts, readEditorDraftMigrationReceipts: fixture.readReceipts,
+  reserveEditorDraftMigration: fixture.reserve, updateEditorDraftMigrationReceipt: fixture.updateReceipt }));
+vi.mock("../stores/draft-window-owner", () => ({ draftWindowOwnerId: () => "owned-window" }));
 vi.mock("../workspace/openWorkspaceFolder", () => ({ openWorkspaceFolder: fixture.openFolder }));
 vi.mock("../i18n", () => ({ useI18n: () => ({ t: (text: string) => text, locale: "en-US" }) }));
 
@@ -29,20 +38,147 @@ import { NativeVSCodeWorkbench } from "./NativeVSCodeWorkbench";
 beforeEach(() => {
   vi.clearAllMocks();
   fixture.available = true; fixture.zoom = 1;
+  fixture.drafts.clear(); fixture.receipts = {};
   fixture.state.workingDirectory = "/workspace"; fixture.state.conversationId = "owned-conversation";
+  fixture.state.pendingConversationSwitchId = null;
+  fixture.state.editorTabs = [{ id: "dirty", path: "draft.ts", content: "unsaved source" }];
   fixture.state.editorOpenRequests = []; fixture.state.activeEditorOpenRequestId = null;
   fixture.state.consumeEditorOpenRequest.mockImplementation((id: string) => { fixture.state.editorOpenRequests = fixture.state.editorOpenRequests.filter(request => request.id !== id); });
   fixture.show.mockResolvedValue({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42, reused: true });
   fixture.hide.mockResolvedValue(undefined); fixture.resize.mockResolvedValue(undefined);
   fixture.getState.mockResolvedValue({ status: "ready", visible: true, serverPid: 42 });
   fixture.flush.mockResolvedValue(undefined);
+  fixture.readReceipts.mockImplementation(async () => fixture.receipts);
+  fixture.reserve.mockImplementation(async (workspace: string, path: string, json: string, attemptId: string, fingerprint: string, ownerId: string) => {
+    const receipt: SourceDraftMigrationReceipt = { version: 1, workspace, path, attemptId, fingerprint, ownerId, state: "reserved", originalSnapshot: JSON.parse(json) };
+    fixture.receipts[path] = receipt; return { newlyReserved: true, receipt };
+  });
+  fixture.updateReceipt.mockResolvedValue(true); fixture.ack.mockResolvedValue(true);
+  fixture.restore.mockResolvedValue({ status: "applied-backed-up", legacyRetained: true });
+  fixture.updateScope.mockImplementation(async payload => ({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42,
+    migrationScope: { version: 1, windowKey: "owned-window", workspaceRoot: "/workspace", epoch: 2,
+      requestOwner: payload.migration.requestOwner, candidates: payload.migration.candidates.map((candidate: { path: string }) => ({ ...candidate, path: "/workspace/" + candidate.path })) } }));
   fixture.openFile.mockResolvedValue({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42 });
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { callback(0); return 1; });
   vi.stubGlobal("cancelAnimationFrame", () => {});
+  vi.stubGlobal("crypto", webcrypto);
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ x: 0, y: 40, width: 1440, height: 860, top: 40, left: 0, right: 1440, bottom: 900, toJSON() {} });
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+const legacyDraft = (): EditorTab => ({ id: "legacy-body", path: "notes.txt", content: "unsaved legacy text\n", original: "disk baseline\n",
+  encoding: "utf8", diskEncoding: "utf8", diskContent: "disk baseline\n", loading: false, pinned: true, preview: false,
+  lastActivated: 42, language: "plaintext", sizeBytes: 14, contentHash: "old-decoded-baseline", byteHash: "old-raw-baseline" });
+
+function admitFixtureScope() {
+  fixture.show.mockImplementation(async payload => ({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42, reused: true,
+    ...(payload.migration ? { migrationScope: { version: 1, windowKey: "owned-window", workspaceRoot: "/workspace", epoch: 1,
+      requestOwner: payload.migration.requestOwner, candidates: payload.migration.candidates.map((candidate: { path: string }) => ({ ...candidate, path: "/workspace/" + candidate.path })) } } : {}) }));
+}
+
+describe("original draft owner to source command transport", () => {
+  it("commits the full immutable original snapshot before source show and sends its body only through the original command bridge", async () => {
+    const tab = legacyDraft(); fixture.drafts.set(tab.path, tab); admitFixtureScope();
+    let commit!: () => void;
+    const reserving = fixture.reserve.getMockImplementation()!;
+    fixture.reserve.mockImplementation(async (...args) => { await new Promise<void>(resolve => { commit = resolve; }); return reserving(...args); });
+    render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.reserve).toHaveBeenCalledOnce());
+    expect(fixture.show).not.toHaveBeenCalled(); expect(fixture.restore).not.toHaveBeenCalled();
+    await act(async () => commit());
+    await waitFor(() => expect(fixture.restore).toHaveBeenCalledOnce());
+    const snapshotJson = JSON.stringify(tab), fingerprint = createHash("sha256").update(snapshotJson).digest("hex");
+    expect(fixture.reserve.mock.calls[0].slice(0, 3)).toEqual(["/workspace", "notes.txt", snapshotJson]);
+    expect(fixture.restore.mock.calls[0][0]).toMatchObject({ workspaceRoot: "/workspace", path: "/workspace/notes.txt", epoch: 1,
+      snapshotJson, fingerprint, ownerId: "owned-window", requestOwner: { session_id: "owned-session", conversation_id: "owned-conversation" } });
+    const admission = fixture.show.mock.calls[0][0].migration;
+    expect(JSON.stringify(admission)).not.toContain(tab.content);
+    expect(JSON.stringify(admission)).not.toContain(tab.original);
+    expect(admission.candidates[0].allowFirstApply).toBe(true);
+    expect(fixture.drafts.get(tab.path)).toEqual(tab);
+  });
+
+  it("protects an existing receipt even after the ordinary legacy draft row disappeared and never replays its old body", async () => {
+    const tab = legacyDraft(), snapshotJson = JSON.stringify(tab);
+    fixture.receipts[tab.path] = { version: 1, ownerId: "owned-window", workspace: "/workspace", path: tab.path, state: "owned",
+      attemptId: "persisted-attempt", fingerprint: createHash("sha256").update(snapshotJson).digest("hex"), originalSnapshot: tab };
+    admitFixtureScope(); render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+    expect(fixture.reserve).not.toHaveBeenCalled(); expect(fixture.restore).not.toHaveBeenCalled();
+    expect(fixture.show.mock.calls[0][0].migration.candidates).toEqual([expect.objectContaining({ legacyPath: tab.path, receiptState: "owned", allowFirstApply: false })]);
+    expect(fixture.receipts[tab.path].originalSnapshot).toEqual(tab);
+  });
+
+  it("retains a late owner receipt without granting its original body to the new task", async () => {
+    const tab = legacyDraft(); fixture.drafts.set(tab.path, tab); admitFixtureScope();
+    let commit!: () => void;
+    const reserving = fixture.reserve.getMockImplementation()!;
+    fixture.reserve.mockImplementation(async (...args) => { await new Promise<void>(resolve => { commit = resolve; }); return reserving(...args); });
+    render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.reserve).toHaveBeenCalledOnce());
+    fixture.state.conversationId = "new-task";
+    await act(async () => commit());
+    expect(fixture.show).not.toHaveBeenCalled();
+    expect(fixture.restore).not.toHaveBeenCalled();
+    expect(fixture.receipts[tab.path].state).toBe("reserved");
+    expect(fixture.receipts[tab.path].originalSnapshot).toEqual(tab);
+  });
+
+  it.each(["body", "metadata", "closed", "visible-tab"] as const)("revokes the unused original source scope when the full legacy snapshot changes during startup: %s", async kind => {
+    const tab = legacyDraft(); fixture.drafts.set(tab.path, tab); admitFixtureScope();
+    const show = fixture.show.getMockImplementation()!;
+    fixture.show.mockImplementation(async payload => {
+      const result = await show(payload);
+      if (kind === "closed") fixture.drafts.delete(tab.path);
+      else if (kind === "visible-tab") fixture.state.editorTabs = [{ ...tab, content: "newer visible body" }];
+      else fixture.drafts.set(tab.path, { ...tab, ...(kind === "body" ? { content: "newer cached body" } : { lastActivated: 99 }) });
+      return result;
+    });
+    render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.updateScope).toHaveBeenCalledOnce());
+    expect(fixture.restore).not.toHaveBeenCalled();
+    expect(fixture.flush).toHaveBeenCalledTimes(2);
+    expect(fixture.updateScope.mock.calls[0][0].migration.candidates).toEqual([expect.objectContaining({ path: tab.path, allowFirstApply: false })]);
+    expect(fixture.receipts[tab.path]).toMatchObject({ state: "reserved", originalSnapshot: tab });
+  });
+
+  it("does not start an unprotected source while the original task switch is pending", async () => {
+    fixture.state.pendingConversationSwitchId = "next-task";
+    render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await act(async () => {});
+    expect(fixture.show).not.toHaveBeenCalled(); expect(fixture.restore).not.toHaveBeenCalled();
+  });
+
+  it("retains a committed reservation when the original task switch starts before source admission", async () => {
+    const tab = legacyDraft(); fixture.drafts.set(tab.path, tab); admitFixtureScope();
+    const reserving = fixture.reserve.getMockImplementation()!;
+    fixture.reserve.mockImplementation(async (...args) => {
+      const result = await reserving(...args); fixture.state.pendingConversationSwitchId = "next-task"; return result;
+    });
+    render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.reserve).toHaveBeenCalledOnce());
+    expect(fixture.show).not.toHaveBeenCalled(); expect(fixture.restore).not.toHaveBeenCalled();
+    expect(fixture.receipts[tab.path]).toMatchObject({ state: "reserved", originalSnapshot: tab });
+  });
+
+  it("acknowledges the actual source event only after the original owner receipt transaction resolves", async () => {
+    const tab = legacyDraft(); fixture.drafts.set(tab.path, tab); admitFixtureScope();
+    fixture.getState.mockImplementation(async () => ({ status: "ready", visible: true, serverPid: 42,
+      migrationEvents: [{ id: "source-owned-event", windowKey: "owned-window", workspaceRoot: "/workspace", epoch: 1,
+        path: "/workspace/notes.txt", legacyPath: "notes.txt", attemptId: fixture.receipts[tab.path].attemptId,
+        fingerprint: fixture.receipts[tab.path].fingerprint, state: "owned", producer: "original-bulk-text-edit" }] }));
+    let commit!: () => void;
+    fixture.updateReceipt.mockImplementation(() => new Promise<boolean>(resolve => { commit = () => resolve(true); }));
+    render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.updateReceipt).toHaveBeenCalledOnce());
+    expect(fixture.ack).not.toHaveBeenCalled();
+    await act(async () => commit());
+    await waitFor(() => expect(fixture.ack).toHaveBeenCalledOnce());
+    expect(fixture.ack.mock.calls[0][0][0]).toMatchObject({ id: "source-owned-event", state: "owned", producer: "original-bulk-text-edit" });
+    expect(fixture.receipts[tab.path].originalSnapshot).toEqual(tab);
+  });
+});
 
 describe("complete source workbench presentation", () => {
   it("consumes the existing file-intent queue only after the original source consumer succeeds", async () => {

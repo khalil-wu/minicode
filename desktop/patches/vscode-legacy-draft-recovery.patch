@@ -1,0 +1,410 @@
+--- /dev/null
++++ b/src/vs/workbench/contrib/files/browser/minicodeLegacyDraftRecovery.ts
+@@ -0,0 +1,319 @@
++/*---------------------------------------------------------------------------------------------
++ *  Thin MiniCode transport adapter over the pinned Microsoft VS Code services.
++ *  Original consumers and their Copyright (c) Microsoft / MIT declarations remain unchanged.
++ *  See desktop/NOTICE.source-vscode-workbench-host for the pinned source and patch provenance.
++ *--------------------------------------------------------------------------------------------*/
++import { timeout } from '../../../../base/common/async.js';
++import { streamToBuffer } from '../../../../base/common/buffer.js';
++import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
++import { Disposable, DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
++import { isEqual, isEqualOrParent } from '../../../../base/common/resources.js';
++import { URI } from '../../../../base/common/uri.js';
++import { IBulkEditService, ResourceTextEdit } from '../../../../editor/browser/services/bulkEditService.js';
++import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
++import { IFileService } from '../../../../platform/files/common/files.js';
++import { IWorkbenchContribution } from '../../../common/contributions.js';
++import { IEditorService } from '../../../services/editor/common/editorService.js';
++import { IBrowserWorkbenchEnvironmentService } from '../../../services/environment/browser/environmentService.js';
++import { AutoSaveMode, IFilesConfigurationService } from '../../../services/filesConfiguration/common/filesConfigurationService.js';
++import { IResolvedTextFileEditorModel, ITextFileService, TextFileEditorModelState } from '../../../services/textfile/common/textfiles.js';
++import { IWorkingCopyBackupService } from '../../../services/workingCopy/common/workingCopyBackup.js';
++import { IWorkingCopyService } from '../../../services/workingCopy/common/workingCopyService.js';
++
++interface RequestOwner { session_id: string; conversation_id: string; environment_id?: string; path_uri?: string }
++type ReceiptState = 'reserved' | 'owned' | 'saved' | 'reverted' | 'unregistered' | 'cancelled-before-apply';
++interface Candidate { path: string; legacyPath: string; fingerprint: string; attemptId: string; allowFirstApply: boolean; receiptState: ReceiptState }
++interface Scope { version: 1; windowKey: string; workspaceRoot: string; epoch: number; candidates: Candidate[]; requestOwner: RequestOwner }
++interface Snapshot {
++ path: string; content: string; original: string; diskContent?: string; byteHash?: string;
++ workspaceOwner?: RequestOwner; encoding?: string; diskEncoding?: string; encodingDirty?: boolean;
++ nativeDirty?: boolean; loading?: boolean; recoveryPending?: boolean; recoveryPath?: string;
++ draftRestorePending?: boolean; readOnly?: boolean; largeFile?: boolean; error?: string | null;
++ externalChanged?: boolean; pendingBufferTransactions?: unknown[];
++ scmMultiDiffInput?: unknown; gitGraphComparison?: unknown; gitResourceInput?: unknown;
++ pinned?: boolean; preview?: boolean;
++}
++interface RestoreRequest { windowKey: string; workspaceRoot: string; epoch: number; path: string; fingerprint: string; attemptId: string; snapshotJson: string }
++interface SourceEvent { id: string; windowKey: string; workspaceRoot: string; epoch: number; path: string; legacyPath: string; attemptId: string; fingerprint: string; state: ReceiptState; producer: string }
++interface Entry extends Candidate {
++ resource: URI; typeId: ''; hold?: IDisposable; inFlight?: CancellationTokenSource; epoch: number;
++ phase: 'guarding' | 'applying' | 'applied' | 'retained' | 'clean'; pendingRestore: boolean;
++ terminal?: ReceiptState;
++}
++const sha256 = async (value: Uint8Array<ArrayBuffer>) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', value)),
++ byte => byte.toString(16).padStart(2, '0')).join('');
++const retained = (reason: string) => ({ status: 'retained', reason, legacyRetained: true });
++const terminal = (state: ReceiptState) => state !== 'reserved' && state !== 'owned';
++const sameOwner = (left: RequestOwner | undefined, right: RequestOwner | undefined) => !!left && !!right
++ && left.session_id === right.session_id && left.conversation_id === right.conversation_id
++ && !left.environment_id && !left.path_uri && !right.environment_id && !right.path_uri;
++
++export class MiniCodeLegacyDraftRecovery extends Disposable implements IWorkbenchContribution {
++ static readonly ID = 'minicode.source.legacyDraftRecovery';
++ private readonly entries = new Map<string, Entry>();
++ private readonly events = new Map<string, SourceEvent>();
++ private sequence = 0;
++ private scope: Scope | undefined;
++ private active = false;
++
++ constructor(
++  @ITextFileService private readonly textFiles: ITextFileService,
++  @IWorkingCopyService private readonly workingCopies: IWorkingCopyService,
++  @IFilesConfigurationService private readonly filesConfiguration: IFilesConfigurationService,
++  @IWorkingCopyBackupService private readonly backups: IWorkingCopyBackupService,
++  @IBrowserWorkbenchEnvironmentService private readonly environment: IBrowserWorkbenchEnvironmentService,
++  @IFileService private readonly files: IFileService,
++ ) {
++  super();
++  // Always register the original command consumers: a retained source session
++  // can receive its first candidate later, without a page reload or extension.
++  this._register(CommandsRegistry.registerCommand('_minicode.restoreLegacyDraft', (accessor, request: RestoreRequest) =>
++   this.restore(request, accessor.get(IBulkEditService), accessor.get(IEditorService))));
++  this._register(CommandsRegistry.registerCommand('_minicode.activateLegacyDraftScope', (_accessor, scope: Scope) => this.activate(scope)));
++  this._register(CommandsRegistry.registerCommand('_minicode.cancelLegacyDrafts', (_accessor, epoch: number) => {
++   if (!this.scope || epoch !== this.scope.epoch) { return false; }
++   this.active = false;
++   for (const entry of this.entries.values()) { entry.inFlight?.cancel(); this.releaseIfClean(entry); }
++   return true;
++  }));
++  this._register(CommandsRegistry.registerCommand('_minicode.legacyDraftState', () => ({
++   epoch: this.scope?.epoch ?? null, active: this.active, events: [...this.events.values()],
++   entries: [...this.entries.values()].map(entry => ({ path: entry.path, legacyPath: entry.legacyPath, attemptId: entry.attemptId,
++    fingerprint: entry.fingerprint, epoch: entry.epoch, phase: entry.phase, pendingRestore: entry.pendingRestore, held: !!entry.hold })),
++  })));
++  this._register(CommandsRegistry.registerCommand('_minicode.ackLegacyDraftEvents', (_accessor, acknowledgements: SourceEvent[]) => {
++   if (!Array.isArray(acknowledgements)) { return false; }
++   for (const ack of acknowledgements) {
++    const event = this.events.get(ack?.id);
++    if (!event || JSON.stringify(event) !== JSON.stringify(ack)) { return false; }
++   }
++   for (const ack of acknowledgements) { this.events.delete(ack.id); }
++   return true;
++  }));
++  this._register(this.textFiles.files.onDidChangeDirty(model => {
++   const entry = this.entryFor(model.resource);
++   if (!entry) { return; }
++   if (model.isDirty()) { entry.pendingRestore = false; }
++   else { queueMicrotask(() => this.releaseIfClean(entry, 'original-working-copy-clean')); }
++  }));
++  this._register(this.textFiles.files.onDidSave(event => {
++   const entry = this.entryFor(event.model.resource);
++   if (!entry || event.model.isDirty()) { return; }
++   entry.inFlight?.cancel(); entry.pendingRestore = false;
++   // handleSaveSuccess emits before the original save sequentializer leaves
++   // PENDING_SAVE. Capture the attempt-bound observation synchronously, then
++   // await that original state before considering release of its autosave hold.
++   this.emit(entry, 'saved', 'original-save');
++   void event.model.joinState(TextFileEditorModelState.PENDING_SAVE).then(() => this.releaseIfClean(entry))
++    .catch(() => { /* Preserve protection if the original pending save fails. */ });
++  }));
++  this._register(this.textFiles.files.onDidRevert(model => {
++   const entry = this.entryFor(model.resource);
++   if (!entry || model.isDirty()) { return; }
++   entry.inFlight?.cancel(); entry.pendingRestore = false;
++   this.releaseIfClean(entry, 'original-revert', 'reverted');
++  }));
++  this._register(this.workingCopies.onDidUnregister(copy => {
++   const entry = this.entryFor(copy.resource);
++   if (!entry) { return; }
++   entry.inFlight?.cancel(); entry.pendingRestore = false;
++   // Let the original EditorAutoSave unregister consumer discard its waiting
++   // entries before disposing its original resource-scoped override.
++   queueMicrotask(() => this.releaseIfClean(entry, 'original-unregister', 'unregistered'));
++  }));
++  const payload = this.environment.options?.workspaceProvider?.payload as { minicodeLegacyDraftRecovery?: Scope } | undefined;
++  // This synchronous BlockStartup admission precedes original backup restore.
++  if (payload?.minicodeLegacyDraftRecovery) { this.activate(payload.minicodeLegacyDraftRecovery); }
++ }
++
++ private entryFor(resource: URI): Entry | undefined {
++  const entry = this.entries.get(resource.path);
++  return entry && isEqual(entry.resource, resource) ? entry : undefined;
++ }
++ private activate(scope: Scope): boolean {
++  if (!scope || scope.version !== 1 || !scope.windowKey || !scope.workspaceRoot?.startsWith('/')
++   || !Number.isSafeInteger(scope.epoch) || scope.epoch < 1 || !Array.isArray(scope.candidates)
++   || !scope.requestOwner?.session_id || !scope.requestOwner?.conversation_id || !this.environment.remoteAuthority
++   || scope.requestOwner.environment_id || scope.requestOwner.path_uri) { return false; }
++  const actualWorkspace = this.environment.options?.workspaceProvider?.workspace;
++  const root = URI.from({ scheme: 'vscode-remote', authority: this.environment.remoteAuthority, path: scope.workspaceRoot });
++  if (!actualWorkspace || !('folderUri' in actualWorkspace) || !isEqual(actualWorkspace.folderUri, root)
++   || this.scope && (scope.windowKey !== this.scope.windowKey || scope.workspaceRoot !== this.scope.workspaceRoot || scope.epoch < this.scope.epoch)) { return false; }
++  const candidates: Array<{ candidate: Candidate; resource: URI }> = [];
++  const paths = new Set<string>();
++  for (const candidate of scope.candidates) {
++   if (!candidate?.path?.startsWith('/') || !candidate.legacyPath || !/^[a-f0-9]{64}$/.test(candidate.fingerprint)
++    || typeof candidate.attemptId !== 'string' || !candidate.attemptId || typeof candidate.allowFirstApply !== 'boolean'
++    || !['reserved', 'owned', 'saved', 'reverted', 'unregistered', 'cancelled-before-apply'].includes(candidate.receiptState)
++    || candidate.path.includes('/../') || candidate.path.includes('/./') || paths.has(candidate.path)) { return false; }
++   const resource = URI.from({ scheme: 'vscode-remote', authority: this.environment.remoteAuthority, path: candidate.path });
++   const existing = this.entries.get(candidate.path);
++   if (!isEqualOrParent(resource, root) || existing && (existing.attemptId !== candidate.attemptId
++    || existing.fingerprint !== candidate.fingerprint || existing.legacyPath !== candidate.legacyPath)) { return false; }
++   paths.add(candidate.path); candidates.push({ candidate, resource });
++  }
++  if (this.scope && scope.epoch > this.scope.epoch) { for (const entry of this.entries.values()) { entry.inFlight?.cancel(); } }
++  this.scope = scope; this.active = true;
++  for (const { candidate, resource } of candidates) {
++   const existing = this.entries.get(candidate.path);
++   if (existing) {
++    existing.epoch = scope.epoch;
++    // A changed/closed original legacy row revokes its unused first body through
++    // this same scope consumer. Existing dirty copies and backups retain the
++    // original resource hold; a clean candidate must not stay guarding forever.
++    if (existing.allowFirstApply && !candidate.allowFirstApply) {
++     existing.allowFirstApply = false;
++     existing.inFlight?.cancel();
++     if (existing.phase === 'guarding' && !existing.inFlight) {
++      existing.pendingRestore = true; existing.phase = 'retained';
++      void this.backups.resolve(existing).then(backup => {
++       if (backup || existing.inFlight) { return; }
++       existing.pendingRestore = false;
++       this.releaseIfClean(existing, 'original-legacy-permission-revoked');
++      }).catch(() => { /* Ambiguous restoration retains the original hold. */ });
++     }
++    }
++    continue;
++   }
++   const entry: Entry = { ...candidate, resource, typeId: '', epoch: scope.epoch, phase: 'guarding', pendingRestore: !candidate.allowFirstApply };
++   this.entries.set(candidate.path, entry);
++   if (terminal(candidate.receiptState)) { entry.terminal = candidate.receiptState; entry.phase = 'clean'; entry.pendingRestore = false; continue; }
++   entry.hold = this.filesConfiguration.disableAutoSave(resource);
++   if (!candidate.allowFirstApply) {
++    // Read through the original backup service. A present original backup
++    // stays protected until its real dirty/save/revert/unregister lifecycle.
++    void this.backups.resolve(entry).then(backup => {
++     if (backup || entry.inFlight) { return; }
++     entry.pendingRestore = false; entry.phase = 'retained'; this.releaseIfClean(entry);
++    }).catch(() => { /* Ambiguous restoration retains the original hold. */ });
++   }
++  }
++  return true;
++ }
++ private emit(entry: Entry, state: ReceiptState, producer: string, epoch = entry.epoch): void {
++  if (!this.scope || entry.terminal || terminal(state) && entry.inFlight && !entry.inFlight.token.isCancellationRequested) { return; }
++  if (terminal(state)) { entry.terminal = state; }
++  const event: SourceEvent = { id: `${entry.attemptId}:${++this.sequence}`, windowKey: this.scope.windowKey,
++   workspaceRoot: this.scope.workspaceRoot, epoch, path: entry.path, legacyPath: entry.legacyPath,
++   attemptId: entry.attemptId, fingerprint: entry.fingerprint, state, producer };
++  this.events.set(event.id, event);
++ }
++ private releaseIfClean(entry: Entry, producer?: string, state?: ReceiptState): void {
++  const model = this.textFiles.files.get(entry.resource);
++  const modified = this.workingCopies.workingCopies.some(copy => isEqual(copy.resource, entry.resource) && copy.isModified());
++  const protectedOperation = entry.inFlight && !entry.inFlight.token.isCancellationRequested;
++  if (modified || model?.isDirty() || model?.hasState(TextFileEditorModelState.PENDING_SAVE) || protectedOperation
++   || entry.pendingRestore || this.active && entry.phase === 'guarding' && !producer) { return; }
++  if (producer && !entry.terminal) {
++   this.emit(entry, state ?? (entry.phase === 'applied' ? 'reverted' : 'cancelled-before-apply'), producer);
++  }
++  entry.hold?.dispose(); entry.hold = undefined; entry.phase = 'clean';
++ }
++ private admitted(request: RestoreRequest, entry: Entry): boolean {
++  return this.active && !!this.scope && request.windowKey === this.scope.windowKey
++   && request.workspaceRoot === this.scope.workspaceRoot && request.epoch === this.scope.epoch && request.epoch === entry.epoch
++   && request.path === entry.path && request.fingerprint === entry.fingerprint && request.attemptId === entry.attemptId
++   && entry.resource.authority === this.environment.remoteAuthority && !entry.terminal;
++ }
++ private blocked(model: IResolvedTextFileEditorModel): boolean {
++  return !model.isResolved() || model.isDisposed() || !!model.isReadonly()
++   || model.hasState(TextFileEditorModelState.PENDING_SAVE) || model.hasState(TextFileEditorModelState.CONFLICT)
++   || model.hasState(TextFileEditorModelState.ORPHAN) || model.hasState(TextFileEditorModelState.ERROR);
++ }
++ async restore(request: RestoreRequest, bulk: IBulkEditService, editors: IEditorService) {
++  const entry = this.entries.get(request?.path);
++  if (!entry || !this.admitted(request, entry)) { return retained('owner-or-fingerprint-changed'); }
++  if (!entry.allowFirstApply) { return retained('durable-receipt-prevents-automatic-replay'); }
++  if (entry.inFlight || entry.phase === 'applied') { return retained('duplicate-source-attempt'); }
++  // The actual committed owner receipt grants exactly one source invocation.
++  entry.allowFirstApply = false;
++  const cts = entry.inFlight = new CancellationTokenSource();
++  const observations = new DisposableStore();
++  const alive = () => !cts.token.isCancellationRequested && this.admitted(request, entry);
++  let model: IResolvedTextFileEditorModel | undefined;
++  try {
++   if (typeof request.snapshotJson !== 'string' || await sha256(new TextEncoder().encode(request.snapshotJson)) !== entry.fingerprint
++    || !alive()) { return retained('immutable-legacy-snapshot-changed'); }
++   const draft: Snapshot = JSON.parse(request.snapshotJson);
++   if (!draft || draft.path !== entry.legacyPath || typeof draft.content !== 'string' || typeof draft.original !== 'string'
++    || draft.workspaceOwner && !sameOwner(draft.workspaceOwner, this.scope?.requestOwner)) { return retained('legacy-identity-changed'); }
++   // Initial supported content is exact UTF-8 / LF. Unsupported complete
++   // snapshots remain in the original legacy database and receipt unchanged.
++   if (draft.loading || draft.error || draft.recoveryPending || draft.recoveryPath || draft.draftRestorePending || draft.readOnly
++    || draft.largeFile || draft.externalChanged || draft.encodingDirty || draft.pendingBufferTransactions?.length
++    || draft.scmMultiDiffInput || draft.gitGraphComparison || draft.gitResourceInput
++    || draft.encoding !== 'utf8' || draft.diskEncoding && draft.diskEncoding !== 'utf8'
++    || draft.content.includes('\r') || draft.original.includes('\r') || draft.diskContent?.includes('\r')
++    || draft.content === draft.original) { return retained('unsupported-or-not-ready-legacy-state'); }
++   if (await this.backups.resolve(entry)) { entry.phase = 'retained'; entry.pendingRestore = true; return retained('existing-source-backup'); }
++   if (!alive()) { return retained('late-owner'); }
++   const existing = this.textFiles.files.get(entry.resource);
++   if (existing?.isDirty() || existing?.hasState(TextFileEditorModelState.PENDING_SAVE)
++    || this.workingCopies.workingCopies.some(copy => isEqual(copy.resource, entry.resource) && copy.isModified())) {
++    entry.phase = 'retained'; return retained('existing-source-dirty-or-save');
++   }
++   const resolved = await this.textFiles.files.resolve(entry.resource);
++   if (!alive() || !resolved.isResolved() || Boolean(resolved.isDirty())) { return retained('resolved-original-working-copy'); }
++   model = resolved;
++   const version = model.textEditorModel.getVersionId(), encoding = model.getEncoding();
++   const stable = () => alive() && !!model && !this.blocked(model) && !Boolean(model.isDirty())
++    && this.textFiles.files.get(entry.resource) === model && model.getEncoding() === encoding
++    && model.textEditorModel.getVersionId() === version && model.textEditorModel.getValue() === draft.original
++    && this.filesConfiguration.getAutoSaveMode(entry.resource).mode === AutoSaveMode.OFF;
++   observations.add(model.onDidChangeReadonly(() => cts.cancel()));
++   observations.add(model.onDidChangeEncoding(() => cts.cancel()));
++   observations.add(model.onDidChangeOrphaned(() => cts.cancel()));
++   if (!stable() || encoding !== 'utf8') { return retained('source-state-or-version-changed'); }
++   const decoded = await this.textFiles.read(entry.resource, { acceptTextOnly: true });
++   if (!stable() || decoded.encoding !== 'utf8' || decoded.value !== (draft.diskContent ?? draft.original)) { return retained('disk-baseline-changed'); }
++   const raw = await this.files.readFile(entry.resource, undefined, cts.token);
++   if (!stable() || raw.etag !== decoded.etag || raw.size !== decoded.size
++    || new TextDecoder('utf-8', { fatal: true }).decode(raw.value.buffer) !== decoded.value) { return retained('raw-baseline-changed'); }
++   const rawHash = await sha256(new Uint8Array(raw.value.buffer));
++   if (!stable() || draft.byteHash !== undefined && rawHash !== draft.byteHash) { return retained('raw-baseline-hash-changed'); }
++   if (await this.backups.resolve(entry)) { entry.pendingRestore = true; return retained('late-original-backup'); }
++   if (!stable()) { return retained('late-source-state'); }
++   // The original editor keeps the original working copy alive and owns its
++   // selection, undo stack, Save, Revert and subsequent restoration.
++   await editors.openEditor({ resource: entry.resource, options: { pinned: draft.preview !== true || draft.pinned === true } });
++   if (!stable()) { return retained('original-editor-state-changed'); }
++   entry.phase = 'applying';
++   await bulk.apply([new ResourceTextEdit(entry.resource, { range: model.textEditorModel.getFullModelRange(), text: draft.content }, version)], {
++    token: cts.token, undoStopBefore: true, undoStopAfter: true, respectAutoSaveConfig: false, validateBeforeApply: stable,
++   });
++   const appliedVersion = model.textEditorModel.getVersionId();
++   // The original bulk result alone is insufficient when its guard returns []:
++   // observe the actual original model/version/dirty state before acknowledging.
++   if (!Boolean(model.isDirty()) || model.textEditorModel.getValue() !== draft.content || appliedVersion === version) {
++    return retained('original-bulk-did-not-apply-or-was-changed');
++   }
++   entry.phase = 'applied'; entry.pendingRestore = false;
++   this.emit(entry, 'owned', 'original-bulk-text-edit', request.epoch);
++   const observed = () => alive() && !!model && !this.blocked(model) && model.isDirty()
++    && model.textEditorModel.getVersionId() === appliedVersion && model.textEditorModel.getValue() === draft.content;
++   const deadline = Date.now() + 10000;
++   while (observed() && Date.now() < deadline) {
++    const backup = await this.backups.resolve(entry);
++    if (!observed()) { break; }
++    if (backup && (await streamToBuffer(backup.value)).toString() === draft.content && observed()) {
++     return { status: 'applied-backed-up', legacyRetained: true, modelVersion: appliedVersion, backupMatchesContent: true,
++      originalTrackerVersionExposed: false };
++    }
++    await timeout(100, cts.token);
++   }
++   return { status: 'applied-pending-backup', legacyRetained: true, modelVersion: appliedVersion };
++  } catch { return retained('cancelled-or-original-consumer-error'); }
++  finally {
++   observations.dispose(); cts.dispose(); entry.inFlight = undefined;
++   if (entry.phase !== 'applied') { entry.phase = 'retained'; }
++   this.releaseIfClean(entry);
++  }
++ }
++ override dispose(): void {
++  this.active = false;
++  for (const entry of this.entries.values()) { entry.inFlight?.cancel(); }
++  // Dirty holds stay until the original services end their process lifetime.
++  // Releasing them during shutdown could wake the still-live original autosave.
++  super.dispose();
++ }
++}
+--- a/src/vs/workbench/contrib/files/browser/files.contribution.ts
++++ b/src/vs/workbench/contrib/files/browser/files.contribution.ts
+@@ -9,6 +9,7 @@
+ import { Registry } from '../../../../platform/registry/common/platform.js';
+ import { IConfigurationRegistry, Extensions as ConfigurationExtensions, ConfigurationScope, IConfigurationPropertySchema } from '../../../../platform/configuration/common/configurationRegistry.js';
+ import { IWorkbenchContribution, WorkbenchPhase, registerWorkbenchContribution2 } from '../../../common/contributions.js';
++import { MiniCodeLegacyDraftRecovery } from './minicodeLegacyDraftRecovery.js';
+ import { IFileEditorInput, IEditorFactoryRegistry, EditorExtensions } from '../../../common/editor.js';
+ import { AutoSaveConfiguration, HotExitConfiguration, FILES_EXCLUDE_CONFIG, FILES_ASSOCIATIONS_CONFIG, FILES_READONLY_INCLUDE_CONFIG, FILES_READONLY_EXCLUDE_CONFIG, FILES_READONLY_FROM_PERMISSIONS_CONFIG } from '../../../../platform/files/common/files.js';
+ import { SortOrder, LexicographicOptions, FILE_EDITOR_INPUT_ID, BINARY_TEXT_FILE_MODE, UndoConfirmLevel, IFilesConfiguration } from '../common/files.js';
+@@ -100,6 +101,9 @@
+ 	}
+ });
+ 
++// The original resource-scoped autosave override is acquired before restoration.
++registerWorkbenchContribution2(MiniCodeLegacyDraftRecovery.ID, MiniCodeLegacyDraftRecovery, WorkbenchPhase.BlockStartup);
++
+ // Register Editor Input Serializer & Handler
+ Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory).registerEditorSerializer(FILE_EDITOR_INPUT_ID, FileEditorInputSerializer);
+ registerWorkbenchContribution2(FileEditorWorkingCopyEditorHandler.ID, FileEditorWorkingCopyEditorHandler, WorkbenchPhase.BlockRestore);
+--- a/src/vs/editor/browser/services/bulkEditService.ts
++++ b/src/vs/editor/browser/services/bulkEditService.ts
+@@ -107,6 +107,8 @@
+ 	undoStopAfter?: boolean;
+ 	confirmBeforeUndo?: boolean;
+ 	respectAutoSaveConfig?: boolean;
++	/** Synchronous source-state admission after model references resolve; single text edit only. */
++	validateBeforeApply?: () => boolean;
+ 	reason?: TextModelEditSource;
+ }
+ 
+--- a/src/vs/workbench/contrib/bulkEdit/browser/bulkEditService.ts
++++ b/src/vs/workbench/contrib/bulkEdit/browser/bulkEditService.ts
+@@ -55,6 +55,9 @@
+ 
+ class BulkEdit {
+ 
++	private _validateBeforeApply: (() => boolean) | undefined;
++	setValidateBeforeApply(validate: (() => boolean) | undefined): void { this._validateBeforeApply = validate; }
++
+ 	constructor(
+ 		private readonly _label: string | undefined,
+ 		private readonly _code: string | undefined,
+@@ -161,6 +164,7 @@
+ 	private async _performTextEdits(edits: ResourceTextEdit[], undoRedoGroup: UndoRedoGroup, undoRedoSource: UndoRedoSource | undefined, progress: IProgress<void>, reason: TextModelEditSource | undefined, undoStopBefore: boolean, undoStopAfter: boolean): Promise<readonly URI[]> {
+ 		this._logEdits('_performTextEdits', edits);
+ 		const model = this._instaService.createInstance(BulkTextEdits, this._label || localize('workspaceEdit', "Workspace Edit"), this._code || 'undoredo.workspaceEdit', this._editor, undoRedoGroup, undoRedoSource, progress, this._token, edits, undoStopBefore, undoStopAfter);
++		model.setValidateBeforeApply(this._validateBeforeApply);
+ 		return await model.apply(reason);
+ 	}
+ 
+@@ -276,6 +280,11 @@
+ 			options?.undoStopBefore ?? true,
+ 			options?.undoStopAfter ?? true
+ 		);
++
++		if (options?.validateBeforeApply && (edits.length !== 1 || !(edits[0] instanceof ResourceTextEdit))) {
++			throw new Error('Source admission guard only supports one text edit.');
++		}
++		bulkEdit.setValidateBeforeApply(options?.validateBeforeApply);
+ 
+ 		let listener: IDisposable | undefined;
+ 		this._performingEdits++;
+--- a/src/vs/workbench/contrib/bulkEdit/browser/bulkTextEdits.ts
++++ b/src/vs/workbench/contrib/bulkEdit/browser/bulkTextEdits.ts
+@@ -281,6 +281,9 @@
+ 
+ export class BulkTextEdits {
+ 
++	private _validateBeforeApply: (() => boolean) | undefined;
++	setValidateBeforeApply(validate: (() => boolean) | undefined): void { this._validateBeforeApply = validate; }
++
+ 	private readonly _edits = new ResourceMap<ResourceTextEdit[]>();
+ 
+ 	constructor(
+@@ -406,6 +409,12 @@
+ 			const validation = this._validateTasks(tasks);
+ 			if (!validation.canApply) {
+ 				throw new Error(`${validation.reason.toString()} has changed in the meantime`);
++			}
++			// Original version/token validation stays in force. This synchronous
++			// optional admission closes source readonly/save/owner changes across
++			// the preceding model-reference awaits, before any undo/text mutation.
++			if (this._validateBeforeApply && !this._validateBeforeApply()) {
++				return [];
+ 			}
+ 			if (tasks.length === 1) {
+ 				// This edit touches a single model => keep things simple

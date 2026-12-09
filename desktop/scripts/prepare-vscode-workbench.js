@@ -8,8 +8,41 @@ const { promisify } = require("node:util");
 const source = require("../vscode-workbench-source.json");
 const gallery = require("../vscode-workbench-gallery.json");
 const configuration = require("../vscode-workbench-configuration.json");
+const draftRecovery = require("../vscode-workbench-draft-recovery.json");
 const execute = promisify(execFile);
 const sha256 = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
+
+async function withLegacyDraftRecoveryPatch(sourceRoot, build) {
+  const patch = path.resolve(__dirname, "../patches/vscode-legacy-draft-recovery.patch");
+  if (sha256(await fs.readFile(patch)) !== draftRecovery.patchSHA256) throw new Error("VS Code draft recovery patch differs; preserve it and reconcile the pinned source.");
+  const originals = new Map();
+  for (const [relative, identity] of Object.entries(draftRecovery.sources)) {
+    const filename = path.join(sourceRoot, relative);
+    let original;
+    try { original = await fs.readFile(filename); }
+    catch (error) { if (error.code !== "ENOENT") throw error; }
+    if (identity.originalSHA256 === null ? original !== undefined : !original || sha256(original) !== identity.originalSHA256) {
+      throw new Error("VS Code draft recovery source differs; preserve it and reconcile the pinned source.");
+    }
+    originals.set(filename, original);
+  }
+  await execute("git", ["apply", "--check", patch], { cwd: sourceRoot });
+  await execute("git", ["apply", patch], { cwd: sourceRoot });
+  try { return await build(); }
+  finally {
+    // Verify the whole known patch before restoring any file. Concurrent work
+    // remains untouched if even one source identity changed during its build.
+    for (const [relative, identity] of Object.entries(draftRecovery.sources)) {
+      if (sha256(await fs.readFile(path.join(sourceRoot, relative))) !== identity.patchedSHA256) {
+        throw new Error("VS Code draft recovery source changed during its build; preserve the current source and reconcile it.");
+      }
+    }
+    for (const [filename, original] of originals) {
+      if (original === undefined) await fs.unlink(filename);
+      else await fs.writeFile(filename, original);
+    }
+  }
+}
 
 async function withWorkbenchConfigurationDefaults(sourceRoot, build) {
   const filename = path.join(sourceRoot, configuration.sourceFile);
@@ -73,15 +106,18 @@ async function prepare({ sourceRoot = path.resolve(__dirname, "../../vendor/vsco
   // These are the original source's install/build tasks, without rewritten IDE
   // services or a separate extension registry. The original node task verifies
   // its downloaded server binary against build/checksums/nodejs.txt.
-  await withWorkbenchConfigurationDefaults(sourceRoot, async () => {
+  await withLegacyDraftRecoveryPatch(sourceRoot, () => withWorkbenchConfigurationDefaults(sourceRoot, async () => {
     await run(["install", "--frozen-lockfile"]);
     await run(["run", "build-fast", "--client-only"]);
     await run(["run", "gulp", "transpile-extensions", "compile-extension-media", "node"]);
-  });
+  }));
   const nodePath = path.join(sourceRoot, ".build/node", `v${source.nodeVersion}`, `${process.platform}-${process.arch}`, process.platform === "win32" ? "node.exe" : "node");
   const receipt = { ...source, platform: process.platform, arch: process.arch,
     nodeSha256: sha256(await fs.readFile(nodePath)), configurationPatchSHA256: configuration.patchSHA256,
-    webClientServerSHA256: sha256(await fs.readFile(path.join(sourceRoot, "out/vs/server/node/webClientServer.js"))) };
+    webClientServerSHA256: sha256(await fs.readFile(path.join(sourceRoot, "out/vs/server/node/webClientServer.js"))),
+    draftRecoveryPatchSHA256: draftRecovery.patchSHA256,
+    draftRecoveryConsumers: Object.fromEntries(await Promise.all(draftRecovery.emittedConsumers.map(async relative =>
+      [relative, sha256(await fs.readFile(path.join(sourceRoot, relative)))]))) };
   await fs.writeFile(path.join(sourceRoot, ".build/minicode-workbench-runtime.json"), JSON.stringify(receipt, null, 2) + "\n");
   return receipt;
 }
@@ -93,4 +129,4 @@ if (require.main === module) {
   }).catch(error => { process.stderr.write(error.message + "\n"); process.exitCode = 1; });
 }
 
-module.exports = { prepare, withWorkbenchConfigurationDefaults, resolveBuildNodeExecutable };
+module.exports = { prepare, withWorkbenchConfigurationDefaults, withLegacyDraftRecoveryPatch, resolveBuildNodeExecutable };

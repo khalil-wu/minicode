@@ -14,6 +14,12 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 const bounds = { x: 12, y: 44, width: 900, height: 650 };
 
+function draftAdmission(workspace) {
+  return { ownerId: "stable-window", requestOwner: { session_id: "source-session", conversation_id: "source-task" }, candidates: [
+    { path: path.join(workspace, "notes.txt"), legacyPath: "notes.txt", attemptId: "source-attempt", fingerprint: "a".repeat(64), allowFirstApply: true, receiptState: "reserved" },
+  ] };
+}
+
 // This fixture is deliberately a real loopback process, not a substitute for
 // source-workbench acceptance. It verifies the host's process/HTTP contract.
 const serverFixture = `
@@ -119,6 +125,65 @@ async function setup(t, options = {}) {
   };
   return { root, runtime, stateRoot, workspaceA, workspaceB, host, owner, views, processes, logs, show, newHost, newOwner, recordFor };
 }
+
+test("migration boot contains only immutable admission metadata and an unattested source cannot start that consumer", async t => {
+  const f = await setup(t), migration = draftAdmission(f.workspaceA);
+  await assert.rejects(f.show(f.workspaceA, { migration, admissionCurrent: () => true }), /prepared Code OSS draft recovery/);
+  assert.equal(f.processes.length, 0); assert.equal(f.views.length, 0);
+});
+
+test("draft body admission is single use and new candidates reuse the original source view, command facade and session", async t => {
+  const calls = [];
+  const f = await setup(t, { executeJavaScript(_view, script) {
+    calls.push(script);
+    if (script.includes('_minicode.restoreLegacyDraft')) return { status: "applied-backed-up", legacyRetained: true };
+    return true;
+  } });
+  f.runtime.migrationReady = true;
+  const migration = draftAdmission(f.workspaceA);
+  const first = await f.show(f.workspaceA, { migration, admissionCurrent: () => true });
+  const boot = JSON.parse(new URL(f.views[0].url).searchParams.get("payload")).minicodeLegacyDraftRecovery;
+  assert.equal(boot.windowKey, "stable-window"); assert.equal(boot.epoch, first.migrationScope.epoch);
+  assert.equal("snapshotJson" in boot.candidates[0], false);
+  const request = { workspaceRoot: f.workspaceA, epoch: first.migrationScope.epoch, path: migration.candidates[0].path,
+    attemptId: "source-attempt", fingerprint: "a".repeat(64), snapshotJson: '{"path":"notes.txt","content":"legacy fixture body"}' };
+  assert.equal((await f.host.restoreLegacyDraft(f.owner, request)).status, "applied-backed-up");
+  assert.equal((await f.host.restoreLegacyDraft(f.owner, request)).status, "retained");
+  assert.equal(calls.filter(script => script.includes('_minicode.restoreLegacyDraft')).length, 1);
+  assert.match(calls.find(script => script.includes('_minicode.restoreLegacyDraft')), /web\.factory\.js/);
+  assert.equal(calls.find(script => script.includes('_minicode.restoreLegacyDraft')).includes("legacy fixture body"), true);
+  const newer = { ...migration, candidates: [...migration.candidates.map(candidate => ({ ...candidate, allowFirstApply: false })),
+    { path: path.join(f.workspaceA, "new.txt"), legacyPath: "new.txt", attemptId: "new-attempt", fingerprint: "b".repeat(64), allowFirstApply: true, receiptState: "reserved" }] };
+  const updated = await f.host.updateMigrationScope(f.owner, { workspaceRoot: f.workspaceA, migration: newer, admissionCurrent: () => true });
+  assert.equal(updated.migrationScope.epoch > first.migrationScope.epoch, true);
+  assert.equal(f.views.length, 1); assert.equal(f.processes.length, 1); assert.equal(updated.serverPid, first.serverPid);
+  await assert.rejects(f.host.restoreLegacyDraft(f.owner, request), /owner is no longer active/);
+});
+
+test("original task invalidation cancels the source epoch while old metadata events remain bound to their original attempt until ack", async t => {
+  let current = true, sourceEvents = [], cancellations = 0, acknowledgements = 0;
+  const f = await setup(t, { executeJavaScript(_view, script) {
+    if (script.includes('_minicode.cancelLegacyDrafts')) { cancellations += 1; return true; }
+    if (script.includes('_minicode.legacyDraftState')) return { events: sourceEvents };
+    if (script.includes('_minicode.ackLegacyDraftEvents')) { acknowledgements += 1; return true; }
+    return true;
+  } });
+  f.runtime.migrationReady = true;
+  const migration = draftAdmission(f.workspaceA);
+  const first = await f.show(f.workspaceA, { migration, admissionCurrent: () => current });
+  const event = { id: "source-attempt:1", windowKey: "stable-window", workspaceRoot: f.workspaceA, epoch: first.migrationScope.epoch,
+    path: migration.candidates[0].path, legacyPath: "notes.txt", attemptId: "source-attempt", fingerprint: "a".repeat(64), state: "owned", producer: "original-bulk-text-edit" };
+  sourceEvents = [event];
+  assert.deepEqual(await f.host.getMigrationState(f.owner), [event]); assert.equal(acknowledgements, 0);
+  current = false; f.host.setMigrationOwner(f.owner, { sessionId: "source-session", activeConversationId: "new-task" });
+  await delay(0); assert.equal(cancellations, 1);
+  await assert.rejects(f.host.restoreLegacyDraft(f.owner, { workspaceRoot: f.workspaceA, epoch: first.migrationScope.epoch,
+    path: event.path, attemptId: event.attemptId, fingerprint: event.fingerprint, snapshotJson: "old body" }), /owner is no longer active/);
+  assert.equal(await f.host.ackMigrationEvents(f.owner, [event]), true); assert.equal(acknowledgements, 1);
+  sourceEvents = [{ ...event, fingerprint: "c".repeat(64) }];
+  await assert.rejects(f.host.getMigrationState(f.owner), /event identity changed/);
+  assert.equal(await f.host.ackMigrationEvents(f.owner, sourceEvents), false);
+});
 
 function assertDead(pid) {
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });

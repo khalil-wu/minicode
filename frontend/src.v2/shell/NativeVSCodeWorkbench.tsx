@@ -1,15 +1,114 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { desktop, runtime, subscribeRuntimeUpdates } from "../desktop/runtime";
+import { desktop, runtime, subscribeRuntimeUpdates, type VSCodeDraftMigrationAdmission, type VSCodeDraftMigrationEvent, type VSCodeDraftMigrationScope } from "../desktop/runtime";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
-import { flushEditorDrafts } from "../stores/editor-drafts";
-import { persistEditorTabs } from "../stores/shared-helpers";
+import { cachedEditorDrafts, flushEditorDrafts, readEditorDraftMigrationReceipts, reserveEditorDraftMigration, updateEditorDraftMigrationReceipt } from "../stores/editor-drafts";
+import { editorWorkspaceKey, persistEditorTabs, restoreWorkspaceEditorDrafts } from "../stores/shared-helpers";
+import { draftWindowOwnerId } from "../stores/draft-window-owner";
 import { workspaceRequestOwner, workspaceViewRoot } from "../protocol/workspace-owner";
 import type { EditorOpenRequest } from "../stores/types";
 import "./NativeVSCodeWorkbench.css";
 
 type Bounds = { x: number; y: number; width: number; height: number };
 type Presentation = "starting" | "ready" | "unavailable" | "failed";
+
+const snapshotFingerprint = async (snapshot: string) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(snapshot))),
+  byte => byte.toString(16).padStart(2, "0")).join("");
+
+async function reserveSourceDrafts(workspaceRoot: string, current: () => boolean) {
+  const ownerId = draftWindowOwnerId(), requestOwner = workspaceRequestOwner();
+  if (!workspaceRoot) return undefined;
+  const workspace = editorWorkspaceKey(workspaceRoot);
+  // This is the original legacy claim/load consumer. The complete database
+  // snapshot, rather than a loading view tab or a selected field projection,
+  // supplies both the immutable receipt and its exact body fingerprint.
+  await restoreWorkspaceEditorDrafts(workspaceRoot);
+  const receipts = await readEditorDraftMigrationReceipts(workspace, ownerId);
+  if (!requestOwner?.session_id || !requestOwner.conversation_id || workspaceViewRoot() !== workspaceRoot
+    || requestOwner.environment_id || requestOwner.path_uri || useAppStore.getState().pendingConversationSwitchId) {
+    const pending = Object.values(receipts).some(receipt => receipt.state === "reserved" || receipt.state === "owned")
+      || [...cachedEditorDrafts(workspace)?.values() ?? []].some(tab => typeof tab.content === "string" && typeof tab.original === "string" && tab.content !== tab.original);
+    // An original backup associated with an unresolved receipt must never boot
+    // before its original resource hold can be admitted by the actual owner.
+    if (pending) throw new Error("The current editor draft owner is unavailable. Existing recovery records were preserved.");
+    return undefined;
+  }
+  const snapshots = new Map<string, string>();
+  const first = new Set<string>();
+  const owned = () => current() && draftWindowOwnerId() === ownerId && workspaceViewRoot() === workspaceRoot
+    && !useAppStore.getState().pendingConversationSwitchId
+    && workspaceRequestOwner()?.session_id === requestOwner.session_id
+    && workspaceRequestOwner()?.conversation_id === requestOwner.conversation_id;
+  for (const [path, tab] of cachedEditorDrafts(workspace) ?? []) {
+    if (!owned()) return undefined;
+    if (receipts[path] || typeof tab.content !== "string" || typeof tab.original !== "string" || tab.content === tab.original && !tab.nativeDirty && !tab.encodingDirty) continue;
+    const snapshot = JSON.stringify(tab), fingerprint = await snapshotFingerprint(snapshot);
+    if (!owned()) return undefined;
+    const result = await reserveEditorDraftMigration(workspace, path, snapshot, crypto.randomUUID(), fingerprint, ownerId);
+    receipts[path] = result.receipt;
+    if (result.newlyReserved && owned()) first.add(path);
+  }
+  if (!owned()) return undefined;
+  const candidates = Object.values(receipts).map(receipt => {
+    snapshots.set(receipt.path, JSON.stringify(receipt.originalSnapshot));
+    return { path: receipt.path, legacyPath: receipt.path, attemptId: receipt.attemptId, fingerprint: receipt.fingerprint,
+      allowFirstApply: first.has(receipt.path), receiptState: receipt.state };
+  });
+  return candidates.length ? { admission: { ownerId, requestOwner, candidates } satisfies VSCodeDraftMigrationAdmission, snapshots, first, owned } : undefined;
+}
+
+async function commitSourceDraftEvents(events: VSCodeDraftMigrationEvent[] | undefined) {
+  const api = desktop()?.vscodeWorkbench, ownerId = draftWindowOwnerId();
+  if (!api || !events?.length) return;
+  for (const event of events) {
+    if (event.windowKey !== ownerId) continue;
+    const workspace = editorWorkspaceKey(event.workspaceRoot);
+    const before = (await readEditorDraftMigrationReceipts(workspace, ownerId))[event.legacyPath];
+    if (!before || before.attemptId !== event.attemptId || before.fingerprint !== event.fingerprint) continue;
+    const committed = await updateEditorDraftMigrationReceipt(workspace, event.legacyPath, event.attemptId, event.fingerprint, event.state, ownerId);
+    // A late owned observation can follow an already committed terminal ack.
+    // Read that actual receipt; never downgrade it or remove its old snapshot.
+    const ahead = !committed && event.state === "owned" && before.state !== "reserved" && before.state !== "owned";
+    if (committed || ahead) await api.ackMigrationEvents([event]);
+  }
+}
+
+async function applySourceDrafts(prepared: Awaited<ReturnType<typeof reserveSourceDrafts>>, scope: VSCodeDraftMigrationScope | undefined) {
+  const api = desktop()?.vscodeWorkbench;
+  if (!prepared || !scope || !api) return;
+  let activeScope = scope;
+  for (const candidate of scope.candidates) {
+    if (!candidate.allowFirstApply || !prepared.first.has(candidate.legacyPath) || !prepared.owned()) continue;
+    const snapshotJson = prepared.snapshots.get(candidate.legacyPath);
+    if (!snapshotJson) continue;
+    // The original writer can close or change a legacy row while the source
+    // starts. Flush that writer and compare its complete current snapshot at
+    // the last renderer boundary before delivering any old body.
+    await flushEditorDrafts();
+    if (!prepared.owned()) return;
+    const cached = cachedEditorDrafts(editorWorkspaceKey(scope.workspaceRoot))?.get(candidate.legacyPath);
+    const visibleTab = useAppStore.getState().editorTabs.find(tab => tab.path === candidate.legacyPath);
+    if (!cached || JSON.stringify(cached) !== snapshotJson || visibleTab && JSON.stringify(visibleTab) !== snapshotJson) {
+      prepared.first.delete(candidate.legacyPath);
+      const revoked = await api.updateMigrationScope({ workspaceRoot: scope.workspaceRoot, migration: {
+        ...prepared.admission, candidates: activeScope.candidates.map(item => ({ ...item, path: item.legacyPath,
+          allowFirstApply: item.allowFirstApply && prepared.first.has(item.legacyPath) })),
+      } });
+      if (!revoked.migrationScope) throw new Error("The original Code draft cancellation was not acknowledged.");
+      activeScope = revoked.migrationScope;
+      await commitSourceDraftEvents(revoked.migrationEvents);
+      continue;
+    }
+    // A failed IPC can already have consumed the main/source permission. This
+    // renderer must never grant it again when revoking another candidate.
+    prepared.first.delete(candidate.legacyPath);
+    await api.restoreLegacyDraft({ workspaceRoot: activeScope.workspaceRoot, epoch: activeScope.epoch, path: candidate.path,
+      attemptId: candidate.attemptId, fingerprint: candidate.fingerprint, snapshotJson,
+      ownerId: prepared.admission.ownerId, requestOwner: prepared.admission.requestOwner });
+    const state = await api.getState();
+    await commitSourceDraftEvents(state.migrationEvents);
+  }
+}
 
 /** Geometry and lifetime adapter for the original source workbench's native
  * WebContentsView. All IDE UI and services live in vendor/vscode; this renderer
@@ -25,6 +124,9 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true }: { works
   const [serverPid, setServerPid] = useState<number | null>(null);
   const requests = useAppStore(state => state.editorOpenRequests);
   const conversationId = useAppStore(state => state.conversationId);
+  const requestSessionId = useAppStore(() => workspaceRequestOwner()?.session_id ?? "");
+  const pendingConversationSwitchId = useAppStore(state => state.pendingConversationSwitchId);
+  const editorTabs = useAppStore(state => state.editorTabs);
   const opening = useRef(new Set<EditorOpenRequest>());
   const requestRoots = useRef(new WeakMap<EditorOpenRequest, string>());
   const ownerEpoch = useRef(0);
@@ -32,7 +134,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true }: { works
   const [queueRevision, setQueueRevision] = useState(0);
 
   useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  useLayoutEffect(() => { ownerEpoch.current += 1; }, [workspaceRoot, visible, conversationId, serverPid]);
+  useLayoutEffect(() => { ownerEpoch.current += 1; }, [workspaceRoot, visible, conversationId, requestSessionId, pendingConversationSwitchId, serverPid]);
   useLayoutEffect(() => {
     for (const request of requests) if (!requestRoots.current.has(request)) requestRoots.current.set(request, workspaceRoot);
   }, [requests, workspaceRoot]);
@@ -81,11 +183,8 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true }: { works
       setPresentation("starting");
       void (async () => {
         const state = await controls?.getState();
-        if (cancelled) return;
+        if (cancelled || useAppStore.getState().pendingConversationSwitchId) return;
         zoom = state && Number.isFinite(state.zoomFactor) && state.zoomFactor > 0 ? state.zoomFactor : 1;
-        // Preserve existing MiniCode recovery records through their original
-        // IndexedDB consumer before the source workbench takes over. The old
-        // records and in-memory tabs remain available for later migration.
         const owner = useAppStore.getState();
         if (owner.workingDirectory === workspaceRoot && owner.editorTabs.length) {
           persistEditorTabs(owner.editorTabs, workspaceRoot, owner);
@@ -93,13 +192,23 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true }: { works
         try { await flushEditorDrafts(); }
         catch { throw new Error(locale === "en-US" ? "Unable to preserve the current editor drafts." : "无法保全当前编辑器草稿。"); }
         if (cancelled) return;
-        const result = await api.show({ workspaceRoot, bounds: bounds() });
+        const prepared = await reserveSourceDrafts(workspaceRoot, () => !cancelled && useAppStore.getState().workingDirectory === workspaceRoot
+          && useAppStore.getState().conversationId === conversationId && !useAppStore.getState().pendingConversationSwitchId);
+        if (cancelled || workspaceRoot && useAppStore.getState().workingDirectory !== workspaceRoot || useAppStore.getState().conversationId !== conversationId
+          || useAppStore.getState().pendingConversationSwitchId
+          || (workspaceRequestOwner()?.session_id ?? "") !== requestSessionId) return;
+        // URL admission contains metadata only. Body delivery uses the existing
+        // main host -> web.factory -> original CommandsRegistry service path.
+        const result = await api.show({ workspaceRoot, bounds: bounds(), ...(prepared ? { migration: prepared.admission } : {}) });
         if (cancelled) return;
         setServerPid(result.serverPid);
         if (result.status !== "ready" || !result.visible) throw new Error(locale === "en-US" ? "The VS Code workbench did not become visible." : "VS Code 工作台未能显示。");
+        await applySourceDrafts(prepared, result.migrationScope);
+        if (cancelled) return;
         setPresentation("ready");
         timer = setInterval(() => {
-          void api.getState().then(current => {
+          void api.getState().then(async current => {
+            await commitSourceDraftEvents(current.migrationEvents);
             if (!cancelled && (current.status === "failed" || current.status === "closed")) {
               failed(new Error(locale === "en-US" ? "The VS Code workbench stopped." : "VS Code 工作台已停止。"));
             }
@@ -118,7 +227,23 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true }: { works
       // The main-process owner alone disposes them when its window closes.
       void api?.hide().catch(() => {});
     };
-  }, [workspaceRoot, visible, revision, retry, locale]);
+  }, [workspaceRoot, visible, revision, retry, locale, conversationId, requestSessionId, pendingConversationSwitchId]);
+
+  useEffect(() => {
+    const api = desktop()?.vscodeWorkbench;
+    if (!api || !visible || presentation !== "ready") return;
+    let cancelled = false;
+    void (async () => {
+      const prepared = await reserveSourceDrafts(workspaceRoot, () => !cancelled && useAppStore.getState().workingDirectory === workspaceRoot
+        && useAppStore.getState().conversationId === conversationId && !useAppStore.getState().pendingConversationSwitchId);
+      if (!prepared?.first.size || cancelled) return;
+      // New candidates enter the same retained source session. This transport
+      // does not touch the independently owned original open-file queue below.
+      const state = await api.updateMigrationScope({ workspaceRoot, migration: prepared.admission });
+      await applySourceDrafts(prepared, state.migrationScope);
+    })().catch(cause => { if (!cancelled) { setError(cause instanceof Error ? cause.message : String(cause)); setPresentation("failed"); } });
+    return () => { cancelled = true; };
+  }, [editorTabs, presentation, workspaceRoot, conversationId, visible, requestSessionId, pendingConversationSwitchId]);
 
   useEffect(() => {
     const api = desktop()?.vscodeWorkbench;

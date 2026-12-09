@@ -1,0 +1,31 @@
+{
+  "patchSHA256": "864e67d5247b0a4a478749e754db7cfaa1a698cc6efc4481dcee165b25b0ed63",
+  "sources": {
+    "src/vs/workbench/contrib/files/browser/minicodeLegacyDraftRecovery.ts": {
+      "originalSHA256": null,
+      "patchedSHA256": "829ff664ec8b82137e43bc9055fa2815cf24c42085873109d7a4de514c168dc7"
+    },
+    "src/vs/workbench/contrib/files/browser/files.contribution.ts": {
+      "originalSHA256": "dbe5191fc4c5e9d07d1cbe01c34a4a7518cc7f4c6e74857e6df3b789dff4b486",
+      "patchedSHA256": "5843ab62fa812f61e4b6a5f4b7c21faa647e8991485df4c3f4f60e5b71410fe4"
+    },
+    "src/vs/editor/browser/services/bulkEditService.ts": {
+      "originalSHA256": "19673c4a9f6d93058dfe908c268a1bf52c3eb0d794e0cbff0869ec4a50686ca4",
+      "patchedSHA256": "e31e7e02e21f7cfd90516c2b152c8ed6736af285f42436ef0b0d6998a4d5162e"
+    },
+    "src/vs/workbench/contrib/bulkEdit/browser/bulkEditService.ts": {
+      "originalSHA256": "e00cc7483a89a337466efb24c3a9efe4d8a800929dd1c8ed5180ebf9e4a51579",
+      "patchedSHA256": "879d3daaa52a5fa86e8c3c081cc9dce4c469876318b6346a73bd4f4828daed8d"
+    },
+    "src/vs/workbench/contrib/bulkEdit/browser/bulkTextEdits.ts": {
+      "originalSHA256": "66411054eae7e8f3b5f36e3f3a5f103d441287104db8ec76c3276dffdca6d988",
+      "patchedSHA256": "0c535d69b50d7078d6d52a8502887592eaee385c28a8a1d5f6d28c2a5c6459b7"
+    }
+  },
+  "emittedConsumers": [
+    "out/vs/workbench/contrib/files/browser/minicodeLegacyDraftRecovery.js",
+    "out/vs/workbench/contrib/files/browser/files.contribution.js",
+    "out/vs/workbench/contrib/bulkEdit/browser/bulkEditService.js",
+    "out/vs/workbench/contrib/bulkEdit/browser/bulkTextEdits.js"
+  ]
+}

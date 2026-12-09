@@ -3,6 +3,7 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const crypto = require("node:crypto");
 const { Buffer } = require("node:buffer");
 const { decodeText, guessEncoding } = require("./text-codec");
 const { pathToFileURL } = require("node:url");
@@ -2228,6 +2229,44 @@ function registerIpcHandlers() {
   // Browser / CDP
   // -----------------------------------------------------------------------
 
+  const sourceMigrationStates = new Set(["reserved", "owned", "saved", "reverted", "unregistered", "cancelled-before-apply"]);
+  function sourceMigrationOwnerCurrent(win, workspaceRoot, owner) {
+    const state = ctx.getWindowMenuState?.(win);
+    if (!state || !owner?.session_id || !owner.conversation_id || owner.environment_id || owner.path_uri
+      || state.newProjectEnabled === false
+      || state.sessionId !== owner.session_id || state.activeConversationId !== owner.conversation_id
+      || typeof state.workspaceRoot !== "string" || !state.workspaceRoot) return false;
+    try { return fs.realpathSync(assertTrustedPath(state.workspaceRoot, "Code workspace")) === workspaceRoot; }
+    catch { return false; }
+  }
+  function admitSourceMigration(win, migration, workspaceRoot) {
+    if (!migration || migration.ownerId !== getWindowRecord(win).windowOwnerId || !workspaceRoot
+      || !sourceMigrationOwnerCurrent(win, workspaceRoot, migration.requestOwner) || !Array.isArray(migration.candidates)) {
+      throw new Error("The Code draft migration task owner is no longer active.");
+    }
+    const paths = new Set();
+    const candidates = migration.candidates.map(candidate => {
+      if (!candidate || typeof candidate.path !== "string" || candidate.path !== candidate.legacyPath || !candidate.path.trim()
+        || typeof candidate.attemptId !== "string" || !candidate.attemptId || candidate.attemptId.length > 256
+        || candidate.attemptId.trim() !== candidate.attemptId || !/^[a-f0-9]{64}$/.test(candidate.fingerprint)
+        || typeof candidate.allowFirstApply !== "boolean" || !sourceMigrationStates.has(candidate.receiptState)
+        || candidate.allowFirstApply && candidate.receiptState !== "reserved") throw new TypeError("Invalid Code draft migration identity.");
+      const joined = path.isAbsolute(candidate.path) ? candidate.path : path.join(workspaceRoot, candidate.path);
+      const admitted = fs.realpathSync(assertTrustedPath(joined, "Code draft"));
+      assertTrustedPath(admitted, "Code draft");
+      const relative = path.relative(workspaceRoot, admitted);
+      if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)
+        || !fs.statSync(admitted).isFile() || paths.has(admitted)) throw new TypeError("Code draft must identify one file within its current workspace.");
+      paths.add(admitted);
+      // Preserve the immutable legacy path; only the source resource uses the
+      // main consumer's canonical file. No legacy snapshot is rewritten.
+      return { path: admitted, legacyPath: candidate.legacyPath, attemptId: candidate.attemptId, fingerprint: candidate.fingerprint,
+        allowFirstApply: candidate.allowFirstApply, receiptState: candidate.receiptState };
+    });
+    return { ownerId: migration.ownerId, requestOwner: { session_id: migration.requestOwner.session_id,
+      conversation_id: migration.requestOwner.conversation_id }, candidates };
+  }
+
   ipcMain.handle("minicode:vscodeWorkbench:show", withMainSender("minicode:vscodeWorkbench:show", async (event, payload = {}) => {
     const win = getWin(event);
     const record = getWindowRecord(win);
@@ -2248,7 +2287,51 @@ function registerIpcHandlers() {
     // Resolve symlinks before applying the existing workspace admission boundary.
     assertTrustedPath(workspaceRoot, "Code workspace");
     if (!fs.statSync(workspaceRoot).isDirectory()) throw new TypeError("Code workspace must be a directory.");
-    return ctx.vscodeWorkbenchHost.show(win, { workspaceRoot, bounds: payload.bounds, windowKey: record.windowOwnerId });
+    const migration = payload.migration ? admitSourceMigration(win, payload.migration, workspaceRoot) : undefined;
+    return ctx.vscodeWorkbenchHost.show(win, { workspaceRoot, bounds: payload.bounds, windowKey: record.windowOwnerId,
+      ...(migration ? { migration, admissionCurrent: () => sourceMigrationOwnerCurrent(win, workspaceRoot, migration.requestOwner) } : {}) });
+  }));
+  ipcMain.handle("minicode:vscodeWorkbench:updateMigrationScope", withMainSender("minicode:vscodeWorkbench:updateMigrationScope", async (event, payload = {}) => {
+    const win = getWin(event), host = ctx.vscodeWorkbenchHost;
+    if (getWindowRecord(win).remoteHostId || !host) throw new Error("The source Code draft consumer is unavailable for this host.");
+    if (typeof payload.workspaceRoot !== "string" || !path.isAbsolute(payload.workspaceRoot)) throw new TypeError("Code draft workspace must be absolute.");
+    const workspaceRoot = fs.realpathSync(assertTrustedPath(payload.workspaceRoot, "Code workspace"));
+    const migration = admitSourceMigration(win, payload.migration, workspaceRoot);
+    return host.updateMigrationScope(win, { workspaceRoot, migration,
+      admissionCurrent: () => sourceMigrationOwnerCurrent(win, workspaceRoot, migration.requestOwner) });
+  }));
+  ipcMain.handle("minicode:vscodeWorkbench:restoreLegacyDraft", withMainSender("minicode:vscodeWorkbench:restoreLegacyDraft", async (event, payload = {}) => {
+    const win = getWin(event), record = getWindowRecord(win), host = ctx.vscodeWorkbenchHost;
+    if (record.remoteHostId || !host) throw new Error("The source Code draft consumer is unavailable for this host.");
+    const scope = host.getState(win).migrationScope;
+    if (!scope || payload.ownerId !== record.windowOwnerId || payload.workspaceRoot !== scope.workspaceRoot || payload.epoch !== scope.epoch
+      || !sourceMigrationOwnerCurrent(win, scope.workspaceRoot, payload.requestOwner)
+      || scope.requestOwner.session_id !== payload.requestOwner.session_id || scope.requestOwner.conversation_id !== payload.requestOwner.conversation_id) {
+      throw new Error("The Code draft migration task owner is no longer active.");
+    }
+    const candidate = scope.candidates.find(item => item.path === payload.path && item.attemptId === payload.attemptId && item.fingerprint === payload.fingerprint);
+    if (!candidate || typeof payload.snapshotJson !== "string"
+      || crypto.createHash("sha256").update(payload.snapshotJson).digest("hex") !== candidate.fingerprint) throw new Error("The Code draft immutable snapshot changed.");
+    let snapshot;
+    try { snapshot = JSON.parse(payload.snapshotJson); } catch { throw new TypeError("Invalid Code draft snapshot."); }
+    if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot) || snapshot.path !== candidate.legacyPath
+      || typeof snapshot.content !== "string" || typeof snapshot.original !== "string"
+      || snapshot.workspaceOwner && !sourceMigrationOwnerCurrent(win, scope.workspaceRoot, snapshot.workspaceOwner)) {
+      throw new Error("The Code draft immutable owner changed.");
+    }
+    const joined = path.isAbsolute(snapshot.path) ? snapshot.path : path.join(scope.workspaceRoot, snapshot.path);
+    const admitted = fs.realpathSync(assertTrustedPath(joined, "Code draft"));
+    assertTrustedPath(admitted, "Code draft");
+    if (admitted !== candidate.path || !fs.statSync(admitted).isFile()) throw new Error("The Code draft canonical file changed.");
+    return host.restoreLegacyDraft(win, { workspaceRoot: scope.workspaceRoot, epoch: scope.epoch, path: admitted,
+      attemptId: candidate.attemptId, fingerprint: candidate.fingerprint, snapshotJson: payload.snapshotJson });
+  }));
+  ipcMain.handle("minicode:vscodeWorkbench:ackMigrationEvents", withMainSender("minicode:vscodeWorkbench:ackMigrationEvents", (event, events) => {
+    const win = getWin(event), host = ctx.vscodeWorkbenchHost, record = getWindowRecord(win);
+    if (record.remoteHostId || !host || !Array.isArray(events) || events.some(item => item?.windowKey !== record.windowOwnerId)) {
+      throw new Error("The Code draft event owner changed.");
+    }
+    return host.ackMigrationEvents(win, events);
   }));
   ipcMain.handle("minicode:vscodeWorkbench:openFile", withMainSender("minicode:vscodeWorkbench:openFile", async (event, payload = {}) => {
     const win = getWin(event);
@@ -2293,7 +2376,11 @@ function registerIpcHandlers() {
         if (bounds !== "chat" && bounds !== "workbench") throw new TypeError("Invalid Code input surface.");
         ctx.vscodeWorkbenchHost.setInputSurface(win, bounds);
       }
-      return ctx.vscodeWorkbenchHost.getState(win);
+      const state = ctx.vscodeWorkbenchHost.getState(win);
+      if (action === "getState" && ctx.vscodeWorkbenchHost.getMigrationState) {
+        return Promise.resolve(ctx.vscodeWorkbenchHost.getMigrationState(win)).then(migrationEvents => ({ ...state, migrationEvents }));
+      }
+      return state;
     }));
   }
 
@@ -2962,7 +3049,11 @@ function registerIpcHandlers() {
     ) {
       throw new TypeError("Native menu state requires capability fields, the current accelerator map and its recording state.");
     }
-    return setApplicationMenuState(getWin(event), state);
+    const win = getWin(event), result = setApplicationMenuState(win, state);
+    // Reuse the original main menu/task consumer. Invalidate the retained
+    // source epoch when its real session/conversation/workspace owner changes.
+    ctx.vscodeWorkbenchHost?.setMigrationOwner?.(win, state);
+    return result;
   }));
   ipcMain.handle("minicode:menu:execute", withMainSender("minicode:menu:execute", (event, action) => {
     if (typeof action !== "string") throw new TypeError("Native menu command must be an action id.");
