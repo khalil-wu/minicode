@@ -297,6 +297,7 @@ def clone_context_builder(builder: "ContextBuilder", *, copy_history: bool = Tru
     cloned.guardian_evidence = deepcopy(builder.guardian_evidence) if copy_history else builder.guardian_evidence
     cloned._withheld_media_timestamps = set()
     cloned._tool_execution_context = None
+    cloned._guardian_model_execution = None
     cloned._async_compaction = None
     cloned._async_compaction_execution = None
     cloned._git_status_authority = None
@@ -926,6 +927,7 @@ class ContextBuilder:
         from backend.agent.guardian.retained import GuardianEvidenceOwner
         self.guardian_evidence = GuardianEvidenceOwner()
         self._guardian_reviewer_compaction_hash: str | None = None
+        self._guardian_model_execution: Any = None
         self._pending_runtime_context_update = ""
         self._persistent_notes: list[dict[str, str]] = []
         self.prompted_mcp_dependencies: set[str] = set()
@@ -1088,6 +1090,7 @@ class ContextBuilder:
         """Retain model history while relinquishing the completed turn's owners."""
         self._request_usage_accepted = False
         self._tool_execution_context = None
+        self._guardian_model_execution = None
         self._llm_turn_context = None
         self._hook_manager = None
         self._skill_manager = None
@@ -1389,16 +1392,28 @@ class ContextBuilder:
             self._prepared_prompt_state = None
 
     def bind_guardian_model(self, snapshot: Any, *, restored: bool = False) -> None:
-        from backend.agent.guardian.config import review_model_for_execution
-
+        self._guardian_model_execution = snapshot
+        self._guardian_reviewer_compaction_hash = None
         self.guardian_evidence.configure_review_context(
             reuse_parent_compaction=snapshot.config.feature_flags.enabled("guardian_reuse_parent_compaction"))
-        self._guardian_reviewer_compaction_hash = review_model_for_execution(snapshot).compaction_hash
         if restored:
             from backend.agent.guardian.host import parent_window_transcript, restore_parent_compaction_from_window, restore_requires_parent_context
             from backend.agent.guardian.context import GuardianContextMode
 
             restore_parent_compaction_from_window(self.guardian_evidence, self)
+            checkpoint = self.guardian_evidence.parent_compaction
+            # session/mod.rs:2104-2117: ordinary replay does not resolve a
+            # reviewer. Only usable opaque state needs compatibility lookup.
+            if (snapshot.config.feature_flags.enabled("guardian_reuse_parent_compaction")
+                    and checkpoint is not None and checkpoint.is_usable):
+                from backend.agent.guardian.config import review_model_for_execution
+
+                try:
+                    self._guardian_reviewer_compaction_hash = review_model_for_execution(snapshot).compaction_hash
+                except Exception:
+                    # Source `.ok()` only degrades checkpoint compatibility;
+                    # real reviewer startup keeps its own error boundary.
+                    pass
             mode = (GuardianContextMode.INDEPENDENT if self.guardian_evidence.context_mode == GuardianContextMode.INDEPENDENT.value
                 else GuardianContextMode.for_checkpoint(self.guardian_evidence.parent_compaction, self._guardian_reviewer_compaction_hash))
             # ThreadOwned uses the model window at the actual review. An
@@ -6364,6 +6379,20 @@ class ContextBuilder:
             for window in reversed(native_compaction_windows(message))), None)
         checkpoint = next((item for item in reversed(window["output"])
             if item["type"] in {"compaction", "context_compaction"}), None) if window is not None else None
+        self._guardian_reviewer_compaction_hash = None
+        if checkpoint is not None and self.guardian_evidence.context_mode == "legacy":
+            # compact_remote_v2_installation.rs:316-332 resolves against the
+            # continuing turn, including settings accepted while compacting.
+            run_context = getattr(self._tool_execution_context, "run_context", None)
+            snapshot = (getattr(run_context, "model_execution", None)
+                if run_context is not None else self._guardian_model_execution)
+            if snapshot is not None:
+                from backend.agent.guardian.config import review_model_for_execution
+
+                try:
+                    self._guardian_reviewer_compaction_hash = review_model_for_execution(snapshot).compaction_hash
+                except Exception:
+                    pass
         self.guardian_evidence.capture_parent_compaction(checkpoint,
             origin=window["origin"] if window is not None else "",
             model_hash=window.get("compaction_model_hash") if window is not None else None,
@@ -6788,6 +6817,7 @@ class ContextBuilder:
         self._git_status_authority = None
         self._tool_execution_context = None
         self._guardian_reviewer_compaction_hash = None
+        self._guardian_model_execution = None
         self._invoked_skill_payloads.clear()
         self._context_window_state = ContextWindowState()
         self._context_window_source_config = None

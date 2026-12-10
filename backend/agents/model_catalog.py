@@ -99,14 +99,23 @@ def capture_spawn_model_catalog(execution, options) -> SpawnModelCatalog | None:
     if execution is None or not options["enabled"]:
         return None
     version = options["version"]
-    if execution.model_runtime is not None:
-        models = execution.model_runtime.get_models(execution.provider)
-    else:
-        from backend.llm.provider_contracts import ModelDefinition
+    from backend.llm.provider_contracts import ModelDefinition
 
+    captured = getattr(execution, "available_model_definitions", None)
+    if captured is not None:
+        models = tuple(captured)
+    else:
         models = tuple(execution.model_info if execution.model_info is not None and model == execution.model_info.id
             else ModelDefinition(provider=execution.provider, id=model, name=model, api="", base_url="")
             for model in execution.available_models)
+        # Legacy/manual snapshots created before the TurnContext capture
+        # boundary may not carry definitions. Preserve their test and plugin
+        # behavior while avoiding reads from retired generations.
+        runtime = execution.model_runtime
+        if not models and runtime is not None and getattr(runtime, "active", True):
+            get_models = getattr(runtime, "get_models", None)
+            if callable(get_models):
+                models = tuple(get_models(execution.provider))
     choices = []
     for model in islice(eligible_spawn_models(models, version), MAX_SPAWN_MODEL_CHOICES):
         metadata = source_model_request_capabilities(model.id, model)

@@ -3585,9 +3585,29 @@ async def run_thread_turn(
     owned_model_runtime: ModelRuntime | None = None
     owned_llm_adapter: Any | None = None
     extra_owned_adapters: list[Any] = []
+    captured_default_factory_started = False
     llm_lease_count = 1
     llm_resources_released = False
     run_context: Any | None = None
+
+    async def _close_extra_owned_adapters() -> None:
+        async def _close_registered_adapters() -> None:
+            for extra_adapter in list(extra_owned_adapters):
+                close_extra = getattr(extra_adapter, "aclose", None)
+                if callable(close_extra):
+                    try:
+                        await close_extra()
+                    except Exception:
+                        pass
+            extra_owned_adapters.clear()
+
+        activation_state = run_context.model_activation if run_context is not None else None
+        if captured_default_factory_started and activation_state is not None:
+            # Only turns with this captured default worker need the barrier.
+            # Release it before aclose, which may call back into settings.
+            async with activation_state.updates:
+                pass
+        await _close_registered_adapters()
 
     def _release_turn_llm_resources_sync(*, schedule_close: bool = True) -> Any | None:
         nonlocal llm_lease_count, llm_resources_released
@@ -5260,6 +5280,7 @@ async def run_thread_turn(
 
         async def _apply_pending_turn_settings() -> None:
             nonlocal config, llm_adapter, model_execution, effective_summary, effective_service_tier, effective_reviewer
+            nonlocal captured_default_factory_started
             from backend.agent.model_activation import ModelActivationTargetUnavailable
 
             async with active_turn.turn_settings_lock:
@@ -5275,6 +5296,8 @@ async def run_thread_turn(
             if state is None or state.turn_id != active_turn.turn_id:
                 raise ModelActivationTargetUnavailable()
             async with state.updates:
+                if active_turn.finalizing or active_turn.cancel_event.is_set():
+                    raise ModelActivationTargetUnavailable()
                 ticket = state.capture()
                 target_task = active_turn.task
                 requires_model_switching = (
@@ -5324,10 +5347,32 @@ async def run_thread_turn(
                     next_reviewer = "auto_review" if rev == "guardian_subagent" else rev
 
                 next_adapter = current_exec.llm if current_exec is not None else llm_adapter
-                if model_changed or pol_patch:
+                captured_spec = (
+                    getattr(current_exec.llm, "provider_adapter_spec", None)
+                    if "reasoning_effort" in llm_patch and not model_changed
+                    and current_exec is not None and not callable(service.llm_factory)
+                    else None
+                )
+                if captured_spec is not None and (
+                    captured_spec.model is None or captured_spec.model is not current_exec.model_info
+                ):
+                    captured_spec = None
+                if model_changed or pol_patch or captured_spec is not None:
                     candidate = service.llm_factory(current_cfg) if callable(service.llm_factory) else None
                     if candidate is None:
-                        if turn_model_runtime is not None and turn_model_runtime.get_model(current_cfg.llm.provider, current_cfg.llm.model) is not None:
+                        if captured_spec is not None:
+                            captured_default_factory_started = True
+                            candidate = await to_thread_cancel_safe(
+                                create_session_llm,
+                                current_cfg,
+                                provider_override=current_exec.provider,
+                                model_override=current_exec.model,
+                                model_runtime=current_exec.model_runtime,
+                                captured_adapter_spec=replace(captured_spec, reasoning_effort=current_cfg.llm.reasoning_effort),
+                                captured_model_costs=getattr(current_exec.llm, "_request_model_costs", {}),
+                                captured_adapter_owner=extra_owned_adapters.append,
+                            )
+                        elif turn_model_runtime is not None and turn_model_runtime.get_model(current_cfg.llm.provider, current_cfg.llm.model) is not None:
                             candidate = await to_thread_cancel_safe(
                                 create_session_llm,
                                 current_cfg,
@@ -5337,7 +5382,8 @@ async def run_thread_turn(
                             )
                         else:
                             candidate = await to_thread_cancel_safe(create_session_llm, current_cfg)
-                        extra_owned_adapters.append(candidate)
+                        if captured_spec is None:
+                            extra_owned_adapters.append(candidate)
                     next_adapter = candidate
 
                 apply_pol = getattr(next_adapter, "apply_model_request_policy", None)
@@ -5346,14 +5392,10 @@ async def run_thread_turn(
                         apply_pol(current_cfg.model_request_policy)
                     except Exception:
                         pass
-                if "effort" in llm_patch:
+                if captured_spec is not None:
                     from backend.llm.model_selection import apply_model_thinking_level
 
-                    definition = (
-                        turn_model_runtime.get_model(current_cfg.llm.provider, current_cfg.llm.model)
-                        if turn_model_runtime is not None
-                        else None
-                    )
+                    definition = current_exec.model_info
                     try:
                         apply_model_thinking_level(next_adapter, definition, current_cfg.llm.reasoning_effort)
                     except Exception:
@@ -7334,14 +7376,7 @@ async def run_thread_turn(
                             await sdk_session.aclose()
                     except Exception:
                         pass
-                for extra_adapter in list(extra_owned_adapters):
-                    close_extra = getattr(extra_adapter, "aclose", None)
-                    if callable(close_extra):
-                        try:
-                            await close_extra()
-                        except Exception:
-                            pass
-                extra_owned_adapters.clear()
+                await _close_extra_owned_adapters()
                 if artifact_store is not None:
                     try:
                         artifact_store.shutdown()
@@ -7440,14 +7475,7 @@ async def run_thread_turn(
                         await sdk_session.aclose()
                 except Exception:
                     pass
-            for extra_adapter in list(extra_owned_adapters):
-                close_extra = getattr(extra_adapter, "aclose", None)
-                if callable(close_extra):
-                    try:
-                        await close_extra()
-                    except Exception:
-                        pass
-            extra_owned_adapters.clear()
+            await _close_extra_owned_adapters()
             if (
                 run_context is not None
                 and run_context.environment_thread_runtime is not None

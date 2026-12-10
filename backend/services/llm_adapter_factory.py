@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from copy import deepcopy
 from typing import TYPE_CHECKING
@@ -234,6 +234,9 @@ def build_provider_adapter(
     model_runtime: "ModelRuntime | None" = None,
     settings_snapshot: dict | None = None,
     network_policy=None,
+    captured_adapter_spec: "ProviderAdapterSpec | None" = None,
+    captured_model_costs: Mapping | None = None,
+    captured_adapter_owner: Callable[[LLMAdapter], None] | None = None,
 ) -> LLMAdapter:
     """Construct one provider adapter, or fail explicitly."""
     requested_provider = (provider or "").strip() or get_llm_provider(settings_snapshot)
@@ -242,41 +245,54 @@ def build_provider_adapter(
     # ModelRuntime must receive the exact id registered by the extension.
     normalized = (
         requested_provider
-        if model_runtime is not None
+        if model_runtime is not None or captured_adapter_spec is not None
         else requested_provider.lower()
     )
 
-    if model_runtime is not None:
-        from backend.llm.oss_providers import DEFAULT_OSS_MODEL, OSS_PROVIDER_IDS
+    if model_runtime is not None or captured_adapter_spec is not None:
+        if captured_adapter_spec is not None:
+            # Same-model settings retain the issuing step's provider contract.
+            spec = captured_adapter_spec
+            model_id = str(model_override or spec.model_id).strip()
+            if spec.provider_id != normalized or spec.model_id != model_id:
+                raise ValueError("Captured provider contract does not match the selected model")
+        else:
+            from backend.llm.oss_providers import DEFAULT_OSS_MODEL, OSS_PROVIDER_IDS
 
-        models = model_runtime.get_models(normalized)
-        model_id = str(model_override or "").strip()
-        base_providers = getattr(model_runtime, "_base_providers", None)
-        base_provider_def = (
-            base_providers.get(normalized) if isinstance(base_providers, Mapping) else None
-        )
-        dynamic_models_allowed = bool(
-            isinstance(base_provider_def, Mapping) and base_provider_def.get("dynamic_models_allowed")
-        )
-        if not model_id and normalized.lower() in OSS_PROVIDER_IDS:
-            model_id = models[0].id if models else DEFAULT_OSS_MODEL
-        if not model_id:
-            raise ValueError(
-                f"Selected provider '{normalized}' requires an explicit model selection"
+            models = model_runtime.get_models(normalized)
+            model_id = str(model_override or "").strip()
+            base_providers = getattr(model_runtime, "_base_providers", None)
+            base_provider_def = (
+                base_providers.get(normalized) if isinstance(base_providers, Mapping) else None
             )
-        if not models and not dynamic_models_allowed:
-            raise ValueError(f"Selected provider '{normalized}' has no model configuration")
-        spec = model_runtime.resolve_adapter_spec(normalized, model_id)
+            dynamic_models_allowed = bool(
+                isinstance(base_provider_def, Mapping) and base_provider_def.get("dynamic_models_allowed")
+            )
+            if not model_id and normalized.lower() in OSS_PROVIDER_IDS:
+                model_id = models[0].id if models else DEFAULT_OSS_MODEL
+            if not model_id:
+                raise ValueError(
+                    f"Selected provider '{normalized}' requires an explicit model selection"
+                )
+            if not models and not dynamic_models_allowed:
+                raise ValueError(f"Selected provider '{normalized}' has no model configuration")
+            spec = model_runtime.resolve_adapter_spec(normalized, model_id)
         adapter = _build_registered_provider_adapter(spec, network_policy=network_policy)
+        if captured_adapter_spec is not None and captured_adapter_owner is not None:
+            # Register before cost/policy binding or the worker can settle.
+            captured_adapter_owner(adapter)
         adapter.provider_adapter_spec = spec
         adapter._model_runtime = model_runtime
-        cost_models = [spec.model]
-        if spec.small_fast_model and spec.small_fast_model != model_id:
-            cost_models.append(model_runtime.get_model(normalized, spec.small_fast_model))
-        adapter._request_model_costs = {
-            model.id: deepcopy(dict(model.cost))
-            for model in cost_models if model is not None and model.cost
-        }
+        if captured_adapter_spec is not None:
+            adapter._request_model_costs = deepcopy(dict(captured_model_costs or {}))
+        else:
+            cost_models = [spec.model]
+            if spec.small_fast_model and spec.small_fast_model != model_id:
+                cost_models.append(model_runtime.get_model(normalized, spec.small_fast_model))
+            adapter._request_model_costs = {
+                model.id: deepcopy(dict(model.cost))
+                for model in cost_models if model is not None and model.cost
+            }
         return adapter
 
     if normalized == "gcp":
@@ -704,9 +720,23 @@ def create_session_llm(
     *,
     provider_override: str | None = None,
     model_runtime: "ModelRuntime | None" = None,
+    captured_adapter_spec: "ProviderAdapterSpec | None" = None,
+    captured_model_costs: Mapping | None = None,
+    captured_adapter_owner: Callable[[LLMAdapter], None] | None = None,
 ) -> LLMAdapter:
     """Create the one explicitly selected provider transport for this session."""
     requested_provider = str(provider_override or config.llm.provider).strip()
+    if captured_adapter_spec is not None:
+        adapter = build_provider_adapter(
+            requested_provider,
+            model_override=str(model_override or config.llm.model),
+            model_runtime=model_runtime,
+            captured_adapter_spec=captured_adapter_spec,
+            captured_model_costs=captured_model_costs,
+            captured_adapter_owner=captured_adapter_owner,
+            **({"network_policy": config.application_network_policy} if config.application_network_policy.managed else {}),
+        )
+        return _bind_config_model_request_policy(adapter, config, str(model_override or config.llm.model))
     primary_provider = (
         requested_provider
         if model_runtime is not None
