@@ -12260,7 +12260,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             )
             environments_override = validate_and_normalize_environments(params.get("environments"))
             runtime_ws_roots_override = validate_and_normalize_runtime_workspace_roots(params.get("runtimeWorkspaceRoots"))
-            validated_fields = validate_turn_settings_fields(params)
+            validate_turn_settings_fields(params)
             model_updates = resolve_model_override_params(params)
             mode, approval_policy, sandbox_mode = resolve_thread_policy(params, existing_record=record)
             sandbox_policy = resolve_thread_sandbox_policy(params, existing_record=record)
@@ -12387,12 +12387,6 @@ class AppServerService(AppServerExtendedHandlersMixin):
             updated.execution_cwd = str(candidate_cwd)
 
         saved = await to_thread_cancel_safe(self.repository.save_conversation, updated)
-        # Propagate live settings changes into any active turn on this thread
-        # (including turns registered via _THREAD_COORDINATOR).
-        if validated_fields:
-            for active in self._all_active_turns_for(tid):
-                if not active.finalizing and not active.cancel_event.is_set():
-                    active.pending_settings_updates.append(dict(validated_fields))
         effective_cwd = Path(saved.execution_cwd or saved.workspace_root or self.default_workspace)
         cfg = await to_thread_cancel_safe(load_config, cwd=effective_cwd, resolve_credentials=False)
         # Mirror codex-rs/core/src/session/mod.rs:2217-2224:

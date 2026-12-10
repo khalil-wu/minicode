@@ -909,32 +909,6 @@ class AppServerExtendedHandlersMixin:
                 except Exception as exc:
                     raise JsonRpcError(INVALID_REQUEST, f"Failed to apply turn settings update: {exc}") from exc
 
-            def _persist_applied() -> None:
-                model_patch: dict[str, Any] = {}
-                if "model" in validated:
-                    model_patch["model"] = validated["model"]
-                if "effort" in validated:
-                    model_patch["reasoning_effort"] = validated["effort"]
-                if model_patch:
-                    existing = self.repository.get_conversation(tid)
-                    merged_sel = {**dict(getattr(existing, "model_selection", {}) or {}), **model_patch}
-                    self.repository.update_thread_overrides(tid, model_selection=merged_sel)
-                existing_rec = self.repository.get_conversation(tid)
-                snap = getattr(existing_rec, "context_snapshot", None) if existing_rec is not None else None
-                app_settings = (
-                    copy.deepcopy(dict(snap.get("app_server_settings") or {}))
-                    if isinstance(snap, Mapping) and isinstance(snap.get("app_server_settings"), Mapping)
-                    else {}
-                )
-                if "summary" in validated:
-                    app_settings["summary"] = validated["summary"]
-                if validated.get("has_service_tier"):
-                    app_settings["service_tier"] = validated["service_tier"]
-                if "approvals_reviewer" in validated:
-                    app_settings["approvals_reviewer"] = validated["approvals_reviewer"]
-                self.repository.patch_context_snapshot(tid, {"app_server_settings": app_settings})
-
-            await to_thread_cancel_safe(_persist_applied)
 
         return {"status": "applied"}
 
