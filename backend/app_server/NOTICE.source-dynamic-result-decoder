@@ -77,3 +77,18 @@ output/takeover-20261209/chain-audit/audio-public-provider-owner-source-review-0
 scoped WAV runtime evidence is in audio-public-wav-owner-runtime-fix-01/.
 All-audio MIME/size parity, playback, artifact selection, production Dynamic
 peer acceptance and signed whole-binary-to-source build mapping remain OPEN.
+
+The scoped declared-model audio request projection adapts the original ordered
+InputAudio replacement in core/src/context_manager/normalize.rs:394-433 and
+context/unsupported_media.rs:21-25, using the exact audio.unsupported text and
+Message harness attribution from context-fragments and protocol item_metadata.
+Its source tag and commit are the official rust-v0.174.0-alpha.17 and
+097a2c3a077df104c771fd85e4707ed8030b0579, licensed under Apache-2.0.
+Exact complete source blobs, fixed URLs, LICENSE and NOTICE are retained in
+output/takeover-20261209/chain-audit/
+provider-declared-audio-compatibility-candidate-source-review-01/source/.
+Only existing Responses request projection uses the explicit input_modalities
+setting for its owning model; a different side-call model remains unknown.
+Unknown declarations, other provider protocols, source MCP admission
+before this request boundary, whole-message annotation normalization and
+complete restored ContextBuilder acceptance remain independently OPEN.

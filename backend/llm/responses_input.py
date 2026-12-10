@@ -127,6 +127,57 @@ def prepare_output_image_items(items: list[dict[str, Any]]) -> list[dict[str, An
     return [prepare_output_image_item(item) for item in items]
 
 
+
+UNSUPPORTED_AUDIO_INPUT_PLACEHOLDER = (
+    "audio content omitted because you do not support audio input"
+)
+
+
+def strip_audio_when_unsupported(
+    items: list[dict[str, Any]], *, input_modalities: tuple[str, ...]
+) -> list[dict[str, Any]]:
+    """Project declared unsupported audio per Source context_manager/normalize.rs.
+
+    Unknown local declarations stay unknown. Only affected request items are
+    copied; canonical history and ordinary strings retain their original body.
+    """
+    if not input_modalities or "audio" in input_modalities:
+        return items
+    projected: list[dict[str, Any]] = []
+    for item in items:
+        item_type = item.get("type")
+        key = "content" if item_type == "message" else "output" if item_type in {
+            "function_call_output", "custom_tool_call_output"
+        } else None
+        parts = item.get(key) if key is not None else None
+        audio_positions = [index for index, part in enumerate(parts)
+            if isinstance(part, dict) and part.get("type") == "input_audio"] if isinstance(parts, list) else []
+        if not audio_positions:
+            projected.append(item)
+            continue
+        content = deepcopy(parts)
+        for index in audio_positions:
+            content[index] = {"type": "input_text", "text": UNSUPPORTED_AUDIO_INPUT_PLACEHOLDER}
+        updated = {**item, key: content}
+        if item_type == "message":
+            # Source replaces AnnotatedContent, including kind and harness provenance.
+            raw_metadata = item.get("internal_chat_message_metadata_passthrough")
+            metadata = deepcopy(raw_metadata) if isinstance(raw_metadata, dict) else {}
+            old_kinds = metadata.get("content_item_kinds") or []
+            old_sources = metadata.get("content_item_metadata") or []
+            kinds = [old_kinds[index] if index < len(old_kinds) else "unknown"
+                for index in range(len(parts))]
+            sources = [old_sources[index] if index < len(old_sources) else
+                {"provenance": {"type": "unknown"}} for index in range(len(parts))]
+            for index in audio_positions:
+                kinds[index] = "audio.unsupported"
+                sources[index] = {"provenance": {"type": "harness", "hook": False}}
+            metadata["content_item_kinds"] = kinds
+            metadata["content_item_metadata"] = sources
+            updated["internal_chat_message_metadata_passthrough"] = metadata
+        projected.append(updated)
+    return projected
+
 def agent_message_response_item(*, author: str, recipient: str, content: str = "",
     encrypted_content: str | None = None, trigger_turn: bool,
     message_type: Literal["MESSAGE", "NEW_TASK", "FINAL_ANSWER"] | None = None) -> dict[str, Any]:

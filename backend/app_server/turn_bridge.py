@@ -4190,6 +4190,13 @@ async def run_thread_turn(
                 llm_updates["provider"] = selected_provider
             if selected_effort:
                 llm_updates["reasoning_effort"] = selected_effort
+            # Codex turn_context.rs::with_model resolves the selected ModelInfo.
+            # The existing catalog/factory owns any replacement declaration.
+            if (
+                (selected_model and selected_model != config.llm.model)
+                or (selected_provider and selected_provider != config.llm.provider)
+            ):
+                llm_updates["input_modalities"] = ()
             config = replace(config, llm=replace(config.llm, **llm_updates))
 
         effective_summary = (
@@ -5270,6 +5277,7 @@ async def run_thread_turn(
             model_changed = False
             if "model" in merged_update and merged_update["model"] and merged_update["model"] != current_cfg.llm.model:
                 llm_patch["model"] = str(merged_update["model"])
+                llm_patch["input_modalities"] = ()
                 model_changed = True
             if "effort" in merged_update and merged_update["effort"]:
                 llm_patch["reasoning_effort"] = str(merged_update["effort"])

@@ -48,6 +48,7 @@ from backend.llm.responses_input import (
     admitted_response_items,
     prepare_content_item_kinds,
     prepare_third_party_response_items,
+    strip_audio_when_unsupported,
 )
 from backend.llm.native_compaction import (
     NATIVE_COMPACTION_TYPE, native_compaction_windows,
@@ -6289,7 +6290,6 @@ class OpenAIAdapter(LLMAdapter):
     ) -> str:
         """Collect one standalone Responses stream through response.completed."""
         instructions, input_messages = _split_responses_instructions(messages)
-        api_input = self._build_responses_input(input_messages)
 
         side_options = context.options if context is not None else None
         explicit_side_model = str(side_options.model_override or "").strip() if side_options is not None else ""
@@ -6304,6 +6304,7 @@ class OpenAIAdapter(LLMAdapter):
         )
         if not explicit_side_model and self._settings.provider == "gcp" and side_options is not None and side_options.operation == "memory_phase1_extraction":
             model = "gpt-6-luna"
+        api_input = self._build_responses_input(input_messages, model=model)
         client_metadata = _responses_side_client_metadata(side_options,
             include_internal=_responses_include_internal_metadata(self._settings, self._responses_url()))
         prompt_cache_enabled = side_options is None or side_options.enable_prompt_cache
@@ -6565,10 +6566,27 @@ class OpenAIAdapter(LLMAdapter):
         return text
 
     def _build_responses_input(
-        self, messages: list[LLMMessage]
+        self, messages: list[LLMMessage], *, model: str | None = None
     ) -> list[dict[str, Any]]:
         """将 LLMMessage 列表转换为 Responses API 的 input 格式。"""
         self.validate_context(messages)
+        wire_model = self._settings.model if model is None else model
+        input_modalities = self._settings.input_modalities if wire_model == self._settings.model else ()
+        if input_modalities and "audio" not in input_modalities:
+            request_messages: list[LLMMessage] = []
+            for msg in messages:
+                updates: dict[str, Any] = {}
+                for name in ("native_tool_output", "code_mode_output", "mcp_output", "history_notes_output"):
+                    output = getattr(msg, name)
+                    if isinstance(output, list) and any(
+                        isinstance(part, dict) and part.get("type") == "input_audio" for part in output
+                    ):
+                        updates[name] = strip_audio_when_unsupported(
+                            [{"type": "function_call_output", "output": output}],
+                            input_modalities=input_modalities,
+                        )[0]["output"]
+                request_messages.append(replace(msg, **updates) if updates else msg)
+            messages = request_messages
         result: list[dict[str, Any]] = []
         custom_call_ids: set[str] = set()
         deferred_tool_notes: list[dict[str, Any]] = []
@@ -6716,6 +6734,7 @@ class OpenAIAdapter(LLMAdapter):
             result.extend(deferred_tool_notes)
         from backend.llm.audio_preparation import prepare_response_items
 
+        result = strip_audio_when_unsupported(result, input_modalities=input_modalities)
         result = prepare_response_items(result)
         return prepare_content_item_kinds(result, enabled=self._content_item_kinds_enabled)
 
