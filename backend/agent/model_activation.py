@@ -192,9 +192,9 @@ def _full_disk_write(tool_context) -> bool:
     )
 
 
-def validate_model_activation(*, admitted, current, destination, admitted_permission, current_permission, live_config, tool_context):
+def validate_model_activation(*, admitted, current, destination, admitted_permission, current_permission, live_config, tool_context, requires_model_switching=True, approvals_reviewer=None):
     """The exact legacy-turn restrictions retained by Source step_activation."""
-    if not admitted.config.feature_flags.enabled("step_model_switching"):
+    if requires_model_switching and not admitted.config.feature_flags.enabled("step_model_switching"):
         raise ModelActivationRejected("turn settings updates require the step_model_switching feature")
     requirements = _requirements(live_config)
     try:
@@ -203,7 +203,7 @@ def validate_model_activation(*, admitted, current, destination, admitted_permis
         raise ModelActivationRejected(str(exc)) from exc
     live_settings = _settings(live_config)
     dest_settings = _settings(destination.config)
-    reviewer = (
+    reviewer = approvals_reviewer if approvals_reviewer is not None else (
         live_settings.get("approvals_reviewer")
         or dest_settings.get("approvals_reviewer")
         or _settings(current.config).get("approvals_reviewer", "user")
@@ -222,6 +222,10 @@ def validate_model_activation(*, admitted, current, destination, admitted_permis
         or not admitted.config.feature_flags.enabled("guardian_approval")
     ):
         raise ModelActivationRejected(f"Automatic approval review is required for model {destination.model}")
+    # Source step_activation.rs:390-397 gates legacy model equivalence separately
+    # from the managed reviewer/model authorization checks above.
+    if not requires_model_switching:
+        return
     if current_permission.approval_policy_value() != admitted_permission.approval_policy_value():
         raise ModelActivationRejected("the destination changes the admitted approval policy")
     if required != requirements.auto_review_required_for_model(current.model) or required != _requirements(admitted.config).auto_review_required_for_model(admitted.model):
@@ -289,7 +293,7 @@ class ModelActivationState:
         ):
             raise ModelActivationTargetUnavailable()
 
-    def commit(self, ticket, destination, *, live_config, is_current):
+    def commit(self, ticket, destination, *, live_config, is_current, requires_model_switching=True, approvals_reviewer=None):
         self.require_current()
         if ticket.state is not self or not is_current():
             raise ModelActivationTargetUnavailable()
@@ -298,7 +302,8 @@ class ModelActivationState:
         tool_context = self.owner.context_builder._tool_execution_context
         permission = self.owner.permission_context_provider() if self.owner.permission_context_provider is not None else tool_context.permission
         validate_model_activation(admitted=self.admitted, current=ticket.current, destination=destination,
-            admitted_permission=self.admitted_permission, current_permission=permission, live_config=live_config, tool_context=tool_context)
+            admitted_permission=self.admitted_permission, current_permission=permission, live_config=live_config, tool_context=tool_context,
+            requires_model_switching=requires_model_switching, approvals_reviewer=approvals_reviewer)
         # No await separates the final task/requirements checks and actual
         # publication. Turn settings never overwrite thread defaults.
         self.owner.model_execution = destination

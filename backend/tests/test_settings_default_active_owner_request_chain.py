@@ -25,7 +25,7 @@ from backend.tests.test_app_server_prompt_and_shell_lifecycle import _RpcHarness
 
 
 MODEL_A = "gpt-5.5"
-MODEL_B = "gpt-6.2-sol"
+MODEL_B = "gpt-5.6-sol"
 PROVIDER = "owner-custom"
 DECLARATION = ["text", "image"]
 STEER = "Continue this same active turn after the settings operation"
@@ -102,7 +102,7 @@ async def test_actual_settings_keep_future_defaults_and_active_steps_independent
                     "provider": "custom", "model": MODEL_A, "base_url": receiver.url,
                     "wire_api": "responses", "auth_header": False, "proxy_mode": "direct",
                     "responses_websocket": False, "available_models": [MODEL_A, MODEL_B],
-                    "model_metadata": {model: {"input_modalities": DECLARATION} for model in [MODEL_A, MODEL_B]},
+                    "model_metadata": {model: {"input_modalities": DECLARATION, "comp_hash": "2911"} for model in [MODEL_A, MODEL_B]},
                 }}},
             }))
             settings_hash = hashlib.sha256(settings_path.read_bytes()).hexdigest()

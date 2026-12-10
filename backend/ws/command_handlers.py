@@ -247,10 +247,6 @@ class SessionCommandHandlersMixin:
         owner = self.run_manager.context_for(conversation_id)
         state = owner.model_activation if owner is not None else None
         if original_task is None or state is None or state.turn_id != turn_id:
-            if normalized_tier is not None:
-                normalized_tier = self._validate_service_tier(normalized_tier,
-                    conversation_id=conversation_id, model=model)
-                self._apply_persisted_service_tier(conversation_id, normalized_tier)
             return False
         async with state.updates:
             try:
@@ -302,14 +298,8 @@ class SessionCommandHandlersMixin:
                     self.run_manager.running_task_for(conversation_id) is original_task
                     and self.run_manager.context_for(conversation_id) is owner)
                 _lease_session_llm_for_task(self, adapter, state.task)
-                if normalized_tier is not None:
-                    self._apply_persisted_service_tier(conversation_id, normalized_tier)
                 return True
             except ModelActivationTargetUnavailable:
-                if normalized_tier is not None:
-                    normalized_tier = self._validate_service_tier(normalized_tier,
-                        conversation_id=conversation_id, model=model)
-                    self._apply_persisted_service_tier(conversation_id, normalized_tier)
                 return False
 
     def _validate_service_tier(self, normalized_tier: str, *, conversation_id: str | None = None,

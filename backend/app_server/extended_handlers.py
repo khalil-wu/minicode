@@ -872,6 +872,7 @@ class AppServerExtendedHandlersMixin:
         """Update in-flight turn model, effort, summary, serviceTier, and approvalsReviewer (Codex turn_processor.rs:252-293)."""
         from backend.app_server.service import _THREAD_COORDINATOR
         from backend.app_server.turn_bridge import validate_turn_settings_fields
+        from backend.agent.model_activation import ModelActivationTargetUnavailable
 
         tid = await self._require_existing_thread(params)
         turn_id = _non_empty_str(params.get("turnId"), "turnId")
@@ -880,6 +881,28 @@ class AppServerExtendedHandlersMixin:
             validated = validate_turn_settings_fields(params)
         except ValueError as exc:
             raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+
+        # Source step_activation.rs:239-252: session feature admission precedes
+        # the outcome for the specifically named active task. Use the existing
+        # thread's captured admission config while it owns an active query.
+        requires_model_switching = (
+            any(key in validated for key in ("model", "effort", "summary"))
+            or validated.get("has_service_tier", False)
+            or validated.get("has_service_tier_for_turn", False)
+            or not ("approvals_reviewer" in validated or params.get("environments") is not None)
+        )
+        feature_config = next((
+            state.admitted.config
+            for running in _THREAD_COORDINATOR.active_turns_for(self._store_id(), tid)
+            if (rc := getattr(running, "run_context", None)) is not None
+            and (state := getattr(rc, "model_activation", None)) is not None
+        ), None)
+        if feature_config is None:
+            record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+            feature_cwd = Path(record.execution_cwd or record.workspace_root or self.default_workspace)
+            feature_config = await to_thread_cancel_safe(load_config, cwd=feature_cwd, resolve_credentials=False)
+        if requires_model_switching and not feature_config.feature_flags.enabled("step_model_switching"):
+            raise JsonRpcError(INVALID_REQUEST, "turn settings updates require the step_model_switching feature")
 
         active = self._active_turns.get((tid, turn_id))
         if active is None:
@@ -899,16 +922,17 @@ class AppServerExtendedHandlersMixin:
         ):
             return {"status": "targetUnavailable"}
 
-        if validated:
+        if validated or requires_model_switching:
             active.pending_settings_updates.append(dict(validated))
             rc = getattr(active, "run_context", None)
             apply_fn = getattr(rc, "apply_pending_turn_settings", None) if rc is not None else None
             if callable(apply_fn):
                 try:
                     await apply_fn()
+                except ModelActivationTargetUnavailable:
+                    return {"status": "targetUnavailable"}
                 except Exception as exc:
                     raise JsonRpcError(INVALID_REQUEST, f"Failed to apply turn settings update: {exc}") from exc
-
 
         return {"status": "applied"}
 

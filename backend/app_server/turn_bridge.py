@@ -5260,6 +5260,8 @@ async def run_thread_turn(
 
         async def _apply_pending_turn_settings() -> None:
             nonlocal config, llm_adapter, model_execution, effective_summary, effective_service_tier, effective_reviewer
+            from backend.agent.model_activation import ModelActivationTargetUnavailable
+
             async with active_turn.turn_settings_lock:
                 if not active_turn.pending_settings_updates:
                     return
@@ -5269,103 +5271,127 @@ async def run_thread_turn(
             for item in updates:
                 if isinstance(item, Mapping):
                     merged_update.update(item)
-            if not merged_update:
-                return
-            current_exec = run_context.model_execution or model_execution
-            current_cfg = current_exec.config if current_exec is not None else config
-            llm_patch: dict[str, Any] = {}
-            model_changed = False
-            if "model" in merged_update and merged_update["model"] and merged_update["model"] != current_cfg.llm.model:
-                llm_patch["model"] = str(merged_update["model"])
-                llm_patch["input_modalities"] = ()
-                model_changed = True
-            if "effort" in merged_update and merged_update["effort"]:
-                llm_patch["reasoning_effort"] = str(merged_update["effort"])
-            if llm_patch:
-                current_cfg = replace(current_cfg, llm=replace(current_cfg.llm, **llm_patch))
-
-            pol = current_cfg.model_request_policy or resolve_model_request_policy(
-                current_cfg,
-                model=current_cfg.llm.model,
-                root_service_tier=effective_service_tier,
-            )
-            pol_patch: dict[str, Any] = {}
-            if "summary" in merged_update:
-                effective_summary = merged_update["summary"]
-                pol_patch["reasoning_summary"] = effective_summary
-            if merged_update.get("has_service_tier_for_turn"):
-                effective_service_tier = merged_update.get("service_tier_for_turn")
-                pol_patch["service_tier"] = effective_service_tier
-            elif merged_update.get("has_service_tier"):
-                effective_service_tier = merged_update.get("service_tier")
-                pol_patch["service_tier"] = effective_service_tier
-            if model_changed:
-                pol_patch["model"] = current_cfg.llm.model
-            if pol_patch:
-                current_cfg = replace(current_cfg, model_request_policy=replace(pol, **pol_patch))
-
-            if "approvals_reviewer" in merged_update and merged_update["approvals_reviewer"]:
-                rev = str(merged_update["approvals_reviewer"]).strip().lower()
-                effective_reviewer = "auto_review" if rev == "guardian_subagent" else rev
-                sdk_meta = getattr(sdk_session, "metadata", None)
-                if isinstance(sdk_meta, dict):
-                    sdk_meta["approvals_reviewer"] = effective_reviewer
-                turn_base_metadata["approvals_reviewer"] = effective_reviewer
-
-            next_adapter = current_exec.llm if current_exec is not None else llm_adapter
-            if model_changed:
-                candidate = service.llm_factory(current_cfg) if callable(service.llm_factory) else None
-                if candidate is None:
-                    if turn_model_runtime is not None and turn_model_runtime.get_model(current_cfg.llm.provider, current_cfg.llm.model) is not None:
-                        candidate = await to_thread_cancel_safe(
-                            create_session_llm,
-                            current_cfg,
-                            provider_override=current_cfg.llm.provider,
-                            model_override=current_cfg.llm.model,
-                            model_runtime=turn_model_runtime,
-                        )
-                    else:
-                        candidate = await to_thread_cancel_safe(create_session_llm, current_cfg)
-                    extra_owned_adapters.append(candidate)
-                next_adapter = candidate
-
-            apply_pol = getattr(next_adapter, "apply_model_request_policy", None)
-            if callable(apply_pol) and current_cfg.model_request_policy is not None:
-                try:
-                    apply_pol(current_cfg.model_request_policy)
-                except Exception:
-                    pass
-            if "effort" in llm_patch:
-                from backend.llm.model_selection import apply_model_thinking_level
-
-                definition = (
-                    turn_model_runtime.get_model(current_cfg.llm.provider, current_cfg.llm.model)
-                    if turn_model_runtime is not None
-                    else None
+            state = run_context.model_activation
+            if state is None or state.turn_id != active_turn.turn_id:
+                raise ModelActivationTargetUnavailable()
+            async with state.updates:
+                ticket = state.capture()
+                target_task = active_turn.task
+                requires_model_switching = (
+                    any(key in merged_update for key in ("model", "effort", "summary"))
+                    or merged_update.get("has_service_tier", False)
+                    or merged_update.get("has_service_tier_for_turn", False)
+                    or not ("approvals_reviewer" in merged_update or "environments" in merged_update or "request_country" in merged_update)
                 )
-                try:
-                    apply_model_thinking_level(next_adapter, definition, current_cfg.llm.reasoning_effort)
-                except Exception:
-                    pass
+                current_exec = ticket.current
+                current_cfg = current_exec.config if current_exec is not None else config
+                llm_patch: dict[str, Any] = {}
+                model_changed = False
+                if "model" in merged_update and merged_update["model"] and merged_update["model"] != current_cfg.llm.model:
+                    llm_patch["model"] = str(merged_update["model"])
+                    llm_patch["input_modalities"] = ()
+                    model_changed = True
+                if "effort" in merged_update and merged_update["effort"]:
+                    llm_patch["reasoning_effort"] = str(merged_update["effort"])
+                if llm_patch:
+                    current_cfg = replace(current_cfg, llm=replace(current_cfg.llm, **llm_patch))
 
-            next_exec = ModelExecutionSnapshot.capture(current_cfg, next_adapter)
-            if next_exec.model_runtime is None and turn_model_runtime is not None:
-                resolved_info = next_exec.model_info or turn_model_runtime.get_model(
-                    next_exec.provider,
-                    next_exec.model,
+                pol = current_cfg.model_request_policy or resolve_model_request_policy(
+                    current_cfg,
+                    model=current_cfg.llm.model,
+                    root_service_tier=effective_service_tier,
                 )
-                next_exec = replace(next_exec, model_runtime=turn_model_runtime, model_info=resolved_info)
-            config = current_cfg
-            llm_adapter = next_adapter
-            model_execution = next_exec
-            run_context.model_execution = next_exec
-            active_turn.live_settings.update({
-                "model": current_cfg.llm.model,
-                "effort": current_cfg.llm.reasoning_effort,
-                "summary": effective_summary,
-                "service_tier": effective_service_tier,
-                "approvals_reviewer": effective_reviewer,
-            })
+                pol_patch: dict[str, Any] = {}
+                next_summary = effective_summary
+                next_service_tier = effective_service_tier
+                next_reviewer = effective_reviewer
+                if "summary" in merged_update:
+                    next_summary = merged_update["summary"]
+                    pol_patch["reasoning_summary"] = next_summary
+                if merged_update.get("has_service_tier_for_turn"):
+                    next_service_tier = merged_update.get("service_tier_for_turn")
+                    pol_patch["service_tier"] = next_service_tier
+                elif merged_update.get("has_service_tier"):
+                    next_service_tier = merged_update.get("service_tier")
+                    pol_patch["service_tier"] = next_service_tier
+                if model_changed:
+                    pol_patch["model"] = current_cfg.llm.model
+                if pol_patch:
+                    current_cfg = replace(current_cfg, model_request_policy=replace(pol, **pol_patch))
+
+                if "approvals_reviewer" in merged_update and merged_update["approvals_reviewer"]:
+                    rev = str(merged_update["approvals_reviewer"]).strip().lower()
+                    next_reviewer = "auto_review" if rev == "guardian_subagent" else rev
+
+                next_adapter = current_exec.llm if current_exec is not None else llm_adapter
+                if model_changed or pol_patch:
+                    candidate = service.llm_factory(current_cfg) if callable(service.llm_factory) else None
+                    if candidate is None:
+                        if turn_model_runtime is not None and turn_model_runtime.get_model(current_cfg.llm.provider, current_cfg.llm.model) is not None:
+                            candidate = await to_thread_cancel_safe(
+                                create_session_llm,
+                                current_cfg,
+                                provider_override=current_cfg.llm.provider,
+                                model_override=current_cfg.llm.model,
+                                model_runtime=turn_model_runtime,
+                            )
+                        else:
+                            candidate = await to_thread_cancel_safe(create_session_llm, current_cfg)
+                        extra_owned_adapters.append(candidate)
+                    next_adapter = candidate
+
+                apply_pol = getattr(next_adapter, "apply_model_request_policy", None)
+                if next_adapter is not current_exec.llm and callable(apply_pol) and current_cfg.model_request_policy is not None:
+                    try:
+                        apply_pol(current_cfg.model_request_policy)
+                    except Exception:
+                        pass
+                if "effort" in llm_patch:
+                    from backend.llm.model_selection import apply_model_thinking_level
+
+                    definition = (
+                        turn_model_runtime.get_model(current_cfg.llm.provider, current_cfg.llm.model)
+                        if turn_model_runtime is not None
+                        else None
+                    )
+                    try:
+                        apply_model_thinking_level(next_adapter, definition, current_cfg.llm.reasoning_effort)
+                    except Exception:
+                        pass
+
+                next_exec = ModelExecutionSnapshot.capture(current_cfg, next_adapter)
+                if next_exec.model_runtime is None and turn_model_runtime is not None:
+                    resolved_info = next_exec.model_info or turn_model_runtime.get_model(
+                        next_exec.provider,
+                        next_exec.model,
+                    )
+                    next_exec = replace(next_exec, model_runtime=turn_model_runtime, model_info=resolved_info)
+                live_config = await to_thread_cancel_safe(load_config, cwd=cwd, resolve_credentials=False)
+                state.commit(ticket, next_exec, live_config=live_config,
+                    requires_model_switching=requires_model_switching, approvals_reviewer=next_reviewer,
+                    is_current=lambda: (
+                        service._active_turns.get((thread_id, active_turn.turn_id)) is active_turn
+                        and active_turn.run_context is run_context and active_turn.task is target_task
+                        and not active_turn.finalizing and not active_turn.cancel_event.is_set()
+                    ))
+                effective_summary = next_summary
+                effective_service_tier = next_service_tier
+                effective_reviewer = next_reviewer
+                if "approvals_reviewer" in merged_update:
+                    sdk_meta = getattr(sdk_session, "metadata", None)
+                    if isinstance(sdk_meta, dict):
+                        sdk_meta["approvals_reviewer"] = next_reviewer
+                    turn_base_metadata["approvals_reviewer"] = next_reviewer
+                config = current_cfg
+                llm_adapter = next_adapter
+                model_execution = next_exec
+                active_turn.live_settings.update({
+                    "model": current_cfg.llm.model,
+                    "effort": current_cfg.llm.reasoning_effort,
+                    "summary": effective_summary,
+                    "service_tier": effective_service_tier,
+                    "approvals_reviewer": effective_reviewer,
+                })
 
         from backend.feature_flags import load_current_time_reminder_config, load_feature_flags
 
