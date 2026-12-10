@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { Check, Copy, CornerDownLeft, LoaderCircle, Mic, RotateCcw, Settings, StopFill, Volume2, VolumeX, X } from "../lib/icons";
+import { Check, Copy, CornerDownLeft, LoaderCircle, RotateCcw, Settings, StopFill, Volume2, VolumeX, X } from "../lib/icons";
+import { ComposerDictationMicrophone } from "../lib/dictation-source-icons";
 import { useAppStore } from "../stores";
 import { useI18n } from "../i18n";
 import { dictationController } from "./dictation-controller";
@@ -178,7 +179,7 @@ export function VoiceInput() {
           else if (!realtimeActive) void dictationController.start();
         }}
       >
-        {isRetryableError ? <RotateCcw size={16} /> : phase === "recording" ? <StopFill size={14} /> : phase !== "idle" ? <LoaderCircle size={16} className="animate-spin" /> : <Mic size={16} />}
+        {isRetryableError ? <RotateCcw size={16} /> : phase === "recording" ? <StopFill size={14} /> : phase !== "idle" ? <LoaderCircle size={16} className="animate-spin" /> : <ComposerDictationMicrophone size={16} />}
       </button>
       {phase === "recording" && (
         <>
