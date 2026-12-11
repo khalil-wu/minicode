@@ -710,7 +710,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
 
   async function updateMigrationScope(win, { workspaceRoot, migration, admissionCurrent } = {}) {
     const owner = owners.get(win), record = owner?.active;
-    if (!owner || owner.disposed || !record || record.status !== "ready" || !record.visible
+    if (!owner || owner.disposed || !record || record.status !== "ready" || owner.intent?.record !== record
       || record.workspaceRoot !== workspaceRoot || !record.migrationReady) throw new Error("The Code draft migration owner is no longer active.");
     assignMigrationScope(owner, record, migration, admissionCurrent);
     if (!await sourceCommand(owner, record, "_minicode.activateLegacyDraftScope", [record.migrationScope])) {
@@ -721,7 +721,10 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
 
   async function restoreLegacyDraft(win, request) {
     const owner = owners.get(win), record = owner?.active, scope = record?.migrationScope;
-    if (!owner || owner.disposed || !record || record.status !== "ready" || !record.visible || !record.migrationActive
+    // A zero-area view still belongs to this task while a renderer dialog is
+    // above it. hide() retires intent and cancels migration; presentation alone
+    // must not spend the original draft's first-delivery permission.
+    if (!owner || owner.disposed || !record || record.status !== "ready" || owner.intent?.record !== record || !record.migrationActive
       || !scope || scope.epoch !== request.epoch || scope.workspaceRoot !== request.workspaceRoot
       || record.admissionCurrent && !record.admissionCurrent()) throw new Error("The Code draft migration owner is no longer active.");
     const candidate = scope.candidates.find(item => item.path === request.path && item.attemptId === request.attemptId && item.fingerprint === request.fingerprint);

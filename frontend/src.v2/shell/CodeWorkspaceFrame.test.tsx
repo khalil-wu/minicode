@@ -4,9 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const sourceProps = vi.hoisted(() => vi.fn());
 const chatInputOwner = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
-vi.mock("./NativeVSCodeWorkbench", () => ({ NativeVSCodeWorkbench: (props: { workspaceRoot: string; visible: boolean }) => {
-  sourceProps(props);
-  return <main aria-label="original source workbench" data-source-workbench="vscode" data-visible={String(props.visible)} />;
+vi.mock("./NativeVSCodeWorkbench", () => ({ NativeVSCodeWorkbench: (props: { workspaceRoot: string; visible: boolean; occluded: boolean }) => {
+  // Preserve the physical-visibility assertions for both task suspension and
+  // temporary renderer occlusion; the production trust chain has its own test.
+  const visible = props.visible && !props.occluded;
+  sourceProps({ workspaceRoot: props.workspaceRoot, visible });
+  return <main aria-label="original source workbench" data-source-workbench="vscode" data-visible={String(visible)} />;
 } }));
 vi.mock("./MainSlots", () => ({ MainSlots: () => <main aria-label="MiniCode chat">MiniCode chat</main> }));
 vi.mock("./SidebarRight", () => ({ SidebarRight: () => null }));
@@ -38,7 +41,7 @@ beforeEach(() => {
     return nativeRect.call(this);
   });
   vi.spyOn(desktopRuntime, "desktop").mockReturnValue({
-    vscodeWorkbench: { setInputSurface: chatInputOwner },
+    vscodeWorkbench: { setInputSurface: chatInputOwner, hide: vi.fn().mockResolvedValue(undefined) },
     platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
     windowControls: {
       onStateChanged: () => () => {},

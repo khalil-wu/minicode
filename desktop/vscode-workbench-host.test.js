@@ -139,6 +139,31 @@ test("a source navigation is discarded when its task owner changes before local 
   assert.equal(f.owner.sent.length, 0);
 });
 
+test("temporary zero-area occlusion preserves a pending empty-window navigation and its original source session", async t => {
+  let resolveNavigation;
+  const f = await setup(t, { folderNavigationNext() { return new Promise(resolve => { resolveNavigation = resolve; }); } });
+  const navigation = { ownerId: "stable-window", requestOwner: { session_id: "source-session", conversation_id: "source-task" },
+    isCurrent: () => true };
+  await f.show("", { folderNavigation: navigation });
+  const source = f.views[0], before = f.host.getState(f.owner);
+  const folder = new URL(source.url); folder.search = ""; folder.searchParams.set("folder", f.workspaceB);
+  resolveNavigation({ sequence: 1, url: folder.href });
+  await delay(25);
+  const request = f.owner.sent[0].payload;
+  assert.equal(request.sourceWorkspaceRoot, "");
+  f.host.resize(f.owner, { ...bounds, width: 0, height: 0 });
+  assert.equal(f.host.getState(f.owner).visible, false);
+  assert.equal(f.host.claimWorkspaceFolderRequest(f.owner, request.requestId), null);
+  assert.equal(source.webContents.isDestroyed(), false);
+  f.host.resize(f.owner, bounds);
+  assert.equal(f.host.getState(f.owner).serverPid, before.serverPid);
+  assert.equal(f.host.getState(f.owner).visible, true);
+  assert.deepEqual(f.host.claimWorkspaceFolderRequest(f.owner, request.requestId), request);
+  f.host.resize(f.owner, { ...bounds, width: 0, height: 0 });
+  assert.equal(await f.host.finishWorkspaceFolderRequest(f.owner, request.requestId), true);
+  assert.equal(f.views.length, 1); assert.equal(f.processes.length, 1);
+});
+
 test("source close veto checks hidden original workspaces without closing or changing their working copies", async t => {
   let allowed = false;
   const f = await setup(t, { executeJavaScript(_view, script) {
@@ -638,6 +663,28 @@ test("task invalidation during source startup reaches the original cancellation 
   assert.match(f.views[0].scripts.find(script => script.includes("_minicode.")), /_minicode\.cancelLegacyDrafts/);
   assert.doesNotMatch(f.views[0].scripts.find(script => script.includes("_minicode.")), /_minicode\.activateLegacyDraftScope|_minicode\.restoreLegacyDraft/);
   assert.equal(f.processes.length, 1);
+});
+
+test("renderer occlusion retains the active draft consumer while actual task hiding still rejects its body and scope", async t => {
+  const f = await setup(t, { executeJavaScript(_view, script) {
+    return script.includes('_minicode.restoreLegacyDraft') ? { status: "applied-backed-up", legacyRetained: true } : true;
+  } });
+  f.runtime.migrationReady = true;
+  const migration = draftAdmission(f.workspaceA);
+  const first = await f.host.show(f.owner, { workspaceRoot: f.workspaceA, windowKey: "stable-window",
+    bounds: { ...bounds, width: 0, height: 0 }, migration, admissionCurrent: () => true });
+  assert.equal(first.visible, false); assert.equal(first.status, "ready");
+  const updated = await f.host.updateMigrationScope(f.owner, { workspaceRoot: f.workspaceA, migration, admissionCurrent: () => true });
+  const request = { workspaceRoot: f.workspaceA, epoch: updated.migrationScope.epoch, path: migration.candidates[0].path,
+    attemptId: "source-attempt", fingerprint: "a".repeat(64), snapshotJson: '{"path":"notes.txt","content":"retained body"}' };
+  assert.equal((await f.host.restoreLegacyDraft(f.owner, request)).status, "applied-backed-up");
+  assert.equal((await f.host.restoreLegacyDraft(f.owner, request)).status, "retained");
+  f.host.resize(f.owner, bounds);
+  assert.equal(f.host.getState(f.owner).serverPid, first.serverPid);
+  f.host.hide(f.owner);
+  await assert.rejects(f.host.restoreLegacyDraft(f.owner, request), /owner is no longer active/);
+  await assert.rejects(f.host.updateMigrationScope(f.owner, { workspaceRoot: f.workspaceA, migration, admissionCurrent: () => true }), /owner is no longer active/);
+  assert.equal(f.views.length, 1); assert.equal(f.processes.length, 1);
 });
 
 test("original task invalidation cancels the source epoch while old metadata events remain bound to their original attempt until ack", async t => {

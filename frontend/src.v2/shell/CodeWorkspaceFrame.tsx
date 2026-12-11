@@ -104,7 +104,6 @@ export function CodeWorkspaceFrame() {
   const split = useRef<HTMLDivElement>(null);
   const occluded = useSourceWorkbenchOcclusion(split);
   const shellVisible = !headerMenuOpen && !overlayOpen && !spotlightOpen;
-  const sourceVisible = shellVisible && !occluded;
   // An overlapping chat menu must keep its own consumer active while the
   // native view yields; making chat inactive would dismiss that same menu.
   const chatVisible = chatOpen && shellVisible;
@@ -125,7 +124,7 @@ export function CodeWorkspaceFrame() {
       onToggleLeftPanel={noPanelToggle} onToggleRightPanel={() => setChatOpen(open => !open)}
       onSourceWorkbenchOverlayChange={setHeaderMenuOpen} />
     <div ref={split} className="mc-native-vscode-split workbench-stage">
-      <NativeVSCodeWorkbench workspaceRoot={workspaceRoot} visible={sourceVisible} />
+      <NativeVSCodeWorkbench workspaceRoot={workspaceRoot} visible={shellVisible} occluded={occluded} />
       {chatOpen && <NativeVSCodeWorkbenchSash width={chatWidth} onResize={resizeChat}
         onReset={() => resizeChat(Math.min(300, (split.current?.clientWidth ?? window.innerWidth) / 4))} />}
       <aside ref={chatRegion} id="workbench-main-chat" className="mc-native-vscode-chat" data-source-code-chat="true" aria-label="MiniCode"

@@ -48,13 +48,15 @@ beforeEach(() => {
     sourceWorkspaceRoot: "/workspace", workspaceRoot: "/target", requestOwner: { session_id: "owned-session", conversation_id: fixture.state.conversationId } }));
   fixture.finishFolderRequest.mockResolvedValue(true); fixture.activateFolder.mockResolvedValue("/target");
   fixture.drafts.clear(); fixture.receipts = {};
-  fixture.state.workingDirectory = "/workspace"; fixture.state.conversationId = "owned-conversation";
+  fixture.state.appMode = "code"; fixture.state.workingDirectory = "/workspace"; fixture.state.conversationId = "owned-conversation";
   fixture.state.pendingConversationSwitchId = null; fixture.state.composerDraftsReady = true;
   fixture.state.editorTabs = [{ id: "dirty", path: "draft.ts", content: "unsaved source" }];
   fixture.state.editorOpenRequests = []; fixture.state.activeEditorOpenRequestId = null;
   fixture.state.consumeEditorOpenRequest.mockImplementation((id: string) => { fixture.state.editorOpenRequests = fixture.state.editorOpenRequests.filter(request => request.id !== id); });
   fixture.show.mockResolvedValue({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42, reused: true });
-  fixture.hide.mockResolvedValue(undefined); fixture.resize.mockResolvedValue(undefined);
+  fixture.hide.mockResolvedValue(undefined);
+  fixture.resize.mockReset().mockImplementation(async bounds => ({ workspaceRoot: fixture.state.workingDirectory, status: "ready",
+    visible: bounds.width > 0 && bounds.height > 0, serverPid: 42, reused: true }));
   fixture.getState.mockResolvedValue({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42 });
   fixture.flush.mockResolvedValue(undefined);
   fixture.readReceipts.mockImplementation(async () => fixture.receipts);
@@ -87,6 +89,41 @@ function admitFixtureScope() {
 }
 
 describe("original draft owner to source command transport", () => {
+  it("boots an occluded source with the same original first-delivery receipt and restores its geometry without a new session", async () => {
+    const tab = legacyDraft(); fixture.drafts.set(tab.path, tab); admitFixtureScope();
+    const admittedShow = fixture.show.getMockImplementation()!;
+    fixture.show.mockImplementation(async payload => ({ ...await admittedShow(payload), visible: payload.bounds.width > 0 && payload.bounds.height > 0 }));
+    const view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" occluded />);
+    await waitFor(() => expect(fixture.restore).toHaveBeenCalledOnce());
+    expect(fixture.show.mock.calls[0][0].bounds).toEqual({ x: 0, y: 40, width: 0, height: 0 });
+    expect(fixture.restore.mock.calls[0][0].snapshotJson).toBe(JSON.stringify(tab));
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.resize).toHaveBeenLastCalledWith({ x: 0, y: 40, width: 1440, height: 860 }));
+    expect(fixture.show).toHaveBeenCalledOnce(); expect(fixture.hide).not.toHaveBeenCalled();
+    expect(fixture.restore).toHaveBeenCalledOnce();
+  });
+
+  it("retains the first-delivery permission if occlusion appears while an incremental original draft reservation commits", async () => {
+    fixture.state.editorTabs = [];
+    const view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
+    const reserve = fixture.reserve.getMockImplementation()!;
+    let commit!: () => void;
+    fixture.reserve.mockImplementationOnce(async (...args) => {
+      const result = await reserve(...args);
+      await new Promise<void>(resolve => { commit = resolve; });
+      return result;
+    });
+    const tab = legacyDraft(); fixture.drafts.set(tab.path, tab); fixture.state.editorTabs = [tab];
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(commit).toBeTypeOf("function"));
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" occluded />);
+    await act(async () => commit());
+    await waitFor(() => expect(fixture.restore).toHaveBeenCalledOnce());
+    expect(fixture.restore.mock.calls[0][0].snapshotJson).toBe(JSON.stringify(tab));
+    expect(fixture.show).toHaveBeenCalledOnce(); expect(fixture.hide).not.toHaveBeenCalled();
+  });
+
   it("commits the full immutable original snapshot before source show and sends its body only through the original command bridge", async () => {
     const tab = legacyDraft(); fixture.drafts.set(tab.path, tab); admitFixtureScope();
     let commit!: () => void;
@@ -190,6 +227,40 @@ describe("original draft owner to source command transport", () => {
 });
 
 describe("complete source workbench presentation", () => {
+  it("uses the same source's live visibility when an occluded show reply arrives after the dialog closes", async () => {
+    let finishShow!: (state: unknown) => void;
+    fixture.show.mockImplementationOnce(() => new Promise(resolve => { finishShow = resolve; }));
+    fixture.resize.mockResolvedValue({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42 });
+    const view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" occluded />);
+    await waitFor(() => expect(finishShow).toBeTypeOf("function"));
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.resize).toHaveBeenLastCalledWith({ x: 0, y: 40, width: 1440, height: 860 }));
+    await act(async () => finishShow({ workspaceRoot: "/workspace", status: "ready", visible: false, serverPid: 42 }));
+    await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
+    expect(fixture.getState).not.toHaveBeenCalled();
+    expect(view.container.firstElementChild?.getAttribute("data-source-status")).toBe("ready");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("awaits the main geometry acknowledgement even when its restoring rAF has not run", async () => {
+    let finishShow!: (state: unknown) => void, finishResize!: (state: unknown) => void;
+    vi.stubGlobal("requestAnimationFrame", () => 1);
+    fixture.show.mockImplementationOnce(() => new Promise(resolve => { finishShow = resolve; }));
+    fixture.resize.mockImplementationOnce(() => new Promise(resolve => { finishResize = resolve; }));
+    const view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" occluded />);
+    await waitFor(() => expect(finishShow).toBeTypeOf("function"));
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    expect(fixture.resize).not.toHaveBeenCalled();
+    await act(async () => finishShow({ workspaceRoot: "/workspace", status: "ready", visible: false, serverPid: 42 }));
+    await waitFor(() => expect(finishResize).toBeTypeOf("function"));
+    expect(view.container.firstElementChild?.getAttribute("data-source-status")).toBe("starting");
+    expect(fixture.folderRequestListener).toBeNull();
+    await act(async () => finishResize({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42 }));
+    await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
+    expect(view.container.firstElementChild?.getAttribute("data-source-status")).toBe("ready");
+    expect(fixture.resize).toHaveBeenCalledExactlyOnceWith({ x: 0, y: 40, width: 1440, height: 860 });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 
   const folderRequest = (requestId: string, serverPid = 42): VSCodeWorkspaceFolderRequest => ({ requestId, serverPid,
     windowKey: "owned-window", sourceWorkspaceRoot: "/workspace", workspaceRoot: "/target",
@@ -197,8 +268,8 @@ describe("complete source workbench presentation", () => {
 
   function captureStatePoll() {
     let callback!: () => void;
-    vi.spyOn(globalThis, "setInterval").mockImplementation(handler => {
-      callback = handler as () => void;
+    vi.spyOn(globalThis, "setInterval").mockImplementation((handler, delay) => {
+      if (delay === 2000) callback = handler as () => void;
       return 1 as unknown as ReturnType<typeof setInterval>;
     });
     return async () => { expect(callback).toBeTypeOf("function"); await act(async () => { callback(); }); };
@@ -354,6 +425,104 @@ describe("complete source workbench presentation", () => {
     expect(fixture.getState.mock.calls.length).toBe(before + 2);
     expect(container.firstElementChild?.getAttribute("data-server-pid")).toBe("43");
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("waits for the restored native geometry acknowledgement before opening a file queued behind a dialog", async () => {
+    const view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" occluded />);
+    expect(fixture.resize).toHaveBeenLastCalledWith({ x: 0, y: 40, width: 0, height: 0 });
+    const request: EditorOpenRequest = { id: "behind-dialog", path: "src/queued.ts" };
+    fixture.state.editorOpenRequests = [request]; fixture.state.activeEditorOpenRequestId = request.id;
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" occluded />);
+    expect(fixture.openFile).not.toHaveBeenCalled();
+    vi.stubGlobal("requestAnimationFrame", () => 1);
+    let finishResize!: (state: unknown) => void;
+    fixture.resize.mockImplementationOnce(() => new Promise(resolve => { finishResize = resolve; }));
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    expect(fixture.openFile).not.toHaveBeenCalled();
+    expect(fixture.state.consumeEditorOpenRequest).not.toHaveBeenCalled();
+    await waitFor(() => expect(finishResize).toBeTypeOf("function"));
+    expect(fixture.resize).toHaveBeenLastCalledWith({ x: 0, y: 40, width: 1440, height: 860 });
+    await act(async () => finishResize({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42 }));
+    await waitFor(() => expect(fixture.state.consumeEditorOpenRequest).toHaveBeenCalledWith(request.id));
+    expect(fixture.openFile).toHaveBeenCalledExactlyOnceWith({ workspaceRoot: "/workspace", path: "src/queued.ts", preserveFocus: false });
+    expect(fixture.show).toHaveBeenCalledOnce(); expect(fixture.hide).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it.each(["occluded", "hidden", "unmounted", "task-switch", "composer-recovery", "mode-switch"] as const)("retains a queued file when its owner becomes %s while native geometry is awaiting acknowledgement", async change => {
+    const view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" occluded />);
+    const request: EditorOpenRequest = { id: "interrupted-geometry", path: "src/queued.ts" };
+    fixture.state.editorOpenRequests = [request];
+    vi.stubGlobal("requestAnimationFrame", () => 1);
+    let finishResize!: (state: unknown) => void;
+    fixture.resize.mockImplementationOnce(() => new Promise(resolve => { finishResize = resolve; }));
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(finishResize).toBeTypeOf("function"));
+    if (change === "unmounted") view.unmount();
+    else if (change === "mode-switch") fixture.state.appMode = "cowork";
+    else {
+      if (change === "task-switch") { fixture.state.conversationId = "next-task"; fixture.state.pendingConversationSwitchId = "next-task"; }
+      if (change === "composer-recovery") fixture.state.composerDraftsReady = false;
+      view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" visible={change !== "hidden"} occluded={change === "occluded"} />);
+    }
+    await act(async () => finishResize({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42 }));
+    expect(fixture.openFile).not.toHaveBeenCalled();
+    expect(fixture.state.consumeEditorOpenRequest).not.toHaveBeenCalled();
+    expect(fixture.state.editorOpenRequests).toEqual([request]);
+  });
+
+  it("requires a fresh native geometry acknowledgement after the original source PID changes during a queued file attempt", async () => {
+    const poll = captureStatePoll();
+    const view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" occluded />);
+    const request: EditorOpenRequest = { id: "source-restarted", path: "src/queued.ts" };
+    fixture.state.editorOpenRequests = [request];
+    vi.stubGlobal("requestAnimationFrame", () => 1);
+    let oldResize!: (state: unknown) => void, freshResize!: (state: unknown) => void;
+    fixture.resize.mockImplementationOnce(() => new Promise(resolve => { oldResize = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { freshResize = resolve; }));
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(oldResize).toBeTypeOf("function"));
+    fixture.getState.mockResolvedValueOnce({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 43 });
+    await poll();
+    expect(view.container.firstElementChild?.getAttribute("data-server-pid")).toBe("43");
+    await act(async () => oldResize({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42 }));
+    await waitFor(() => expect(freshResize).toBeTypeOf("function"));
+    expect(fixture.openFile).not.toHaveBeenCalled(); expect(fixture.state.consumeEditorOpenRequest).not.toHaveBeenCalled();
+    await act(async () => freshResize({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 43 }));
+    await waitFor(() => expect(fixture.state.consumeEditorOpenRequest).toHaveBeenCalledWith(request.id));
+    expect(fixture.openFile).toHaveBeenCalledOnce(); expect(fixture.show).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["hidden", { visible: false }], ["starting", { status: "starting" }], ["closed", { status: "closed" }],
+    ["failed", { status: "failed" }], ["another workspace", { workspaceRoot: "/other" }], ["another source PID", { serverPid: 43 }],
+  ] as const)("retains the original file request when the native geometry acknowledgement belongs to %s", async (_name, patch) => {
+    const view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
+    const request: EditorOpenRequest = { id: "rejected-geometry", path: "src/queued.ts" };
+    fixture.state.editorOpenRequests = [request];
+    fixture.resize.mockResolvedValueOnce({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42, ...patch });
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("no longer belongs to the visible workspace"));
+    expect(fixture.openFile).not.toHaveBeenCalled(); expect(fixture.state.consumeEditorOpenRequest).not.toHaveBeenCalled();
+    expect(fixture.state.editorOpenRequests).toEqual([request]);
+  });
+
+  it("retains the queued file and the geometry error when the main resize consumer rejects", async () => {
+    const view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
+    const request: EditorOpenRequest = { id: "resize-rejected", path: "src/queued.ts" };
+    fixture.state.editorOpenRequests = [request]; fixture.resize.mockRejectedValueOnce(new Error("Original geometry owner rejected"));
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Original geometry owner rejected"));
+    expect(fixture.openFile).not.toHaveBeenCalled(); expect(fixture.state.consumeEditorOpenRequest).not.toHaveBeenCalled();
+    expect(fixture.state.editorOpenRequests).toEqual([request]);
   });
 
   it("a rejected file intent remains failed through an unrelated ready source observation", async () => {

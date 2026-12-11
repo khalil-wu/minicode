@@ -151,6 +151,25 @@ test("the original empty window needs no workspace grant and retains main-owner 
   assert.equal(f.calls.length, 1);
 });
 
+test("empty source navigation retains its current task without admitting a target folder or a legacy draft", async t => {
+  const f = fixture(t);
+  f.menuState.workspaceRoot = "";
+  security.init({ initialRoots: [] });
+  await f.invoke("show", { workspaceRoot: "", bounds: { x: 0, y: 40, width: 800, height: 600 } });
+  const navigation = f.calls[0].payload.folderNavigation;
+  assert.equal(navigation.ownerId, f.record.windowOwnerId);
+  assert.deepEqual({ ...navigation.requestOwner }, { session_id: "owned-session", conversation_id: "owned-conversation" });
+  assert.equal(navigation.isCurrent(), true);
+  assert.equal(f.calls[0].payload.migration, undefined);
+  await assert.rejects(f.invoke("show", { workspaceRoot: f.workspace }), /outside the trusted workspace/);
+  for (const [key, value] of [["sessionId", "foreign-session"], ["activeConversationId", "foreign-task"],
+    ["workspaceRoot", f.workspace], ["newProjectEnabled", false]]) {
+    const before = f.menuState[key];
+    f.menuState[key] = value; assert.equal(navigation.isCurrent(), false);
+    f.menuState[key] = before; assert.equal(navigation.isCurrent(), true);
+  }
+});
+
 test("foreign frames and workspaces cannot start an original source server", async t => {
   const f = fixture(t), payload = { workspaceRoot: f.workspace, bounds: { x: 0, y: 0, width: 800, height: 600 } };
   for (const foreign of [{ sender: f.event.sender, senderFrame: {} }, { sender: {}, senderFrame: f.event.senderFrame }]) {

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { desktop, runtime, subscribeRuntimeUpdates, type VSCodeDraftMigrationAdmission, type VSCodeDraftMigrationEvent, type VSCodeDraftMigrationScope, type VSCodeWorkspaceFolderRequest } from "../desktop/runtime";
+import { desktop, runtime, subscribeRuntimeUpdates, type VSCodeDraftMigrationAdmission, type VSCodeDraftMigrationEvent, type VSCodeDraftMigrationScope, type VSCodeWorkbenchState, type VSCodeWorkspaceFolderRequest } from "../desktop/runtime";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { cachedEditorDrafts, flushEditorDrafts, readEditorDraftMigrationReceipts, reserveEditorDraftMigration, updateEditorDraftMigrationReceipt } from "../stores/editor-drafts";
@@ -121,7 +121,7 @@ async function applySourceDrafts(prepared: Awaited<ReturnType<typeof reserveSour
  * WebContentsView. All IDE UI and services live in vendor/vscode; this renderer
  * never creates an editor, extension catalog, tool bar or extension host.
  * See NOTICE.source-vscode-workbench. */
-export function NativeVSCodeWorkbench({ workspaceRoot, visible = true }: { workspaceRoot: string; visible?: boolean }) {
+export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded = false }: { workspaceRoot: string; visible?: boolean; occluded?: boolean }) {
   const { t: tr, locale } = useI18n();
   const region = useRef<HTMLDivElement>(null);
   const [revision, setRevision] = useState(0);
@@ -142,9 +142,16 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true }: { works
   const mounted = useRef(true);
   const [queueRevision, setQueueRevision] = useState(0);
   const folderRequest = useRef<string | null>(null);
+  const occludedRef = useRef(occluded);
+  const occlusionEpoch = useRef(0);
+  const resizeSource = useRef<{ schedule: () => void; apply: () => Promise<VSCodeWorkbenchState | undefined> } | null>(null);
 
   useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  useLayoutEffect(() => { ownerEpoch.current += 1; }, [workspaceRoot, visible, conversationId, requestSessionId, pendingConversationSwitchId, composerDraftsReady, serverPid]);
+  useLayoutEffect(() => { ownerEpoch.current += 1; }, [workspaceRoot, visible, occluded, conversationId, requestSessionId, pendingConversationSwitchId, composerDraftsReady, serverPid]);
+  // A renderer dialog temporarily covers the native view without retiring its
+  // task or pending folder request. The existing zero-area geometry consumer
+  // hides that view while retaining its original session and admission scope.
+  useLayoutEffect(() => { occludedRef.current = occluded; occlusionEpoch.current += 1; resizeSource.current?.schedule(); }, [occluded]);
   useLayoutEffect(() => {
     for (const request of requests) if (!requestRoots.current.has(request)) requestRoots.current.set(request, workspaceRoot);
   }, [requests, workspaceRoot]);
@@ -209,7 +216,8 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true }: { works
       // Electron child-view bounds use DIP. Renderer CSS coordinates include
       // page zoom; devicePixelRatio must not be applied a second time.
       return { x: Math.round(rect.x * zoom), y: Math.round(rect.y * zoom),
-        width: Math.round(rect.width * zoom), height: Math.round(rect.height * zoom) };
+        width: occludedRef.current ? 0 : Math.round(rect.width * zoom),
+        height: occludedRef.current ? 0 : Math.round(rect.height * zoom) };
     };
     const failed = (cause: unknown, origin: typeof errorOrigin.current = "other") => {
       if (cancelled) return;
@@ -220,11 +228,18 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true }: { works
       setPresentation("failed");
       setError(cause instanceof Error ? cause.message : String(cause));
     };
+    const applyResize = async () => {
+      if (cancelled || !visible || !composerDraftsReady || pendingConversationSwitchId || !api) return;
+      cancelAnimationFrame(frame);
+      return api.resize(bounds());
+    };
     const resize = () => {
       if (cancelled || !visible || !composerDraftsReady || pendingConversationSwitchId || !api) return;
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => { void api.resize(bounds()).catch(failed); });
+      frame = requestAnimationFrame(() => { void applyResize().catch(failed); });
     };
+    const sourceGeometry = { schedule: resize, apply: applyResize };
+    resizeSource.current = sourceGeometry;
     const observer = new ResizeObserver(resize);
     observer.observe(node);
     window.addEventListener("resize", resize);
@@ -267,7 +282,21 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true }: { works
         const result = await api.show({ workspaceRoot, bounds: bounds(), ...(prepared ? { migration: prepared.admission } : {}) });
         if (cancelled) return;
         setServerPid(result.serverPid);
-        if (result.status !== "ready" || !result.visible) throw new Error(locale === "en-US" ? "The VS Code workbench did not become visible." : "VS Code 工作台未能显示。");
+        const notVisible = () => new Error(locale === "en-US" ? "The VS Code workbench did not become visible." : "VS Code 工作台未能显示。");
+        if (result.status !== "ready") throw notVisible();
+        if (!result.visible && !occludedRef.current) {
+          // A zero-area show can reply before the restoring resize's rAF runs.
+          // Await the actual geometry consumer, repeating only if occlusion
+          // changed during that IPC, instead of rejecting the earlier snapshot.
+          let observedEpoch: number, current;
+          do {
+            observedEpoch = occlusionEpoch.current;
+            current = await applyResize();
+            if (cancelled) return;
+          } while (observedEpoch !== occlusionEpoch.current);
+          if (!current || current.status !== "ready" || !current.visible && !occludedRef.current
+            || current.workspaceRoot !== result.workspaceRoot || current.serverPid !== result.serverPid) throw notVisible();
+        }
         await applySourceDrafts(prepared, result.migrationScope);
         if (cancelled) return;
         setPresentation("ready");
@@ -298,7 +327,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true }: { works
               catch (cause) { stateReadFailed = true; failed(cause, "state-read"); return; }
               if (cancelled) return;
             }
-            const ready = current.status === "ready" && current.visible && current.workspaceRoot === workspaceRoot;
+            const ready = current.status === "ready" && (current.visible || occludedRef.current) && current.workspaceRoot === workspaceRoot;
             if (current.status === "starting") {
               lifecycleUnavailable = true;
               if (!errorOrigin.current || errorOrigin.current === "lifecycle") setPresentation("starting");
@@ -326,6 +355,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true }: { works
     }
     return () => {
       cancelled = true;
+      if (resizeSource.current === sourceGeometry) resizeSource.current = null;
       cancelAnimationFrame(frame);
       if (timer) clearInterval(timer);
       observer.disconnect();
@@ -355,11 +385,11 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true }: { works
 
   useEffect(() => {
     const api = desktop()?.vscodeWorkbench;
-    if (!visible || presentation !== "ready" || !api || opening.current.size) return;
+    if (!visible || occluded || !composerDraftsReady || pendingConversationSwitchId || presentation !== "ready" || !api || opening.current.size) return;
     const epoch = ownerEpoch.current;
     const owned = (request: EditorOpenRequest) => {
       const current = useAppStore.getState();
-      if (requestRoots.current.get(request) !== workspaceRoot || current.appMode !== "code" || current.workingDirectory !== workspaceRoot
+      if (requestRoots.current.get(request) !== workspaceRoot || current.appMode !== "code" || !current.composerDraftsReady || current.pendingConversationSwitchId || current.workingDirectory !== workspaceRoot
         || current.conversationId !== conversationId || !current.editorOpenRequests.includes(request)) return false;
       if (!request.workspaceOwner) return true;
       const runtimeOwner = workspaceRequestOwner();
@@ -371,27 +401,36 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true }: { works
     const request = requests.find(candidate => owned(candidate) && !opening.current.has(candidate));
     if (!request) return;
     opening.current.add(request);
-    void api.openFile({ workspaceRoot, path: request.path, line: request.line, column: request.column,
-      endLine: request.endLine, endColumn: request.endColumn, preview: request.preview,
-      preserveFocus: request.preserveFocus ?? (useAppStore.getState().activeEditorOpenRequestId !== request.id) })
-      .then(() => {
-        if (mounted.current && ownerEpoch.current === epoch && owned(request)) useAppStore.getState().consumeEditorOpenRequest(request.id);
-      }, cause => {
-        if (mounted.current && ownerEpoch.current === epoch && owned(request)) {
-          errorOrigin.current = "other";
-          setError(cause instanceof Error ? cause.message : String(cause));
-          setPresentation("failed");
-        }
-      }).finally(() => {
-        opening.current.delete(request);
-        if (mounted.current) setQueueRevision(value => value + 1);
-      });
-  }, [requests, conversationId, workspaceRoot, visible, presentation, queueRevision]);
+    const currentOwner = () => mounted.current && ownerEpoch.current === epoch && owned(request);
+    void (async () => {
+      // A ready source can still have zero native bounds while a dialog's
+      // restoring rAF is pending. Use the same geometry consumer as that rAF
+      // and await its main-process state before the original file command.
+      const current = await resizeSource.current?.apply();
+      if (!currentOwner()) return;
+      if (!current || current.status !== "ready" || !current.visible || current.workspaceRoot !== workspaceRoot || current.serverPid !== serverPid) {
+        throw new Error("The Code file intent no longer belongs to the visible workspace.");
+      }
+      await api.openFile({ workspaceRoot, path: request.path, line: request.line, column: request.column,
+        endLine: request.endLine, endColumn: request.endColumn, preview: request.preview,
+        preserveFocus: request.preserveFocus ?? (useAppStore.getState().activeEditorOpenRequestId !== request.id) });
+      if (currentOwner()) useAppStore.getState().consumeEditorOpenRequest(request.id);
+    })().catch(cause => {
+      if (currentOwner()) {
+        errorOrigin.current = "other";
+        setError(cause instanceof Error ? cause.message : String(cause));
+        setPresentation("failed");
+      }
+    }).finally(() => {
+      opening.current.delete(request);
+      if (mounted.current) setQueueRevision(value => value + 1);
+    });
+  }, [requests, conversationId, workspaceRoot, visible, occluded, presentation, serverPid, requestSessionId, pendingConversationSwitchId, composerDraftsReady, queueRevision]);
 
   const english = locale === "en-US";
   return <div ref={region} className="mc-native-vscode-workbench" data-source-workbench="vscode"
     data-source-status={presentation} data-server-pid={serverPid ?? undefined} aria-label={english ? "VS Code workbench" : "VS Code 工作台"}>
-    {visible && presentation !== "ready" && <div className="mc-native-vscode-status" role={presentation === "failed" ? "alert" : "status"}>
+    {visible && !occluded && presentation !== "ready" && <div className="mc-native-vscode-status" role={presentation === "failed" ? "alert" : "status"}>
       <p>{presentation === "unavailable" ? (english ? "The complete VS Code workbench is not available." : "完整 VS Code 工作台尚未准备就绪。")
         : presentation === "starting" ? (english ? "Switching to Code mode…" : "正在切换到 Code 模式…")
           : error}</p>

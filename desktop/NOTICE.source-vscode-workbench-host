@@ -310,3 +310,20 @@ admits its canonical directory to the owning MiniCode window, and retains the
 original Navigation API finish sequence. Stale and duplicate renderer requests
 are finished through the same owner-scoped IPC so the original navigation does
 not remain pending. This adapter does not replace the source workspace service.
+
+MiniCode renderer dialogs yield the source view through its existing zero-area
+geometry consumer. The task intent, source process and original draft admission
+remain active while covered; actual mode/window/task hiding still clears intent
+and cancels migration. The original draft CommandsRegistry consumer is governed
+by its window/root/epoch/attempt/fingerprint and cancellation scope, independently
+of native view visibility. Empty source windows with an existing conversation
+retain only that current navigation owner; the target directory still follows
+the existing workspace.set, trust and conversation.switched chain. No folder
+trust is granted by displaying the original empty workbench.
+
+After renderer occlusion ends, queued file intents await the same geometry
+consumer used by the existing observer/rAF and startup restoration. The resize
+IPC synchronously applies host.resize and returns host.getState; its actual
+ready/visible/root/PID result and the current task epoch are checked before the
+original file command. Late replies cannot consume a switched or hidden task's
+request. The main file-admission visibility guard remains unchanged.

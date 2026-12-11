@@ -2299,9 +2299,18 @@ function registerIpcHandlers() {
     const state = ctx.getWindowMenuState?.(win);
     const requestOwner = state?.sessionId && state.activeConversationId
       ? { session_id: state.sessionId, conversation_id: state.activeConversationId } : undefined;
-    if (!requestOwner || !sourceMigrationOwnerCurrent(win, workspaceRoot, requestOwner)) return undefined;
+    // Empty WorkspaceProvider windows have no source files to admit. Retain
+    // only the existing task identity; the chosen target still goes through
+    // workspace.set and its normal trust dialog before any source can read it.
+    const isCurrent = () => {
+      if (workspaceRoot !== "") return sourceMigrationOwnerCurrent(win, workspaceRoot, requestOwner);
+      const current = ctx.getWindowMenuState?.(win);
+      return !!requestOwner && current?.newProjectEnabled !== false && current?.workspaceRoot === ""
+        && current.sessionId === requestOwner.session_id && current.activeConversationId === requestOwner.conversation_id;
+    };
+    if (!requestOwner || !isCurrent()) return undefined;
     return { ownerId: record.windowOwnerId, requestOwner,
-      isCurrent: () => sourceMigrationOwnerCurrent(win, workspaceRoot, requestOwner) };
+      isCurrent };
   }
 
   ipcMain.handle("minicode:vscodeWorkbench:show", withMainSender("minicode:vscodeWorkbench:show", async (event, payload = {}) => {
@@ -2315,7 +2324,8 @@ function registerIpcHandlers() {
     // Original WorkspaceProvider accepts ew=true for an empty workbench. No
     // workspace is read or admitted until an actual folder is supplied.
     if (payload.workspaceRoot === "") {
-      return ctx.vscodeWorkbenchHost.show(win, { workspaceRoot: "", bounds: payload.bounds, windowKey: record.windowOwnerId });
+      return ctx.vscodeWorkbenchHost.show(win, { workspaceRoot: "", bounds: payload.bounds, windowKey: record.windowOwnerId,
+        folderNavigation: sourceFolderNavigation(win, record, "") });
     }
     // Match the existing first-file-read consumer: a previously approved root
     // is admitted from the main-process ledger without minting new trust.
