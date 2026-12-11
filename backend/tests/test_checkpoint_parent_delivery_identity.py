@@ -56,7 +56,7 @@ def _close_turn(turn):
     turn[-1].complete_run_record("cancelled", terminal_reason="interrupted")
 
 
-def _source(runtime, count=1):
+def _source_turn(runtime, count=1):
     turn = _new_turn(runtime, "source-session")
     parent_id = turn[-1].run_record.run_id
     child = runtime.start_subagent(subagent_id="mail-child", parent_run_id=parent_id,
@@ -72,6 +72,11 @@ def _source(runtime, count=1):
             payload=original["payload"], mailbox_epoch=child.mailbox_epoch,
             notification_id=f"new-independent-delivery-{index}", idempotency_key=f"different-event-{index}")
     assert _inject(runtime, turn) == count
+    return turn
+
+
+def _source(runtime, count=1):
+    turn = _source_turn(runtime, count)
     checkpoint = _save(runtime, turn, "source-session")
     _close_turn(turn)
     return checkpoint
@@ -159,6 +164,88 @@ def test_repeated_checkpoint_recovery_retains_ids_without_sampling_or_reinjectin
     item, = runtime.list_parent_notifications(conversation_id=CONVERSATION)
     assert item["notification_id"] == original_id and item["attempts"] == 1
     assert item["status"] == "delivered" and item["acked_at_ms"] is None
+
+
+def test_ambiguous_duplicate_payload_does_not_create_a_false_receipt(runtime):
+    turn = _new_turn(runtime, "source-session")
+    state, builder, _, _, kernel = turn
+    parent_id = kernel.run_record.run_id
+    child = runtime.start_subagent(subagent_id="mail-child", parent_run_id=parent_id,
+        agent_type="default", agent_path_segment="mail-child",
+        resume_config={"source_spawn_version": "v2"}, background=True)
+    assert runtime.store_subagent_result(child.subagent_id, status="completed", content=BODY,
+        agent_path=child.agent_path, mailbox_epoch=child.mailbox_epoch) is not None
+    runtime.complete_subagent(child.subagent_id, agent_path=child.agent_path, mailbox_epoch=child.mailbox_epoch)
+    assert _inject(runtime, turn) == 1
+    original = builder._history[-1]
+    builder.append_agent_input_messages([{"content": original.content,
+        "provider_items": deepcopy(original.provider_items)}])
+    assert kernel._save_checkpoint(session_id="source-session", user_message=state.user_message,
+        state=state, context_builder=builder, reason="interrupted") == "saved"
+    checkpoint = load_latest_run_checkpoint("source-session", runtime.state_root,
+        conversation_id=CONVERSATION)
+    assert checkpoint is not None
+    assert "parent_notification_deliveries" not in checkpoint.context_snapshot
+    assert runtime.list_parent_notifications(conversation_id=CONVERSATION)[0]["status"] == "delivered"
+    _close_turn(turn)
+
+    recovered = _recover(runtime, checkpoint, session_id="ambiguous-recovery")
+    assert "delivered_parent_notification_ids" not in recovered[0].prompt_context
+    assert _inject(runtime, recovered) == 1
+    assert len(recovered[1]._history) == 3
+    item, = runtime.list_parent_notifications(conversation_id=CONVERSATION)
+    assert item["attempts"] == 2 and item["status"] == "delivered" and item["acked_at_ms"] is None
+    _close_turn(recovered)
+
+
+def test_duplicate_payload_identity_count_must_match_history_count(runtime):
+    source = _source_turn(runtime, 2)
+    state, builder, _, _, _ = source
+    notification_ids = state.prompt_context["delivered_parent_notification_ids"]
+    assert len(notification_ids) == len(set(notification_ids)) == 2
+    assert len(set(state.prompt_context["delivered_parent_notification_evidence"].values())) == 1
+    assert len(builder._history) == 2
+    # Two independently identified notifications share the same canonical
+    # payload. Crop the live canonical history before the first kernel save,
+    # so the production receipt generator must handle the missing match.
+    builder._history = builder._history[:-1]
+    checkpoint = _save(runtime, source, "source-session")
+    assert state.prompt_context["delivered_parent_notification_ids"] == notification_ids
+    assert len(checkpoint.context_snapshot["history"]) == 1
+    assert "parent_notification_deliveries" not in checkpoint.context_snapshot
+    _close_turn(source)
+    turn = _recover(runtime, checkpoint, session_id="missing-history-recovery")
+    assert "delivered_parent_notification_ids" not in turn[0].prompt_context
+    assert _inject(runtime, turn) == 2
+    assert len(turn[1]._history) == 3
+    items = runtime.list_parent_notifications(conversation_id=CONVERSATION)
+    assert len(items) == 2
+    assert all(item["attempts"] == 2 and item["status"] == "delivered"
+        and item["acked_at_ms"] is None for item in items)
+    _close_turn(turn)
+
+
+def test_independent_same_payload_notifications_keep_distinct_canonical_membership(runtime):
+    source = _source_turn(runtime, 2)
+    state, builder, _, _, _ = source
+    notification_ids = state.prompt_context["delivered_parent_notification_ids"]
+    original_history = deepcopy([message.provider_items for message in builder._history])
+    checkpoint = _save(runtime, source, "source-session")
+    receipt = checkpoint.context_snapshot["parent_notification_deliveries"]
+    assert receipt["delivery_count"] == len(receipt["deliveries"]) == 2
+    assert {entry["notification_id"] for entry in receipt["deliveries"]} == set(notification_ids)
+    assert len({entry["fingerprint"] for entry in receipt["deliveries"]}) == 1
+    assert {entry["message_timestamp_ms"] for entry in receipt["deliveries"]} == {
+        message.timestamp_ms for message in builder._history}
+    _close_turn(source)
+    turn = _recover(runtime, checkpoint)
+    assert set(turn[0].prompt_context["delivered_parent_notification_ids"]) == set(notification_ids)
+    assert _inject(runtime, turn) == 0
+    assert [message.provider_items for message in turn[1]._history] == original_history
+    assert all(item["attempts"] == 1 and item["status"] == "delivered"
+        and item["acked_at_ms"] is None
+        for item in runtime.list_parent_notifications(conversation_id=CONVERSATION))
+    _close_turn(turn)
 
 
 @pytest.mark.parametrize("corruption", [

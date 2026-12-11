@@ -126,9 +126,8 @@ def checkpoint_parent_notification_deliveries(
             continue
         for fingerprint in collect_message_delivery_fingerprints([message]):
             available.setdefault(fingerprint, []).append(sequence)
-    entries = []
+    candidates: list[tuple[str, str]] = []
     seen_ids: set[str] = set()
-    used_sequences: set[int] = set()
     for notification_id in ids:
         if (
             not isinstance(notification_id, str)
@@ -140,19 +139,26 @@ def checkpoint_parent_notification_deliveries(
         fingerprint = evidence.get(notification_id)
         if not isinstance(fingerprint, str):
             continue
-        sequence = next(
-            (value for value in available.get(fingerprint, ()) if value not in used_sequences),
-            None,
-        )
-        if sequence is None:
-            continue
         seen_ids.add(notification_id)
-        used_sequences.add(sequence)
-        entries.append({
+        candidates.append((notification_id, fingerprint))
+    ids_by_fingerprint: dict[str, list[str]] = {}
+    for notification_id, fingerprint in candidates:
+        ids_by_fingerprint.setdefault(fingerprint, []).append(notification_id)
+    entries = []
+    for fingerprint, notification_ids in ids_by_fingerprint.items():
+        sequences = available.get(fingerprint, ())
+        # Repeated payloads can legitimately represent independent messages.
+        # Bind them only when the canonical unsampled history contains exactly
+        # one message per delivered identity; a partial or extra match cannot
+        # prove which notification was retained, so keep the whole group
+        # replayable instead of minting an ambiguous receipt.
+        if len(notification_ids) != len(sequences):
+            continue
+        entries.extend({
             "notification_id": notification_id,
             "fingerprint": fingerprint,
             "message_timestamp_ms": sequence,
-        })
+        } for notification_id, sequence in zip(notification_ids, sequences))
     if not entries:
         return {}
     return {
