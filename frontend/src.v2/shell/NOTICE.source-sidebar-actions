@@ -38,3 +38,13 @@ in an owned Electron window is not original application window interaction.
 Evidence, extracted factories/CSS with hashes, source geometry and actual
 MiniCode interactions are kept locally under:
 output/continue-parity-20261208-resume/shell-current/
+
+Motion registry adaptation (2026-12-11): the Button's opacity/color
+transition keeps 150ms ease; ButtonInner keeps its 150ms opacity transition
+and 100ms delay via existing --transition-fast and --duration-micro tokens.
+Fixed 00b12c4db1d1.css SHA-256:
+464502bba3b923f9922c2c03c6dc3df049063d12a5fe26df7bf15d0033240a84;
+1fb245946cf5.css token source SHA-256:
+950b2c7cf40adff9c44a1590b9f09870f047e7bb81966d2ce62541c63e903828.
+Source hashes and mounted component computed-style checks are kept under:
+output/continuation-20261211/animation-duration-audit/

@@ -9,7 +9,8 @@ Original archive resources and their declarations remain unchanged.
 - Header navigation group gap-toolbar-action is 8px in native Electron chrome.
 /webview/assets/async/820839.0718798f92.js: BiIz.x (export sH)
 - secondary, ghost, pill=true, size=md, iconSize=sm, uniform=true.
-- focus ring offset 0; before transition is transform only.
+- focus ring offset 0; before:transition-transform covers transform,
+  translate, scale and rotate, with the source default easing.
 /webview/assets/async/12568.8de7deb4e4.js: r7R5.$ → HJba.b
 - button/span, disabled and selected attributes, tabindex, original CSS states.
 /webview/assets/async/d1e3f924f5a0.css
@@ -31,3 +32,18 @@ existing MiniCode event handlers and page-history consumers remain adapters.
 No loading, non-secondary colors, browser chrome, tooltips or other variants
 are claimed by this specialization. Evidence and source hashes are local:
 output/continue-parity-20261208-resume/header-current/
+
+Motion registry adaptation (2026-12-11): existing --transition-fast resolves
+to 150ms ease and --duration-micro to 100ms in the component scope. This
+preserves the imported finite durations and inner opacity delay while using
+the shared registry. Fixed 00b12c4db1d1.css SHA-256:
+464502bba3b923f9922c2c03c6dc3df049063d12a5fe26df7bf15d0033240a84;
+1fb245946cf5.css token source SHA-256:
+950b2c7cf40adff9c44a1590b9f09870f047e7bb81966d2ce62541c63e903828.
+The source before:transition-transform utility uses transform, translate,
+scale and rotate at 150ms with cubic-bezier(.4,0,.2,1). The ::before rule
+retains that property list and resolves its easing from --easing-in-out;
+the ::after rule keeps the Button primitive's ease timing.
+Before/after component computed styles and isolated source fixture state
+comparisons are recorded separately under:
+output/continuation-20261211/animation-duration-audit/

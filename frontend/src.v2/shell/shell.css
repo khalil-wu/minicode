@@ -1902,7 +1902,7 @@ html[data-reduced-motion="true"] .session-status-spinner {
   -webkit-app-region: no-drag;
   user-select: none;
   white-space: nowrap;
-  transition: opacity .15s ease, color .15s ease;
+  transition: opacity var(--transition-fast), color var(--transition-fast);
 }
 #root .mc-sidebar-row-action:focus { outline: none; }
 #root .mc-sidebar-row-action::after {
@@ -1930,7 +1930,7 @@ html[data-reduced-motion="true"] .session-status-spinner {
   gap: inherit;
   width: 100%;
   height: 100%;
-  transition: opacity .15s .1s;
+  transition: opacity var(--transition-fast) var(--duration-micro);
   display: flex;
   position: relative;
 }
