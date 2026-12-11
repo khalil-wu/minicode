@@ -1,0 +1,33 @@
+OpenAI Codex
+Copyright 2025 OpenAI
+Original code is licensed under Apache-2.0.
+
+Source: https://github.com/openai/codex.git
+Fixed revision: 37103d7f01e82162472c6fba7b4088d5a1303321
+
+The ordinary developer-instruction slot in backend/config.py and
+backend/agent/context.py follows these source producers and consumers:
+- codex-rs/core/src/config/mod.rs:4310 preserves String values through
+  developer_instructions.or(cfg.developer_instructions), including empty
+  overrides and nonempty whitespace.
+- codex-rs/core/src/session/mod.rs:5106-5111 omits only empty instructions.
+- codex-rs/core/src/context/developer_instructions.rs:20-44 supplies the
+  developer role, generic.developer_instructions kind, provenance of
+  developer_instructions/from_additional_requirements=false, no markers,
+  and the unchanged instruction body.
+- codex-rs/context-fragments/src/fragment.rs:109-119 binds those annotations
+  at the producer; codex-rs/protocol/src/models/item_metadata.rs:58-67,129-135
+  defines their serialized provenance.
+- codex-rs/core/src/client.rs:1225-1230 strips per-content provenance for
+  ordinary Responses. Lines 1318-1326 invoke the disabled-kind gate;
+  protocol/src/models.rs:1562-1575 clears both classifications and attribution
+  at that gate, preserving other metadata.
+
+This is a Rust-to-Python adaptation through MiniCode's existing LLMMessage
+and Responses projection. It does not classify text by its contents or
+change other instruction slots, grouping, history, compaction or recovery.
+
+Original bytes, Git blobs, SHA256 values, Apache-2.0 LICENSE and upstream
+NOTICE remain in output/continuation-20261212/harness-prompt-chain-review-01/.
+Real AppServer/SDK/QueryEngine/adapter HTTP evidence and regression results:
+output/continuation-20261212/harness-developer-slot-fix-01/.

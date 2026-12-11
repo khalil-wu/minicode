@@ -498,7 +498,7 @@ def _configured_base_instructions(
 
 def _configured_developer_instructions(settings_data: dict[str, Any]) -> str | None:
     raw = settings_data.get("developer_instructions")
-    if not isinstance(raw, str) or not raw.strip():
+    if not isinstance(raw, str):
         return None
     return raw
 

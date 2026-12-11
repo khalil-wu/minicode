@@ -70,7 +70,7 @@ def test_source_destination_gate_uses_https_and_the_exact_host_rules(destination
 
 def test_serialized_provider_entry_cannot_enable_runtime_internal_metadata():
     settings = LLMSettings(api_key="fixture", provider="fixture", base_url="https://custom.invalid/v1")
-    data = {"model_providers": {"fixture": {"include_internal_metadata": True, "supports_websockets": True}}}
+    data = {"model_providers": {"fixture": {"name": "Fixture", "include_internal_metadata": True, "supports_websockets": True}}}
     before = deepcopy(data)
     resolved = _apply_model_provider_overrides(settings, "fixture", data, resolve_credentials=False)
     assert resolved.responses_websocket and not resolved.include_internal_metadata
