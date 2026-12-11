@@ -1,34 +1,19 @@
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { HexColorPicker } from "react-colorful";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { colorInputDraft, completeColorInput, defaultAppearanceColors, effectiveAppearanceColors, type AppearanceColorRole, type AppearanceVariant } from "../lib/appearance-colors";
 import { defaultThemePreferences } from "../lib/appearance-themes";
-import { desktop, isDesktop } from "../desktop/runtime";
 import { pushToast } from "./ToastContainer";
 import { AppearanceThemeSharing } from "./AppearanceThemeSharing";
 import { AppearanceCodeThemePicker } from "./AppearanceCodeThemePicker";
 import { AppearanceFonts } from "./AppearanceFonts";
 import { AppearanceAccentPicker } from "./AppearanceAccentPicker";
 import { isSettingsNavigationTarget } from "./settingsControlOwner";
+import { useAppearanceTranslucency } from "./appearanceWindowCapabilities";
+export { AppearanceWindowCapabilitiesProvider, useAppearanceTranslucency } from "./appearanceWindowCapabilities";
 import "./AppearanceColors.css";
-
-const WindowCapabilities = createContext(false);
-export const useAppearanceTranslucency = () => useContext(WindowCapabilities);
-export function AppearanceWindowCapabilitiesProvider({ children }: { children: ReactNode }) {
-  const { t } = useI18n();
-  const [supportsTranslucency, setSupportsTranslucency] = useState(false);
-  useEffect(() => {
-    if (!isDesktop()) return;
-    let current = true;
-    void desktop()!.windowControls.getAppearance().then(state => { if (current) setSupportsTranslucency(state.supportsTranslucency); })
-      .catch(error => { if (current) pushToast(t("窗口外观读取失败：{v0}", { v0: String(error) }), "error"); });
-    const unsubscribe = desktop()!.windowControls.onAppearanceChanged(state => setSupportsTranslucency(state.supportsTranslucency));
-    return () => { current = false; unsubscribe(); };
-  }, [t]);
-  return <WindowCapabilities.Provider value={supportsTranslucency}>{children}</WindowCapabilities.Provider>;
-}
 
 // Source: installed Codex LnMb.eY, nzx4 and YLKE. See NOTICE.source-appearance-color-control.
 function ColorControl({ label, value, onChange, active }: { label: string; value: string; onChange: (value: string) => void; active: boolean }) {

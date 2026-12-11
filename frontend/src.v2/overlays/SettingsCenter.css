@@ -255,7 +255,13 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-center-main {
 
 .settings-center-tab.settings-search-result { font-weight: var(--font-ui-weight); }
 
-.settings-center-tab:focus-visible,
+/* Installed sGhZ.jl: outline-ring, outline-2, outline-offset-[-2px].
+   Match the source row after the global button rule; see NOTICE.source-settings-search. */
+#root .settings-center-tab:focus-visible {
+  outline: 2px solid var(--codex-ring-secondary);
+  outline-offset: -2px;
+}
+
 .settings-back-button:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;

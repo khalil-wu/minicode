@@ -6,6 +6,7 @@ export type SettingsSearchPlatform = "darwin" | "win32" | "linux";
 export type SettingsOptionMeta = {
   platforms?: readonly SettingsSearchPlatform[];
   requiresBottomPanel?: boolean;
+  requiresTranslucency?: boolean;
   featureFlag?: "agent_editor";
   enTitle?: string;
   enDescription?: string;
@@ -83,7 +84,12 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["代码字体大小", "调整聊天和差异视图中代码使用的基础字号", "字号 代码 字体 px diff"],
     ["减少动态效果", "减少动画效果或匹配系统设置", "减少动画 动效 无动画 system on off"],
     ["分别设置浅色和深色模式", "分别选择各自的主题、颜色和字体", "light dark separate 浅色 深色"],
+    // Installed LEaj.vx/L2: these entries target the existing AppearanceColors rows.
+    ["强调色", "设置高亮显示和选中控件的颜色", ""],
+    ["背景", "设置应用内容的背景颜色", ""],
+    ["前景", "选择主要文本颜色", ""],
     ["对比度", "调整浅色或深色主题的对比度。", "contrast 主题 背景 前景"],
+    ["半透明侧边栏", "让背景透过侧边栏显示", "", { requiresTranslucency: true, enTitle: "Translucent sidebar", enDescription: "Let the background show through the sidebar" }],
     ["差异标记", "使用颜色或 +/- 标记显示更改", "diff markers symbols 颜色 符号 更改"],
     ["使用指针光标", "悬停交互元素时切换为指针光标", "pointer cursor mouse 鼠标 光标 手形"],
     ["拼写检查", "输入时自动为拼写错误的单词添加下划线", "spell check spelling 拼写 单词 下划线"],
@@ -223,7 +229,7 @@ export function settingsPanelTab(tab: Tab): Tab {
     : tab === "features" ? "config" : tab;
 }
 
-/** Native DDOY.s9 returns each matching catalog entry, followed by matching page destinations. */
+/** Native DDOY.s9 ranks catalog entries; IpGD then appends matching page destinations. */
 export function rankSettingsSearchResults(panels: readonly SettingsSearchPanel[], options: readonly SearchableSettingsOption[], query: string): SettingsSearchResult[] {
   const trimmed = query.trim();
   if (trimmed.length === 0) return [];

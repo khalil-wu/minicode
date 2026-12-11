@@ -50,6 +50,14 @@ describe("Native Settings search destinations", () => {
     });
   });
 
+  it.each(["强调色", "背景", "前景", "半透明侧边栏"])("finds the existing appearance color destination %s", title => {
+    expect(rankSettingsSearchResults(panels, catalog, title)).toContainEqual({
+      tab: "appearance", panelTab: "appearance", panelLabel: "外观", label: title,
+      target: { title, sourceTitle: title },
+    });
+    expect(catalog.find(option => option.title === title)?.requiresTranslucency).toBe(title === "半透明侧边栏" ? true : undefined);
+  });
+
   it("matches catalog titles by native camel initials", () => {
     expect(rankSettingsSearchResults([{ tab: "general", label: "General" }], [option("general", "FooBar")], "FB"))
       .toMatchObject([{ label: "FooBar", target: { sourceTitle: "FooBar" } }]);

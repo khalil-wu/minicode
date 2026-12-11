@@ -1,0 +1,47 @@
+Settings search catalog, keyboard navigation and sidebar focus
+
+Read-only source: /Applications/ChatGPT.app/Contents/Resources/webview.asar
+Installed app: 26.1204.51411, inspected 2026-12-11.
+Archive SHA-256: a62a4b75c74d4298fc44f9bf36908d543b6c8d7e6da237c34cb9ce91d6f4aef6
+This archive differs from the historical December 8 settings audit archive.
+
+webview/assets/async/308497.f15506da10.js, IpGD and DDOY
+  IpGD loads IgyW.settingsSearchCatalog$, filters by visible section, ranks
+  catalog entries with DDOY.s9, then appends matching page destinations.
+  A selected appearance entry routes to its containing appearance panel and
+  setting anchor. MiniCode retains its existing searchTarget -> row lookup ->
+  existing control consumer, including the advanced disclosure consumer.
+
+webview/assets/async/905476.fe9cadea3f.js, IgyW / LEaj / vpdO
+  IgyW's appearance catalog consumes LEaj.L2. Its LEaj.vx entries include
+  appearance-accent-color, appearance-background-color,
+  appearance-foreground-color and appearance-translucent-sidebar. LEaj.L2
+  includes the last entry only when the LEaj.Zm backdrop capability is true.
+  The new catalog entries target existing AppearanceColors controls. The
+  existing native getAppearance/onAppearanceChanged owner is shared between
+  the catalog and controls; nested standalone AppearanceTab usage retains
+  the same provider without adding another native subscription.
+
+webview/assets/async/130707.947216d3b0.js, sGhZ.jl and v7NL.C
+  IpGD renders both navigation and results through sGhZ.jl. Its exact focus
+  utilities are focus-visible:outline-solid, outline-2, outline-ring and
+  outline-offset-[-2px]. The existing codex-ring-secondary token represents
+  the same native color-ring role, including selected appearance themes.
+  v7NL.C handles ArrowDown/ArrowUp and macOS Control+n/Control+p, preserving
+  the input's focus, circular order, no initial highlight and IME exclusion.
+
+webview/assets/async/735537.e559d179cb.js, jDEJ.Z
+  The original macOS condition is navigator.platform.startsWith("Mac").
+  v7NL checks the lowercase event keys "n" and "p" with ctrlKey.
+
+webview/assets/8720ce224421.css
+  color-ring -> color-ring-accent -> light/dark blue-500/blue-400
+  (#0169cc / #0285ff for the default native palette). The local equivalent
+  already exists as codex-ring-secondary and is computed by appearance-colors.
+
+Exact installed raw chunks, factories, SHA-256 manifests, source comparisons
+and remaining scope: output/continuation-20261211/ui-source-followup/ in the
+main project. Original chunk copyright notices and declarations are retained
+there. This port covers the four catalog consumers, native keyboard aliases
+and navigation/result focus rule only. Actual complete-page interactions
+and matching viewport/DPR screenshots remain required for pixel acceptance.

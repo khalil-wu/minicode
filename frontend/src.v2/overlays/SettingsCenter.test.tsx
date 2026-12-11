@@ -16,7 +16,7 @@ const SettingsCenter = (props: Parameters<typeof SettingsCenterComponent>[0]) =>
 import { SidebarLeft } from "../shell/SidebarLeft";
 import { NavigationRail } from "../shell/NavigationRail";
 import { loadInitialLayout } from "../stores/shared-helpers";
-import type { EmbeddedBrowserSettingsPatch } from "../desktop/runtime";
+import type { EmbeddedBrowserSettingsPatch, WindowAppearanceState } from "../desktop/runtime";
 import { browserUseSettings, embeddedBrowserSettings } from "../../test/browser-settings";
 import { SkillsMarketplace } from "./SkillsMarketplace";
 import { DEFAULT_SHORTCUT_BINDINGS } from "../lib/keyboard-shortcuts";
@@ -96,8 +96,8 @@ const defaultAgentConfigSnapshot = {
 };
 const windowControlsMock = {
   listFontFamilies: async () => null,
-  getAppearance: async () => ({ supportsTranslucency: false, opaque: true, theme: "dark" }),
-  onAppearanceChanged: () => () => {},
+  getAppearance: async (): Promise<WindowAppearanceState> => ({ supportsTranslucency: false, opaque: true, theme: "dark" }),
+  onAppearanceChanged: (_listener: (state: WindowAppearanceState) => void) => () => {},
   setAppearance: async () => ({ supportsTranslucency: false, opaque: true, theme: "dark" }),
 };
 
@@ -1207,6 +1207,91 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(within(navigation).getByRole("button", { name: "外观", exact: true })).toBeTruthy();
     fireEvent.change(search, { target: { value: "   " } });
     expect(document.querySelectorAll("button[data-settings-panel]").length).toBeGreaterThan(1);
+  });
+
+  it.each([
+    { locale: "zh-CN", searchLabel: "搜索设置", panel: "外观", controls: [["强调色", "深色 强调色"], ["背景", "选择深色 背景颜色"], ["前景", "选择深色前景颜色"]] },
+    { locale: "en-US", searchLabel: "Search settings", panel: "Appearance", controls: [["Accent", "Dark accent color"], ["Background", "Choose Dark background color"], ["Foreground", "Choose Dark foreground color"]] },
+  ] as const)("focuses the existing appearance color controls from search in $locale without changing the draft", async ({ locale, searchLabel, panel, controls }) => {
+    useAppStore.setState({ draft: "Keep the existing color search draft", resolvedTheme: "dark" });
+    const view = render(<LanguageProvider locale={locale}><SettingsCenter /></LanguageProvider>);
+    const search = screen.getByRole("searchbox", { name: searchLabel });
+    for (const [title, controlLabel] of controls) {
+      fireEvent.change(search, { target: { value: title } });
+      fireEvent.click(screen.getByRole("button", { name: `${title}, ${panel}`, exact: true }));
+      const control = await screen.findByRole("button", { name: controlLabel, exact: true });
+      await waitFor(() => expect(document.activeElement).toBe(control));
+      expect(control.closest(".settings-row")?.classList.contains("settings-search-highlight")).toBe(true);
+      expect(search).toHaveProperty("value", title);
+    }
+    expect(useAppStore.getState().draft).toBe("Keep the existing color search draft");
+    view.rerender(<LanguageProvider locale="zh-CN">{null}</LanguageProvider>);
+  });
+
+  it.each([
+    { locale: "zh-CN", searchLabel: "搜索设置", panel: "外观", title: "半透明侧边栏", controlLabel: "深色 半透明侧边栏" },
+    { locale: "en-US", searchLabel: "Search settings", panel: "Appearance", title: "Translucent sidebar", controlLabel: "Dark translucent sidebar" },
+  ] as const)("shares the native capability owner and opens the real advanced translucency control in $locale", async ({ locale, searchLabel, panel, title, controlLabel }) => {
+    desktopModeMock.mockReturnValue(true);
+    const state: WindowAppearanceState = { supportsTranslucency: true, opaque: true, theme: "dark" };
+    const listeners = new Set<(value: WindowAppearanceState) => void>();
+    const get = vi.spyOn(windowControlsMock, "getAppearance").mockResolvedValue(state);
+    const detach = vi.fn();
+    const subscribe = vi.spyOn(windowControlsMock, "onAppearanceChanged").mockImplementation(listener => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); detach(); };
+    });
+    useAppStore.setState({ settingsOpen: false, draft: "Keep the native capability draft", resolvedTheme: "dark" });
+    const view = render(<LanguageProvider locale={locale}><SettingsCenter /></LanguageProvider>);
+    expect(get).not.toHaveBeenCalled();
+    expect(subscribe).not.toHaveBeenCalled();
+    act(() => useAppStore.setState({ settingsOpen: true }));
+    const search = screen.getByRole("searchbox", { name: searchLabel });
+    fireEvent.change(search, { target: { value: title } });
+    fireEvent.click(await screen.findByRole("button", { name: `${title}, ${panel}`, exact: true }));
+    const control = await screen.findByRole("switch", { name: controlLabel, exact: true });
+    await waitFor(() => expect(document.activeElement).toBe(control));
+    expect(document.querySelector('.settings-appearance-advanced-trigger[aria-expanded="true"]')).toBeTruthy();
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    expect(listeners.size).toBe(1);
+    act(() => { for (const listener of listeners) listener({ ...state, supportsTranslucency: false }); });
+    expect(screen.queryByRole("button", { name: `${title}, ${panel}`, exact: true })).toBeNull();
+    expect(screen.queryByRole("switch", { name: controlLabel, exact: true })).toBeNull();
+    expect(useAppStore.getState().draft).toBe("Keep the native capability draft");
+    act(() => useAppStore.setState({ settingsOpen: false }));
+    expect(detach).toHaveBeenCalledTimes(1);
+    expect(listeners.size).toBe(0);
+    act(() => useAppStore.setState({ settingsOpen: true }));
+    await waitFor(() => expect(listeners.size).toBe(1));
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(subscribe).toHaveBeenCalledTimes(2);
+    view.unmount();
+    expect(detach).toHaveBeenCalledTimes(2);
+    expect(listeners.size).toBe(0);
+    render(<LanguageProvider locale="zh-CN">{null}</LanguageProvider>);
+  });
+
+  it.each(["MacIntel", "Linux x86_64"])("uses the native Control+n/p platform rule on %s while preserving input focus and IME", platform => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    render(<SettingsCenter />);
+    const search = screen.getByRole("searchbox", { name: "搜索设置" });
+    search.focus();
+    fireEvent.change(search, { target: { value: "字体" } });
+    const results = Array.from(document.querySelectorAll<HTMLButtonElement>(".settings-search-result"));
+    expect(results.length).toBeGreaterThan(1);
+    expect(search.getAttribute("aria-activedescendant")).toBeNull();
+    fireEvent.keyDown(search, { key: "p", ctrlKey: true });
+    expect(search.getAttribute("aria-activedescendant")).toBe(platform === "MacIntel" ? results.at(-1)!.id : null);
+    fireEvent.keyDown(search, { key: "n", ctrlKey: true });
+    const first = platform === "MacIntel" ? results[0].id : null;
+    expect(search.getAttribute("aria-activedescendant")).toBe(first);
+    for (const event of [{ key: "n", ctrlKey: true, isComposing: true }, { key: "p", ctrlKey: true, keyCode: 229 }, { key: "N", ctrlKey: true }, { key: "p" }]) {
+      fireEvent.keyDown(search, event);
+      expect(search.getAttribute("aria-activedescendant")).toBe(first);
+    }
+    expect(document.activeElement).toBe(search);
+    expect(useAppStore.getState().settingsTab).toBe("general");
   });
 
   it.each(["altKey", "ctrlKey", "metaKey", "shiftKey"] as const)("does not select a settings search result with %s + Enter", modifier => {

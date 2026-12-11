@@ -42,6 +42,7 @@ import { useSettingsHost } from "../hooks/useSettingsHost";
 import { currentSettingsHost } from "../protocol/settings-host";
 import { SelectMenu } from "../components/SelectMenu";
 import { SettingsHostIcon } from "./SettingsHostIcon";
+import { AppearanceWindowCapabilitiesProvider, useAppearanceTranslucency } from "./appearanceWindowCapabilities";
 
 const OpenSourceLicenses = lazy(() => import("./OpenSourceLicenses").then(m => ({ default: memo(m.OpenSourceLicenses) })));
 const NotificationsTab = lazy(() => import("./NotificationsTab").then(m => ({ default: memo(m.NotificationsTab) })));
@@ -140,8 +141,14 @@ function resolveSettingsTab(rawTab: string | null | undefined): { tab: Tab; norm
   return { tab: "general", normalized: key !== "general" };
 }
 
-export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = false }: { withGlobalRail?: boolean }) {
+export const SettingsCenter = memo(function SettingsCenter(props: { withGlobalRail?: boolean }) {
+  const settingsOpen = useAppStore(state => state.settingsOpen);
+  return <AppearanceWindowCapabilitiesProvider active={settingsOpen}><SettingsCenterContent {...props} /></AppearanceWindowCapabilitiesProvider>;
+});
+
+const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRail = false }: { withGlobalRail?: boolean }) {
   const { t: tr, locale, formatMessage } = useI18n();
+  const supportsTranslucency = useAppearanceTranslucency();
   const settingsOpen = useAppStore((s) => s.settingsOpen);
   const { sidebarRef, contentTotalWidth: sidebarTotalWidth, resizeHandleProps } = useLeftSidebarResize({ withGlobalRail, collapsible: false });
   const toggleSettings = useAppStore((s) => s.toggleSettings);
@@ -658,6 +665,7 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
       if (option.featureFlag && !capabilityFeatureEnabled(runtimeCapabilities, option.featureFlag, true)) return false;
       if (option.platforms && currentPlatform && !option.platforms.includes(currentPlatform as "darwin" | "win32" | "linux")) return false;
       if (option.requiresBottomPanel && bottomPanelVisible === false) return false;
+      if (option.requiresTranslucency && !supportsTranslucency) return false;
       return true;
     })
     .map((option) => ({
@@ -669,7 +677,7 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
     ...(availableTabIds.has("shortcuts")
       ? SHORTCUT_DEFINITIONS.filter(shortcut => (appMode === "code" || !isCodeShortcut(shortcut.id)) && (isDesktop() || !isDesktopOnlyShortcut(shortcut.id))).map((shortcut) => ({ tab: "shortcuts" as const, sourceTitle: shortcut.label, title: translateShortcutLabel(shortcut, tr, locale), description: tr("快捷键绑定：{binding}", { binding: formatShortcut(shortcutBindings[shortcut.id]) || tr("未绑定") }), keywords: `${shortcut.action} ${formatShortcut(shortcutBindings[shortcut.id])}` }))
       : []),
-  ], [availableTabIds, tr, locale, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible]);
+  ], [availableTabIds, tr, locale, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible, supportsTranslucency]);
   const matchingOptions = rankSettingsSearchResults(availableTabs
     .map(tab => ({ tab: tab.id, label: tab.label, terms: tab.keywords.split(/\s+/) })), searchableOptions, settingsQuery);
   const searchResultKeys = matchingOptions.map(option => JSON.stringify([option.tab, option.label, option.target?.sourceTitle])).join("\0");
@@ -709,9 +717,13 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
     }
     const count = matchingOptions.length;
     if (count === 0) return;
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    // Installed v7NL.C -> jDEJ.Z uses navigator.platform and lowercase n/p.
+    const macControl = navigator.platform.startsWith("Mac") && event.ctrlKey;
+    const down = event.key === "ArrowDown" || macControl && event.key === "n";
+    const up = event.key === "ArrowUp" || macControl && event.key === "p";
+    if (down || up) {
       event.preventDefault(); event.stopPropagation();
-      const direction = event.key === "ArrowDown" ? 1 : -1;
+      const direction = down ? 1 : -1;
       setHighlightedSearchIndex(current => current < 0 ? (direction > 0 ? 0 : count - 1) : (current + direction + count) % count);
     } else if (event.key === "Enter" && highlightedSearchIndex >= 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
       event.preventDefault(); event.stopPropagation();
