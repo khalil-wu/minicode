@@ -54,7 +54,7 @@ test("the public workbench-default patch is used only for its build and restores
   const result = await withWorkbenchConfigurationDefaults(f.root, async () => {
     const bytes = await fs.readFile(f.filename);
     assert.equal(crypto.createHash("sha256").update(bytes).digest("hex"), configuration.patchedSHA256);
-    assert.match(bytes.toString(), /configurationDefaults: \{ 'workbench.secondarySideBar.defaultVisibility': 'hidden' \}/);
+    assert.match(bytes.toString(), /configurationDefaults: \{\s*'workbench.secondarySideBar.defaultVisibility': 'hidden',/);
     return "built";
   });
   assert.equal(result, "built");

@@ -48,13 +48,18 @@ and visible while its menus or dialogs are active. Combined native/renderer
 visibility and interaction still require actual owned-window acceptance.
 
 The reproducible desktop/patches/vscode-web-configuration-defaults.patch adds
-only the public IWorkbenchConstructionOptions.configurationDefaults option to
-the original webClientServer.ts page configuration, setting
-workbench.secondarySideBar.defaultVisibility to hidden. The original
+the public IWorkbenchConstructionOptions.configurationDefaults option to
+the original webClientServer.ts page configuration, defaulting
+workbench.secondarySideBar.defaultVisibility to hidden, chat.disableAIFeatures
+to true and chat.agentsControl.enabled to hidden. The original
 web.api.ts configuration service and layout storage remain the consumers;
 explicit source-user configuration and saved layout retain precedence.
 Preparation verifies the original/patch bytes, restores only its known patch,
 and records the emitted server identity. Original vendor source stays intact.
+The original chatEntitlementService.ts configuration consumer hides built-in
+Copilot chat and inline suggestions; chatStatusEntry.ts and
+agentTitleBarStatusWidget.ts own the corresponding status entries. Extension
+management and third-party extension sessions retain their original consumers.
 
 An empty workspace uses the original WorkspaceProvider's ew query parameter
 (src/vs/code/browser/workbench/workbench.ts), omits --default-folder and opens

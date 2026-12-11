@@ -61,14 +61,21 @@ These Microsoft packages retain their own license terms, separate from the
 Code OSS MIT source. Local verification does not grant redistribution rights.
 
 patches/vscode-web-configuration-defaults.patch uses the original public
-IWorkbenchConstructionOptions.configurationDefaults field to default
-workbench.secondarySideBar.defaultVisibility to hidden in webClientServer.ts.
+IWorkbenchConstructionOptions.configurationDefaults field in webClientServer.ts
+to default workbench.secondarySideBar.defaultVisibility to hidden,
+chat.disableAIFeatures to true and chat.agentsControl.enabled to hidden.
 The original web.api.ts configuration service resolves it; user configuration
 and source layout storage retain precedence. Preparation verifies original and
 patch SHA-256 identities, restores its known source edit in finally, and refuses
 to overwrite pre-existing or concurrent source changes. Runtime validates the
 configuration patch and compiled WebClientServer identity in development; in
 formal packaging that original server consumer is bundled into server-main.js.
+The original chat.shared.contribution.ts registers both chat settings;
+ChatEntitlementContext.withConfiguration in chatEntitlementService.ts hides
+built-in Copilot chat and inline suggestions, chatStatusEntry.ts disposes its
+status item, and agentTitleBarStatusWidget.ts resolves the hidden mode through
+getAgentStatusSettingMode. The original extension management and third-party
+extension sessions retain their own consumers.
 
 The same WebClientServer patch ports the original native resource isolation
 consumer from src/vs/platform/protocol/electron-main/protocolMainService.ts:

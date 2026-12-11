@@ -40,7 +40,7 @@ diff --git a/src/vs/server/node/webClientServer.ts b/src/vs/server/node/webClien
  
  		// Strip the this._staticRoute from the path
  		const normalizedPathname = decodeURIComponent(resourcePath); // support paths that are uri-encoded (e.g. spaces => %20)
-@@ -437,6 +438,12 @@
+@@ -437,6 +438,16 @@
  		}
  
  		const workbenchWebConfiguration = {
@@ -49,11 +49,15 @@ diff --git a/src/vs/server/node/webClientServer.ts b/src/vs/server/node/webClien
 +			// MiniCode embeds its existing conversation beside the source workbench.
 +			// Use the public construction defaults; explicit user settings and saved
 +			// source layout still take precedence in WorkbenchLayoutStateModel.
-+			configurationDefaults: { 'workbench.secondarySideBar.defaultVisibility': 'hidden' },
++			configurationDefaults: {
++				'workbench.secondarySideBar.defaultVisibility': 'hidden',
++				'chat.disableAIFeatures': true,
++				'chat.agentsControl.enabled': 'hidden',
++			},
  			remoteAuthority,
  			serverBasePath: basePath,
  			_wrapWebWorkerExtHostInIframe,
-@@ -502,6 +509,8 @@
+@@ -502,6 +513,8 @@
  		const cspDirectives = createWorkbenchContentSecurityPolicy(scriptNonce, WORKBENCH_NLS_BASE_URL, remoteAuthority, useTestResolver);
  
  		const headers: http.OutgoingHttpHeaders = {

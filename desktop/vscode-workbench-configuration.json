@@ -1,10 +1,12 @@
 {
   "sourceFile": "src/vs/server/node/webClientServer.ts",
   "originalSHA256": "cb22746942b950e505d546ea84900c98a6fd19847a26f0d353be2fb1c24c5d7a",
-  "patchedSHA256": "b8e9b79d8e765937e6ec35c394212f8290306ba7d4b1e04c41406258b193b73f",
-  "patchSHA256": "3a4baec07f07194624b50c14f88c879288703a46c78221a92e0ec9c6dec95095",
+  "patchedSHA256": "b4641c1d1b78e8b64abf47e142100633ec5b6a3ffd1518ad312077c8d9cca604",
+  "patchSHA256": "1f2c4fc24e007980c000b9f5e2cf4bf71d74e4b4cde791c6b0097a4175a58e10",
   "configurationDefaults": {
-    "workbench.secondarySideBar.defaultVisibility": "hidden"
+    "workbench.secondarySideBar.defaultVisibility": "hidden",
+    "chat.disableAIFeatures": true,
+    "chat.agentsControl.enabled": "hidden"
   },
   "crossOriginIsolationSource": "src/vs/platform/protocol/electron-main/protocolMainService.ts:116",
   "webviewEndpoint": "vscode-webview://{{uuid}}",
