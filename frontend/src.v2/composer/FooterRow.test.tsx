@@ -1072,6 +1072,53 @@ describe("FooterRow permission picker", () => {
     expect(root.hasPointerCapture(1)).toBe(false);
   });
 
+  it.each([1, 2])("uses source track insets for clicks at %sx rectangle scale", async (scale) => {
+    useAppStore.setState({ effortLevel: "medium", runtimeCapabilities: { provider_capabilities: {
+      reasoning_effort: true, reasoning_effort_levels: ["low", "medium", "high"],
+    } } });
+    render(<FooterRow sendState="idle" onSend={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: /模型与推理强度：.*，中/ }));
+    const { root, thumb } = prepareSliderPointer();
+    Object.defineProperty(root, "offsetWidth", { configurable: true, value: 226 });
+    vi.spyOn(root, "getBoundingClientRect").mockReturnValue(new DOMRect(736, 658, 226 * scale, 28 * scale));
+    const bounds = root.getBoundingClientRect();
+    // The original en helper measures between the 13px endpoint centers.
+    for (const [offset, index, effort] of [[60, 0, "low"], [166, 2, "high"]] as const) {
+      const clientX = bounds.left + offset * scale;
+      fireEvent.pointerDown(root, { pointerId: 11, button: 0, buttons: 1, clientX });
+      expect(thumb.getAttribute("aria-valuenow")).toBe(String(index));
+      await waitFor(() => expect(sendClientCommandAwaitResult).toHaveBeenLastCalledWith(
+        expect.objectContaining({ reasoning_effort: effort }), "effort"));
+      fireEvent.pointerUp(root, { pointerId: 11, buttons: 0, clientX });
+    }
+    await act(async () => {});
+    expect(sendClientCommandAwaitResult).toHaveBeenCalledTimes(2);
+    expect(root.hasPointerCapture(11)).toBe(false);
+  });
+
+  it.each([1, 2])("uses source track insets while dragging outside the thumb at %sx rectangle scale", async (scale) => {
+    useAppStore.setState({ effortLevel: "medium", runtimeCapabilities: { provider_capabilities: {
+      reasoning_effort: true, reasoning_effort_levels: ["low", "medium", "high"],
+    } } });
+    render(<FooterRow sendState="idle" onSend={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: /模型与推理强度：.*，中/ }));
+    const { root, thumb } = prepareSliderPointer();
+    Object.defineProperty(root, "offsetWidth", { configurable: true, value: 226 });
+    vi.spyOn(root, "getBoundingClientRect").mockReturnValue(new DOMRect(736, 658, 226 * scale, 28 * scale));
+    const bounds = root.getBoundingClientRect();
+    fireEvent.pointerDown(root, { pointerId: 12, button: 0, buttons: 1, clientX: bounds.left + 13 * scale });
+    await waitFor(() => expect(sendClientCommandAwaitResult).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ reasoning_effort: "low" }), "effort"));
+    fireEvent.pointerMove(root, { pointerId: 12, buttons: 1, clientX: bounds.left + 166 * scale });
+    expect(thumb.getAttribute("aria-valuenow")).toBe("2");
+    await waitFor(() => expect(sendClientCommandAwaitResult).toHaveBeenLastCalledWith(
+      expect.objectContaining({ reasoning_effort: "high" }), "effort"));
+    fireEvent.pointerUp(root, { pointerId: 12, buttons: 0 });
+    await act(async () => {});
+    expect(sendClientCommandAwaitResult).toHaveBeenCalledTimes(2);
+    expect(root.hasPointerCapture(12)).toBe(false);
+  });
+
   it("shows the selected model and effort together on the single trigger", () => {
     useAppStore.setState({ currentModel: "gpt-6.1-sol", effortLevel: "ultra",
       runtimeCapabilities: { provider_capabilities: { model: "gpt-6.1-sol", reasoning_effort: true,

@@ -496,7 +496,7 @@ function EffortControl({ options, selected, active, disabled = false, onSelect, 
   const controlRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const thumbRef = useRef<HTMLSpanElement>(null);
-  const pointer = useRef<{ id: number; element: Element; x: number; y: number; rectLeft: number; rectWidth: number;
+  const pointer = useRef<{ id: number; element: Element; x: number; y: number;
     trackStart: number; trackWidth: number; thumbOffset: number; fromThumb: boolean } | null>(null);
   const endpointTimer = useRef<number | null>(null);
   const wheel = useRef({ accumulatedDelta: 0, lastEventTime: 0 });
@@ -642,15 +642,15 @@ function EffortControl({ options, selected, active, disabled = false, onSelect, 
             const trackStart = bounds.left + inset;
             const trackWidth = bounds.width - 2 * inset;
             if (fromThumb) progress.stop();
-            pointer.current = { id: event.pointerId, element: target, x: event.clientX, y: event.clientY, rectLeft: bounds.left,
-              rectWidth: bounds.width, trackStart, trackWidth, fromThumb,
+            pointer.current = { id: event.pointerId, element: target, x: event.clientX, y: event.clientY,
+              trackStart, trackWidth, fromThumb,
               thumbOffset: fromThumb ? event.clientX - trackStart - Math.min(1, Math.max(0, progress.get())) * trackWidth : 0 };
             target.setPointerCapture(event.pointerId);
             thumbRef.current?.focus({ preventScroll: true });
             setPointerDown(true); setDragging(false); setEndpointLabelsVisible(false);
             clearEndpointTimer();
             endpointTimer.current = window.setTimeout(() => { endpointTimer.current = null; setEndpointLabelsVisible(true); }, 150);
-            if (!fromThumb) selectIndex((event.clientX - bounds.left) / bounds.width * lastIndex, true);
+            if (!fromThumb) selectIndex((event.clientX - trackStart) / trackWidth * lastIndex, true);
           }}
           onPointerMove={event => {
             const interaction = pointer.current;
@@ -663,7 +663,7 @@ function EffortControl({ options, selected, active, disabled = false, onSelect, 
             setDragging(true);
             const value = interaction.fromThumb
               ? Math.max(0, Math.min((event.clientX - interaction.trackStart - interaction.thumbOffset) / interaction.trackWidth * lastIndex, lastIndex))
-              : Math.max(0, Math.min((event.clientX - interaction.rectLeft) / interaction.rectWidth * lastIndex, lastIndex));
+              : Math.max(0, Math.min((event.clientX - interaction.trackStart) / interaction.trackWidth * lastIndex, lastIndex));
             if (interaction.fromThumb) setDragValue(value);
             selectIndex(value, true);
           }}
@@ -694,13 +694,9 @@ function EffortControl({ options, selected, active, disabled = false, onSelect, 
               aria-valuetext={selected.label} style={{ left: thumbLeft }} onKeyDown={handleThumbKeyDown}
               onBlur={endPointer} onPointerMove={() => { if (active) setThumbHovered(true); }} onPointerLeave={() => setThumbHovered(false)}>
               {maximum && maxBurstKey > 0 && !reducedMotion && <span className="composer-effort-max-burst"><EffortBurst key={maxBurstKey} /></span>}
-              <motion.span className="composer-effort-thumb-spring" initial={false}
-                animate={{ scale: !reducedMotion && thumbActive ? 32 / 28 : 1 }}
-                transition={reducedMotion ? { duration: 0 } : thumbActive
-                  ? { type: "spring", stiffness: 420, damping: 38, mass: 1 }
-                  : { type: "spring", stiffness: 220, damping: 26, mass: 1 }}>
+              <span className="composer-effort-thumb-spring" style={{ scale: !reducedMotion && thumbActive ? 32 / 28 : 1 }}>
                 <span className="composer-effort-thumb-surface" />
-              </motion.span>
+              </span>
             </motion.span>
           </div>
         </div>

@@ -70,3 +70,39 @@ rail: a tick intercepted hover, preventing the intended thumb drag branch.
 The input now wraps the visual spring inside the original z-index 4 thumb
 rail, and its children ignore pointer events, matching original Q/ThumbInput.
 Keyboard/pointer handlers and effort/provider ownership are retained.
+
+Current power slider source follow-up (2026-12-11)
+
+Read-only installed original: com.openai.codex 26.1204.51411, build 36969.
+Archive SHA-256: a62a4b75c74d4298fc44f9bf36908d543b6c8d7e6da237c34cb9ce91d6f4aef6
+Current module: /webview/assets/async/491653.e120043ccd.js, y5s7.W
+Chunk SHA-256: f8b384ed9cbad56d7dde8076a005ce18bbf7941748c64f9e94c3c61f570a47c9
+Current CSS: /webview/assets/async/6929925d8a59.css
+CSS SHA-256: aac009e5938bf9eee176015679f338e4a2c32f4abd19cb1164b10756bc604342
+Exact chunk byte ranges (end exclusive): W [50151,66435),
+en [67811,67976), er [68190,68223).
+
+The earlier chunk/CSS and Q/ew attribution above describe the historical
+port. Those archive paths are absent from this installed version, and their
+saved factories are not exact substrings of the current selected chunk.
+Their declarations and historical evidence remain preserved.
+
+This follow-up ports four verified source differences only:
+- Thumb-hwJ5wX uses .5px var(--color-border-strong), mapped to the existing
+  --codex-border-strong role rather than the older dark currentColor mix.
+- Selected Tick-pg_l_t uses white at 30%; the original --white is #fff.
+  This is scoped to slider ticks and does not change the on-accent token.
+- ThumbWrapper-lnCvLe is an ordinary span with inline scale (32/28 while
+  hovering/pressed, 1 with reduced motion). The historic local class name
+  composer-effort-thumb-spring is retained; this wrapper has no spring.
+  The separate range/progress spring remains.
+- en measures pointer indices between endpoint centers inset by
+  13 * (boundingRect.width / offsetWidth), with clamp and round. Track
+  pointer-down and non-thumb captured movement now use that same geometry;
+  existing thumb offset, semantic selection and provider ownership remain.
+
+Source identity, lossless function/CSS slices, referenced consumers and OPEN
+runtime boundaries are retained under the local audit directory:
+output/continuation-20261211/ui-slider-current-source-01/
+Current native interactions, theme values and pixels are not accepted by
+source reads or component tests; full-menu and harness parity remain open.
