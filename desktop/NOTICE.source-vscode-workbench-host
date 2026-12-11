@@ -316,7 +316,7 @@ remoteAuthority. URLSearchParams performs the original encoding's single decode;
 literal percent signs are preserved. File URLs retain fileURLToPath validation.
 Both paths retain realpath, directory, current owner and workspace.set admission.
 External authorities and network paths are not local folders. Workspace-file
-URLs, empty-window URLs, profile/debug payloads and new-window
+URLs, profile/debug payloads and new-window
 opening are not converted to a folder; they remain separate integration
 boundaries until their own descriptor and owner consumers are implemented.
 The host navigation adapter observes only the original local folder query on
@@ -340,6 +340,34 @@ the WorkspaceRequestOwner used by file readers or legacy draft migration.
 The target directory still follows
 the existing workspace.set, trust and conversation.switched chain. No folder
 trust is granted by displaying the original empty workbench.
+
+CloseWorkspaceAction (workbench.action.closeFolder) in the pinned
+src/vs/workbench/browser/actions/workspaceActions.ts calls the original
+BrowserHostService.openWindow({ forceReuseWindow: true }). Its doOpenEmptyWindow
+and doOpen consumers await handleExpectedShutdown(LOAD) and the original storage
+flush before WorkspaceProvider.open writes the sole ew=true query. The same
+Navigation API adapter recognizes that exact target as an empty-window request;
+saved .code-workspace descriptors, including files with no roots, do not become
+empty windows. Payloads retain their separate integration boundary.
+The existing main-window claim owns its request/sequence once and invokes the
+existing _minicode.checkWindowClose command. That original hasShutdownVeto path
+retains BrowserWorkingCopyBackupTracker's hot-exit/current-version backup veto.
+The actual record, current task and pending request are checked again after the
+source result. False/error/stale results cannot authorize empty selection.
+The renderer flushes its current legacy writer before this claim, then selects
+the existing startConversationDraft({ bindWorkspace: false, appMode: 'code' })
+consumer through activateEmptyWorkspace. No empty workspace.set is sent and the
+old conversation root is not overwritten. Its snapshotAgentState,
+snapshotWorkbenchState and selectConversationDraft consumers retain the prior
+conversation, unsent input and any saved projectless draft. The existing
+setAppMode consumer keeps a reused projectless draft in Code mode.
+Both original source sessions retain their view/process/partition/profile and
+working copies through the existing show/hide owners. Neither branch dispatches
+native close, source shutdown or a replacement backup writer. The preflight
+preserves the original veto decision, but Navigation API cancellation does not
+run beforeunload or present its original browser prompt. That prompt/Cancel UI,
+actual Close Workspace interaction, restoration and pixels remain OPEN until
+their original consumers and native interaction are independently accepted.
 
 After renderer occlusion ends, queued file intents await the same geometry
 consumer used by the existing observer/rAF and startup restoration. The resize

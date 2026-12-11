@@ -1132,9 +1132,9 @@ export type VSCodeWorkspaceFolderRequest = {
   requestId: string;
   windowKey: string;
   sourceWorkspaceRoot: string;
-  workspaceRoot: string;
   serverPid: number | null;
-} & ({ requestOwner: WorkspaceRequestOwner; draftOwner?: never }
+} & ({ kind?: "folder"; workspaceRoot: string } | { kind: "empty"; workspaceRoot: "" })
+  & ({ requestOwner: WorkspaceRequestOwner; draftOwner?: never }
   | { requestOwner?: never; draftOwner: { session_id: string; draft_id: string } });
 
 export interface VSCodeDraftMigrationCandidate {

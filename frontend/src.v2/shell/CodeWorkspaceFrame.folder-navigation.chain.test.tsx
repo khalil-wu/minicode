@@ -20,13 +20,24 @@ vi.mock("../protocol/ws-outbox", async importOriginal => ({
   ...await importOriginal<typeof import("../protocol/ws-outbox")>(),
   sendClientCommandAwaitResult: vi.fn(),
 }));
+vi.mock("../protocol/api", async importOriginal => ({
+  ...await importOriginal<typeof import("../protocol/api")>(),
+  fetchDraftModelSelection: vi.fn(async (workspaceRoot: string) => ({
+    provider: "custom", current_model: "fixture", model: "fixture", available_models: ["fixture"],
+    models_source: "configured", available_model_options: [], effective_reasoning_effort: "medium",
+    model_selection_mode: "default", available_permission_modes: ["confirm"], feature_flags: {}, composer_commands: [],
+    config_version: "fixture-config", config_cwd: workspaceRoot,
+  })),
+}));
 
-import { useAppStore } from "../stores";
+import { useAppStore, waitComposerDraftRecovery } from "../stores";
 import * as desktopRuntime from "../desktop/runtime";
 import * as windowOwner from "../stores/draft-window-owner";
 import { bindWorkspaceOwnerRuntime } from "../protocol/workspace-owner";
 import { sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { CodeWorkspaceFrame } from "./CodeWorkspaceFrame";
+import { flushEditorDrafts } from "../stores/editor-drafts";
+import { emptyComposerDraft, flushComposerDrafts, loadComposerDrafts, resetComposerDraftStorageForTests } from "../stores/composer-drafts";
 
 let listener: ((request: VSCodeWorkspaceFolderRequest) => void) | undefined;
 const trust = vi.fn(async (path: string) => path);
@@ -38,11 +49,14 @@ const request: VSCodeWorkspaceFolderRequest = { requestId: "source-navigation", 
   sourceWorkspaceRoot: "/workspace", workspaceRoot: "/untrusted-target", serverPid: 42,
   requestOwner: { session_id: "owned-session", conversation_id: "owned-conversation" } };
 let claimedRequest: VSCodeWorkspaceFolderRequest = request;
+const claim = vi.fn(async () => claimedRequest as VSCodeWorkspaceFolderRequest | null);
 
-beforeEach(() => {
+beforeEach(async () => {
+  await waitComposerDraftRecovery();
   vi.clearAllMocks();
   listener = undefined;
   claimedRequest = request;
+  claim.mockReset().mockImplementation(async () => claimedRequest);
   show.mockImplementation(async ({ workspaceRoot }: { workspaceRoot: string }) => ({ status: "ready", visible: true, workspaceRoot, serverPid: 42 }));
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { callback(0); return 1; });
@@ -58,23 +72,31 @@ beforeEach(() => {
     platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
     vscodeWorkbench: { show, hide, resize, getState: async () => ({ status: "ready", visible: true, workspaceRoot: useAppStore.getState().workingDirectory, serverPid: 42 }),
       onWorkspaceFolderRequest: (callback: typeof listener) => { listener = callback; return () => { listener = undefined; }; },
-      claimWorkspaceFolderRequest: async () => claimedRequest, finishWorkspaceFolderRequest: finish, setInputSurface: async () => ({}),
+      claimWorkspaceFolderRequest: claim, finishWorkspaceFolderRequest: finish, setInputSurface: async () => ({}),
     },
     windowControls: { getState: async () => ({ zoomFactor: 1 }), onStateChanged: () => () => {} },
   } as unknown as desktopRuntime.MiniCodeDesktop);
-  useAppStore.setState({ appMode: "code", workingDirectory: "/workspace", conversationId: "owned-conversation",
+  useAppStore.setState({ ...emptyComposerDraft(), appMode: "code", workingDirectory: "/workspace", conversationId: "owned-conversation",
     isConnected: true, activeConversationDraftId: null,
+    conversationDrafts: {}, homeConversationDraftIds: {}, workspaceComposerDrafts: {}, conversationWorkbenchStates: {},
+    conversations: [{ id: "owned-conversation", title: "Existing project", workspaceRoot: "/workspace" }],
+    messages: [{ id: "old-message", role: "user", content: "existing history", timestamp: 1, artifacts: [] }],
+    conversationMessages: {}, conversationAgentStates: {},
     pendingConversationSwitchId: null, composerDraftsReady: true, editorTabs: [], editorOpenRequests: [],
     commandPaletteOpen: false, quickOpenVisible: false, shortcutsHelpOpen: false, liveArtifactsOpen: false,
     taskRunnerOpen: false, testExplorerOpen: false, pullRequestsOpen: false, permissionMode: "confirm", draft: "preserved chat draft" });
   bindWorkspaceOwnerRuntime(() => ({ session_id: "owned-session", conversation_id: useAppStore.getState().conversationId ?? "",
     workspace_root: useAppStore.getState().workingDirectory }));
-  vi.mocked(sendClientCommandAwaitResult).mockResolvedValueOnce({ command: "workspace.set", level: "error",
+  vi.mocked(sendClientCommandAwaitResult).mockReset().mockResolvedValueOnce({ command: "workspace.set", level: "error",
     message: "Workspace is not trusted", data: { error_code: "workspace_untrusted" } } as never)
     .mockResolvedValue({ command: "workspace.set", level: "success", message: "Workspace activated",
       data: { workspace_root: "/untrusted-target", conversation_id: "target-conversation" } } as never);
 });
-afterEach(() => { cleanup(); bindWorkspaceOwnerRuntime(() => undefined); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(async () => {
+  cleanup(); bindWorkspaceOwnerRuntime(() => undefined);
+  await flushComposerDrafts(); await resetComposerDraftStorageForTests();
+  vi.restoreAllMocks(); vi.unstubAllGlobals();
+});
 
 async function navigateToTrustDialog(navigation = request) {
   render(<CodeWorkspaceFrame />);
@@ -87,6 +109,59 @@ async function navigateToTrustDialog(navigation = request) {
 }
 
 describe("source workbench navigation through the production Frame and trust dialog", () => {
+  it.each([false, true])("Close Workspace preserves the old conversation and selects its projectless draft (saved=%s)", async saved => {
+    let savedDraftId: string | null = null;
+    if (saved) {
+      savedDraftId = useAppStore.getState().startConversationDraft({ bindWorkspace: false, appMode: "cowork" });
+      useAppStore.getState().setDraft("existing projectless input");
+      useAppStore.getState().snapshotWorkbenchState();
+      useAppStore.setState({ activeConversationDraftId: null, conversationId: "owned-conversation", workingDirectory: "/workspace", appMode: "code",
+        draft: "preserved chat draft", messages: [{ id: "old-message", role: "user", content: "existing history", timestamp: 1, artifacts: [] }] });
+    }
+    claimedRequest = { ...request, kind: "empty", workspaceRoot: "", requestId: "close-owned-workspace" };
+    render(<CodeWorkspaceFrame />);
+    await waitFor(() => expect(listener).toBeTypeOf("function"));
+    act(() => { listener!(claimedRequest); });
+    await waitFor(() => expect(finish).toHaveBeenCalledWith(claimedRequest.requestId));
+    const selected = useAppStore.getState(), id = selected.activeConversationDraftId;
+    expect(id).toBeTruthy();
+    if (saved) expect(id).toBe(savedDraftId);
+    expect(selected).toMatchObject({ conversationId: null, workingDirectory: "", appMode: "code",
+      draft: saved ? "existing projectless input" : "" });
+    expect(selected.conversationDrafts[id!]).toMatchObject({ workspaceRoot: "", bindWorkspace: false, appMode: "code" });
+    expect(selected.conversations).toEqual([{ id: "owned-conversation", title: "Existing project", workspaceRoot: "/workspace" }]);
+    expect(selected.conversationWorkbenchStates["owned-conversation"].draft).toBe("preserved chat draft");
+    expect(selected.conversationMessages["owned-conversation"]).toMatchObject([{ id: "old-message", content: "existing history" }]);
+    expect(sendClientCommandAwaitResult).not.toHaveBeenCalled(); expect(trust).not.toHaveBeenCalled();
+    expect(claim).toHaveBeenCalledExactlyOnceWith(claimedRequest.requestId);
+    expect(flushEditorDrafts).toHaveBeenCalled();
+    await waitFor(() => expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ workspaceRoot: "" })));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await flushComposerDrafts();
+    const persisted = await loadComposerDrafts();
+    expect(persisted.find(record => record.owner.kind === "conversation" && record.owner.id === "owned-conversation"))
+      .toMatchObject({ owner: { workspaceRoot: "/workspace" }, draft: { draft: "preserved chat draft" } });
+    if (saved) expect(persisted.find(record => record.owner.kind === "draft" && record.owner.id === id))
+      .toMatchObject({ owner: { workspaceRoot: "" }, draft: { draft: "existing projectless input" } });
+  });
+
+  it("Close Workspace with the original veto retains both project and projectless input", async () => {
+    const id = useAppStore.getState().startConversationDraft({ bindWorkspace: false, appMode: "code" });
+    useAppStore.getState().setDraft("existing projectless input");
+    useAppStore.getState().snapshotWorkbenchState();
+    useAppStore.setState({ activeConversationDraftId: null, conversationId: "owned-conversation", workingDirectory: "/workspace", appMode: "code", draft: "preserved chat draft" });
+    claimedRequest = { ...request, kind: "empty", workspaceRoot: "", requestId: "veto-owned-workspace" };
+    claim.mockResolvedValueOnce(null);
+    render(<CodeWorkspaceFrame />);
+    await waitFor(() => expect(listener).toBeTypeOf("function"));
+    act(() => { listener!(claimedRequest); });
+    await waitFor(() => expect(finish).toHaveBeenCalledWith(claimedRequest.requestId));
+    expect(useAppStore.getState()).toMatchObject({ conversationId: "owned-conversation", workingDirectory: "/workspace", draft: "preserved chat draft",
+      activeConversationDraftId: null, workspaceComposerDrafts: { [id]: { draft: "existing projectless input" } } });
+    expect(Object.keys(useAppStore.getState().conversationDrafts)).toEqual([id]);
+    expect(show).toHaveBeenCalledOnce(); expect(sendClientCommandAwaitResult).not.toHaveBeenCalled();
+  });
+
   it("routes an empty composer's first source folder through workspace.set and the existing trust retry", async () => {
     useAppStore.setState({ workingDirectory: "", conversationId: null, activeConversationDraftId: "owned-draft" });
     claimedRequest = { requestId: "first-source-folder", windowKey: "owned-window", sourceWorkspaceRoot: "",

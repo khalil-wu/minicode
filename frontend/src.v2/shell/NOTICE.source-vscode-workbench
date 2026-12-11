@@ -128,6 +128,23 @@ owner cancellation during claim and the main-process IPC sender/remote-host
 boundary; these focused tests do not establish complete desktop interaction or
 pixel parity.
 
+The same owner-scoped navigation transport recognizes only WorkspaceProvider's
+sole ew=true target for the pinned CloseWorkspaceAction. Before claiming that
+request, NativeVSCodeWorkbench flushes the old editor writer. The main claim
+invokes the existing original hasShutdownVeto consumer and rechecks the exact
+pending sequence and task after its result. A veto keeps the old source and
+renderer owner; a current allowed result selects the existing projectless
+conversation draft through activateEmptyWorkspace in workspace/openWorkspaceFolder.ts.
+startConversationDraft and selectConversationDraft in stores/conversation-drafts.ts
+snapshot the prior agent/workbench/input and preserve any saved projectless
+draft. The normal setAppMode consumer restores Code mode on a reused draft.
+This sends no empty workspace.set, creates no backend conversation and does not
+change the old conversation root. The existing host retains both original source
+sessions and their working copies. Saved workspace-file descriptors are separate
+from empty windows. The original beforeunload prompt/Cancel UI, native close-folder
+interaction, recovery and pixel evidence remain OPEN; the source veto preflight
+alone does not establish those behaviors.
+
 The first supported body subset is exact UTF-8/LF text. All other complete old
 snapshots and recovery consumers remain intact and require their own actual
 source-consumer acceptance. Build, unit tests and this admission adapter alone

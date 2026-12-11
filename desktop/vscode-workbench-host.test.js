@@ -9,6 +9,7 @@ const net = require("node:net");
 const { pathToFileURL } = require("node:url");
 const { EventEmitter } = require("node:events");
 const { spawn } = require("node:child_process");
+const { runInNewContext } = require("node:vm");
 const { createVSCodeWorkbenchHost } = require("./vscode-workbench-host");
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -103,6 +104,126 @@ test("an unavailable original public startup result does not substitute readines
   await assert.rejects(f.show(), /original Code workbench startup/);
   assert.equal(f.host.getState(f.owner).status, "failed");assert.equal(f.host.getState(f.owner).visible, false);
   assert.equal(f.views[0].webContents.isDestroyed(), true);
+});
+
+test("the installed original-navigation gate distinguishes ew from saved workspaces and payloads", async t => {
+  const f = await setup(t, { folderNavigationInstall(view, script) {
+    const location = new URL(view.url);
+    const window = { location: { href: location.href }, navigation: { addEventListener(name, listener) {
+      assert.equal(name, "navigate"); view.navigate = listener;
+    } } };
+    view.navigationBridge = window;
+    return runInNewContext(script, { URL, window, document: { getElementById: () => ({
+      getAttribute: () => JSON.stringify({ remoteAuthority: location.host }),
+    }) } });
+  } });
+  await f.show();
+  const source = f.views[0], origin = new URL(source.url);
+  const navigate = (query, cancelable = true, base = origin) => {
+    let prevented = 0;
+    source.navigate({ destination: { url: base.origin + base.pathname + query }, cancelable, preventDefault() { prevented += 1; } });
+    return prevented;
+  };
+  const bridge = source.navigationBridge.__minicodeWorkspaceFolderNavigation;
+  assert.equal(navigate("?ew=true"), 1);
+  assert.equal(navigate("?ew=true"), 1, "repeat is cancelled while the original sequence is held");
+  const empty = await bridge.next();
+  assert.equal(empty.sequence, 1); assert.equal(new URL(empty.url).search, "?ew=true");
+  bridge.finish(empty.sequence);
+  assert.equal(navigate("?folder=/workspace"), 1);
+  const folder = await bridge.next(); assert.equal(folder.sequence, 2); bridge.finish(folder.sequence);
+  for (const query of ["?workspace=/empty-saved.code-workspace", "?ew=false", "?ew=", "?ew=true&ew=true",
+    "?ew=true&workspace=/empty-saved.code-workspace", "?ew=true&payload=%5B%5D"]) {
+    assert.equal(navigate(query), 0, query);
+  }
+  assert.equal(navigate("?ew=true", false), 0);
+  assert.equal(navigate("?ew=true", true, new URL("https://example.invalid/")), 0);
+});
+
+test("Close Workspace claims the original source veto and retains both original source sessions", async t => {
+  const f = await setup(t, { folderNavigationNext(view) { return new Promise(resolve => { view.nextNavigation = resolve; }); },
+    executeJavaScript() { return true; } });
+  const navigation = { ownerId: "stable-window", requestOwner: { session_id: "source-session", conversation_id: "source-task" }, isCurrent: () => true };
+  const emptyState = await f.show("", { folderNavigation: navigation });
+  const emptySource = f.views[0]; emptySource.unsavedMarker = "existing empty source working copy";
+  const oldState = await f.show(f.workspaceA, { folderNavigation: navigation });
+  const source = f.views[1], originalURL = source.url; source.unsavedMarker = "backed-up dirty source working copy";
+  const target = new URL(source.url); target.search = "?ew=true"; source.nextNavigation({ sequence: 1, url: target.href });
+  await delay(25);
+  assert.equal(f.owner.sent.length, 1);
+  const request = f.owner.sent[0].payload;
+  assert.equal(request.kind, "empty"); assert.equal(request.workspaceRoot, ""); assert.equal(request.sourceWorkspaceRoot, f.workspaceA);
+  assert.deepEqual(await f.host.claimWorkspaceFolderRequest(f.owner, request.requestId), request);
+  assert.equal(await f.host.claimWorkspaceFolderRequest(f.owner, request.requestId), null);
+  assert.equal(source.scripts.filter(script => script.includes("_minicode.checkWindowClose")).length, 1);
+  assert.equal(source.scripts.some(script => script.includes('"commitOriginalState":true')), false);
+  assert.equal(source.webContents.isDestroyed(), false); assert.equal(source.url, originalURL);
+  const selected = await f.show("", { folderNavigation: navigation });
+  assert.equal(selected.serverPid, emptyState.serverPid); assert.equal(selected.reused, true);
+  assert.equal(emptySource.unsavedMarker, "existing empty source working copy");
+  assert.equal(source.visible, false); assert.equal(source.webContents.isDestroyed(), false);
+  assert.equal(await f.host.finishWorkspaceFolderRequest(f.owner, request.requestId), true);
+  const restored = await f.show(f.workspaceA, { folderNavigation: navigation });
+  assert.equal(restored.serverPid, oldState.serverPid); assert.equal(restored.reused, true);
+  assert.equal(source.unsavedMarker, "backed-up dirty source working copy"); assert.equal(f.processes.length, 2);
+});
+
+test("an original shutdown veto keeps the old owner visible and never admits an empty claim", async t => {
+  const f = await setup(t, { folderNavigationNext(view) { return new Promise(resolve => { view.nextNavigation = resolve; }); },
+    executeJavaScript(_view, script) { return !script.includes("_minicode.checkWindowClose"); } });
+  const state = await f.show(f.workspaceA, { folderNavigation: { ownerId: "stable-window",
+    requestOwner: { session_id: "source-session", conversation_id: "source-task" }, isCurrent: () => true } });
+  const source = f.views[0]; source.unsavedMarker = "unbacked dirty working copy";
+  const target = new URL(source.url); target.search = "?ew=true"; source.nextNavigation({ sequence: 1, url: target.href });
+  await delay(25); const request = f.owner.sent[0].payload;
+  assert.equal(await f.host.claimWorkspaceFolderRequest(f.owner, request.requestId), null);
+  assert.equal(await f.host.claimWorkspaceFolderRequest(f.owner, request.requestId), null);
+  assert.equal(f.host.getState(f.owner).serverPid, state.serverPid); assert.equal(f.host.getState(f.owner).workspaceRoot, f.workspaceA);
+  assert.equal(source.visible, true); assert.equal(source.webContents.isDestroyed(), false);
+  assert.equal(source.unsavedMarker, "unbacked dirty working copy"); assert.equal(f.views.length, 1);
+  assert.equal(await f.host.finishWorkspaceFolderRequest(f.owner, request.requestId), true);
+  assert.ok(source.scripts.some(script => script.includes("finish(1)")));
+});
+
+test("an expired empty claim cannot authorize a newer navigation after its original veto resolves late", async t => {
+  const checked = deferred(), entered = deferred(); let checks = 0;
+  const f = await setup(t, { folderNavigationNext(view) { return new Promise(resolve => { view.nextNavigation = resolve; }); },
+    executeJavaScript(_view, script) {
+      if (script.includes("_minicode.checkWindowClose") && ++checks === 1) { entered.resolve(); return checked.promise; }
+      return true;
+    } });
+  await f.show(f.workspaceA, { folderNavigation: { ownerId: "stable-window",
+    requestOwner: { session_id: "source-session", conversation_id: "source-task" }, isCurrent: () => true } });
+  const source = f.views[0], target = new URL(source.url); target.search = "?ew=true";
+  source.nextNavigation({ sequence: 1, url: target.href }); await delay(25);
+  const first = f.owner.sent[0].payload, claim = f.host.claimWorkspaceFolderRequest(f.owner, first.requestId);
+  await entered.promise; assert.equal(await f.host.claimWorkspaceFolderRequest(f.owner, first.requestId), null);
+  await f.host.finishWorkspaceFolderRequest(f.owner, first.requestId);
+  source.nextNavigation({ sequence: 2, url: target.href }); await delay(25);
+  const second = f.owner.sent[1].payload; assert.notEqual(second.requestId, first.requestId);
+  assert.deepEqual(await f.host.claimWorkspaceFolderRequest(f.owner, second.requestId), second);
+  checked.resolve(true); assert.equal(await claim, null);
+  assert.equal(await f.host.finishWorkspaceFolderRequest(f.owner, first.requestId), false);
+  assert.equal(await f.host.finishWorkspaceFolderRequest(f.owner, second.requestId), true);
+  assert.equal(source.webContents.isDestroyed(), false); assert.equal(source.visible, true);
+});
+
+test("an empty claim rechecks the actual task after awaiting the original source veto", async t => {
+  const checked = deferred(), entered = deferred(); let current = true;
+  const f = await setup(t, { folderNavigationNext(view) { return new Promise(resolve => { view.nextNavigation = resolve; }); },
+    executeJavaScript(_view, script) {
+      if (script.includes("_minicode.checkWindowClose")) { entered.resolve(); return checked.promise; }
+      return true;
+    } });
+  await f.show(f.workspaceA, { folderNavigation: { ownerId: "stable-window",
+    requestOwner: { session_id: "source-session", conversation_id: "source-task" }, isCurrent: () => current } });
+  const source = f.views[0], target = new URL(source.url); target.search = "?ew=true";
+  source.nextNavigation({ sequence: 1, url: target.href }); await delay(25);
+  const request = f.owner.sent[0].payload, claim = f.host.claimWorkspaceFolderRequest(f.owner, request.requestId);
+  await entered.promise; current = false; checked.resolve(true);
+  assert.equal(await claim, null); assert.equal(source.webContents.isDestroyed(), false); assert.equal(source.visible, true);
+  assert.equal(await f.host.finishWorkspaceFolderRequest(f.owner, request.requestId), true);
+  assert.equal(f.host.getState(f.owner).workspaceRoot, f.workspaceA); assert.equal(f.views.length, 1);
 });
 
 test("original file-URI folder navigation is canonicalized and claimed once only by its active source owner", async t => {

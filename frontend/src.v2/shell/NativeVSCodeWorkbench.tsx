@@ -7,7 +7,7 @@ import { editorWorkspaceKey, persistEditorTabs, restoreWorkspaceEditorDrafts } f
 import { draftWindowOwnerId } from "../stores/draft-window-owner";
 import { workspaceRequestOwner, workspaceSessionId, workspaceViewRoot } from "../protocol/workspace-owner";
 import type { EditorOpenRequest } from "../stores/types";
-import { activateWorkspaceFolder } from "../workspace/openWorkspaceFolder";
+import { activateEmptyWorkspace, activateWorkspaceFolder } from "../workspace/openWorkspaceFolder";
 import "./NativeVSCodeWorkbench.css";
 
 type Bounds = { x: number; y: number; width: number; height: number };
@@ -189,8 +189,19 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
       folderRequest.current = request.requestId;
       void (async () => {
         try {
+          if (request.kind === "empty") {
+            // Finish the old writer before the main/source claim checks the
+            // original shutdown veto. No empty workspace.set or conversation
+            // is created, and that original source record remains retained.
+            await flushEditorDrafts();
+            if (!owned(request)) return;
+            const admitted = await api.claimWorkspaceFolderRequest(request.requestId);
+            if (!admitted || admitted.kind !== "empty" || admitted.workspaceRoot !== "" || !owned(admitted)) return;
+            activateEmptyWorkspace(() => owned(admitted));
+            return;
+          }
           const admitted = await api.claimWorkspaceFolderRequest(request.requestId);
-          if (!admitted || !owned(admitted)) return;
+          if (!admitted || admitted.kind === "empty" || !admitted.workspaceRoot || !owned(admitted)) return;
           await flushEditorDrafts();
           if (!owned(admitted)) return;
           // Reuse the only workspace.set/trust/conversation.switched consumer.

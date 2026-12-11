@@ -8,6 +8,20 @@ import { isAbsoluteWorkspacePath, normalizeWorkspacePath, workspaceRootsEqual } 
 import { showFolderTrustDialog } from "./FolderTrustDialog";
 import { translateApp } from "../i18n";
 
+/** Close Workspace selects the existing projectless draft owner. The old
+ * conversation, root and authored input stay in their current snapshot stores. */
+export const activateEmptyWorkspace = (current: () => boolean): string | null => {
+  if (!current()) return null;
+  const state = useAppStore.getState();
+  const id = state.startConversationDraft({ bindWorkspace: false, appMode: "code" });
+  // A saved projectless draft can have last been used in Cowork. The normal
+  // mode consumer updates that same draft instead of replacing its body.
+  const selected = useAppStore.getState();
+  if (selected.activeConversationDraftId !== id || selected.conversationId !== null || selected.workingDirectory !== "") return null;
+  selected.setAppMode("code");
+  return id;
+};
+
 export const openWorkspaceFolder = async (mode: "code" | "cowork" = "code"): Promise<string | null> => {
   try {
     const workspacePath = isDesktop()

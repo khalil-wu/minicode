@@ -16,7 +16,7 @@ const fixture = vi.hoisted(() => ({
     editorTabs: [{ id: "dirty", path: "draft.ts", content: "unsaved source" }], activeTabPath: "draft.ts", activeEditorPath: "draft.ts" },
   show: vi.fn(), hide: vi.fn(), resize: vi.fn(), openFile: vi.fn(), getState: vi.fn(), persist: vi.fn(), flush: vi.fn(), openFolder: vi.fn(),
   folderRequestListener: null as null | ((request: VSCodeWorkspaceFolderRequest) => void),
-  claimFolderRequest: vi.fn(), finishFolderRequest: vi.fn(), activateFolder: vi.fn(),
+  claimFolderRequest: vi.fn(), finishFolderRequest: vi.fn(), activateFolder: vi.fn(), activateEmpty: vi.fn(),
   reserve: vi.fn(), readReceipts: vi.fn(), updateReceipt: vi.fn(), restore: vi.fn(), updateScope: vi.fn(), ack: vi.fn(),
   drafts: new Map<string, EditorTab>(), receipts: {} as Record<string, SourceDraftMigrationReceipt>,
 }));
@@ -39,7 +39,8 @@ vi.mock("../stores/editor-drafts", () => ({ flushEditorDrafts: fixture.flush, re
   cachedEditorDrafts: () => fixture.drafts, readEditorDraftMigrationReceipts: fixture.readReceipts,
   reserveEditorDraftMigration: fixture.reserve, updateEditorDraftMigrationReceipt: fixture.updateReceipt }));
 vi.mock("../stores/draft-window-owner", () => ({ draftWindowOwnerId: () => "owned-window" }));
-vi.mock("../workspace/openWorkspaceFolder", () => ({ openWorkspaceFolder: fixture.openFolder, activateWorkspaceFolder: fixture.activateFolder }));
+vi.mock("../workspace/openWorkspaceFolder", () => ({ openWorkspaceFolder: fixture.openFolder,
+  activateWorkspaceFolder: fixture.activateFolder, activateEmptyWorkspace: fixture.activateEmpty }));
 vi.mock("../i18n", () => ({ useI18n: () => ({ t: (text: string) => text, locale: "en-US" }) }));
 
 import { NativeVSCodeWorkbench } from "./NativeVSCodeWorkbench";
@@ -52,6 +53,7 @@ beforeEach(() => {
   fixture.claimFolderRequest.mockImplementation(async (requestId: string) => ({ requestId, serverPid: 42, windowKey: "owned-window",
     sourceWorkspaceRoot: "/workspace", workspaceRoot: "/target", requestOwner: { session_id: "owned-session", conversation_id: fixture.state.conversationId } }));
   fixture.finishFolderRequest.mockResolvedValue(true); fixture.activateFolder.mockResolvedValue("/target");
+  fixture.activateEmpty.mockReturnValue("selected-projectless-draft");
   fixture.drafts.clear(); fixture.receipts = {};
   fixture.state.appMode = "code"; fixture.state.workingDirectory = "/workspace"; fixture.state.conversationId = "owned-conversation";
   fixture.state.pendingConversationSwitchId = null; fixture.state.composerDraftsReady = true;
@@ -274,6 +276,83 @@ describe("complete source workbench presentation", () => {
   const draftFolderRequest = (requestId: string): VSCodeWorkspaceFolderRequest => ({ requestId, serverPid: 42,
     windowKey: "owned-window", sourceWorkspaceRoot: "", workspaceRoot: "/target",
     draftOwner: { session_id: "owned-session", draft_id: "owned-draft" } });
+
+  const emptyRequest = (requestId: string): VSCodeWorkspaceFolderRequest => ({ requestId, serverPid: 42,
+    kind: "empty", windowKey: "owned-window", sourceWorkspaceRoot: "/workspace", workspaceRoot: "",
+    requestOwner: { session_id: "owned-session", conversation_id: "owned-conversation" } });
+
+  it("flushes the old writer before the original empty claim and selects only the current empty owner", async () => {
+    const request = emptyRequest("close-workspace"); fixture.claimFolderRequest.mockResolvedValueOnce(request);
+    render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
+    let flushed!: () => void;
+    fixture.flush.mockImplementationOnce(() => new Promise<void>(resolve => { flushed = resolve; }));
+    act(() => fixture.folderRequestListener!(request));
+    await waitFor(() => expect(flushed).toBeTypeOf("function"));
+    expect(fixture.claimFolderRequest).not.toHaveBeenCalled(); expect(fixture.activateEmpty).not.toHaveBeenCalled();
+    await act(async () => flushed());
+    await waitFor(() => expect(fixture.finishFolderRequest).toHaveBeenCalledWith(request.requestId));
+    expect(fixture.claimFolderRequest).toHaveBeenCalledExactlyOnceWith(request.requestId);
+    expect(fixture.activateEmpty).toHaveBeenCalledExactlyOnceWith(expect.any(Function));
+    expect(fixture.activateEmpty.mock.calls[0][0]()).toBe(true);
+    expect(fixture.activateFolder).not.toHaveBeenCalled();
+    expect(fixture.state.workingDirectory).toBe("/workspace");
+  });
+
+  it("retains the old owner when the original empty claim vetoes and releases its navigation", async () => {
+    const request = emptyRequest("veto-close"); fixture.claimFolderRequest.mockResolvedValueOnce(null);
+    render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
+    act(() => fixture.folderRequestListener!(request));
+    await waitFor(() => expect(fixture.finishFolderRequest).toHaveBeenCalledWith(request.requestId));
+    expect(fixture.activateEmpty).not.toHaveBeenCalled(); expect(fixture.activateFolder).not.toHaveBeenCalled();
+    expect(fixture.state.workingDirectory).toBe("/workspace"); expect(fixture.state.conversationId).toBe("owned-conversation");
+  });
+
+  it("does not claim an empty owner after its task changes during writer flush", async () => {
+    const request = emptyRequest("cancel-before-veto");
+    render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
+    let flushed!: () => void;
+    fixture.flush.mockImplementationOnce(() => new Promise<void>(resolve => { flushed = resolve; }));
+    act(() => fixture.folderRequestListener!(request));
+    await waitFor(() => expect(flushed).toBeTypeOf("function"));
+    fixture.state.conversationId = "later-conversation";
+    await act(async () => flushed());
+    await waitFor(() => expect(fixture.finishFolderRequest).toHaveBeenCalledWith(request.requestId));
+    expect(fixture.claimFolderRequest).not.toHaveBeenCalled(); expect(fixture.activateEmpty).not.toHaveBeenCalled();
+  });
+
+  it("keeps the old owner and finishes an empty request when preserving its writer fails", async () => {
+    const request = emptyRequest("failed-empty-flush");
+    render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
+    fixture.flush.mockRejectedValueOnce(new Error("Keep the original writer"));
+    act(() => fixture.folderRequestListener!(request));
+    await waitFor(() => expect(fixture.finishFolderRequest).toHaveBeenCalledWith(request.requestId));
+    expect(fixture.claimFolderRequest).not.toHaveBeenCalled(); expect(fixture.activateEmpty).not.toHaveBeenCalled();
+    expect(fixture.state.workingDirectory).toBe("/workspace"); expect(fixture.state.conversationId).toBe("owned-conversation");
+  });
+
+  it("cannot select an empty draft from a late claim or an undiscriminated empty folder path", async () => {
+    let resolveClaim!: (request: VSCodeWorkspaceFolderRequest) => void;
+    fixture.claimFolderRequest.mockImplementationOnce(() => new Promise(resolve => { resolveClaim = resolve; }));
+    const request = emptyRequest("late-empty"), view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
+    act(() => fixture.folderRequestListener!(request));
+    await waitFor(() => expect(resolveClaim).toBeTypeOf("function"));
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" visible={false} />);
+    await act(async () => resolveClaim(request));
+    await waitFor(() => expect(fixture.finishFolderRequest).toHaveBeenCalledWith(request.requestId));
+    expect(fixture.activateEmpty).not.toHaveBeenCalled();
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
+    const invalid = { ...folderRequest("empty-folder"), workspaceRoot: "" };
+    fixture.claimFolderRequest.mockResolvedValueOnce(invalid);
+    act(() => fixture.folderRequestListener!(invalid));
+    await waitFor(() => expect(fixture.finishFolderRequest).toHaveBeenCalledWith(invalid.requestId));
+    expect(fixture.activateFolder).not.toHaveBeenCalled(); expect(fixture.activateEmpty).not.toHaveBeenCalled();
+  });
 
   function prepareEmptyDraft() {
     fixture.state.workingDirectory = ""; fixture.state.conversationId = null; fixture.state.activeConversationDraftId = "owned-draft";

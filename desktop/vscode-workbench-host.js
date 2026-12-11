@@ -125,6 +125,14 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     if (!owner || !pending || pending.claimed || pending.request.requestId !== requestId
       || !folderNavigationCurrent(owner, record, pending.scope)) return null;
     pending.claimed = true;
+    if (pending.request.kind === "empty") {
+      // Navigation API cancellation precedes the source beforeunload. Reuse
+      // its actual working-copy/backup veto before selecting the empty owner;
+      // keep the live source and its recovery identity on either outcome.
+      return sourceCommand(owner, record, "_minicode.checkWindowClose").then(allowed =>
+        allowed === true && record.folderNavigationPending === pending
+          && folderNavigationCurrent(owner, record, pending.scope) ? pending.request : null);
+    }
     return pending.request;
   }
 
@@ -149,7 +157,9 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
         if (target.origin !== location.origin || target.pathname !== location.pathname
           || !event.cancelable) return;
         const parameters = [...target.searchParams.keys()];
-        if (parameters.length !== 1 || parameters[0] !== 'folder') return;
+        const folder = parameters.length === 1 && parameters[0] === 'folder';
+        const empty = parameters.length === 1 && parameters[0] === 'ew' && target.searchParams.get('ew') === 'true';
+        if (!folder && !empty) return;
         event.preventDefault();
         if (pending !== null) return;
         pending = ++sequence;
@@ -176,48 +186,58 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
           if (!folderNavigationCurrent(owner, record, scope)) continue;
           const target = new URL(value.url), source = record.folderNavigationConfiguration;
           const parameters = [...target.searchParams.keys()];
-          // Debug/profile payloads and multi-root/empty/new-window operations
-          // retain their original semantics; never discard them into a folder.
+          const folder = parameters.length === 1 && parameters[0] === "folder";
+          const empty = parameters.length === 1 && parameters[0] === "ew" && target.searchParams.get("ew") === "true";
+          // Debug/profile payloads and saved-workspace/new-window operations
+          // retain their original semantics; never discard them into a folder
+          // or confuse an empty saved workspace with an original empty window.
           if (target.origin !== source.origin || target.pathname !== source.pathname || target.username || target.password
-            || target.hash || parameters.length !== 1 || parameters[0] !== "folder") {
+            || target.hash || (!folder && !empty)) {
             log("Code folder navigation has unsupported original URL options.");
             continue;
           }
-          const requestedUrl = target.searchParams.get("folder");
-          let requested;
-          try {
-            const actual = new URL(contents.getURL());
-            if (!record.child?.pid || record.serverExited || actual.hostname !== "127.0.0.1"
-              || actual.username || actual.password || actual.origin !== source.origin || actual.pathname !== source.pathname || actual.host !== source.remoteAuthority) {
-              throw new Error("The original local server authority changed.");
-            }
-            // Pinned WorkspaceProvider encodes vscode-remote folders as URI
-            // paths for this server's authority. URLSearchParams already
-            // decoded encodeURIComponent once: literal percent signs survive.
-            if (requestedUrl.startsWith("/") && !/^[/\\]{2}/.test(requestedUrl)) {
-              requested = requestedUrl;
-              if (process.platform === "win32") {
-                const folderUrl = new URL("file:///");
-                folderUrl.pathname = requestedUrl.replaceAll("%", "%25");
+          let workspaceRoot;
+          const actual = new URL(contents.getURL());
+          if (!record.child?.pid || record.serverExited || actual.hostname !== "127.0.0.1"
+            || actual.username || actual.password || actual.origin !== source.origin || actual.pathname !== source.pathname || actual.host !== source.remoteAuthority) {
+            throw new Error("The original local server authority changed.");
+          }
+          if (empty) {
+            if (record.workspaceRoot === "") continue;
+            workspaceRoot = "";
+          } else {
+            const requestedUrl = target.searchParams.get("folder");
+            let requested;
+            try {
+              // Pinned WorkspaceProvider encodes vscode-remote folders as URI
+              // paths for this server's authority. URLSearchParams already
+              // decoded encodeURIComponent once: literal percent signs survive.
+              if (requestedUrl.startsWith("/") && !/^[/\\]{2}/.test(requestedUrl)) {
+                requested = requestedUrl;
+                if (process.platform === "win32") {
+                  const folderUrl = new URL("file:///");
+                  folderUrl.pathname = requestedUrl.replaceAll("%", "%25");
+                  requested = fileURLToPath(folderUrl);
+                }
+              } else {
+                const folderUrl = new URL(requestedUrl);
+                if (folderUrl.protocol !== "file:" || folderUrl.host || folderUrl.username || folderUrl.password || folderUrl.search || folderUrl.hash) throw new Error("Invalid local folder URI.");
                 requested = fileURLToPath(folderUrl);
               }
-            } else {
-              const folderUrl = new URL(requestedUrl);
-              if (folderUrl.protocol !== "file:" || folderUrl.host || folderUrl.username || folderUrl.password || folderUrl.search || folderUrl.hash) throw new Error("Invalid local folder URI.");
-              requested = fileURLToPath(folderUrl);
+            } catch {
+              log("Code folder navigation does not identify a local directory.");
+              continue;
             }
-          } catch {
-            log("Code folder navigation does not identify a local directory.");
-            continue;
+            if (!path.isAbsolute(requested) || /^[/\\]{2}/.test(requested) || /[\0-\x1f\x7f]/.test(requested)) {
+              log("Code folder navigation does not identify a local directory.");
+              continue;
+            }
+            workspaceRoot = await fs.realpath(requested);
+            if (!(await fs.stat(workspaceRoot)).isDirectory() || !folderNavigationCurrent(owner, record, scope)) continue;
           }
-          if (!path.isAbsolute(requested) || /^[/\\]{2}/.test(requested) || /[\0-\x1f\x7f]/.test(requested)) {
-            log("Code folder navigation does not identify a local directory.");
-            continue;
-          }
-          const workspaceRoot = await fs.realpath(requested);
-          if (!(await fs.stat(workspaceRoot)).isDirectory() || !folderNavigationCurrent(owner, record, scope)) continue;
           const request = { requestId: crypto.randomUUID(), windowKey: owner.windowKey,
             sourceWorkspaceRoot: record.workspaceRoot, workspaceRoot, serverPid: record.child?.pid ?? null,
+            ...(empty ? { kind: "empty" } : {}),
             ...(scope.requestOwner ? { requestOwner: { session_id: scope.requestOwner.session_id, conversation_id: scope.requestOwner.conversation_id } }
               : { draftOwner: { session_id: scope.draftOwner.session_id, draft_id: scope.draftOwner.draft_id } }) };
           record.folderNavigationPending = { request, sequence: value.sequence, scope, claimed: false };
