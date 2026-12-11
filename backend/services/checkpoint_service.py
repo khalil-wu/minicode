@@ -3,7 +3,10 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from backend.agent.execution_journal import ExecutionJournal
 
 
 class CheckpointServiceError(ValueError):
@@ -205,6 +208,7 @@ def prepare_run_checkpoint_resume(
     requested_conversation_id: str = "",
     active_conversation_id: str = "",
     runtime: Any | None = None,
+    execution_journal: ExecutionJournal | None = None,
 ) -> RunCheckpointResumeResult | None:
     from backend.agent.checkpoint import (
         CheckpointError,
@@ -246,9 +250,12 @@ def prepare_run_checkpoint_resume(
         )
     except CheckpointError as exc:
         raise CheckpointServiceError(f"Cannot resume: {exc}") from exc
-    if checkpoint is None:
-        return None
-    if source is not None and checkpoint.run_id != source.run_id:
+    retried = _retry_committed_checkpoint(
+        runtime_obj, source, conversation_id, execution_journal, checkpoint
+    )
+    if retried is not None:
+        checkpoint = retried
+    if checkpoint is None or (source is not None and checkpoint.run_id != source.run_id):
         return None
 
     return RunCheckpointResumeResult(
@@ -260,3 +267,114 @@ def prepare_run_checkpoint_resume(
         user_message=checkpoint.user_message,
         checkpoint_session_id=checkpoint.session_id,
     )
+
+
+def _retry_committed_checkpoint(runtime, source, conversation_id, journal, existing):
+    """Retry only the latest run's exact CAS-bound terminal writer candidate."""
+    from backend.agent.checkpoint import (
+        CHECKPOINT_SCHEMA_VERSION, CONTEXT_SNAPSHOT_SCHEMA_VERSION,
+        CheckpointError, context_snapshot_revision, load_latest_run_checkpoint,
+        save_run_checkpoint, validate_run_checkpoint_payload,
+    )
+    from backend.agent.execution_journal import ExecutionJournalError
+
+    if (journal is None or source is None
+            or source.status not in {"partial", "failed", "cancelled", "interrupted"}
+            or not source.terminal_intent_event_id):
+        return None
+    try:
+        # get_event validates this trusted owner's complete sequence. It never
+        # scans other journals or chooses an uncommitted/latest-looking intent.
+        event = journal.get_event(source.terminal_intent_event_id)
+    except (ExecutionJournalError, OSError) as exc:
+        raise CheckpointServiceError(f"Cannot resume: execution journal is unreadable: {exc}") from exc
+    if event is None:
+        return None
+    payload = event.payload
+    pending = payload.get("pending_checkpoint")
+    if pending is None:
+        # Older journal formats do not contain the complete captured state.
+        return None
+    if (event.event_id != source.terminal_intent_event_id
+            or event.agent_id != journal.agent_id
+            or event.event_type != "system"
+            or payload.get("lifecycle") != "terminal_intent"
+            or source.role != "main" or source.parent_run_id
+            or source.phase != "final" or source.completed_at is None
+            or source.conversation_id != conversation_id
+            or payload.get("conversation_id") != conversation_id
+            or payload.get("run_id") != source.run_id
+            or payload.get("session_id") != source.session_id
+            or payload.get("status") != source.status
+            or payload.get("reason") != source.terminal_reason
+            or not isinstance(payload.get("checkpoint"), dict)
+            or payload["checkpoint"].get("status") != "save_failed"):
+        raise CheckpointServiceError("Cannot resume: pending checkpoint has no matching committed terminal owner.")
+    try:
+        checkpoint = validate_run_checkpoint_payload(pending)
+    except (CheckpointError, TypeError, ValueError, KeyError) as exc:
+        raise CheckpointServiceError(f"Cannot resume: {exc}") from exc
+    snapshot = checkpoint.context_snapshot
+    terminal_snapshot = payload.get("context_snapshot")
+    provenance = checkpoint.resume_payload
+    if (type(checkpoint.schema_version) is not int
+            or checkpoint.schema_version != CHECKPOINT_SCHEMA_VERSION
+            or type(snapshot.get("context_schema_version")) is not int
+            or snapshot.get("context_schema_version") != CONTEXT_SNAPSHOT_SCHEMA_VERSION
+            or snapshot.get("context_revision") != checkpoint.context_revision
+            or type(checkpoint.sequence) is not int or checkpoint.sequence <= 0
+            or checkpoint.checkpoint_type != "run_checkpoint"
+            or checkpoint.run_id != source.run_id
+            or checkpoint.session_id != source.session_id
+            or checkpoint.conversation_id != conversation_id
+            or checkpoint.stopped_reason == "completed"
+            or not isinstance(provenance, dict)
+            or provenance.get("run_id") != source.run_id
+            or provenance.get("conversation_id") != conversation_id
+            or provenance.get("role") != source.role
+            or not isinstance(terminal_snapshot, dict)
+            or context_snapshot_revision(terminal_snapshot) != checkpoint.context_revision):
+        raise CheckpointServiceError("Cannot resume: pending checkpoint ownership, schema or context revision is invalid.")
+
+    def still_latest():
+        latest = runtime.latest_main_run(conversation_id)
+        return latest is not None and all(getattr(latest, key) == getattr(source, key)
+            for key in ("run_id", "session_id", "conversation_id", "status",
+                        "terminal_reason", "terminal_intent_event_id"))
+
+    if not still_latest():
+        raise CheckpointServiceError("Cannot resume: the latest run changed before checkpoint recovery.")
+    if existing is not None and all(getattr(existing, key) == value
+            for key, value in pending.items() if key not in {"timestamp", "sequence", "checksum"}):
+        # A prior admission may have failed after this exact retry published.
+        # Its verified bytes already contain all progress; do not publish an
+        # extra copy or confuse an earlier checkpoint from the same run with it.
+        return existing
+    receipt: dict[str, Any] = {}
+    try:
+        save_run_checkpoint(
+            base_dir=runtime.state_root, receipt=receipt, retry_payload=pending,
+            session_id=checkpoint.session_id, run_id=checkpoint.run_id,
+            conversation_id=checkpoint.conversation_id,
+            user_message=checkpoint.user_message, iterations=checkpoint.iterations,
+            reply=checkpoint.reply, messages=checkpoint.messages,
+            tool_calls=checkpoint.tool_calls, active_skills=checkpoint.active_skills,
+            disabled_tools=checkpoint.disabled_tools,
+            loaded_deferred_tools=checkpoint.loaded_deferred_tools,
+            stopped_reason=checkpoint.stopped_reason,
+            last_mutation_index=checkpoint.last_mutation_index,
+            resume_payload=checkpoint.resume_payload, context_snapshot=snapshot,
+        )
+        restored = load_latest_run_checkpoint(checkpoint.session_id,
+            base_dir=runtime.state_root, conversation_id=conversation_id)
+    except Exception as exc:
+        raise CheckpointServiceError(f"Cannot resume: checkpoint retry failed: {exc}") from exc
+    if (restored is None or restored.run_id != source.run_id
+            or restored.session_id != source.session_id
+            or restored.context_revision != checkpoint.context_revision
+            or receipt.get("context_revision") != checkpoint.context_revision
+            or restored.sequence != receipt.get("sequence")
+            or restored.schema_version != receipt.get("schema_version")
+            or not still_latest()):
+        raise CheckpointServiceError("Cannot resume: recovered checkpoint publication could not be verified.")
+    return restored

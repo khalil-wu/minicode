@@ -3760,6 +3760,7 @@ class ContextBuilder:
             )
             if insertion_index is not None:
                 self._history.insert(insertion_index, env_message)
+                self._history_store.ensure_timestamps()
                 self._history_store.rebuild_token_cache()
             else:
                 self._history_store.append(env_message, raw_content=wrapper)

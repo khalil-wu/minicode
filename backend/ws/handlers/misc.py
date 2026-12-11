@@ -243,16 +243,31 @@ async def handle_subagent_status(session: "WebSocketSession", data: dict[str, An
 
 
 async def handle_agent_resume(session: "WebSocketSession", data: dict[str, Any]) -> bool:
+    from backend.agent.execution_journal import ExecutionJournalError, execution_journal_owner
+    from backend.agent.runtime import default_runtime
     from backend.services.checkpoint_service import CheckpointServiceError, prepare_run_checkpoint_resume
 
     try:
         scope = resolve_command_scope(session, data)
-        resume = prepare_run_checkpoint_resume(
+        journal = None
+        runtime = None
+        repository = getattr(session, "conversation_repo", None)
+        store_identity = getattr(repository, "store_instance_id", None)
+        if callable(store_identity):
+            # Use the same repository identity as ordinary WS turn admission.
+            # A caller-supplied journal path/owner cannot authorize recovery.
+            store_id = await to_thread_cancel_safe(store_identity)
+            runtime = default_runtime()
+            journal = runtime.execution_journal(execution_journal_owner(
+                "conversation", store_id, scope.conversation_id))
+        resume = await to_thread_cancel_safe(prepare_run_checkpoint_resume,
             session_id=str(session.session_id or ""),
             requested_conversation_id=scope.conversation_id,
             active_conversation_id=scope.conversation_id,
+            runtime=runtime,
+            execution_journal=journal,
         )
-    except (CheckpointServiceError, ValueError) as exc:
+    except (CheckpointServiceError, ValueError, ExecutionJournalError, OSError) as exc:
         await session.emit_command_result("agent.resume", str(exc), level="error")
         return True
 

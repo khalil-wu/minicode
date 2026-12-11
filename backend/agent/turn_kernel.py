@@ -11,6 +11,7 @@ from __future__ import annotations
 import inspect
 import logging
 import time
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -153,6 +154,7 @@ class TurnKernel:
         self._provider_call_count = 0
         self._provider_attempt_count = 0
         self._checkpoint_save_attempted = False
+        self._pending_checkpoint: dict[str, Any] | None = None
 
     @classmethod
     def create(
@@ -1197,6 +1199,8 @@ class TurnKernel:
     ) -> str:
         """Persist one resumable checkpoint and report the durable outcome."""
         self._checkpoint_save_attempted = True
+        self._pending_checkpoint = None
+        pending: dict[str, Any] = {}
         self.metadata.pop("checkpoint_error", None)
         self.metadata.pop("checkpoint_context_revision", None)
         self.metadata.pop("checkpoint_sequence", None)
@@ -1217,6 +1221,11 @@ class TurnKernel:
             )
             if deliveries:
                 snapshot["parent_notification_deliveries"] = deliveries
+            else:
+                # The builder may still retain the restored turn's receipt
+                # after ordinary sampling has ACKed its mail. Capture the
+                # current boundary, not that obsolete unsampled membership.
+                snapshot.pop("parent_notification_deliveries", None)
             receipt: dict[str, Any] = {}
             context_revision = context_snapshot_revision(snapshot)
             checkpoint_origin = self.metadata.get("checkpoint_origin")
@@ -1238,6 +1247,7 @@ class TurnKernel:
                 resume_payload["parent_checkpoint"] = dict(checkpoint_origin)
             save_run_checkpoint(
                 receipt=receipt,
+                pending=pending,
                 base_dir=self.runtime.state_root,
                 session_id=session_id,
                 user_message=user_message,
@@ -1265,10 +1275,17 @@ class TurnKernel:
             )
             return "saved"
         except Exception as exc:
+            # Keep the original writer's verified, serialized candidate. The
+            # committed terminal intent can retain it when publication fails;
+            # recovery must not reconstruct tool progress or receipts later.
+            self._pending_checkpoint = pending or None
             self.metadata["checkpoint_status"] = "save_failed"
             self.metadata["checkpoint_error"] = type(exc).__name__
             logger.warning("Checkpoint save failed: %s", exc)
             return "save_failed"
+
+    def pending_checkpoint_payload(self) -> dict[str, Any] | None:
+        return deepcopy(self._pending_checkpoint)
 
     @property
     def checkpoint_save_attempted(self) -> bool:

@@ -143,11 +143,17 @@ class QueryJournalRecorder:
         from backend.conversations.context_delta import context_snapshot_delta
         snapshot = self.capture_context_snapshot()
         history_revision = self.context_builder._history_store.revision
+        pending_checkpoint = (
+            self.turn_kernel.pending_checkpoint_payload()
+            if self.turn_kernel is not None else None
+        )
         self.terminal_intent_event = self.lifecycle(
             "terminal_intent",
             {
                 "run_id": str(self.metadata.get("run_id") or ""),
                 "conversation_id": self.conversation_id,
+                "session_id": str(self.turn_kernel.run_record.session_id
+                    if self.turn_kernel is not None else ""),
                 "message_id": message_id,
                 "status": status,
                 "reason": reason,
@@ -163,6 +169,8 @@ class QueryJournalRecorder:
                 "context_delta": context_snapshot_delta(self.projection_base_snapshot, snapshot),
                 **conversation_projection_owner_fields(self.metadata, snapshot),
                 "checkpoint": self._checkpoint_evidence(),
+                **({"pending_checkpoint": pending_checkpoint}
+                   if pending_checkpoint is not None else {}),
                 "supersedes_terminal_intent_event_id": (
                     self.terminal_intent_event_id
                 ),

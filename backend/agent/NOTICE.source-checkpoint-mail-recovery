@@ -18,6 +18,13 @@ Behavioral references (Rust-to-Python persistence adaptation):
   are recorded before recovery can continue the turn.
 - codex-rs/core/src/tasks/mod.rs:1116-1180: flush interrupted history before
   the aborted-turn event, then flush the terminal event.
+- codex-rs/rollout/src/recorder.rs:1098-1140,1739-1905: retain unwritten
+  items after an I/O failure and retry them through the existing writer;
+  report persistence success only after that barrier succeeds.
+- codex-rs/rollout/src/recorder_tests.rs:975-1067: a failed filesystem
+  publication retains buffered progress for a later successful retry.
+- codex-rs/core/src/compact.rs:655-714: insert canonical environment context
+  before the retained real item/summary at the established history boundary.
 
 MiniCode keeps existing parent-notification IDs, fingerprints and unsampled
 message sequence in its canonical checkpoint snapshot. QueryEngine restores
@@ -31,6 +38,19 @@ This adapts the source invariants to MiniCode's existing Python checkpoint
 and outbox stores; it is not a literal Rust source transplant. Legacy
 checkpoints without delivery receipts retain their existing replay behavior.
 
+When run-checkpoint publication fails, MiniCode retains the original verified
+writer envelope in the existing terminal intent. Recovery reads only the
+latest run's CAS-bound terminal intent from the trusted conversation journal,
+checks its owner, schema and canonical revision, and retries the same atomic
+checkpoint writer. It does not choose a newer-looking uncommitted event or
+reconstruct progress from live state. Already-ACKed receipts are removed from
+new candidates. Post-compaction runtime context receives its durable sequence
+at the existing insertion boundary before the first provider/capture reads it.
+The legacy timestamp import contract is unchanged.
+
 Source bytes, original declarations, Git/normalized-CRLF hashes, production
 call-chain receipts, independent-process HTTP wire traces and regression
 evidence: output/continuation-20261211/harness-queryengine-process-recovery-01/.
+Latest-progress writer-retry source bytes, declarations, independent-process
+EACCES/WS/HTTP traces and full-history regression evidence:
+output/continuation-20261212/harness-latest-progress-01/.

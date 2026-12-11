@@ -540,6 +540,107 @@ def _prune_checkpoints(checkpoint_dir: Path, *, keep: int = MAX_RETAINED_CHECKPO
         )
 
 
+def _prepare_run_checkpoint_payload(
+    session_id: str,
+    user_message: str,
+    iterations: int,
+    reply: str,
+    messages: list[dict[str, Any]],
+    tool_calls: list[Any],  # list[ToolCallRecord]
+    active_skills: list[str],
+    disabled_tools: set[str],
+    stopped_reason: str | None,
+    last_mutation_index: int,
+    sequence: int,
+    now: float,
+    loaded_deferred_tools: set[str] | None = None,
+    run_id: str = "",
+    conversation_id: str = "",
+    resume_payload: dict[str, Any] | None = None,
+    context_snapshot: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    authoritative_snapshot = isinstance(context_snapshot, dict) and bool(
+        context_snapshot
+    )
+    raw_context_snapshot = (
+        dict(context_snapshot)
+        if authoritative_snapshot
+        # No caller-supplied replay structure: project one from the bounded
+        # message tail, the same window the ``messages`` field keeps.
+        else {"history": list(messages or [])[-MAX_CHECKPOINT_HISTORY_MESSAGES:]}
+    )
+    try:
+        context_schema_version = int(
+            raw_context_snapshot.get(
+                "context_schema_version",
+                CONTEXT_SNAPSHOT_SCHEMA_VERSION,
+            )
+        )
+    except (TypeError, ValueError):
+        context_schema_version = CONTEXT_SNAPSHOT_SCHEMA_VERSION
+    ordered_context_snapshot = {
+        key: value
+        for key, value in raw_context_snapshot.items()
+        if key
+        not in {
+            "history",
+            "context_schema_version",
+            "context_revision",
+        }
+    }
+    if raw_context_snapshot:
+        # The generic bounded-dict encoder retains values from the end.
+        # Put canonical history and its schema fence last so a snapshot
+        # never keeps auxiliary metadata while silently dropping the
+        # transcript that metadata describes.
+        ordered_context_snapshot["history"] = raw_context_snapshot.get(
+            "history", messages
+        )
+        ordered_context_snapshot["context_schema_version"] = (
+            context_schema_version
+        )
+        ordered_context_snapshot["context_revision"] = "0" * 64
+    payload = _fit_checkpoint_payload({
+        "session_id": session_id,
+        "timestamp": now,
+        "user_message": str(user_message or ""),
+        "iterations": iterations,
+        "reply": str(reply or ""),
+        "messages": [],
+        "tool_calls": tool_calls,
+        "active_skills": active_skills,
+        "disabled_tools": disabled_tools,
+        "loaded_deferred_tools": loaded_deferred_tools or set(),
+        "stopped_reason": stopped_reason,
+        "last_mutation_index": last_mutation_index,
+        "run_id": run_id,
+        "conversation_id": conversation_id,
+        "checkpoint_type": "run_checkpoint",
+        "resume_payload": resume_payload or {},
+        "context_snapshot": ordered_context_snapshot,
+        "context_revision": "0" * 64 if raw_context_snapshot else "",
+        "schema_version": CHECKPOINT_SCHEMA_VERSION,
+        "sequence": sequence,
+        "checksum": "",
+    }, authoritative_snapshot=authoritative_snapshot)
+    payload.pop("messages")
+    if not authoritative_snapshot and not (
+        isinstance(payload.get("context_snapshot"), dict)
+        and isinstance(payload["context_snapshot"].get("history"), list)
+    ):
+        # Never publish a degraded empty `{}` snapshot that poisons future
+        # recovery; fall back to a minimal valid bounded snapshot instead.
+        payload["context_snapshot"] = {
+            "history": [],
+            "context_schema_version": context_schema_version,
+            "context_revision": "0" * 64,
+        }
+    _refresh_context_snapshot_revision(payload)
+    payload["checksum"] = _compute_checksum(payload)
+
+    return payload
+
+
 def save_checkpoint(
     session_id: str,
     user_message: str,
@@ -557,90 +658,40 @@ def save_checkpoint(
     conversation_id: str = "",
     resume_payload: dict[str, Any] | None = None,
     context_snapshot: dict[str, Any] | None = None,
+    pending: dict[str, Any] | None = None,
+    retry_payload: dict[str, Any] | None = None,
 ) -> Path:
-    """Save one durable run-resume boundary."""
+    """Save or retry one durable run-resume boundary through the same writer."""
     checkpoint_dir = get_checkpoint_dir(session_id, base_dir)
     with _checkpoint_write_lock(checkpoint_dir):
         sequence = _next_sequence(checkpoint_dir)
         now = time.time()
-        authoritative_snapshot = isinstance(context_snapshot, dict) and bool(
-            context_snapshot
-        )
-        raw_context_snapshot = (
-            dict(context_snapshot)
-            if authoritative_snapshot
-            # No caller-supplied replay structure: project one from the bounded
-            # message tail, the same window the ``messages`` field keeps.
-            else {"history": list(messages or [])[-MAX_CHECKPOINT_HISTORY_MESSAGES:]}
-        )
-        try:
-            context_schema_version = int(
-                raw_context_snapshot.get(
-                    "context_schema_version",
-                    CONTEXT_SNAPSHOT_SCHEMA_VERSION,
-                )
+        if retry_payload is None:
+            payload = _prepare_run_checkpoint_payload(
+                session_id=session_id, user_message=user_message,
+                iterations=iterations, reply=reply, messages=messages,
+                tool_calls=tool_calls, active_skills=active_skills,
+                disabled_tools=disabled_tools, stopped_reason=stopped_reason,
+                last_mutation_index=last_mutation_index,
+                loaded_deferred_tools=loaded_deferred_tools,
+                run_id=run_id, conversation_id=conversation_id,
+                resume_payload=resume_payload, context_snapshot=context_snapshot,
+                sequence=sequence, now=now,
             )
-        except (TypeError, ValueError):
-            context_schema_version = CONTEXT_SNAPSHOT_SCHEMA_VERSION
-        ordered_context_snapshot = {
-            key: value
-            for key, value in raw_context_snapshot.items()
-            if key
-            not in {
-                "history",
-                "context_schema_version",
-                "context_revision",
-            }
-        }
-        if raw_context_snapshot:
-            # The generic bounded-dict encoder retains values from the end.
-            # Put canonical history and its schema fence last so a snapshot
-            # never keeps auxiliary metadata while silently dropping the
-            # transcript that metadata describes.
-            ordered_context_snapshot["history"] = raw_context_snapshot.get(
-                "history", messages
-            )
-            ordered_context_snapshot["context_schema_version"] = (
-                context_schema_version
-            )
-            ordered_context_snapshot["context_revision"] = "0" * 64
-        payload = _fit_checkpoint_payload({
-            "session_id": session_id,
-            "timestamp": now,
-            "user_message": str(user_message or ""),
-            "iterations": iterations,
-            "reply": str(reply or ""),
-            "messages": [],
-            "tool_calls": tool_calls,
-            "active_skills": active_skills,
-            "disabled_tools": disabled_tools,
-            "loaded_deferred_tools": loaded_deferred_tools or set(),
-            "stopped_reason": stopped_reason,
-            "last_mutation_index": last_mutation_index,
-            "run_id": run_id,
-            "conversation_id": conversation_id,
-            "checkpoint_type": "run_checkpoint",
-            "resume_payload": resume_payload or {},
-            "context_snapshot": ordered_context_snapshot,
-            "context_revision": "0" * 64 if raw_context_snapshot else "",
-            "schema_version": CHECKPOINT_SCHEMA_VERSION,
-            "sequence": sequence,
-            "checksum": "",
-        }, authoritative_snapshot=authoritative_snapshot)
-        payload.pop("messages")
-        if not authoritative_snapshot and not (
-            isinstance(payload.get("context_snapshot"), dict)
-            and isinstance(payload["context_snapshot"].get("history"), list)
-        ):
-            # Never publish a degraded empty `{}` snapshot that poisons future
-            # recovery; fall back to a minimal valid bounded snapshot instead.
-            payload["context_snapshot"] = {
-                "history": [],
-                "context_schema_version": context_schema_version,
-                "context_revision": "0" * 64,
-            }
-        _refresh_context_snapshot_revision(payload)
-        payload["checksum"] = _compute_checksum(payload)
+        else:
+            retained = validate_run_checkpoint_payload(retry_payload)
+            if (retained.schema_version != CHECKPOINT_SCHEMA_VERSION
+                    or retained.session_id != session_id
+                    or retained.run_id != run_id
+                    or retained.conversation_id != conversation_id
+                    or retained.checkpoint_type != "run_checkpoint"):
+                raise CheckpointCorruptionError("Pending checkpoint has the wrong publication owner or schema")
+            # This is the original, already bounded candidate. Re-encoding its
+            # auxiliary fields could truncate them a second time. Allocate only
+            # the publication coordinates and retain all captured state.
+            payload = dict(retry_payload)
+            payload.update(timestamp=now, sequence=sequence)
+            payload["checksum"] = _compute_checksum(payload)
 
         ts_ms = int(now * 1000)
         conv_tag = _conversation_filename_tag(conversation_id)
@@ -650,10 +701,14 @@ def save_checkpoint(
             raise RuntimeError(
                 f"Refusing to publish invalid checkpoint payload: {checkpoint_path.name}"
             )
-        atomic_write_text(
-            checkpoint_path,
-            json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str),
-        )
+        serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
+        if isinstance(pending, dict):
+            # Capture the exact bytes about to reach the existing atomic writer,
+            # including its canonical receipt, revision and checksum. No live
+            # state object may mutate this candidate after a publication error.
+            pending.clear()
+            pending.update(json.loads(serialized))
+        atomic_write_text(checkpoint_path, serialized)
         _prune_checkpoints(checkpoint_dir)
     logger.info(f"Checkpoint saved: {checkpoint_path}")
     return checkpoint_path
@@ -749,6 +804,18 @@ def _verify_checkpoint_payload(data: dict[str, Any], path: Path) -> bool:
             logger.warning("Rejecting checkpoint without context revision %s", path)
             return False
     return True
+
+
+def validate_run_checkpoint_payload(data: dict[str, Any]) -> AgentCheckpoint:
+    """Validate a retained writer envelope without publishing or inferring state."""
+    if not isinstance(data, dict) or not _verify_checkpoint_payload(
+        data, Path("journal-pending-checkpoint")
+    ):
+        raise CheckpointCorruptionError("Pending checkpoint verification failed")
+    try:
+        return _checkpoint_from_dict(data)
+    except (TypeError, ValueError, KeyError) as exc:
+        raise CheckpointCorruptionError("Pending checkpoint payload is invalid") from exc
 
 
 def _raw_text_explicitly_other_conversation(raw_text: str, conversation_id: str) -> bool:
