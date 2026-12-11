@@ -669,7 +669,6 @@ class GuardianRuntime:
         previous_settings = self.session.agent_settings
         self.session.agent_settings = replace(self.config.agent, max_turn_seconds=effective_limit)
         terminal = None
-        reply = ""
         review_started_at_ms = int(time.time() * 1000)
         forward_private_events = (
             _guardian_recorded_items_enabled(parent_context, self.config)
@@ -734,12 +733,6 @@ class GuardianRuntime:
                                 "isError": bool(event.data.get("is_error")),
                             },
                         )
-                if event.type == "item.completed" and isinstance(event.data, dict):
-                    item = event.data.get("item")
-                    if isinstance(item, dict) and item.get("type") == "agentMessage" and item.get("phase") != "commentary":
-                        text_value = item.get("text") or item.get("content")
-                        if isinstance(text_value, str) and text_value:
-                            reply = text_value
                 if event.type == "done":
                     terminal = event.data
                     if forward_private_events and (terminal or {}).get("status") not in {"completed", "success"}:
@@ -761,7 +754,7 @@ class GuardianRuntime:
             if reason == "max_turn_seconds":
                 raise GuardianReviewError("timeout", "guardian review exceeded its wall-clock deadline")
             raise GuardianReviewError("session", reason)
-        reply = state.reply or reply
+        reply = state.reply
         if not reply:
             raise GuardianReviewError("session", "guardian review completed without an assessment payload")
         self.completed_reviews += 1
