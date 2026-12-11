@@ -13,7 +13,7 @@ from typing import Any
 from backend.agent.message import AgentEvent
 from backend.secret_redaction import redact_secrets
 from .codex_pool import acquire_codex_session
-from .transport import AgentProtocolError, await_client_response
+from .transport import AgentProtocolError, ServerRequestResolved, await_client_response
 
 
 _RECONNECT_PROGRESS_RE = re.compile(r"^Reconnecting(?:\.\.\.|…)?\s+(\d+)\/(\d+)")
@@ -285,45 +285,57 @@ async def run_codex(spec, *, prompt, model, session_id, emit, approve, save_sess
                     if msg_turn_id is not None and msg_turn_id != turn_id:
                         continue
                 if "id" in message:
-                    if method in {"item/commandExecution/requestApproval", "item/fileChange/requestApproval"}:
-                        tool = "shell" if "commandExecution" in method else "file_change"
-                        approval_args = {
-                            k: v
-                            for k, v in data.items()
-                            if k in {
-                                "command",
-                                "cwd",
-                                "reason",
-                                "itemId",
-                                "grantRoot",
-                                "changes",
-                                "proposedExecpolicyAmendment",
-                                "proposedNetworkPolicyAmendments",
-                                "networkApprovalContext",
-                                "availableDecisions",
+                    request_lifetime = getattr(client, "server_request_lifetime", None)
+                    resolved = request_lifetime(message) if callable(request_lifetime) else None
+                    try:
+                        if resolved is not None and resolved.done():
+                            raise ServerRequestResolved("Native server request was resolved")
+                        if method in {"item/commandExecution/requestApproval", "item/fileChange/requestApproval"}:
+                            tool = "shell" if "commandExecution" in method else "file_change"
+                            approval_args = {
+                                k: v
+                                for k, v in data.items()
+                                if k in {
+                                    "command",
+                                    "cwd",
+                                    "reason",
+                                    "itemId",
+                                    "grantRoot",
+                                    "changes",
+                                    "proposedExecpolicyAmendment",
+                                    "proposedNetworkPolicyAmendments",
+                                    "networkApprovalContext",
+                                    "availableDecisions",
+                                }
                             }
-                        }
-                        response = await await_client_response(client, approve(tool, approval_args))
-                        await client.respond(message["id"], _format_approval_decision(response))
-                    elif method == "item/tool/requestUserInput":
-                        response = await await_client_response(client, approve("request_user_input", {"questions": data.get("questions", [])}))
-                        await client.respond(message["id"], {"answers": response.get("answers", {})})
-                    elif method == "item/permissions/requestApproval":
-                        requested_perms = data.get("permissions") or {}
-                        response = await await_client_response(
-                            client,
-                            approve(
-                                "permissions",
-                                {
-                                    "reason": data.get("reason", ""),
-                                    "permissions": requested_perms,
-                                    "itemId": data.get("itemId", ""),
-                                },
-                            ),
-                        )
-                        await client.respond(message["id"], _format_permissions_approval(requested_perms, response))
-                    else:
-                        await client.respond(message["id"], error={"code": -32601, "message": "Unsupported client request"})
+                            response = await await_client_response(client, approve(tool, approval_args), resolved=resolved)
+                            await client.respond(message["id"], _format_approval_decision(response))
+                        elif method == "item/tool/requestUserInput":
+                            response = await await_client_response(client, approve("request_user_input", {"questions": data.get("questions", [])}), resolved=resolved)
+                            await client.respond(message["id"], {"answers": response.get("answers", {})})
+                        elif method == "item/permissions/requestApproval":
+                            requested_perms = data.get("permissions") or {}
+                            response = await await_client_response(
+                                client,
+                                approve(
+                                    "permissions",
+                                    {
+                                        "reason": data.get("reason", ""),
+                                        "permissions": requested_perms,
+                                        "itemId": data.get("itemId", ""),
+                                    },
+                                ),
+                                resolved=resolved,
+                            )
+                            await client.respond(message["id"], _format_permissions_approval(requested_perms, response))
+                        else:
+                            await client.respond(message["id"], error={"code": -32601, "message": "Unsupported client request"})
+                    except ServerRequestResolved:
+                        pass
+                    finally:
+                        release = getattr(client, "release_server_request", None)
+                        if callable(release):
+                            release(message)
                     continue
                 item = data.get("item") or {}
                 item_id = str(data.get("itemId") or item.get("id") or "agent-message")

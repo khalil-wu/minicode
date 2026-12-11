@@ -250,8 +250,24 @@ async def run_official_conversation(host, *, conversation_id, binding, prompt, m
             return {"action": "reject", "guidance": "Plan mode allows no changes or commands."}
         else:
             event = AgentEvent.approval_request(request_id, tool_name, args, source_agent=binding["provider"])
-        await emit(event)
-        return await host.approval_handler(request_id)
+        try:
+            await emit(event)
+            return await host.approval_handler(request_id)
+        except asyncio.CancelledError:
+            # Native resolution can race control publication before the existing
+            # approval_handler has acquired its waiter. Retire that same receipt.
+            try:
+                await host.emit_approval_cancelled_once(
+                    [request_id], reason="approval_wait_cancelled", conversation_id=conversation_id)
+            finally:
+                host.turn_wait_state.remove_waiter(request_id)
+                host.turn_wait_state.pending_approval_payloads.pop(request_id, None)
+                host.turn_wait_state.pending_approval_responses.pop(request_id, None)
+                host.approval_diff_cache.pop(request_id, None)
+                multi_window = host.__dict__.get("_multi_window_control_requests")
+                if isinstance(multi_window, set):
+                    multi_window.discard(request_id)
+            raise
 
     async def save_session(native_id):
         await to_thread_cancel_safe(store.update, conversation_id, native_session_id=native_id)

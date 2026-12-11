@@ -21,6 +21,10 @@ class AgentProtocolError(RuntimeError):
         self.safe = safe
 
 
+class ServerRequestResolved(AgentProtocolError):
+    """The native request owner retired a pending host response."""
+
+
 class JsonRpcClient:
     def __init__(self, spec: dict[str, Any]):
         self.spec = spec
@@ -76,6 +80,12 @@ class JsonRpcClient:
                 future.set_exception(exc)
         self._pending.clear()
 
+    def _observe_message(self, payload: dict[str, Any]) -> None:
+        pass
+
+    def _response_is_current(self, payload: dict[str, Any]) -> bool:
+        return True
+
     async def _read(self):
         assert self.process and self.process.stdout
         failure = AgentProtocolError("Official agent exited before completing the request")
@@ -89,6 +99,7 @@ class JsonRpcClient:
                     raise AgentProtocolError("Official agent returned invalid JSON") from None
                 if not isinstance(payload, dict):
                     raise AgentProtocolError("Official agent returned an invalid protocol message")
+                self._observe_message(payload)
                 if "id" in payload and "method" not in payload:
                     future = self._pending.pop(str(payload["id"]), None)
                     if future is None or future.done():
@@ -125,6 +136,8 @@ class JsonRpcClient:
             raise AgentProtocolError("Official agent is not running")
         assert self.process.stdin
         async with self._write_lock:
+            if not self._response_is_current(payload):
+                return
             try:
                 self.process.stdin.write((json.dumps(payload, ensure_ascii=False) + "\n").encode())
                 await self.process.stdin.drain()
@@ -198,7 +211,7 @@ class JsonRpcClient:
                 pass
 
 
-async def await_client_response(client, response, *, terminal=None):
+async def await_client_response(client, response, *, terminal=None, resolved=None):
     """Release a pending host approval when its native request owner exits."""
     answer = asyncio.ensure_future(response)
     closed = asyncio.create_task(client.closed.wait())
@@ -206,9 +219,13 @@ async def await_client_response(client, response, *, terminal=None):
         watched = {answer, closed}
         if terminal is not None:
             watched.add(terminal)
+        if resolved is not None:
+            watched.add(resolved)
         done, _ = await asyncio.wait(watched, return_when=asyncio.FIRST_COMPLETED)
-        if closed in done or terminal is not None and terminal in done:
+        if client.closed.is_set() or closed in done or terminal is not None and terminal in done:
             raise AgentProtocolError("Official agent ended while awaiting a response")
+        if resolved is not None and resolved in done:
+            raise ServerRequestResolved("Native server request was resolved")
         return answer.result()
     finally:
         for task in (answer, closed):
@@ -218,6 +235,73 @@ async def await_client_response(client, response, *, terminal=None):
 
 
 class CodexClient(JsonRpcClient):
+    def __init__(self, spec: dict[str, Any]):
+        super().__init__(spec)
+        self._server_requests: dict[tuple[type, str | int], tuple[str, asyncio.Future]] = {}
+
+    @staticmethod
+    def _server_request_key(request_id: Any):
+        # RequestId is string | int64; native strict equality keeps 7 and "7" distinct.
+        if type(request_id) not in (str, int):
+            return None
+        return (type(request_id), request_id)
+
+    def _observe_message(self, payload: dict[str, Any]) -> None:
+        params = payload.get("params")
+        if not isinstance(params, dict) or not isinstance(params.get("threadId"), str):
+            return
+        method = payload.get("method")
+        if method in {"item/commandExecution/requestApproval", "item/fileChange/requestApproval",
+                      "item/permissions/requestApproval", "item/tool/requestUserInput"}:
+            key = self._server_request_key(payload.get("id"))
+            if key is not None:
+                self._server_requests[key] = (params["threadId"], asyncio.get_running_loop().create_future())
+        elif method == "serverRequest/resolved":
+            key = self._server_request_key(params.get("requestId"))
+            pending = self._server_requests.get(key)
+            if pending is not None and pending[0] == params["threadId"] and not pending[1].done():
+                pending[1].set_result(None)
+
+    def server_request_lifetime(self, request: dict[str, Any]):
+        pending = self._server_requests.get(self._server_request_key(request.get("id")))
+        params = request.get("params") or {}
+        return pending[1] if pending is not None and pending[0] == params.get("threadId") else None
+
+    def release_server_request(self, request: dict[str, Any]) -> None:
+        key = self._server_request_key(request.get("id"))
+        pending = self._server_requests.get(key)
+        params = request.get("params") or {}
+        if pending is not None and pending[0] == params.get("threadId"):
+            self._server_requests.pop(key, None)
+            if not pending[1].done():
+                pending[1].cancel()
+
+    def _response_is_current(self, payload: dict[str, Any]) -> bool:
+        if "id" in payload and "method" not in payload:
+            pending = self._server_requests.get(self._server_request_key(payload["id"]))
+            return pending is None or not pending[1].done()
+        return True
+
+    async def respond(self, request_id: Any, result: Any = None, error: dict | None = None):
+        key = self._server_request_key(request_id)
+        pending = self._server_requests.get(key)
+        try:
+            if pending is not None and pending[1].done():
+                return
+            await super().respond(request_id, result, error)
+        finally:
+            if pending is not None and self._server_requests.get(key) is pending:
+                self._server_requests.pop(key, None)
+                if not pending[1].done():
+                    pending[1].cancel()
+
+    def _fail_pending(self, exc: Exception):
+        super()._fail_pending(exc)
+        for _, future in self._server_requests.values():
+            if not future.done():
+                future.cancel()
+        self._server_requests.clear()
+
     async def initialize(self):
         self.initialize_result = await self.request("initialize", {
             "clientInfo": {"name": "minicode", "title": "MiniCode", "version": "0.1.0"},

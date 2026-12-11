@@ -1,0 +1,41 @@
+Native server-request lifetime reference
+
+The existing CodexClient JSONL reader observes serverRequest/resolved before
+notifications are queued. The existing host-response waiter cancels its owned
+approval or question when that same native thread/request owner is resolved;
+the turn continues through the existing event loop. A late response is omitted,
+and response/transport cleanup retires the same lifetime future. This is a
+cross-language behavior port, not a replacement transport or parallel harness.
+Requests already resolved before their queued consumer runs do not enter the
+host approval callback. If native resolution cancels a callback after control
+publication but before waiter registration, session_runner retires that one
+existing receipt through emit_approval_cancelled_once and TurnWaitState, using
+the same per-request cleanup as the existing approval_handler. It does not
+cancel another request or conversation.
+
+Official source: https://github.com/openai/codex.git
+Tag: rust-v0.174.0-alpha.17
+Commit: 097a2c3a077df104c771fd85e4707ed8030b0579
+- codex-rs/app-server/src/outgoing_message.rs:290-299 cancels the native request
+  and emits ServerRequestResolved with its thread id and original RequestId.
+- The same file :157, :336, :493-505 owns an AtomicI64 initialized at zero and
+  allocates every outgoing request with fetch_add, without resetting by thread.
+  ThreadScopedOutgoingMessageSender :245-250 delegates to the shared Arc sender.
+  The transport lifetime map follows that sender-wide request identity; it
+  verifies thread ownership again when resolving or releasing that request.
+- codex-rs/app-server-protocol/schema/json/v2/ServerRequestResolvedNotification.json
+  retains RequestId as string or int64, without string coercion.
+
+The current installed Codex desktop app-server-host.js function F7, UTF-16
+offset 1978570, consumes the same notification by native thread/request owner,
+removes the pending request, and settles its permission/user-input projection
+without sending a new response. Source file SHA-256:
+51ac7ac79ca351cd39a9d30c23d9b24ee42664d9c78e84b92ee0178e577f28f8
+F7 excerpt SHA-256:
+b15cb85b9c7d03b30ac7befc7df255c5f6215ff14d872cda8ca2ed0220f0e8b2
+
+Fixed source bytes, original LICENSE/NOTICE, before/after causal subprocess
+traces and source identities remain local in
+output/continuation-20261211/harness-resume/. The desktop native runtime pin
+and advertised launch capabilities are unchanged. These local peer checks do
+not establish same-build native-runtime or complete desktop-harness parity.
