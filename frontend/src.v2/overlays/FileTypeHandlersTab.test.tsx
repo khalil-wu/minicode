@@ -276,6 +276,44 @@ describe("plugin viewer preferences core logic", () => {
 });
 
 describe("FileTypeHandlersTab UI & persistence", () => {
+  it("shows the existing failure and retry state when web localStorage rejects a viewer preference write", async () => {
+    const { stub } = createDesktopStub({
+      catalogs: { local: { hostId: "local", fileViewers: [ALPHA_VIEWER], urlViewers: [] } },
+    });
+    stub.platformInfo.isDesktop = false;
+    const originalSetItem = Storage.prototype.setItem;
+    const storageWrite = vi.spyOn(Storage.prototype, "setItem");
+    let rejectFirstViewerWrite = true;
+    storageWrite.mockImplementation(function (key, value) {
+      if (key === "minicode:preferredViewers" && rejectFirstViewerWrite) {
+        rejectFirstViewerWrite = false;
+        throw new DOMException("Storage quota exceeded", "QuotaExceededError");
+      }
+      return originalSetItem.call(this, key, value);
+    });
+
+    render(
+      <LanguageProvider locale="zh-CN">
+        <FileTypeHandlersTab active />
+      </LanguageProvider>,
+    );
+
+    const csvTrigger = await screen.findByRole("button", { name: /^选择 .csv 文件的查看器/ });
+    fireEvent.click(csvTrigger);
+    fireEvent.click(await screen.findByRole("option", { name: "Sheet Alpha" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("无法保存你的文件处理程序偏好设置");
+    expect(csvTrigger.textContent).toContain("Sheet Alpha");
+    expect(window.localStorage.getItem("minicode:preferredViewers")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(screen.queryByText("无法保存你的文件处理程序偏好设置")).toBeNull());
+    expect(JSON.parse(window.localStorage.getItem("minicode:preferredViewers") || "{}")).toEqual({
+      [preferredViewerStorageKey("local", "csv")]: pluginViewerIdentity(ALPHA_VIEWER),
+    });
+  });
+
   it("supports choosing between two overlapping plugins and Built-in, persisting across remount", async () => {
     const { getPrefs } = createDesktopStub({
       catalogs: {

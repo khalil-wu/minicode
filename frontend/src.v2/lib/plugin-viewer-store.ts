@@ -73,11 +73,12 @@ function readWebStringMap(storageKey: string, prefixFilter?: string): Record<str
 }
 
 function writeWebStringMap(storageKey: string, value: Record<string, string>) {
-  try {
-    window.localStorage.setItem(storageKey, JSON.stringify(value));
-  } catch {
-    // Ignore storage quota or private-mode access errors.
-  }
+  // Preserve the source write contract: callers must observe quota/private-mode
+  // failures so the settings row can retain its attempted value and expose its
+  // existing error/retry path. Swallowing this exception reports a write as
+  // successful even though the next authoritative read still returns the old
+  // preference.
+  window.localStorage.setItem(storageKey, JSON.stringify(value));
 }
 
 function sanitizeMap(value: unknown, prefixFilter?: string): Record<string, string> {
