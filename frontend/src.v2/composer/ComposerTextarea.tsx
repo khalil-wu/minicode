@@ -4,6 +4,7 @@ import { BrandIcon } from "../components/BrandIcon";
 import { useEffect, useLayoutEffect, useRef, type MutableRefObject } from "react";
 import { buildPastedTextFile, shouldAttachPastedText } from "./pastedText";
 import { useAppStore } from "../stores";
+import { composerSubmitShortcutOverride } from "../lib/shortcut-keymap";
 import type { ComposerSelection } from "./inputSelection";
 import { RichComposerEditor, type ComposerContextSuggestion, type ComposerInputHandle, type RichComposerInputHandle } from "./RichComposerEditor";
 import type { RichComposerDocument } from "./rich-composer-document";
@@ -91,6 +92,8 @@ export const ComposerTextarea = ({
   const { t: tr } = useI18n();
   const draftsReady = useAppStore(state => state.composerDraftsReady);
   const sendShortcut = useAppStore((state) => state.sendShortcut);
+  const shortcutKeymap = useAppStore(state => state.shortcutKeymap);
+  const submitBindings = useAppStore(state => state.shortcutBindings.composerSubmit);
   const plainTextMode = useAppStore(state => state.composerPlainTextMode);
   const ref = useRef<ComposerInputHandle | null>(null);
   const frameRef = useRef<HTMLDivElement>(null);
@@ -221,6 +224,7 @@ export const ComposerTextarea = ({
   };
 
   const handleKeyDown = (e: KeyboardEvent | React.KeyboardEvent) => {
+    if (!inputActive.current || e.defaultPrevented) return;
     const isComposingEvent = Boolean(
       composingRef.current
       || ("nativeEvent" in e ? e.nativeEvent.isComposing : e.isComposing)
@@ -303,6 +307,14 @@ export const ComposerTextarea = ({
     if (e.key === "Enter" && modifier && e.repeat && !e.shiftKey && !e.altKey) {
       e.preventDefault();
       e.stopPropagation();
+      return;
+    }
+    const submitOverride = composerSubmitShortcutOverride("nativeEvent" in e ? e.nativeEvent : e, shortcutKeymap, submitBindings);
+    if (submitOverride !== undefined) {
+      if (!submitOverride) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) onSubmit();
       return;
     }
     const alternateFollowUp = sendShortcut === "enter" ? !e.shiftKey : e.shiftKey;

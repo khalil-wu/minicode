@@ -1176,5 +1176,12 @@
   "sidebarHelp.whatsNew": "What's new",
   "sidebarHelp.submenu": "Help",
   "sidebarHelp.keyboardShortcuts": "Keyboard shortcuts",
-  "codex.profileDropdown.settingsPage": "Settings"
+  "codex.profileDropdown.settingsPage": "Settings",
+  "settings.keyboardShortcuts.send.disabled": "Off",
+  "settings.keyboardShortcuts.send.disabledDescription": "Enter shortcuts are off in ChatGPT and {dot} chats. Coding chats still use your saved preset. Choosing a preset or adding a custom Send shortcut enables the preset in all chats",
+  "settings.keyboardShortcuts.send.shiftEnter": "Shift+Enter sends and Enter inserts a new line",
+  "settings.general.enterBehavior.saveError": "Could not save send shortcut",
+  "settings.keyboardShortcuts.multilineSubmit": "Use Enter to send a single line or {shortcut} to send a multiline message",
+  "codex.command.composer.submit": "Send message",
+  "codex.commandDescription.composer.submit": "Send the current composer message"
 }

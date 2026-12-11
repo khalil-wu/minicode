@@ -190,7 +190,7 @@ it("changes the actual composer choices and keeps unrelated stored media prefere
   render(<GeneralTab />);
   fireEvent.click(screen.getByRole("button", { name: "发送消息，当前：按 Enter 键" }));
   fireEvent.click(screen.getByRole("option", { name: "始终按 Ctrl + Enter" }));
-  expect(native.update).toHaveBeenLastCalledWith({ sendShortcut: "mod-enter" });
+  expect(native.update).toHaveBeenLastCalledWith({ sendShortcut: "mod-enter" }, { silent: true, rethrow: true });
   fireEvent.click(screen.getByRole("radio", { name: "引导" }));
   expect(native.update).toHaveBeenLastCalledWith({ followUpBehavior: "steer" });
   expect(screen.queryByText("高级", { selector: "summary" })).toBeNull();
@@ -281,7 +281,7 @@ it("selects Source's multiline Enter mode and displays the committed preference 
     "按 Enter 键", "按 Ctrl + Enter 换行", "始终按 Ctrl + Enter",
   ]);
   fireEvent.click(screen.getByRole("option", { name: "按 Ctrl + Enter 换行" }));
-  expect(native.update).toHaveBeenLastCalledWith({ sendShortcut: "cmdIfMultiline" });
+  expect(native.update).toHaveBeenLastCalledWith({ sendShortcut: "cmdIfMultiline" }, { silent: true, rethrow: true });
   native.preferences = { ...native.preferences!, sendShortcut: "cmdIfMultiline" };
   view.rerender(<GeneralTab />);
   expect(screen.getByRole("button", { name: "发送消息，当前：按 Ctrl + Enter 换行" })).toBeTruthy();

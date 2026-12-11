@@ -1180,5 +1180,12 @@
   "settings.hooks.source.hookCount": "{count, plural, one {# 个钩子} other {# 个钩子}}",
   "settings.hooks.summary.issueCounts": "{issueCount, plural, one {# 个问题} other {# 个问题}}",
   "settings.hooks.summary.reviewCounts": "{needsReview, plural, one {# 项待审核} other {# 项待审核}}",
-  "settings.hooks.issues.summary": "{count, plural, one {此源有 # 个钩子加载问题} other {此源有 # 个钩子加载问题}}"
+  "settings.hooks.issues.summary": "{count, plural, one {此源有 # 个钩子加载问题} other {此源有 # 个钩子加载问题}}",
+  "settings.keyboardShortcuts.send.disabled": "关闭",
+  "settings.keyboardShortcuts.send.disabledDescription": "ChatGPT 和 {dot} 聊天中的 Enter 快捷键已关闭。编程聊天仍使用你保存的预设。选择预设或添加自定义“发送”快捷键，即可在所有聊天中启用该预设。",
+  "settings.keyboardShortcuts.send.shiftEnter": "按 Shift+Enter 发送，按 Enter 换行",
+  "settings.general.enterBehavior.saveError": "无法保存发送快捷键设置",
+  "settings.keyboardShortcuts.multilineSubmit": "使用 Enter 发送单行消息，或使用 {shortcut} 发送多行消息",
+  "codex.command.composer.submit": "发送消息",
+  "codex.commandDescription.composer.submit": "发送当前编辑器中的消息"
 }

@@ -76,6 +76,7 @@ export const SHORTCUT_DEFINITIONS = [
   { id: "screenshotToNewChat", group: "thread", label: "区域截屏到新聊天", description: "框选屏幕区域并附到新建聊天输入框。", action: "Screenshot to new chat", defaultBinding: "Ctrl+Alt+Shift+Digit4" },
   { id: "browserToggleAnnotationMode", group: "panels", nativeId: "browser.toggleAnnotationMode", label: "切换浏览器批注模式", description: "在内置浏览器中开启或关闭页面批注模式。", action: "Toggle browser annotation mode", defaultBinding: "Mod+Shift+Period" },
   { id: "browserBookmarkPage", group: "panels", nativeId: "browser.bookmarkPage", label: "收藏浏览器页面", description: "收藏或取消收藏当前内置浏览器页面。", action: "Bookmark browser page", defaultBinding: "Mod+D" },
+  { id: "composerSubmit", group: "thread", nativeId: "composer.submit", label: "发送消息", description: "发送当前编辑器中的消息", action: "Send message", defaultBinding: "" },
   { id: "composerSubmitInBackground", group: "thread", nativeId: "composer.submitInBackground", label: "后台发送消息", description: "在后台提交当前消息而不切换焦点。", action: "Submit in background", defaultBinding: "" },
   { id: "composerCaptureAppshot", group: "thread", nativeId: "composer.captureAppshot", label: "捕获应用快照", description: "截取前台应用窗口快照到当前输入框。", action: "Capture appshot", defaultBinding: "" },
   { id: "composerAddPhotos", group: "thread", nativeId: "composer.addPhotos", label: "添加照片", description: "从本地选择图片附入当前输入框。", action: "Add photos", defaultBinding: "" },
@@ -209,6 +210,7 @@ const COMPOSER_SHORTCUT_EN_DESCRIPTIONS: Partial<Record<ShortcutActionId, string
   screenshotToNewChat: "Capture a screen region and attach it to a new chat.",
   browserToggleAnnotationMode: "Toggle annotation mode in the embedded browser.",
   browserBookmarkPage: "Bookmark or unbookmark the active embedded browser page.",
+  composerSubmit: "Send the current composer message",
   composerSubmitInBackground: "Submit the composer message in the background.",
   composerCaptureAppshot: "Capture a frontmost app snapshot into the composer.",
   composerAddPhotos: "Pick photos to attach to the composer.",
@@ -318,7 +320,7 @@ export const shortcutChords = (binding: string): string[] => binding.trim().spli
 // Electron-only commands have one chord. Webview commands still route through
 // the native menu when invoked, but their configured sequences belong to the renderer.
 const SINGLE_CHORD_ACTIONS = new Set<ShortcutActionId>([
-  "commandPalette", "globalSearch", "renameThread", "copyDeeplink", "copyWorkingDirectory",
+  "commandPalette", "globalSearch", "renameThread", "copyDeeplink", "copyWorkingDirectory", "composerSubmit",
   "newWindow", "closeTab", "browserReload", "browserHardReload", "quit", "zoomIn", "zoomOut", "zoomReset", "fullScreen",
 ]);
 export const allowsShortcutSequences = (action: ShortcutActionId): boolean => !SINGLE_CHORD_ACTIONS.has(action);

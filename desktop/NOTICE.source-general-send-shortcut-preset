@@ -1,0 +1,70 @@
+General Send preset and composer.submit source adaptation
+
+Source: installed Codex Desktop 26.1204.51411, build 36969, bundle
+com.openai.codex. Read-only /Applications/ChatGPT.app/Contents/Resources/
+webview.asar, SHA-256
+a62a4b75c74d4298fc44f9bf36908d543b6c8d7e6da237c34cb9ce91d6f4aef6.
+The original installation and application windows were not modified or driven.
+Original complete chunks, declarations, ASAR integrity headers, exact slices
+and locale message provenance are retained locally in
+output/continuation-20261211/ui-general-send-shortcut-fix-01/SOURCE-MANIFEST.json.
+Original declarations remain in those unmodified chunks; this attribution
+does not change the original source's licensing.
+
+Original consumers, with character offsets in their named original chunks:
+- law0 in 963280.93b7551681.js, 40341..44161: General's preset menu, pending
+  lock, preset write before disabled-command reset, Off and source help.
+- lfdN in the same chunk, 56276..56717: Could not save send shortcut.
+- n5iL in 952782.9d28e6f4fa.js, 4637422..4639754: the original
+  commandKeybindings.get/update owner, shared query publication and zV's
+  explicit null composer.submit predicate. Nonempty custom bindings are
+  not disabled and are not reset when selecting a preset.
+- OIC8 in the same chunk, 1430085..1435814: explicit bindings/defaults and
+  the command's no-sequence policy. ntn2 at 1435815..1436017 combines the
+  actual command registry.
+- Qph1 in 620656.1298e6f5b8.js, 677330..702640, registers composer.submit
+  with app shortcut scope. Wl9y at 702641..702787 adds only command and
+  message IDs; neither adds a global default Enter binding.
+- Zkca in 130707.947216d3b0.js, 35032..36075: EQ's Shift+Enter-without-Enter
+  rule and kP's true/false/undefined override. FXSO in
+  248983.8a4869d0a9.js, 43255..43330: only one literal Enter is canonical.
+- ZKoO's submit consumer in 503655.66a21eb37e.js, 527234..531124: live
+  controller override and actual composer.submit consumer. Coding inputs
+  retain their saved preset for null/empty binding; nonempty custom
+  bindings override matching keys, ordinary nonmatching keys fall back
+  to the preset, and Shift+Enter-only makes ordinary Enter a newline.
+- AXK1 in 952782.9d28e6f4fa.js, 5878995..5879663, supplies the original
+  durable/thread Orbit selector. This is not the MiniCode app-mode enum.
+- 35625.322633c9a6.js retains the original Send message command title and
+  Send the current composer message description. The matching original
+  zh-CN keys/values supply the Chinese messages without a new translation.
+
+GeneralTab follows law0 using the existing shared desktop preference owner,
+then the existing ui-slice updateShortcutBinding owner. That owner persists
+the complete keymap before publishing it and retains its previous value on
+storage failure. MiniCode has a local keymap adapter rather than Codex's
+appServices.commandKeybindings RPC/query service; no second keymap, request
+path or parallel store is added. mod-enter remains the existing local ID for
+the original cmdAlways preset. Only the source help consumer's literal app
+name is adapted to MiniCode. Source Off, Shift+Enter, multiline and save-error
+messages use their actual message IDs and original English/Chinese content.
+
+composerSubmit maps to the real composer.submit command ID in the existing
+shortcut registry, capture/delete/reset UI, keymap and storage subscriber.
+Its default binding is empty; Enter remains owned by the existing preset.
+The shared ComposerTextarea handler consumes the original coding override
+for both the plain textarea and real ProseMirror input through their
+existing onSubmit callback. No global Send listener, dormant
+workbenchPreferences.sendShortcutPreset consumer or appMode gate is added.
+
+Scoped verification uses actual GeneralTab, SelectMenu, ShortcutsTab capture
+and delete, useDesktopPreferences, ui-slice persistence, behavior mirroring,
+storage events, plain input and rich input. Controlled native API and final
+submit callbacks are test boundaries; real provider execution is not claimed.
+
+OPEN: the original durable/thread Orbit owner has no accepted MiniCode
+counterpart, so its disabled-preset exception remains unimplemented. Global
+command dispatch outside the input, command-palette coverage, the old
+ShortcutsTab preset row, native multiwindow acceptance and all pixel/screenshot
+states are not established by this change or its component tests. This
+adaptation does not establish complete harness, desktop or 1:1 parity.

@@ -1,5 +1,5 @@
 import {
-  DEFAULT_SHORTCUT_BINDINGS, SHORTCUT_DEFINITIONS, shortcutActionsShareBinding, shortcutChords,
+  DEFAULT_SHORTCUT_BINDINGS, SHORTCUT_DEFINITIONS, matchesShortcut, shortcutActionsShareBinding, shortcutChords,
   shortcutPrefixesConflict, shortcutsEqual,
   type ShortcutActionId, type ShortcutBindings,
 } from "./keyboard-shortcuts";
@@ -33,6 +33,23 @@ const replaceEntries = (
 
 export const shortcutKeymapActions = (keymap: ShortcutKeymap): ShortcutActionId[] =>
   [...new Set(keymap.map(entry => entry.command))];
+
+// Codex n5iL.zV, Zkca.EQ/kP and the ZKoO coding consumer. A disabled
+// command still uses the saved coding preset; only Orbit bypasses that preset.
+// Source and the unimplemented Orbit owner are recorded in the source NOTICE.
+export const composerSubmitDisabled = (keymap: ShortcutKeymap): boolean =>
+  keymap.some(entry => entry.command === "composerSubmit" && entry.key === null);
+
+export const composerSubmitUsesShiftEnter = (bindings: readonly string[]): boolean =>
+  bindings.some(binding => shortcutsEqual(binding, "Shift+Enter"))
+  && !bindings.some(binding => shortcutsEqual(binding, "Enter"));
+
+export function composerSubmitShortcutOverride(event: KeyboardEvent, keymap: ShortcutKeymap, bindings: readonly string[]): boolean | undefined {
+  if (!keymap.some(entry => entry.command === "composerSubmit") || bindings.length === 0
+    || bindings.length === 1 && bindings[0] === "Enter") return;
+  if (matchesShortcut(event, bindings)) return true;
+  if (matchesShortcut(event, "Enter") && composerSubmitUsesShiftEnter(bindings)) return false;
+}
 
 /** Custom entries retain their provenance; only implicit default aliases yield to custom chords. */
 export function resolveShortcutKeymap(keymap: ShortcutKeymap): ShortcutBindings {

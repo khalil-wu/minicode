@@ -14,6 +14,7 @@ import { useFocusTrap } from "../hooks/useFocusTrap";
 import { ShieldAlert, X } from "../lib/icons";
 import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
 import { formatShortcutForDisplay, SHORTCUT_DEFINITIONS, shortcutFromEvent, shortcutsEqual, toElectronAccelerator, translateShortcutLabel } from "../lib/keyboard-shortcuts";
+import { composerSubmitDisabled, composerSubmitUsesShiftEnter } from "../lib/shortcut-keymap";
 import { applyServiceTierSetting, useServiceTier, type ServiceTierValue } from "../composer/serviceTierState";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchDraftModelSelection, fetchWithTimeout } from "../protocol/api";
 import reasoningEffortOptions from "../../../desktop/reasoning-effort-options.json";
@@ -85,25 +86,56 @@ export const GeneralTab = ({
   const setSendShortcut = useAppStore((s) => s.setSendShortcut);
   const localFollowUpBehavior = useAppStore((s) => s.followUpBehavior);
   const setFollowUpBehavior = useAppStore((s) => s.setFollowUpBehavior);
-  const { preferences, update } = useDesktopPreferences();
+  const { preferences, update, pendingKeys } = useDesktopPreferences();
+  const shortcutKeymap = useAppStore(state => state.shortcutKeymap);
+  const submitBindings = useAppStore(state => state.shortcutBindings.composerSubmit);
+  const updateShortcutBinding = useAppStore(state => state.updateShortcutBinding);
+  const sendDisabled = composerSubmitDisabled(shortcutKeymap);
+  const [savingSendShortcut, setSavingSendShortcut] = useState(false);
+  const savingSendShortcutRef = useRef(false);
   const desktopPreferences = isDesktop();
   const sendShortcut = preferences?.sendShortcut ?? localSendShortcut;
   const followUpBehavior = preferences?.followUpBehavior ?? localFollowUpBehavior;
   const composerPreferencesDisabled = !active || desktopPreferences && !preferences;
   const modifierSymbol = navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl";
   const invertFollowUpShortcutLabel = formatShortcutForDisplay(sendShortcut === "enter" ? "Mod+Enter" : "Mod+Shift+Enter");
+  const sendDescription = sendDisabled
+    ? miniCodePermissionDescription(formatMessage({ id: "settings.keyboardShortcuts.send.disabledDescription" }, { dot: "dot" }))
+    : composerSubmitUsesShiftEnter(submitBindings)
+      ? formatMessage({ id: "settings.keyboardShortcuts.send.shiftEnter" })
+      : sendShortcut === "cmdIfMultiline"
+        ? formatMessage({ id: "settings.keyboardShortcuts.multilineSubmit" }, { shortcut: formatShortcutForDisplay("Mod+Enter") })
+        : formatMessage({ id: "settings.general.enterBehavior.description.v2" });
+  const selectSendShortcut = async (value: string) => {
+    if (composerPreferencesDisabled || savingSendShortcutRef.current || pendingKeys?.has("sendShortcut")) return;
+    savingSendShortcutRef.current = true;
+    setSavingSendShortcut(true);
+    try {
+      if (value !== sendShortcut) {
+        if (desktopPreferences) await update({ sendShortcut: value as SendShortcut }, { silent: true, rethrow: true });
+        else setSendShortcut(value as SendShortcut);
+      }
+      if (sendDisabled) {
+        const result = updateShortcutBinding("composerSubmit", { type: "reset" });
+        if (!result.ok) throw new Error(result.error);
+      }
+    } catch {
+      pushToast(formatMessage({ id: "settings.general.enterBehavior.saveError" }), "error");
+    } finally {
+      savingSendShortcutRef.current = false;
+      setSavingSendShortcut(false);
+    }
+  };
   return (
     <div className="settings-general-groups">
       {isDesktop() && <DesktopGeneralPreferences active={active} onOpenLicenses={onOpenLicenses} />}
       <SettingsGroup title={formatMessage({ id: "settings.general.composer.groupTitle" })}>
         <PlainTextComposerPreference />
         {isDesktop() && <ComposerContextUsagePreference />}
-        <SettingsRow title={formatMessage({ id: "settings.keyboardShortcuts.send.enterBehavior" })} description={formatMessage({ id: "settings.general.enterBehavior.description.v2" })}>
-          <SelectMenu ariaLabel={formatMessage({ id: "settings.keyboardShortcuts.send.enterBehavior" })} className="settings-select settings-select-regular" align="end" value={sendShortcut}
-            disabled={composerPreferencesDisabled} onValueChange={(value) => {
-              if (desktopPreferences) void update({ sendShortcut: value as SendShortcut });
-              else setSendShortcut(value as SendShortcut);
-            }}>
+        <SettingsRow title={formatMessage({ id: "settings.keyboardShortcuts.send.enterBehavior" })} description={sendDescription}>
+          <SelectMenu ariaLabel={formatMessage({ id: "settings.keyboardShortcuts.send.enterBehavior" })} className="settings-select settings-select-regular" align="end" value={sendDisabled ? "off" : sendShortcut}
+            selectedLabel={sendDisabled ? formatMessage({ id: "settings.keyboardShortcuts.send.disabled" }) : undefined}
+            disabled={composerPreferencesDisabled || savingSendShortcut || pendingKeys?.has("sendShortcut")} onValueChange={value => void selectSendShortcut(value)}>
             {SEND_SHORTCUT_CHOICES.map(choice => <option key={choice.id} value={choice.id}>{formatMessage({ id: choice.messageId }, { modifierSymbol })}</option>)}
           </SelectMenu>
         </SettingsRow>
