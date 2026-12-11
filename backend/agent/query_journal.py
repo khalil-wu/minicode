@@ -110,6 +110,20 @@ class QueryJournalRecorder:
     def capture_context_snapshot(self) -> dict[str, Any]:
         """Reuse this turn's recovery base and serialize only changed history."""
         from backend.conversations.context_delta import apply_context_snapshot_delta
+        from backend.agent.mailbox_delivery import checkpoint_parent_notification_deliveries
+
+        # The same context-membership receipt must survive journal recovery
+        # when writing a separate run checkpoint fails. It never advances the
+        # ordinary provider's sampling or acknowledgement boundary.
+        self.context_builder._parent_notification_deliveries = checkpoint_parent_notification_deliveries(
+            self.state,
+            history=self.context_builder._history,
+            sampled_through=self.context_builder._sampled_through_timestamp_ms,
+            run_id=str(self.metadata.get("run_id") or ""),
+            conversation_id=self.conversation_id,
+            session_id=str(self.turn_kernel.run_record.session_id if self.turn_kernel is not None
+                           else self.metadata.get("minicode_session_id") or self.metadata.get("session_id") or ""),
+        ) or None
 
         changes, _ = self.context_builder.export_snapshot_delta(
             self.projection_base_snapshot, since_revision=self.projection_history_revision)

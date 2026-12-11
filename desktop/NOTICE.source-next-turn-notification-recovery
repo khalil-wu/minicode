@@ -1,0 +1,45 @@
+Ordinary next-turn notification recovery
+
+Reference: read-only Codex Rust source at
+/Volumes/D/MiniCode/.tmp/codex-src, Git revision
+37103d7f01e82162472c6fba7b4088d5a1303321. Original files, declarations,
+LICENSE and NOTICE remain unchanged. Exact source bytes, SHA-256 identities
+and the observed production call chain are retained locally in
+output/continuation-20261211/harness-next-turn-recovery-01/source-receipt.json
+and its source/ directory. This notice does not alter the source licensing.
+
+Reference consumers:
+- codex-rs/core/src/session/mod.rs, InitialHistory::Resumed: real rollout
+  reconstruction restores recorded history and sampling-related state.
+- codex-rs/core/src/session/rollout_reconstruction.rs: replacement history
+  plus the durable rollout suffix retains original item order and identity.
+- codex-rs/core/src/context_manager/sampling.rs: restored legacy inputs
+  without delivery proof receive distinct identities and remain pending.
+- codex-rs/core/src/agent_communication.rs, PendingAgentMessage: delivery
+  handles are not serialized and restored historical mail is not republished.
+
+This is a repair of MiniCode's existing Python journal/context/outbox bridge;
+it is not a verbatim port or a replacement Codex engine. The existing canonical
+checkpoint receipt producer now also captures unsampled notification identity
+in the terminal journal context snapshot. The existing context export/load and
+delta consumers preserve and remove that metadata with its history. Ordinary
+conversation recovery and explicit checkpoint recovery share the existing
+notification-ID, source owner/session/conversation, role/logical path, history
+sequence, fingerprint, durable outbox and child-epoch verifier.
+
+The normal WS journal replay -> ConversationRepository execution context ->
+ContextBuilder -> default QueryEngine -> provider adapter chain remains the
+sole ordinary next-turn path. Recovery does not acknowledge or mark input
+sampled; normal provider execution remains that owner. Different notification
+IDs with identical text remain independent. No body-based deduplication,
+synthetic checkpoint or new parallel recovery store is introduced.
+
+Scoped validation uses three real processes, actual POSIX write denials for
+checkpoint and repository projection, runtime terminal CAS then process exit,
+the real ReadFileTool and OpenAIAdapter with a loopback HTTP/SSE receiver.
+Local provider responses and external-effect host/config boundaries are test
+fixtures. Actual remote provider/network, hardware power loss, Windows, native
+UI and pixel parity are not established. Missing/invalid/foreign receipts
+retain ordinary safe replay and may duplicate text. Explicit resume with no
+successful checkpoint remains unchanged and OPEN. Full harness and 1:1 parity
+remain unaccepted.

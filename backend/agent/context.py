@@ -150,6 +150,7 @@ MODEL_CONTEXT_SNAPSHOT_KEYS = frozenset({
     "consecutive_autocompact_failures", "context_ledger", "context_window_state",
     "inactive_context_windows", "history_notes_hint",
     "context_sampling_usage",
+    "parent_notification_deliveries",
     "token_usage_info",
     "reference_context_item", "turn_context_items", "world_state",
     "previous_turn_settings", "prefix_model_slug", "last_announced_model_slug",
@@ -977,6 +978,7 @@ class ContextBuilder:
         self._request_history_count = 0
         self._request_usage_accepted = False
         self._sampled_through_timestamp_ms = 0
+        self._parent_notification_deliveries: dict[str, Any] | None = None
         self._request_sampled_through_timestamp_ms = 0
         self._pending_hydration_usage_prefix_count = 0
         self._pending_hydration_model_output_prefix_count = 0
@@ -6899,6 +6901,7 @@ class ContextBuilder:
         self._pending_hydration_usage_prefix_count = 0
         self._pending_hydration_model_output_prefix_count = 0
         self._sampled_through_timestamp_ms = 0
+        self._parent_notification_deliveries = None
         self._request_sampled_through_timestamp_ms = 0
         self._side_conversation_boundary_index = None
         self._side_conversation_mode = "temporary"
@@ -7077,6 +7080,8 @@ class ContextBuilder:
             "history": sanitized_history,
             "history_frozen_count": frozen_count,
             **({"sampled_through_timestamp_ms": int(self._sampled_through_timestamp_ms)} if self._sampled_through_timestamp_ms > 0 else {}),
+            **({"parent_notification_deliveries": deepcopy(self._parent_notification_deliveries)}
+               if self._parent_notification_deliveries else {}),
             **({"turn_admissions": admissions} if admissions else {}),
             "reference_context_item": deepcopy(self._reference_context_item),
             **({"world_state": deepcopy(self._usage_instruction_world_state)} if self._usage_instruction_world_state else {}),
@@ -7483,6 +7488,8 @@ class ContextBuilder:
         if "context_window_state" in snapshot:
             self._context_window_state = ContextWindowState(**snapshot["context_window_state"])
         self._context_sampling_usage = deepcopy(snapshot.get("context_sampling_usage"))
+        deliveries = snapshot.get("parent_notification_deliveries")
+        self._parent_notification_deliveries = deepcopy(deliveries) if isinstance(deliveries, dict) else None
         self._token_count_info = deepcopy(snapshot.get("token_usage_info"))
         self._inactive_context_windows = deepcopy(snapshot.get("inactive_context_windows", []))
         from backend.agent.checkpoint import CONTEXT_SNAPSHOT_SCHEMA_VERSION

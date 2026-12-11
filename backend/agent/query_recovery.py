@@ -1,4 +1,4 @@
-"""Checkpoint restoration owned by QueryEngine before loop execution."""
+"""QueryEngine restores checkpoints and proved pending conversation deliveries."""
 
 from __future__ import annotations
 
@@ -76,7 +76,9 @@ def _restore_tool_call_records(raw_records: Any) -> list[ToolCallRecord]:
 
 def _restore_parent_notification_deliveries(
     *,
-    checkpoint: AgentCheckpoint,
+    source_run_id: str,
+    source_session_id: str,
+    source_conversation_id: str,
     snapshot: dict[str, Any],
     state: AgentState,
     context_builder: Any,
@@ -105,13 +107,15 @@ def _restore_parent_notification_deliveries(
         or not isinstance(entries, list)
         or type(raw.get("delivery_count")) is not int
         or raw["delivery_count"] != len(entries)
-        or not checkpoint.run_id
-        or not checkpoint.session_id
+        or not isinstance(source_run_id, str)
+        or not source_run_id
+        or not isinstance(source_session_id, str)
+        or not source_session_id
         or not conversation_id
-        or checkpoint.conversation_id != conversation_id
-        or raw.get("run_id") != checkpoint.run_id
-        or raw.get("conversation_id") != checkpoint.conversation_id
-        or raw.get("session_id") != checkpoint.session_id
+        or source_conversation_id != conversation_id
+        or raw.get("run_id") != source_run_id
+        or raw.get("conversation_id") != source_conversation_id
+        or raw.get("session_id") != source_session_id
     ):
         return
 
@@ -130,13 +134,13 @@ def _restore_parent_notification_deliveries(
         except ValueError:
             return None
 
-    source_owner = runtime.get_agent_owner_run(checkpoint.run_id)
+    source_owner = runtime.get_agent_owner_run(source_run_id)
     target_owner = runtime.get_agent_owner_run(current_run_id)
     if (
         source_owner is None
         or target_owner is None
-        or source_owner.run_id != checkpoint.run_id
-        or source_owner.session_id != checkpoint.session_id
+        or source_owner.run_id != source_run_id
+        or source_owner.session_id != source_session_id
         or source_owner.conversation_id != conversation_id
         or target_owner.conversation_id != conversation_id
         or source_owner.role != target_owner.role
@@ -148,7 +152,7 @@ def _restore_parent_notification_deliveries(
     notifications = {
         item["notification_id"]: item
         for item in runtime.list_parent_notifications(
-            parent_run_id=checkpoint.run_id, conversation_id=conversation_id
+            parent_run_id=source_run_id, conversation_id=conversation_id
         )
         if isinstance(item, dict) and isinstance(item.get("notification_id"), str)
     }
@@ -263,6 +267,24 @@ def prepare_query_recovery(
     metadata["_query_engine_recovery_restored"] = False
     metadata["checkpoint_origin"] = {}
     if not metadata.get("resume_from_checkpoint") or not session_id or not conversation_id:
+        if not metadata.get("resume_from_checkpoint"):
+            # A normal next turn has already loaded its conversation-owned
+            # journal projection. Restore only that projection's proved pending
+            # identities through the checkpoint verifier, without selecting or
+            # fabricating a checkpoint or advancing sampling.
+            receipt = getattr(context_builder, "_parent_notification_deliveries", None)
+            if isinstance(receipt, dict):
+                _restore_parent_notification_deliveries(
+                    source_run_id=receipt.get("run_id"),
+                    source_session_id=receipt.get("session_id"),
+                    source_conversation_id=receipt.get("conversation_id"),
+                    snapshot={"parent_notification_deliveries": receipt},
+                    state=state,
+                    context_builder=context_builder,
+                    runtime=agent_runtime,
+                    current_run_id=current_run_id,
+                    conversation_id=conversation_id,
+                )
         return QueryRecoveryResult()
 
     checkpoint = load_latest_checkpoint(
@@ -326,7 +348,9 @@ def prepare_query_recovery(
         snapshot = {"history": checkpoint.messages}
     context_builder.load_snapshot(snapshot)
     _restore_parent_notification_deliveries(
-        checkpoint=checkpoint,
+        source_run_id=checkpoint.run_id,
+        source_session_id=checkpoint.session_id,
+        source_conversation_id=checkpoint.conversation_id,
         snapshot=snapshot,
         state=state,
         context_builder=context_builder,
