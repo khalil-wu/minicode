@@ -298,3 +298,15 @@ No HTTP connection-token exception or webview handshake/CSP bypass is added.
 Original source pre/index.html, fake.html and service-worker.js remain unchanged
 and are required runtime consumers. Their mountId/keyEventToken, parent-origin,
 resource-root and service-worker checks stay in the original workbench chain.
+
+Same-window folder reuse follows the pinned original WorkspaceProvider.open
+consumer in vendor/vscode/src/vs/code/browser/workbench/workbench.ts, which
+writes location.href when reuse is requested. The shell's original
+BrowserHostService.openWindow/doOpenWindow consumer in
+vendor/vscode/src/vs/workbench/services/host/browser/browserHostService.ts
+chooses that reuse path for folder-open commands. The host navigation adapter
+observes only the original local folder query on its existing workbench URL,
+admits its canonical directory to the owning MiniCode window, and retains the
+original Navigation API finish sequence. Stale and duplicate renderer requests
+are finished through the same owner-scoped IPC so the original navigation does
+not remain pending. This adapter does not replace the source workspace service.

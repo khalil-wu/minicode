@@ -47,6 +47,8 @@ function fixture(t) {
     updateMigrationScope(owner, payload) { calls.push({ action: "updateMigrationScope", owner, payload }); return nativeState; },
     restoreLegacyDraft(owner, payload) { calls.push({ action: "restoreLegacyDraft", owner, payload }); return { status: "applied-backed-up", legacyRetained: true }; },
     ackMigrationEvents(owner, events) { calls.push({ action: "ackMigrationEvents", owner, events }); return true; },
+    claimWorkspaceFolderRequest(owner, requestId) { calls.push({ action: "claimWorkspaceFolderRequest", owner, requestId }); return { requestId }; },
+    finishWorkspaceFolderRequest(owner, requestId) { calls.push({ action: "finishWorkspaceFolderRequest", owner, requestId }); return true; },
   };
   moduleBox.exports.init({ getWindowForSender: sender => sender === webContents ? win : null,
     getWindowRecord: () => record, getWindowMenuState: () => menuState, vscodeWorkbenchHost: host, getRemoteDesktop: () => ({ invokes: () => false }) });
@@ -205,6 +207,29 @@ test("input-surface admission updates only its main-process window owner with a 
     assert.throws(() => f.invoke("setInputSurface", surface), /input surface/i);
   }
   assert.equal(f.calls.filter(call => call.action === "setInputSurface").length, 2);
+});
+
+test("folder-navigation claim and finish IPC are main-owner scoped, local-only, and forward only requestId", async t => {
+  const f = fixture(t);
+  const requestId = "navigation-request-1";
+  assert.deepEqual(await f.invoke("claimWorkspaceFolderRequest", requestId), { requestId });
+  assert.equal(await f.invoke("finishWorkspaceFolderRequest", requestId), true);
+  assert.deepEqual(f.calls.filter(call => call.action === "claimWorkspaceFolderRequest" || call.action === "finishWorkspaceFolderRequest"), [
+    { action: "claimWorkspaceFolderRequest", owner: f.win, requestId },
+    { action: "finishWorkspaceFolderRequest", owner: f.win, requestId },
+  ]);
+  for (const invalid of [undefined, null, 1, {}, "x".repeat(257)]) {
+    assert.equal(await f.invoke("claimWorkspaceFolderRequest", invalid), null);
+    assert.equal(await f.invoke("finishWorkspaceFolderRequest", invalid), false);
+  }
+  for (const foreign of [{ sender: f.event.sender, senderFrame: {} }, { sender: {}, senderFrame: f.event.senderFrame }]) {
+    assert.throws(() => f.invoke("claimWorkspaceFolderRequest", requestId, foreign), { code: "ERR_UNTRUSTED_IPC_SENDER" });
+    assert.throws(() => f.invoke("finishWorkspaceFolderRequest", requestId, foreign), { code: "ERR_UNTRUSTED_IPC_SENDER" });
+  }
+  f.record.remoteHostId = "remote-host";
+  assert.equal(await f.invoke("claimWorkspaceFolderRequest", requestId), null);
+  assert.equal(await f.invoke("finishWorkspaceFolderRequest", requestId), false);
+  assert.equal(f.calls.filter(call => call.action === "claimWorkspaceFolderRequest" || call.action === "finishWorkspaceFolderRequest").length, 2);
 });
 
 test("a cold source-workbench open restores only its existing approved workspace ledger entry", async t => {

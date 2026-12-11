@@ -388,6 +388,8 @@ const IPC_CAPABILITIES = new Set([
   "minicode:vscodeWorkbench:show", "minicode:vscodeWorkbench:hide",
   "minicode:vscodeWorkbench:resize", "minicode:vscodeWorkbench:getState",
   "minicode:vscodeWorkbench:setInputSurface",
+  "minicode:vscodeWorkbench:claimWorkspaceFolderRequest",
+  "minicode:vscodeWorkbench:finishWorkspaceFolderRequest",
   "minicode:vscodeWorkbench:openFile",
   "minicode:vscodeWorkbench:updateMigrationScope",
   "minicode:vscodeWorkbench:restoreLegacyDraft",

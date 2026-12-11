@@ -104,6 +104,41 @@ test("an unavailable original public startup result does not substitute readines
   assert.equal(f.views[0].webContents.isDestroyed(), true);
 });
 
+test("original folder navigation is claimed once only by the active current source owner", async t => {
+  let resolveNavigation;
+  const f = await setup(t, { folderNavigationNext() { return new Promise(resolve => { resolveNavigation = resolve; }); } });
+  const current = { value: true }, navigation = { ownerId: "stable-window",
+    requestOwner: { session_id: "source-session", conversation_id: "source-task" }, isCurrent: () => current.value };
+  await f.show(f.workspaceA, { folderNavigation: navigation });
+  const source = f.views[0], folder = new URL(source.url);
+  folder.search = ""; folder.searchParams.set("folder", f.workspaceB); resolveNavigation({ sequence: 1, url: folder.href });
+  await delay(25);
+  assert.equal(f.owner.sent.length, 1, JSON.stringify({ logs: f.logs, scripts: source.scripts, request: source.folderNavigationConfiguration }));
+  const request = f.owner.sent[0].payload;
+  assert.equal(f.owner.sent[0].channel, "minicode:vscodeWorkbench:workspaceFolderRequest");
+  assert.equal(request.workspaceRoot, f.workspaceB); assert.equal(request.sourceWorkspaceRoot, f.workspaceA);
+  assert.equal(request.requestOwner.conversation_id, "source-task");
+  assert.deepEqual(f.host.claimWorkspaceFolderRequest(f.owner, request.requestId), request);
+  assert.equal(f.host.claimWorkspaceFolderRequest(f.owner, request.requestId), null);
+  assert.equal(await f.host.finishWorkspaceFolderRequest(f.owner, request.requestId), true);
+  assert.ok(source.scripts.some(script => script.includes("finish(1)")));
+});
+
+test("a source navigation is discarded when its task owner changes before local canonicalization finishes", async t => {
+  let resolveNavigation, current = true;
+  const f = await setup(t, { folderNavigationNext() { return new Promise(resolve => { resolveNavigation = resolve; }); } });
+  const navigation = { ownerId: "stable-window", requestOwner: { session_id: "source-session", conversation_id: "source-task" },
+    isCurrent: () => current };
+  await f.show(f.workspaceA, { folderNavigation: navigation });
+  const folder = new URL(f.views[0].url); folder.search = ""; folder.searchParams.set("folder", f.workspaceB);
+  resolveNavigation({ sequence: 1, url: folder.href });
+  // Revoking the session synchronously cancels pending source requests before
+  // an asynchronous realpath result can transfer workspace ownership.
+  current = false;
+  await delay(25);
+  assert.equal(f.owner.sent.length, 0);
+});
+
 test("source close veto checks hidden original workspaces without closing or changing their working copies", async t => {
   let allowed = false;
   const f = await setup(t, { executeJavaScript(_view, script) {
@@ -464,6 +499,7 @@ async function setup(t, options = {}) {
       contents.session = { protocol: { handle() {}, unhandle() {} }, webRequest: { onBeforeRequest() {} } };
       this.webContents.destroyed = false;
       this.webContents.isDestroyed = () => contents.destroyed;
+      this.webContents.getURL = () => this.url;
       this.webContents.setWindowOpenHandler = handler => { this.openHandler = handler; };
       this.webContents.loadURL = async url => {
         this.url = url;
@@ -476,6 +512,10 @@ async function setup(t, options = {}) {
       this.webContents.executeJavaScript = async script => {
         this.scripts.push(script);
         if (script.includes("source.env.retrievePerformanceMarks")) return options.startupFacade?.(this, script) ?? [];
+        if (script.includes("Navigation API unavailable")) return options.folderNavigationInstall?.(this, script) ?? (() => {
+          const url = new URL(this.url); return { origin: url.origin, pathname: url.pathname, remoteAuthority: url.host };
+        })();
+        if (script.includes("].next()")) return options.folderNavigationNext?.(this, script) ?? new Promise(() => {});
         return options.executeJavaScript?.(this, script);
       };
       this.webContents.close = closeOptions => options.close ? options.close(this, closeOptions) : contents.destroy();
@@ -496,6 +536,10 @@ async function setup(t, options = {}) {
     owner.destroyed = false;
     owner.isDestroyed = () => owner.destroyed;
     owner.children = new Set();
+    owner.webContents = new EventEmitter();
+    owner.webContents.isDestroyed = () => owner.destroyed;
+    owner.webContents.send = (channel, payload) => owner.sent.push({ channel, payload });
+    owner.sent = [];
     owner.contentView = { addChildView: view => owner.children.add(view), removeChildView: view => owner.children.delete(view) };
     owners.push(owner);
     return owner;

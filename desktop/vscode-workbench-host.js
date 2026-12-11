@@ -83,6 +83,127 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
   }
   const owners = new Map();
   const inputSurfaces = new WeakMap();
+  const folderNavigationKey = "__minicodeWorkspaceFolderNavigation";
+
+  function folderNavigationCurrent(owner, record, scope = record.folderNavigationScope) {
+    return !!scope && scope === record.folderNavigationScope && !owner.disposed && !owner.controller.signal.aborted
+      && owner.active === record && record.visible && record.status === "ready" && !record.pendingUnload
+      && !owner.unloadCommit && !owner.win.isDestroyed?.() && !owner.win.webContents?.isDestroyed?.()
+      && owner.records.get(record.workspaceRoot) === record && record.contents && !record.contents.isDestroyed()
+      && scope.isCurrent();
+  }
+
+  function assignFolderNavigationScope(owner, record, navigation) {
+    if (record.folderNavigationPending) {
+      void finishWorkspaceFolderRequest(owner.win, record.folderNavigationPending.request.requestId)
+        .catch(() => log("Code folder navigation cancellation was not acknowledged."));
+    }
+    record.folderNavigationScope = navigation && navigation.ownerId === owner.windowKey
+      && navigation.requestOwner?.session_id && navigation.requestOwner?.conversation_id
+      && typeof navigation.isCurrent === "function" ? { ...navigation } : undefined;
+  }
+
+  async function finishWorkspaceFolderRequest(win, requestId) {
+    const owner = owners.get(win);
+    if (!owner || typeof requestId !== "string") return false;
+    for (const record of owner.records.values()) {
+      const pending = record.folderNavigationPending;
+      if (pending?.request.requestId !== requestId) continue;
+      record.folderNavigationPending = null;
+      if (record.contents && !record.contents.isDestroyed()) {
+        await executeOriginalContents(record.contents, `window[${JSON.stringify(folderNavigationKey)}]?.finish(${JSON.stringify(pending.sequence)})`);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function claimWorkspaceFolderRequest(win, requestId) {
+    const owner = owners.get(win), record = owner?.active, pending = record?.folderNavigationPending;
+    if (!owner || !pending || pending.claimed || pending.request.requestId !== requestId
+      || !folderNavigationCurrent(owner, record, pending.scope)) return null;
+    pending.claimed = true;
+    return pending.request;
+  }
+
+  async function installFolderNavigation(owner, record) {
+    // WorkspaceProvider.open writes location.href for reuse. Electron's
+    // will-navigate follows renderer beforeunload, which already disposes the
+    // original services. Navigation API cancellation precedes that lifecycle.
+    // The listener stays installed while a request is outstanding, cancelling
+    // repeated attempts without queuing another workspace activation.
+    const configuration = await executeOriginalContents(record.contents, `(() => {
+      const key = ${JSON.stringify(folderNavigationKey)};
+      if (!window.navigation?.addEventListener) throw new Error('Navigation API unavailable');
+      const config = JSON.parse(document.getElementById('vscode-workbench-web-configuration').getAttribute('data-settings'));
+      const location = new URL(window.location.href);
+      let sequence = 0, pending = null, queued = null, waiting = null;
+      const bridge = {
+        next() { if (queued) { const value = queued; queued = null; return Promise.resolve(value); } return new Promise(resolve => { waiting = resolve; }); },
+        finish(value) { if (value === pending) pending = null; },
+      };
+      window.navigation.addEventListener('navigate', event => {
+        const target = new URL(event.destination.url);
+        if (target.origin !== location.origin || target.pathname !== location.pathname
+          || !event.cancelable) return;
+        const parameters = [...target.searchParams.keys()];
+        if (parameters.length !== 1 || parameters[0] !== 'folder') return;
+        event.preventDefault();
+        if (pending !== null) return;
+        pending = ++sequence;
+        const value = { sequence: pending, url: target.href };
+        if (waiting) { const resolve = waiting; waiting = null; resolve(value); } else queued = value;
+      });
+      window[key] = bridge;
+      return { origin: location.origin, pathname: location.pathname, remoteAuthority: config.remoteAuthority };
+    })()`);
+    const actual = new URL(record.contents.getURL());
+    if (configuration?.origin !== actual.origin || configuration.pathname !== actual.pathname
+      || configuration.remoteAuthority !== actual.host || actual.hostname !== "127.0.0.1") {
+      throw new Error("Unable to prepare the original Code folder navigation.");
+    }
+    record.folderNavigationConfiguration = configuration;
+    const contents = record.contents;
+    const read = async () => {
+      while (!owner.disposed && record.contents === contents && !contents.isDestroyed()) {
+        const value = await executeOriginalContents(contents, `window[${JSON.stringify(folderNavigationKey)}].next()`);
+        if (!value || !Number.isSafeInteger(value.sequence)) throw new Error("Invalid original Code folder navigation.");
+        let delivered = false;
+        try {
+          const scope = record.folderNavigationScope;
+          if (!folderNavigationCurrent(owner, record, scope)) continue;
+          const target = new URL(value.url), source = record.folderNavigationConfiguration;
+          const parameters = [...target.searchParams.keys()];
+          // Debug/profile payloads and multi-root/empty/new-window operations
+          // retain their original semantics; never discard them into a folder.
+          if (target.origin !== source.origin || target.pathname !== source.pathname || target.username || target.password
+            || target.hash || parameters.length !== 1 || parameters[0] !== "folder") {
+            log("Code folder navigation has unsupported original URL options.");
+            continue;
+          }
+          const requested = target.searchParams.get("folder");
+          if (!requested || !path.isAbsolute(requested) || /[\0-\x1f\x7f]/.test(requested)) {
+            log("Code folder navigation does not identify a local directory.");
+            continue;
+          }
+          const workspaceRoot = await fs.realpath(requested);
+          if (!(await fs.stat(workspaceRoot)).isDirectory() || !folderNavigationCurrent(owner, record, scope)) continue;
+          const request = { requestId: crypto.randomUUID(), windowKey: owner.windowKey,
+            sourceWorkspaceRoot: record.workspaceRoot, workspaceRoot, serverPid: record.child?.pid ?? null,
+            requestOwner: { session_id: scope.requestOwner.session_id, conversation_id: scope.requestOwner.conversation_id } };
+          record.folderNavigationPending = { request, sequence: value.sequence, scope, claimed: false };
+          owner.win.webContents.send("minicode:vscodeWorkbench:workspaceFolderRequest", request);
+          delivered = true;
+        } catch { log("Unable to admit the original Code folder navigation."); }
+        finally {
+          if (!delivered && !contents.isDestroyed()) {
+            await executeOriginalContents(contents, `window[${JSON.stringify(folderNavigationKey)}]?.finish(${JSON.stringify(value.sequence)})`);
+          }
+        }
+      }
+    };
+    void read().catch(() => { if (!owner.disposed && !contents.isDestroyed()) log("The original Code folder navigation stopped."); });
+  }
 
   function setInputSurface(win, surface) {
     if (surface !== "chat" && surface !== "workbench") throw new TypeError("Code input surface must be chat or workbench.");
@@ -513,6 +634,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       if (signal.aborted) throw abortError();
       if (record.serverExited) throw new Error("Code OSS server exited while loading the workbench.");
       await waitForOriginalStartup(owner, record);
+      await installFolderNavigation(owner, record);
       if (signal.aborted) throw abortError();
       if (record.serverExited) throw new Error("Code OSS server exited while loading the workbench.");
       record.status = "ready";
@@ -533,7 +655,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     }
   }
 
-  async function show(win, { workspaceRoot, bounds, windowKey, migration, admissionCurrent } = {}) {
+  async function show(win, { workspaceRoot, bounds, windowKey, migration, admissionCurrent, folderNavigation } = {}) {
     if (typeof workspaceRoot !== "string" || (workspaceRoot !== "" && !path.isAbsolute(workspaceRoot))) throw new TypeError("Code workspace must be an absolute directory or the original empty window.");
     const owner = ownerFor(win, windowKey);
     const intent = { bounds: normalizeBounds(bounds) };
@@ -565,11 +687,13 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
         child: null, view: null, promise: null, stopping: null, closedMigrationScope,
         acknowledgementFailures, observedAcknowledgements };
       owner.records.set(canonical, record);
+      assignFolderNavigationScope(owner, record, folderNavigation);
       assignMigrationScope(owner, record, migration, admissionCurrent);
       record.promise = start(owner, record);
     } else if (migration) {
       assignMigrationScope(owner, record, migration, admissionCurrent);
     }
+    if (reused) assignFolderNavigationScope(owner, record, folderNavigation);
     intent.record = record;
     await record.promise;
     if (migration && record.status === "ready") {
@@ -783,6 +907,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
   }
 
   return { show, hide, resize, openFile, getState, hasReadySources, checkWindowClose, closeWindowSources, restoreAfterCloseCancelled,
+    claimWorkspaceFolderRequest, finishWorkspaceFolderRequest,
     updateMigrationScope, restoreLegacyDraft, getMigrationState,
     ackMigrationEvents, setMigrationOwner, dispose, disposeAll, getActiveWebContents, focus, setInputSurface, getInputSurface };
 }

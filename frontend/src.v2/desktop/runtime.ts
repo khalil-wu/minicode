@@ -1128,6 +1128,15 @@ export interface VSCodeWorkbenchState {
   migrationEvents?: VSCodeDraftMigrationEvent[];
 }
 
+export interface VSCodeWorkspaceFolderRequest {
+  requestId: string;
+  windowKey: string;
+  sourceWorkspaceRoot: string;
+  workspaceRoot: string;
+  serverPid: number | null;
+  requestOwner: WorkspaceRequestOwner;
+}
+
 export interface VSCodeDraftMigrationCandidate {
   path: string;
   legacyPath: string;
@@ -1517,6 +1526,9 @@ export interface MiniCodeDesktop {
     resize(bounds: VSCodeWorkbenchBounds): Promise<VSCodeWorkbenchState>;
     getState(): Promise<VSCodeWorkbenchState>;
     setInputSurface(surface: "chat" | "workbench"): Promise<VSCodeWorkbenchState>;
+    claimWorkspaceFolderRequest(requestId: string): Promise<VSCodeWorkspaceFolderRequest | null>;
+    finishWorkspaceFolderRequest(requestId: string): Promise<boolean>;
+    onWorkspaceFolderRequest(callback: (request: VSCodeWorkspaceFolderRequest) => void): () => void;
   };
   quickChat?: {
     open(): Promise<boolean>;

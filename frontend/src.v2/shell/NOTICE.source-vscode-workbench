@@ -114,6 +114,20 @@ from an existing receipt. The original useWebSocket workspace reader supplies
 sessionId to the existing menu-state producer and main task consumer; original
 pending-conversation-switch state blocks late admission.
 
+Folder navigation originates in the pinned source WorkspaceProvider.open
+consumer in vendor/vscode/src/vs/code/browser/workbench/workbench.ts and the
+original BrowserHostService.openWindow/doOpenWindow folder-open path in
+vendor/vscode/src/vs/workbench/services/host/browser/browserHostService.ts.
+NativeVSCodeWorkbench claims only requests matching the current window, source
+workspace, server PID and conversation owner. Its effect cleanup revokes that
+owner when hidden or unmounted, and every admitted or rejected request releases
+the original Navigation API sequence with finishWorkspaceFolderRequest.
+desktop/vscode-workbench-host.js owns that sequence until the same original
+navigation event is finished. Regression tests cover stale PID, foreign owner,
+owner cancellation during claim and the main-process IPC sender/remote-host
+boundary; these focused tests do not establish complete desktop interaction or
+pixel parity.
+
 The first supported body subset is exact UTF-8/LF text. All other complete old
 snapshots and recovery consumers remain intact and require their own actual
 source-consumer acceptance. Build, unit tests and this admission adapter alone

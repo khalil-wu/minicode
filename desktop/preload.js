@@ -866,6 +866,13 @@ const runtimeConfig = {
       resize: bounds => ipcRenderer.invoke("minicode:vscodeWorkbench:resize", bounds),
       getState: () => ipcRenderer.invoke("minicode:vscodeWorkbench:getState"),
       setInputSurface: surface => ipcRenderer.invoke("minicode:vscodeWorkbench:setInputSurface", surface),
+      claimWorkspaceFolderRequest: requestId => ipcRenderer.invoke("minicode:vscodeWorkbench:claimWorkspaceFolderRequest", requestId),
+      finishWorkspaceFolderRequest: requestId => ipcRenderer.invoke("minicode:vscodeWorkbench:finishWorkspaceFolderRequest", requestId),
+      onWorkspaceFolderRequest: callback => {
+        const listener = (_event, request) => callback(request);
+        ipcRenderer.on("minicode:vscodeWorkbench:workspaceFolderRequest", listener);
+        return () => ipcRenderer.removeListener("minicode:vscodeWorkbench:workspaceFolderRequest", listener);
+      },
     },
     embeddedBrowser: {
       fileUrl: path => ipcRenderer.invoke("minicode:embeddedBrowser:fileUrl", path),

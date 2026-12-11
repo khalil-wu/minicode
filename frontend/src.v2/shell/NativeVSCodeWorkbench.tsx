@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { desktop, runtime, subscribeRuntimeUpdates, type VSCodeDraftMigrationAdmission, type VSCodeDraftMigrationEvent, type VSCodeDraftMigrationScope } from "../desktop/runtime";
+import { desktop, runtime, subscribeRuntimeUpdates, type VSCodeDraftMigrationAdmission, type VSCodeDraftMigrationEvent, type VSCodeDraftMigrationScope, type VSCodeWorkspaceFolderRequest } from "../desktop/runtime";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { cachedEditorDrafts, flushEditorDrafts, readEditorDraftMigrationReceipts, reserveEditorDraftMigration, updateEditorDraftMigrationReceipt } from "../stores/editor-drafts";
@@ -7,6 +7,7 @@ import { editorWorkspaceKey, persistEditorTabs, restoreWorkspaceEditorDrafts } f
 import { draftWindowOwnerId } from "../stores/draft-window-owner";
 import { workspaceRequestOwner, workspaceViewRoot } from "../protocol/workspace-owner";
 import type { EditorOpenRequest } from "../stores/types";
+import { activateWorkspaceFolder } from "../workspace/openWorkspaceFolder";
 import "./NativeVSCodeWorkbench.css";
 
 type Bounds = { x: number; y: number; width: number; height: number };
@@ -140,6 +141,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true }: { works
   const ownerEpoch = useRef(0);
   const mounted = useRef(true);
   const [queueRevision, setQueueRevision] = useState(0);
+  const folderRequest = useRef<string | null>(null);
 
   useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useLayoutEffect(() => { ownerEpoch.current += 1; }, [workspaceRoot, visible, conversationId, requestSessionId, pendingConversationSwitchId, composerDraftsReady, serverPid]);
@@ -148,6 +150,52 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true }: { works
   }, [requests, workspaceRoot]);
 
   useLayoutEffect(() => subscribeRuntimeUpdates(() => setRevision(value => value + 1)), []);
+
+  useEffect(() => {
+    const api = desktop()?.vscodeWorkbench;
+    if (!api?.onWorkspaceFolderRequest || !visible || presentation !== "ready") return;
+    let cancelled = false;
+    const owned = (request: VSCodeWorkspaceFolderRequest) => {
+      const state = useAppStore.getState(), owner = workspaceRequestOwner();
+      return !cancelled && state.appMode === "code" && state.composerDraftsReady && !state.pendingConversationSwitchId
+        && state.conversationId === conversationId && state.workingDirectory === workspaceRoot && workspaceViewRoot() === workspaceRoot
+        && request.windowKey === draftWindowOwnerId() && request.sourceWorkspaceRoot === workspaceRoot && request.serverPid === serverPid
+        && request.requestOwner.session_id === owner?.session_id && request.requestOwner.conversation_id === owner?.conversation_id
+        && !owner?.environment_id && !owner?.path_uri;
+    };
+    const unsubscribe = api.onWorkspaceFolderRequest(request => {
+      if (!owned(request)) {
+        void api.finishWorkspaceFolderRequest(request.requestId).catch(() => {});
+        return;
+      }
+      if (folderRequest.current) {
+        if (folderRequest.current !== request.requestId) void api.finishWorkspaceFolderRequest(request.requestId).catch(() => {});
+        return;
+      }
+      folderRequest.current = request.requestId;
+      void (async () => {
+        try {
+          const admitted = await api.claimWorkspaceFolderRequest(request.requestId);
+          if (!admitted || !owned(admitted)) return;
+          await flushEditorDrafts();
+          if (!owned(admitted)) return;
+          // Reuse the only workspace.set/trust/conversation.switched consumer.
+          // The source view remains alive until that real owner presents its
+          // next workspace; cancellation keeps its original edits and history.
+          await activateWorkspaceFolder(admitted.workspaceRoot, "code", undefined, false, () => owned(admitted));
+        } finally {
+          try { await api.finishWorkspaceFolderRequest(request.requestId); }
+          finally { if (folderRequest.current === request.requestId) folderRequest.current = null; }
+        }
+      })().catch(cause => {
+        if (!owned(request)) return;
+        errorOrigin.current = "other";
+        setError(cause instanceof Error ? cause.message : String(cause));
+        setPresentation("failed");
+      });
+    });
+    return () => { cancelled = true; unsubscribe(); };
+  }, [workspaceRoot, visible, presentation, serverPid, conversationId, requestSessionId, pendingConversationSwitchId, composerDraftsReady]);
 
   useLayoutEffect(() => {
     const api = desktop()?.vscodeWorkbench;

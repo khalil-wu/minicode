@@ -32,24 +32,32 @@ export const activateWorkspaceFolder = async (
   mode: "code" | "cowork" = "code",
   onActivated?: () => void,
   retriedAfterTrust = false,
+  current: () => boolean = () => true,
 ): Promise<string | null> => {
   try {
+    if (!current()) return null;
     const result = await sendClientCommandAwaitResult(
       { type: "workspace.set", path: workspacePath, permission_mode: toBackendPermissionMode(useAppStore.getState().permissionMode) },
       "workspace.set",
     );
+    // The source navigation owner can disappear while the existing command or
+    // trust dialog is pending. It must not grant trust or retry for a new task.
+    if (!current()) return null;
     if (!commandResultSucceeded(result)) {
       if (result.data?.error_code === "workspace_untrusted") {
         const trustHandler = desktop()?.trustWorkspace;
         if (isDesktop() && typeof trustHandler === "function" && !retriedAfterTrust) {
           const decision = await showFolderTrustDialog({ folderPath: workspacePath });
+          if (!current()) return null;
           if (decision === "trust") {
+            if (!current()) return null;
             const trusted = await trustHandler(workspacePath);
+            if (!current()) return null;
             if (!trusted) {
               pushToast(translateApp("无法信任工作区 {path}：桌面端拒绝了授权请求。", { path: workspacePath }), "error", 5000);
               return null;
             }
-            return activateWorkspaceFolder(trusted, mode, onActivated, true);
+            return activateWorkspaceFolder(trusted, mode, onActivated, true, current);
           }
           if (decision === "restricted") {
             useAppStore.getState().setPermissionMode("plan");
@@ -75,6 +83,7 @@ export const activateWorkspaceFolder = async (
     pushToast(translateApp("已打开工作区：{path}", { path: activatedPath }), "info", 2200);
     return activatedPath;
   } catch (error) {
+    if (!current()) return null;
     pushToast(error instanceof Error ? error.message : translateApp("无法打开工作区。"), "error", 5000);
     return null;
   }

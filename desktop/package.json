@@ -224,6 +224,7 @@
       "NOTICE.source-thread-read-state",
       "NOTICE.source-access-inputs",
       "vscode-workbench-host.js",
+      "vscode-webview-protocol.js",
       "vscode-workbench-runtime.js",
       "vscode-workbench-source.json",
       "vscode-workbench-gallery.json",

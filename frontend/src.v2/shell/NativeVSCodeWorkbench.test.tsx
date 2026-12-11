@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EditorOpenRequest } from "../stores/types";
 import type { EditorTab } from "../stores/types";
 import type { SourceDraftMigrationReceipt } from "../stores/editor-drafts";
+import type { VSCodeWorkspaceFolderRequest } from "../desktop/runtime";
 import { createHash, webcrypto } from "node:crypto";
 
 const fixture = vi.hoisted(() => ({
@@ -13,12 +14,16 @@ const fixture = vi.hoisted(() => ({
     activeEditorOpenRequestId: null as string | null, consumeEditorOpenRequest: vi.fn(),
     editorTabs: [{ id: "dirty", path: "draft.ts", content: "unsaved source" }], activeTabPath: "draft.ts", activeEditorPath: "draft.ts" },
   show: vi.fn(), hide: vi.fn(), resize: vi.fn(), openFile: vi.fn(), getState: vi.fn(), persist: vi.fn(), flush: vi.fn(), openFolder: vi.fn(),
+  folderRequestListener: null as null | ((request: VSCodeWorkspaceFolderRequest) => void),
+  claimFolderRequest: vi.fn(), finishFolderRequest: vi.fn(), activateFolder: vi.fn(),
   reserve: vi.fn(), readReceipts: vi.fn(), updateReceipt: vi.fn(), restore: vi.fn(), updateScope: vi.fn(), ack: vi.fn(),
   drafts: new Map<string, EditorTab>(), receipts: {} as Record<string, SourceDraftMigrationReceipt>,
 }));
 vi.mock("../desktop/runtime", () => ({
   runtime: () => ({ vscodeWorkbench: { available: fixture.available } }),
   desktop: () => ({ vscodeWorkbench: { show: fixture.show, hide: fixture.hide, resize: fixture.resize, openFile: fixture.openFile, getState: fixture.getState,
+    onWorkspaceFolderRequest: (callback: (request: VSCodeWorkspaceFolderRequest) => void) => { fixture.folderRequestListener = callback; return () => { fixture.folderRequestListener = null; }; },
+    claimWorkspaceFolderRequest: fixture.claimFolderRequest, finishWorkspaceFolderRequest: fixture.finishFolderRequest,
     restoreLegacyDraft: fixture.restore, updateMigrationScope: fixture.updateScope, ackMigrationEvents: fixture.ack },
     windowControls: { getState: async () => ({ zoomFactor: fixture.zoom }), onStateChanged: () => () => {} } }),
   subscribeRuntimeUpdates: () => () => {},
@@ -30,7 +35,7 @@ vi.mock("../stores/editor-drafts", () => ({ flushEditorDrafts: fixture.flush, re
   cachedEditorDrafts: () => fixture.drafts, readEditorDraftMigrationReceipts: fixture.readReceipts,
   reserveEditorDraftMigration: fixture.reserve, updateEditorDraftMigrationReceipt: fixture.updateReceipt }));
 vi.mock("../stores/draft-window-owner", () => ({ draftWindowOwnerId: () => "owned-window" }));
-vi.mock("../workspace/openWorkspaceFolder", () => ({ openWorkspaceFolder: fixture.openFolder }));
+vi.mock("../workspace/openWorkspaceFolder", () => ({ openWorkspaceFolder: fixture.openFolder, activateWorkspaceFolder: fixture.activateFolder }));
 vi.mock("../i18n", () => ({ useI18n: () => ({ t: (text: string) => text, locale: "en-US" }) }));
 
 import { NativeVSCodeWorkbench } from "./NativeVSCodeWorkbench";
@@ -38,6 +43,10 @@ import { NativeVSCodeWorkbench } from "./NativeVSCodeWorkbench";
 beforeEach(() => {
   vi.clearAllMocks();
   fixture.available = true; fixture.zoom = 1;
+  fixture.folderRequestListener = null;
+  fixture.claimFolderRequest.mockImplementation(async (requestId: string) => ({ requestId, serverPid: 42, windowKey: "owned-window",
+    sourceWorkspaceRoot: "/workspace", workspaceRoot: "/target", requestOwner: { session_id: "owned-session", conversation_id: fixture.state.conversationId } }));
+  fixture.finishFolderRequest.mockResolvedValue(true); fixture.activateFolder.mockResolvedValue("/target");
   fixture.drafts.clear(); fixture.receipts = {};
   fixture.state.workingDirectory = "/workspace"; fixture.state.conversationId = "owned-conversation";
   fixture.state.pendingConversationSwitchId = null; fixture.state.composerDraftsReady = true;
@@ -182,6 +191,10 @@ describe("original draft owner to source command transport", () => {
 
 describe("complete source workbench presentation", () => {
 
+  const folderRequest = (requestId: string, serverPid = 42): VSCodeWorkspaceFolderRequest => ({ requestId, serverPid,
+    windowKey: "owned-window", sourceWorkspaceRoot: "/workspace", workspaceRoot: "/target",
+    requestOwner: { session_id: "owned-session", conversation_id: "owned-conversation" } });
+
   function captureStatePoll() {
     let callback!: () => void;
     vi.spyOn(globalThis, "setInterval").mockImplementation(handler => {
@@ -190,6 +203,56 @@ describe("complete source workbench presentation", () => {
     });
     return async () => { expect(callback).toBeTypeOf("function"); await act(async () => { callback(); }); };
   }
+
+  it("finishes stale-PID or foreign-owner navigation requests without activating them", async () => {
+    render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
+    fixture.folderRequestListener!(folderRequest("stale-pid", 41));
+    fixture.folderRequestListener!({ ...folderRequest("foreign-owner"), windowKey: "other-window" });
+    await waitFor(() => expect(fixture.finishFolderRequest).toHaveBeenCalledTimes(2));
+    expect(fixture.finishFolderRequest).toHaveBeenNthCalledWith(1, "stale-pid");
+    expect(fixture.finishFolderRequest).toHaveBeenNthCalledWith(2, "foreign-owner");
+    expect(fixture.claimFolderRequest).not.toHaveBeenCalled();
+    expect(fixture.activateFolder).not.toHaveBeenCalled();
+  });
+
+  it("cancels an admitted folder request when its source view becomes hidden during claim", async () => {
+    let resolveClaim!: (request: VSCodeWorkspaceFolderRequest) => void;
+    fixture.claimFolderRequest.mockImplementationOnce(() => new Promise(resolve => { resolveClaim = resolve; }));
+    const view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
+    fixture.folderRequestListener!(folderRequest("owner-cancelled"));
+    await waitFor(() => expect(fixture.claimFolderRequest).toHaveBeenCalledWith("owner-cancelled"));
+    const startupFlushCount = fixture.flush.mock.calls.length;
+    fixture.folderRequestListener!(folderRequest("duplicate-navigation"));
+    await waitFor(() => expect(fixture.finishFolderRequest).toHaveBeenCalledWith("duplicate-navigation"));
+    expect(fixture.claimFolderRequest).toHaveBeenCalledOnce();
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" visible={false} />);
+    await waitFor(() => expect(fixture.folderRequestListener).toBeNull());
+    await act(async () => { resolveClaim(folderRequest("owner-cancelled")); });
+    await waitFor(() => expect(fixture.finishFolderRequest).toHaveBeenCalledWith("owner-cancelled"));
+    expect(fixture.flush).toHaveBeenCalledTimes(startupFlushCount);
+    expect(fixture.activateFolder).not.toHaveBeenCalled();
+  });
+
+  it("releases the request slot even when finishing a cancelled navigation fails", async () => {
+    let resolveClaim!: (request: VSCodeWorkspaceFolderRequest) => void;
+    fixture.claimFolderRequest.mockImplementationOnce(() => new Promise(resolve => { resolveClaim = resolve; }));
+    fixture.finishFolderRequest.mockRejectedValueOnce(new Error("navigation already closed"));
+    const view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
+    fixture.folderRequestListener!(folderRequest("cancelled-finish-fails"));
+    await waitFor(() => expect(fixture.claimFolderRequest).toHaveBeenCalledWith("cancelled-finish-fails"));
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" visible={false} />);
+    await act(async () => { resolveClaim(folderRequest("cancelled-finish-fails")); });
+    await waitFor(() => expect(fixture.finishFolderRequest).toHaveBeenCalledWith("cancelled-finish-fails"));
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" visible />);
+    await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
+    fixture.folderRequestListener!(folderRequest("next-navigation"));
+    await waitFor(() => expect(fixture.activateFolder).toHaveBeenCalledOnce());
+    expect(fixture.claimFolderRequest).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(fixture.finishFolderRequest).toHaveBeenCalledWith("next-navigation"));
+  });
 
   it("the existing state poll restores the same visible workspace after its normal close and original profile restart", async () => {
     const poll = captureStatePoll();

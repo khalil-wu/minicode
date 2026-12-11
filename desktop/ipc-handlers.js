@@ -2295,6 +2295,14 @@ function registerIpcHandlers() {
     return { ownerId: migration.ownerId, requestOwner: { session_id: migration.requestOwner.session_id,
       conversation_id: migration.requestOwner.conversation_id }, candidates };
   }
+  function sourceFolderNavigation(win, record, workspaceRoot) {
+    const state = ctx.getWindowMenuState?.(win);
+    const requestOwner = state?.sessionId && state.activeConversationId
+      ? { session_id: state.sessionId, conversation_id: state.activeConversationId } : undefined;
+    if (!requestOwner || !sourceMigrationOwnerCurrent(win, workspaceRoot, requestOwner)) return undefined;
+    return { ownerId: record.windowOwnerId, requestOwner,
+      isCurrent: () => sourceMigrationOwnerCurrent(win, workspaceRoot, requestOwner) };
+  }
 
   ipcMain.handle("minicode:vscodeWorkbench:show", withMainSender("minicode:vscodeWorkbench:show", async (event, payload = {}) => {
     const win = getWin(event);
@@ -2318,7 +2326,18 @@ function registerIpcHandlers() {
     if (!fs.statSync(workspaceRoot).isDirectory()) throw new TypeError("Code workspace must be a directory.");
     const migration = payload.migration ? admitSourceMigration(win, payload.migration, workspaceRoot) : undefined;
     return ctx.vscodeWorkbenchHost.show(win, { workspaceRoot, bounds: payload.bounds, windowKey: record.windowOwnerId,
+      folderNavigation: sourceFolderNavigation(win, record, workspaceRoot),
       ...(migration ? { migration, admissionCurrent: () => sourceMigrationOwnerCurrent(win, workspaceRoot, migration.requestOwner) } : {}) });
+  }));
+  ipcMain.handle("minicode:vscodeWorkbench:claimWorkspaceFolderRequest", withMainSender("minicode:vscodeWorkbench:claimWorkspaceFolderRequest", (event, requestId) => {
+    const win = getWin(event), record = getWindowRecord(win);
+    if (record.remoteHostId || typeof requestId !== "string" || requestId.length > 256) return null;
+    return ctx.vscodeWorkbenchHost?.claimWorkspaceFolderRequest?.(win, requestId) ?? null;
+  }));
+  ipcMain.handle("minicode:vscodeWorkbench:finishWorkspaceFolderRequest", withMainSender("minicode:vscodeWorkbench:finishWorkspaceFolderRequest", (event, requestId) => {
+    const win = getWin(event), record = getWindowRecord(win);
+    if (record.remoteHostId || typeof requestId !== "string" || requestId.length > 256) return false;
+    return ctx.vscodeWorkbenchHost?.finishWorkspaceFolderRequest?.(win, requestId) ?? false;
   }));
   ipcMain.handle("minicode:vscodeWorkbench:updateMigrationScope", withMainSender("minicode:vscodeWorkbench:updateMigrationScope", async (event, payload = {}) => {
     const win = getWin(event), host = ctx.vscodeWorkbenchHost;

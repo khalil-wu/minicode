@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { sendChatMessage, resetPendingUserMessagesForTests } from "../chat/sendChatMessage";
 import { sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { useAppStore } from "../stores";
-import { openWorkspaceFolder } from "./openWorkspaceFolder";
+import { activateWorkspaceFolder, openWorkspaceFolder } from "./openWorkspaceFolder";
 import { pushToast } from "../overlays/ToastContainer";
 import { handlePeripheralEvent } from "../chat/peripheralEvents";
 
@@ -252,6 +252,38 @@ describe("openWorkspaceFolder", () => {
     expect(await restrictedPromise).toBeNull();
     expect(runtimeMocks.trustWorkspace).toHaveBeenCalledTimes(1);
     expect(useAppStore.getState().permissionMode).toBe("plan");
+  });
+
+  it("does not trust or retry when the workspace.set result arrives after the source owner is revoked", async () => {
+    let resolveResult!: (value: unknown) => void;
+    let current = true;
+    vi.mocked(sendClientCommandAwaitResult).mockImplementationOnce(() => new Promise(resolve => { resolveResult = resolve; }) as never);
+    const pending = activateWorkspaceFolder("C:/late-owner", "code", undefined, false, () => current);
+    await vi.waitFor(() => expect(sendClientCommandAwaitResult).toHaveBeenCalledOnce());
+    current = false;
+    resolveResult({ command: "workspace.set", level: "error", message: "Workspace is not trusted", data: { error_code: "workspace_untrusted" } });
+    expect(await pending).toBeNull();
+    expect(document.querySelector(".mc-folder-trust-btn")).toBeNull();
+    expect(runtimeMocks.trustWorkspace).not.toHaveBeenCalled();
+    expect(sendClientCommandAwaitResult).toHaveBeenCalledOnce();
+  });
+
+  it("does not trust or retry when the source owner is revoked while the existing trust dialog is open", async () => {
+    let current = true;
+    vi.mocked(sendClientCommandAwaitResult).mockResolvedValueOnce({ command: "workspace.set", level: "error",
+      message: "Workspace is not trusted", data: { error_code: "workspace_untrusted" } } as never);
+    const pending = activateWorkspaceFolder("C:/dialog-owner", "code", undefined, false, () => current);
+    // The folder trust UI is rendered by the real dialog service, so wait for
+    // the trust action surface before revoking the source owner.
+    const trustBtn = await vi.waitFor(() => {
+      const btn = document.querySelector(".mc-folder-trust-btn[data-primary='true']") as HTMLButtonElement | null;
+      if (!btn) throw new Error("waiting for trust dialog");
+      return btn;
+    });
+    current = false; trustBtn.click();
+    expect(await pending).toBeNull();
+    expect(runtimeMocks.trustWorkspace).not.toHaveBeenCalled();
+    expect(sendClientCommandAwaitResult).toHaveBeenCalledOnce();
   });
 
 });
