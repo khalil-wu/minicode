@@ -275,7 +275,8 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-center-main {
 }
 
 .settings-nav-empty {
-  padding: 12px 10px;
+  /* Installed IpGD.td: px-row-x pt-2; native sidebar row inset is 8px. */
+  padding: 8px 8px 0;
   color: var(--text-secondary);
   font-size: var(--text-sm);
   line-height: calc(1.25 / 0.875);

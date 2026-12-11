@@ -11,6 +11,15 @@ webview/assets/async/308497.f15506da10.js, IpGD and DDOY
   A selected appearance entry routes to its containing appearance panel and
   setting anchor. MiniCode retains its existing searchTarget -> row lookup ->
   existing control consumer, including the advanced disclosure consumer.
+  IpGD.td renders settings.search.noResults / "No results found" when the
+  result list is empty. The existing MiniCode empty row now uses that source
+  message descriptor through the existing locale catalog loader. Its
+  px-row-x pt-2 utilities resolve to 8px horizontal/top padding and no bottom
+  padding in the native sidebar; text-sm and text-secondary retain the
+  existing typography and color owners. The source Chinese catalog value is
+  "未找到结果". This corrects the existing row's message and inset; the row
+  was already present. Stable setting-ID routing and complete search catalog
+  parity remain open. Evidence: output/continuation-20261211/ui-settings-search-empty-01/.
 
 webview/assets/async/905476.fe9cadea3f.js, IgyW / LEaj / vpdO
   IgyW's appearance catalog consumes LEaj.L2. Its LEaj.vx entries include

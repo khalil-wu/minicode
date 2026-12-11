@@ -873,7 +873,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
               </div>
             );
           })}
-          {visibleTabs.length === 0 && matchingOptions.length === 0 && <div className="settings-nav-empty">{tr("没有匹配的设置")}</div>}
+          {visibleTabs.length === 0 && matchingOptions.length === 0 && <div className="settings-nav-empty">{formatMessage({ id: "settings.search.noResults", defaultMessage: "No results found" })}</div>}
         </nav>
         </div>
         <LeftSidebarResizeHandle {...resizeHandleProps} />
