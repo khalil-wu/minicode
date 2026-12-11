@@ -6,6 +6,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const net = require("node:net");
+const { fileURLToPath } = require("node:url");
 const { spawn: spawnProcess } = require("node:child_process");
 const { registerVSCodeWebviewProtocol } = require("./vscode-webview-protocol");
 
@@ -181,8 +182,17 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
             log("Code folder navigation has unsupported original URL options.");
             continue;
           }
-          const requested = target.searchParams.get("folder");
-          if (!requested || !path.isAbsolute(requested) || /[\0-\x1f\x7f]/.test(requested)) {
+          const requestedUrl = target.searchParams.get("folder");
+          let requested;
+          try {
+            const folderUrl = new URL(requestedUrl);
+            if (folderUrl.protocol !== "file:" || folderUrl.username || folderUrl.password || folderUrl.search || folderUrl.hash) throw new Error("Invalid local folder URI.");
+            requested = fileURLToPath(folderUrl);
+          } catch {
+            log("Code folder navigation does not identify a local directory.");
+            continue;
+          }
+          if (!path.isAbsolute(requested) || /[\0-\x1f\x7f]/.test(requested)) {
             log("Code folder navigation does not identify a local directory.");
             continue;
           }

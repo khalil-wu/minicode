@@ -6,6 +6,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const os = require("node:os");
 const net = require("node:net");
+const { pathToFileURL } = require("node:url");
 const { EventEmitter } = require("node:events");
 const { spawn } = require("node:child_process");
 const { createVSCodeWorkbenchHost } = require("./vscode-workbench-host");
@@ -104,24 +105,53 @@ test("an unavailable original public startup result does not substitute readines
   assert.equal(f.views[0].webContents.isDestroyed(), true);
 });
 
-test("original folder navigation is claimed once only by the active current source owner", async t => {
+test("original file-URI folder navigation is canonicalized and claimed once only by its active source owner", async t => {
   let resolveNavigation;
   const f = await setup(t, { folderNavigationNext() { return new Promise(resolve => { resolveNavigation = resolve; }); } });
   const current = { value: true }, navigation = { ownerId: "stable-window",
     requestOwner: { session_id: "source-session", conversation_id: "source-task" }, isCurrent: () => current.value };
   await f.show(f.workspaceA, { folderNavigation: navigation });
+  const encodedWorkspace = path.join(path.dirname(f.workspaceB), "workspace folder 雪");
+  await fs.mkdir(encodedWorkspace);
   const source = f.views[0], folder = new URL(source.url);
-  folder.search = ""; folder.searchParams.set("folder", f.workspaceB); resolveNavigation({ sequence: 1, url: folder.href });
+  folder.search = ""; folder.searchParams.set("folder", pathToFileURL(encodedWorkspace).href); resolveNavigation({ sequence: 1, url: folder.href });
   await delay(25);
   assert.equal(f.owner.sent.length, 1, JSON.stringify({ logs: f.logs, scripts: source.scripts, request: source.folderNavigationConfiguration }));
   const request = f.owner.sent[0].payload;
   assert.equal(f.owner.sent[0].channel, "minicode:vscodeWorkbench:workspaceFolderRequest");
-  assert.equal(request.workspaceRoot, f.workspaceB); assert.equal(request.sourceWorkspaceRoot, f.workspaceA);
+  assert.equal(request.workspaceRoot, encodedWorkspace); assert.equal(request.sourceWorkspaceRoot, f.workspaceA);
   assert.equal(request.requestOwner.conversation_id, "source-task");
   assert.deepEqual(f.host.claimWorkspaceFolderRequest(f.owner, request.requestId), request);
   assert.equal(f.host.claimWorkspaceFolderRequest(f.owner, request.requestId), null);
   assert.equal(await f.host.finishWorkspaceFolderRequest(f.owner, request.requestId), true);
   assert.ok(source.scripts.some(script => script.includes("finish(1)")));
+});
+
+test("folder navigation rejects non-file URI and profile payload instead of silently admitting a local folder", async t => {
+  const queued = [];
+  const f = await setup(t, { folderNavigationNext() { return new Promise(resolve => queued.push(resolve)); } });
+  const navigation = { ownerId: "stable-window",
+    requestOwner: { session_id: "source-session", conversation_id: "source-task" }, isCurrent: () => true };
+  await f.show(f.workspaceA, { folderNavigation: navigation });
+  const source = f.views[0];
+  const nonFileUrl = new URL(source.url);
+  nonFileUrl.search = "";
+  nonFileUrl.searchParams.set("folder", "https://example.invalid/workspace-b");
+  queued[0]({ sequence: 1, url: nonFileUrl.href });
+  await delay(25);
+  assert.equal(f.owner.sent.length, 0);
+  assert.ok(source.scripts.some(script => script.includes("finish(1)")));
+
+  const profileUrl = new URL(source.url);
+  profileUrl.search = "";
+  profileUrl.searchParams.set("folder", pathToFileURL(f.workspaceB).href);
+  profileUrl.searchParams.set("payload", JSON.stringify([["profile", "Dev"]]));
+  queued[1]({ sequence: 2, url: profileUrl.href });
+  await delay(25);
+  assert.equal(f.owner.sent.length, 0);
+  assert.ok(source.scripts.some(script => script.includes("finish(2)")));
+  assert.equal(f.logs.filter(message => message.includes("does not identify a local directory")).length, 1);
+  assert.ok(f.logs.some(message => message.includes("unsupported original URL options")));
 });
 
 test("a source navigation is discarded when its task owner changes before local canonicalization finishes", async t => {
@@ -130,7 +160,7 @@ test("a source navigation is discarded when its task owner changes before local 
   const navigation = { ownerId: "stable-window", requestOwner: { session_id: "source-session", conversation_id: "source-task" },
     isCurrent: () => current };
   await f.show(f.workspaceA, { folderNavigation: navigation });
-  const folder = new URL(f.views[0].url); folder.search = ""; folder.searchParams.set("folder", f.workspaceB);
+  const folder = new URL(f.views[0].url); folder.search = ""; folder.searchParams.set("folder", pathToFileURL(f.workspaceB).href);
   resolveNavigation({ sequence: 1, url: folder.href });
   // Revoking the session synchronously cancels pending source requests before
   // an asynchronous realpath result can transfer workspace ownership.
@@ -146,7 +176,7 @@ test("temporary zero-area occlusion preserves a pending empty-window navigation 
     isCurrent: () => true };
   await f.show("", { folderNavigation: navigation });
   const source = f.views[0], before = f.host.getState(f.owner);
-  const folder = new URL(source.url); folder.search = ""; folder.searchParams.set("folder", f.workspaceB);
+  const folder = new URL(source.url); folder.search = ""; folder.searchParams.set("folder", pathToFileURL(f.workspaceB).href);
   resolveNavigation({ sequence: 1, url: folder.href });
   await delay(25);
   const request = f.owner.sent[0].payload;
