@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 
 from backend.diff.unified import iter_unified_diff
 from backend.workspace.executor_paths import ExecutorPath
@@ -118,71 +118,6 @@ class TurnDiffTracker:
         self._rendered_diffs.clear()
         self._unified_diff = None
         self._revision += 1
-
-    def reconcile_local_paths(self, workspace_root: Path | None) -> bool:
-        """Refresh tracked local files after an external command may have modified them."""
-        if not self._valid:
-            return False
-        paths = sorted(
-            set(self._baseline_by_path) | set(self._current_by_path),
-            key=lambda item: (item.environment_id, str(item.path)),
-        )
-        if not paths:
-            return False
-        changed = False
-        base_root = Path(workspace_root) if workspace_root is not None else None
-        for tracked in paths:
-            if tracked.environment_id not in {"", "local"}:
-                self.invalidate()
-                return True
-            raw_path = tracked.path
-            if isinstance(raw_path, ExecutorPath):
-                if not raw_path.uri.startswith("file:///"):
-                    self.invalidate()
-                    return True
-                candidate = Path(raw_path.native)
-            else:
-                path_obj = Path(raw_path)
-                candidate = (
-                    path_obj
-                    if path_obj.is_absolute() or base_root is None
-                    else (base_root / path_obj)
-                )
-            try:
-                if candidate.is_symlink() or candidate.is_dir():
-                    self.invalidate()
-                    return True
-                stat_result = candidate.lstat()
-                if stat_result.st_size > 2 * 1024 * 1024:
-                    self.invalidate()
-                    return True
-                raw_bytes = candidate.read_bytes()
-            except FileNotFoundError:
-                if tracked in self._current_by_path:
-                    self._current_by_path.pop(tracked, None)
-                    self._origin_by_current_path.pop(tracked, None)
-                    changed = True
-                continue
-            except OSError:
-                self.invalidate()
-                return True
-            if b"\x00" in raw_bytes:
-                self.invalidate()
-                return True
-            try:
-                disk_text = raw_bytes.decode("utf-8")
-            except UnicodeDecodeError:
-                self.invalidate()
-                return True
-            current = self._current_by_path.get(tracked)
-            if current is None or current.content != disk_text:
-                self._current_by_path[tracked] = self._tracked_content(disk_text)
-                changed = True
-        if not changed:
-            return False
-        self._revision += 1
-        self._refresh_unified_diff()
-        return True
 
     def track_change(
         self,
