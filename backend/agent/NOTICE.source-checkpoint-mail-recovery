@@ -47,6 +47,13 @@ reconstruct progress from live state. Already-ACKed receipts are removed from
 new candidates. Post-compaction runtime context receives its durable sequence
 at the existing insertion boundary before the first provider/capture reads it.
 The legacy timestamp import contract is unchanged.
+The existing writer now freezes its normalized, verified JSON candidate
+before opening the session directory or checkpoint lock, matching the rollout
+writer's pending-before-open ordering. A failure at either materialization
+boundary retains that same candidate. Only the original publication lock
+allocates the actual file timestamp/sequence/checksum; only the existing
+writer and receipt readback can report saved. Retry never bounds the replay
+payload again and still requires the exact committed terminal owner.
 
 Source bytes, original declarations, Git/normalized-CRLF hashes, production
 call-chain receipts, independent-process HTTP wire traces and regression
@@ -54,3 +61,5 @@ evidence: output/continuation-20261211/harness-queryengine-process-recovery-01/.
 Latest-progress writer-retry source bytes, declarations, independent-process
 EACCES/WS/HTTP traces and full-history regression evidence:
 output/continuation-20261212/harness-latest-progress-01/.
+Early directory/lock materialization failure and independent-process recovery:
+output/continuation-20261212/harness-early-publication-01/.

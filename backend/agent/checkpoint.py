@@ -662,36 +662,47 @@ def save_checkpoint(
     retry_payload: dict[str, Any] | None = None,
 ) -> Path:
     """Save or retry one durable run-resume boundary through the same writer."""
+    validate_storage_id(session_id, field_name="session_id")
+    if retry_payload is None:
+        # Like the rollout writer's pending items, freeze replay state before
+        # opening its storage. These in-memory envelope coordinates do not
+        # publish anything; the real coordinates are allocated under the lock.
+        payload = _prepare_run_checkpoint_payload(
+            session_id=session_id, user_message=user_message,
+            iterations=iterations, reply=reply, messages=messages,
+            tool_calls=tool_calls, active_skills=active_skills,
+            disabled_tools=disabled_tools, stopped_reason=stopped_reason,
+            last_mutation_index=last_mutation_index,
+            loaded_deferred_tools=loaded_deferred_tools,
+            run_id=run_id, conversation_id=conversation_id,
+            resume_payload=resume_payload, context_snapshot=context_snapshot,
+            sequence=1, now=time.time(),
+        )
+    else:
+        retained = validate_run_checkpoint_payload(retry_payload)
+        if (retained.schema_version != CHECKPOINT_SCHEMA_VERSION
+                or retained.session_id != session_id
+                or retained.run_id != run_id
+                or retained.conversation_id != conversation_id
+                or retained.checkpoint_type != "run_checkpoint"):
+            raise CheckpointCorruptionError("Pending checkpoint has the wrong publication owner or schema")
+        # This is the original, already bounded candidate. Re-encoding its
+        # auxiliary fields could truncate them a second time.
+        payload = dict(retry_payload)
+    serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
+    payload = json.loads(serialized)
+    if not _verify_checkpoint_payload(payload, Path("pending-run-checkpoint")):
+        raise RuntimeError("Refusing to retain invalid checkpoint payload")
+    if isinstance(pending, dict):
+        pending.clear()
+        pending.update(json.loads(serialized))
+
     checkpoint_dir = get_checkpoint_dir(session_id, base_dir)
     with _checkpoint_write_lock(checkpoint_dir):
         sequence = _next_sequence(checkpoint_dir)
         now = time.time()
-        if retry_payload is None:
-            payload = _prepare_run_checkpoint_payload(
-                session_id=session_id, user_message=user_message,
-                iterations=iterations, reply=reply, messages=messages,
-                tool_calls=tool_calls, active_skills=active_skills,
-                disabled_tools=disabled_tools, stopped_reason=stopped_reason,
-                last_mutation_index=last_mutation_index,
-                loaded_deferred_tools=loaded_deferred_tools,
-                run_id=run_id, conversation_id=conversation_id,
-                resume_payload=resume_payload, context_snapshot=context_snapshot,
-                sequence=sequence, now=now,
-            )
-        else:
-            retained = validate_run_checkpoint_payload(retry_payload)
-            if (retained.schema_version != CHECKPOINT_SCHEMA_VERSION
-                    or retained.session_id != session_id
-                    or retained.run_id != run_id
-                    or retained.conversation_id != conversation_id
-                    or retained.checkpoint_type != "run_checkpoint"):
-                raise CheckpointCorruptionError("Pending checkpoint has the wrong publication owner or schema")
-            # This is the original, already bounded candidate. Re-encoding its
-            # auxiliary fields could truncate them a second time. Allocate only
-            # the publication coordinates and retain all captured state.
-            payload = dict(retry_payload)
-            payload.update(timestamp=now, sequence=sequence)
-            payload["checksum"] = _compute_checksum(payload)
+        payload.update(timestamp=now, sequence=sequence)
+        payload["checksum"] = _compute_checksum(payload)
 
         ts_ms = int(now * 1000)
         conv_tag = _conversation_filename_tag(conversation_id)
