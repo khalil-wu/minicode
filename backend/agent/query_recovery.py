@@ -9,6 +9,7 @@ from typing import Any, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from backend.agent.execution_journal import ExecutionJournal
+    from backend.agent.runtime import AgentRuntime
 
 from backend.agent.checkpoint import (
     AgentCheckpoint,
@@ -43,6 +44,9 @@ _RESERVED_RESUME_KEYS = frozenset({
     "assistant_message_id",
     "workspace_root",
     "checkpoint_origin",
+    "parent_notification_deliveries",
+    "delivered_parent_notification_ids",
+    "delivered_parent_notification_evidence",
 })
 
 _TOOL_CALL_RECORD_FIELDS = frozenset(field.name for field in fields(ToolCallRecord))
@@ -70,6 +74,159 @@ def _restore_tool_call_records(raw_records: Any) -> list[ToolCallRecord]:
     return restored
 
 
+def _restore_parent_notification_deliveries(
+    *,
+    checkpoint: AgentCheckpoint,
+    snapshot: dict[str, Any],
+    state: AgentState,
+    context_builder: Any,
+    runtime: AgentRuntime | None,
+    current_run_id: str,
+    conversation_id: str,
+) -> None:
+    """Restore only delivery identities proved by snapshot and durable outbox.
+
+    A receipt prevents duplicate injection; it does not prove that the model
+    sampled the item. Normal provider execution still owns the eventual ACK.
+    Legacy or incomplete receipts keep the existing outbox replay behavior.
+    """
+    prompt_context = state.prompt_context
+    if not isinstance(prompt_context, dict):
+        return
+    prompt_context.pop("delivered_parent_notification_ids", None)
+    prompt_context.pop("delivered_parent_notification_evidence", None)
+    raw = snapshot.get("parent_notification_deliveries")
+    if runtime is None or not isinstance(raw, dict):
+        return
+    entries = raw.get("deliveries")
+    if (
+        type(raw.get("schema_version")) is not int
+        or raw["schema_version"] != 1
+        or not isinstance(entries, list)
+        or type(raw.get("delivery_count")) is not int
+        or raw["delivery_count"] != len(entries)
+        or not checkpoint.run_id
+        or not checkpoint.session_id
+        or not conversation_id
+        or checkpoint.conversation_id != conversation_id
+        or raw.get("run_id") != checkpoint.run_id
+        or raw.get("conversation_id") != checkpoint.conversation_id
+        or raw.get("session_id") != checkpoint.session_id
+    ):
+        return
+
+    from backend.agent.agent_identity import AgentPath
+    from backend.agent.mailbox_delivery import (
+        _parent_notification_model_input,
+        collect_message_delivery_fingerprints,
+        delivery_evidence_fingerprint,
+    )
+
+    def logical_path(value: Any) -> str | None:
+        if not isinstance(value, str) or not value:
+            return None
+        try:
+            return AgentPath.parse(value).logical_name
+        except ValueError:
+            return None
+
+    source_owner = runtime.get_agent_owner_run(checkpoint.run_id)
+    target_owner = runtime.get_agent_owner_run(current_run_id)
+    if (
+        source_owner is None
+        or target_owner is None
+        or source_owner.run_id != checkpoint.run_id
+        or source_owner.session_id != checkpoint.session_id
+        or source_owner.conversation_id != conversation_id
+        or target_owner.conversation_id != conversation_id
+        or source_owner.role != target_owner.role
+    ):
+        return
+    source_path = logical_path(source_owner.agent_path)
+    if source_path is None or source_path != logical_path(target_owner.agent_path):
+        return
+    notifications = {
+        item["notification_id"]: item
+        for item in runtime.list_parent_notifications(
+            parent_run_id=checkpoint.run_id, conversation_id=conversation_id
+        )
+        if isinstance(item, dict) and isinstance(item.get("notification_id"), str)
+    }
+    by_sequence: dict[int, set[str]] = {}
+    duplicate_sequences: set[int] = set()
+    sampled_through = context_builder._sampled_through_timestamp_ms
+    for message in context_builder._history:
+        sequence = getattr(message, "timestamp_ms", None)
+        if type(sequence) is not int or sequence <= sampled_through:
+            continue
+        if sequence in by_sequence:
+            duplicate_sequences.add(sequence)
+        by_sequence[sequence] = collect_message_delivery_fingerprints([message])
+    restored: dict[str, str] = {}
+    used_sequences: set[int] = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        notification_id = entry.get("notification_id")
+        fingerprint = entry.get("fingerprint")
+        sequence = entry.get("message_timestamp_ms")
+        if (
+            not isinstance(notification_id, str)
+            or not notification_id
+            or notification_id != notification_id.strip()
+            or notification_id in restored
+            or not isinstance(fingerprint, str)
+            or type(sequence) is not int
+            or sequence in used_sequences
+            or sequence in duplicate_sequences
+            or fingerprint not in by_sequence.get(sequence, ())
+        ):
+            continue
+        item = notifications.get(notification_id)
+        if (
+            item is None
+            or item.get("conversation_id") != conversation_id
+            or item.get("status") != "delivered"
+            or item.get("acked_at_ms") is not None
+        ):
+            continue
+        notification_owner = runtime.get_agent_owner_run(item.get("parent_run_id"))
+        if (
+            notification_owner is None
+            or notification_owner.conversation_id != conversation_id
+            or notification_owner.session_id != item.get("session_id")
+            or logical_path(notification_owner.agent_path) != source_path
+        ):
+            continue
+        subagent_id = item.get("subagent_id")
+        if subagent_id and not runtime.accepts_parent_notification(
+            subagent_id=subagent_id,
+            mailbox_epoch=item.get("mailbox_epoch", 0),
+            parent_run_id=current_run_id,
+        ):
+            continue
+        try:
+            model_input = _parent_notification_model_input(item, runtime)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if model_input is None or delivery_evidence_fingerprint(model_input) != fingerprint:
+            continue
+        if model_input["provider_items"]:
+            child = runtime.get_subagent(subagent_id) or runtime.load_persisted_subagent(subagent_id)
+            native = model_input["provider_items"][0]
+            if (
+                child is None
+                or native.get("author") != logical_path(child.agent_path)
+                or native.get("recipient") != source_path
+            ):
+                continue
+        restored[notification_id] = fingerprint
+        used_sequences.add(sequence)
+    if restored:
+        prompt_context["delivered_parent_notification_ids"] = sorted(restored)
+        prompt_context["delivered_parent_notification_evidence"] = restored
+
+
 @dataclass(frozen=True, slots=True)
 class QueryRecoveryResult:
     checkpoint: AgentCheckpoint | None = None
@@ -89,6 +246,7 @@ def prepare_query_recovery(
     context_builder: Any,
     max_iterations_budget: int,
     current_run_id: str,
+    agent_runtime: AgentRuntime | None = None,
     skill_manager: Any | None = None,
     execution_journal: ExecutionJournal | None = None,
     connected_mcp_servers: tuple[str, ...] = (),
@@ -167,6 +325,15 @@ def prepare_query_recovery(
         # Schema <= 3 checkpoints only carried the history projection.
         snapshot = {"history": checkpoint.messages}
     context_builder.load_snapshot(snapshot)
+    _restore_parent_notification_deliveries(
+        checkpoint=checkpoint,
+        snapshot=snapshot,
+        state=state,
+        context_builder=context_builder,
+        runtime=agent_runtime,
+        current_run_id=current_run_id,
+        conversation_id=conversation_id,
+    )
     extension_updates = 0
     extension_messages: list[dict[str, Any]] = []
     if execution_journal is not None:

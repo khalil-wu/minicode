@@ -152,6 +152,7 @@ class TurnKernel:
         self._scheduled_steer: TurnInput | None = None
         self._provider_call_count = 0
         self._provider_attempt_count = 0
+        self._checkpoint_save_attempted = False
 
     @classmethod
     def create(
@@ -1195,6 +1196,7 @@ class TurnKernel:
         reason: str,
     ) -> str:
         """Persist one resumable checkpoint and report the durable outcome."""
+        self._checkpoint_save_attempted = True
         self.metadata.pop("checkpoint_error", None)
         self.metadata.pop("checkpoint_context_revision", None)
         self.metadata.pop("checkpoint_sequence", None)
@@ -1203,6 +1205,18 @@ class TurnKernel:
             # Resume must restore the same provider context, not an unsummarized
             # suffix that loses the original request and completed work.
             snapshot = context_builder.export_snapshot()
+            from backend.agent.mailbox_delivery import checkpoint_parent_notification_deliveries
+
+            deliveries = checkpoint_parent_notification_deliveries(
+                state,
+                history=context_builder._history,
+                sampled_through=context_builder._sampled_through_timestamp_ms,
+                run_id=self.run_record.run_id,
+                conversation_id=str(state.conversation_id or ""),
+                session_id=session_id,
+            )
+            if deliveries:
+                snapshot["parent_notification_deliveries"] = deliveries
             receipt: dict[str, Any] = {}
             context_revision = context_snapshot_revision(snapshot)
             checkpoint_origin = self.metadata.get("checkpoint_origin")
@@ -1255,6 +1269,11 @@ class TurnKernel:
             self.metadata["checkpoint_error"] = type(exc).__name__
             logger.warning("Checkpoint save failed: %s", exc)
             return "save_failed"
+
+    @property
+    def checkpoint_save_attempted(self) -> bool:
+        """Whether this kernel actually attempted persistence, independent of metadata."""
+        return self._checkpoint_save_attempted
 
     def checkpoint_failure_event(self) -> AgentEvent | None:
         """Project a failed checkpoint cleanup without changing run authority."""

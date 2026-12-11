@@ -277,6 +277,7 @@ class QueryTurnContext:
     emit_event: Any | None = None
     turn_kernel: TurnKernel | None = None
     startup_events: tuple[AgentEvent, ...] = ()
+    checkpoint_restored: bool = False
     lifecycle_observer_factory: LifecycleObserverFactory | None = None
     run_context: RunContext = field(default_factory=RunContext)
 
@@ -1126,6 +1127,7 @@ class QueryEngine:
                 context_builder=ctx,
                 max_iterations_budget=max_iterations_limit,
                 current_run_id=run_record.run_id,
+                agent_runtime=run_context.agent_runtime,
                 skill_manager=skill_manager,
                 execution_journal=run_context.execution_journal,
                 connected_mcp_servers=run_context.connected_mcp_servers,
@@ -1154,6 +1156,7 @@ class QueryEngine:
                 emit_event=emit_event,
                 turn_kernel=turn_kernel,
                 startup_events=recovery.startup_events,
+                checkpoint_restored=recovery.restored,
                 lifecycle_observer_factory=(
                     submission.lifecycle_observer_factory
                     or session.lifecycle_observer_factory

@@ -1,0 +1,36 @@
+Checkpoint replay and pending notification source reference
+
+Official source: https://github.com/openai/codex.git
+Fixed commit: 37103d7f01e82162472c6fba7b4088d5a1303321
+Copyright OpenAI. Original Apache-2.0 LICENSE and NOTICE are retained with
+the fixed source evidence under the local output directory below.
+
+Behavioral references (Rust-to-Python persistence adaptation):
+- codex-rs/core/src/context_manager/sampling.rs:1-77: preserve item identity
+  and sampled-through metadata; compaction and replay do not acknowledge input.
+- codex-rs/core/src/session/rollout_reconstruction.rs:520-575: restore the
+  selected replacement history verbatim and replay its persisted suffix.
+- codex-rs/core/src/session/compaction_replay_tests.rs:30-100: preserve canonical
+  replacement items and keep legacy items without delivery proof unsampled.
+- codex-rs/core/src/compact_pending_input.rs:1-49: place the summary before
+  bounded pending mail; regular inference is the delivery proof.
+- codex-rs/core/src/session/turn.rs:555-570: input and turn-start injections
+  are recorded before recovery can continue the turn.
+- codex-rs/core/src/tasks/mod.rs:1116-1180: flush interrupted history before
+  the aborted-turn event, then flush the terminal event.
+
+MiniCode keeps existing parent-notification IDs, fingerprints and unsampled
+message sequence in its canonical checkpoint snapshot. QueryEngine restores
+only receipts matching that checkpoint owner, canonical payload, durable
+outbox and current mailbox incarnation. Normal provider execution still owns
+sampling and ACK. The canonical terminal transaction saves a restored run that
+stops before its runner enters checkpoint finalization. Its authority comes
+from the frozen setup result and the kernel's actual persistence attempt.
+
+This adapts the source invariants to MiniCode's existing Python checkpoint
+and outbox stores; it is not a literal Rust source transplant. Legacy
+checkpoints without delivery receipts retain their existing replay behavior.
+
+Source bytes, original declarations, Git/normalized-CRLF hashes, production
+call-chain receipts, independent-process HTTP wire traces and regression
+evidence: output/continuation-20261211/harness-queryengine-process-recovery-01/.

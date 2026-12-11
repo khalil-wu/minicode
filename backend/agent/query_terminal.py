@@ -333,6 +333,24 @@ class QueryTerminalTransaction:
             status=status,
             reason=reason,
         )
+        turn_kernel = self.turn_ctx.turn_kernel
+        if (
+            status != "completed"
+            and self.turn_ctx.checkpoint_restored
+            and turn_kernel is not None
+            and not turn_kernel.checkpoint_save_attempted
+        ):
+            # A restored query can stop before its runner enters the loop's
+            # checkpoint finalizer. Preserve the exact restored trajectory for
+            # this new run before its terminal record becomes the resume owner.
+            # These are owned setup/kernel facts, not caller metadata claims.
+            self.turn_ctx.state.stopped_reason = reason or status
+            await to_thread_cancel_safe(turn_kernel.finalize_checkpoint,
+                session_id=self.turn_ctx.session_id,
+                user_message=self.turn_ctx.user_message,
+                state=self.turn_ctx.state,
+                context_builder=self.turn_ctx.context_builder,
+            )
 
         terminal_event.data.update(self.turn_ctx.run_context.lifecycle_cleanup_evidence())
         try:

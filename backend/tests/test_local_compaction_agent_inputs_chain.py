@@ -23,7 +23,7 @@ from backend.tools.base import ToolResult
 
 
 @asynccontextmanager
-async def chat_receiver(root, *, response_text=None, overflow_marker=None):
+async def chat_receiver(root, *, response_text=None, overflow_marker=None, request_observer=None):
     """Capture real adapter requests, then echo history or return a fixed summary."""
     root.mkdir(parents=True)
     requests, errors, writers = [], [], set()
@@ -41,6 +41,8 @@ async def chat_receiver(root, *, response_text=None, overflow_marker=None):
             request = json.loads(raw)
             requests.append(request)
             assert headers.startswith(b"POST /v1/chat/completions ")
+            if request_observer is not None:
+                await request_observer(index, request)
             # A fixture echoes only actual provider input, preserving each
             # agent message body rather than relying on a custom transcript tag.
             if overflow_marker and overflow_marker in json.dumps(request, ensure_ascii=False):

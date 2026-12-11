@@ -98,6 +98,73 @@ def collect_message_delivery_fingerprints(messages: Sequence[Any]) -> set[str]:
     return found
 
 
+def checkpoint_parent_notification_deliveries(
+    state: AgentState,
+    *,
+    history: Sequence[Any],
+    sampled_through: int,
+    run_id: str,
+    conversation_id: str,
+    session_id: str,
+) -> dict[str, Any]:
+    """Bind existing pending delivery IDs to the exact unsampled snapshot.
+
+    This records context membership, never sampling or acknowledgement. Keep it
+    with canonical checkpoint context rather than bounded diagnostic metadata.
+    """
+    prompt_context = state.prompt_context
+    if not isinstance(prompt_context, dict):
+        return {}
+    ids = prompt_context.get("delivered_parent_notification_ids")
+    evidence = prompt_context.get("delivered_parent_notification_evidence")
+    if not isinstance(ids, list) or not isinstance(evidence, dict):
+        return {}
+    available: dict[str, list[int]] = {}
+    for message in history:
+        sequence = getattr(message, "timestamp_ms", None)
+        if type(sequence) is not int or sequence <= sampled_through:
+            continue
+        for fingerprint in collect_message_delivery_fingerprints([message]):
+            available.setdefault(fingerprint, []).append(sequence)
+    entries = []
+    seen_ids: set[str] = set()
+    used_sequences: set[int] = set()
+    for notification_id in ids:
+        if (
+            not isinstance(notification_id, str)
+            or not notification_id
+            or notification_id != notification_id.strip()
+            or notification_id in seen_ids
+        ):
+            continue
+        fingerprint = evidence.get(notification_id)
+        if not isinstance(fingerprint, str):
+            continue
+        sequence = next(
+            (value for value in available.get(fingerprint, ()) if value not in used_sequences),
+            None,
+        )
+        if sequence is None:
+            continue
+        seen_ids.add(notification_id)
+        used_sequences.add(sequence)
+        entries.append({
+            "notification_id": notification_id,
+            "fingerprint": fingerprint,
+            "message_timestamp_ms": sequence,
+        })
+    if not entries:
+        return {}
+    return {
+        "schema_version": 1,
+        "run_id": run_id,
+        "conversation_id": conversation_id,
+        "session_id": session_id,
+        "delivery_count": len(entries),
+        "deliveries": entries,
+    }
+
+
 def reconcile_delivered_mail_after_compaction(
     state: AgentState | None,
     *,
