@@ -740,8 +740,6 @@ class GuardianRuntime:
                         text_value = item.get("text") or item.get("content")
                         if isinstance(text_value, str) and text_value:
                             reply = text_value
-                elif event.type == "agent_message" and event.data.get("phase") != "commentary":
-                    reply = str(event.data.get("content") or reply)
                 if event.type == "done":
                     terminal = event.data
                     if forward_private_events and (terminal or {}).get("status") not in {"completed", "success"}:
