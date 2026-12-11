@@ -37,10 +37,13 @@ const show = vi.fn(async () => ({ status: "ready", visible: true, workspaceRoot:
 const request: VSCodeWorkspaceFolderRequest = { requestId: "source-navigation", windowKey: "owned-window",
   sourceWorkspaceRoot: "/workspace", workspaceRoot: "/untrusted-target", serverPid: 42,
   requestOwner: { session_id: "owned-session", conversation_id: "owned-conversation" } };
+let claimedRequest: VSCodeWorkspaceFolderRequest = request;
 
 beforeEach(() => {
   vi.clearAllMocks();
   listener = undefined;
+  claimedRequest = request;
+  show.mockImplementation(async ({ workspaceRoot }: { workspaceRoot: string }) => ({ status: "ready", visible: true, workspaceRoot, serverPid: 42 }));
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { callback(0); return 1; });
   vi.stubGlobal("cancelAnimationFrame", () => {});
@@ -53,13 +56,14 @@ beforeEach(() => {
   vi.spyOn(desktopRuntime, "desktop").mockReturnValue({
     trustWorkspace: trust,
     platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
-    vscodeWorkbench: { show, hide, resize, getState: async () => ({ status: "ready", visible: true, workspaceRoot: "/workspace", serverPid: 42 }),
+    vscodeWorkbench: { show, hide, resize, getState: async () => ({ status: "ready", visible: true, workspaceRoot: useAppStore.getState().workingDirectory, serverPid: 42 }),
       onWorkspaceFolderRequest: (callback: typeof listener) => { listener = callback; return () => { listener = undefined; }; },
-      claimWorkspaceFolderRequest: async () => request, finishWorkspaceFolderRequest: finish, setInputSurface: async () => ({}),
+      claimWorkspaceFolderRequest: async () => claimedRequest, finishWorkspaceFolderRequest: finish, setInputSurface: async () => ({}),
     },
     windowControls: { getState: async () => ({ zoomFactor: 1 }), onStateChanged: () => () => {} },
   } as unknown as desktopRuntime.MiniCodeDesktop);
   useAppStore.setState({ appMode: "code", workingDirectory: "/workspace", conversationId: "owned-conversation",
+    isConnected: true, activeConversationDraftId: null,
     pendingConversationSwitchId: null, composerDraftsReady: true, editorTabs: [], editorOpenRequests: [],
     commandPaletteOpen: false, quickOpenVisible: false, shortcutsHelpOpen: false, liveArtifactsOpen: false,
     taskRunnerOpen: false, testExplorerOpen: false, pullRequestsOpen: false, permissionMode: "confirm", draft: "preserved chat draft" });
@@ -72,10 +76,10 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); bindWorkspaceOwnerRuntime(() => undefined); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-async function navigateToTrustDialog() {
+async function navigateToTrustDialog(navigation = request) {
   render(<CodeWorkspaceFrame />);
   await waitFor(() => expect(listener).toBeTypeOf("function"));
-  act(() => { listener!(request); });
+  act(() => { listener!(navigation); });
   await screen.findByRole("dialog");
   await act(async () => {});
   await waitFor(() => expect(resize).toHaveBeenLastCalledWith({ x: 0, y: 40, width: 0, height: 0 }));
@@ -83,6 +87,34 @@ async function navigateToTrustDialog() {
 }
 
 describe("source workbench navigation through the production Frame and trust dialog", () => {
+  it("routes an empty composer's first source folder through workspace.set and the existing trust retry", async () => {
+    useAppStore.setState({ workingDirectory: "", conversationId: null, activeConversationDraftId: "owned-draft" });
+    claimedRequest = { requestId: "first-source-folder", windowKey: "owned-window", sourceWorkspaceRoot: "",
+      workspaceRoot: "/untrusted-target", serverPid: 42, draftOwner: { session_id: "owned-session", draft_id: "owned-draft" } };
+    await navigateToTrustDialog(claimedRequest);
+    expect(sendClientCommandAwaitResult).toHaveBeenCalledWith({ type: "workspace.set", path: "/untrusted-target", permission_mode: "confirm" }, "workspace.set");
+    fireEvent.click(document.querySelector<HTMLButtonElement>('.mc-folder-trust-btn[data-primary="true"]')!);
+    await waitFor(() => expect(finish).toHaveBeenCalledWith(claimedRequest.requestId));
+    expect(trust).toHaveBeenCalledExactlyOnceWith("/untrusted-target");
+    expect(sendClientCommandAwaitResult).toHaveBeenCalledTimes(2);
+    expect(useAppStore.getState().draft).toBe("preserved chat draft");
+    expect(useAppStore.getState().conversationId).toBeNull();
+  });
+
+  it("does not grant or retry an empty-source folder after its composer draft changes during trust", async () => {
+    useAppStore.setState({ workingDirectory: "", conversationId: null, activeConversationDraftId: "owned-draft" });
+    claimedRequest = { requestId: "cancelled-first-folder", windowKey: "owned-window", sourceWorkspaceRoot: "",
+      workspaceRoot: "/untrusted-target", serverPid: 42, draftOwner: { session_id: "owned-session", draft_id: "owned-draft" } };
+    await navigateToTrustDialog(claimedRequest);
+    act(() => useAppStore.setState({ activeConversationDraftId: "next-draft" }));
+    fireEvent.click(document.querySelector<HTMLButtonElement>('.mc-folder-trust-btn[data-primary="true"]')!);
+    await waitFor(() => expect(finish).toHaveBeenCalledWith(claimedRequest.requestId));
+    expect(trust).not.toHaveBeenCalled();
+    expect(sendClientCommandAwaitResult).toHaveBeenCalledOnce();
+    expect(useAppStore.getState().workingDirectory).toBe("");
+    expect(useAppStore.getState().draft).toBe("preserved chat draft");
+  });
+
   it("keeps the admitted navigation alive while its own trust dialog occludes the source, then grants and retries once", async () => {
     await navigateToTrustDialog();
     fireEvent.click(document.querySelector<HTMLButtonElement>('.mc-folder-trust-btn[data-primary="true"]')!);

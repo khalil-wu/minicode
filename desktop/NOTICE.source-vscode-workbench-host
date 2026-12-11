@@ -305,11 +305,18 @@ writes location.href when reuse is requested. The shell's original
 BrowserHostService.openWindow/doOpenWindow consumer in
 vendor/vscode/src/vs/workbench/services/host/browser/browserHostService.ts
 chooses that reuse path for folder-open commands. WorkspaceProvider encodes a
-local folder from the original URI.toString(true) value, so the folder query
-contains a file: URI. The host uses node:url fileURLToPath only after validating
-that local file URL, then retains the existing realpath, directory, current
-owner and workspace.set admission checks. Remote path-only URI encoding,
-workspace-file URLs, empty-window URLs, profile/debug payloads and new-window
+file folder from the original URI.toString(true) value as a file: URI. Its
+encodeWorkspacePath also encodes vscode-remote folders as absolute URI paths
+when config.remoteAuthority exists. The original AbstractPathService
+findDefaultUriScheme selects that scheme for this local REH connection; the
+original FileDialogService and AbstractFileDialogService pickFolderAndOpenSimplified
+produce those folders. The host admits path-only values only for its own live
+loopback server record, the captured workbench origin/path and the exact source
+remoteAuthority. URLSearchParams performs the original encoding's single decode;
+literal percent signs are preserved. File URLs retain fileURLToPath validation.
+Both paths retain realpath, directory, current owner and workspace.set admission.
+External authorities and network paths are not local folders. Workspace-file
+URLs, empty-window URLs, profile/debug payloads and new-window
 opening are not converted to a folder; they remain separate integration
 boundaries until their own descriptor and owner consumers are implemented.
 The host navigation adapter observes only the original local folder query on
@@ -324,8 +331,13 @@ geometry consumer. The task intent, source process and original draft admission
 remain active while covered; actual mode/window/task hiding still clears intent
 and cancels migration. The original draft CommandsRegistry consumer is governed
 by its window/root/epoch/attempt/fingerprint and cancellation scope, independently
-of native view visibility. Empty source windows with an existing conversation
-retain only that current navigation owner; the target directory still follows
+of native view visibility. Empty source windows retain their existing conversation
+navigation owner or, before a conversation exists, their connected composer
+draft's session/draft identity. The native menu owner projection and renderer
+both invalidate that scope on task, draft, session, pending switch or window
+changes; record, PID and current-source guards still apply. This does not widen
+the WorkspaceRequestOwner used by file readers or legacy draft migration.
+The target directory still follows
 the existing workspace.set, trust and conversation.switched chain. No folder
 trust is granted by displaying the original empty workbench.
 

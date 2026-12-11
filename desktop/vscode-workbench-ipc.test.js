@@ -170,6 +170,35 @@ test("empty source navigation retains its current task without admitting a targe
   }
 });
 
+test("first empty-source folder navigation is scoped to the connected composer draft without granting workspace access", async t => {
+  const f = fixture(t);
+  Object.assign(f.menuState, { workspaceRoot: "", activeConversationId: null, activeConversationDraftId: "owned-draft" });
+  security.init({ initialRoots: [] });
+  await f.invoke("show", { workspaceRoot: "", bounds: { x: 0, y: 40, width: 800, height: 600 } });
+  const navigation = f.calls[0].payload.folderNavigation;
+  assert.deepEqual({ ...navigation.draftOwner }, { session_id: "owned-session", draft_id: "owned-draft" });
+  assert.equal(navigation.requestOwner, undefined);
+  assert.equal(navigation.ownerId, f.record.windowOwnerId);
+  assert.equal(navigation.isCurrent(), true);
+  assert.equal(f.calls[0].payload.migration, undefined);
+  await assert.rejects(f.invoke("show", { workspaceRoot: f.workspace }), /outside the trusted workspace/);
+  for (const [object, key, value] of [
+    [f.menuState, "sessionId", "foreign-session"], [f.menuState, "activeConversationDraftId", "next-draft"],
+    [f.menuState, "activeConversationId", "new-task"], [f.menuState, "workspaceRoot", f.workspace],
+    [f.menuState, "newProjectEnabled", false], [f.record, "windowOwnerId", "foreign-window"],
+    [f.record, "remoteHostId", "remote-host"],
+  ]) {
+    const before = object[key];
+    object[key] = value; assert.equal(navigation.isCurrent(), false, key);
+    object[key] = before; assert.equal(navigation.isCurrent(), true, key);
+  }
+  for (const key of ["sessionId", "activeConversationDraftId"]) {
+    const before = f.menuState[key]; f.menuState[key] = null;
+    await f.invoke("show", { workspaceRoot: "", bounds: { x: 0, y: 40, width: 800, height: 600 } });
+    assert.equal(f.calls.at(-1).payload.folderNavigation, undefined); f.menuState[key] = before;
+  }
+});
+
 test("foreign frames and workspaces cannot start an original source server", async t => {
   const f = fixture(t), payload = { workspaceRoot: f.workspace, bounds: { x: 0, y: 0, width: 800, height: 600 } };
   for (const foreign of [{ sender: f.event.sender, senderFrame: {} }, { sender: {}, senderFrame: f.event.senderFrame }]) {

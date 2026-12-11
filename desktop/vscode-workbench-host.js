@@ -99,8 +99,9 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       void finishWorkspaceFolderRequest(owner.win, record.folderNavigationPending.request.requestId)
         .catch(() => log("Code folder navigation cancellation was not acknowledged."));
     }
-    record.folderNavigationScope = navigation && navigation.ownerId === owner.windowKey
-      && navigation.requestOwner?.session_id && navigation.requestOwner?.conversation_id
+    const conversationOwner = navigation?.requestOwner?.session_id && navigation.requestOwner.conversation_id && !navigation.draftOwner;
+    const draftOwner = record.workspaceRoot === "" && navigation?.draftOwner?.session_id && navigation.draftOwner.draft_id && !navigation.requestOwner;
+    record.folderNavigationScope = navigation && navigation.ownerId === owner.windowKey && (conversationOwner || draftOwner)
       && typeof navigation.isCurrent === "function" ? { ...navigation } : undefined;
   }
 
@@ -185,14 +186,31 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
           const requestedUrl = target.searchParams.get("folder");
           let requested;
           try {
-            const folderUrl = new URL(requestedUrl);
-            if (folderUrl.protocol !== "file:" || folderUrl.username || folderUrl.password || folderUrl.search || folderUrl.hash) throw new Error("Invalid local folder URI.");
-            requested = fileURLToPath(folderUrl);
+            const actual = new URL(contents.getURL());
+            if (!record.child?.pid || record.serverExited || actual.hostname !== "127.0.0.1"
+              || actual.username || actual.password || actual.origin !== source.origin || actual.pathname !== source.pathname || actual.host !== source.remoteAuthority) {
+              throw new Error("The original local server authority changed.");
+            }
+            // Pinned WorkspaceProvider encodes vscode-remote folders as URI
+            // paths for this server's authority. URLSearchParams already
+            // decoded encodeURIComponent once: literal percent signs survive.
+            if (requestedUrl.startsWith("/") && !/^[/\\]{2}/.test(requestedUrl)) {
+              requested = requestedUrl;
+              if (process.platform === "win32") {
+                const folderUrl = new URL("file:///");
+                folderUrl.pathname = requestedUrl.replaceAll("%", "%25");
+                requested = fileURLToPath(folderUrl);
+              }
+            } else {
+              const folderUrl = new URL(requestedUrl);
+              if (folderUrl.protocol !== "file:" || folderUrl.host || folderUrl.username || folderUrl.password || folderUrl.search || folderUrl.hash) throw new Error("Invalid local folder URI.");
+              requested = fileURLToPath(folderUrl);
+            }
           } catch {
             log("Code folder navigation does not identify a local directory.");
             continue;
           }
-          if (!path.isAbsolute(requested) || /[\0-\x1f\x7f]/.test(requested)) {
+          if (!path.isAbsolute(requested) || /^[/\\]{2}/.test(requested) || /[\0-\x1f\x7f]/.test(requested)) {
             log("Code folder navigation does not identify a local directory.");
             continue;
           }
@@ -200,7 +218,8 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
           if (!(await fs.stat(workspaceRoot)).isDirectory() || !folderNavigationCurrent(owner, record, scope)) continue;
           const request = { requestId: crypto.randomUUID(), windowKey: owner.windowKey,
             sourceWorkspaceRoot: record.workspaceRoot, workspaceRoot, serverPid: record.child?.pid ?? null,
-            requestOwner: { session_id: scope.requestOwner.session_id, conversation_id: scope.requestOwner.conversation_id } };
+            ...(scope.requestOwner ? { requestOwner: { session_id: scope.requestOwner.session_id, conversation_id: scope.requestOwner.conversation_id } }
+              : { draftOwner: { session_id: scope.draftOwner.session_id, draft_id: scope.draftOwner.draft_id } }) };
           record.folderNavigationPending = { request, sequence: value.sequence, scope, claimed: false };
           owner.win.webContents.send("minicode:vscodeWorkbench:workspaceFolderRequest", request);
           delivered = true;

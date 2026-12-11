@@ -127,6 +127,52 @@ test("original file-URI folder navigation is canonicalized and claimed once only
   assert.ok(source.scripts.some(script => script.includes("finish(1)")));
 });
 
+test("the pinned remote-authority folder producer preserves percent signs and spaces for a current empty draft", async t => {
+  let resolveNavigation;
+  const f = await setup(t, { folderNavigationNext() { return new Promise(resolve => { resolveNavigation = resolve; }); } });
+  const navigation = { ownerId: "stable-window", draftOwner: { session_id: "source-session", draft_id: "source-draft" }, isCurrent: () => true };
+  await f.show("", { folderNavigation: navigation });
+  const directory = path.join(path.dirname(f.workspaceB), "workspace folder 雪 %25 + #");
+  await fs.mkdir(directory);
+  const source = f.views[0], url = new URL(source.url);
+  const uriPath = process.platform === "win32" ? "/" + directory.replaceAll("\\", "/") : directory;
+  // Exact WorkspaceProvider.encodeWorkspacePath output for vscode-remote.
+  const folder = `${url.origin}${url.pathname}?folder=${encodeURIComponent(uriPath).replaceAll("%2F", "/")}`;
+  resolveNavigation({ sequence: 1, url: folder });
+  await delay(25);
+  assert.equal(f.owner.sent.length, 1);
+  const request = f.owner.sent[0].payload;
+  assert.equal(request.workspaceRoot, directory); assert.equal(request.sourceWorkspaceRoot, "");
+  assert.deepEqual(request.draftOwner, navigation.draftOwner); assert.equal(request.requestOwner, undefined);
+  assert.deepEqual(f.host.claimWorkspaceFolderRequest(f.owner, request.requestId), request);
+  assert.equal(f.host.claimWorkspaceFolderRequest(f.owner, request.requestId), null);
+  assert.equal(await f.host.finishWorkspaceFolderRequest(f.owner, request.requestId), true);
+});
+
+test("path-only navigation rejects external authorities, network paths, and a changed source URL", async t => {
+  const queued = [];
+  const f = await setup(t, { folderNavigationNext() { return new Promise(resolve => queued.push(resolve)); } });
+  await f.show("", { folderNavigation: { ownerId: "stable-window",
+    draftOwner: { session_id: "source-session", draft_id: "source-draft" }, isCurrent: () => true } });
+  const source = f.views[0], original = new URL(source.url);
+  const invalid = ["//example.invalid/workspace", "vscode-remote://other-authority/workspace", "file://foreign-host/workspace"];
+  for (const [index, value] of invalid.entries()) {
+    const target = new URL(original); target.search = ""; target.searchParams.set("folder", value);
+    queued[index]({ sequence: index + 1, url: target.href }); await delay(25);
+    assert.equal(f.owner.sent.length, 0);
+    assert.ok(source.scripts.some(script => script.includes(`finish(${index + 1})`)));
+  }
+  const target = new URL(original); target.search = ""; target.searchParams.set("folder", f.workspaceB);
+  target.searchParams.append("folder", f.workspaceA);
+  queued[3]({ sequence: 4, url: target.href }); await delay(25);
+  assert.equal(f.owner.sent.length, 0);
+  target.searchParams.delete("folder"); target.searchParams.set("folder", f.workspaceB);
+  source.url = `${original.origin}/foreign-workbench`;
+  queued[4]({ sequence: 5, url: target.href }); await delay(25);
+  assert.equal(f.owner.sent.length, 0);
+  assert.ok(source.scripts.some(script => script.includes("finish(5)")));
+});
+
 test("folder navigation rejects non-file URI and profile payload instead of silently admitting a local folder", async t => {
   const queued = [];
   const f = await setup(t, { folderNavigationNext() { return new Promise(resolve => queued.push(resolve)); } });

@@ -28,6 +28,7 @@ export function workspaceRequestOwner(): WorkspaceRequestOwner | undefined {
 }
 
 export function workspaceViewRoot(): string { return readRuntimeOwner()?.workspace_root ?? ""; }
+export function workspaceSessionId(): string { return readRuntimeOwner()?.session_id ?? ""; }
 export function workspaceHasConversation(): boolean { return Boolean(readRuntimeOwner()?.conversation_id); }
 
 export function appendWorkspaceOwner(url: URL, owner = workspaceRequestOwner()): void {

@@ -1128,14 +1128,14 @@ export interface VSCodeWorkbenchState {
   migrationEvents?: VSCodeDraftMigrationEvent[];
 }
 
-export interface VSCodeWorkspaceFolderRequest {
+export type VSCodeWorkspaceFolderRequest = {
   requestId: string;
   windowKey: string;
   sourceWorkspaceRoot: string;
   workspaceRoot: string;
   serverPid: number | null;
-  requestOwner: WorkspaceRequestOwner;
-}
+} & ({ requestOwner: WorkspaceRequestOwner; draftOwner?: never }
+  | { requestOwner?: never; draftOwner: { session_id: string; draft_id: string } });
 
 export interface VSCodeDraftMigrationCandidate {
   path: string;
@@ -1912,6 +1912,7 @@ export interface MiniCodeDesktop {
     execute(action: string): Promise<boolean>;
     setState(state: { terminalEnabled: boolean; bottomPanelToggleEnabled: boolean; newProjectEnabled: boolean; editorFocused: boolean; imagePreviewOpen: boolean;
       terminalFocused?: boolean; editableFocused?: boolean; textInputFocused?: boolean;
+      sessionId?: string | null; activeConversationId?: string | null; activeConversationDraftId?: string | null;
       accelerators: Record<string, string | null>; acceleratorBindings: Record<string, string[]>; shortcutOverrides: string[]; shortcutRecording: boolean; workspaceRoot: string }): Promise<void>;
   };
   browserProfileImport: {

@@ -2297,19 +2297,26 @@ function registerIpcHandlers() {
   }
   function sourceFolderNavigation(win, record, workspaceRoot) {
     const state = ctx.getWindowMenuState?.(win);
+    const windowKey = record.windowOwnerId;
     const requestOwner = state?.sessionId && state.activeConversationId
       ? { session_id: state.sessionId, conversation_id: state.activeConversationId } : undefined;
+    const draftOwner = workspaceRoot === "" && state?.sessionId && state.activeConversationId === null && state.activeConversationDraftId
+      ? { session_id: state.sessionId, draft_id: state.activeConversationDraftId } : undefined;
     // Empty WorkspaceProvider windows have no source files to admit. Retain
-    // only the existing task identity; the chosen target still goes through
+    // only the existing task or composer draft identity; the chosen target still goes through
     // workspace.set and its normal trust dialog before any source can read it.
     const isCurrent = () => {
+      const currentRecord = getWindowRecord(win);
+      if (currentRecord.windowOwnerId !== windowKey || currentRecord.remoteHostId) return false;
       if (workspaceRoot !== "") return sourceMigrationOwnerCurrent(win, workspaceRoot, requestOwner);
       const current = ctx.getWindowMenuState?.(win);
-      return !!requestOwner && current?.newProjectEnabled !== false && current?.workspaceRoot === ""
-        && current.sessionId === requestOwner.session_id && current.activeConversationId === requestOwner.conversation_id;
+      return current?.newProjectEnabled !== false && current?.workspaceRoot === "" && (requestOwner
+        ? current.sessionId === requestOwner.session_id && current.activeConversationId === requestOwner.conversation_id
+        : !!draftOwner && current.newProjectEnabled === true && current.sessionId === draftOwner.session_id && current.activeConversationId === null
+          && current.activeConversationDraftId === draftOwner.draft_id);
     };
-    if (!requestOwner || !isCurrent()) return undefined;
-    return { ownerId: record.windowOwnerId, requestOwner,
+    if ((!requestOwner && !draftOwner) || !isCurrent()) return undefined;
+    return { ownerId: windowKey, ...(requestOwner ? { requestOwner } : { draftOwner }),
       isCurrent };
   }
 
@@ -3084,6 +3091,7 @@ function registerIpcHandlers() {
       "acceleratorBindings",
       "shortcutOverrides",
       "activeConversationId",
+      "activeConversationDraftId",
       "sessionId",
     ]);
     const isValidOptionalSessionId = (value) => (
@@ -3099,6 +3107,7 @@ function registerIpcHandlers() {
       || typeof state.shortcutRecording !== "boolean"
       || typeof state.workspaceRoot !== "string"
       || ("activeConversationId" in state && !isValidOptionalSessionId(state.activeConversationId))
+      || ("activeConversationDraftId" in state && !isValidOptionalSessionId(state.activeConversationDraftId))
       || ("sessionId" in state && !isValidOptionalSessionId(state.sessionId))
       || !state.accelerators || typeof state.accelerators !== "object" || Array.isArray(state.accelerators)
       || Object.values(state.accelerators).some(value => value !== null && typeof value !== "string")

@@ -10,7 +10,7 @@ import { readBrowserWorkbench, writeBrowserWorkbench } from "../stores/browser-w
 import type { EmbeddedBrowserState } from "../desktop/runtime";
 import { DEFAULT_SHORTCUT_BINDINGS } from "../lib/keyboard-shortcuts";
 import { registerImagePreviewZoomHandler, retainImagePreviewContext } from "../lib/image-preview-zoom";
-import { bindWorkspaceOwnerRuntime } from "../protocol/workspace-owner";
+import { bindWorkspaceOwnerRuntime, workspaceRequestOwner } from "../protocol/workspace-owner";
 
 vi.hoisted(() => {
   Object.defineProperty(globalThis, "matchMedia", {
@@ -531,12 +531,18 @@ describe("useDesktopEvents open actions", () => {
       sessionId = "original-session-b";
       act(() => useAppStore.setState({ isConnected: true }));
       expect(setState).toHaveBeenLastCalledWith(expect.objectContaining({ activeConversationId: "native-next", sessionId: "original-session-b" }));
-      act(() => useAppStore.setState({ conversationId: null }));
-      expect(setState).toHaveBeenLastCalledWith(expect.objectContaining({ activeConversationId: null, sessionId: null }));
+      act(() => useAppStore.setState({ conversationId: null, workingDirectory: "", activeConversationDraftId: "original-draft-a", composerDraftsReady: true }));
+      expect(setState).toHaveBeenLastCalledWith(expect.objectContaining({ activeConversationId: null, sessionId: "original-session-b", activeConversationDraftId: "original-draft-a" }));
+      expect(workspaceRequestOwner()).toBeUndefined();
+      act(() => useAppStore.setState({ activeConversationDraftId: "original-draft-b" }));
+      expect(setState).toHaveBeenLastCalledWith(expect.objectContaining({ activeConversationDraftId: "original-draft-b" }));
+      act(() => useAppStore.setState({ isConnected: false }));
+      expect(setState).toHaveBeenLastCalledWith(expect.objectContaining({ activeConversationDraftId: null }));
+      act(() => useAppStore.setState({ isConnected: true }));
       act(() => useAppStore.setState({ conversationId: "native-next" }));
       expect(setState).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: "original-session-b" }));
       view.unmount();
-      expect(setState).toHaveBeenLastCalledWith(expect.objectContaining({ activeConversationId: null, sessionId: null }));
+      expect(setState).toHaveBeenLastCalledWith(expect.objectContaining({ activeConversationId: null, activeConversationDraftId: null, sessionId: null }));
     } finally {
       view.unmount();
       bindWorkspaceOwnerRuntime(() => undefined);

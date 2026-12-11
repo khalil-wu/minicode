@@ -33,7 +33,7 @@ import { commandResultSucceeded } from "../protocol/ws-outbox";
 import { dispatchImagePreviewZoomCommand, imagePreviewIsOpen, subscribeImagePreviewContext, type ImagePreviewZoomCommand } from "../lib/image-preview-zoom";
 import { currentNewConversationOptions } from "../lib/new-conversation";
 import { parseThreadReviewDeepLink, useStandaloneRouteStore } from "../lib/standalone-routes";
-import { workspaceRequestOwner } from "../protocol/workspace-owner";
+import { workspaceSessionId } from "../protocol/workspace-owner";
 
 const markViewedConversationRead = (isWindowFocused: () => boolean, pendingReads: Set<string>) => {
   const state = useAppStore.getState();
@@ -407,7 +407,8 @@ export const useDesktopEvents = () => {
         shortcutRecording: Boolean(document.querySelector('[data-shortcut-recording="true"]')),
         workspaceRoot: state.workingDirectory,
         activeConversationId: state.conversationId || null,
-        sessionId: workspaceRequestOwner()?.session_id || null,
+        activeConversationDraftId: state.composerDraftsReady && state.isConnected && !state.conversationId ? state.activeConversationDraftId : null,
+        sessionId: workspaceSessionId() || null,
       };
       const serialized = JSON.stringify(menuState);
       if (serialized === lastMenuState) return;
@@ -422,6 +423,7 @@ export const useDesktopEvents = () => {
     const removeMenuState = useAppStore.subscribe((state, previous) => {
       if (state.appMode !== previous.appMode || state.isConnected !== previous.isConnected
         || state.conversationId !== previous.conversationId || state.pendingConversationSwitchId !== previous.pendingConversationSwitchId
+        || state.activeConversationDraftId !== previous.activeConversationDraftId || state.composerDraftsReady !== previous.composerDraftsReady
         || state.workingDirectory !== previous.workingDirectory
         || state.settingsOpen !== previous.settingsOpen || state.modelsOpen !== previous.modelsOpen || state.skillsMarketplaceOpen !== previous.skillsMarketplaceOpen
         || state.projectsOpen !== previous.projectsOpen || state.commandPaletteOpen !== previous.commandPaletteOpen
@@ -1278,7 +1280,7 @@ export const useDesktopEvents = () => {
       if (desktopRuntime) {
         const state = useAppStore.getState();
         void desktopRuntime.menu.setState({ terminalEnabled: false, bottomPanelToggleEnabled: false, newProjectEnabled: false, editorFocused: false, terminalFocused: false, textInputFocused: false, editableFocused: false, imagePreviewOpen: false,
-          accelerators: nativeMenuAccelerators(state.shortcutBindings), acceleratorBindings: nativeMenuBindings(state.shortcutBindings), shortcutOverrides: shortcutKeymapActions(state.shortcutKeymap), shortcutRecording: false, workspaceRoot: state.workingDirectory, activeConversationId: null, sessionId: null } as Parameters<typeof desktopRuntime.menu.setState>[0]);
+          accelerators: nativeMenuAccelerators(state.shortcutBindings), acceleratorBindings: nativeMenuBindings(state.shortcutBindings), shortcutOverrides: shortcutKeymapActions(state.shortcutKeymap), shortcutRecording: false, workspaceRoot: state.workingDirectory, activeConversationId: null, activeConversationDraftId: null, sessionId: null } as Parameters<typeof desktopRuntime.menu.setState>[0]);
       }
       dotPrefsAlive = false;
       removeDotPrefsListener?.();
