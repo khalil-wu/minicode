@@ -40,6 +40,38 @@ test("plugin registry file reads keep the selected host's real token and workspa
   assert.equal(requests.length, 2);
 });
 
+test("hook project scopes keep every cwd and the selected host token across real HTTP reads and writes", async t => {
+  const requests = [];
+  const server = http.createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    requests.push({ url: new URL(request.url, "http://fixture"), method: request.method,
+      token: request.headers["x-minicode-token"], body: chunks.length ? JSON.parse(Buffer.concat(chunks)) : undefined });
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ projects: [], hooks: [], warnings: [] }));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-hooks-root-host-"));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  const remote = new RemoteDesktop({ userData: profile, windowManager: { getMainWindows: () => [] } });
+  const apiBaseUrl = `http://127.0.0.1:${server.address().port}`;
+  const localRuntime = { apiBaseUrl, runtimeToken: "local-token" };
+  remote.hosts.hosts.set("hooks-owner", { closed: false, status: "connected", runtime: () => ({ apiBaseUrl, runtimeToken: "hooks-owner-token" }) });
+  const cwds = ["/remote/first folder", "/remote/工程"];
+  await remote.settingsRequest("hooks-owner", "read-projects", undefined, localRuntime);
+  await remote.settingsRequest("hooks-owner", "read-hooks", { cwds }, localRuntime);
+  await remote.settingsRequest("hooks-owner", "update-hooks", { cwds, updates: [{ key: "owned-hook", enabled: false }] }, localRuntime);
+  await remote.settingsRequest("local", "read-hooks", { workspace_root: "/local/legacy root" }, localRuntime);
+  assert.equal(requests[0].url.pathname, "/api/projects");
+  assert.deepEqual(requests[1].url.searchParams.getAll("cwds"), cwds);
+  assert.deepEqual(requests[2].body, { cwds, updates: [{ key: "owned-hook", enabled: false }] });
+  assert.equal(requests[3].url.searchParams.get("workspace_root"), "/local/legacy root");
+  assert.deepEqual(requests.map(request => request.token), ["hooks-owner-token", "hooks-owner-token", "hooks-owner-token", "local-token"]);
+  await assert.rejects(remote.settingsRequest("disconnected", "read-projects", undefined, localRuntime), /disconnected/);
+  assert.equal(requests.length, 4);
+});
+
 test("closing an offline window persists cleanup and the same daemon can receive it under a new connection", async (t) => {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-remote-release-"));
   const calls = [];

@@ -41,6 +41,18 @@ it("keeps a browser page on its actual server owner and reports a different-host
   expect(mocks.fetch).toHaveBeenCalledTimes(1);
 });
 
+it("reads selected-owner projects and carries every hook cwd through read and write transports", async () => {
+  const cwds = ["/remote/first folder", "/remote/工程"];
+  await settingsRequest("remote-window", "read-projects");
+  await settingsRequest("remote-window", "read-hooks", { cwds });
+  await settingsRequest("remote-window", "update-hooks", { cwds, updates: [{ key: "hook", enabled: false }] });
+  expect(new URL(mocks.fetch.mock.calls[0][0]).pathname).toBe("/api/projects");
+  expect(new URL(mocks.fetch.mock.calls[1][0]).searchParams.getAll("cwds")).toEqual(cwds);
+  expect(JSON.parse(mocks.fetch.mock.calls[2][1].body)).toEqual({ cwds, updates: [{ key: "hook", enabled: false }] });
+  await settingsRequest("remote-window", "read-hooks", { workspace_root: cwds[0] });
+  expect(new URL(mocks.fetch.mock.calls[3][0]).searchParams.get("workspace_root")).toBe(cwds[0]);
+});
+
 it("keeps a projectless config read projectless and forwards the actual cwd and abort signal when provided", async () => {
   const controller = new AbortController();
   await settingsRequest("remote-window", "read-config", { workspace_root: null }, controller.signal);

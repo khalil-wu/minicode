@@ -1,0 +1,60 @@
+Hooks settings project-root scope adaptation
+
+Source: installed Codex Desktop 26.1204.51411, build 36969, bundle
+com.openai.codex. Read-only /Applications/ChatGPT.app/Contents/Resources/
+webview.asar, SHA-256
+a62a4b75c74d4298fc44f9bf36908d543b6c8d7e6da237c34cb9ce91d6f4aef6.
+Original complete chunks, declarations and integrity identities remain in local
+output/continuation-20261211/ui-hooks-source-chain-01/ and
+output/continuation-20261211/ui-hooks-project-roots-01/. The installed app and
+its windows were not modified or driven. Original declarations remain in the
+unmodified source chunks; this attribution does not alter their licensing.
+
+Original source chain:
+- VwOf in 518427.cd042e67ed.js: HooksSettings obtains the selected host,
+  ndjw.FM workspace roots and FetT.WQ preferred roots, then calls vNmV.ni
+  and oiUH.I4 with that host and the resulting cwds. Chunk SHA-256:
+  9fe23a080ed6204ed3f1a293cbee09e4ea7c06e084e4d79ead5210b85e5d001b.
+- vNmV.ni retains preferred Set order, appends unique remaining roots in
+  localeCompare order and includes a selected URL root when absent.
+- oiUH keys the hooks query by host and cwds and sends hooks/list {cwds}.
+  The query and refresh are disabled without roots. Its existing mutation
+  sends config/batchWrite hooks.state enabled/trusted_hash edits.
+- ndjw in 952782.9d28e6f4fa.js -> qj4H.P -> appServices.workspaceRoots.read
+  with hostId and the existing request/cancel owner. Chunk SHA-256:
+  dca279dc194f018a6215096c7d9afab297745164f2a1357c7aa70ba640aee9ba.
+- kfGJ in 620656.1298e6f5b8.js resolves the selected host. Chunk SHA-256:
+  dee37cf6b3d782c1500527b9498b72e5b07bb735c390eb6c46f67ff472882fea.
+- The app.asar early-bootstrap-916-e17b53b8d0d9c1f6.js eih consumer calls
+  the host client/project manager getWorkspaceRootOptions. Its project
+  manager reads local getProjectRootPathsForHost and actual remote project
+  remotePath values, deduplicating options. Chunk SHA-256:
+  fa72075b5c7f98afb10f564fa67e7ca0906b8a8ef49a7d083bf4f25ea0949c31.
+
+MiniCode adaptation: useSettingsProjectRoots reads the selected host's existing
+RecentProjectStore through /api/projects and the existing settings transport.
+projectProjection/projectWorkspaceRoots retain all registered source folders.
+Current-window selected-project roots are preferred; other roots use the
+original Set/localeCompare ordering. No second project registry is introduced.
+HooksTab reads, refreshes and writes with the same captured host/cwds scope.
+Late responses from a different scope or an earlier A->B->A epoch cannot
+replace current UI state. Empty/unavailable roots never trigger a global read.
+
+The existing REST hook settings service and hook manager remain the production
+owners. This change adds cwds to that transport, retains legacy workspace_root
+consumers, and includes every registered source folder in legacy default
+discovery. The existing enabled/trusted_hash writer, ConfigChange hook, plugin
+hash checks and override checks are preserved. The real per-turn hook loader
+consumes those same persisted settings. This remains an adaptation of the
+existing REST bridge, rather than the original desktop RPC/query service.
+
+Scoped tests cover component->transport read/toggle/refresh, selected remote
+host HTTP routing, source-folder discovery and persisted state consumed by the
+real turn loader. Controlled project responses, config stack discovery and
+loopback HTTP are test boundaries; no full native acceptance is implied.
+
+OPEN: original URL-selected root insertion, selected remote-project preference,
+live remote project-update broadcasts, feature gates, original query-cache
+optimistic/broadcast behavior and all native/pixel states. Config-file opening
+continues through the existing managed opener and is not accepted by this
+batch. No all-page, harness or complete 1:1 parity claim is made.

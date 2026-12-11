@@ -36,6 +36,7 @@ export async function settingsRequest<T>(hostId: string, action: SettingsAction,
     "remove-code-navigation-server": ["POST", "/api/settings/code-navigation/servers/remove"],
     "read-viewer-catalog": ["GET", "/api/settings/file-type-handlers/catalog"],
     "open-plugin-viewer": ["POST", "/api/mcp/apps/viewer/open"],
+    "read-projects": ["GET", "/api/projects"],
     "read-hooks": ["GET", "/api/settings/hooks"],
     "update-hooks": ["PUT", "/api/settings/hooks"],
     "read-worktrees": ["GET", "/api/settings/worktrees"],
@@ -69,8 +70,9 @@ export async function settingsRequest<T>(hostId: string, action: SettingsAction,
     url.searchParams.set("host_id", hostId);
     if (workspace_root) url.searchParams.set("workspace_root", workspace_root);
   } else if (action === "read-hooks") {
-    const { workspace_root } = (payload as { workspace_root?: string } | undefined) ?? {};
+    const { workspace_root, cwds } = (payload as { workspace_root?: string; cwds?: string[] } | undefined) ?? {};
     if (workspace_root) url.searchParams.set("workspace_root", workspace_root);
+    for (const cwd of cwds ?? []) url.searchParams.append("cwds", cwd);
   }
   const bodyPayload = (action === "update-code-navigation" || action === "stop-code-navigation-server" || action === "remove-code-navigation-server")
     ? { ...(payload && typeof payload === "object" ? payload as Record<string, unknown> : {}), host_id: "local" }

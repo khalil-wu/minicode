@@ -592,6 +592,7 @@ class RemoteDesktop {
       "remove-code-navigation-server": ["POST", "/api/settings/code-navigation/servers/remove"],
       "read-viewer-catalog": ["GET", "/api/settings/file-type-handlers/catalog"],
       "open-plugin-viewer": ["POST", "/api/mcp/apps/viewer/open"],
+      "read-projects": ["GET", "/api/projects"],
       "read-hooks": ["GET", "/api/settings/hooks"],
       "update-hooks": ["PUT", "/api/settings/hooks"],
       "read-worktrees": ["GET", "/api/settings/worktrees"],
@@ -625,6 +626,10 @@ class RemoteDesktop {
     if (action === "read-viewer-catalog") {
       url.searchParams.set("host_id", hostId);
       if (payload?.workspace_root) url.searchParams.set("workspace_root", payload.workspace_root);
+    }
+    if (action === "read-hooks") {
+      if (payload?.workspace_root) url.searchParams.set("workspace_root", payload.workspace_root);
+      for (const cwd of payload?.cwds ?? []) url.searchParams.append("cwds", cwd);
     }
     const bodyPayload = (action === "update-code-navigation" || action === "stop-code-navigation-server" || action === "remove-code-navigation-server")
       ? { ...(payload && typeof payload === "object" ? payload : {}), host_id: "local" }

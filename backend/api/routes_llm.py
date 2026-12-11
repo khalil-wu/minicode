@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 from backend.agent.instruction_discovery import clear_guideline_cache
@@ -151,14 +151,20 @@ class HookStateUpdate(BaseModel):
 
 class HookSettingsUpdate(BaseModel):
     workspace_root: str = ""
+    cwds: list[str] | None = None
     updates: list[HookStateUpdate] = Field(default_factory=list)
 
 
 @router.get("/api/settings/hooks")
-def get_hook_settings_api(response: Response, workspace_root: str = "") -> dict[str, Any]:
+def get_hook_settings_api(
+    response: Response, workspace_root: str = "", cwds: Annotated[list[str] | None, Query()] = None,
+) -> dict[str, Any]:
     from backend.services.hook_settings_service import hook_settings
     response.headers["Cache-Control"] = "no-store"
-    return hook_settings(workspace_root)
+    try:
+        return hook_settings(workspace_root, cwds=cwds)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 def _resolve_registered_workspace_target(workspace_root: str | None) -> Path:
@@ -295,7 +301,10 @@ async def update_hook_settings_api(request: HookSettingsUpdate) -> dict[str, Any
     from backend.hooks.runtime import ConfigChangeHookBlocked
     from backend.services.hook_settings_service import update_hook_settings
     try:
-        return await update_hook_settings([update.model_dump(exclude_none=True) for update in request.updates], request.workspace_root)
+        return await update_hook_settings(
+            [update.model_dump(exclude_none=True) for update in request.updates],
+            request.workspace_root, cwds=request.cwds,
+        )
     except (ValueError, ConfigChangeHookBlocked) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 

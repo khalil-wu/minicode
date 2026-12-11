@@ -6,6 +6,11 @@ import { ComposerHooksReviewBanner } from "../composer/ComposerHooksReviewBanner
 import { useAppStore } from "../stores";
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), openTarget: vi.fn() }));
+// These existing cases isolate hook read/write, trust, host and draft races.
+// The actual project-registry -> roots -> HooksTab path is exercised separately.
+vi.mock("../hooks/useSettingsProjectRoots", () => ({ useSettingsProjectRoots: () => ({
+  roots: ["C:/project-A"], loading: false, error: "",
+}) }));
 vi.mock("../protocol/api", async original => ({ ...await original<typeof import("../protocol/api")>(),
   apiBase: () => "http://hooks.test", authHeaders: () => ({}), fetchWithTimeout: mocks.fetch }));
 
@@ -52,7 +57,7 @@ it.each([false, true])("keeps committed hook state after a prior refresh settles
   expect(details.getAttribute("aria-expanded")).toBe("true");
   expect(useAppStore.getState().draft).toBe("Keep authored draft");
   expect(mocks.fetch).toHaveBeenCalledTimes(3);
-  expect(JSON.parse(mocks.fetch.mock.calls[2][1].body)).toEqual({ workspace_root: "", updates: [{ key: hook.key, enabled: false }] });
+  expect(JSON.parse(mocks.fetch.mock.calls[2][1].body)).toEqual({ cwds: ["C:/project-A"], updates: [{ key: hook.key, enabled: false }] });
 });
 
 it.each([false, true])("retires the read started when a pending save's hidden page reopens (read fails=%s)", async failRead => {

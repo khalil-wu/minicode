@@ -46,9 +46,24 @@ def _is_hidden_ui_plugin(source: str, plugin_id: str) -> bool:
 
 def _collect_hook_settings(
     workspace_root: str = "",
+    *,
+    cwds: list[str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, str]]:
     from backend.workspace.recent_projects import RecentProjectStore
-    roots = [workspace_root] if workspace_root else ["", *(str(project.path) for project in RecentProjectStore().list())]
+    if cwds is not None and workspace_root:
+        raise ValueError("Specify either cwds or workspace_root.")
+    requested_roots = cwds if cwds is not None else ([workspace_root] if workspace_root else [
+        "", *(root for project in RecentProjectStore().list() for root in project.workspace_roots),
+    ])
+    roots: list[str] = []
+    seen_roots: set[str] = set()
+    for root in requested_roots:
+        if not isinstance(root, str) or (cwds is not None and not root.strip()):
+            raise ValueError("cwds must contain non-empty path strings.")
+        key = canonical_file_path_key(Path(root)) if root else ""
+        if key not in seen_roots:
+            roots.append(root)
+            seen_roots.add(key)
     hooks_by_key: dict[str, dict[str, Any]] = {}
     plugin_roots_by_key: dict[str, str] = {}
     warnings: list[str] = []
@@ -171,13 +186,15 @@ def _collect_hook_settings(
     )
 
 
-def hook_settings(workspace_root: str = "") -> dict[str, Any]:
-    payload, _ = _collect_hook_settings(workspace_root)
+def hook_settings(workspace_root: str = "", *, cwds: list[str] | None = None) -> dict[str, Any]:
+    payload, _ = _collect_hook_settings(workspace_root, cwds=cwds)
     return payload
 
 
-async def update_hook_settings(updates: list[dict[str, Any]], workspace_root: str = "") -> dict[str, Any]:
-    before, plugin_roots_by_key = await asyncio.to_thread(_collect_hook_settings, workspace_root)
+async def update_hook_settings(
+    updates: list[dict[str, Any]], workspace_root: str = "", *, cwds: list[str] | None = None,
+) -> dict[str, Any]:
+    before, plugin_roots_by_key = await asyncio.to_thread(_collect_hook_settings, workspace_root, cwds=cwds)
     by_key = {entry["key"]: entry for entry in before["hooks"]}
     patches: dict[str, dict[str, Any]] = {}
     for update in updates:
@@ -230,7 +247,7 @@ async def update_hook_settings(updates: list[dict[str, Any]], workspace_root: st
             states[key] = {**states.get(key, {}), **patch}
 
     await asyncio.to_thread(_update_settings_json, apply)
-    after = await asyncio.to_thread(hook_settings, workspace_root)
+    after = await asyncio.to_thread(hook_settings, workspace_root, cwds=cwds)
     for entry in after["hooks"]:
         if entry["key"] in patches and any(entry.get(k) != value for k, value in patches[entry["key"]].items()):
             raise ValueError("Another config layer overrides these hook settings.")

@@ -981,7 +981,7 @@ export type SettingsAction = "read-memory" | "update-memory" | "read-instruction
   | "read-config" | "update-config"
   | "read-code-navigation" | "update-code-navigation" | "stop-code-navigation-server" | "remove-code-navigation-server"
   | "read-viewer-catalog" | "open-plugin-viewer"
-  | "read-hooks" | "update-hooks"
+  | "read-projects" | "read-hooks" | "update-hooks"
   | "read-worktrees" | "read-worktrees-managed" | "read-worktrees-repositories"
   | "update-worktrees" | "update-worktrees-repositories" | "remove-worktree"
   | "read-storage" | "read-plugins" | "read-plugin-file";
