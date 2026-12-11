@@ -836,8 +836,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   background: transparent;
 }
 
-.composer-model-select,
-.composer-workspace-pill {
+.composer-model-select {
   min-height: 28px !important;
   padding-inline: 8px !important;
   border: 1px solid transparent !important;
@@ -848,20 +847,39 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 }
 
 .composer-attach-btn:hover,
-.composer-model-select:hover,
-.composer-workspace-pill:hover {
+.composer-model-select:hover {
   border-color: transparent !important;
   background: var(--workbench-hover) !important;
   color: var(--text-primary) !important;
 }
 
-.composer-attach-btn:focus-visible,
-.composer-model-select:focus-visible,
-.composer-workspace-pill:focus-visible,
-.composer-send-btn:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-  box-shadow: var(--shadow-refined-focus);
+/* Original ygO2 Button focus utilities; see NOTICE.source-composer-focus. */
+#root .composer-attach-btn:focus,
+#root .composer-model-select:focus,
+#root .composer-project-trigger:focus {
+  outline-style: none;
+  outline-offset: 0;
+}
+
+#root .composer-attach-btn:focus-visible,
+#root .composer-model-select:focus-visible,
+#root .composer-project-trigger:focus-visible {
+  box-shadow: 0 0 0 2px var(--codex-ring-secondary);
+}
+
+@media (forced-colors: active) {
+  #root .composer-attach-btn:focus,
+  #root .composer-model-select:focus,
+  #root .composer-project-trigger:focus {
+    outline: 2px solid transparent;
+    outline-offset: 2px;
+  }
+}
+
+/* Original enVv is an independent button, with a composer-primary outline. */
+#root .composer-send-btn:focus-visible {
+  outline: 2px solid var(--text-primary);
+  outline-offset: 0;
 }
 
 .composer-send-btn {

@@ -1,0 +1,22 @@
+Composer focus affordances
+
+Source: read-only /Applications/ChatGPT.app/Contents/Resources/webview.asar,
+active webview chunk entry R2r9 -> GaA7 -> r0vO. The extracted original
+component factories, token excerpts, and source hashes are retained in
+output/continuation-20261211/composer-focus-source-01/delegated-ui.
+
+The original attachment, model-picker and workspace-project triggers resolve
+to the shared ygO2 Button. Its default keyboard focus classes are
+focus:outline-hidden and focus-visible:ring-2 ring-ring ring-offset-0. The
+local port retains outline-style:none for ordinary focus, preserves the
+original forced-colors 2px transparent outline with 2px offset, and maps the
+ring to the existing Codex secondary-ring theme token.
+
+The original send action resolves instead to the independent enVv button,
+which uses focus-visible:outline-2 and outline-background-composer-primary.
+Its original role chain maps the composer-primary fill to the primary solid
+foreground in both themes. The local send background already uses the
+theme-resolved --text-primary role; its focus outline now uses the same role,
+without the generic 2px focus offset. Source outline width/color declarations
+are retained as a selector adaptation. Runtime appearance and pixel parity
+remain subject to native interaction evidence.

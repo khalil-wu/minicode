@@ -1189,7 +1189,7 @@
   min-height: 26px !important;
   padding: 0 !important;
   border-radius: 50% !important;
-  background: light-dark(#1a1c1f, #ffffff) !important;
+  background: var(--text-primary) !important;
   color: light-dark(#ffffff, #1a1c1f) !important;
   box-shadow: none !important;
 }
