@@ -14,16 +14,17 @@ from backend.agent.run_context import RunContext
 from backend.agent.runtime import AgentRuntime
 from backend.agent.state import AgentState
 from backend.agent.turn_input import TurnInputQueue
+from backend.agent.turn_iteration_execution import TurnIterationExecutor
 from backend.config import AgentSettings, LLMSettings
-from backend.llm.base import LLMMessage, StreamEventType, ToolCallEvent
+from backend.llm.base import LLMMessage, StreamEventType, ToolCallEvent, estimate_responses_item_tokens
 from backend.llm.openai_adapter import OpenAIAdapter
 from backend.llm.responses_input import agent_message_response_item
 from backend.tools.base import ToolResult
 
 
 @asynccontextmanager
-async def chat_receiver(root):
-    """Echo only history actually received by the real summary adapter."""
+async def chat_receiver(root, *, response_text=None, overflow_marker=None):
+    """Capture real adapter requests, then echo history or return a fixed summary."""
     root.mkdir(parents=True)
     requests, errors, writers = [], [], set()
 
@@ -42,8 +43,16 @@ async def chat_receiver(root):
             assert headers.startswith(b"POST /v1/chat/completions ")
             # A fixture echoes only actual provider input, preserving each
             # agent message body rather than relying on a custom transcript tag.
-            text = json.dumps([message for message in request["messages"][:-1]
-                if message["role"] != "system"], ensure_ascii=False, separators=(",", ":"))
+            if overflow_marker and overflow_marker in json.dumps(request, ensure_ascii=False):
+                payload = json.dumps({"error": {"message": "Context window exceeded",
+                    "type": "invalid_request_error", "code": "context_length_exceeded"}}).encode()
+                writer.write(b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "
+                    + str(len(payload)).encode() + b"\r\n\r\n" + payload)
+                await writer.drain()
+                return
+            text = response_text if response_text is not None else json.dumps(
+                [message for message in request["messages"][:-1] if message["role"] != "system"],
+                ensure_ascii=False, separators=(",", ":"))
             chunks = [
                 {"id": f"chat-{index}", "object": "chat.completion.chunk", "model": "local-fixture",
                     "choices": [{"index": 0, "delta": {"role": "assistant", "content": text}, "finish_reason": None}]},
@@ -135,6 +144,9 @@ async def test_real_v2_inputs_enter_local_summary_and_cold_chat_request(tmp_path
             builder._agent_settings = AgentSettings(compaction_keep_recent_tokens=builder._history_token_estimates[-1])
             assert not builder.token_budget_enabled and not adapter.capabilities.native_compaction
             await adapter.simple_chat(builder._history)
+            # This fixture has just completed ordinary inference. Production
+            # execution records that delivery checkpoint before later compaction.
+            builder.mark_regular_inference_sampled(list(builder._history))
             before = builder.export_snapshot()
             (tmp_path / "before.json").write_text(json.dumps(before, ensure_ascii=False))
             summary = await builder.compact(manual=manual)
@@ -168,6 +180,243 @@ async def test_real_v2_inputs_enter_local_summary_and_cold_chat_request(tmp_path
                 assert state.user_message in wire and "is_user_input" not in wire
     finally:
         await runtime.aclose(release_lease=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("manual", [False, True])
+async def test_unsampled_completion_survives_local_compaction_first_wire_and_cold_restore(tmp_path, manual):
+    runtime = runtime_at(tmp_path)
+    run_record = runtime.start_run(run_id="root", conversation_id="pending-local-mail")
+    queue = TurnInputQueue()
+    queue.begin_turn("root")
+    run_context = RunContext(agent_runtime=runtime, turn_input_queue=queue, multi_agent_version="v2")
+
+    def complete_worker(worker_id, content):
+        child = runtime.start_subagent(subagent_id=worker_id, parent_run_id="root", agent_type="default",
+            agent_path_segment=worker_id, resume_config={"source_spawn_version": "v2"}, background=True)
+        assert runtime.store_subagent_result(worker_id, status="completed", content=content,
+            agent_path=child.agent_path, mailbox_epoch=child.mailbox_epoch) is not None
+        runtime.complete_subagent(worker_id, agent_path=child.agent_path, mailbox_epoch=child.mailbox_epoch)
+
+    async def inject(builder, state):
+        return await inject_parent_notifications(ctx=builder, state=state, metadata={"run_id": "root"},
+            runtime=runtime, run_context=run_context, parent_run_id="root", conversation_id="pending-local-mail")
+
+    try:
+        async with chat_receiver(tmp_path / "wire", response_text="SUMMARY_WITHOUT_MAIL") as (adapter, requests, errors):
+            builder = ContextBuilder(llm=adapter)
+            state = AgentState(user_message="Keep admitted caller input.", conversation_id="pending-local-mail")
+            await builder.start_turn(state.user_message, state)
+            complete_worker("sampled", "ALREADY_SAMPLED_BODY")
+            assert await inject(builder, state) == 1
+            initial_messages = await builder.build(state, allow_time_based_microcompact=False)
+            initial_events = [event async for event in adapter.stream_chat(initial_messages)]
+            assert any(event.type == StreamEventType.DONE for event in initial_events)
+            builder.mark_regular_inference_sampled(initial_messages)
+            executor = object.__new__(TurnIterationExecutor)
+            executor.agent_state, executor.runtime, executor.run_record = state, runtime, run_record
+            await executor._ack_consumed_parent_notifications_async(sampled_messages=initial_messages)
+            sampled_through = builder._sampled_through_timestamp_ms
+
+            complete_worker("pending", "UNSAMPLED_FINAL_BODY_🧪 Exact child evidence.")
+            assert await inject(builder, state) == 1
+            pending_message, = [message for message in builder._history
+                if message.input_origin == "agent" and message.timestamp_ms > sampled_through]
+            original_pending = deepcopy(pending_message)
+            pending_ids = deepcopy(state.prompt_context["delivered_parent_notification_ids"])
+            pending_evidence = deepcopy(state.prompt_context["delivered_parent_notification_evidence"])
+            admitted_after_mail = "CALLER_AFTER_PENDING_MAIL"
+            await builder.start_turn(admitted_after_mail,
+                AgentState(user_message=admitted_after_mail, conversation_id=state.conversation_id))
+            builder.append_assistant("Completed work before compaction.")
+            before = builder.export_snapshot()
+            (tmp_path / "before.json").write_text(json.dumps(before, ensure_ascii=False))
+            first_compact_request = len(requests)
+            summary = await builder.compact(restore_state=state, manual=manual)
+            assert summary == "SUMMARY_WITHOUT_MAIL" and "UNSAMPLED_FINAL_BODY" not in summary
+            assert len(requests) == first_compact_request + 1 and not errors
+            summary_input = json.dumps(requests[first_compact_request], ensure_ascii=False)
+            assert "UNSAMPLED_FINAL_BODY_🧪" in summary_input and "Message Type: FINAL_ANSWER" in summary_input
+            assert "ALREADY_SAMPLED_BODY" in summary_input
+            assert builder._sampled_through_timestamp_ms == sampled_through
+
+            # No second admission/injection occurs here: these are the first
+            # ordinary requests built immediately after the local replacement.
+            snapshot_path = tmp_path / "snapshot.json"
+            snapshot_path.write_text(json.dumps(builder.export_snapshot(), ensure_ascii=False))
+            cold = ContextBuilder(llm=adapter)
+            cold.load_snapshot(json.loads(snapshot_path.read_text()))
+            cold_state = deepcopy(state)
+            live_messages = None
+            first_wire = len(requests)
+            for current, current_state in ((builder, state), (cold, cold_state)):
+                messages = await current.build(current_state, allow_time_based_microcompact=False)
+                if current is builder:
+                    live_messages = messages
+                events = [event async for event in adapter.stream_chat(messages)]
+                assert any(event.type == StreamEventType.DONE for event in events)
+                assert current._sampled_through_timestamp_ms == sampled_through
+            for request in requests[first_wire:]:
+                wire = json.dumps(request, ensure_ascii=False)
+                assert "Message Type: FINAL_ANSWER" in wire and "UNSAMPLED_FINAL_BODY_🧪" in wire
+                assert "ALREADY_SAMPLED_BODY" not in wire
+                assert wire.index("SUMMARY_WITHOUT_MAIL") < wire.index("UNSAMPLED_FINAL_BODY_🧪") < wire.index(admitted_after_mail)
+            assert len(requests[first_wire:]) == 2 and not errors
+            retained, = [message for message in builder._history if message.input_origin == "agent"]
+            assert retained == original_pending and retained is not pending_message
+            summary_index = next(index for index, message in enumerate(builder._history)
+                if "SUMMARY_WITHOUT_MAIL" in message.content)
+            caller_index = next(index for index, message in enumerate(builder._history)
+                if message.is_user_input and message.content == admitted_after_mail)
+            assert summary_index < builder._history.index(retained) < caller_index
+            assert state.prompt_context["delivered_parent_notification_ids"] == pending_ids
+            assert state.prompt_context["delivered_parent_notification_evidence"] == pending_evidence
+            assert await inject(builder, state) == 0
+            notifications = runtime.list_parent_notifications(parent_run_id="root", conversation_id=state.conversation_id)
+            assert [item["status"] for item in notifications if item["notification_id"] in pending_ids] == ["delivered"]
+            assert live_messages is not None
+            builder.mark_regular_inference_sampled(live_messages)
+            await executor._ack_consumed_parent_notifications_async(sampled_messages=live_messages)
+            assert "delivered_parent_notification_ids" not in state.prompt_context
+            assert "delivered_parent_notification_evidence" not in state.prompt_context
+            notifications = runtime.list_parent_notifications(parent_run_id="root", conversation_id=state.conversation_id)
+            assert [item["status"] for item in notifications if item["notification_id"] in pending_ids] == ["acked"]
+    finally:
+        await runtime.aclose(release_lease=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("manual", [False, True])
+async def test_overflow_discarded_completion_is_not_resurrected_or_acknowledged(tmp_path, manual):
+    runtime = runtime_at(tmp_path)
+    run_record = runtime.start_run(run_id="root", conversation_id="trimmed-local-mail")
+    child = runtime.start_subagent(subagent_id="trimmed", parent_run_id="root", agent_type="default",
+        agent_path_segment="trimmed", resume_config={"source_spawn_version": "v2"}, background=True)
+    assert runtime.store_subagent_result("trimmed", status="completed", content="TRIM_ON_OVERFLOW Exact child result.",
+        agent_path=child.agent_path, mailbox_epoch=child.mailbox_epoch) is not None
+    runtime.complete_subagent("trimmed", agent_path=child.agent_path, mailbox_epoch=child.mailbox_epoch)
+    queue = TurnInputQueue()
+    queue.begin_turn("root")
+    run_context = RunContext(agent_runtime=runtime, turn_input_queue=queue, multi_agent_version="v2")
+    try:
+        async with chat_receiver(tmp_path / "wire", response_text="FINAL_TRIMMED_SUMMARY",
+                overflow_marker="TRIM_ON_OVERFLOW") as (adapter, requests, errors):
+            builder = ContextBuilder(llm=adapter)
+            state = AgentState(user_message="Original caller request.", conversation_id="trimmed-local-mail")
+            await builder.start_turn(state.user_message, state)
+
+            async def inject():
+                return await inject_parent_notifications(ctx=builder, state=state, metadata={"run_id": "root"},
+                    runtime=runtime, run_context=run_context, parent_run_id="root", conversation_id=state.conversation_id)
+
+            assert await inject() == 1
+            pending, = [message for message in builder._history if message.input_origin == "agent"]
+            original_pending = deepcopy(pending.provider_items)
+            notification_id, = state.prompt_context["delivered_parent_notification_ids"]
+            builder.append_assistant("Surviving work after the oversized prefix.")
+            (tmp_path / "before.json").write_text(json.dumps(builder.export_snapshot(), ensure_ascii=False))
+            assert await builder.compact(restore_state=state, manual=manual) == "FINAL_TRIMMED_SUMMARY"
+            assert len(requests) == 3 and not errors
+            assert all("TRIM_ON_OVERFLOW" in json.dumps(request) for request in requests[:2])
+            assert "TRIM_ON_OVERFLOW" not in json.dumps(requests[2])
+            assert not any(message.input_origin == "agent" for message in builder._history)
+            assert "delivered_parent_notification_ids" not in state.prompt_context
+            assert "delivered_parent_notification_evidence" not in state.prompt_context
+            (tmp_path / "snapshot.json").write_text(json.dumps(builder.export_snapshot(), ensure_ascii=False))
+            messages = await builder.build(state, allow_time_based_microcompact=False)
+            events = [event async for event in adapter.stream_chat(messages)]
+            assert any(event.type == StreamEventType.DONE for event in events)
+            assert "TRIM_ON_OVERFLOW" not in json.dumps(requests[-1]) and not errors
+            builder.mark_regular_inference_sampled(messages)
+            executor = object.__new__(TurnIterationExecutor)
+            executor.agent_state, executor.runtime, executor.run_record = state, runtime, run_record
+            await executor._ack_consumed_parent_notifications_async(sampled_messages=messages)
+            notification, = runtime.list_parent_notifications(parent_run_id="root", conversation_id=state.conversation_id)
+            assert notification["notification_id"] == notification_id and notification["status"] == "delivered"
+            # The actual runtime outbox can replay an item removed by the final
+            # successful compactor input; no summary creates a false delivery ACK.
+            assert await inject() == 1
+            replayed, = [message for message in builder._history if message.input_origin == "agent"]
+            assert replayed.provider_items == original_pending
+            assert state.prompt_context["delivered_parent_notification_ids"] == [notification_id]
+    finally:
+        await runtime.aclose(release_lease=True)
+
+
+def agent_item_with_exact_tokens(tokens, marker, *, author="/root/worker"):
+    item = agent_message_response_item(author=author, recipient="/root", content=marker,
+        trigger_turn=False, message_type="FINAL_ANSWER")
+    part = item["content"][0]
+    visible_bytes = len((item["author"] + item["recipient"] + part["text"]).encode("utf-8"))
+    part["text"] += "x" * (tokens * 4 - visible_bytes)
+    assert estimate_responses_item_tokens(item) == tokens
+    return item
+
+
+@pytest.mark.asyncio
+async def test_local_pending_mail_10k_boundary_is_whole_and_keeps_summary_before_later_caller(tmp_path):
+    async with chat_receiver(tmp_path / "wire", response_text="BOUNDED_SUMMARY") as (adapter, requests, errors):
+        builder = ContextBuilder(llm=adapter)
+        state = AgentState(user_message="Caller before mail.")
+        await builder.start_turn(state.user_message, state)
+        items = [agent_item_with_exact_tokens(10_000, "EXACT_10K_BODY"),
+            agent_item_with_exact_tokens(10_001, "OVER_10K_BODY", author="/root/oversized")]
+        original_items = deepcopy(items)
+        message = builder.append_agent_input_messages([{"content": "", "provider_items": items}])
+        await builder.start_turn("LATER_CALLER", AgentState(user_message="LATER_CALLER"))
+        assert await builder.compact(manual=True) == "BOUNDED_SUMMARY"
+        assert items == original_items and message.provider_items == original_items
+        retained, = [message for message in builder._history if message.input_origin == "agent"]
+        assert retained.provider_items == original_items[:1]
+        assert retained.timestamp_ms == message.timestamp_ms and retained.content == ""
+        events = [event async for event in adapter.stream_chat(await builder.build(state, allow_time_based_microcompact=False))]
+        assert any(event.type == StreamEventType.DONE for event in events)
+        wire = json.dumps(requests[-1], ensure_ascii=False)
+        assert "OVER_10K_BODY" not in wire and "EXACT_10K_BODY" in wire
+        assert wire.index("BOUNDED_SUMMARY") < wire.index("EXACT_10K_BODY") < wire.index("LATER_CALLER")
+        assert len(requests) == 2 and not errors
+        (tmp_path / "snapshot.json").write_text(json.dumps(builder.export_snapshot(), ensure_ascii=False))
+
+
+@pytest.mark.asyncio
+async def test_local_pending_mail_combined_budget_retains_newest_whole_items_across_two_compactions(tmp_path):
+    async with chat_receiver(tmp_path / "wire", response_text="COMBINED_SUMMARY") as (adapter, requests, errors):
+        builder = ContextBuilder(llm=adapter)
+        old_caller = "OLDEST_CALLER_START" + "a" * (16_000 - len("OLDEST_CALLER_STARTOLDEST_CALLER_END")) + "OLDEST_CALLER_END"
+        state = AgentState(user_message=old_caller)
+        await builder.start_turn(old_caller, state)
+        items = [agent_item_with_exact_tokens(8_000, marker, author=f"/root/worker{index}")
+            for index, marker in enumerate(("OLDEST_MAIL", "MIDDLE_MAIL", "NEWEST_MAIL"))]
+        original_items = deepcopy(items)
+        source = builder.append_agent_input_messages([{"content": "", "provider_items": items}])
+        newest_caller = "LATEST_CALLER_START" + "z" * (8_000 - len("LATEST_CALLER_STARTLATEST_CALLER_END")) + "LATEST_CALLER_END"
+        await builder.start_turn(newest_caller, AgentState(user_message=newest_caller))
+        for round_index in range(2):
+            assert await builder.compact() == "COMBINED_SUMMARY"
+            retained = [message for message in builder._history if message.input_origin == "agent"]
+            assert [message.provider_items for message in retained] == [[item] for item in original_items[1:]]
+            assert all(message.timestamp_ms == source.timestamp_ms and message.content == "" for message in retained)
+            users = [message for message in builder._history if message.is_user_input]
+            assert users[-1].content == newest_caller and len(users) == 2
+            assert users[0].content.startswith("OLDEST_CALLER_START") and users[0].content.endswith("OLDEST_CALLER_END")
+            assert "tokens truncated" in users[0].content
+            assert sum(builder._estimate_history_message(message) for message in retained + users) <= 20_000
+            assert builder._sampled_through_timestamp_ms == 0
+            (tmp_path / f"snapshot-{round_index}.json").write_text(json.dumps(builder.export_snapshot(), ensure_ascii=False))
+        assert items == original_items and source.provider_items == original_items
+        cold = ContextBuilder(llm=adapter)
+        cold.load_snapshot(json.loads((tmp_path / "snapshot-1.json").read_text()))
+        first_wire = len(requests)
+        for current in (builder, cold):
+            events = [event async for event in adapter.stream_chat(await current.build(state, allow_time_based_microcompact=False))]
+            assert any(event.type == StreamEventType.DONE for event in events)
+        for request in requests[first_wire:]:
+            wire = json.dumps(request, ensure_ascii=False)
+            assert "OLDEST_MAIL" not in wire
+            order = [wire.index(marker) for marker in ("OLDEST_CALLER_START", "COMBINED_SUMMARY",
+                "MIDDLE_MAIL", "NEWEST_MAIL", "LATEST_CALLER_START")]
+            assert order == sorted(order)
+        assert len(requests) == 4 and not errors
 
 
 def test_multiple_native_items_keep_identity_order_and_ignore_stale_text_projection():

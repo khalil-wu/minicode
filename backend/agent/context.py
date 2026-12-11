@@ -5991,12 +5991,15 @@ class ContextBuilder:
              for message in early_messages if message.is_user_input],
             COMPACTION_USER_INPUT_MAX_TOKENS,
         )
+        sampled_through = self._sampled_through_timestamp_ms
+        summarized_input: list[LLMMessage] = []
         # One summary sees the complete removed prefix, even when the cut is
         # inside a turn. User constraints also survive as admitted source text.
         try:
             compressed_summary = await self._summarize_early(
                 early_messages, focus=focus,
                 request_metadata=request_metadata,
+                summarized_input=summarized_input,
             )
         except Exception as exc:
             if replacement_llm is not None and should_retry_compaction_with_current_model(
@@ -6076,12 +6079,62 @@ class ContextBuilder:
                     retained_early_tools.append(deepcopy(prior))
                     used_retained_tokens += msg_tokens
             retained_early_tools.reverse()
+        # A local compaction response is not proof that regular inference saw
+        # its input. Preserve bounded agent mail from the final input actually
+        # summarized, and place the checkpoint before the first unsampled item.
+        # This mirrors compact_pending_input.rs and compact.rs:403-429.
+        from backend.llm.compaction_v2 import (
+            _is_retained_pending_mail,
+            _message_sequence,
+            _pending_mail_sequence,
+        )
+
+        pending_sequence = _pending_mail_sequence(summarized_input, sampled_through)
+        retained_prefix = list(user_messages)
+        if pending_sequence is not None:
+            for prior in summarized_input:
+                if prior.input_origin != "agent":
+                    continue
+                for item in prior.provider_items or ():
+                    if isinstance(item, dict) and _is_retained_pending_mail(
+                        item, _message_sequence(prior), pending_sequence,
+                    ):
+                        retained_prefix.append(replace(
+                            deepcopy(prior), content="", provider_items=[deepcopy(item)],
+                        ))
+            retained_prefix.sort(key=lambda message: _message_sequence(message) or 0)
+            remaining = COMPACTION_USER_INPUT_MAX_TOKENS
+            bounded_reversed: list[LLMMessage] = []
+            for message in reversed(retained_prefix):
+                if remaining <= 0:
+                    break
+                tokens = max(1, self._estimate_history_message(message))
+                if tokens <= remaining:
+                    bounded_reversed.append(message)
+                    remaining -= tokens
+                elif message.is_user_input:
+                    bounded_reversed.extend(retain_user_inputs([message], remaining))
+                    remaining = 0
+                # AgentMessage is indivisible; an item that cannot fit is
+                # omitted without truncating its delivery fingerprint.
+            retained_prefix = list(reversed(bounded_reversed))
+        retained_prefix.extend(retained_early_tools)
+        if pending_sequence is not None:
+            retained_prefix.sort(key=lambda message: _message_sequence(message) or 0)
+        summary_index = next((
+            index for index, message in enumerate(retained_prefix)
+            if pending_sequence is not None
+            and (sequence := _message_sequence(message)) is not None
+            and sequence >= pending_sequence
+        ), len(retained_prefix))
+        compacted_prefix = [
+            *retained_prefix[:summary_index], summary_message, *retained_prefix[summary_index:],
+        ]
         self.bind_budget(budget)
         self._install_compacted_history(
             # Retained requests are historical input. Put the checkpoint after
-            # them so the model continues from progress instead of treating an
-            # echoed original request as a newly submitted task.
-            pinned + user_messages + retained_early_tools + [summary_message] + recent,
+            # completed inputs, but before agent mail not yet seen by inference.
+            pinned + compacted_prefix + recent,
             removed_prefix=recent_start, recent_count=len(recent), restore_state=restore_state,
         )
         await self._restore_executor_files_after_compaction(restore_state)
@@ -6623,7 +6676,8 @@ class ContextBuilder:
         return None
 
     async def _summarize_early(self, early: list[LLMMessage], focus: str = "", *,
-        request_metadata: dict[str, Any] | None = None) -> str:
+        request_metadata: dict[str, Any] | None = None,
+        summarized_input: list[LLMMessage] | None = None) -> str:
         from backend.agent.error_withholding import is_context_overflow_error
 
         if not early:
@@ -6675,6 +6729,8 @@ class ContextBuilder:
                         # Non-post-turn output is appended to source history;
                         # when it has no visible assistant text, earlier work wins.
                         summary = self._last_compaction_assistant_output(self._history or early)
+                    if summarized_input is not None:
+                        summarized_input[:] = deepcopy(working_messages)
                     record["status"] = "success"
                     return summary
                 except Exception as exc:
