@@ -623,3 +623,71 @@ def test_hook_settings_attributes_warnings_and_errors_per_source_entry(tmp_path:
     assert project_entry["errors"][0]["path"] == str(bad_project_hooks)
     assert "Failed to parse hook settings" in project_entry["errors"][0]["message"]
 
+
+@pytest.mark.parametrize("with_user_hook_diagnostic", [False, True])
+def test_hook_settings_keeps_config_startup_diagnostics_in_the_config_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_user_hook_diagnostic: bool,
+) -> None:
+    from backend.config_layers import load_config_layers_state
+    from backend.services.hook_settings_service import hook_settings
+
+    state_root = tmp_path / "state"
+    state_root.mkdir()
+    user_file = state_root / "settings.json"
+    user_file.write_text("{}", encoding="utf-8")
+    repository = tmp_path / "repo"
+    (repository / ".git").mkdir(parents=True)
+    project_config = repository / ".minicode"
+    project_config.mkdir()
+    (project_config / "config.toml").write_text("", encoding="utf-8")
+    (project_config / "hooks.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [{"hooks": [
+            {"type": "command", "command": "echo untrusted-project"},
+        ]}]}}),
+        encoding="utf-8",
+    )
+    workspace = repository / "nested-workspace"
+    workspace.mkdir()
+    if with_user_hook_diagnostic:
+        (state_root / "hooks.json").write_text(
+            json.dumps({"hooks": {"PreToolUse": [{"hooks": [
+                {"type": "command", "command": "echo valid-user-hook"},
+                {"type": "unknown_handler", "command": "echo invalid-user-hook"},
+            ]}]}}),
+            encoding="utf-8",
+        )
+    stack = load_config_layers_state(
+        state_root=state_root,
+        user_config_file=user_file,
+        cwd=workspace,
+        packaged_defaults_path=tmp_path / "missing-defaults.toml",
+        system_config_path=tmp_path / "missing-system.toml",
+        requirements_path=tmp_path / "missing-requirements.toml",
+        trust_resolver=lambda path: path.resolve() == workspace.resolve(),
+        startup_warnings=("Non-hook diagnostic from config startup",),
+    )
+    skipped_summary = f"Skipped config layer at {project_config.resolve()}"
+    assert skipped_summary in stack.startup_warnings
+    assert any(item["summary"] == skipped_summary for item in stack.to_payload()["config_warnings"])
+    disabled_layer = next(layer for layer in stack.layers if layer.source.kind == "project")
+    assert disabled_layer.is_disabled
+    assert "not trusted" in str(disabled_layer.disabled_reason)
+    monkeypatch.setattr("backend.config.load_config_layer_stack", lambda **_kwargs: stack)
+    monkeypatch.setattr("backend.hooks.manager.is_workspace_trusted_for_hooks", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr("backend.services.plugin_settings_service.load_enabled_plugin_hook_sources", lambda **_kwargs: ())
+
+    payload = hook_settings(workspace_root=str(workspace))
+
+    assert skipped_summary not in payload["warnings"]
+    assert "Non-hook diagnostic from config startup" not in payload["warnings"]
+    assert not any(entry["source"] == "unknown" for entry in payload["entries"])
+    assert not any(hook["command"] == "echo untrusted-project" for hook in payload["hooks"])
+    assert skipped_summary in stack.startup_warnings
+    if with_user_hook_diagnostic:
+        assert [hook["command"] for hook in payload["hooks"]] == ["echo valid-user-hook"]
+        user_entry = next(entry for entry in payload["entries"] if entry["source"] == "user")
+        assert any("unsupported 'unknown_handler' hook" in warning for warning in user_entry["warnings"])
+        assert user_entry["warnings"] == payload["warnings"]
+    else:
+        assert payload == {"hooks": [], "warnings": [], "errors": [], "entries": []}
+

@@ -1,0 +1,36 @@
+Hook-load diagnostic ownership provenance
+
+Reference: Codex source revision
+37103d7f01e82162472c6fba7b4088d5a1303321, retained read-only in
+/Volumes/D/MiniCode/.tmp/codex-src. Original source and license declarations
+remain intact.
+
+codex-rs/app-server/src/request_processors/catalog_processor.rs:
+hooks_list_response constructs HooksConfig from the loaded configuration
+layer stack and plugin hook sources/warnings. It returns warnings from
+codex_hooks::list_hooks rather than copying config.startup_warnings.
+codex-rs/hooks/src/engine/discovery.rs: discover_handlers starts warnings
+with plugin_hook_load_warnings and appends hook-load diagnostics while reading
+enabled config layers and plugin hooks. codex-rs/config/src/state.rs:
+layers_low_to_high excludes disabled config layers.
+
+MiniCode's existing discover_hook_snapshot -> HookManager.list_hooks ->
+hook_settings -> GET /api/settings/hooks consumer now starts hook diagnostics
+empty, then retains its actual hook/plugin discovery warnings and errors.
+ConfigLayerStack.startup_warnings, config_warnings and disabled_reason are
+unchanged and remain available through the configuration consumers. No
+message-text filter, trust grant or UI suppression is introduced.
+
+Current desktop source: installed Codex 26.1204.51411 / build 36969, read-only
+/Applications/ChatGPT.app/Contents/Resources/webview.asar. The original
+oiUH query in webview/assets/async/952782.9d28e6f4fa.js sends hooks/list for
+project cwds. vNmV in webview/assets/async/110710.0483524a61.js retains
+warning/error-only empty entries as the unknown source; VwOf in
+webview/assets/async/518427.cd042e67ed.js renders and expands those issues.
+The unknown-source UI is retained for genuine hook discovery diagnostics.
+
+Source identities, exact slices, causal failure, regression results and
+native pre-change evidence are recorded locally under
+output/continuation-20261211/harness-hooks-config-diagnostics-01/ and
+output/continuation-20261211/ui-hooks-source-chain-01/. These scoped checks do
+not establish all hook types, all pages, native integration or pixel parity.

@@ -75,13 +75,12 @@ def discover_hook_snapshot(
     snapshot is the only configuration object consumed for this turn.
     """
 
-    startup_warnings = list(getattr(config_stack, "startup_warnings", ()) or ())
-    warnings: list[str] = list(startup_warnings)
+    # codex-rs/hooks/src/engine/discovery.rs collects hook-load diagnostics.
+    # Config startup diagnostics retain their config owner and are not hook
+    # failures merely because a configuration layer was skipped.
+    warnings: list[str] = []
     errors: list[HookLoadError] = []
-    warning_records: list[HookLoadWarning] = [
-        HookLoadWarning(message=msg, source=HookSource.UNKNOWN)
-        for msg in startup_warnings
-    ]
+    warning_records: list[HookLoadWarning] = []
     resolved_workspace_root = str(Path(workspace_root).resolve()) if workspace_root is not None else ""
     effective = config_stack.effective_config()
     requirements = config_stack.requirements
