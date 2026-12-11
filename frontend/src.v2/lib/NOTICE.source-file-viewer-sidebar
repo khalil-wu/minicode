@@ -1,0 +1,33 @@
+Source-based file viewer side-panel routing
+
+Read-only reference: /Applications/ChatGPT.app/Contents/Resources/webview.asar
+Installed Codex: com.openai.codex 26.1204.51411 (36969).
+Archive SHA-256: a62a4b75c74d4298fc44f9bf36908d543b6c8d7e6da237c34cb9ce91d6f4aef6
+
+B09n.openWorkspaceFile:
+  /webview/assets/async/952782.9d28e6f4fa.js, UTF-16 [5068480, 5076228)
+  Chunk SHA-256: dca279dc194f018a6215096c7d9afab297745164f2a1357c7aa70ba640aee9ba
+  Factory SHA-256: dca429298cc36decbae3590c6eaad8ffd615a9d6bf92f2513a41078c751e0d83
+coFq registered side-panel opener:
+  /webview/assets/async/13799.c69f4be860.js, UTF-16 [29257, 38588)
+  Chunk SHA-256: 6b1e53c997b5f4d1af420ee95dd0610cc5445009c5ad9d2166b51a7275a57704
+  Factory SHA-256: 15366978e603db1e4a879a538c99280fbce40bb5519d74df1ece60e1da709399
+
+The extracted factory slices have no separate copyright/license declaration.
+Exact source, registration evidence, hashes and producer/backend consumer chain:
+  output/continuation-20261211/ui-viewer-sidebar-chain-01/
+Existing project and dependency notices remain in place.
+
+The verified local manual side-panel path resolves a saved matching plugin
+before HTML/native built-in fallback. B09n's native HTML condition requires
+environmentId to be absent. MiniCode reuses its existing saved-viewer selector
+and MCP invocation/resource bridge instead of introducing another opener.
+Captured conversation, cwd, host and draft/switch validity are retained across
+preference, catalog and invocation awaits; an expired invocation cannot mount
+its panel into the newly active scope.
+
+This adaptation covers the verified ordinary desktop local no-location path.
+Explicit preview, location and modified-click routes keep their own consumers.
+MiniCode's current plugin host-file bridge has no executor file transport;
+executor/remote files keep their exact built-in owner. Automatic registry
+priority, other producers, native interactions and pixel parity remain open.

@@ -35,12 +35,19 @@ export function preferredFileTargetForWorkspace(preferences: DesktopPreferences,
   return Object.entries(preferences.fileOpenTargetPerPath).find(([path]) => workspaceRootsEqual(path, workspaceRoot))?.[1] ?? preferences.fileOpenTarget;
 }
 
-async function tryOpenWithPluginFileViewer(
+export interface PluginFileViewerOpenOptions extends OpenPreferredPathOptions {
+  hostId?: string;
+  isCurrent?: () => boolean;
+}
+
+/** Shared saved-viewer route used before either side-panel or native fallback. */
+export async function tryOpenWithPluginFileViewer(
   absolutePath: string,
   root: string,
-  options: OpenPreferredPathOptions,
+  options: PluginFileViewerOpenOptions = {},
 ): Promise<boolean> {
   if (
+    options.isCurrent?.() === false ||
     options.targetId != null ||
     options.persistPreferredTargetPath != null ||
     options.column != null ||
@@ -48,13 +55,15 @@ async function tryOpenWithPluginFileViewer(
   ) {
     return false;
   }
-  const hostId = currentSettingsHost().id;
+  const hostId = options.hostId ?? currentSettingsHost().id;
   const { preferredViewers } = await readPluginViewerPreferences();
+  if (options.isCurrent?.() === false) return false;
   const hasExplicitViewer = typeof options.fileViewer === "string" && options.fileViewer.length > 0;
   if (!hasExplicitViewer && savedViewerExtensionsForHost(hostId, preferredViewers).length === 0) {
     return false;
   }
   const catalog = await resolveHostViewerCatalog(hostId, root || null);
+  if (options.isCurrent?.() === false) return false;
   const matching = matchingFileViewers(absolutePath, catalog.fileViewers);
   if (matching.length === 0) return false;
   const selection = hasExplicitViewer
@@ -70,6 +79,7 @@ async function tryOpenWithPluginFileViewer(
     workspaceRoot: root || undefined,
     conversationId,
     hostId,
+    isCurrent: options.isCurrent,
   });
   return true;
 }

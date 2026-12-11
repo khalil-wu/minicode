@@ -292,7 +292,7 @@ export async function resolveHostViewerCatalog(
 
 export async function openPluginFileViewerApp(
   viewer: PluginFileViewer,
-  params: { path: string; workspaceRoot?: string; conversationId: string; hostId?: string },
+  params: { path: string; workspaceRoot?: string; conversationId: string; hostId?: string; isCurrent?: () => boolean },
 ): Promise<McpAppReceipt> {
   const hostId = params.hostId || viewer.hostId || currentSettingsHost().id;
   const resourceUri = `codex-resource://${generateViewerResourceId()}`;
@@ -316,7 +316,7 @@ export async function openPluginFileViewerApp(
     },
     ...(params.workspaceRoot ? { workspace_root: params.workspaceRoot } : {}),
   });
-  mountAndOpenMcpAppPanel(receipt, params.conversationId);
+  if (params.isCurrent?.() !== false) mountAndOpenMcpAppPanel(receipt, params.conversationId);
   return receipt;
 }
 

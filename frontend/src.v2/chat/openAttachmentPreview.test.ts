@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   fetchAttachmentPreview: vi.fn(),
   fetchWorkspaceFilePreview: vi.fn(),
   openPreferredFile: vi.fn(),
+  tryOpenWithPluginFileViewer: vi.fn(),
   browserSettings: vi.fn(),
   browserFileUrl: vi.fn(),
   openLocalFileInBrowser: vi.fn(),
@@ -43,7 +44,10 @@ vi.mock("../protocol/ws-outbox", () => ({
 }));
 
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
-vi.mock("../lib/open-preferred-target", () => ({ openPreferredFile: mocks.openPreferredFile }));
+vi.mock("../lib/open-preferred-target", () => ({
+  openPreferredFile: mocks.openPreferredFile,
+  tryOpenWithPluginFileViewer: mocks.tryOpenWithPluginFileViewer,
+}));
 vi.mock("../desktop/runtime", async load => ({
   ...await load<typeof import("../desktop/runtime")>(),
   isDesktop: () => mocks.desktopEnabled,
@@ -220,6 +224,7 @@ describe("workspace file link native options", () => {
 
   beforeEach(() => {
     mocks.desktopEnabled = true;
+    mocks.tryOpenWithPluginFileViewer.mockReset().mockResolvedValue(false);
     mocks.openPreferredFile.mockReset();
     mocks.openPreferredFile.mockImplementation(async (_path: string, _root?: string, _line?: number, onOpenInApp?: () => void) => {
       onOpenInApp?.();
@@ -265,16 +270,27 @@ describe("workspace file link native options", () => {
     expect(openWorkspaceFileTab).not.toHaveBeenCalled();
   });
 
-  it("independently disables HTML browser routing without changing the default side panel", () => {
+  it("independently disables HTML browser routing without changing the default side panel", async () => {
     openWorkspaceFileLink(target, undefined, undefined, { browserEnabled: false });
-    expect(openWorkspaceFileTab).toHaveBeenCalledWith(
+    await vi.waitFor(() => expect(openWorkspaceFileTab).toHaveBeenCalledWith(
       expect.objectContaining({ conversationId: "conv-file", executionCwd: "/project" }),
       "/project/page.html", "page.html", undefined,
       { column: undefined, endLine: undefined, endColumn: undefined, isPreview: true },
-    );
+    ));
     expect(mocks.browserSettings).not.toHaveBeenCalled();
     expect(mocks.browserFileUrl).not.toHaveBeenCalled();
     expect(mocks.openPreferredFile).not.toHaveBeenCalled();
+  });
+
+  it("retains a standalone environment target on its exact file owner", () => {
+    openWorkspaceFileLink({ ...target, environmentId: "original-executor" });
+    expect(openWorkspaceFileTab).toHaveBeenCalledWith(
+      expect.objectContaining({ conversationId: "conv-file", executionCwd: "/project", environmentId: "original-executor" }),
+      "/project/page.html", "page.html", undefined,
+      { column: undefined, endLine: undefined, endColumn: undefined, isPreview: true },
+    );
+    expect(mocks.tryOpenWithPluginFileViewer).not.toHaveBeenCalled();
+    expect(mocks.browserFileUrl).not.toHaveBeenCalled();
   });
 
   it.each(["page.html", "page.HTM", "source.ts"])("uses the preferred-file owner for an unmodified native file request: %s", path => {
@@ -360,20 +376,23 @@ describe("workspace file link native options", () => {
     expect(useAppStore.getState().draft).toBe("仍保留草稿");
   });
 
-  it.each([
-    { conversationId: "other" },
-    { activeConversationDraftId: "other-draft" },
-    { pendingConversationSwitchId: "other" },
-  ])("retains the disabled-browser receipt guard after an owner boundary changes: %j", async boundary => {
-    const settings = deferred<{ browserEnabled: boolean }>();
-    mocks.browserSettings.mockReturnValue(settings.promise);
-    openWorkspaceFileLink(target, undefined, undefined, { browserEnabled: true, openInSidePanel: true });
-    useAppStore.setState({ ...boundary, draft: "仍保留草稿" });
-    settings.resolve({ browserEnabled: false });
-    await settings.promise;
-    await Promise.resolve();
-    expect(openWorkspaceFileTab).not.toHaveBeenCalled();
-    expect(mocks.openLocalFileInBrowser).not.toHaveBeenCalled();
-    expect(useAppStore.getState().draft).toBe("仍保留草稿");
-  });
+  for (const browserEnabled of [false, true]) {
+    it.each([
+      { conversationId: "other" },
+      { activeConversationDraftId: "other-draft" },
+      { pendingConversationSwitchId: "other" },
+    ])(`retains the browser=${browserEnabled} receipt guard after an owner boundary changes: %j`, async boundary => {
+      const settings = deferred<{ browserEnabled: boolean }>();
+      mocks.browserSettings.mockReturnValue(settings.promise);
+      openWorkspaceFileLink(target, undefined, undefined, { browserEnabled: true, openInSidePanel: true });
+      await vi.waitFor(() => expect(mocks.browserSettings).toHaveBeenCalled());
+      useAppStore.setState({ ...boundary, draft: "仍保留草稿" });
+      settings.resolve({ browserEnabled });
+      await settings.promise;
+      await Promise.resolve();
+      expect(openWorkspaceFileTab).not.toHaveBeenCalled();
+      expect(mocks.openLocalFileInBrowser).not.toHaveBeenCalled();
+      expect(useAppStore.getState().draft).toBe("仍保留草稿");
+    });
+  }
 });

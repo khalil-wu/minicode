@@ -18,7 +18,8 @@ import {
 } from "../protocol/ws-outbox";
 import { useAppStore } from "../stores";
 import type { ArtifactContentState, WorkspaceFileOwner } from "../stores/types";
-import { openPreferredFile } from "../lib/open-preferred-target";
+import { openPreferredFile, tryOpenWithPluginFileViewer } from "../lib/open-preferred-target";
+import { currentSettingsHost } from "../protocol/settings-host";
 import { desktop, embeddedBrowserFileUrl, embeddedBrowserGetSettings, isDesktop, runtime } from "../desktop/runtime";
 import { browserOwnerId } from "../stores/browser-workbench";
 import { openLocalFileInBrowser } from "./openWebInBrowser";
@@ -358,41 +359,61 @@ export const openWorkspaceFileTarget = (target: WorkspaceFilePreviewTarget, open
   return true;
 };
 
-/** S1CS → B09n: HTML opens in the browser; its modified click opens the file. */
+/** B09n → coFq: saved plugin selection precedes the built-in file/HTML route. */
 export const openWorkspaceFileLink = (target: WorkspaceFilePreviewTarget,
   gesture?: { button?: number; ctrlKey?: boolean; metaKey?: boolean }, onOpenInApp?: () => void,
   options: WorkspaceFileLinkOptions = {}): boolean => {
   const modified = gesture?.button === 1 || (/Mac|iPhone|iPad|iPod/.test(navigator.platform) ? gesture?.metaKey : gesture?.ctrlKey);
   const state = useAppStore.getState();
   const conversationId = state.conversationId, draftId = state.activeConversationDraftId;
-  const owner = target.fileOwner ?? fileWorkspaceOwner(state,
-    target.conversationId === undefined ? conversationId : target.conversationId || null, target.workspaceRoot || undefined);
+  const owner = target.fileOwner ?? { ...fileWorkspaceOwner(state,
+    target.conversationId === undefined ? conversationId : target.conversationId || null, target.workspaceRoot || undefined),
+    ...(target.environmentId ? { environmentId: target.environmentId } : {}) };
   const absolute = workspaceFileAbsolutePath({ ...owner, browserRoot: target.pathRoot ?? target.workspaceRoot ?? owner.browserRoot }, target.path);
   const html = /\.html?$/i.test(absolute);
   const preview = { ...target, fileOwner: owner, path: absolute, isPreview: modified ? false : target.isPreview ?? true };
-  if (options.browserEnabled !== false && html && !modified && target.line === undefined && target.column === undefined
-    && target.endLine === undefined && target.endColumn === undefined
-    && desktop()?.embeddedBrowser && !runtime()?.remoteHost) {
-    const browserConversationId = owner.conversationId ?? browserOwnerId(state);
-    void Promise.all([embeddedBrowserGetSettings(""), embeddedBrowserFileUrl(absolute)]).then(([settings, url]) => {
-      if (settings?.browserEnabled) {
-        const fileUrl = new URL(url);
-        fileUrl.hash = target.urlFragment == null ? "" : `#${target.urlFragment}`;
-        openLocalFileInBrowser(fileUrl.toString(), browserConversationId);
-        return;
-      }
-      const current = useAppStore.getState();
-      if (current.conversationId !== conversationId || current.activeConversationDraftId !== draftId || current.pendingConversationSwitchId) return;
-      openWorkspaceFilePreview(preview);
+  const hostId = currentSettingsHost().id;
+  const isCurrent = () => {
+    const current = useAppStore.getState();
+    return current.conversationId === conversationId && current.activeConversationDraftId === draftId
+      && !current.pendingConversationSwitchId && currentSettingsHost().id === hostId;
+  };
+  const hasLocation = target.line != null || target.column != null || target.endLine != null || target.endColumn != null;
+  const inSidePanel = (options.openInSidePanel ?? (html || !modified)) || !isDesktop();
+  const openBuiltIn = (): boolean => {
+    if (options.browserEnabled !== false && html && !modified && !hasLocation && !owner.environmentId
+      && desktop()?.embeddedBrowser && !runtime()?.remoteHost) {
+      const browserConversationId = owner.conversationId ?? browserOwnerId(state);
+      void Promise.all([embeddedBrowserGetSettings(""), embeddedBrowserFileUrl(absolute)]).then(([settings, url]) => {
+        if (!isCurrent()) return;
+        if (settings?.browserEnabled) {
+          const fileUrl = new URL(url);
+          fileUrl.hash = target.urlFragment == null ? "" : `#${target.urlFragment}`;
+          openLocalFileInBrowser(fileUrl.toString(), browserConversationId);
+          return;
+        }
+        openWorkspaceFilePreview(preview);
+      }).catch((error: unknown) => {
+        if (isCurrent()) pushToast(error instanceof Error ? error.message : String(error), "error");
+      });
+      return true;
+    }
+    if (inSidePanel) return openWorkspaceFilePreview(preview);
+    return openWorkspaceFileTarget(preview, onOpenInApp);
+  };
+  // The existing viewer file bridge reads host-local paths. Executor-owned and
+  // remote files retain their exact built-in owner until that bridge is available.
+  if (isDesktop() && inSidePanel && !modified && !hasLocation && !owner.environmentId && !runtime()?.remoteHost) {
+    void tryOpenWithPluginFileViewer(absolute, owner.executionCwd, {
+      conversationId: owner.conversationId ?? "viewer", hostId, isCurrent,
+    }).then(opened => {
+      if (!opened && isCurrent()) openBuiltIn();
     }).catch((error: unknown) => {
-      const current = useAppStore.getState();
-      if (current.conversationId !== conversationId || current.activeConversationDraftId !== draftId || current.pendingConversationSwitchId) return;
-      pushToast(error instanceof Error ? error.message : String(error), "error");
+      if (isCurrent()) pushToast(error instanceof Error ? error.message : String(error), "error");
     });
     return true;
   }
-  if ((options.openInSidePanel ?? (html || !modified)) || !isDesktop()) return openWorkspaceFilePreview(preview);
-  return openWorkspaceFileTarget(preview, onOpenInApp);
+  return openBuiltIn();
 };
 
 /** Open the exact catalog file without changing the chat, workspace or editor. */
