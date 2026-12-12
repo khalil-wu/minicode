@@ -40,14 +40,14 @@ function importSound({ name, wav }, userData) {
     || bytes.length < 44 || bytes.length > 10 * 1024 * 1024
     || bytes.toString("ascii", 0, 4) !== "RIFF" || bytes.toString("ascii", 8, 16) !== "WAVEfmt "
     || bytes.readUInt32LE(16) !== 16 || bytes.readUInt16LE(20) !== 1
-    || ![1, 2].includes(bytes.readUInt16LE(22)) || bytes.readUInt32LE(24) !== 24000
+    || ![1, 2].includes(bytes.readUInt16LE(22)) || bytes.readUInt32LE(24) !== 48000
     || bytes.readUInt16LE(34) !== 16 || bytes.toString("ascii", 36, 40) !== "data"
     || bytes.readUInt32LE(4) !== bytes.length - 8 || bytes.readUInt32LE(40) !== bytes.length - 44) {
     throw new Error("通知声音必须是可读取的 PCM WAV 音频。");
   }
   const frameBytes = bytes.readUInt16LE(22) * 2;
   const sampleBytes = bytes.length - 44;
-  if (sampleBytes === 0 || sampleBytes % frameBytes !== 0 || sampleBytes >= 24000 * frameBytes * 30) {
+  if (sampleBytes === 0 || sampleBytes % frameBytes !== 0 || sampleBytes >= 48000 * frameBytes * 30) {
     throw new Error("通知声音必须短于 30 秒。");
   }
   const fileName = `minicode-custom-${createHash("sha256").update(bytes).digest("hex")}.wav`;
