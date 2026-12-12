@@ -6489,7 +6489,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         try:
             mode, approval_policy, sandbox_mode = resolve_thread_policy(params)
             sandbox_policy = resolve_thread_sandbox_policy(params)
-            model_selection = resolve_model_override_params(params)
+            model_selection = resolve_model_override_params(params, cwd=Path(cwd))
             instruction_overrides = resolve_thread_instruction_overrides(params)
             dynamic_tools = normalize_dynamic_tools(params.get("dynamicTools"))
         except ValueError as exc:
@@ -6654,7 +6654,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
             environments_override = validate_and_normalize_environments(params.get("environments"))
             runtime_ws_roots_override = validate_and_normalize_runtime_workspace_roots(params.get("runtimeWorkspaceRoots"))
             validated_fields = validate_turn_settings_fields(params)
-            model_updates = resolve_model_override_params(params)
+            model_updates = resolve_model_override_params(
+                params, cwd=Path(params.get("cwd") or record.execution_cwd or record.workspace_root or self.default_workspace)
+            )
             mode, approval_policy, sandbox_mode = resolve_thread_policy(params, existing_record=record)
             sandbox_policy = resolve_thread_sandbox_policy(params, existing_record=record)
             instruction_overrides = resolve_thread_instruction_overrides(params, existing_record=record)
@@ -6874,7 +6876,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
         try:
             if "dynamicTools" in params and params["dynamicTools"] is not None:
                 fork_dynamic_tools_override = normalize_dynamic_tools(params.get("dynamicTools"))
-            model_updates = resolve_model_override_params(params)
+            model_updates = resolve_model_override_params(
+                params, cwd=Path(params.get("cwd") or source.execution_cwd or source.workspace_root or self.default_workspace)
+            )
             mode, approval_policy, sandbox_mode = resolve_thread_policy(params, existing_record=source)
             sandbox_policy = resolve_thread_sandbox_policy(params, existing_record=source)
             instruction_overrides = resolve_thread_instruction_overrides(params, existing_record=source)
@@ -9160,7 +9164,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             config = await to_thread_cancel_safe(load_config, cwd=cwd)
             selection = dict(getattr(record, "model_selection", None) or {})
             try:
-                model_updates = resolve_model_override_params(params)
+                model_updates = resolve_model_override_params(params, cwd=cwd)
             except ValueError as exc:
                 raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
             selected_model = model_updates.get("model") or str(selection.get("model") or "").strip()
@@ -9655,7 +9659,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 normalize_collaboration_mode(params["collaborationMode"])
             resolve_thread_policy(params, existing_record=record)
             resolve_thread_sandbox_policy(params, existing_record=record)
-            resolve_model_override_params(params)
+            resolve_model_override_params(params, cwd=turn_cwd)
         except ValueError as exc:
             msg = str(exc)
             if (
@@ -12261,7 +12265,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
             environments_override = validate_and_normalize_environments(params.get("environments"))
             runtime_ws_roots_override = validate_and_normalize_runtime_workspace_roots(params.get("runtimeWorkspaceRoots"))
             validate_turn_settings_fields(params)
-            model_updates = resolve_model_override_params(params)
+            model_updates = resolve_model_override_params(
+                params, cwd=Path(params.get("cwd") or record.execution_cwd or record.workspace_root or self.default_workspace)
+            )
             mode, approval_policy, sandbox_mode = resolve_thread_policy(params, existing_record=record)
             sandbox_policy = resolve_thread_sandbox_policy(params, existing_record=record)
             instruction_overrides = resolve_thread_instruction_overrides(params, existing_record=record)

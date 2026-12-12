@@ -348,10 +348,15 @@ def resolve_thread_instruction_overrides(
     return resolved
 
 
-def resolve_model_override_params(params: dict[str, Any] | None = None) -> dict[str, str]:
+def resolve_model_override_params(
+    params: dict[str, Any] | None = None,
+    *,
+    cwd: Path | None = None,
+) -> dict[str, str]:
     """Validate and resolve camelCase/legacy model, provider, and effort overrides."""
     from backend.config import SettingsError, get_provider_profile_settings
-    from backend.config_helpers import _normalize_provider
+    from backend.config_helpers import _load_effective_settings_json, _normalize_provider
+    from backend.llm.oss_providers import lookup_configured_model_provider_entry
 
     data = params or {}
     raw_collab = data.get("collaborationMode")
@@ -372,11 +377,22 @@ def resolve_model_override_params(params: dict[str, Any] | None = None) -> dict[
         try:
             provider = _normalize_provider(raw_provider)
         except SettingsError as exc:
-            profile = get_provider_profile_settings(raw_provider, resolve_credentials=False)
-            if profile is not None:
-                provider = profile["profile_id"]
+            # Codex config::Config resolves model_provider in the thread's
+            # merged model_providers map, before creating its model client.
+            settings = (
+                _load_effective_settings_json(cwd=cwd)
+                if cwd is not None
+                else _load_effective_settings_json()
+            )
+            configured = lookup_configured_model_provider_entry(raw_provider, settings)
+            if configured is not None:
+                provider = configured[0]
             else:
-                raise ValueError(str(exc)) from exc
+                profile = get_provider_profile_settings(raw_provider, settings, resolve_credentials=False)
+                if profile is not None:
+                    provider = profile["profile_id"]
+                else:
+                    raise ValueError(str(exc)) from exc
     raw_effort = str(data.get("effort") or "").strip()
     raw_reasoning_effort = str(data.get("reasoningEffort") or "").strip()
     if raw_effort and raw_reasoning_effort and raw_effort.lower() != raw_reasoning_effort.lower():
@@ -4198,7 +4214,7 @@ async def run_thread_turn(
             else {}
         )
         selection = dict(getattr(record, "model_selection", None) or {})
-        model_overrides = resolve_model_override_params(params)
+        model_overrides = resolve_model_override_params(params, cwd=cwd)
         selected_model = model_overrides.get("model") or str(selection.get("model") or "").strip()
         selected_provider = model_overrides.get("provider") or str(selection.get("provider") or "").strip()
         selected_effort = model_overrides.get("reasoning_effort") or str(selection.get("reasoning_effort") or "").strip()

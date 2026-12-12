@@ -1,0 +1,13 @@
+Configured model-provider RPC admission follows OpenAI Codex source revision
+37103d7f01e82162472c6fba7b4088d5a1303321, licensed under Apache-2.0.
+
+core/src/config/mod.rs merges built-in and configured model_providers and
+resolves the requested model_provider against that map. The app-server's
+request_processors/thread_processor.rs passes thread model_provider overrides
+through that configuration owner, including thread start/resume/fork.
+
+MiniCode uses its existing effective config-layer stack and configured-provider
+lookup for RPC admission in the issuing thread's cwd, preserving the stored
+provider identity for the existing model runtime and provider client. Service
+card profile IDs retain their existing lookup and unknown IDs remain errors.
+This adds no parallel provider, request or execution path.
