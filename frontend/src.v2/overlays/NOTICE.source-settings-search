@@ -54,3 +54,32 @@ main project. Original chunk copyright notices and declarations are retained
 there. This port covers the four catalog consumers, native keyboard aliases
 and navigation/result focus rule only. Actual complete-page interactions
 and matching viewport/DPR screenshots remain required for pixel acceptance.
+
+Settings search description text-size consumer, inspected 2026-12-12.
+Read-only source: /Applications/ChatGPT.app/Contents/Resources/webview.asar
+Installed app: 26.1209.21633 / 38623, bundle com.openai.codex.
+Archive SHA-256: 38b0c25945cf61fbb6e51ba38a70c657ce45889cba1fe9d023a52f0c48cab147
+
+webview/assets/async/762860.19e4c4c414.js, sGhZ.L
+  The complete function is at UTF-8 bytes [11913,19906), end exclusive,
+  SHA-256 42f413b10333bc8ca27878c35f5aaddc352467cb8ec5130c177b0d7ee2477bdc.
+  Its result description consumes text-xs with leading-4 and h-4. The
+  complete sGhZ factory is [11274,23535); that range is not the L function.
+
+webview/assets/async/448563.36528c8104.js, Ev5N.Q and Ev5N.ee
+  The existing theme owner uses a 14px UI default, a 12px xs base and
+  Math.round(base * UI-size / default-size), writing tokens to root/body
+  through the existing lJ2N owner. The electron host rule in the main CSS,
+  webview/assets/async/6b01a35fad9b.css, also defines --text-xs:12px.
+  MiniCode already produces --text-xs through its existing shared-helpers
+  text-scale and persistence chain. Only the search result description's
+  font-size now consumes that token; the existing geometry is retained.
+
+The earlier source declarations and notices above remain unchanged. Exact
+source bytes and their retained declarations, loading chain, SHA-256
+receipts and open acceptance scope are frozen under
+output/continuation-20261212/ui-slider-thumb-review-01/settings-search-overlap/.
+The precise change and verification are recorded in
+output/continuation-20261212/ui-search-text-token-fix-01/. This consumer
+correction leaves native computed-style, full-page interaction and paired
+pixel acceptance open.

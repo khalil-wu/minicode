@@ -62,7 +62,7 @@
 .settings-search-result-detailed .settings-search-result-copy { gap: 2px; padding-bottom: 2px; }
 .settings-search-result-detailed .settings-center-tab-label { line-height: 24px; }
 .settings-search-result-detailed .settings-center-tab-icon { height: 24px; align-self: flex-start; }
-.settings-search-result-panel { overflow: hidden; color: var(--text-muted); font-size: calc(11px * var(--app-text-scale)); line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
+.settings-search-result-panel { overflow: hidden; color: var(--text-muted); font-size: var(--text-xs); line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
 .settings-search-highlight { outline: 2px solid color-mix(in oklch, var(--accent-primary) 55%, transparent); outline-offset: 5px; border-radius: var(--radius-sm); }
 .scheduler-task-title { border: 0; padding: 0; background: transparent; color: var(--text-primary); font-weight: var(--fw-medium); font-size: var(--mc-font-body); text-align: left; }
 .scheduler-task-title:hover { color: var(--accent-primary); }
