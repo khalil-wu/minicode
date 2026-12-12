@@ -1,0 +1,34 @@
+Thread queue: original public admission and retained durable consumers
+
+OpenAI Codex, Copyright 2025 OpenAI. Apache License 2.0.
+Reference revision: 37103d7f01e82162472c6fba7b4088d5a1303321.
+The original license remains at backend/agent/guardian/resources/LICENSE.
+
+Original public request owners:
+- codex-rs/app-server-protocol/src/protocol/common.rs::ClientRequest.
+- codex-rs/app-server-protocol/src/protocol/v2/thread.rs.
+- codex-rs/app-server/src/message_processor.rs::ThreadQueue* dispatch.
+- codex-rs/app-server/src/request_processors/thread_queue_processor.rs.
+These register thread/queue/add, list, update, delete, reorder and start.
+Neither enqueue, cancel nor clear is an original public request variant.
+Captured 0.174.0-alpha.17 and installed 0.177.1 experimental schemas and
+actual initialized app-server requests independently confirm this admission
+boundary. Binary build identities and the fixed source revision are separate.
+
+Only the three additional public dispatch bindings are removed. Their class
+handlers remain, as do all six original public requests and the original
+thread/queue/changed notification. No replacement RPC or global filter is
+introduced. The actual queue owner, durable synchronization, dispatch locks,
+input identity, update/delete/reorder/start and recovery remain consumers.
+
+MiniCode's real QueuedMessageList, queued-message-edit/undo and sender use
+user_message.queue.* WS commands. Their catalog_queue/misc handlers,
+SessionRunManager and DurableUserMessageQueue retain production behavior,
+drafts, attachments, claimed/admitted identities and all valid assertions.
+AppServerExtendedHandlersMixin retains canonical RPC/shared-durable bridging.
+These different transport spellings do not make their shared services unused.
+
+This corrects public method admission only. Generic unknown-method error
+serialization, canonical queue wire shapes, actual successful queue/turn and
+cold recovery, native interactions and original matched pixels remain
+separate acceptance work. No functional or cleanup percentage is inferred.
