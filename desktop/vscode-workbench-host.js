@@ -468,7 +468,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       .filter(action => action?.epoch === owner.intent.chromeEpoch)
       .filter(action => action?.kind === "toggle-chat" || action?.kind === "mode" && action.mode === "cowork")
       .map(action => ({ kind: action.kind, ...(action.kind === "mode" ? { mode: action.mode } : {}),
-        workspaceRoot: record.workspaceRoot, serverPid: record.child?.pid ?? null }));
+        workspaceRoot: record.workspaceRoot, serverPid: record.child?.pid ?? null, presentationId: action.epoch }));
   }
 
   async function getShellState(win) {
@@ -804,6 +804,10 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     if (typeof workspaceRoot !== "string" || (workspaceRoot !== "" && !path.isAbsolute(workspaceRoot))) throw new TypeError("Code workspace must be an absolute directory or the original empty window.");
     const owner = ownerFor(win, windowKey);
     const intent = { bounds: normalizeBounds(bounds), chromeEpoch: crypto.randomUUID() };
+    const staleResult = (record, reused) => {
+      if (migration) throw new Error("The Code draft migration owner is no longer active.");
+      return publicState(record, reused);
+    };
     owner.intent = intent;
     for (const record of owner.records.values()) {
       cancelOcclusionCapture(record);
@@ -811,7 +815,15 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       record.visible = false;
     }
     const canonical = workspaceRoot === "" ? "" : await raceOwner(fs.realpath(workspaceRoot), owner.controller.signal);
-    if (canonical && !(await raceOwner(fs.stat(canonical), owner.controller.signal)).isDirectory()) throw new TypeError("Code workspace must be a directory.");
+    // Filesystem lookup and cleanup can outlive another show for this same
+    // retained source. Only the current intent may replace its presentation,
+    // navigation or draft admission; a superseded request has no new owner.
+    if (owner.intent !== intent) return staleResult();
+    if (canonical) {
+      const stat = await raceOwner(fs.stat(canonical), owner.controller.signal);
+      if (owner.intent !== intent) return staleResult();
+      if (!stat.isDirectory()) throw new TypeError("Code workspace must be a directory.");
+    }
     let record = owner.records.get(canonical);
     let reused = !!record;
     let closedMigrationScope = record?.closedMigrationScope;
@@ -820,8 +832,8 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     if (record?.status === "failed" || record?.status === "closed" || record?.closedNormally) {
       // A different source can veto after this source closed normally. The
       // same original profile/authority and caller receipt metadata reopen it.
-      record.status = "starting";
       await cleanupRecord(owner, record);
+      if (owner.intent !== intent) return staleResult();
       if (record.closedNormally && record.contents?.isDestroyed()) closedMigrationScope = record.migrationScope ?? closedMigrationScope;
       if (owner.controller.signal.aborted) throw abortError();
       if (owner.records.get(canonical) === record) owner.records.delete(canonical);
@@ -844,6 +856,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     record.presentationId = intent.chromeEpoch;
     record.resizeEpoch = -1;
     await record.promise;
+    if (owner.intent !== intent) return staleResult(record, reused);
     if (migration && record.status === "ready") {
       if (!record.migrationReady || !record.migrationActive || record.admissionCurrent && !record.admissionCurrent()) {
         throw new Error("The Code draft migration owner is no longer active.");

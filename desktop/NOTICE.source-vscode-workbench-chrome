@@ -31,7 +31,7 @@ The existing owned WebContents promise/event boundary (also used by original
 folder navigation) delivers mode/chat actions immediately; the existing health
 poll retains presentation and a fallback drain. Main checks the live window, source record, original
 renderer, visibility and source PID before forwarding; the renderer checks its
-current workspace/PID before using the existing selectWorkbenchAppMode or
+current task, workspace, PID and presentation identity before using the existing selectWorkbenchAppMode or
 chat visibility state. Working copies, draft recovery and sending still use
 their pre-existing owners. The macOS parent retains its native traffic lights,
 whose placement follows the source titlebar's physical height. Other platforms
@@ -58,6 +58,10 @@ returned only to that request and remains in renderer memory while occluded.
 New geometry/presentation, dismissal and disposal revoke pending work. No new
 editor, browser tab, working-copy service or screenshot persistence is created.
 Capture failure retains the source lifecycle and produces no stale pixels.
+Filesystem and cleanup continuations recheck the current show intent before
+changing source presentation or draft admission. Same-profile close-veto recovery
+updates the existing renderer's presentation identity through its current state
+consumer and retires pending snapshots and geometry from the old presentation.
 
 The source Code traffic-light branch ports getMacOSWindowControlsPosition and
 isTahoeOrNewer's OS test from the fixed Microsoft source noted above; their

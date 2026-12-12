@@ -120,18 +120,21 @@ describe("original draft owner to source command transport", () => {
 
   it("delivers live source shell actions before the health poll and rejects another owner", async () => {
     const onShellAction = vi.fn();
+    fixture.show.mockResolvedValue({ workspaceRoot: "/workspace", status: "ready", visible: true,
+      serverPid: 42, presentationId: "live-source" });
     const view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" onShellAction={onShellAction} />);
     await waitFor(() => expect(fixture.shellActionListener).toBeTypeOf("function"));
     expect(fixture.getState).not.toHaveBeenCalled();
     const send = fixture.shellActionListener!;
     act(() => {
-      send({ kind: "toggle-chat", workspaceRoot: "/other", serverPid: 42 });
-      send({ kind: "toggle-chat", workspaceRoot: "/workspace", serverPid: 99 });
-      send({ kind: "toggle-chat", workspaceRoot: "/workspace", serverPid: 42 });
+      send({ kind: "toggle-chat", workspaceRoot: "/other", serverPid: 42, presentationId: "live-source" });
+      send({ kind: "toggle-chat", workspaceRoot: "/workspace", serverPid: 99, presentationId: "live-source" });
+      send({ kind: "toggle-chat", workspaceRoot: "/workspace", serverPid: 42, presentationId: "previous-source" });
+      send({ kind: "toggle-chat", workspaceRoot: "/workspace", serverPid: 42, presentationId: "live-source" });
     });
-    expect(onShellAction).toHaveBeenCalledExactlyOnceWith({ kind: "toggle-chat", workspaceRoot: "/workspace", serverPid: 42 });
+    expect(onShellAction).toHaveBeenCalledExactlyOnceWith({ kind: "toggle-chat", workspaceRoot: "/workspace", serverPid: 42, presentationId: "live-source" });
     fixture.state.conversationId = "successor-conversation";
-    act(() => send({ kind: "mode", mode: "cowork", workspaceRoot: "/workspace", serverPid: 42 }));
+    act(() => send({ kind: "mode", mode: "cowork", workspaceRoot: "/workspace", serverPid: 42, presentationId: "live-source" }));
     expect(onShellAction).toHaveBeenCalledTimes(1);
     view.unmount();
     expect(fixture.shellActionListener).toBeNull();
@@ -513,17 +516,99 @@ describe("complete source workbench presentation", () => {
 
   it("the existing state poll restores the same visible workspace after its normal close and original profile restart", async () => {
     const poll = captureStatePoll();
-    const { container } = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    fixture.show.mockResolvedValue({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42, presentationId: "original-presentation" });
+    const view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    const { container } = view;
     await waitFor(() => expect(container.firstElementChild?.getAttribute("data-source-status")).toBe("ready"));
     fixture.getState.mockResolvedValueOnce({ workspaceRoot: "/workspace", status: "closed", visible: false, serverPid: 42 });
     await poll(); expect(screen.getByRole("alert").textContent).toContain("stopped");
     fixture.getState.mockResolvedValueOnce({ workspaceRoot: "/workspace", status: "starting", visible: false, serverPid: 43 });
     await poll(); expect(container.firstElementChild?.getAttribute("data-source-status")).toBe("starting");
-    fixture.getState.mockResolvedValueOnce({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 43 });
+    fixture.getState.mockResolvedValueOnce({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 43, presentationId: "restored-presentation" });
     await poll(); expect(container.firstElementChild?.getAttribute("data-source-status")).toBe("ready");
     expect(container.firstElementChild?.getAttribute("data-server-pid")).toBe("43");
     expect(screen.queryByRole("alert")).toBeNull();expect(fixture.show).toHaveBeenCalledOnce();
+    expect(fixture.resize.mock.calls.at(-1)?.[0]).toMatchObject({ width: 1440, height: 860,
+      presentation: { id: "restored-presentation" } });
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" occluded />);
+    await waitFor(() => expect(fixture.resize.mock.calls.at(-1)?.[0].occlusion).toMatchObject({
+      presentationId: "restored-presentation", serverPid: 43,
+    }));
   });
+
+  it("discards the previous capture when the same source process acquires a replacement presentation", async () => {
+    const poll = captureStatePoll();
+    fixture.show.mockResolvedValue({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42, presentationId: "before-veto" });
+    const view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(view.container.firstElementChild?.getAttribute("data-source-status")).toBe("ready"));
+    let oldCapture!: (state: VSCodeWorkbenchState) => void, freshCapture!: (state: VSCodeWorkbenchState) => void;
+    fixture.resize.mockImplementationOnce(() => new Promise(resolve => { oldCapture = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { freshCapture = resolve; }));
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" occluded />);
+    await waitFor(() => expect(oldCapture).toBeTypeOf("function"));
+    const oldRequest = fixture.resize.mock.calls.at(-1)![0].occlusion;
+    fixture.getState.mockResolvedValueOnce({ workspaceRoot: "/workspace", status: "ready", visible: false,
+      serverPid: 42, presentationId: "after-veto" });
+    await poll();
+    await waitFor(() => expect(freshCapture).toBeTypeOf("function"));
+    const freshRequest = fixture.resize.mock.calls.at(-1)![0].occlusion;
+    expect(freshRequest).toMatchObject({ presentationId: "after-veto", serverPid: 42 });
+    await act(async () => oldCapture({ workspaceRoot: "/workspace", status: "ready", visible: false, serverPid: 42,
+      occlusionSnapshot: { ...oldRequest, dataUrl: "data:image/png;base64,b2xk" } }));
+    expect(view.container.querySelector(".mc-native-vscode-occluded-snapshot")).toBeNull();
+    await act(async () => freshCapture({ workspaceRoot: "/workspace", status: "ready", visible: false, serverPid: 42,
+      occlusionSnapshot: { ...freshRequest, dataUrl: "data:image/png;base64,bmV3" } }));
+    expect(view.container.querySelector<HTMLImageElement>(".mc-native-vscode-occluded-snapshot")?.src).toBe("data:image/png;base64,bmV3");
+    expect(fixture.show).toHaveBeenCalledOnce();
+  });
+
+  it("rejects queued shell actions from a replaced presentation in the same process and workspace", async () => {
+    const poll = captureStatePoll(), onShellAction = vi.fn();
+    fixture.show.mockResolvedValue({ workspaceRoot: "/workspace", status: "ready", visible: true,
+      serverPid: 42, presentationId: "before-shell-recovery" });
+    render(<NativeVSCodeWorkbench workspaceRoot="/workspace" onShellAction={onShellAction} />);
+    await waitFor(() => expect(fixture.shellActionListener).toBeTypeOf("function"));
+    const send = fixture.shellActionListener!;
+    const oldAction = { kind: "toggle-chat", workspaceRoot: "/workspace", serverPid: 42,
+      presentationId: "before-shell-recovery" } as const;
+    const freshAction = { ...oldAction, presentationId: "after-shell-recovery" };
+    fixture.getState.mockResolvedValueOnce({ workspaceRoot: "/workspace", status: "ready", visible: true,
+      serverPid: 42, presentationId: "after-shell-recovery", shellActions: [oldAction, freshAction] });
+    await poll();
+    expect(onShellAction).toHaveBeenCalledExactlyOnceWith(freshAction);
+    act(() => { send(oldAction); send(freshAction); });
+    expect(onShellAction).toHaveBeenCalledTimes(2);
+    expect(onShellAction).toHaveBeenLastCalledWith(freshAction);
+    expect(fixture.show).toHaveBeenCalledOnce();
+  });
+
+  it.each(["workspace", "conversation", "session", "draft", "mode", "composer", "pending", "unmounted"] as const)(
+    "a late state read cannot adopt another presentation after its owner changes: %s", async change => {
+      const poll = captureStatePoll(), chromeChange = vi.fn();
+      fixture.show.mockResolvedValue({ workspaceRoot: "/workspace", status: "ready", visible: true,
+        serverPid: 42, presentationId: "owned-presentation" });
+      const view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" onChromeChange={chromeChange} />);
+      await waitFor(() => expect(view.container.firstElementChild?.getAttribute("data-source-status")).toBe("ready"));
+      let finishRead!: (state: VSCodeWorkbenchState) => void;
+      fixture.getState.mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve; }));
+      await poll();
+      if (change === "workspace") fixture.state.workingDirectory = "/other";
+      if (change === "conversation") fixture.state.conversationId = "other-conversation";
+      if (change === "session") fixture.sessionId = "other-session";
+      if (change === "draft") fixture.state.activeConversationDraftId = "other-draft";
+      if (change === "mode") fixture.state.appMode = "cowork";
+      if (change === "composer") fixture.state.composerDraftsReady = false;
+      if (change === "pending") fixture.state.pendingConversationSwitchId = "other-conversation";
+      if (change === "unmounted") view.unmount();
+      const resizeCalls = fixture.resize.mock.calls.length, chromeCalls = chromeChange.mock.calls.length;
+      // Store changes intentionally precede the next React render. The old
+      // in-flight response must check the live owner rather than its closure.
+      await act(async () => finishRead({ workspaceRoot: "/workspace", status: "ready", visible: true,
+        serverPid: 43, presentationId: "foreign-presentation" }));
+      expect(fixture.resize.mock.calls.length).toBe(resizeCalls);
+      expect(chromeChange.mock.calls.length).toBe(chromeCalls);
+      if (change !== "unmounted") expect(view.container.firstElementChild?.getAttribute("data-server-pid")).toBe("42");
+    });
 
   it("an interrupted original state read recovers only after the original source owner changes, while a stable ready source error remains visible", async () => {
     const poll = captureStatePoll();
@@ -661,8 +746,10 @@ describe("complete source workbench presentation", () => {
     expect(fixture.state.editorOpenRequests).toEqual([request]);
   });
 
-  it("requires a fresh native geometry acknowledgement after the original source PID changes during a queued file attempt", async () => {
+  it.each([["process", 43], ["presentation", 42]] as const)("requires a fresh native geometry acknowledgement after the original source %s changes during a queued file attempt", async (_kind, successorPid) => {
     const poll = captureStatePoll();
+    fixture.show.mockResolvedValue({ workspaceRoot: "/workspace", status: "ready", visible: true,
+      serverPid: 42, presentationId: "before-file-recovery" });
     const view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
     await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
     view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" occluded />);
@@ -674,13 +761,17 @@ describe("complete source workbench presentation", () => {
       .mockImplementationOnce(() => new Promise(resolve => { freshResize = resolve; }));
     view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
     await waitFor(() => expect(oldResize).toBeTypeOf("function"));
-    fixture.getState.mockResolvedValueOnce({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 43 });
+    fixture.getState.mockResolvedValueOnce({ workspaceRoot: "/workspace", status: "ready", visible: true,
+      serverPid: successorPid, presentationId: "after-file-recovery" });
     await poll();
-    expect(view.container.firstElementChild?.getAttribute("data-server-pid")).toBe("43");
-    await act(async () => oldResize({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42 }));
+    expect(view.container.firstElementChild?.getAttribute("data-server-pid")).toBe(String(successorPid));
+    await act(async () => oldResize({ workspaceRoot: "/workspace", status: "ready", visible: true,
+      serverPid: 42, presentationId: "before-file-recovery" }));
     await waitFor(() => expect(freshResize).toBeTypeOf("function"));
     expect(fixture.openFile).not.toHaveBeenCalled(); expect(fixture.state.consumeEditorOpenRequest).not.toHaveBeenCalled();
-    await act(async () => freshResize({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 43 }));
+    expect(fixture.resize.mock.calls.at(-1)?.[0].presentation.id).toBe("after-file-recovery");
+    await act(async () => freshResize({ workspaceRoot: "/workspace", status: "ready", visible: true,
+      serverPid: successorPid, presentationId: "after-file-recovery" }));
     await waitFor(() => expect(fixture.state.consumeEditorOpenRequest).toHaveBeenCalledWith(request.id));
     expect(fixture.openFile).toHaveBeenCalledOnce(); expect(fixture.show).toHaveBeenCalledOnce();
   });

@@ -1154,7 +1154,7 @@ export interface VSCodeWorkbenchChrome {
 }
 
 export type VSCodeWorkbenchShellAction = ({ kind: "mode"; mode: "cowork" } | { kind: "toggle-chat" })
-  & { workspaceRoot: string; serverPid: number | null };
+  & { workspaceRoot: string; serverPid: number | null; presentationId: string };
 
 export type VSCodeWorkspaceFolderRequest = {
   requestId: string;

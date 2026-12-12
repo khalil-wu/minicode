@@ -820,7 +820,7 @@ test("source chrome retains startup presentation and drops actions from a hidden
   assert.equal(presentation.labels.mode, "切换工作模式");
   const previousEpoch = presentation.epoch;
   assert.deepEqual((await f.host.getShellState(f.owner)).shellActions,
-    [{ kind: "toggle-chat", workspaceRoot: f.workspaceA, serverPid: f.processes[0].pid }]);
+    [{ kind: "toggle-chat", workspaceRoot: f.workspaceA, serverPid: f.processes[0].pid, presentationId: previousEpoch }]);
   f.host.hide(f.owner);
   assert.deepEqual(await f.host.getShellState(f.owner), {});
   await f.show();
@@ -839,7 +839,7 @@ test("source shell clicks reach the current owner without waiting for the health
   pending.resolve({ actions: [{ kind: "toggle-chat", epoch: presentation.epoch }] });
   await delay(0);
   assert.deepEqual(f.owner.sent, [{ channel: "minicode:vscodeWorkbench:shellAction",
-    payload: { kind: "toggle-chat", workspaceRoot: f.workspaceA, serverPid: f.processes[0].pid } }]);
+    payload: { kind: "toggle-chat", workspaceRoot: f.workspaceA, serverPid: f.processes[0].pid, presentationId: presentation.epoch } }]);
   assert.equal(f.views[0].scripts.includes("window.__minicodeSourceChrome?.drain()"), false);
   const oldEpoch = presentation.epoch;
   f.host.hide(f.owner);
@@ -1340,6 +1340,44 @@ test("a late start after hide cannot show; competing starts only present the lat
   assert.equal(f.views.filter(view => view.visible).length, 1);
   host.hide(f.owner);
   assert.equal(f.views.filter(view => view.visible).length, 0);
+});
+
+for (const method of ["realpath", "stat"]) {
+  test(`a stale ${method} result cannot replace the presentation or scopes of a newer show for the same source`, async t => {
+    const f = await setup(t, { host: { getRuntime: () => ({ ...f.runtime, migrationReady: true }) }, executeJavaScript: () => true });
+    await f.show();
+    const entered = deferred(), release = deferred(), original = fs[method];
+    let hold = true;
+    t.mock.method(fs, method, async (...args) => {
+      if (args[0] === f.workspaceA && hold) { hold = false; entered.resolve(); await release.promise; }
+      return original(...args);
+    });
+    const stale = f.show(f.workspaceA, { migration: draftAdmission(f.workspaceA), admissionCurrent: () => true });
+    await entered.promise;
+    const successor = await f.show();
+    release.resolve();
+    await assert.rejects(stale, /draft migration owner is no longer active/);
+    const current = f.host.getState(f.owner);
+    assert.equal(current.presentationId, successor.presentationId);
+    assert.equal(current.migrationScope, undefined, "expired admissions cannot attach their draft scope to a successor");
+    f.host.resize(f.owner, { ...bounds, width: 711, presentation: { id: current.presentationId, epoch: 1 } });
+    assert.equal(f.views[0].bounds.width, 711);
+    assert.equal(f.views.length, 1);
+    assert.equal(f.processes.length, 1);
+  });
+}
+
+test("a superseded show awaiting startup cannot activate its draft scope on the successor", async t => {
+  const entered = deferred(), release = deferred();
+  const f = await setup(t, { host: { getRuntime: () => ({ ...f.runtime, migrationReady: true }) },
+    startupFacade: () => { entered.resolve(); return release.promise; }, executeJavaScript: () => true });
+  const stale = f.show(f.workspaceA, { migration: draftAdmission(f.workspaceA), admissionCurrent: () => true });
+  await entered.promise;
+  f.host.hide(f.owner);
+  release.resolve([]);
+  await assert.rejects(stale, /draft migration owner is no longer active/);
+  assert.equal(f.views[0].visible, false);
+  assert.equal(f.views[0].scripts.some(script => script.includes('"_minicode.activateLegacyDraftScope"')), false);
 });
 
 test("owner close interrupts preparation without waiting for an unresolved runtime or spawning a server", async t => {

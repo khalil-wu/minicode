@@ -176,11 +176,12 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
     const api = desktop()?.vscodeWorkbench;
     if (!visible || presentation !== "ready" || !api?.onShellAction) return;
     return api.onShellAction(action => {
-      const current = useAppStore.getState();
+      const current = useAppStore.getState(), source = sourcePresentation.current;
       if (!current.pendingConversationSwitchId && current.composerDraftsReady && current.appMode === "code"
         && current.conversationId === conversationId && current.activeConversationDraftId === activeDraftId
         && workspaceSessionId() === requestSessionId
-        && current.workingDirectory === workspaceRoot && action.workspaceRoot === workspaceRoot && action.serverPid === serverPid) {
+        && current.workingDirectory === workspaceRoot && action.workspaceRoot === workspaceRoot
+        && source && action.presentationId === source.id && action.serverPid === source.serverPid) {
         shellCallbacks.current.onShellAction?.(action);
       }
     });
@@ -258,6 +259,14 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
     const node = region.current!;
     setOcclusionSnapshot(undefined);
     sourcePresentation.current = null;
+    const workspaceOwner = workspaceRoot || useAppStore.getState().workingDirectory;
+    const owned = () => {
+      const current = useAppStore.getState();
+      return !cancelled && visible && current.appMode === "code" && current.composerDraftsReady
+        && !current.pendingConversationSwitchId && current.workingDirectory === workspaceOwner
+        && current.conversationId === conversationId && current.activeConversationDraftId === activeDraftId
+        && workspaceSessionId() === requestSessionId;
+    };
     const bounds = (): Bounds => {
       const rect = node.getBoundingClientRect();
       // Electron child-view bounds use DIP. Renderer CSS coordinates include
@@ -278,7 +287,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
       setError(cause instanceof Error ? cause.message : String(cause));
     };
     const applyResize = async () => {
-      if (cancelled || !visible || !composerDraftsReady || pendingConversationSwitchId || !api) return;
+      if (!owned() || !api) return;
       cancelAnimationFrame(frame);
       const epoch = occlusionEpoch.current, source = sourcePresentation.current;
       const occlusionId = `${source?.id ?? ""}:${epoch}`;
@@ -287,11 +296,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
           workspaceRoot, serverPid: source.serverPid, presentationId: source.id, occlusionId, epoch,
         } } : {}) });
       const snapshot = result?.occlusionSnapshot;
-      const current = useAppStore.getState();
-      if (!cancelled && occludedRef.current && epoch === occlusionEpoch.current && source === sourcePresentation.current
-        && current.appMode === "code" && current.workingDirectory === workspaceRoot && !current.pendingConversationSwitchId
-        && current.conversationId === conversationId && current.activeConversationDraftId === activeDraftId
-        && workspaceSessionId() === requestSessionId
+      if (owned() && occludedRef.current && epoch === occlusionEpoch.current && source === sourcePresentation.current
         && snapshot?.presentationId === source?.id && snapshot?.occlusionId === occlusionId
         && snapshot?.workspaceRoot === workspaceRoot && snapshot.serverPid === source?.serverPid) {
         setOcclusionSnapshot(snapshot);
@@ -313,6 +318,21 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
       zoom = Number.isFinite(state.zoomFactor) && state.zoomFactor > 0 ? state.zoomFactor : 1;
       resize();
     });
+    const adoptSourcePresentation = (state: VSCodeWorkbenchState, restoreGeometry = false) => {
+      if (!owned() || state.status !== "ready" || state.workspaceRoot !== workspaceRoot
+        || typeof state.presentationId !== "string" || !state.presentationId
+        || typeof state.serverPid !== "number" || !Number.isSafeInteger(state.serverPid) || state.serverPid <= 0) return;
+      const previous = sourcePresentation.current;
+      if (previous?.id === state.presentationId && previous.serverPid === state.serverPid) return;
+      // A parent close veto can reopen the original profile without another
+      // renderer show(). Its replacement presentation owns all later geometry
+      // and capture requests, even when it reuses the same server process.
+      sourcePresentation.current = { id: state.presentationId, serverPid: state.serverPid };
+      ownerEpoch.current += 1;
+      occlusionEpoch.current += 1;
+      setOcclusionSnapshot(undefined);
+      if (restoreGeometry) resize();
+    };
     setError("");
     errorOrigin.current = null;
     if (!visible || !composerDraftsReady || pendingConversationSwitchId) {
@@ -346,8 +366,8 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
         // URL admission contains metadata only. Body delivery uses the existing
         // main host -> web.factory -> original CommandsRegistry service path.
         const result = await api.show({ workspaceRoot, bounds: bounds(), ...(prepared ? { migration: prepared.admission } : {}) });
-        if (cancelled) return;
-        if (result.presentationId && result.serverPid) sourcePresentation.current = { id: result.presentationId, serverPid: result.serverPid };
+        if (!owned()) return;
+        adoptSourcePresentation(result);
         shellCallbacks.current.onChromeChange?.(result.chrome ?? null);
         setServerPid(result.serverPid);
         const notVisible = () => new Error(locale === "en-US" ? "The VS Code workbench did not become visible." : "VS Code 工作台未能显示。");
@@ -366,7 +386,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
             || current.workspaceRoot !== result.workspaceRoot || current.serverPid !== result.serverPid) throw notVisible();
         }
         await applySourceDrafts(prepared, result.migrationScope);
-        if (cancelled) return;
+        if (!owned()) return;
         setPresentation("ready");
         let lifecycleUnavailable = false, stateReadFailed = false;
         const failedCommitEvents = new Set<string>();
@@ -379,7 +399,8 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
           void (async () => {
             let current;
             try { current = await api.getState(); }
-            catch (cause) { stateReadFailed = true; failed(cause, "state-read"); return; }
+            catch (cause) { if (owned()) { stateReadFailed = true; failed(cause, "state-read"); } return; }
+            if (!owned()) return;
             const observed = current;
             let eventRecovered = false;
             try {
@@ -387,20 +408,28 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
                 if (committed) eventRecovered = failedCommitEvents.delete(eventKey(event)) || eventRecovered;
                 else failedCommitEvents.add(eventKey(event));
               });
-            } catch (cause) { failed(cause, "event"); return; }
-            if (cancelled) return;
+            } catch (cause) { if (owned()) failed(cause, "event"); return; }
+            if (!owned()) return;
             shellCallbacks.current.onChromeChange?.(current.chrome ?? null);
-            if (current.status === "ready" && current.visible && current.workspaceRoot === workspaceRoot) {
-              for (const action of current.shellActions ?? []) {
-                if (action.workspaceRoot === workspaceRoot && action.serverPid === current.serverPid) shellCallbacks.current.onShellAction?.(action);
-              }
-            }
             if (failedCommitEvents.size) return;
             if (observed.migrationEvents?.length) {
               try { current = await api.getState(); }
-              catch (cause) { stateReadFailed = true; failed(cause, "state-read"); return; }
-              if (cancelled) return;
+              catch (cause) { if (owned()) { stateReadFailed = true; failed(cause, "state-read"); } return; }
+              if (!owned()) return;
             }
+            adoptSourcePresentation(current, true);
+            const deliverShellActions = (state: VSCodeWorkbenchState) => {
+              const source = sourcePresentation.current;
+              if (state.status !== "ready" || !state.visible || state.workspaceRoot !== workspaceRoot
+                || !source || state.presentationId !== source.id || state.serverPid !== source.serverPid) return;
+              for (const action of state.shellActions ?? []) {
+                if (owned() && action.workspaceRoot === workspaceRoot && action.serverPid === source.serverPid
+                  && action.presentationId === source.id) shellCallbacks.current.onShellAction?.(action);
+              }
+            };
+            deliverShellActions(observed);
+            if (current !== observed) deliverShellActions(current);
+            if (!owned()) return;
             const ready = current.status === "ready" && (current.visible || occludedRef.current) && current.workspaceRoot === workspaceRoot;
             if (current.status === "starting") {
               lifecycleUnavailable = true;

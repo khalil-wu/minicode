@@ -44,6 +44,7 @@ function fixture(t) {
     getState(owner) { calls.push({ action: "getState", owner }); return nativeState; },
     openFile(owner, payload) { calls.push({ action: "openFile", owner, payload }); return nativeState; },
     setInputSurface(owner, surface) { calls.push({ action: "setInputSurface", owner, surface }); },
+    setShellState(owner, state) { calls.push({ action: "setShellState", owner, state }); return nativeState; },
     updateMigrationScope(owner, payload) { calls.push({ action: "updateMigrationScope", owner, payload }); return nativeState; },
     restoreLegacyDraft(owner, payload) { calls.push({ action: "restoreLegacyDraft", owner, payload }); return { status: "applied-backed-up", legacyRetained: true }; },
     ackMigrationEvents(owner, events) { calls.push({ action: "ackMigrationEvents", owner, events }); return true; },
@@ -255,6 +256,23 @@ test("input-surface admission updates only its main-process window owner with a 
     assert.throws(() => f.invoke("setInputSurface", surface), /input surface/i);
   }
   assert.equal(f.calls.filter(call => call.action === "setInputSurface").length, 2);
+});
+
+test("shell presentation reaches its declared IPC consumer with owned labels and no foreign payload fields", t => {
+  const f = fixture(t), state = { chatOpen: false, labels: { mode: "切换工作模式", chat: "切换聊天面板", command: "forged" }, windowKey: "foreign" };
+  assert.equal(f.invoke("setShellState", state), f.nativeState);
+  assert.equal(f.calls[0].action, "setShellState");
+  assert.equal(f.calls[0].owner, f.win);
+  assert.deepEqual({ ...f.calls[0].state, labels: { ...f.calls[0].state.labels } },
+    { chatOpen: false, labels: { mode: "切换工作模式", chat: "切换聊天面板" } });
+  for (const foreign of [{ sender: f.event.sender, senderFrame: {} }, { sender: {}, senderFrame: f.event.senderFrame }]) {
+    assert.throws(() => f.invoke("setShellState", state, foreign), { code: "ERR_UNTRUSTED_IPC_SENDER" });
+  }
+  for (const invalid of [null, {}, { ...state, chatOpen: 1 }, { ...state, labels: null },
+    { ...state, labels: { mode: "x".repeat(129), chat: "chat" } }, { ...state, labels: { mode: "mode", chat: 1 } }]) {
+    assert.throws(() => f.invoke("setShellState", invalid), /Invalid Code shell presentation/);
+  }
+  assert.equal(f.calls.length, 1);
 });
 
 test("folder-navigation claim and finish IPC are main-owner scoped, local-only, and forward only requestId", async t => {
