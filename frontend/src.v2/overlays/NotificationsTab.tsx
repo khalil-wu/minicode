@@ -3,7 +3,7 @@ import { useI18n } from "../i18n";
 import { SelectMenu } from "../components/SelectMenu";
 import { desktop, isDesktop, MACOS_SYSTEM_NOTIFICATION_SOUNDS, type NotificationSound } from "../desktop/runtime";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
-import { notificationSoundWav } from "./notificationSoundImport";
+import { decodeNotificationSound, previewNotificationAudio } from "./notificationSoundImport";
 import { pushToast } from "./ToastContainer";
 
 type NotificationPermissionState = "enabled" | "disabled" | "not-determined" | null;
@@ -25,7 +25,6 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
   const [soundSaving, setSoundSaving] = useState(false);
   const soundSavingRef = useRef(false);
   const previewControllerRef = useRef<AbortController | null>(null);
-  const previewInFlightRef = useRef(false);
   const [hostPermissionStatus, setHostPermissionStatus] = useState<NotificationPermissionState>(null);
   const [permissionLoading, setPermissionLoading] = useState<boolean>(canQueryHostPermission);
   const [openingSettings, setOpeningSettings] = useState(false);
@@ -122,25 +121,25 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
     }
   };
 
-  const startSoundPreview = (sound: NotificationSound, controller: AbortController) => {
-    const api = desktop();
-    if (!api || controller.signal.aborted) return;
-    previewInFlightRef.current = sound !== "none";
-    Promise.resolve(api.preferences.previewNotificationSound(sound)).then(
-      () => {
-        if (previewControllerRef.current === controller) {
-          previewInFlightRef.current = false;
-        }
+  const observeSoundPreview = (preview: Promise<boolean | void>, controller: AbortController) => {
+    Promise.resolve(preview).then(
+      (played) => {
+        if (played === false && !controller.signal.aborted) pushToast(pick("无法播放声音预览", "Couldn't play the sound preview"), "error");
       },
       (reason) => {
-        if (previewControllerRef.current === controller) {
-          previewInFlightRef.current = false;
-        }
         if (!controller.signal.aborted) {
           pushToast(reason instanceof Error ? reason.message : String(reason), "error");
         }
       },
     );
+  };
+
+  const startSoundPreview = (sound: NotificationSound, controller: AbortController) => {
+    const api = desktop();
+    if (!api || controller.signal.aborted) return;
+    observeSoundPreview(Promise.resolve(api.preferences.previewNotificationSound(sound)).then(result => (
+      result && typeof result === "object" ? previewNotificationAudio(result.bytes, controller.signal) : result
+    )), controller);
   };
 
   const setNotificationSound = async (value: string) => {
@@ -153,28 +152,36 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
     try {
       let sound = preferences!.notificationSound;
       if (value === "choose-custom") {
-        if (previewInFlightRef.current) {
-          startSoundPreview("none", controller);
+        startSoundPreview("none", controller);
+        try {
+          const selected = await desktop()!.preferences.pickNotificationSound();
+          if (selected === null) return;
+          if (selected.nativeExtension) {
+            sound = await desktop()!.preferences.importNotificationSound({
+              name: selected.name, bytes: selected.bytes, nativeExtension: selected.nativeExtension,
+            });
+            startSoundPreview(sound, controller);
+          } else {
+            const decoded = await decodeNotificationSound(selected.bytes);
+            observeSoundPreview(previewNotificationAudio(selected.bytes, controller.signal, decoded.audio), controller);
+            sound = await desktop()!.preferences.importNotificationSound({ name: selected.name, wav: decoded.wav });
+          }
+        } catch {
+          controller.abort();
+          pushToast(pick("无法导入此声音。请选择小于 30 秒和 10 MB 的 MP3、WAV、FLAC 或 Ogg 文件。", "Couldn't import this sound. Choose an MP3, WAV, FLAC, or Ogg file under 30 seconds and 10 MB"), "error");
+          return;
         }
-        const selected = await desktop()!.preferences.pickNotificationSound();
-        if (selected === null) return;
-        const saved = await desktop()!.preferences.importNotificationSound({
-          name: selected.name,
-          wav: await notificationSoundWav(selected.bytes),
-        });
-        sound = saved.notificationSound;
-        startSoundPreview(sound, controller);
       } else {
         sound = value === "custom" ? sound : value as NotificationSound;
         startSoundPreview(sound, controller);
-        const saved = await update({ notificationSound: sound });
-        if ((saved as unknown) === false) {
-          controller.abort();
-        }
       }
-    } catch (reason) {
+      const saved = await update({ notificationSound: sound });
+      if ((saved as unknown) === false) {
+        controller.abort();
+      }
+    } catch {
       controller.abort();
-      pushToast(reason instanceof Error ? reason.message : String(reason), "error");
+      pushToast(pick("无法更改通知声音，请重试。", "Couldn't change the notification sound. Try again"), "error");
     } finally {
       soundSavingRef.current = false;
       setSoundSaving(false);

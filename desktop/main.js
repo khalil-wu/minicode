@@ -1211,28 +1211,24 @@ function showDesktopNotification(payload, owner) {
     : "MiniCode";
   const body = typeof payload?.body === "string" ? payload.body : "";
 
-  const notification = new Notification({
-    title,
-    body,
-    silent: true,
-    icon: DESKTOP_ICON_PATH,
-  });
-  notification.on("click", () => {
-    const win = owner && !owner.isDestroyed() ? owner : windowManager.getFocusedMainWindow();
-    windowManager.focusMainWindow(win);
-    if (notificationTarget) dispatchDeepLink(notificationTarget, win);
-    if (dotKey && activeDotNotifications.delete(dotKey)) {
-      syncDotBadgeAndBroadcast("cleared", { dotId: dotKey, conversationId: threadId || null });
-    }
-  });
-  // W10DW7-05: OS banners auto-dismiss after ~5s and emit "close" — never clear unread dot badge on banner timeout.
-  notification.on("close", () => {
-    desktopNotifications.delete(notification);
-  });
-
-  notification.show();
-  void notificationSounds.playSound(desktopPreferences.getPreferences().notificationSound, app.getPath("userData"))
-    .catch(error => appendDesktopLog(`[notifications] sound failed: ${error.message}`));
+  const sound = desktopPreferences.getPreferences().notificationSound;
+  const delivery = notificationSounds.prepareNotificationSound(sound, app.getPath("userData"));
+  const createNotification = soundOptions => {
+    const notification = new Notification({ title, body, icon: DESKTOP_ICON_PATH, ...soundOptions });
+    notification.on("click", () => {
+      const win = owner && !owner.isDestroyed() ? owner : windowManager.getFocusedMainWindow();
+      windowManager.focusMainWindow(win);
+      if (notificationTarget) dispatchDeepLink(notificationTarget, win);
+      if (dotKey && activeDotNotifications.delete(dotKey)) {
+        syncDotBadgeAndBroadcast("cleared", { dotId: dotKey, conversationId: threadId || null });
+      }
+    });
+    // W10DW7-05: Banner timeout must not clear the unread dot badge.
+    notification.on("close", () => desktopNotifications.delete(notification));
+    notification.on("failed", () => desktopNotifications.delete(notification));
+    return notification;
+  };
+  let notification = createNotification(delivery.options);
   desktopNotifications.set(notification, {
     kind: payload.kind,
     requestId: payload.requestId,
@@ -1243,20 +1239,50 @@ function showDesktopNotification(payload, owner) {
     dotId: normalizedDotId ?? payload.dotId,
     dotKey,
   });
-  if (payload.kind === "dot" && dotKey) {
-    activeDotNotifications.set(dotKey, {
-      conversationId: threadId || null,
-      taskId: payload.taskId ?? null,
-      dotId: normalizedDotId,
-    });
-    syncDotBadgeAndBroadcast("delivered", {
-      dotId: dotKey,
-      conversationId: threadId || null,
-      title,
-      body,
+  const show = () => {
+    if (!desktopNotifications.has(notification)) return false;
+    const focusSuppressed = typeof windowManager.isSystemFocusSuppressed === "function"
+      && windowManager.isSystemFocusSuppressed();
+    const focused = !focusSuppressed && windowManager.getMainWindows().some(window => window.isFocused());
+    const suppressed = owner?.isDestroyed?.() || !desktopPreferences.shouldNotify(payload.kind, focused)
+      || threadId && desktopPreferences.isThreadMuted?.(threadId)
+      || threadId && typeof petManager !== "undefined" && petManager?.getState?.()?.mutedConversationIds?.includes(threadId)
+      || ["permission", "question", "dot"].includes(payload.kind) && payload.conversationVisible
+        && !focusSuppressed && owner?.isFocused?.();
+    if (suppressed) { desktopNotifications.delete(notification); return false; }
+    try { notification.show(); } catch (error) {
+      desktopNotifications.delete(notification);
+      appendDesktopLog(`[notifications] show failed: ${error.message}`);
+      return false;
+    }
+    // macOS owns Notification.sound. Delivery never shares the preview player.
+    if (process.platform !== "darwin" && sound !== "none") {
+      void notificationSounds.playSound(sound, app.getPath("userData"))
+        .catch(error => appendDesktopLog(`[notifications] sound failed: ${error.message}`));
+    }
+    if (payload.kind === "dot" && dotKey) {
+      activeDotNotifications.set(dotKey, {
+        conversationId: threadId || null,
+        taskId: payload.taskId ?? null,
+        dotId: normalizedDotId,
+      });
+      syncDotBadgeAndBroadcast("delivered", { dotId: dotKey, conversationId: threadId || null, title, body });
+    }
+    return true;
+  };
+  if (delivery.ready) {
+    return delivery.ready.then(show, error => {
+      appendDesktopLog(`[notifications] sound staging failed: ${error.message}`);
+      const receipt = desktopNotifications.get(notification);
+      if (!receipt) return false;
+      desktopNotifications.delete(notification);
+      notification.close?.();
+      notification = createNotification({ silent: sound === "none" });
+      desktopNotifications.set(notification, receipt);
+      return show();
     });
   }
-  return true;
+  return show();
 }
 
 function syncMutedThreadsWithPetManager(manager, prefsApi = typeof desktopPreferences !== "undefined" ? desktopPreferences : null) {

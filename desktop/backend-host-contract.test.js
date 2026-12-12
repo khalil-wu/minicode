@@ -471,6 +471,7 @@ test("W10APP-01: codex-app-pipe enforces 0o600 socket, bearer auth, NDJSON & 4B-
   const focusedWins = [];
   const relayedRequests = [];
   let miniOverlayOpened = 0;
+  let notificationResult = true;
 
   const makeWin = (id, wcId, title) => ({
     id,
@@ -503,7 +504,7 @@ test("W10APP-01: codex-app-pipe enforces 0o600 socket, bearer auth, NDJSON & 4B-
     getFocusedMainWindow: () => win1,
     focusMainWindow: (w) => focusedWins.push(w.id),
     getWindowMenuState: (w) => (w === win1 ? { workspaceRoot: "/repo/main", activeConversationId: "conv-77" } : { workspaceRoot: "/repo/sec" }),
-    showDesktopNotification: (payload) => { notifications.push(payload); return true; },
+    showDesktopNotification: (payload) => { notifications.push(payload); return notificationResult; },
     dispatchDeepLink: (target, w) => { deepLinks.push({ target, winId: w.id }); return true; },
     openMiniOverlay: async () => { miniOverlayOpened += 1; return { open: true }; },
   });
@@ -562,6 +563,15 @@ test("W10APP-01: codex-app-pipe enforces 0o600 socket, bearer auth, NDJSON & 4B-
   });
   assert.equal(notifRes.delivered, true);
   assert.equal(notifications.at(-1).conversationId, "conv-77");
+
+  // A macOS staging wait can resolve to suppression. The real pipe consumer
+  // must await that outcome instead of treating the Promise object as true.
+  notificationResult = Promise.resolve(false);
+  const suppressedNotification = await sendCodexAppPipeRpc({
+    pipePath: info.pipePath, token: info.token, method: "tools/call",
+    params: { name: "show_notification", arguments: { kind: "completion", title: "No longer visible" } },
+  });
+  assert.equal(suppressedNotification.delivered, false);
 
   await sendCodexAppPipeRpc({ pipePath: info.pipePath, token: info.token, method: "tools/call", params: { name: "show_mini_overlay" } });
   assert.equal(miniOverlayOpened, 1);

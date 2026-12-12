@@ -368,6 +368,25 @@ test("every existing changed publisher shares fresh snapshot delivery across an 
   wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
   wav.writeUInt32LE(48000, 24); wav.writeUInt32LE(96000, 28); wav.writeUInt16LE(2, 32);
   wav.writeUInt16LE(16, 34); wav.write("data", 36); wav.writeUInt32LE(2, 40);
+  // Source eOk.importSound returns a selection; ZjnI/RxZZ owns the later save.
+  // Import must not publish or mutate preferences before renderer preview.
+  await t.test("custom import returns durable selection before the shared preference owner saves it", async t => {
+    const ipc = deferredPreferenceIpc(t);
+    const before = fs.readFileSync(ipc.file, "utf8");
+    const sound = await ipc.invoke("preferences:importNotificationSound", { name: "race.wav", wav: [...wav] });
+    assert.equal(sound.name, "race.wav");
+    assert.match(sound.fileName, /^codex-custom-[a-f0-9]{64}\.wav$/);
+    assert.equal(fs.readFileSync(ipc.file, "utf8"), before);
+    assert.equal(ipc.changed().length, 0);
+    assert.equal(ipc.reads.length, 0);
+    assert.deepEqual(fs.readFileSync(path.join(ipc.directory, "notification-sounds", sound.fileName)), wav);
+    const saved = ipc.invoke("preferences:set", { notificationSound: sound });
+    await ipc.whenReads(1);
+    ipc.reads[0].resolve({ enabled: false, locked: true });
+    assert.equal((await saved).notificationSound.name, "race.wav");
+    assert.equal(ipc.changed().length, 1);
+    assert.equal(JSON.parse(fs.readFileSync(ipc.file, "utf8")).notificationSound.name, "race.wav");
+  });
   const petState = { petVisibility: "on-demand", openAvatarOverlayShortcut: "CommandOrControl+Shift+P", mutedConversationIds: ["thread-pet"] };
   const cases = [
     ["quickChat:setHotkey", () => ["CommandOrControl+Shift+Space"], receipt => assert.equal(receipt.registered, true)],
@@ -377,7 +396,6 @@ test("every existing changed publisher shares fresh snapshot delivery across an 
     ["notifications:muteThread", () => ["thread-native"], receipt => assert.equal(receipt.muted, true)],
     ["notifications:unmuteThread", () => ["thread-native"], receipt => assert.equal(receipt.muted, false)],
     ["dictation:migratePreferences", () => [preferences.getDictationPreferences()], receipt => assert.equal(receipt.dictationMigratedPartitions.includes("local"), true)],
-    ["preferences:importNotificationSound", () => [{ name: "race.wav", wav: [...wav] }], receipt => assert.equal(receipt.notificationSound.name, "race.wav")],
     ["preferences:chooseTaskDirectory", () => [], (receipt, ipc) => assert.equal(receipt.taskDirectoryOverride, fs.realpathSync(ipc.directory))],
     ["openPreferredPath", ipc => [ipc.directory, null, { targetId: "minicode", persistPreferredTargetPath: ipc.directory }], receipt => assert.equal(receipt.openInEditor, true)],
   ];

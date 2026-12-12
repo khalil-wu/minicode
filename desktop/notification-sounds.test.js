@@ -42,10 +42,11 @@ function wav(seconds = 1) {
   return [...bytes];
 }
 
-test("custom audio is stored as a real bounded local WAV and survives preference restart", t => {
+test("custom audio is stored as a real bounded local WAV and survives preference restart", async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-sound-test-"));
   t.after(() => fs.rmSync(directory, { recursive: true }));
-  const sound = sounds.importSound({ name: "My audio.wav", wav: wav() }, directory);
+  const sound = await sounds.importSound({ name: "My audio.wav", wav: wav() }, directory);
+  assert.match(sound.fileName, /^codex-custom-[a-f0-9]{64}\.wav$/);
   assert.equal(sounds.isNotificationSound(sound), true);
   assert.deepEqual([...fs.readFileSync(sounds.soundPath(sound, directory))], wav());
   const file = path.join(directory, "preferences.json");
@@ -56,8 +57,15 @@ test("custom audio is stored as a real bounded local WAV and survives preference
   assert.equal(preferences.getPreferences().autoArchiveAfterDays, 14);
   assert.equal(preferences.getPreferences().localHistoryCompression, true);
   assert.throws(() => preferences.setPreferences({ notificationSound: { fileName: "../outside.wav", name: "x" } }), /Unsupported/);
-  assert.throws(() => sounds.importSound({ name: "too-long.wav", wav: wav(30) }, directory), /30/);
-  assert.throws(() => sounds.importSound({ name: "broken.wav", wav: [1, 2, 3] }, directory), /WAV/);
+  await assert.rejects(sounds.importSound({ name: "too-long.wav", wav: wav(30) }, directory), /30/);
+  await assert.rejects(sounds.importSound({ name: "broken.wav", wav: [1, 2, 3] }, directory), /WAV/);
+  assert.deepEqual(fs.readdirSync(path.join(directory, "notification-sounds")), [sound.fileName]);
+  const legacy = { ...sound, fileName: sound.fileName.replace("codex-custom-", "minicode-custom-") };
+  fs.copyFileSync(sounds.soundPath(sound, directory), sounds.soundPath(legacy, directory));
+  preferences.setPreferences({ notificationSound: legacy });
+  preferences.init(file);
+  assert.deepEqual(preferences.getPreferences().notificationSound, legacy);
+  assert.deepEqual([...fs.readFileSync(sounds.soundPath(legacy, directory))], wav());
 });
 
 test("the actual native selected-file producer preserves cancel and enforces the Source file size boundary", async t => {
@@ -68,11 +76,111 @@ test("the actual native selected-file producer preserves cancel and enforces the
   const picked = await sounds.pickSound({ showOpenDialog: async (actualOwner, options) => {
     assert.equal(actualOwner, owner); assert.deepEqual(options.filters[0].extensions, ["mp3", "wav", "flac", "ogg", "oga"]);
     return { canceled: false, filePaths: [file] };
-  } }, owner);
+  } }, owner, { platform: "linux" });
   assert.equal(picked.name, "selected.wav"); assert.deepEqual(picked.bytes, wav());
   assert.equal(await sounds.pickSound({ showOpenDialog: async () => ({ canceled: true }) }, owner), null);
+  assert.equal(await sounds.pickSound({ showOpenDialog: async () => ({ canceled: false, filePaths: [] }) }, owner), null);
+  await assert.rejects(sounds.pickSound({ showOpenDialog: async () => ({ canceled: false, filePaths: [directory] }) }, owner), /音频文件/);
   fs.truncateSync(file, 10 * 1024 * 1024 + 1);
   await assert.rejects(sounds.pickSound({ showOpenDialog: async () => ({ canceled: false, filePaths: [file] }) }, owner), /10 MB/);
+});
+
+test("macOS picker preserves original native bytes and normalizes aif without decoding", async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-native-sound-pick-"));
+  t.after(() => fs.rmSync(directory, { recursive: true }));
+  const file = path.join(directory, "Selected.AIF");
+  fs.writeFileSync(file, "native audio bytes");
+  const selected = await sounds.pickSound({ showOpenDialog: async (_owner, options) => {
+    assert.deepEqual(options.filters[0].extensions, ["mp3", "wav", "flac", "ogg", "oga", "aif", "aiff", "caf"]);
+    return { canceled: false, filePaths: [file] };
+  } }, {}, { platform: "darwin" });
+  assert.equal(selected.nativeExtension, ".aiff");
+  assert.equal(Buffer.from(selected.bytes).toString(), "native audio bytes");
+});
+
+function nativeModule({ platform = "darwin", execFile, spawn } = {}) {
+  const moduleBox = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "notification-sounds.js"), "utf8"), {
+    module: moduleBox, __dirname, Buffer, process: { platform }, require(name) {
+      if (name === "node:child_process") return { execFile, spawn };
+      return require(name);
+    },
+  });
+  return moduleBox.exports;
+}
+
+test("native import validates the temporary original with bounded afinfo and leaves no partial selection on failure", async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-native-sound-import-"));
+  t.after(() => fs.rmSync(directory, { recursive: true }));
+  let duration = "0.5";
+  const source = Buffer.from("native fixture bytes");
+  const native = nativeModule({ execFile(command, args, options, done) {
+    assert.equal(command, "/usr/bin/afinfo");
+    assert.equal(args[0], "-x"); assert.equal(args[1], "-r");
+    assert.match(args[2], /\.codex-import-/);
+    assert.deepEqual(fs.readFileSync(args[2]), source);
+    assert.equal(options.timeout, 5000); assert.equal(options.maxBuffer, 1048576);
+    done(null, `<file_type>'AIFF'</file_type><format_type>lpcm</format_type><duration units="sec">${duration}</duration>`);
+  } });
+  const payload = { name: "Selected.aif", bytes: [...source], nativeExtension: ".aiff" };
+  const sound = await native.importSound(payload, directory);
+  assert.match(sound.fileName, /^codex-custom-[a-f0-9]{64}\.aiff$/);
+  assert.deepEqual(fs.readFileSync(native.soundPath(sound, directory)), source);
+  duration = "30";
+  await assert.rejects(native.importSound({ ...payload, nativeExtension: ".caf" }, directory), /30/);
+  assert.deepEqual(fs.readdirSync(path.join(directory, "notification-sounds")), [sound.fileName]);
+  const failed = nativeModule({ execFile(_command, _args, _options, done) { done(new Error("afinfo failed")); } });
+  await assert.rejects(failed.importSound(payload, directory), /afinfo failed/);
+  assert.deepEqual(fs.readdirSync(path.join(directory, "notification-sounds")), [sound.fileName]);
+  await assert.rejects(sounds.importSound(payload, directory, { platform: "win32" }), /Unsupported/);
+});
+
+test("native preview belongs to its originating webContents and cannot interrupt delivery or another window", async () => {
+  const children = [];
+  const native = nativeModule({ spawn(command, args) {
+    const child = new EventEmitter(); child.killed = false;
+    child.kill = () => { child.killed = true; child.emit("close", null, "SIGTERM"); };
+    children.push({ child, command, args }); return child;
+  } });
+  const first = new EventEmitter(), second = new EventEmitter();
+  const delivery = native.playSound("classic", "fixture-user-data");
+  const a = native.previewSound("Ping", "fixture-user-data", first);
+  const b = native.previewSound("Pop", "fixture-user-data", second);
+  assert.equal(children[1].command, "/usr/bin/afplay");
+  first.emit("destroyed");
+  assert.equal(await a, true);
+  assert.equal(children[1].child.killed, true);
+  assert.equal(children[0].child.killed, false);
+  assert.equal(children[2].child.killed, false);
+  await native.previewSound("none", "fixture-user-data", second);
+  assert.equal(await b, true);
+  children[0].child.emit("close", 0, null);
+  assert.equal(await delivery, true);
+  const wavPreview = await native.previewSound("default", "fixture-user-data", first);
+  assert.deepEqual(Buffer.from(wavPreview.bytes), fs.readFileSync(sounds.soundPath("default", "fixture-user-data")));
+  assert.equal(children.length, 3, "WAV preview returns bytes instead of launching another native player");
+});
+
+test("macOS delivery stages the actual bytes atomically and retries a failed staging name", async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-sound-staging-"));
+  t.after(() => fs.rmSync(directory, { recursive: true }));
+  const sound = await sounds.importSound({ name: "Selected.wav", wav: wav() }, directory);
+  const options = { platform: "darwin", home: path.join(directory, "home"), resourcesPath: "fixture-app" };
+  const delivery = sounds.prepareNotificationSound(sound, directory, options);
+  assert.equal(delivery.options.silent, false);
+  assert.equal(delivery.options.sound, `codex-alert-${sound.fileName}`);
+  await delivery.ready;
+  const target = path.join(options.home, "Library", "Sounds");
+  assert.deepEqual(fs.readdirSync(target), [delivery.options.sound]);
+  assert.deepEqual(fs.readFileSync(path.join(target, delivery.options.sound)), Buffer.from(wav()));
+  assert.equal(sounds.prepareNotificationSound("Ping", directory, options).ready, undefined);
+  assert.equal(sounds.prepareNotificationSound("none", directory, options).options.silent, true);
+  const blockedHome = path.join(directory, "not-a-directory"); fs.writeFileSync(blockedHome, "blocked");
+  const failed = sounds.prepareNotificationSound("classic", directory, { ...options, home: blockedHome });
+  await assert.rejects(failed.ready);
+  const retry = sounds.prepareNotificationSound("classic", directory, options);
+  assert.equal(retry.options.sound, "codex-alert-1-codex-classic.wav");
+  await retry.ready;
 });
 
 test("native sound playback uses the selected asset with hidden PowerShell and none stays silent", async () => {

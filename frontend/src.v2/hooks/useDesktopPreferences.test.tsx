@@ -437,8 +437,8 @@ it("FE-NOTIFICATION-SOUND-PENDING-CONTROL & FE-NOTIFICATION-SOUND-PREVIEW-BLOCKS
   };
 
   let setDeferred!: ReturnType<typeof deferred<DesktopPreferences>>;
-  let pickDeferred!: ReturnType<typeof deferred<{ name: string; bytes: number[] } | null>>;
-  let importDeferred!: ReturnType<typeof deferred<DesktopPreferences>>;
+  let pickDeferred!: ReturnType<typeof deferred<{ name: string; bytes: number[]; nativeExtension?: ".aiff" } | null>>;
+  let importDeferred!: ReturnType<typeof deferred<DesktopPreferences["notificationSound"]>>;
   const previewCalls: Array<{ sound: DesktopPreferences["notificationSound"]; d: ReturnType<typeof deferred<boolean>> }> = [];
 
   const setSpy = vi.fn(() => {
@@ -446,11 +446,11 @@ it("FE-NOTIFICATION-SOUND-PENDING-CONTROL & FE-NOTIFICATION-SOUND-PREVIEW-BLOCKS
     return setDeferred.promise;
   });
   const pickSpy = vi.fn(() => {
-    pickDeferred = deferred<{ name: string; bytes: number[] } | null>();
+    pickDeferred = deferred<{ name: string; bytes: number[]; nativeExtension?: ".aiff" } | null>();
     return pickDeferred.promise;
   });
   const importSpy = vi.fn(() => {
-    importDeferred = deferred<DesktopPreferences>();
+    importDeferred = deferred<DesktopPreferences["notificationSound"]>();
     return importDeferred.promise;
   });
   const previewSpy = vi.fn((sound: DesktopPreferences["notificationSound"]) => {
@@ -503,7 +503,8 @@ it("FE-NOTIFICATION-SOUND-PENDING-CONTROL & FE-NOTIFICATION-SOUND-PREVIEW-BLOCKS
   expect(soundBtn().textContent).toBe("经典");
   expect(soundBtn().querySelector("[data-loading-indicator]")).toBeNull();
 
-  // 2. Custom pick/decode/import stays pending with spinner until import completes, then unlocks BEFORE preview resolves!
+  // 2. Native custom import previews its selected file, then the shared save owner
+  // keeps the spinner locked until persistence commits (not until playback ends).
   fireEvent.click(soundBtn());
   fireEvent.click(screen.getByRole("option", { name: "选择自定义声音…" }));
   expect(soundBtn().disabled).toBe(true);
@@ -512,20 +513,24 @@ it("FE-NOTIFICATION-SOUND-PENDING-CONTROL & FE-NOTIFICATION-SOUND-PREVIEW-BLOCKS
   expect(previewCalls.at(-1)?.sound).toBe("none");
 
   await act(async () => {
-    pickDeferred.resolve({ name: "audit-silence.wav", bytes: [1, 2, 3, 4] });
+    pickDeferred.resolve({ name: "audit-silence.aiff", bytes: [1, 2, 3, 4], nativeExtension: ".aiff" });
   });
   await waitFor(() => expect(importSpy).toHaveBeenCalledOnce());
   expect(soundBtn().disabled).toBe(true);
   expect(soundBtn().querySelector("[data-loading-indicator] svg")).toBeTruthy();
 
-  const customSound = { fileName: "minicode-custom-0000000000000000000000000000000000000000000000000000000000000001.wav", name: "audit-silence.wav" };
+  const customSound = { fileName: "codex-custom-0000000000000000000000000000000000000000000000000000000000000001.aiff", name: "audit-silence.aiff" };
   await act(async () => {
-    const saved = { ...current, notificationSound: customSound };
-    emit(saved);
-    importDeferred.resolve(saved);
+    importDeferred.resolve(customSound);
+  });
+  expect(soundBtn().disabled).toBe(true);
+  expect(setSpy).toHaveBeenLastCalledWith({ notificationSound: customSound });
+  await act(async () => {
+    emit({ ...current, notificationSound: customSound });
+    setDeferred.resolve(current);
   });
   // Unlocked immediately once saved, even though customSound preview is still pending!
-  expect(soundBtn().textContent).toBe("audit-silence.wav");
+  expect(soundBtn().textContent).toBe("audit-silence.aiff");
   expect(soundBtn().disabled).toBe(false);
   expect(soundBtn().querySelector("[data-loading-indicator]")).toBeNull();
   const customPreview = previewCalls.at(-1)!;

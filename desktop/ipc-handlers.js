@@ -1593,16 +1593,13 @@ function registerIpcHandlers() {
     return systemSettings.getOpenSourceLicenses(app);
   }));
   ipcMain.handle("minicode:preferences:pickNotificationSound", withMainSender("minicode:preferences:pickNotificationSound", event => notificationSounds.pickSound(dialog, getWin(event))));
-  ipcMain.handle("minicode:preferences:previewNotificationSound", withMainSender("minicode:preferences:previewNotificationSound", (_event, sound) => {
+  ipcMain.handle("minicode:preferences:previewNotificationSound", withMainSender("minicode:preferences:previewNotificationSound", (event, sound) => {
     if (!notificationSounds.isNotificationSound(sound)) throw new TypeError("Unsupported notification sound.");
-    return notificationSounds.playSound(sound, app.getPath("userData"), { restart: true });
+    return notificationSounds.previewSound(sound, app.getPath("userData"), event.sender);
   }));
-  ipcMain.handle("minicode:preferences:importNotificationSound", withMainSender("minicode:preferences:importNotificationSound", async (_event, payload) => {
-    const sound = notificationSounds.importSound(payload, app.getPath("userData"));
-    ctx.desktopPreferences.setPreferences({ notificationSound: sound });
-    invalidatePreferenceReads();
-    return publishPreferences();
-  }));
+  ipcMain.handle("minicode:preferences:importNotificationSound", withMainSender("minicode:preferences:importNotificationSound", (_event, payload) => (
+    notificationSounds.importSound(payload, app.getPath("userData"))
+  )));
   ipcMain.handle("minicode:preferences:set", withMainSender("minicode:preferences:set", async (_event, patch) => {
     const previousPrefs = ctx.desktopPreferences.getPreferences();
     let effectivePatch = patch && typeof patch === "object" ? { ...patch } : {};

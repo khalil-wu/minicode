@@ -1,5 +1,7 @@
-/** Decode user-selected audio into a 48 kHz PCM WAV (mono or stereo, under 30 s). */
-export const notificationSoundWav = async (bytes: number[]): Promise<number[]> => {
+// Source: Codex build 38863, registered FA6V.J/$; see
+// desktop/NOTICE.source-notification-audio-import. Keep decode and preview in
+// the renderer so preview starts before the native importer writes the file.
+export const decodeNotificationSound = async (bytes: number[]): Promise<{ audio: AudioBuffer; wav: number[] }> => {
   const context = new OfflineAudioContext(2, 1, 48000);
   const audio = await context.decodeAudioData(new Uint8Array(bytes).buffer);
   if (![1, 2].includes(audio.numberOfChannels) || audio.length === 0 || audio.duration >= 30) {
@@ -22,5 +24,49 @@ export const notificationSoundWav = async (bytes: number[]): Promise<number[]> =
       view.setInt16(44 + index * frameBytes + channel * 2, sample * (sample < 0 ? 32768 : 32767), true);
     }
   }
-  return [...new Uint8Array(result)];
+  return { audio, wav: [...new Uint8Array(result)] };
+};
+
+export const previewNotificationAudio = async (bytes: number[], signal: AbortSignal, decoded?: AudioBuffer): Promise<boolean> => {
+  if (signal.aborted) return true;
+  let context: AudioContext | undefined;
+  let source: AudioBufferSourceNode | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let started = false;
+  let finished = false;
+  let resolve!: (played: boolean) => void;
+  const result = new Promise<boolean>(done => { resolve = done; });
+  const finish = (event?: Event) => {
+    if (finished) return;
+    if (event?.type === "ended" && context) {
+      timer = setTimeout(finish, Math.ceil((context.baseLatency + context.outputLatency) * 1000));
+      return;
+    }
+    finished = true;
+    clearTimeout(timer);
+    signal.removeEventListener("abort", finish);
+    source?.removeEventListener("ended", finish);
+    if (started) source?.stop();
+    source?.disconnect();
+    void context?.close().catch(() => {});
+    resolve(started || signal.aborted);
+  };
+  try {
+    context = new AudioContext();
+    signal.addEventListener("abort", finish, { once: true });
+    const [audio] = await Promise.all([
+      decoded?.sampleRate === context.sampleRate ? decoded : context.decodeAudioData(new Uint8Array(bytes).buffer),
+      context.resume(),
+    ]);
+    if (signal.aborted) return true;
+    source = context.createBufferSource();
+    source.buffer = audio;
+    source.connect(context.destination);
+    source.addEventListener("ended", finish, { once: true });
+    source.start();
+    started = true;
+  } catch {
+    finish();
+  }
+  return result;
 };

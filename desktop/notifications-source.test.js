@@ -16,7 +16,7 @@ const windowStates = vm.runInNewContext(
   "({ getWindowState, publishWindowState });", { process }
 );
 
-function service({ focused = true, otherFocused = false, settings = {} } = {}) {
+function service({ focused = true, otherFocused = false, settings = {}, platform = "linux", prepareSound } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-notifications-"));
   preferences.init(path.join(root, "preferences.json"), settings);
   const shown = [];
@@ -34,7 +34,10 @@ function service({ focused = true, otherFocused = false, settings = {} } = {}) {
   const end = source.indexOf("\n// ---------------------------------------------------------------------------", start);
   const body = source.slice(start, end);
   const context = vm.createContext({ Notification, desktopPreferences: preferences, DESKTOP_ICON_PATH: "fixture-icon",
-    notificationSounds: { playSound: (sound) => { sounds.push(sound); return Promise.resolve(true); } },
+    notificationSounds: {
+      prepareNotificationSound: prepareSound ?? ((sound, userData) => require("./notification-sounds").prepareNotificationSound(sound, userData, { platform })),
+      playSound: (sound) => { sounds.push(sound); return Promise.resolve(true); },
+    }, process: { platform },
     app: { getPath: () => root }, appendDesktopLog: () => {},
     windowManager: { getMainWindows: () => [owner, { isFocused: () => otherFocused }], getFocusedMainWindow: () => owner, focusMainWindow: () => {} },
     normalizeDeepLinkTarget: target => target, dispatchDeepLink: target => navigation.push(target) });
@@ -134,8 +137,59 @@ test("the persisted sound choice reaches the producer without an additional syst
     assert.deepEqual(fixture.sounds, ["classic"]);
     preferences.setPreferences({ notificationSound: "none" });
     fixture.api.showDesktopNotification(request("permission", "conversation-A", "request-2"), fixture.owner);
-    assert.deepEqual(fixture.sounds, ["classic", "none"]);
+    assert.deepEqual(fixture.sounds, ["classic"], "none has no external playback consumer");
   } finally { fixture.close(); }
+});
+
+test("macOS delivery uses the native sound payload after staging and never launches the preview player", async () => {
+  let staged;
+  const ready = new Promise(resolve => { staged = resolve; });
+  const fixture = service({ focused: false, platform: "darwin", prepareSound: () => ({ options: { silent: false, sound: "codex-alert-actual.wav" }, ready }) });
+  try {
+    const delivered = fixture.api.showDesktopNotification(request(), fixture.owner);
+    assert.equal(fixture.shown.length, 0);
+    assert.equal(fixture.api.showDesktopNotification(request(), fixture.owner), false, "the pending stage already owns its deduplication receipt");
+    staged(); await ready; await Promise.resolve();
+    assert.equal(await delivered, true);
+    assert.equal(fixture.shown.length, 1);
+    assert.equal(fixture.shown[0].payload.sound, "codex-alert-actual.wav");
+    assert.equal(fixture.shown[0].payload.silent, false);
+    assert.deepEqual(fixture.sounds, []);
+  } finally { fixture.close(); }
+});
+
+test("staging failure falls back to native notification without a sound and preserves dismissal identity", async () => {
+  let fail;
+  const ready = new Promise((_resolve, reject) => { fail = reject; });
+  const fixture = service({ focused: false, platform: "darwin", prepareSound: () => ({ options: { silent: false, sound: "broken.wav" }, ready }) });
+  try {
+    const delivered = fixture.api.showDesktopNotification(request(), fixture.owner);
+    fail(new Error("staging failed")); await ready.catch(() => {}); await Promise.resolve();
+    assert.equal(await delivered, true);
+    assert.equal(fixture.shown.length, 1);
+    assert.equal(fixture.shown[0].payload.sound, undefined);
+    assert.equal(fixture.shown[0].payload.silent, false);
+    assert.deepEqual(fixture.sounds, []);
+    assert.equal(fixture.api.hideDesktopNotifications({ conversationId: "conversation-A", requestId: "request-1" }, fixture.owner), 1);
+  } finally { fixture.close(); }
+});
+
+test("staged notifications recheck dismissal and current preference suppression before showing", async () => {
+  for (const action of ["hide", "disable", "destroy"]) {
+    let staged;
+    const ready = new Promise(resolve => { staged = resolve; });
+    const fixture = service({ focused: false, platform: "darwin", prepareSound: () => ({ options: { silent: false, sound: "pending.wav" }, ready }) });
+    try {
+      const delivered = fixture.api.showDesktopNotification(request(), fixture.owner);
+      if (action === "hide") fixture.api.hideDesktopNotifications({ requestId: "request-1" }, fixture.owner);
+      if (action === "disable") preferences.setPreferences({ permissionNotifications: false });
+      if (action === "destroy") fixture.owner.isDestroyed = () => true;
+      staged(); await ready; await Promise.resolve();
+      assert.equal(await delivered, false);
+      assert.equal(fixture.shown.length, 0, action);
+      assert.deepEqual(fixture.sounds, []);
+    } finally { fixture.close(); }
+  }
 });
 
 test("notification hide IPC uses its actual main-frame owner and the declared capability", () => {
@@ -233,7 +287,7 @@ test("W9FDR-16 & W10UX-11: kind=dot respects dotNotifications + syncs dock badge
     Notification: FakeNotification,
     desktopPreferences: preferences,
     DESKTOP_ICON_PATH: "fixture-icon",
-    notificationSounds: { playSound: () => Promise.resolve(true) },
+    notificationSounds: { prepareNotificationSound: () => ({ options: { silent: false } }), playSound: () => Promise.resolve(true) },
     app: { getPath: () => root, dock: { setBadge: (value) => badges.push(value) } },
     process: { platform: "darwin" },
     appendDesktopLog: () => {},
@@ -367,7 +421,7 @@ test("W10DW7-05 & W10DW7-06: dot notifications stop flashFrame on clear/focus, p
     Notification: FakeNotification,
     desktopPreferences: preferences,
     DESKTOP_ICON_PATH: "fixture-icon",
-    notificationSounds: { playSound: () => Promise.resolve(true) },
+    notificationSounds: { prepareNotificationSound: () => ({ options: { silent: false } }), playSound: () => Promise.resolve(true) },
     app: { getPath: () => root, dock: { setBadge: (value) => badges.push(value) } },
     process: { platform: "darwin" },
     appendDesktopLog: () => {},

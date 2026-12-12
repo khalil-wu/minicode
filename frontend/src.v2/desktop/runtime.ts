@@ -1734,9 +1734,9 @@ export interface MiniCodeDesktop {
     getStartupStatus(): Promise<boolean | null>;
     openStartupSettings(): Promise<void>;
     getOpenSourceLicenses(options?: { offset?: number; limit?: number; full?: boolean }): Promise<string | OpenSourceLicensesPage>;
-    pickNotificationSound(): Promise<{ name: string; bytes: number[] } | null>;
-    importNotificationSound(payload: { name: string; wav: number[] }): Promise<DesktopPreferences>;
-    previewNotificationSound(sound: NotificationSound): Promise<void>;
+    pickNotificationSound(): Promise<{ name: string; bytes: number[]; nativeExtension?: ".aiff" | ".caf" } | null>;
+    importNotificationSound(payload: { name: string; wav: number[] } | { name: string; bytes: number[]; nativeExtension: ".aiff" | ".caf" }): Promise<NotificationSound>;
+    previewNotificationSound(sound: NotificationSound): Promise<boolean | { bytes: number[] }>;
     chooseTaskDirectory(): Promise<DesktopPreferences | null>;
     get(): Promise<DesktopPreferences>;
     initializeSidebarWidth(legacyWidth?: number): { width: number; error?: string };
@@ -1789,7 +1789,7 @@ export interface MiniCodeDesktop {
     turnId?: string;
     messageId?: string;
     taskId?: string;
-  }): Promise<void>;
+  }): Promise<boolean>;
   hideNotifications(selector: { conversationId: string; requestId?: string; onlyIfFocused?: boolean; turnId?: string; messageId?: string; taskId?: string }): Promise<number>;
   getNotificationPermissionStatus?: () => Promise<"enabled" | "disabled" | "not-determined" | null>;
   openNotificationSettings?: () => Promise<boolean>;

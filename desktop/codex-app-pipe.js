@@ -260,7 +260,7 @@ function createCodexAppPipe({
         const title = typeof args.title === "string" && args.title.trim() ? args.title.trim().slice(0, 200) : "MiniCode";
         const body = typeof args.body === "string" ? args.body.slice(0, 1000) : "";
         const target = resolveTargetWindow(args);
-        const delivered = Boolean(showDesktopNotification({
+        const delivered = Boolean(await showDesktopNotification({
           kind,
           title,
           body,

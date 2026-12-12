@@ -1,0 +1,26 @@
+Notification custom import, preview and macOS delivery
+
+Reference: installed Codex desktop build 38863 (ChatGPT.app 26.1209.22210),
+app.asar SHA256 d9cce2f25be340d2b94b706269325e7d1ac7e7efa5fac8d16386a3514739081d.
+The original source and its declarations remain unchanged. Exact registered
+source spans and hashes are preserved locally under
+output/continuation-20261212/ui-notifications-source-chain-01/:
+- eOk.importSound [3421856,3424003): native validation and atomic import.
+- eOk.previewSound [3421209,3421553): origin-owned native player/WAV callback.
+- mH [791510,802107): macOS Notification.sound staging and fallback.
+- FA6V [7912141,7913435) in 448563.6989a96064.js: renderer decode/preview.
+- ZjnI [3932,26725) in 550137.ac38e0ef1b.js: preview before preference write.
+
+MiniCode adapts these existing producers/consumers to its trusted preload IPC
+and existing shared preference owner. New custom imports use the original
+codex-custom SHA256 naming; old minicode-custom WAV selections stay readable.
+Import does not itself publish a preference mutation. Preview uses renderer
+Web Audio for WAV, an originating-webContents player for native formats, and
+does not share the delivered-notification player.
+
+MiniCode's package appId is com.minicode.desktop and currently declares no
+notification application-group entitlement. Custom files retain MiniCode's
+app-owned userData/notification-sounds directory; this code must never write
+the Codex application's group container. Group-container ownership parity,
+native interactions, OS playback, paired screenshots and pixel parity remain
+unaccepted. This notice makes no change to the reference source licensing.

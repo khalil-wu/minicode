@@ -245,7 +245,7 @@ it("canceling the native custom sound picker retains the saved sound", async () 
   await vi.waitFor(() => expect(native.pickNotificationSound).toHaveBeenCalledOnce());
   expect(native.importNotificationSound).not.toHaveBeenCalled();
   expect(native.update).not.toHaveBeenCalled();
-  expect(native.previewNotificationSound).not.toHaveBeenCalled();
+  expect(native.previewNotificationSound).toHaveBeenCalledExactlyOnceWith("none");
 });
 
 it("uses the real Startup Apps and license detail consumers without changing unrelated preferences", async () => {
