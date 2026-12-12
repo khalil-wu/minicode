@@ -1053,14 +1053,20 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
   function resize(win, bounds) {
     const normalized = normalizeBounds(bounds);
     const owner = owners.get(win);
-    if (!owner || owner.disposed || !owner.intent) return;
+    if (!owner || owner.disposed || !owner.intent) {
+      if (bounds.occlusion) reportOcclusionCapture({ outcome: "inactive-owner" });
+      return;
+    }
     const record = owner.intent.record;
     if (bounds.occlusion && (!bounds.presentation || bounds.presentation.id !== bounds.occlusion.presentationId
       || bounds.presentation.epoch !== bounds.occlusion.epoch)) throw new TypeError("Invalid Code occlusion presentation.");
     if (bounds.presentation) {
       const { id, epoch } = bounds.presentation;
       if (typeof id !== "string" || !Number.isSafeInteger(epoch) || epoch < 0) throw new TypeError("Invalid Code geometry presentation.");
-      if (record?.presentationId !== id || owner.intent.chromeEpoch !== id || epoch < record.resizeEpoch) return;
+      if (record?.presentationId !== id || owner.intent.chromeEpoch !== id || epoch < record.resizeEpoch) {
+        if (bounds.occlusion) reportOcclusionCapture({ outcome: "stale-geometry", epoch, currentEpoch: record?.resizeEpoch });
+        return;
+      }
       record.resizeEpoch = epoch;
     }
     if (bounds.occlusion) return captureOcclusion(owner, record, normalized, bounds.occlusion);
@@ -1073,6 +1079,11 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     record?.occlusionCapture?.cancel();
   }
 
+  function reportOcclusionCapture(details) {
+    try { log(`Code occlusion capture ${JSON.stringify(details)}`); }
+    catch { /* diagnostics must not change capture or owner lifetime */ }
+  }
+
   function captureOcclusion(owner, record, bounds, request) {
     if (!request || typeof request.presentationId !== "string" || typeof request.occlusionId !== "string"
       || !request.occlusionId || request.occlusionId.length > 128 || typeof request.workspaceRoot !== "string"
@@ -1081,41 +1092,50 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       throw new TypeError("Invalid Code occlusion owner.");
     }
     const intent = owner.intent, contents = record?.contents;
+    const startedAt = Date.now();
+    const reportCapture = outcome => reportOcclusionCapture({ outcome, elapsedMs: Math.max(0, Date.now() - startedAt),
+      serverPid: request.serverPid, presentationId: request.presentationId, occlusionId: request.occlusionId,
+      epoch: request.epoch, currentEpoch: record?.resizeEpoch });
     const current = () => !owner.disposed && owner.intent === intent && intent.record === record
       && record.status === "ready" && record.contents === contents && !contents.isDestroyed()
       && record.presentationId === request.presentationId && record.workspaceRoot === request.workspaceRoot
       && record.resizeEpoch === request.epoch
       && record.child?.pid === request.serverPid;
-    if (!record || !current()) return Promise.resolve(null);
+    if (!record || !current()) { reportCapture("owner-mismatch"); return Promise.resolve(null); }
     intent.bounds = bounds;
     const previous = record.occlusionCapture;
     if (previous?.id === request.occlusionId) return previous.promise;
     cancelOcclusionCapture(record);
-    if (!record.visible) return Promise.resolve(null);
+    if (!record.visible) { reportCapture("source-hidden"); return Promise.resolve(null); }
     // Reuse BrowserPanel's compositor snapshot-before-hide contract. This is
     // only an inert image of this exact original view; no second editor exists.
     let settle, cancel;
     const pending = { id: request.occlusionId, promise: null, cancel: () => cancel() };
     pending.promise = new Promise(resolve => {
       let finished = false, timer;
-      const complete = (image, cancelled = false) => {
+      const complete = (image, cancelled = false, reason = "no-image") => {
         if (finished) return;
         finished = true;
         clearTimeout(timer);
         if (record.occlusionCapture === pending) record.occlusionCapture = null;
-        if (cancelled || !current()) { resolve(null); return; }
+        if (cancelled || !current()) { reportCapture(cancelled ? "cancelled" : "owner-changed"); resolve(null); return; }
         present(owner, record, bounds);
         let dataUrl;
-        try { if (image && !image.isEmpty()) dataUrl = image.toDataURL(); } catch { /* no stale or partial image */ }
+        let outcome = reason;
+        try {
+          if (image && !image.isEmpty()) { dataUrl = image.toDataURL(); outcome = dataUrl ? "captured" : "empty-data-url"; }
+          else if (image) outcome = "empty-image";
+        } catch { outcome = "serialization-failed"; /* no stale or partial image */ }
+        reportCapture(outcome);
         resolve({ ...publicState(record), ...(dataUrl ? { occlusionSnapshot: { ...request, dataUrl } } : {}) });
       };
       settle = complete;
       cancel = () => complete(null, true);
-      timer = setTimeout(() => complete(null), 250);
+      timer = setTimeout(() => complete(null, false, "timeout"), 250);
     });
     record.occlusionCapture = pending;
-    try { Promise.resolve(contents.capturePage()).then(image => settle(image), () => settle(null)); }
-    catch { settle(null); }
+    try { Promise.resolve(contents.capturePage()).then(image => settle(image), () => settle(null, false, "rejected")); }
+    catch { settle(null, false, "threw"); }
     return pending.promise;
   }
 
