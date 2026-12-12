@@ -159,6 +159,80 @@ def test_requirements_are_public_options_and_cannot_be_bypassed_by_unset(catalog
     assert catalog.user.read_bytes() == original
 
 
+@pytest.mark.parametrize("allowed", [None, [], ["cached"], ["indexed"], ["live"]])
+def test_real_config_api_can_persist_disabled_search_without_relaxing_other_modes(catalog, allowed):
+    if allowed is not None:
+        catalog.requirements.write_text(f"allowed_web_search_modes = {json.dumps(allowed)}\n", encoding="utf-8")
+    requirement_bytes = catalog.requirements.read_bytes() if catalog.requirements.exists() else None
+    before = read(catalog)
+    assert before["requirements"].get("allowed_web_search_modes") == allowed
+    response = save(catalog, before, web_search="disabled")
+    assert response.status_code == 200, response.text
+    assert response.json()["write"]["status"] == "applied"
+    after = read(catalog)
+    assert after["effective"]["web_search"] == "disabled"
+    assert after["requirements"].get("allowed_web_search_modes") == allowed
+    persisted = json.loads(catalog.user.read_text())
+    assert persisted["web_search"] == "disabled"
+    assert persisted["llm"]["custom"]["api_key"] == "private-user-key"
+    original = catalog.user.read_bytes()
+    if allowed is not None:
+        for mode in ("cached", "indexed", "live"):
+            if mode not in allowed:
+                rejected = save(catalog, after, web_search=mode)
+                assert rejected.status_code == 409, rejected.text
+                assert catalog.user.read_bytes() == original
+    assert save(catalog, after, web_search="invalid-mode").status_code == 422
+    assert catalog.user.read_bytes() == original
+    assert (catalog.requirements.read_bytes() if catalog.requirements.exists() else None) == requirement_bytes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowed", [None, [], ["cached"], ["indexed"], ["live"]])
+@pytest.mark.parametrize("operation", ["value", "batch"])
+async def test_actual_app_server_config_writes_keep_disabled_and_reject_other_restricted_modes(catalog, allowed, operation):
+    from backend.app_server.protocol import JsonRpcError
+    from backend.app_server.service import AppServerService
+    from backend.conversations.repository import ConversationRepository
+
+    if allowed is not None:
+        catalog.requirements.write_text(f"allowed_web_search_modes = {json.dumps(allowed)}\n", encoding="utf-8")
+    requirement_bytes = catalog.requirements.read_bytes() if catalog.requirements.exists() else None
+    catalog.monkeypatch.setattr("backend.hooks.runtime.run_config_change_hook", catalog.hook)
+    app_server = AppServerService(repository=ConversationRepository(base_dir=catalog.home / "rpc-repository"),
+        default_workspace=catalog.workspace)
+    session = SimpleNamespace(notify=AsyncMock())
+    before = await app_server.handle_config_read({"includeLayers": True}, session)
+    user = next(layer for layer in before["layers"] if layer["name"]["type"] == "user")
+
+    async def write(mode, version):
+        edit = {"keyPath": "web_search", "value": mode, "mergeStrategy": "upsert"}
+        params = {"filePath": str(catalog.user), "expectedVersion": version, "reloadUserConfig": False}
+        if operation == "value":
+            return await app_server.handle_config_value_write({**params, **edit}, session)
+        return await app_server.handle_config_batch_write({**params, "edits": [edit]}, session)
+
+    saved = await write("disabled", user["version"])
+    assert saved["status"] == "ok"
+    assert saved["filePath"] == str(catalog.user)
+    persisted = json.loads(catalog.user.read_text())
+    assert persisted["web_search"] == "disabled"
+    assert persisted["llm"]["custom"]["api_key"] == "private-user-key"
+    assert (await app_server.handle_config_read({}, session))["config"]["web_search"] == "disabled"
+    assert read(catalog)["effective"]["web_search"] == "disabled"
+    original = catalog.user.read_bytes()
+    with pytest.raises(JsonRpcError, match="version mismatch"):
+        await write("disabled", user["version"])
+    if allowed is not None:
+        for mode in ("cached", "indexed", "live"):
+            if mode not in allowed:
+                with pytest.raises(JsonRpcError, match="web_search"):
+                    await write(mode, saved["version"])
+                assert catalog.user.read_bytes() == original
+    assert catalog.user.read_bytes() == original
+    assert (catalog.requirements.read_bytes() if catalog.requirements.exists() else None) == requirement_bytes
+
+
 def test_atomic_write_failure_is_an_error_and_keeps_the_original_user_file(catalog):
     before = read(catalog)
     original = catalog.user.read_bytes()

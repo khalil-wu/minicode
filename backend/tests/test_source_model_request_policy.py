@@ -10,13 +10,26 @@ from backend.agent.model_execution import ModelExecutionSnapshot
 from backend.agent.run_context import RunContext
 from backend.config import AppConfig, LLMSettings
 from backend.config_layers import ConfigLayer, ConfigLayerSource, ConfigLayerStack
+from backend.config_requirements import ConfigRequirements
 from backend.feature_flags import FeatureFlags
 from backend.llm.base import LLMMessage
-from backend.llm.model_request_policy import ModelRequestPolicy, resolve_model_request_policy
+from backend.llm.model_request_policy import ModelRequestPolicy, resolve_model_request_policy, resolve_web_search_mode
 from backend.llm.openai_adapter import OpenAIAdapter
 from backend.llm.provider_contracts import ModelDefinition
 from backend.services import llm_adapter_factory
 from backend.tools.subagent_support import _resolve_subagent_llm
+
+
+@pytest.mark.parametrize("allowed", [None, [], ["cached"], ["indexed"], ["live"]])
+@pytest.mark.parametrize("permission_mode", ["confirm", "bypass"])
+def test_disabled_search_is_not_upgraded_by_managed_modes_or_permissions(allowed, permission_mode):
+    raw = {} if allowed is None else {"allowed_web_search_modes": list(allowed)}
+    stack = ConfigLayerStack((ConfigLayer(ConfigLayerSource("user", file="search.json"), {"web_search": "disabled"}),),
+        requirements=ConfigRequirements(raw=raw))
+    config = AppConfig(llm=LLMSettings(api_key="test"), feature_flags=FeatureFlags({}), config_layer_stack=stack)
+    assert resolve_web_search_mode(config, permission_mode=permission_mode) == "disabled"
+    assert stack.requirements.raw == ({} if allowed is None else {"allowed_web_search_modes": allowed})
+    assert stack.effective_config()["web_search"] == "disabled"
 
 
 def config_for_role(tmp_path, *, root_tier=None, wire="responses"):

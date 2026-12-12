@@ -390,6 +390,8 @@ def _validate_requirements(stack: ConfigLayerStack, updates: dict[str, Any]) -> 
     if updates.get("approval_policy") is not None:
         stack.requirements.ensure_approval_policy(updates["approval_policy"])
     for key, restriction in (("sandbox_mode", "allowed_sandbox_modes"), ("web_search", "allowed_web_search_modes")):
+        if key == "web_search" and updates.get(key) == "disabled":
+            continue
         allowed = stack.requirements.value_for(restriction)
         if updates.get(key) is not None and allowed is not None and updates[key] not in allowed:
             raise ValueError(f"{key} is restricted by administrator policy.")

@@ -117,7 +117,7 @@ def resolve_web_search_mode(config: Any, *, permission_mode: str = "") -> str:
     allowed = config.config_layer_stack.requirements.value_for("allowed_web_search_modes") if config.config_layer_stack is not None else None
     candidates = (["live", "cached", "disabled"] if permission_mode == "bypass" and preferred not in {"disabled", "indexed"}
         else [preferred, "cached", "live", "disabled"])
-    return next((mode for mode in candidates if allowed is None or mode in allowed), "disabled")
+    return next((mode for mode in candidates if allowed is None or mode == "disabled" or mode in allowed), "disabled")
 
 
 @dataclass(frozen=True)

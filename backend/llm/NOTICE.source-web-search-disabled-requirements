@@ -1,0 +1,36 @@
+Source provenance for Disabled web search under managed requirements
+
+OpenAI Codex, commit 37103d7f01e82162472c6fba7b4088d5a1303321.
+OpenAI Codex, Copyright 2025 OpenAI. Apache License 2.0.
+Included license: ../agent/guardian/resources/LICENSE.
+
+codex-rs/config/src/config_requirements.rs, lines 2423-2465, inserts
+WebSearchModeRequirement::Disabled into the accepted set even when the raw
+allowed_web_search_modes list is empty or contains only another mode.
+Original tests at lines 4723-4754 and 4815-4841 cover cached-only and empty
+requirements. The raw requirements payload is not rewritten.
+
+codex-rs/core/src/config/mod.rs, resolve_web_search_mode_for_turn, lines
+3266-3310, preserves a preferred Disabled value in regular and unrestricted
+permission profiles. core/src/tools/hosted_spec.rs, lines 14-20, omits the
+hosted web_search tool for Disabled. core/src/tools/spec_plan.rs, lines
+1706-1714, omits the standalone web::run executor for Disabled.
+
+Installed UI source: /Applications/ChatGPT.app/Contents/Resources/webview.asar,
+version 26.1209.22210, build 38863, inspected 2026-12-12.
+Archive SHA256: 7d65c5d3d189393254df673d14af62e6b25a3220845e8f8ca89108408ccaacd1.
+webview/assets/async/905476.aa0f9ac484.js, xASy.ov, bytes [124855,126928),
+delegates web-search choices to mdqK.b6.
+webview/assets/async/448563.6989a96064.js, mdqK, bytes [2169141,2172231),
+exports b6=m, whose requirements filter always includes Disabled.
+This source uses a separate Indexed app-server version gate; that gate is
+outside this change.
+
+MiniCode adapts only that accepted Disabled semantics in the existing Config
+menu, HTTP config service, AppServer write handler and runtime mode resolver.
+Existing field validation, managed locks, host/file ownership, version checks,
+hooks and other allowed modes remain with their current production owners.
+The source factories, fixed git objects, consumer chain and validation receipts
+are under output/continuation-20261212/ui-config-source-chain-01/.
+These source and regression receipts do not establish paired native UI or
+pixel parity.

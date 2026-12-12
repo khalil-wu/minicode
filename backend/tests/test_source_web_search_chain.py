@@ -18,6 +18,7 @@ from backend.agent.tool_schema_derivation import effective_toolset_policy
 from backend.artifact.store import ArtifactStore
 from backend.config import AppConfig, LLMSettings
 from backend.config_layers import ConfigLayer, ConfigLayerSource, ConfigLayerStack
+from backend.config_requirements import ConfigRequirements
 from backend.feature_flags import FeatureFlags
 from backend.llm.base import LLMMessage, ToolCallEvent
 from backend.llm.openai_adapter import OpenAIAdapter
@@ -45,10 +46,40 @@ def config_and_model(*, standalone=False, lite=False, mode="cached", provider="o
     return config, model
 
 
-def make_policy(registry, config, model, mode="direct"):
+def make_policy(registry, config, model, mode="direct", *, permission_mode="confirm"):
     return effective_toolset_policy(base_policy=ToolsetPolicy.default(), tool_registry=registry,
-        disabled_tools=set(), requires_explicit_workspace=False, workspace_root=None, permission_mode="confirm",
+        disabled_tools=set(), requires_explicit_workspace=False, workspace_root=None, permission_mode=permission_mode,
         config_snapshot=config, model_name=model.id, model_info=model, tool_mode=mode)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowed", [None, [], ["cached"], ["indexed"], ["live"]])
+@pytest.mark.parametrize("permission_mode", ["confirm", "bypass"])
+@pytest.mark.parametrize("standalone", [False, True])
+async def test_disabled_managed_search_is_omitted_from_actual_tools_and_responses_payload(tmp_path, allowed, permission_mode, standalone):
+    config, model = config_and_model(mode="disabled", standalone=standalone)
+    requirements = ConfigRequirements(raw={} if allowed is None else {"allowed_web_search_modes": list(allowed)})
+    config = replace(config, config_layer_stack=replace(config.config_layer_stack, requirements=requirements))
+    registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"), config=config,
+        workspace_root=tmp_path, mcp_manager=None)
+    active = make_policy(registry, config, model, permission_mode=permission_mode)
+    view = registry.get_schema_view("web__run", toolset_policy=active)
+    assert view.schema_available is False
+    assert view.code_mode_available is False
+    assert active.hosted_web_search_tool is None
+    context = ToolExecutionContext(permission=PermissionContext(mode=permission_mode), tool_registry=registry,
+        metadata={ACTIVE_TOOLSET_POLICY_METADATA_KEY: active})
+    assert toolset_policy_guard_reason(ToolCallEvent(id="guard", name="web__run", arguments={}), registry, context)
+    adapter = OpenAIAdapter(config.llm)
+    snapshot = ModelExecutionSnapshot(config=config, llm=adapter, provider=model.provider, model=model.id, model_info=model)
+    owner = RunContext(model_execution=snapshot, active_tool_registry=registry, toolset_policy=active)
+    metadata = build_provider_attempt_metadata({}, context_builder=ContextBuilder(), run_context=owner, run_record=SimpleNamespace())
+    try:
+        payload, _, _ = adapter._responses_request_payload([LLMMessage(role="user", content="Answer")],
+            registry.get_schemas(toolset_policy=active), metadata)
+        assert all(tool.get("type") != "web_search" and tool.get("name") != "web__run" for tool in payload["tools"])
+    finally:
+        await adapter.aclose()
 
 
 @pytest.mark.parametrize("mode", ["direct", "code_mode", "code_mode_only"])

@@ -92,6 +92,35 @@ it("shows only actual Admin layers, makes them readonly and locks only managed U
   expect(mocks.open).not.toHaveBeenCalled();
 });
 
+it.each([
+  { label: "unconfigured", allowed: undefined, choices: ["已禁用", "缓存", "索引", "实时"] },
+  { label: "empty", allowed: [], choices: ["已禁用"] },
+  { label: "cached", allowed: ["cached"], choices: ["已禁用", "缓存"] },
+  { label: "indexed", allowed: ["indexed"], choices: ["已禁用", "索引"] },
+  { label: "live", allowed: ["live"], choices: ["已禁用", "实时"] },
+])("keeps Disabled selectable and sends its actual versioned save with $label web requirements", async ({ allowed, choices }) => {
+  const config = snapshot();
+  if (allowed !== undefined) config.requirements.allowed_web_search_modes = allowed;
+  mocks.fetch.mockImplementation(async (_url, init) => {
+    if (init?.method !== "PUT") return Response.json(config);
+    const next = snapshot({ web_search: "disabled" }, { web_search: "disabled" });
+    next.requirements = { ...config.requirements };
+    next.scopes[0].version = "user-v2";
+    return Response.json(next);
+  });
+  render(<ConfigTab active />); await ready();
+  expect(button("网页搜索")).toHaveProperty("disabled", false);
+  fireEvent.click(button("网页搜索"));
+  expect(screen.getAllByRole("option").map(option => option.querySelector(".mc-select-option-label")?.textContent)).toEqual(choices);
+  fireEvent.click(screen.getByRole("option", { name: /^已禁用/ }));
+  await waitFor(() => expect(button("网页搜索").textContent).toBe("已禁用"));
+  const writes = mocks.fetch.mock.calls.filter(([, init]) => init?.method === "PUT");
+  expect(writes).toHaveLength(1);
+  expect(JSON.parse(writes[0][1].body)).toEqual({ workspace_root: "C:/A", scope_id: "user", expected_version: "user-v1", web_search: "disabled" });
+  expect(config.requirements.allowed_web_search_modes).toEqual(allowed);
+  expect(useAppStore.getState().draft).toBe("Unsent chat");
+});
+
 it("writes Model default as null with the real scope version and waits for the actual result", async () => {
   let finish!: (response: Response) => void;
   mocks.fetch.mockImplementation(async (_url, init) => init?.method === "PUT"

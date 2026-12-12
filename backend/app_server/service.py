@@ -6164,7 +6164,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                         )
                 elif segments == ["web_search"] and value is not None:
                     allowed_search = requirements.value_for("allowed_web_search_modes")
-                    if isinstance(allowed_search, list) and value not in allowed_search:
+                    if isinstance(allowed_search, list) and value != "disabled" and value not in allowed_search:
                         raise RequirementViolation(
                             "web_search", value, allowed_search, requirements.source_for("allowed_web_search_modes")
                         )

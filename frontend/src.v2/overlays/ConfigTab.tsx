@@ -243,7 +243,7 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
   const sandboxOptions = ["read-only", "workspace-write", "danger-full-access"].filter(option => !config?.requirements.allowed_sandbox_modes
     || config.requirements.allowed_sandbox_modes.includes(option));
   const webOptions = ["disabled", "cached", "indexed", "live"].filter(option => !config?.requirements.allowed_web_search_modes
-    || config.requirements.allowed_web_search_modes.includes(option));
+    || option === "disabled" || config.requirements.allowed_web_search_modes.includes(option));
   return <>
     {selectedHost && selectedHost.kind !== "local" && (
       <div className="settings-host-scope-banner" role="status" data-testid="config-remote-host-banner">
