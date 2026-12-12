@@ -46,6 +46,7 @@ from backend.llm.responses_input import (
     _responses_function_call_input_item,
     _responses_function_call_output_item,
     admitted_response_items,
+    message_response_item,
     prepare_content_item_kinds,
     prepare_third_party_response_items,
     strip_audio_when_unsupported,
@@ -6604,19 +6605,14 @@ class OpenAIAdapter(LLMAdapter):
             if role != "tool" and deferred_tool_notes:
                 result.extend(deferred_tool_notes)
                 deferred_tool_notes.clear()
+            if msg.annotated_content is not None:
+                result.append(message_response_item(msg, {"role": role, "content": []}))
+                continue
             if role == "system":
                 continue
             elif role == "developer":
-                item = {"type": "message", "role": "developer",
-                    "content": [{"type": "input_text", "text": _message_content_text(msg.content)}]}
-                if msg.content_kind or msg.content_metadata:
-                    metadata: dict[str, Any] = {"content_item_kinds": [msg.content_kind]}
-                    if msg.content_metadata:
-                        metadata["content_item_metadata"] = [deepcopy(msg.content_metadata)]
-                    item = {"type": "message", "role": "developer",
-                        "content": [{"type": "input_text", "text": _message_content_text(msg.content)}],
-                        "internal_chat_message_metadata_passthrough": metadata}
-                result.append(item)
+                result.append(message_response_item(msg, {"role": "developer",
+                    "content": _message_content_text(msg.content)}))
             elif role == "user":
                 if msg.input_origin == "agent" and msg.provider_items:
                     result.extend(deepcopy(msg.provider_items))

@@ -55,6 +55,7 @@ from backend.llm.base import (
     estimate_llm_context_tokens, estimate_llm_message_tokens, estimate_responses_item_tokens, estimate_text_tokens,
     estimate_tool_schema_tokens,
 )
+from backend.llm.annotated_content import AnnotatedContent
 from backend.llm.capabilities import capabilities_for_adapter
 from backend.llm.native_compaction import (
     NATIVE_COMPACTION_TYPE,
@@ -1941,10 +1942,63 @@ class ContextBuilder:
         self._sync_realtime_world_state()
         self._sync_model_catalog(state)
         prompt_parts = await self._build_prompt_parts_async(state, self._workspace_root_for_state(state))
+        self._record_initial_developer_context()
         for message in passive_context_messages(context):
             self._history_store.append(message, raw_content=message.content)
         self._prepared_prompt_parts = prompt_parts
         self._prepared_prompt_state = state
+
+    def _ordinary_developer_context(self) -> LLMMessage | None:
+        """Render the fixed-source ordinary initial-context fragment."""
+        instructions = self._developer_instructions
+        if not isinstance(instructions, str) or instructions == "":
+            return None
+        # Codex 37103d7f: context/developer_instructions.rs and
+        # session/mod.rs:5106-5111,5350-5352. Initial assembly stamps the
+        # captured turn, including replacements that skip ordinary recording.
+        turn_id = str(getattr(self._tool_execution_context, "turn_id", "") or "")
+        return LLMMessage(
+            role="developer",
+            annotated_content=(AnnotatedContent.text(
+                instructions, "generic.developer_instructions",
+                {"provenance": {"type": "developer_instructions", "from_additional_requirements": False}},
+            ),),
+            message_metadata={"turn_id": turn_id} if turn_id else {},
+        )
+
+    def _has_ordinary_developer_context(self) -> bool:
+        for message in self._history:
+            if message.role != "developer":
+                continue
+            if message.annotated_content is not None:
+                if any(part.kind == "generic.developer_instructions" and part.metadata == {
+                    "provenance": {"type": "developer_instructions", "from_additional_requirements": False},
+                } for part in message.annotated_content):
+                    return True
+            elif (message.content_kind == "generic.developer_instructions"
+                and message.content_metadata.get("provenance") == {
+                    "type": "developer_instructions", "from_additional_requirements": False,
+                }):
+                return True
+        return False
+
+    def _needs_initial_developer_context(self) -> bool:
+        # Source session/mod.rs:5509+ records full initial context only when
+        # the reference is missing; changing config is not another admission.
+        # An opaque native replacement retains its existing separate owner.
+        return (self._reference_context_item is None
+            and not any(native_compaction_windows(message) for message in self._history)
+            and not self._has_ordinary_developer_context())
+
+    def _record_initial_developer_context(self) -> None:
+        if not self._needs_initial_developer_context():
+            return
+        message = self._ordinary_developer_context()
+        if message is not None:
+            # Normal initial context is in the same admission delta as its
+            # following user/agent input, not recreated by each provider call.
+            message.message_metadata["create_time"] = time.time()
+            self._history_store.append(message, raw_content=message.content)
 
     async def start_turn(self, user_message: str, state: AgentState, *, input_role: str = "user") -> LLMMessage | None:
         """Render and store one model-visible user turn."""
@@ -1956,6 +2010,7 @@ class ContextBuilder:
         if agent_inputs:
             workspace_root = self._workspace_root_for_state(state)
             prompt_parts = await self._build_prompt_parts_async(state, workspace_root)
+            self._record_initial_developer_context()
             admitted_message = self.append_agent_input_messages(agent_inputs)
             self._record_reference_context_item(state)
             state.prompt_context.pop("agent_input_messages")
@@ -2008,6 +2063,7 @@ class ContextBuilder:
         if not has_user_body and not skill_injections:
             return
 
+        self._record_initial_developer_context()
         self._withheld_media_timestamps.clear()
         self._compact_old_user_runtime_context_for_cache()
         last_skill_message: LLMMessage | None = None
@@ -2128,6 +2184,7 @@ class ContextBuilder:
         self._prepared_prompt_parts = None
         self._prepared_prompt_state = None
         self._pending_runtime_context_update = ""
+        self._record_initial_developer_context()
         # Clean obsolete unsent wrappers first.  A changed runtime projection
         # is then appended as a durable history checkpoint and is not removed
         # by the cleanup pass.
@@ -2747,7 +2804,9 @@ class ContextBuilder:
             from backend.agent.environment_prompt import ENVIRONMENTS_INSTRUCTIONS
 
             messages.append(LLMMessage(role="developer", content=ENVIRONMENTS_INSTRUCTIONS))
-        if isinstance(self._developer_instructions, str) and self._developer_instructions != "":
+        if has_native_context and isinstance(self._developer_instructions, str) and self._developer_instructions != "":
+            # Native opaque context keeps its existing projection owner; the
+            # readable-history migration below does not reinterpret that blob.
             messages.append(LLMMessage(
                 role="developer", content=self._developer_instructions,
                 content_kind="generic.developer_instructions",
@@ -2755,6 +2814,12 @@ class ContextBuilder:
                     "type": "developer_instructions", "from_additional_requirements": False,
                 }},
             ))
+        elif self._needs_initial_developer_context():
+            # Budget/preview projections stay read-only. Actual build/admission
+            # records this same producer in canonical history before rendering.
+            initial_developer = self._ordinary_developer_context()
+            if initial_developer is not None:
+                messages.append(initial_developer)
         projectless = state.prompt_context.get("projectless_context")
         if isinstance(projectless, dict) and projectless.get("output_directory") and projectless.get("browser_root"):
             from backend.services.projectless_directory_service import projectless_developer_instructions
@@ -5884,6 +5949,37 @@ class ContextBuilder:
             if any(call.id not in completed for call in message.tool_calls or ())), len(self._history))
 
 
+    @staticmethod
+    def _insert_initial_context_before_last_real_user_or_summary(
+        history: list[LLMMessage], initial_context: list[LLMMessage],
+    ) -> list[LLMMessage]:
+        """Port Codex 37103d7f compact.rs:655-714 replacement placement."""
+        from backend.llm.compaction_v2 import _is_retained_client_tool_output_item
+
+        last_user_or_summary = None
+        insertion_index = None
+        for index in range(len(history) - 1, -1, -1):
+            message = history[index]
+            metadata = message.content_metadata if isinstance(message.content_metadata, Mapping) else {}
+            retained_tool = (
+                (message.client_authored and message.role == "tool"
+                 and not str(message.tool_call_id or "").strip() and bool(str(message.name or "").strip()))
+                or bool(metadata.get("retain"))
+                or any(isinstance(item, dict) and _is_retained_client_tool_output_item(item)
+                    for item in message.provider_items or ())
+            )
+            if message.is_user_input or message.input_origin == "agent" or retained_tool:
+                insertion_index = index
+                break
+            if message.role == "user" and last_user_or_summary is None:
+                last_user_or_summary = index
+        if insertion_index is None:
+            insertion_index = last_user_or_summary
+        if insertion_index is None:
+            insertion_index = next((index for index in range(len(history) - 1, -1, -1)
+                if native_compaction_windows(history[index])), len(history))
+        return [*history[:insertion_index], *initial_context, *history[insertion_index:]]
+
     async def compact(
         self, focus: str = "", restore_state: AgentState | None = None,
         *, replacement_budget: TokenBudget | None = None,
@@ -5986,6 +6082,13 @@ class ContextBuilder:
         if recent_start <= pinned_end:
             raise CompactionNoopError()
 
+        # Capture this step's producer before the provider await. Source
+        # compact.rs:431-438 rebuilds current initial context for replacement;
+        # it does not replay the old ordinary developer item or settings that
+        # may be accepted while compaction is in flight. Opaque pinned windows
+        # retain their existing native owner.
+        initial_developer = self._ordinary_developer_context() if not pinned_end else None
+        initial_context = [initial_developer] if initial_developer is not None else []
         pinned = self._history[:pinned_end]
         early_messages = self._history[pinned_end:recent_start]
         recent = self._history[recent_start:]
@@ -6139,6 +6242,9 @@ class ContextBuilder:
         compacted_prefix = [
             *retained_prefix[:summary_index], summary_message, *retained_prefix[summary_index:],
         ]
+        compacted_prefix = self._insert_initial_context_before_last_real_user_or_summary(
+            compacted_prefix, initial_context,
+        )
         self.bind_budget(budget)
         self._install_compacted_history(
             # Retained requests are historical input. Put the checkpoint after
@@ -6220,7 +6326,8 @@ class ContextBuilder:
                         budget_left -= cost
                 bounded_retained.reverse()
                 retained_client_messages = bounded_retained
-        self._history = [
+        initial_developer = self._ordinary_developer_context()
+        self._history = ([initial_developer] if initial_developer is not None else []) + [
             LLMMessage(role="user", content=self._render_skill_payload(payload))
             for payload in self._invoked_skill_payloads.values()
         ]
@@ -6810,7 +6917,10 @@ class ContextBuilder:
             for index in self._get_history_within_budget_indices()
             if self._history[index].role != "system"
             and not (self._history[index].role == "developer" and index < prefix_end
-                and not self._history[index].content_kind)
+                and not self._history[index].content_kind
+                # Formal parts own their kinds and provenance; their empty
+                # legacy scalar kind is not an unclassified replay prefix.
+                and self._history[index].annotated_content is None)
         ]
         return repair_tool_messages(selected)[0]
 
@@ -6960,6 +7070,11 @@ class ContextBuilder:
                     else None
                 ),
             }
+            if message.annotated_content is not None:
+                message._validate_annotated_content()
+                serialized["annotated_content"] = [part.snapshot() for part in message.annotated_content]
+                if message.message_metadata:
+                    serialized["message_metadata"] = deepcopy(message.message_metadata)
             # Import already supplies these absent-field defaults. Ordinary
             # text history should not allocate, encode and decode empty tool,
             # provenance and media fields on every durable boundary.
@@ -7345,8 +7460,26 @@ class ContextBuilder:
             if not isinstance(raw, dict):
                 continue
             role = _normalize_message_role(raw.get("role", "user"))
-            content = _message_content_text(raw.get("content", ""))
-            if role == "system" or (role == "developer" and not history_started and not raw.get("content_kind")):
+            raw_parts = raw.get("annotated_content")
+            annotated_parts = None
+            if raw_parts is not None:
+                if not isinstance(raw_parts, list):
+                    raise ValueError("snapshot annotated_content must be a list")
+                annotated_parts = tuple(AnnotatedContent.from_snapshot(part) for part in raw_parts)
+                if role not in {"developer", "user"} or any(
+                    part.content.get("type") != "input_text" for part in annotated_parts
+                ):
+                    raise ValueError("snapshot annotated_content has an unsupported role or content kind")
+                content = "".join(part.content["text"] for part in annotated_parts)
+                message_metadata = raw.get("message_metadata", {})
+                if not isinstance(message_metadata, dict) or {"content_item_kinds", "content_item_metadata"} & message_metadata.keys():
+                    raise ValueError("snapshot message_metadata cannot own positional annotations")
+                raw["annotated_content"] = [part.snapshot() for part in annotated_parts]
+                raw["message_metadata"] = deepcopy(message_metadata)
+            else:
+                content = _message_content_text(raw.get("content", ""))
+            if role == "system" or (role == "developer" and not history_started
+                and not raw.get("content_kind") and annotated_parts is None):
                 continue
             history_started = True
             raw = {**raw, "role": role, "content": content}
@@ -7449,6 +7582,9 @@ class ContextBuilder:
                     answer_source=raw["answer_source"],
                     content_kind=str(raw.get("content_kind") or ""),
                     content_metadata=deepcopy(raw.get("content_metadata", {})),
+                    annotated_content=(tuple(AnnotatedContent.from_snapshot(part)
+                        for part in raw["annotated_content"]) if raw.get("annotated_content") is not None else None),
+                    message_metadata=deepcopy(raw.get("message_metadata", {})),
                     provider_items=raw["provider_items"],
                     mcp_output=deepcopy(raw.get("mcp_output")),
                     code_mode_output=deepcopy(raw.get("code_mode_output")),

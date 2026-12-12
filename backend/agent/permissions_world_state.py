@@ -89,6 +89,15 @@ def retained_permissions_fragments(history: Sequence[LLMMessage]) -> list[str]:
     # including bundled developer items. Native windows replace their carrier.
     retained = []
     for message in history:
+        if not native_compaction_windows(message) and message.annotated_content is not None:
+            message._validate_annotated_content()
+            for part in message.annotated_content:
+                content = part.content
+                if content.get("type") == "input_text" and matches_permissions_fragment(
+                    message.role, content.get("text", "")
+                ):
+                    retained.append(content["text"])
+            continue
         windows = native_compaction_windows(message)
         if not windows and matches_permissions_fragment(message.role, message.content):
             retained.append(message.content)

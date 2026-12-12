@@ -27,6 +27,7 @@ from typing import Any, AsyncIterator, TypeVar, cast
 
 from backend.llm.provider_contracts import ProviderAdapterSpec
 from uuid import uuid4
+from backend.llm.annotated_content import AnnotatedContent
 
 from backend.agent.lifecycle_errors import LifecycleStaleError
 from backend.agent.provider_lifecycle import (
@@ -686,6 +687,34 @@ class StreamEvent:
     rate_limits: dict[str, Any] | None = None
 
 
+class _UnspecifiedMessageContent(str):
+    """Distinguish an omitted scalar from an explicit conflicting empty edit."""
+
+
+_UNSPECIFIED_MESSAGE_CONTENT = _UnspecifiedMessageContent("")
+
+
+class _MessageContent:
+    """Keep the legacy dataclass argument while projecting authoritative parts."""
+
+    def __get__(self, message, owner=None):
+        if message is None:
+            return _UNSPECIFIED_MESSAGE_CONTENT
+        parts = message.__dict__.get("annotated_content")
+        if parts is not None:
+            message._validate_annotated_content()
+            return "".join(part.content["text"] for part in parts)
+        return message.__dict__.get("_scalar_content", "")
+
+    def __set__(self, message, value):
+        parts = message.__dict__.get("annotated_content")
+        if parts is not None:
+            if value != self.__get__(message):
+                raise ValueError("edit annotated_content together with its annotations")
+            return
+        message.__dict__["_scalar_content"] = value
+
+
 @dataclass
 class LLMMessage:
     """
@@ -696,7 +725,7 @@ class LLMMessage:
     """
 
     role: str  # system / user / assistant / tool
-    content: str = ""
+    content: str = cast(str, _MessageContent())
     name: str | None = None  # 用于 tool 角色
 
     # assistant 角色的工具调用
@@ -774,6 +803,52 @@ class LLMMessage:
     content_metadata: dict[str, Any] = field(default_factory=dict)
     # Client-authored orphan named tool output marker for compaction retention.
     client_authored: bool = False
+    # Source AnnotatedContent owns every content/kind/provenance position. This
+    # first integration accepts only developer/contextual-user InputText; native
+    # output replay and admitted inputs keep their existing owners.
+    annotated_content: tuple[AnnotatedContent, ...] | None = field(default=None, repr=False)
+    # Message attribution (e.g. turn_id) is independent of per-part metadata.
+    message_metadata: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.annotated_content is not None:
+            object.__setattr__(self, "annotated_content", tuple(self.annotated_content))
+            self._validate_annotated_content()
+            raw = self.__dict__.get("_scalar_content", _UNSPECIFIED_MESSAGE_CONTENT)
+            projected = "".join(part.content["text"] for part in self.annotated_content)
+            if raw is not _UNSPECIFIED_MESSAGE_CONTENT and raw != projected:
+                raise ValueError("content must be derived from annotated_content")
+            # Parts retain the sole authoritative text. No duplicate scalar body.
+            self.__dict__.pop("_scalar_content", None)
+        elif self.__dict__.get("_scalar_content") is _UNSPECIFIED_MESSAGE_CONTENT:
+            self.__dict__["_scalar_content"] = ""
+        self.message_metadata = deepcopy(self.message_metadata)
+        self.__dict__["_annotated_content_ready"] = True
+
+    def __setattr__(self, name, value):
+        if name == "annotated_content" and self.__dict__.get("_annotated_content_ready"):
+            raise ValueError("replace annotated_content through with_annotated_content")
+        object.__setattr__(self, name, value)
+
+    def _validate_annotated_content(self) -> None:
+        if not isinstance(self.message_metadata, dict) or {"content_item_kinds", "content_item_metadata"} & self.message_metadata.keys():
+            raise ValueError("message_metadata cannot own positional content annotations")
+        if self.annotated_content is None:
+            return
+        if self.role not in {"developer", "user"} or any(
+            not isinstance(part, AnnotatedContent) or part.content.get("type") != "input_text"
+            for part in self.annotated_content
+        ):
+            raise ValueError("annotated_content currently requires developer or contextual-user InputText")
+        if (self.content_kind or self.content_metadata or self.provider_items or self.images or self.documents
+            or self.attachment_refs or self.runtime_context or self.is_user_input or self.accepted_input is not None
+            or self.tool_calls or self.tool_call_id or any(value is not None for value in (
+                self.mcp_output, self.tool_search_output, self.code_mode_output, self.history_notes_output, self.native_tool_output))):
+            raise ValueError("annotated_content cannot replace another body, native replay, or admitted input")
+
+    def with_annotated_content(self, parts) -> LLMMessage:
+        """Replace the single authoritative body without retaining stale text."""
+        return replace(self, content=_UNSPECIFIED_MESSAGE_CONTENT, annotated_content=tuple(parts))
 
     def image_input_count(self) -> int:
         """Count ordinary pixels and provider-native typed tool image blocks."""
@@ -819,6 +894,9 @@ class LLMMessage:
         Only the explicit provenance field can identify an app-owned prefix.
         Literal tags supplied by a user remain part of their original text.
         """
+        if self.annotated_content is not None:
+            self._validate_annotated_content()
+            return [part.content["text"] for part in self.annotated_content]
         if self.input_origin == "agent" and self.provider_items:
             parts = [part for item in self.provider_items if item["type"] == "agent_message" for part in item["content"]]
             if any(part["type"] == "encrypted_content" for part in parts):
@@ -983,6 +1061,11 @@ def _estimate_responses_window_tokens(items: list[dict[str, Any]]) -> int:
 
 
 def estimate_llm_message_tokens(message: LLMMessage, content: Any | None = None) -> int:
+    if message.annotated_content is not None:
+        projected = message.content
+        if content is not None and content != projected:
+            raise ValueError("token estimation cannot override annotated_content")
+        return estimate_text_tokens(projected)
     windows = [item for item in message.provider_items if item.get("type") == NATIVE_COMPACTION_TYPE]
     if windows:
         # The adapter emits each returned window and skips its local carrier.
