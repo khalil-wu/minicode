@@ -1067,6 +1067,7 @@ export const useWebSocketConnection = () => {
         discardBufferedCommandType("session.restore");
         discardBufferedCommandType("session.sync");
         discardBufferedCommandType("conversation.list");
+        discardBufferedCommandType("workspace.recent");
         if (!switchWillRefreshCatalog) {
           discardBufferedCommandType("commands.list");
         }
@@ -1075,6 +1076,9 @@ export const useWebSocketConnection = () => {
         const inventory = useAppStore.getState();
         sendOrCoalesceCommand({ type: "conversation.list", known_conversation_ids: inventory.conversations.map(item => item.id),
           known_inventory_revision: inventory.conversationInventoryRevision, known_inventory_instance_id: inventory.conversationInventoryInstanceId });
+        // Code does not mount the Cowork sidebar. Refresh its shared project
+        // inventory here, after recovery and before a local draft returns.
+        sendOrCoalesceCommand({ type: "workspace.recent" });
         const draftId = useAppStore.getState().activeConversationDraftId;
         if (draftId) {
           void useAppStore.getState().refreshConversationDraftSelection(draftId);

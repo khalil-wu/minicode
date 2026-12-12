@@ -1,0 +1,45 @@
+Project inventory recovery owner (2026-12-12)
+
+This change repairs MiniCode's existing project inventory projection; it does
+not introduce a new project API, project store, extension host, or UI owner.
+
+Existing production chain:
+  App.tsx -> useWebSocketConnection -> finishSessionRecovery
+  -> refreshAfterSessionProjection -> existing WebSocket command sender
+  -> workspace.recent -> backend/ws/handlers/workspace.py
+  -> backend/services/workspace_service.py -> RecentProjectStore
+  -> workspace.recent.list -> chat/controlPlaneEvents.ts
+  -> setRecentWorkspaces -> ProjectScopePicker / ConversationsTab.
+
+Before this repair, recentWorkspaces starts empty, Code's WorkbenchShell
+returns CodeWorkspaceFrame without mounting ConversationsTab, and the
+initial workspace.recent request only lived in ConversationsTab's connection
+effect. The native r6 record confirms an empty Code project picker, followed
+by populated projects after switching to Cowork. Workspace activation can
+publish this inventory, but projectless or local-draft restoration need not
+activate a project, so that side effect cannot initialize every Code session.
+
+The existing completed-recovery owner now discards old buffered project
+reads and sends one current read before the local-draft catalog early return.
+It still waits for the session snapshot, required owner switch, and replay.
+Transport OPEN/ACK, failed restoration, routine live session.synced, and
+app-mode switches do not become extra inventory owners. The old sidebar
+connection effect is removed. Explicit ProjectsPage loading/retry requests,
+project actions, and the backend project-mutation broadcast remain intact.
+
+Evidence and source byte receipts:
+  output/ui-code-host-project-recovery-04/REPORT.md
+  output/ui-code-host-project-recovery-04/SOURCE-RECEIPTS.json
+  output/ui-code-host-project-recovery-04/TEST-RED.log
+  output/ui-code-host-project-recovery-04/TEST-GREEN.log
+
+Native counterexample (unchanged, integration checkout):
+  output/continuation-20261212/progress-code-current/run-current-03-r6/
+  06-native-project-open.json; 11-background-project-open.json;
+  22-cowork-project-observe.json; 23-cowork-loaded-project-menu.json.
+
+The hook regression test uses the real project picker and projection, with
+the socket/server response boundary controlled. It is not a native click or
+pixel comparison. Post-fix native restore/picker validation and all-page 1:1
+verification remain OPEN. No upstream source or original declaration was
+removed by this repair.

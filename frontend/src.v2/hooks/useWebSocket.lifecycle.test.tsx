@@ -235,7 +235,7 @@ describe("useWebSocketConnection socket ownership", () => {
     expect(requests[0].url.pathname).toBe("/api/thread-metadata/sections");
     expect(requests[0].url.searchParams.get("session_id")).toBe(sessionId);
     expect(screen.getByText("Original section")).toBeTruthy();
-    expect(sentCommandTypes(socket)).toEqual(["session.sync", "conversation.list", "commands.list", "skills.list"]);
+    expect(sentCommandTypes(socket)).toEqual(["session.sync", "workspace.recent", "conversation.list", "commands.list", "skills.list"]);
     expect(pushToast).not.toHaveBeenCalledWith(expect.stringContaining("The original session is not connected"), "error");
   });
 

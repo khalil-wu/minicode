@@ -386,8 +386,8 @@ describe('ConversationsTab project navigation', () => {
     expect(within(screen.getByRole('region', { name: '工作区 Represented' })).getByText('Existing workspace task')).toBeTruthy()
   })
 
-  it('uses one project list and refreshes its saved folders after connecting', () => {
-    render(<ConversationsTab conversationId="conv-represented" onSetConfirmDialog={vi.fn()} />)
+  it('uses the shared project list without duplicating the session recovery inventory request', () => {
+    const sidebar = render(<ConversationsTab conversationId="conv-represented" onSetConfirmDialog={vi.fn()} />)
     expect(screen.getByText('项目')).toBeTruthy()
     expect(within(screen.getByRole('region', { name: '工作区 Represented' })).getByText('Existing workspace task')).toBeTruthy()
     expect(screen.queryByRole('button', { name: '选择会话' })).toBeNull()
@@ -397,8 +397,12 @@ describe('ConversationsTab project navigation', () => {
     expect(screen.getByRole('region', { name: '最近' })).toBeTruthy()
     expect(screen.queryByRole('region', { name: '普通任务' })).toBeNull()
     act(() => useAppStore.setState({ isConnected: true }))
-    expect(sendClientCommandMock).toHaveBeenCalledWith({ type: 'workspace.recent' })
+    expect(sendClientCommandMock).not.toHaveBeenCalledWith({ type: 'workspace.recent' })
     expect(useAppStore.getState().recentWorkspaces).toHaveLength(2)
+    sidebar.unmount()
+    render(<ConversationsTab conversationId="conv-represented" onSetConfirmDialog={vi.fn()} />)
+    expect(within(screen.getByRole('region', { name: '工作区 Represented' })).getByText('Existing workspace task')).toBeTruthy()
+    expect(sendClientCommandMock).not.toHaveBeenCalledWith({ type: 'workspace.recent' })
   })
 
   it('keeps saved folders when no conversations exist and can start a task in an empty folder', () => {

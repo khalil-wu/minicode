@@ -644,10 +644,6 @@ export const ConversationsTab = memo(function ConversationsTab({
   }, [locale, mutateSections, sectionAction, sections]);
   const createSectionForThread = useCallback((id: string) => { void editSection(undefined, id); }, [editSection]);
 
-  useEffect(() => {
-    if (isConnected) wsOutbox.sendClientCommand({ type: "workspace.recent" });
-  }, [isConnected]);
-
   const collapsedGroupsRef = useRef(collapsedGroups);
   const pendingUiStateRef = useRef<ConversationUiState>({
     collapsedGroups: initialUiState.collapsedGroups,
