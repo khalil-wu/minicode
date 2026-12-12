@@ -5,7 +5,7 @@ import { desktop, isDesktop, MACOS_SYSTEM_NOTIFICATION_SOUNDS, type Notification
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { decodeNotificationSound, previewNotificationAudio } from "./notificationSoundImport";
 import { pushToast } from "./ToastContainer";
-import { TURN_COMPLETION_NOTIFICATION_SETTING_ID } from "./settingsSearch";
+import { DOT_NOTIFICATION_SETTING_ID, TURN_COMPLETION_NOTIFICATION_SETTING_ID } from "./settingsSearch";
 
 type NotificationPermissionState = "enabled" | "disabled" | "not-determined" | null;
 
@@ -296,7 +296,8 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
               </div>
             </div>
           ))}
-          <div className="settings-row settings-row-compact">
+          <div className="settings-row settings-row-compact" id={DOT_NOTIFICATION_SETTING_ID}
+            data-settings-search-entry={DOT_NOTIFICATION_SETTING_ID} tabIndex={-1}>
             <div className="settings-row-copy">
               <div className="settings-row-title">{pick("启用 dot 通知", "Enable dot notifications")}</div>
               <div className="settings-row-description">

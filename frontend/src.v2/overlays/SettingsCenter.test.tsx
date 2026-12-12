@@ -41,6 +41,8 @@ let removeThemeTokens: () => void;
 beforeEach(() => { removeThemeTokens = installAppThemeTokens(); });
 afterEach(() => removeThemeTokens());
 const desktopPreferences = vi.hoisted(() => ({ value: null as Record<string, unknown> | null, update: vi.fn() }));
+const notificationPermissionFixture = vi.hoisted(() => ({ status: null as "disabled" | null,
+  query: vi.fn(async () => "disabled" as const) }));
 const runtimeHostOverride = vi.hoisted(() => ({ value: undefined as undefined | { id: string; displayName: string; kind: "local" | "ssh" | "wsl" } }));
 const settingsNativeOverride = vi.hoisted(() => ({
   api: null as null | { listHosts: () => Promise<Array<{ id: string; displayName: string; kind: "local" | "ssh" | "wsl" }>>; request: (hostId: string, action: string, payload?: unknown) => Promise<unknown> },
@@ -131,14 +133,17 @@ vi.mock("../protocol/ws-outbox", () => ({
 
 const connectionsOpenMock = vi.hoisted(() => vi.fn(async () => {}));
 
-vi.mock("../desktop/runtime", () => ({
+vi.mock("../desktop/runtime", async importOriginal => ({
+  MACOS_SYSTEM_NOTIFICATION_SOUNDS: (await importOriginal<typeof import("../desktop/runtime")>()).MACOS_SYSTEM_NOTIFICATION_SOUNDS,
   runtime: () => (runtimeHostOverride.value ? { remoteHost: runtimeHostOverride.value } : undefined),
   desktop: () => {
     const base = appshotsNative.api
       ? { platformInfo: { platform: "darwin" }, preferences: { getOpenSourceLicenses: licensesRequest }, windowControls: windowControlsMock, appshots: appshotsNative.api, connections: { open: connectionsOpenMock, onChanged: () => () => {} } }
       : desktopModeMock() ? { platformInfo: { platform: "linux" }, preferences: { getOpenSourceLicenses: licensesRequest }, windowControls: windowControlsMock, connections: { open: connectionsOpenMock, onChanged: () => () => {} } } : null;
-    if (!settingsNativeOverride.api) return base;
-    return { ...(base ?? { platformInfo: { platform: "linux" }, preferences: { getOpenSourceLicenses: licensesRequest }, windowControls: windowControlsMock, connections: { open: connectionsOpenMock, onChanged: () => () => {} } }), settings: settingsNativeOverride.api };
+    const notificationHost = notificationPermissionFixture.status && base ? { ...base, platformInfo: { platform: "darwin" },
+      notificationPermissionsSupported: true, getNotificationPermissionStatus: notificationPermissionFixture.query } : base;
+    if (!settingsNativeOverride.api) return notificationHost;
+    return { ...(notificationHost ?? { platformInfo: { platform: "linux" }, preferences: { getOpenSourceLicenses: licensesRequest }, windowControls: windowControlsMock, connections: { open: connectionsOpenMock, onChanged: () => () => {} } }), settings: settingsNativeOverride.api };
   },
   embeddedBrowserGetSettings: vi.fn(async () => embeddedBrowserSettings()),
   browserHistorySearch: vi.fn(async () => []),
@@ -3313,6 +3318,8 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     cleanup();
     desktopModeMock.mockReturnValue(true);
     desktopPreferences.update.mockReset().mockResolvedValue(undefined);
+    notificationPermissionFixture.status = null;
+    notificationPermissionFixture.query.mockClear();
     desktopPreferences.value = {
       defaultTaskDirectory: "C:/tasks", fileOpenTarget: "system", terminalShell: "shell", localeOverride: "zh-CN",
       confirmBeforeClose: "keyboardOnly", showFullAccess: false, showBottomPanel: true, autoArchiveAfterDays: 7,
@@ -3352,6 +3359,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     cleanup();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+    notificationPermissionFixture.status = null;
     useAppStore.setState({ settingsOpen: false, settingsTab: "general", agentEditorOpen: false });
   });
 
@@ -3432,6 +3440,43 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       expect(desktopPreferences.update).toHaveBeenCalledExactlyOnceWith({ turnCompletionNotifications: "always" });
       expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
     } finally {
+      view.rerender(<LanguageProvider locale="zh-CN">{null}</LanguageProvider>);
+    }
+  });
+
+  it.each([
+    { locale: "zh-CN", searchLabel: "搜索设置", panel: "通知", title: "启用 Dot 通知", switchLabel: "启用 dot 通知", blocked: false },
+    { locale: "en-US", searchLabel: "Search settings", panel: "Notifications", title: "Enable dot notifications", switchLabel: "Enable dot notifications", blocked: false },
+    { locale: "zh-CN", searchLabel: "搜索设置", panel: "通知", title: "启用 Dot 通知", switchLabel: "启用 dot 通知", blocked: true },
+    { locale: "en-US", searchLabel: "Search settings", panel: "Notifications", title: "Enable dot notifications", switchLabel: "Enable dot notifications", blocked: true },
+  ] as const)("focuses the source Dot row from search in $locale without toggling it (permission blocked=$blocked)", async ({ locale, searchLabel, panel, title, switchLabel, blocked }) => {
+    if (blocked) notificationPermissionFixture.status = "disabled";
+    const view = render(<LanguageProvider locale={locale}><SettingsCenter /></LanguageProvider>);
+    try {
+      const search = screen.getByRole("searchbox", { name: searchLabel });
+      fireEvent.change(search, { target: { value: title } });
+      fireEvent.click(screen.getByRole("button", { name: `${title}, ${panel}`, exact: true }));
+      const toggle = await screen.findByRole("switch", { name: switchLabel, exact: true });
+      const row = toggle.closest<HTMLElement>(".settings-row")!;
+      await waitFor(() => expect(document.activeElement).toBe(row));
+      expect(row.id).toBe("notifications-dot-notifications");
+      expect(row.getAttribute("data-settings-search-entry")).toBe(row.id);
+      expect(row.tabIndex).toBe(-1);
+      expect(toggle.getAttribute("aria-checked")).toBe("true");
+      expect(toggle).toHaveProperty("disabled", blocked);
+      expect(desktopPreferences.update).not.toHaveBeenCalled();
+      expect(screen.queryByRole("listbox")).toBeNull();
+      expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
+
+      fireEvent.click(toggle);
+      if (blocked) {
+        expect(notificationPermissionFixture.query).toHaveBeenCalled();
+        expect(desktopPreferences.update).not.toHaveBeenCalled();
+        expect(toggle).toHaveProperty("disabled", true);
+      } else expect(desktopPreferences.update).toHaveBeenCalledExactlyOnceWith({ dotNotifications: false });
+      expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
+    } finally {
+      notificationPermissionFixture.status = null;
       view.rerender(<LanguageProvider locale="zh-CN">{null}</LanguageProvider>);
     }
   });

@@ -145,3 +145,34 @@ regression receipts are under output/continuation-20261212/
 ui-notification-search-anchor-01/ and ui-notification-search-anchor-fix-01/.
 Access availability, other notification entries, complete search animation
 and observer behavior, native interactions and paired pixels remain open.
+
+Notifications Dot search entry identity, inspected 2026-12-12.
+Read-only source: /Applications/ChatGPT.app/Contents/Resources/webview.asar
+Installed app: 26.1209.22210 / build 38863, bundle com.openai.codex.
+Archive SHA-256: 7d65c5d3d189393254df673d14af62e6b25a3220845e8f8ca89108408ccaacd1
+
+The same registered iV9M factory in 550137.ac38e0ef1b.js, UTF-8 bytes
+[26726,30033), SHA-256
+aac929ae400108be595d25ba6357fc76af6bcb6300043f8067e7d8b745b1b3c5,
+declares cp.dot.id as notifications-dot-notifications. ZjnI consumes that
+exact cp.dot entry in pO0d.GC for the existing Dot switch row. The pO0d /
+AWNZ / jxU8 chain and exact byte hashes above are unchanged: the source row
+owns id/data-settings-search-entry/tabIndex -1 and receives search focus.
+ZjnI's Dot callback writes meUz.qzM.dotEnabled through RxZZ.gc; the original
+osjx.N key is notifications-dot-enabled, boolean, default true. These source
+identities are distinct from translated title capitalization and switch state.
+
+MiniCode now shares that one source ID between its existing Dot search entry
+and actual NotificationsTab row. The current Chinese catalog title uses Dot,
+while the row uses dot; title fallback could not locate the row. English
+fallback selected the inner switch instead of the source anchored row.
+The existing exact-ID SettingsCenter consumer resolves and focuses the row
+without toggling the switch. The existing controlsDisabled permission/active
+gate, update({ dotNotifications }), preference persistence and delivery
+consumers remain unchanged. Page-chain regressions cover both locales and
+enabled/blocked permission, search without writes, the retained draft, and
+the original switch callback. The current installed archive/integrity/exact
+source bytes were revalidated in output/ui-notification-dot-search-fix-08/.
+Earlier source declarations remain intact. Desktop/access availability,
+account notification groups, remaining entries, complete search animation,
+native interaction, IPC persistence and paired pixel acceptance remain OPEN.

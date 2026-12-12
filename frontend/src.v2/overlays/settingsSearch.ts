@@ -29,6 +29,8 @@ const options = (tab: Tab, entries: OptionEntry[]): SettingsOption[] =>
 export const AVAILABLE_REASONING_SETTING_ID = "general-available-reasoning-efforts";
 // Source ID from iV9M.cp.turnMode -> ZjnI -> pO0d.GC -> AWNZ.ic.
 export const TURN_COMPLETION_NOTIFICATION_SETTING_ID = "notifications-turn-completion-notifications";
+// Source ID from iV9M.cp.dot, shared by the catalog and its real ZjnI row.
+export const DOT_NOTIFICATION_SETTING_ID = "notifications-dot-notifications";
 
 export const translateSettingsOptionTitle = (
   option: SettingsOption,
@@ -75,7 +77,7 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["轮次完成通知", "设置 MiniCode 完成后何时提醒你", "notifications turn completion finish alert 轮次 完成 通知 提醒", { settingId: TURN_COMPLETION_NOTIFICATION_SETTING_ID }],
     ["启用权限通知", "当对话中需要你批准时显示提醒", "notifications permission approval alert 启用 权限 通知 提醒"],
     ["启用问题通知", "当对话中有人提问时显示提醒", "notifications question prompt alert 启用 问题 通知 提醒"],
-    ["启用 Dot 通知", "当 Dot 向你发送消息或需要你提供意见时显示提醒", "notifications dot alert message input 启用 dot 通知 提醒", { enTitle: "Enable dot notifications", enDescription: "Show alerts when a dot messages you or needs your input" }],
+    ["启用 Dot 通知", "当 Dot 向你发送消息或需要你提供意见时显示提醒", "notifications dot alert message input 启用 dot 通知 提醒", { settingId: DOT_NOTIFICATION_SETTING_ID, enTitle: "Enable dot notifications", enDescription: "Show alerts when a dot messages you or needs your input" }],
     ["通知提示音", "任务完成、请求权限和提问时的提示音", "notifications sound audio custom wav chime 通知 提示音 声音"],
   ]),
   ...options("appearance", [
