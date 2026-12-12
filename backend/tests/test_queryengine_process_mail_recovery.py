@@ -225,9 +225,16 @@ async def _process(root: Path, phase: str):
 
 
 def _run_process(root, phase):
+    # Each process must resolve the fixture's compact threshold, not a mutable
+    # account config discovered when the allowlisted environment omits CODEX_HOME.
+    codex_home = root / "codex-home"
+    codex_home.mkdir(exist_ok=True)
+    (codex_home / "config.toml").write_text(
+        "model_context_window = 100000\nmodel_auto_compact_token_limit = 8000\n"
+    )
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "PYTHONPATH": str(Path(__file__).resolve().parents[2]),
         "PYTHONUNBUFFERED": "1", "MINICODE_STATE_ROOT": str(root / "isolated-app-state"),
-        "LANG": "en_US.UTF-8"}
+        "CODEX_HOME": str(codex_home), "LANG": "en_US.UTF-8"}
     command = [sys.executable, str(Path(__file__).resolve()), "--process", str(root), phase]
     result = subprocess.run(command, cwd=Path(__file__).resolve().parents[2], env=env, capture_output=True, text=True, timeout=35)
     (root / f"{phase}.stdout").write_text(result.stdout)
