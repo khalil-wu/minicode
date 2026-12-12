@@ -1050,21 +1050,114 @@ test("a capture from a previous source cannot hide or carry pixels into a succes
   assert.equal(f.views[1].visible, true);
 });
 
-for (const failure of ["reject", "empty", "timeout"]) {
+for (const failure of ["reject", "throw", "empty", "timeout"]) {
   test(`occlusion ${failure} hides safely without failing the live source`, async t => {
     const f = await setup(t), state = await f.show();
-    f.views[0].webContents.capturePage = () => failure === "reject" ? Promise.reject(new Error("capture unavailable"))
-      : failure === "empty" ? { isEmpty: () => true } : new Promise(() => {});
+    const view = f.views[0], contents = view.webContents, captureError = new Error("capture unavailable");
+    view.getVisible = () => view.visible;
+    view.getBounds = () => ({ ...view.bounds });
+    contents.isLoading = () => false;
+    contents.getBackgroundThrottling = () => true;
+    f.owner.isVisible = () => true;
+    f.owner.isMinimized = () => false;
+    f.owner.isFocused = () => false;
+    contents.capturePage = () => {
+      if (failure === "throw") throw captureError;
+      return failure === "reject" ? Promise.reject(captureError)
+        : failure === "empty" ? { isEmpty: () => true } : new Promise(() => {});
+    };
     const result = await f.host.resize(f.owner, { ...bounds, width: 0, height: 0,
       presentation: { id: state.presentationId, epoch: 1 }, occlusion: { workspaceRoot: f.workspaceA,
         serverPid: f.processes[0].pid, presentationId: state.presentationId, occlusionId: "menu-failure", epoch: 1 } });
     assert.equal(result.occlusionSnapshot, undefined);
     assert.equal(result.status, "ready");
     assert.equal(result.visible, false);
+    const diagnostic = JSON.parse(f.logs.find(message => message.startsWith("Code occlusion capture ")).slice("Code occlusion capture ".length));
+    assert.equal(diagnostic.outcome, { reject: "rejected", throw: "threw", empty: "empty-image", timeout: "timeout" }[failure]);
+    assert.equal(diagnostic.serverPid, state.serverPid);
+    assert.equal(diagnostic.presentationId, state.presentationId);
+    for (const phase of ["call", "beforeHide", "afterHide"]) {
+      const observed = diagnostic[phase], hidden = phase === "afterHide";
+      assert.equal(observed.recordVisible, !hidden);
+      assert.equal(observed.viewVisible, !hidden);
+      assert.deepEqual(observed.recordBounds, hidden ? { ...bounds, width: 0, height: 0 } : bounds);
+      assert.deepEqual(observed.viewBounds, observed.recordBounds);
+      assert.equal(observed.contentsDestroyed, false);
+      assert.equal(observed.contentsLoading, false);
+      assert.equal(observed.backgroundThrottling, true);
+      assert.equal(observed.windowDestroyed, false);
+      assert.equal(observed.windowVisible, true);
+      assert.equal(observed.windowMinimized, false);
+      assert.equal(observed.windowFocused, false);
+    }
+    if (failure === "reject" || failure === "throw") {
+      assert.deepEqual(diagnostic.error, { type: "object", name: captureError.name,
+        message: captureError.message, stack: captureError.stack });
+    } else assert.equal(diagnostic.error, undefined);
     f.host.resize(f.owner, { ...bounds, presentation: { id: state.presentationId, epoch: 2 } });
     assert.equal(f.host.getState(f.owner).visible, true);
   });
 }
+
+test("unavailable diagnostic getters and an arbitrary rejection retain the capture failure result", async t => {
+  const f = await setup(t), state = await f.show(), view = f.views[0];
+  const unavailable = () => { throw new Error("diagnostic getter unavailable"); };
+  view.getBounds = unavailable;
+  Object.defineProperty(view, "getVisible", { get: unavailable });
+  f.owner.isVisible = unavailable;
+  const rejection = { toString() { throw new Error("arbitrary rejection must not be coerced"); } };
+  Object.defineProperty(rejection, "message", { get: unavailable });
+  Object.defineProperty(rejection, "stack", { get: unavailable });
+  view.webContents.capturePage = () => Promise.reject(rejection);
+  const result = await f.host.resize(f.owner, { ...bounds, width: 0, height: 0,
+    presentation: { id: state.presentationId, epoch: 1 }, occlusion: { workspaceRoot: f.workspaceA,
+      serverPid: state.serverPid, presentationId: state.presentationId, occlusionId: "diagnostic-getters", epoch: 1 } });
+  assert.equal(result.occlusionSnapshot, undefined);
+  assert.equal(result.status, "ready");
+  assert.equal(result.visible, false);
+  const diagnostic = JSON.parse(f.logs.find(message => message.startsWith("Code occlusion capture ")).slice("Code occlusion capture ".length));
+  assert.equal(diagnostic.call.viewVisible, null);
+  assert.equal(diagnostic.call.viewBounds, null);
+  assert.equal(diagnostic.call.windowVisible, null);
+  assert.equal(diagnostic.call.recordVisible, true);
+  assert.equal(diagnostic.afterHide.recordVisible, false);
+  assert.deepEqual(diagnostic.error, { type: "object", name: null, message: null, stack: null });
+  f.host.resize(f.owner, { ...bounds, presentation: { id: state.presentationId, epoch: 2 } });
+  assert.equal(f.host.getState(f.owner).visible, true);
+});
+
+test("a diagnostic logger failure cannot change source capture settlement or restoration", async t => {
+  const f = await setup(t, { host: { log() { throw new Error("diagnostic logger unavailable"); } } });
+  const state = await f.show();
+  f.views[0].webContents.capturePage = () => Promise.reject(new Error("capture unavailable"));
+  const result = await f.host.resize(f.owner, { ...bounds, width: 0, height: 0,
+    presentation: { id: state.presentationId, epoch: 1 }, occlusion: { workspaceRoot: f.workspaceA,
+      serverPid: state.serverPid, presentationId: state.presentationId, occlusionId: "diagnostic-log", epoch: 1 } });
+  assert.equal(result.occlusionSnapshot, undefined);
+  assert.equal(result.status, "ready");
+  assert.equal(result.visible, false);
+  f.host.resize(f.owner, { ...bounds, presentation: { id: state.presentationId, epoch: 2 } });
+  assert.equal(f.host.getState(f.owner).visible, true);
+});
+
+test("a late capture rejection cannot log another settlement or hide restored source geometry", async t => {
+  const f = await setup(t), state = await f.show();
+  let rejectCapture;
+  f.views[0].webContents.capturePage = () => new Promise((_resolve, reject) => { rejectCapture = reject; });
+  const pending = f.host.resize(f.owner, { ...bounds, width: 0, height: 0,
+    presentation: { id: state.presentationId, epoch: 1 }, occlusion: { workspaceRoot: f.workspaceA,
+      serverPid: state.serverPid, presentationId: state.presentationId, occlusionId: "late-rejection", epoch: 1 } });
+  f.host.resize(f.owner, { ...bounds, presentation: { id: state.presentationId, epoch: 2 } });
+  assert.equal(await pending, null);
+  const diagnostics = () => f.logs.filter(message => message.startsWith("Code occlusion capture "));
+  assert.equal(diagnostics().length, 1);
+  assert.equal(JSON.parse(diagnostics()[0].slice("Code occlusion capture ".length)).outcome, "cancelled");
+  rejectCapture(new Error("late capture unavailable"));
+  await delay(0);
+  assert.equal(diagnostics().length, 1);
+  assert.equal(f.host.getState(f.owner).visible, true);
+  assert.deepEqual(f.views[0].bounds, bounds);
+});
 
 test("migration boot contains only immutable admission metadata and an unattested source cannot start that consumer", async t => {
   const f = await setup(t), migration = draftAdmission(f.workspaceA);

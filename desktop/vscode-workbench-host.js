@@ -1084,6 +1084,43 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     catch { /* diagnostics must not change capture or owner lifetime */ }
   }
 
+  function captureDiagnosticValue(read, valid) {
+    try { const value = read(); return valid(value) ? value : null; }
+    catch { return null; }
+  }
+
+  function captureDiagnosticBounds(read) {
+    try {
+      const value = read();
+      const { x, y, width, height } = value;
+      return [x, y, width, height].every(Number.isFinite) ? { x, y, width, height } : null;
+    } catch { return null; }
+  }
+
+  function captureDiagnosticState(owner, record, contents) {
+    const boolean = read => captureDiagnosticValue(read, value => typeof value === "boolean");
+    return {
+      recordVisible: boolean(() => record.visible),
+      recordBounds: captureDiagnosticBounds(() => record.bounds),
+      viewVisible: boolean(() => record.view.getVisible()),
+      viewBounds: captureDiagnosticBounds(() => record.view.getBounds()),
+      contentsDestroyed: boolean(() => contents.isDestroyed()),
+      contentsLoading: boolean(() => contents.isLoading()),
+      backgroundThrottling: boolean(() => contents.getBackgroundThrottling()),
+      windowDestroyed: boolean(() => owner.win.isDestroyed()),
+      windowVisible: boolean(() => owner.win.isVisible()),
+      windowMinimized: boolean(() => owner.win.isMinimized()),
+      windowFocused: boolean(() => owner.win.isFocused()),
+    };
+  }
+
+  function captureDiagnosticError(error) {
+    const string = read => captureDiagnosticValue(read, value => typeof value === "string");
+    // Do not coerce arbitrary rejection objects or invoke their toString().
+    return { type: typeof error, name: string(() => error.name),
+      message: string(() => error.message), stack: string(() => error.stack) };
+  }
+
   function captureOcclusion(owner, record, bounds, request) {
     if (!request || typeof request.presentationId !== "string" || typeof request.occlusionId !== "string"
       || !request.occlusionId || request.occlusionId.length > 128 || typeof request.workspaceRoot !== "string"
@@ -1093,40 +1130,47 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     }
     const intent = owner.intent, contents = record?.contents;
     const startedAt = Date.now();
-    const reportCapture = outcome => reportOcclusionCapture({ outcome, elapsedMs: Math.max(0, Date.now() - startedAt),
+    let call;
+    const reportCapture = (outcome, details = {}) => reportOcclusionCapture({ outcome, elapsedMs: Math.max(0, Date.now() - startedAt),
       serverPid: request.serverPid, presentationId: request.presentationId, occlusionId: request.occlusionId,
-      epoch: request.epoch, currentEpoch: record?.resizeEpoch });
+      epoch: request.epoch, currentEpoch: record?.resizeEpoch, ...(call ? { call } : {}), ...details });
     const current = () => !owner.disposed && owner.intent === intent && intent.record === record
       && record.status === "ready" && record.contents === contents && !contents.isDestroyed()
       && record.presentationId === request.presentationId && record.workspaceRoot === request.workspaceRoot
       && record.resizeEpoch === request.epoch
       && record.child?.pid === request.serverPid;
-    if (!record || !current()) { reportCapture("owner-mismatch"); return Promise.resolve(null); }
+    if (!record || !current()) { reportCapture("owner-mismatch", { current: captureDiagnosticState(owner, record, contents) }); return Promise.resolve(null); }
     intent.bounds = bounds;
     const previous = record.occlusionCapture;
     if (previous?.id === request.occlusionId) return previous.promise;
     cancelOcclusionCapture(record);
-    if (!record.visible) { reportCapture("source-hidden"); return Promise.resolve(null); }
+    if (!record.visible) { reportCapture("source-hidden", { current: captureDiagnosticState(owner, record, contents) }); return Promise.resolve(null); }
     // Reuse BrowserPanel's compositor snapshot-before-hide contract. This is
     // only an inert image of this exact original view; no second editor exists.
     let settle, cancel;
     const pending = { id: request.occlusionId, promise: null, cancel: () => cancel() };
     pending.promise = new Promise(resolve => {
       let finished = false, timer;
-      const complete = (image, cancelled = false, reason = "no-image") => {
+      const complete = (image, cancelled = false, reason = "no-image", error) => {
         if (finished) return;
         finished = true;
         clearTimeout(timer);
         if (record.occlusionCapture === pending) record.occlusionCapture = null;
-        if (cancelled || !current()) { reportCapture(cancelled ? "cancelled" : "owner-changed"); resolve(null); return; }
+        if (cancelled || !current()) {
+          reportCapture(cancelled ? "cancelled" : "owner-changed", { current: captureDiagnosticState(owner, record, contents) });
+          resolve(null); return;
+        }
+        const beforeHide = captureDiagnosticState(owner, record, contents);
         present(owner, record, bounds);
+        const afterHide = captureDiagnosticState(owner, record, contents);
         let dataUrl;
         let outcome = reason;
         try {
           if (image && !image.isEmpty()) { dataUrl = image.toDataURL(); outcome = dataUrl ? "captured" : "empty-data-url"; }
           else if (image) outcome = "empty-image";
         } catch { outcome = "serialization-failed"; /* no stale or partial image */ }
-        reportCapture(outcome);
+        reportCapture(outcome, { beforeHide, afterHide,
+          ...(["rejected", "threw"].includes(reason) ? { error: captureDiagnosticError(error) } : {}) });
         resolve({ ...publicState(record), ...(dataUrl ? { occlusionSnapshot: { ...request, dataUrl } } : {}) });
       };
       settle = complete;
@@ -1134,8 +1178,9 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       timer = setTimeout(() => complete(null, false, "timeout"), 250);
     });
     record.occlusionCapture = pending;
-    try { Promise.resolve(contents.capturePage()).then(image => settle(image), () => settle(null, false, "rejected")); }
-    catch { settle(null, false, "threw"); }
+    call = captureDiagnosticState(owner, record, contents);
+    try { Promise.resolve(contents.capturePage()).then(image => settle(image), error => settle(null, false, "rejected", error)); }
+    catch (error) { settle(null, false, "threw", error); }
     return pending.promise;
   }
 

@@ -79,6 +79,22 @@ changing source presentation or draft admission. Same-profile close-veto recover
 updates the existing renderer's presentation identity through its current state
 consumer and retires pending snapshots and geometry from the old presentation.
 
+Capture diagnostics retain the actual Electron rejection/throw name, message and
+stack when these are strings. They record scalar view/window state immediately
+before capturePage (call), before applying the existing zero-area geometry
+(beforeHide), and after that geometry (afterHide). Ignored/cancelled requests
+record their current state without claiming a new capture or hide. Unavailable
+getters return null; arbitrary rejection objects are not coerced, and logger
+failure cannot change settlement. No page body, URL, image or draft is read.
+The runtime's Electron 43.8.6 source in shell/browser/api/electron_api_web_contents.cc
+checks GetRenderWidgetHostView, empty bounds and IsSurfaceAvailableForCopy before
+IncrementCapturerCount and CopyFromSurface. The original Electron LICENSE and
+exact source/docs hashes are retained locally in
+output/continuation-20261212/root-electron-capture-source-01. This source ordering
+does not identify any prior swallowed error or establish a visibility fix.
+The existing ownership guards, 250ms bound, capturePage call, hide contract and
+public IPC/state remain unchanged; native reproduction is still required.
+
 The source Code traffic-light branch ports getMacOSWindowControlsPosition and
 isTahoeOrNewer's OS test from the fixed Microsoft source noted above; their
 original MIT copyright/license remains in vendor/vscode/License.txt. The
