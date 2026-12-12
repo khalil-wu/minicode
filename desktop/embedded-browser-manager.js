@@ -3014,6 +3014,12 @@ function navigationState(entry, type, extra = {}) {
   };
 }
 
+function isNavigationAbortedError(error) {
+  if (!error) return false;
+  if (error.errno === -3 || error.code === "ERR_ABORTED") return true;
+  return /\bERR_ABORTED\b|\(-3\)/.test(String(error.message || error));
+}
+
 function targetState(entry) {
   const state = navigationState(entry, "updated");
   return {
@@ -4868,7 +4874,20 @@ async function create(payload = {}, control = {}) {
     control.signal?.throwIfAborted();
     control.onSubmitted?.();
     entry.visitSource = control.onSubmitted ? "agent" : "other";
-    await entry.view.webContents.loadURL(requestedUrl);
+    try {
+      await entry.view.webContents.loadURL(requestedUrl);
+    } catch (error) {
+      // Preserve the original operation's cancellation reason when Chromium
+      // reports the resulting navigation abort at the same time. Otherwise,
+      // an ERR_ABORTED from the still-current navigation remains a failure.
+      if (isNavigationAbortedError(error)) {
+        control.signal?.throwIfAborted();
+        // A later request for this target replaces the pending owner before
+        // Chromium rejects the earlier loadURL promise with ERR_ABORTED.
+        assertCurrent();
+      }
+      throw error;
+    }
     assertCurrent();
     return navigationState(entry, "updated");
   } finally {

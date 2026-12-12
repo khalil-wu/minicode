@@ -1426,11 +1426,13 @@ for (const terminal of ["cancelled", "load-failed"]) test(`late redirect confirm
   const controller = new AbortController();
   const navigation = manager.executeControlCommand({ action: "navigate", target_id: "redirect",
     conversation_id: "owner", url: "https://93.184.216.34/", window_instance_id: "fixture-window" }, { signal: controller.signal });
-  const failed = assert.rejects(navigation, /ERR_ABORTED/);
+  const failed = terminal === "cancelled"
+    ? assert.rejects(navigation, /Browser operation cancelled/)
+    : assert.rejects(navigation, /ERR_ABORTED/);
   try {
     await started;
     if (terminal === "cancelled") controller.abort(new Error("Browser operation cancelled."));
-    finishLoad(new Error("ERR_ABORTED"));
+    finishLoad(Object.assign(new Error("ERR_ABORTED (-3)"), { code: "ERR_ABORTED", errno: -3 }));
     await failed;
     confirm({ response: 1 });
     await new Promise(setImmediate);
@@ -1438,6 +1440,38 @@ for (const terminal of ["cancelled", "load-failed"]) test(`late redirect confirm
     assert.deepEqual(structuredClone(redirectDecisions), [{ cancel: true }]);
     assert.match(events.at(-1).error, /cancelled/);
   } finally { confirm({ response: 0 }); manager.disposeAll(); }
+});
+
+test("a superseded navigation reports cancellation when Chromium aborts its loadURL", async () => {
+  const { manager, views } = browserHarness();
+  await manager.create({ id: "superseded", conversation_id: "owner", url: "about:blank", window_instance_id: "fixture-window" });
+  const contents = views[0].webContents;
+  let rejectFirstLoad;
+  let firstLoadStarted;
+  let secondLoadStarted;
+  const firstStarted = new Promise(resolve => { firstLoadStarted = resolve; });
+  const secondStarted = new Promise(resolve => { secondLoadStarted = resolve; });
+  let loads = 0;
+  contents.loadURL = () => {
+    loads += 1;
+    if (loads === 1) {
+      firstLoadStarted();
+      return new Promise((_resolve, reject) => { rejectFirstLoad = reject; });
+    }
+    secondLoadStarted();
+    return Promise.resolve();
+  };
+  try {
+    const first = manager.executeControlCommand({ action: "navigate", target_id: "superseded",
+      conversation_id: "owner", url: "about:blank", window_instance_id: "fixture-window" });
+    const cancelled = assert.rejects(first, /Browser navigation was cancelled/);
+    await firstStarted;
+    await manager.executeControlCommand({ action: "navigate", target_id: "superseded",
+      conversation_id: "owner", url: "about:blank", window_instance_id: "fixture-window" });
+    await secondStarted;
+    rejectFirstLoad(new Error("ERR_ABORTED"));
+    await cancelled;
+  } finally { manager.disposeAll(); }
 });
 
 test("agent page has an initial viewport but waits for the presented panel's actual frame", async () => {
