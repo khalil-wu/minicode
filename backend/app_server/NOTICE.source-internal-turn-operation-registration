@@ -1,0 +1,38 @@
+Internal turn operations and public app-server method registration
+
+OpenAI Codex, Copyright 2025 OpenAI. Apache License 2.0.
+Reference revision: 37103d7f01e82162472c6fba7b4088d5a1303321.
+The original license remains at backend/agent/guardian/resources/LICENSE.
+
+Original public request owner:
+- codex-rs/app-server-protocol/src/protocol/common.rs::ClientRequest.
+- codex-rs/app-server-protocol/schema/typescript/ClientRequest.ts.
+
+Original internal operation owners:
+- codex-rs/core/src/session/extension_interruption.rs defines
+  CodexThread::interrupt_if_no_pending_input and the session's conditional
+  interruption, retaining queued input and acknowledging before task join.
+- codex-rs/core/src/codex_thread.rs exposes suspend_turn_and_shutdown and
+  recover_turn_if_idle as internal host APIs.
+- codex-rs/core/src/session/handlers.rs dispatches Op::RecoverTurn and
+  Op::SuspendTurnAndShutdown to their canonical session implementations.
+- codex-rs/core/src/session/turn_suspension.rs preserves pending input and
+  flushes/closes the writer before internal EventMsg::ShutdownComplete.
+
+AppServerService.bind no longer exposes "turn/interruptIfNoPendingInput",
+"turn/suspendAndShutdown", or "turn/recover" as public RPC methods. Both
+independently observed captured 0.174.0-alpha.17 and installed 0.177.1 binaries
+omit these methods from their generated --experimental public schema and reject
+them as unknown variants after actual initialization. The fixed source and
+binary build identities are distinct; no same-revision claim is made.
+
+All existing class handlers and directly callable internal helpers remain.
+Shared input queues, extension/WS actions, typed pending input persistence,
+flush/cancellation/SDK cleanup, cold recovery, the existing recoverTurn resume
+branch and shutdown notification behavior are retained with valid assertions.
+No replacement RPC, global name filter, or parallel operation path is added.
+
+This change corrects public method admission only. Generic unknown-method and
+invalid-params errors, public shutdown-notification translation, resume-field
+admission, successful history/recovery wire behavior and UI acceptance remain
+separate parity work.
