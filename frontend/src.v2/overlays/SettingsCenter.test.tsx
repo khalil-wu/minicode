@@ -1166,6 +1166,44 @@ describe("SettingsCenter reasoning effort visibility", () => {
     view.rerender(<LanguageProvider locale="zh-CN">{null}</LanguageProvider>);
   });
 
+  it("hides the persistent-only reasoning search target and focuses the exact row when a searchable level appears", async () => {
+    desktopModeMock.mockReturnValue(true);
+    const previousPreferences = desktopPreferences.value;
+    const previousModelOptions = useAppStore.getState().availableModelOptions;
+    desktopPreferences.value = {
+      enabledReasoningEfforts: ["persistent"], defaultTaskDirectory: "C:/tasks", fileOpenTarget: "system",
+      terminalShell: "shell", localeOverride: "zh-CN", systemLocale: "zh-CN", confirmBeforeClose: "never",
+      showFullAccess: false, showBottomPanel: true, autoArchiveAfterDays: 0, localHistoryCompression: false,
+      turnCompletionNotifications: "onlyWhenUnfocused", permissionNotifications: true, questionNotifications: true, notificationSound: "default",
+    };
+    useAppStore.setState({ availableModelOptions: [{ model: "fixture", reasoningEffortLevels: ["persistent"], defaultReasoningEffort: "persistent" }] });
+    try {
+      const { container } = render(<SettingsCenter />);
+      const search = screen.getByRole("searchbox", { name: "搜索设置" });
+      fireEvent.change(search, { target: { value: "可用推理强度" } });
+      expect(container.querySelectorAll(".settings-search-result")).toHaveLength(0);
+
+      act(() => useAppStore.setState({ availableModelOptions: [{ model: "fixture", reasoningEffortLevels: ["low", "persistent"], defaultReasoningEffort: "low" }] }));
+      const result = await waitFor(() => {
+        const match = container.querySelector<HTMLButtonElement>(".settings-search-result");
+        expect(match?.textContent).toContain("可用推理强度");
+        return match!;
+      });
+      fireEvent.click(result);
+      const generalPane = container.querySelector<HTMLElement>('[data-settings-tab="general"]')!;
+      const row = generalPane.querySelector<HTMLElement>('#general-available-reasoning-efforts')!;
+      await waitFor(() => {
+        expect(row.classList.contains("settings-search-highlight")).toBe(true);
+        expect(document.activeElement).toBe(row);
+      });
+      expect(within(row).getByRole("button", { name: /^可用推理强度，当前：/ })).toBeTruthy();
+    } finally {
+      desktopModeMock.mockReturnValue(false);
+      desktopPreferences.value = previousPreferences;
+      useAppStore.setState({ availableModelOptions: previousModelOptions });
+    }
+  });
+
   it("finds reduced motion by an animation synonym and focuses the real option", async () => {
     render(<SettingsCenter />);
     fireEvent.change(screen.getByRole("searchbox", { name: "搜索设置" }), { target: { value: "减少动画" } });

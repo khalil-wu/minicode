@@ -26,7 +26,8 @@ import {
 import { GeneralTab as GeneralTabComponent } from "./GeneralTab";
 import { FeatureFlagsTab as FeatureFlagsTabComponent } from "./FeatureFlagsTab";
 import { PluginsTab as PluginsTabComponent, PluginSettingsToolbar } from "./PluginsTab";
-import { SETTINGS_OPTIONS, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionTitle } from "./settingsSearch";
+import { AVAILABLE_REASONING_SETTING_ID, SETTINGS_OPTIONS, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionTitle } from "./settingsSearch";
+import { orderReasoningEfforts } from "../lib/reasoning-effort-label";
 import { formatShortcut, isCodeShortcut, isDesktopOnlyShortcut, SHORTCUT_DEFINITIONS, translateShortcutLabel } from "../lib/keyboard-shortcuts";
 import { ImportSettingsTab as ImportSettingsTabComponent } from "./ImportSettingsTab";
 import { createPetChat } from "../pets/createPetChat";
@@ -195,6 +196,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
   const conversationId = useAppStore((s) => s.conversationId);
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const shortcutBindings = useAppStore((s) => s.shortcutBindings);
+  const availableModelOptions = useAppStore((s) => s.availableModelOptions);
   const reducedMotion = useAppStore((s) => s.reducedMotion);
   const appMode = useAppStore((s) => s.appMode);
   const runtimeCapabilities = useAppStore((s) => s.runtimeCapabilities);
@@ -462,7 +464,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
     if (contentRef.current) contentRef.current.scrollTop = pagePositions.current.get(activeTab) || 0;
   }, [activeTab]);
   const [visitedTabs, setVisitedTabs] = useState<Tab[]>([activeTab]);
-  const [searchTarget, setSearchTarget] = useState<{ tab: Tab; title: string; sourceTitle: string } | null>(null);
+  const [searchTarget, setSearchTarget] = useState<{ tab: Tab; title: string; sourceTitle: string; settingId?: string } | null>(null);
   useEffect(() => {
     if (!settingsOpen) return;
     const applyQuery = (explicit?: string) => {
@@ -488,8 +490,13 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
     let clearHighlight: number;
     const locate = () => {
       const pane = pageRef.current?.querySelector(`[data-settings-tab="${activeTab}"]`);
-      const target = Array.from(pane?.querySelectorAll<HTMLElement>("h3, .settings-row-title, .settings-shortcut-action, .feature-flag-row span, [aria-label]") || [])
-        .find((element) => [searchTarget.title, searchTarget.sourceTitle].includes(element.textContent?.trim() || "") || [searchTarget.title, searchTarget.sourceTitle].includes(element.getAttribute("aria-label") || ""));
+      const target = searchTarget.settingId
+        ? (() => {
+          const element = document.getElementById(searchTarget.settingId);
+          return element instanceof HTMLElement && pane?.contains(element) && !element.closest("[hidden], [aria-hidden=\"true\"]") ? element : undefined;
+        })()
+        : Array.from(pane?.querySelectorAll<HTMLElement>("h3, .settings-row-title, .settings-shortcut-action, .feature-flag-row span, [aria-label]") || [])
+          .find((element) => [searchTarget.title, searchTarget.sourceTitle].includes(element.textContent?.trim() || "") || [searchTarget.title, searchTarget.sourceTitle].includes(element.getAttribute("aria-label") || ""));
       if (!target) {
         // The source Advanced button conditionally mounts its body. Use its
         // existing click consumer; the observer then locates the real control.
@@ -502,7 +509,8 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
       highlighted = target.closest(".settings-row, .settings-shortcut-row, .feature-flag-row, section") || target;
       highlighted.classList.add("settings-search-highlight");
       highlighted.scrollIntoView?.({ block: "center", behavior: "auto" });
-      const control = target.matches("input, textarea, select, button") ? target : highlighted.querySelector<HTMLElement>("input, textarea, select, button") || target;
+      const control = searchTarget.settingId ? target
+        : target.matches("input, textarea, select, button") ? target : highlighted.querySelector<HTMLElement>("input, textarea, select, button") || target;
       control.focus({ preventScroll: true });
       clearHighlight = window.setTimeout(() => highlighted?.classList.remove("settings-search-highlight"), 2200);
       observer.disconnect();
@@ -661,6 +669,8 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
   const searchableOptions = useMemo(() => [...SETTINGS_OPTIONS
     .filter(option => {
       if (!availableTabIds.has(settingsPanelTab(option.tab))) return false;
+      if (option.settingId === AVAILABLE_REASONING_SETTING_ID
+        && !orderReasoningEfforts(availableModelOptions.flatMap(model => model.reasoningEffortLevels)).some(level => level !== "persistent")) return false;
       if (option.tab === "appshots" && option.title === "可见时使用 Mini" && appshots.state?.quickChatEnabled !== true) return false;
       if (option.featureFlag && !capabilityFeatureEnabled(runtimeCapabilities, option.featureFlag, true)) return false;
       if (option.platforms && currentPlatform && !option.platforms.includes(currentPlatform as "darwin" | "win32" | "linux")) return false;
@@ -677,10 +687,10 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
     ...(availableTabIds.has("shortcuts")
       ? SHORTCUT_DEFINITIONS.filter(shortcut => (appMode === "code" || !isCodeShortcut(shortcut.id)) && (isDesktop() || !isDesktopOnlyShortcut(shortcut.id))).map((shortcut) => ({ tab: "shortcuts" as const, sourceTitle: shortcut.label, title: translateShortcutLabel(shortcut, tr, locale), description: tr("快捷键绑定：{binding}", { binding: formatShortcut(shortcutBindings[shortcut.id]) || tr("未绑定") }), keywords: `${shortcut.action} ${formatShortcut(shortcutBindings[shortcut.id])}` }))
       : []),
-  ], [availableTabIds, tr, locale, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible, supportsTranslucency]);
+  ], [availableTabIds, tr, locale, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible, supportsTranslucency, availableModelOptions]);
   const matchingOptions = rankSettingsSearchResults(availableTabs
     .map(tab => ({ tab: tab.id, label: tab.label, terms: tab.keywords.split(/\s+/) })), searchableOptions, settingsQuery);
-  const searchResultKeys = matchingOptions.map(option => JSON.stringify([option.tab, option.label, option.target?.sourceTitle])).join("\0");
+  const searchResultKeys = matchingOptions.map(option => JSON.stringify([option.tab, option.label, option.target?.sourceTitle, option.target?.settingId])).join("\0");
   useEffect(() => { setHighlightedSearchIndex(-1); }, [settingsQuery, searchResultKeys]);
   useEffect(() => {
     if (highlightedSearchIndex < 0) return;
@@ -829,7 +839,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
           next?.focus(); next?.click();
         }}>
           {matchingOptions.length > 0 && <div ref={searchResultsRef} id={searchResultsId} className="settings-search-results" aria-label={tr("设置选项结果")}>
-            {matchingOptions.map((option, index) => <button key={JSON.stringify([option.tab, option.target?.sourceTitle ?? null])} type="button"
+            {matchingOptions.map((option, index) => <button key={JSON.stringify([option.tab, option.target?.sourceTitle ?? null, option.target?.settingId ?? null])} type="button"
               id={`${searchResultsId}-${index}`} aria-current={navigationTab === option.panelTab ? "page" : undefined}
               aria-label={option.label === option.panelLabel ? option.label : `${option.label}, ${option.panelLabel}`}
               data-highlighted={highlightedSearchIndex === index || undefined}

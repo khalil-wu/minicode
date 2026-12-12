@@ -83,3 +83,29 @@ The precise change and verification are recorded in
 output/continuation-20261212/ui-search-text-token-fix-01/. This consumer
 correction leaves native computed-style, full-page interaction and paired
 pixel acceptance open.
+
+Settings search stable-ID routing, inspected 2026-12-12.
+Read-only source: /Applications/ChatGPT.app/Contents/Resources/webview.asar
+Installed app: 26.1209.22210 / build 38863, inspected 2026-12-12.
+Archive SHA-256: 7d65c5d3d189393254df673d14af62e6b25a3220845e8f8ca89108408ccaacd1
+
+webview/assets/async/905476.aa0f9ac484.js, 349873 bytes, SHA-256
+f3a0def8dffca6e260925c6cd91a31338076bfa0697d0a971cb6530b19fcb263.
+  Registered module SN7i factory occupies UTF-8 bytes [303932,306023), end
+  exclusive, SHA-256 ea8e373b7eacbeef68434a07f30f88a467fede04c2f9fa032e3d459e9a0bd2fd.
+  It returns the stable ID `general-available-reasoning-efforts` only when the
+  model catalog has at least one non-persistent reasoning effort; Persistent
+  has a separate entry and is not included in the available-effort options.
+  The catalog aggregator IgyW in this chunk occupies [326825,334514), SHA-256
+  aadc329f44752b2ed42c1c259c3889723dbfcc9182c6bd666abd97ce73fe39fc. Exact
+  chunks and registered factory slices are preserved under
+  output/continuation-20261212/ui-settings-interaction-chain-02/current-installed/.
+
+MiniCode carries this source ID on the catalog destination and conditionally
+on the General row; selection resolves the ID only inside the visible pane and
+focuses the row. Focused tests cover result ID propagation, persistent-only
+filtering, and exact row focus. These are source and test receipts, not native
+runtime or pixel evidence. Complete native interaction and paired pixel
+acceptance remain open. Existing menu values, count, default action,
+persistence, global Max/Ultra handling, draft state, visual ownership and
+unrelated search destinations remain with their existing owners.

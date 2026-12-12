@@ -4,6 +4,7 @@ import { createNativeTextMatcher } from "../lib/native-text-matcher";
 
 export type SettingsSearchPlatform = "darwin" | "win32" | "linux";
 export type SettingsOptionMeta = {
+  settingId?: string;
   platforms?: readonly SettingsSearchPlatform[];
   requiresBottomPanel?: boolean;
   requiresTranslucency?: boolean;
@@ -23,6 +24,9 @@ type OptionEntry =
   | [string, string, string, SettingsOptionMeta & { enTitle: string; enDescription: string }];
 const options = (tab: Tab, entries: OptionEntry[]): SettingsOption[] =>
   entries.map(([title, description, keywords, meta]) => ({ tab, title, description, keywords, ...meta }));
+
+// Source ID from SN7i.b -> pO0d.GC -> AWNZ.ic; never derive this from a title.
+export const AVAILABLE_REASONING_SETTING_ID = "general-available-reasoning-efforts";
 
 export const translateSettingsOptionTitle = (
   option: SettingsOption,
@@ -54,7 +58,7 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["运行时防止系统休眠", "MiniCode 执行任务时保持电脑唤醒。", "prevent sleep awake power 任务运行时防止睡眠 保持唤醒 电源 睡眠 休眠 运行", { platforms: ["darwin", "linux"] }],
     ["自动归档不活跃的聊天", "将一段时间未活动的本地聊天归档", "auto archive inactive chats days 自动 归档 聊天 不活跃"],
     ["压缩本地保存的聊天历史记录", "压缩较早的本地聊天历史以节省磁盘空间。重启 MiniCode 后生效。", "compress local history storage 压缩 历史 记录"],
-    ["可用推理强度", "选择在模型控件中显示哪些推理强度级别。可用性因模型而异。", "reasoning effort levels low medium high xhigh 推理 强度"],
+    ["可用推理强度", "选择在模型控件中显示哪些推理强度级别。可用性因模型而异。", "reasoning effort levels low medium high xhigh 推理 强度", { settingId: AVAILABLE_REASONING_SETTING_ID }],
     ["开源许可证", "已打包依赖的第三方声明。", "open source licenses third party notices 开源 许可证 声明"],
     ["插件", "允许 MiniCode 使用已安装的插件。", "plugins enable feature 启用 插件"],
     ["显示上下文窗口使用情况", "在输入框上方或底部显示当前上下文用量。", "context window usage composer token 上下文 窗口 使用情况"],
@@ -213,7 +217,7 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
 ];
 
 export type SearchableSettingsOption = {
-  tab: Tab; title: string; sourceTitle: string; description: string; keywords: string;
+  tab: Tab; title: string; sourceTitle: string; description: string; keywords: string; settingId?: string;
 };
 export type SettingsSearchPanel = { tab: Tab; label: string; terms?: readonly string[] };
 export type SettingsSearchResult = {
@@ -221,7 +225,7 @@ export type SettingsSearchResult = {
   panelTab: Tab;
   panelLabel: string;
   label: string;
-  target: { title: string; sourceTitle: string } | null;
+  target: { title: string; sourceTitle: string; settingId?: string } | null;
 };
 
 export function settingsPanelTab(tab: Tab): Tab {
@@ -247,12 +251,12 @@ export function rankSettingsSearchResults(panels: readonly SettingsSearchPanel[]
     const descriptionMatches = option.description.toLocaleLowerCase().includes(normalized);
     const keywordMatches = option.keywords.split(/\s+/).some(keyword => queryScore(keyword) > 0);
     if (score === 0 && !descriptionMatches && !keywordMatches) return [];
-    const identity = JSON.stringify([option.tab, option.sourceTitle]);
+    const identity = JSON.stringify([option.tab, option.sourceTitle, option.settingId]);
     if (seenEntries.has(identity)) return [];
     seenEntries.add(identity);
     return [{
       tab: option.tab, ...destination(option.tab), label: option.title,
-      target: { title: option.title, sourceTitle: option.sourceTitle }, score,
+      target: { title: option.title, sourceTitle: option.sourceTitle, ...(option.settingId ? { settingId: option.settingId } : {}) }, score,
     }];
   }).sort((left, right) => right.score - left.score)
     .map(({ score: _score, ...entry }) => entry);

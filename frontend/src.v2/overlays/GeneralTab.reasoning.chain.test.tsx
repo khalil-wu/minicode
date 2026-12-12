@@ -10,6 +10,7 @@ import { emptyComposerDraft } from "../stores/composer-drafts";
 import reasoningEffortOptions from "../../../desktop/reasoning-effort-options.json";
 import { pushToast } from "./ToastContainer";
 import { GeneralTab } from "./GeneralTab";
+import { AVAILABLE_REASONING_SETTING_ID } from "./settingsSearch";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -129,6 +130,25 @@ it("omits the effort visibility row until a real model catalog declares actual l
   expect(screen.queryByRole("button", { name: /^可用推理强度，当前：/ })).toBeNull();
   expect(native.set).not.toHaveBeenCalled();
   expect(http).not.toHaveBeenCalled();
+});
+
+it("anchors the effort row only when a searchable non-persistent level exists", async () => {
+  bindEffortBoundary();
+  const [model] = useAppStore.getState().availableModelOptions;
+  useAppStore.setState({ availableModelOptions: [{ ...model, reasoningEffortLevels: ["persistent"] }] });
+  const view = renderGeneral();
+  const persistentOnly = await screen.findByRole("button", { name: "可用推理强度，当前：已选择 1 个" });
+  const row = persistentOnly.closest(".settings-row") as HTMLElement;
+  expect(row.id).toBe("");
+  expect(row.hasAttribute("data-settings-search-entry")).toBe(false);
+  expect(row.tabIndex).toBe(-1);
+
+  act(() => useAppStore.setState({ availableModelOptions: [{ ...model, reasoningEffortLevels: ["low", "persistent"] }] }));
+  await waitFor(() => {
+    expect(row.id).toBe(AVAILABLE_REASONING_SETTING_ID);
+    expect(row.getAttribute("data-settings-search-entry")).toBe(AVAILABLE_REASONING_SETTING_ID);
+  });
+  view.unmount();
 });
 
 it("shows the canonical declared order and count with Persistent disabled and Default as an ordinary action", async () => {

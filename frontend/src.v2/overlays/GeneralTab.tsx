@@ -22,6 +22,7 @@ import { orderReasoningEfforts, reasoningEffortEnabled, reasoningEffortLabel } f
 import "./GeneralTab.css";
 import { setPluginsFeatureEnabled, usePluginsFeature } from "../hooks/usePluginsFeature";
 import { openFeedbackDiagnosticsModal } from "../lib/feedback-diagnostics-navigation";
+import { AVAILABLE_REASONING_SETTING_ID } from "./settingsSearch";
 
 // These source permission descriptions name the current app literally. Keep
 // their original catalogs and rich links; adapt only this consumer's app name.
@@ -193,8 +194,8 @@ const PlainTextComposerPreference = () => {
   </SettingsRow>;
 };
 
-const SettingsRow = ({ title, description, children }: { title: string; description: ReactNode; children: ReactNode }) => (
-  <div className="settings-row">
+const SettingsRow = ({ title, description, children, searchAnchor }: { title: string; description: ReactNode; children: ReactNode; searchAnchor?: string }) => (
+  <div id={searchAnchor} data-settings-search-entry={searchAnchor} tabIndex={searchAnchor ? -1 : undefined} className="settings-row">
     <div className="settings-row-copy">
       <div className="settings-row-title">{title}</div>
       {description && <div className="settings-row-description">{description}</div>}
@@ -256,6 +257,7 @@ const ReasoningEffortVisibility = ({ active }: { active: boolean }) => {
   const { preferences, update } = useDesktopPreferences();
   const [saving, setSaving] = useState(false);
   const available = orderReasoningEfforts(models.flatMap(model => model.reasoningEffortLevels));
+  const searchableAvailable = available.some(level => level !== "persistent");
   if (!preferences || available.length === 0) return null;
   const enabled = preferences.enabledReasoningEfforts;
   const displayedSelected = available.filter(level => reasoningEffortEnabled(enabled, level));
@@ -274,7 +276,8 @@ const ReasoningEffortVisibility = ({ active }: { active: boolean }) => {
     } catch (reason) { pushToast(reason instanceof Error ? reason.message : String(reason), "error"); }
     finally { setSaving(false); }
   };
-  return <SettingsRow title={t("可用推理强度")} description={t("选择在模型控件中显示哪些推理强度级别。可用性因模型而异。")}>
+  return <SettingsRow title={t("可用推理强度")} description={t("选择在模型控件中显示哪些推理强度级别。可用性因模型而异。")}
+    searchAnchor={searchableAvailable ? AVAILABLE_REASONING_SETTING_ID : undefined}>
     <SelectMenu multiple ariaLabel={t("可用推理强度")} className="settings-select settings-select-regular" align="end" menuWidth={240}
       disabled={!active || saving} value={displayedSelected} selectedLabel={t("已选择 {count} 个", { count: displayedSelected.length })}
       onValueChange={next => void save(next)} optionActions={{ default: () => void save([...reasoningEffortOptions.default], true) }}>

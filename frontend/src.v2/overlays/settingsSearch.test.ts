@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SETTINGS_OPTIONS, rankSettingsSearchResults, type SearchableSettingsOption, type SettingsSearchPanel } from "./settingsSearch";
+import { AVAILABLE_REASONING_SETTING_ID, SETTINGS_OPTIONS, rankSettingsSearchResults, type SearchableSettingsOption, type SettingsSearchPanel } from "./settingsSearch";
 
 const catalog = SETTINGS_OPTIONS.map(option => ({ ...option, sourceTitle: option.title }));
 const panels: SettingsSearchPanel[] = [
@@ -24,6 +24,11 @@ describe("Native Settings search destinations", () => {
     expect(rankSettingsSearchResults(panels, catalog, "代码字体大小")).toEqual([
       { tab: "appearance", panelTab: "appearance", panelLabel: "外观", label: "代码字体大小", target: { title: "代码字体大小", sourceTitle: "代码字体大小" } },
     ]);
+  });
+
+  it("carries the original stable reasoning setting ID through the catalog result", () => {
+    const result = rankSettingsSearchResults(panels, catalog, "推理 强度").find(item => item.target?.sourceTitle === "可用推理强度");
+    expect(result?.target).toEqual({ title: "可用推理强度", sourceTitle: "可用推理强度", settingId: AVAILABLE_REASONING_SETTING_ID });
   });
 
   it.each([
