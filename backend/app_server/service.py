@@ -4673,7 +4673,6 @@ class AppServerService(AppServerExtendedHandlersMixin):
             "mcpServer/resource/read": self.handle_mcp_resource_read,
             "mcpServer/tool/call": self.handle_mcp_tool_call,
             "mcpServer/oauth/login": self.handle_mcp_oauth_login,
-            "review/options": self.handle_review_options,
             "review/start": self.handle_review_start,
             "thread/queue/list": self.handle_thread_queue_list,
             "thread/queue/enqueue": self.handle_thread_queue_enqueue,

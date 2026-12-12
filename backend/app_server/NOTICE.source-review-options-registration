@@ -1,0 +1,39 @@
+Review options: public method admission and retained production consumers
+
+OpenAI Codex, Copyright 2025 OpenAI. Apache License 2.0.
+Reference revision: 37103d7f01e82162472c6fba7b4088d5a1303321.
+The original license remains at backend/agent/guardian/resources/LICENSE.
+
+Original public request owners:
+- codex-rs/app-server-protocol/src/protocol/common.rs::ClientRequest.
+- codex-rs/app-server-protocol/schema/typescript/ClientRequest.ts.
+  These expose review/start but no review/options public request.
+
+Original positive review/start owners:
+- codex-rs/app-server/src/message_processor.rs::ClientRequest::ReviewStart.
+- codex-rs/app-server/src/request_processors/turn_processor.rs::review_start
+  submits Op::Review on the existing thread and returns a real review turn.
+- codex-rs/core/src/session/handlers.rs::review and session/review.rs spawn
+  the review task; tasks/review.rs processes review events and exits review.
+- codex-rs/app-server/tests/suite/v2/review.rs retains the actual review turn,
+  same-turn entered/exited markers, review text and finding-location assertions.
+
+AppServerService.bind no longer registers review/options as an extra public
+RPC. Independently observed captured 0.174.0-alpha.17 and installed 0.177.1
+app-server binaries omit this request from their experimental ClientRequest
+schemas and reject it as an unknown variant after initialize. The fixed
+reference source revision and binary build identities are recorded separately;
+no same-revision binary claim is made.
+
+The directly callable class handler remains. MiniCode's real Composer menu
+uses the review.options WS command; the Diff panel uses diff.git_review_options;
+Files uses the existing /git/branches API. Their captured workspace/executor,
+shared code_review_options_on_executor and comparison.review_options services,
+real default/base branches, merge-base, commit metadata and all existing valid
+assertions are retained. No replacement RPC, global filter or parallel review
+path is introduced. The original public review/start registration is retained.
+
+This corrects public method admission only. Generic unknown-method error
+serialization, the real review/start turn execution, complete delivery and
+recovery behavior, actual UI interactions and pixel acceptance remain separate
+verification work.
