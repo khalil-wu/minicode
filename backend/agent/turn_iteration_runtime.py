@@ -64,7 +64,7 @@ class TurnIterationRuntime:
         run_record: Any,
         skill_manager: Any | None = None,
         agent_session: Any | None = None,
-        code_mode_only: bool = False,
+        code_mode_only: bool | None = False,
         llm_request_metadata: dict[str, Any] | None = None,
     ) -> None:
         self.context = context

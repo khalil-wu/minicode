@@ -359,7 +359,9 @@ class AgentSettings:
     approval_timeout_seconds: float | None = None
     # Expose only the code orchestration entry points to the model while
     # retaining ordinary tools for nested tool_exec calls.
-    code_mode_only: bool = True
+    # None is an admitted source choice held by feature_flags. The bool default
+    # remains the explicit legacy SDK/low-level AgentSettings() contract.
+    code_mode_only: bool | None = True
     image_resize_notice: bool = False
 
 @dataclass(frozen=True)
@@ -1358,8 +1360,8 @@ def load_config(*, cwd: Path | None | object = _CONFIG_CWD_UNSET, resolve_creden
     except ValueError as exc:
         raise SettingsError(str(exc)) from exc
     feature_flags = load_feature_flags(
-        settings_data,
-        managed_requirements=config_layer_stack.requirements.feature_requirements,
+        config_layer_stack.effective_config(apply_requirements=False),
+        requirements=config_layer_stack.requirements,
     )
 
     # LLM provider credentials and request headers are optional request material.
@@ -1451,10 +1453,7 @@ def load_config(*, cwd: Path | None | object = _CONFIG_CWD_UNSET, resolve_creden
             ),
         ),
         agent_mode=_normalize_agent_mode(agent_data.get("agent_mode", "react")),
-        code_mode_only=coerce_feature_bool(
-            agent_data.get("code_mode_only", AgentSettings.code_mode_only),
-            AgentSettings.code_mode_only,
-        ),
+        code_mode_only=None,
         live_text_streaming=coerce_feature_bool(agent_data.get("live_text_streaming", True), True),
         stream_timeout_seconds=_coerce_nonnegative_float(
             agent_data.get("stream_timeout_seconds"),

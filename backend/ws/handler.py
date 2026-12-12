@@ -775,8 +775,9 @@ class WebSocketSession(
     def runtime_toolset_policy(self, registry: ToolRegistry, *, model_selection: dict[str, Any] | None = None,
                                config_snapshot: AppConfig | None = None):
         """Project the admitted tool surface, or derive the next idle surface."""
-        from backend.agent.tool_schema_derivation import effective_toolset_policy
-        from backend.llm.provider_contracts import hosted_web_search_supported, normalize_tool_mode
+        from backend.agent.model_execution import ModelExecutionSnapshot
+        from backend.agent.tool_schema_derivation import effective_toolset_policy, requested_tool_mode
+        from backend.llm.provider_contracts import hosted_web_search_supported
         from backend.tools.toolsets import ToolsetPolicy
         from backend.tools.web_tools import WebSearchTool
 
@@ -791,9 +792,10 @@ class WebSocketSession(
             base = base.with_active_tool_selection(selection)
         model_runtime = self._model_runtime_for_conversation(self.active_conversation_id)
         model = model_runtime.get_model(self.provider, self.selected_model) if model_runtime is not None else None
-        tool_mode = normalize_tool_mode(
-            (model.tool_mode if model is not None else "") or config_snapshot.llm.tool_mode
-        ) or ("code_mode_only" if config_snapshot.agent.code_mode_only else "code_mode")
+        prepared = ModelExecutionSnapshot(config=config_snapshot, llm=None, provider=self.provider,
+            model=self.selected_model, model_info=model, model_runtime=model_runtime)
+        tool_mode = requested_tool_mode(default_code_mode_only=config_snapshot.agent.code_mode_only,
+            model_execution=prepared, llm=None)
         hosted_search = False
         if isinstance(registry.get_tool("web_search"), WebSearchTool):
             model_selection = model_selection if model_selection is not None else self._llm_selection_payload()

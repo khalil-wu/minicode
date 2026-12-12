@@ -6,7 +6,10 @@ import logging
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Any, Literal, Mapping, MutableMapping
+from typing import TYPE_CHECKING, Any, Literal, Mapping, MutableMapping
+
+if TYPE_CHECKING:
+    from backend.config_requirements import ConfigRequirements
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +81,8 @@ FEATURE_SPECS: dict[str, FeatureSpec] = {
             announcement="",
         ),
         # --- Code Mode & tool surfaces ---
+        _spec("code_mode", "underDevelopment", False),
+        _spec("code_mode_only", "underDevelopment", False),
         _spec("code_mode_host", "stable", True),
         _spec("code_mode_host_grpc", "stable", True),
         _spec("code_mode_host_output_truncation", "stable", True),
@@ -350,6 +355,19 @@ def _normalize_legacy_top_level_feature_toggles(target: MutableMapping[str, Any]
     target["features"] = features
 
 
+def _normalize_legacy_agent_code_mode(target: MutableMapping[str, Any]) -> None:
+    agent = target.get("agent")
+    if not isinstance(agent, Mapping) or "code_mode_only" not in agent:
+        return
+    features = dict(_settings_flags(target))
+    # A layer's canonical pair is one selection. Do not complete it from an
+    # unrelated legacy default; lower layers still merge in their usual order.
+    if "code_mode" in features or "code_mode_only" in features:
+        return
+    features.update(code_mode=True, code_mode_only=coerce_feature_bool(agent["code_mode_only"], True))
+    target["features"] = features
+
+
 def normalize_feature_config(config: MutableMapping[str, Any]) -> None:
     """Resolve feature aliases within one layer before precedence merging."""
     if "feature_flags" in config:
@@ -357,11 +375,31 @@ def normalize_feature_config(config: MutableMapping[str, Any]) -> None:
         flags.update(config.get("features", {}))
         config["features"] = flags
     _normalize_legacy_top_level_feature_toggles(config)
+    _normalize_legacy_agent_code_mode(config)
     raw_profiles = config.get("profiles")
     if isinstance(raw_profiles, MutableMapping):
         for profile_cfg in raw_profiles.values():
             if isinstance(profile_cfg, MutableMapping):
                 _normalize_legacy_top_level_feature_toggles(profile_cfg)
+                _normalize_legacy_agent_code_mode(profile_cfg)
+
+
+def normalize_code_mode_features(
+    flags: Mapping[str, bool], *, requirements: ConfigRequirements | None = None,
+) -> dict[str, bool]:
+    """Configured dependency, then managed pins/dependency/validation, as source."""
+    resolved = dict(flags)
+    if resolved.get("code_mode_only", False):
+        resolved["code_mode"] = True
+    pins = {name: (normalize_feature_name(name), bool(value))
+        for name, value in (requirements.feature_requirements.items() if requirements is not None else ())
+        if normalize_feature_name(name) in {"code_mode", "code_mode_only"}}
+    resolved.update(value for value in pins.values())
+    if resolved.get("code_mode_only", False):
+        resolved["code_mode"] = True
+    for raw_name, (name, _required) in pins.items():
+        requirements.ensure_feature_value(raw_name, resolved.get(name, False))
+    return resolved
 
 
 def write_feature_values(config: MutableMapping[str, Any], updates: Mapping[str, bool | None]) -> None:
@@ -464,6 +502,7 @@ def load_feature_flags(
     settings_data: Mapping[str, Any] | None = None,
     *,
     managed_requirements: Mapping[str, bool] | None = None,
+    requirements: ConfigRequirements | None = None,
 ) -> FeatureFlags:
     if settings_data is None:
         from backend.config import _load_effective_settings_json
@@ -498,19 +537,25 @@ def load_feature_flags(
             continue
         flags[name] = coerce_feature_bool(raw_value, flags.get(name, False))
 
-    if managed_requirements is None:
-        from backend.config import get_config_requirements
+    if requirements is None:
+        if managed_requirements is None:
+            from backend.config import get_config_requirements
 
-        managed_requirements = get_config_requirements().feature_requirements
+            requirements = get_config_requirements()
+        else:
+            from backend.config_requirements import ConfigRequirements
+
+            requirements = ConfigRequirements(raw={"features": managed_requirements})
+    managed_requirements = requirements.feature_requirements
     # Source's removed shell backend can no longer be selected by a user
     # opt-out. Only a managed requirement may disable resumable execution.
     flags["unified_exec"] = True
     for raw_name, required in managed_requirements.items():
         name = normalize_feature_name(str(raw_name))
-        if name:
+        if name and name not in {"code_mode", "code_mode_only"}:
             flags[name] = bool(required)
 
-    return FeatureFlags(flags=flags)
+    return FeatureFlags(flags=normalize_code_mode_features(flags, requirements=requirements))
 
 
 def load_tool_registry_feature_config(

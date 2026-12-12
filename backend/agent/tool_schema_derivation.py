@@ -71,7 +71,7 @@ def workspace_bound_tool_names(tool_registry: ToolRegistry) -> set[str]:
     return names
 
 
-def requested_tool_mode(*, default_code_mode_only: bool, model_execution: Any | None, llm: Any) -> str:
+def requested_tool_mode(*, default_code_mode_only: bool | None, model_execution: Any | None, llm: Any) -> str:
     configured_mode = getattr(llm, "configured_tool_mode", None)
     adapter_mode = configured_mode() if callable(configured_mode) else ""
     model_info = getattr(model_execution, "model_info", None)
@@ -90,7 +90,14 @@ def requested_tool_mode(*, default_code_mode_only: bool, model_execution: Any | 
         )
     else:
         declared = str(adapter_mode or "")
-    return normalize_tool_mode(declared) or ("code_mode_only" if default_code_mode_only else "code_mode")
+    if mode := normalize_tool_mode(declared):
+        return mode
+    if model_execution is not None:
+        features = model_execution.config.feature_flags
+        if features.enabled("code_mode_only"):
+            return "code_mode_only"
+        return "code_mode" if features.enabled("code_mode") else "direct"
+    return "code_mode_only" if default_code_mode_only else "code_mode" if default_code_mode_only is not None else "direct"
 
 
 def effective_toolset_policy(

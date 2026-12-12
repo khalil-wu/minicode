@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from backend.config import AppConfig
+from backend.feature_flags import FeatureFlags, normalize_code_mode_features
 from backend.llm.capabilities import capabilities_for_adapter
 
 if TYPE_CHECKING:
@@ -15,8 +16,15 @@ if TYPE_CHECKING:
 
 
 def capture_model_config(config: AppConfig) -> AppConfig:
-    return replace(config, permissions=deepcopy(config.permissions),
-        feature_flags=deepcopy(config.feature_flags), config_layer_stack=deepcopy(config.config_layer_stack),
+    flags = dict(config.feature_flags.flags)
+    if config.agent.code_mode_only is not None:
+        # This bool is an actual host API input, not the default of a loaded
+        # source config. Capture it once into the existing feature snapshot.
+        flags.update(code_mode=True, code_mode_only=config.agent.code_mode_only)
+    requirements = config.config_layer_stack.requirements if config.config_layer_stack is not None else None
+    flags = normalize_code_mode_features(flags, requirements=requirements)
+    return replace(config, agent=replace(config.agent, code_mode_only=None), permissions=deepcopy(config.permissions),
+        feature_flags=FeatureFlags(flags), config_layer_stack=deepcopy(config.config_layer_stack),
         model_request_policy=deepcopy(config.model_request_policy))
 
 

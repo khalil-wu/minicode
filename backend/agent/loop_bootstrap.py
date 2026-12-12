@@ -415,7 +415,8 @@ async def _bootstrap_agent_loop_impl(
     if run_context.model_execution is None:
         from backend.agent.model_execution import ModelExecutionSnapshot
         from backend.config import load_config
-        run_context.model_execution = ModelExecutionSnapshot.capture(load_config(cwd=workspace_root), request.llm)
+        run_context.model_execution = ModelExecutionSnapshot.capture(
+            replace(load_config(cwd=workspace_root), agent=settings), request.llm)
         model_snapshot = run_context.model_execution
     elif model_snapshot.config.config_layer_stack is None:
         model_snapshot = replace(model_snapshot, config=replace(model_snapshot.config, config_layer_stack=turn_config_stack))

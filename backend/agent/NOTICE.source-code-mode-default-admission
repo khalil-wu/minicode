@@ -1,0 +1,36 @@
+CodeMode requested tool mode and managed feature admission
+
+OpenAI Codex, Copyright 2025 OpenAI. Apache License 2.0.
+Reference revision: 37103d7f01e82162472c6fba7b4088d5a1303321.
+The original license remains at backend/agent/guardian/resources/LICENSE.
+
+Source owners:
+- codex-rs/core/src/tools/mod.rs::requested_tool_mode (line 66) selects an
+  explicit model declaration, then CodeModeOnly, then CodeMode, then Direct.
+- codex-rs/features/src/lib.rs::FEATURES defines both code_mode and
+  code_mode_only as underDevelopment with default_enabled=false (1302/1367).
+  Features::from_sources (827) resolves configured/profile/override inputs
+  before normalize_dependencies (855), which enables CodeMode for CodeModeOnly.
+- codex-rs/core/src/config/managed_features.rs::normalize_candidate (198)
+  reapplies managed pins and normalizes dependencies. The subsequent
+  validate_pinned_features_constraint (222) retains requirement provenance
+  and rejects conflicting normalized values.
+
+The Python implementation uses the existing ConfigLayer, FeatureFlags,
+ConfigRequirements and ModelExecutionSnapshot owners. It retains source
+omission at AgentSettings.code_mode_only=None after feature admission. Legacy
+MiniCode raw agent.code_mode_only booleans are compatibility inputs, not Codex
+configuration fields: within a layer with no canonical mode key, True admits
+Only and False admits mixed CodeMode. Explicit AgentSettings() and SDK/low-level
+boolean callers retain that existing contract and are normalized once at the
+snapshot boundary. Canonical values, constraints and retained snapshots use
+the same existing owners; no parallel registry or configuration service exists.
+
+Initial loop, iteration, manual compact and idle WS projection use the shared
+requested_tool_mode decision. Active-owner policy and active-tools overrides
+retain their existing consumers. Capturing or replacing a snapshot never
+reloads the process environment or global managed requirements.
+
+This batch concerns requested-mode admission. Original host availability,
+in-process fallback, fail-closed execution, complete harness/recovery parity
+and all-page native interaction/pixel acceptance remain separate requirements.

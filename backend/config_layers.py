@@ -938,6 +938,7 @@ def _resolve_toml_profile_table(
         copied = copy.deepcopy(dict(entry))
         parent = copied.pop("profile", None)
         copied.pop("profiles", None)
+        normalize_feature_config(copied)
         chain.append(copied)
         if parent is None:
             current = None
