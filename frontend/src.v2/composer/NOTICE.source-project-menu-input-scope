@@ -1,0 +1,44 @@
+Project-menu input scope repair (2026-12-12)
+
+The existing ProjectScopePicker uses the composer-project-menu surface for
+both project search and execution-target controls. Its project-search CSS
+matched every descendant input, including the include-uncommitted checkbox.
+
+The frozen native r6 execution-target observation measured the checkbox at
+188.234375 x 13 CSS px inside a 264 x 39.28125 label. The intended search
+width:100% rule caused the checkbox to consume the row and wrap its caption.
+An offscreen fixture using the actual local CSS and the existing DOM/inline
+styles reproduces those exact widths and label height. Excluding checkbox
+inputs from the two search-input rules restores the browser's existing
+13px checkbox and a single caption line; search geometry stays unchanged.
+No checkbox dimensions, new control, label styles or event handlers are added.
+
+Source/callers: ProjectScopePicker.tsx project search and execution-target
+checkbox; composer.css project-menu input rules; reset.css and ui-polish.css
+are included in the cascade evidence. Existing checked/onChange, per-draft
+extended options, and worktree creation consumers remain on their own chain.
+
+Original component audit: read-only Codex Desktop 26.1209.22210 (38863),
+/Applications/ChatGPT.app/Contents/Resources/webview.asar, SHA-256
+7d65c5d3d189393254df673d14af62e6b25a3220845e8f8ca89108408ccaacd1.
+Current ComposerUtilityBar is ChAc in 534700.82a27650fb.js; its Work in menu
+uses MrQ5.ms in 897228.23e5da3446.js. MrQ5.ms.CheckboxItem is MrQ5.Z,
+with an icon-xs shrink-0 indicator and flex-1 label, via gxhq.H_. This is
+forwarded to M98R.H_ (MenuCheckboxItem), which sets menuitemcheckbox /
+aria-checked and invokes onCheckedChange from selection. This is general
+original menu-control evidence. The exact original counterpart for
+MiniCode's include-uncommitted row has not been established, so this local
+cascade repair is not an original-control or same-entry pixel parity claim.
+
+Exact local/original bytes, hashes, matched author rules, real fixture
+screenshots and verification are retained in:
+  output/ui-code-checkbox-cascade-05/REPORT.md
+  output/ui-code-checkbox-cascade-05/PRODUCT-BYTE-RECEIPTS.json
+  output/ui-code-checkbox-cascade-05/ORIGINAL-SOURCE-RECEIPTS.json
+  output/ui-code-checkbox-cascade-05/CASCADE-FIXTURE-OBSERVATIONS.json
+
+The fixture controls the CSS/DOM boundary; it is not a native application
+click or source-app screenshot. Shared direct-label search styles, complete
+execution-target content, the original same-entry screenshot and post-fix
+native pixel/interaction validation remain OPEN. The parent's r7/build27
+run predates this patch and must not be credited as its after evidence.

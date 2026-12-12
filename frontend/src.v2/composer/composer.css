@@ -244,8 +244,8 @@
 .composer-project-menu button > svg:not(.composer-project-selected) { opacity: .75; }
 .composer-project-menu button:is(:hover, :focus) > svg:not(.composer-project-selected) { opacity: 1; }
 .composer-project-menu > label { display: flex; align-items: center; gap: 7px; flex-shrink: 0; padding: 8px 10px 11px; margin: 0 5px 4px; border-bottom: 1px solid var(--border-subtle); border-radius: var(--radius-sm); }
-.composer-project-menu input { min-width: 0; width: 100%; padding: 0; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; }
-.composer-project-menu input:focus-visible { outline: none; }
+.composer-project-menu input:not([type="checkbox"]) { min-width: 0; width: 100%; padding: 0; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; }
+.composer-project-menu input:not([type="checkbox"]):focus-visible { outline: none; }
 .composer-project-selected { margin-left: auto; flex-shrink: 0; color: var(--text-secondary); }
 .composer-project-options { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .composer-project-actions { flex-shrink: 0; border-top: 1px solid var(--border-subtle); margin-top: 5px; padding-top: 4px; }
