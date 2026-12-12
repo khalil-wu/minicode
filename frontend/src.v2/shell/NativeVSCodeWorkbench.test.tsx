@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EditorOpenRequest } from "../stores/types";
 import type { EditorTab } from "../stores/types";
 import type { SourceDraftMigrationReceipt } from "../stores/editor-drafts";
-import type { VSCodeWorkspaceFolderRequest, VSCodeWorkbenchShellAction } from "../desktop/runtime";
+import type { VSCodeWorkspaceFolderRequest, VSCodeWorkbenchShellAction, VSCodeWorkbenchState } from "../desktop/runtime";
 import { createHash, webcrypto } from "node:crypto";
 
 const fixture = vi.hoisted(() => ({
@@ -99,6 +99,25 @@ function admitFixtureScope() {
 }
 
 describe("original draft owner to source command transport", () => {
+  it("shows only the current owned occlusion image and restores the same source after dismissal", async () => {
+    let release!: (state: VSCodeWorkbenchState) => void;
+    const captured = new Promise<VSCodeWorkbenchState>(resolve => { release = resolve; });
+    fixture.show.mockResolvedValue({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42, presentationId: "source-presentation" });
+    fixture.resize.mockImplementation(async bounds => bounds.occlusion ? captured : ({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42 }));
+    const view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.shellActionListener).toBeTypeOf("function"));
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" occluded />);
+    await waitFor(() => expect(fixture.resize.mock.calls.at(-1)?.[0].occlusion).toBeTruthy());
+    const request = fixture.resize.mock.calls.at(-1)![0].occlusion;
+    await act(async () => release({ workspaceRoot: "/workspace", status: "ready", visible: false, serverPid: 42, reused: true,
+      occlusionSnapshot: { ...request, dataUrl: "data:image/png;base64,c291cmNl" } }));
+    expect(view.container.querySelector<HTMLImageElement>(".mc-native-vscode-occluded-snapshot")?.src).toBe("data:image/png;base64,c291cmNl");
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(view.container.querySelector(".mc-native-vscode-occluded-snapshot")).toBeNull());
+    expect(fixture.show).toHaveBeenCalledOnce();
+    expect(fixture.hide).not.toHaveBeenCalled();
+  });
+
   it("delivers live source shell actions before the health poll and rejects another owner", async () => {
     const onShellAction = vi.fn();
     const view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" onShellAction={onShellAction} />);

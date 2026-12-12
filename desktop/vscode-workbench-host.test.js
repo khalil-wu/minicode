@@ -813,6 +813,9 @@ test("source chrome retains startup presentation and drops actions from a hidden
   await f.host.setShellState(f.owner, { chatOpen: false, labels: { mode: "切换工作模式", chat: "聊天" } });
   await f.show();
   assert.equal(f.host.getState(f.owner).chrome.height, 35);
+  f.views[0].webContents.getZoomFactor = () => 1.25;
+  assert.equal(f.host.getState(f.owner).chrome.height, 43.75, "source height crosses the embedder boundary in physical DIP");
+  f.views[0].webContents.getZoomFactor = () => 1;
   assert.equal(presentation.chatOpen, false);
   assert.equal(presentation.labels.mode, "切换工作模式");
   const previousEpoch = presentation.epoch;
@@ -846,6 +849,17 @@ test("source shell clicks reach the current owner without waiting for the health
   assert.equal(f.owner.sent.length, 1, "queued clicks from an expired presentation cannot switch a later task");
 });
 
+test("a chrome-only failure retains the actual source editor and the existing shell fallback", { skip: process.platform !== "darwin" }, async t => {
+  const f = await setup(t, { chromeInstall() { throw new Error("optional chrome install failed"); } });
+  f.runtime.chromeReady = true;
+  const state = await f.show();
+  assert.equal(state.status, "ready");
+  assert.equal(state.visible, true);
+  assert.equal(state.chrome, undefined);
+  assert.equal(f.views[0].webContents.isDestroyed(), false);
+  assert.equal(f.processes.length, 1);
+});
+
 test("late source chrome events cannot act on a successor workspace", { skip: process.platform !== "darwin" }, async t => {
   const chrome = { height: 35 };
   const response = deferred(), entered = deferred();
@@ -861,6 +875,78 @@ test("late source chrome events cannot act on a successor workspace", { skip: pr
   assert.equal(f.host.getState(f.owner).workspaceRoot, f.workspaceB);
   assert.equal(f.host.getState(f.owner).visible, true);
 });
+
+test("occlusion captures the same source before hiding and deduplicates a repeated menu layout", async t => {
+  const captured = deferred(); let captures = 0;
+  const f = await setup(t);
+  const state = await f.show();
+  const view = f.views[0];
+  view.webContents.capturePage = () => { captures += 1; assert.equal(view.visible, true); return captured.promise; };
+  const request = { workspaceRoot: f.workspaceA, serverPid: f.processes[0].pid,
+    presentationId: state.presentationId, occlusionId: "menu-1", epoch: 1 };
+  const geometry = { ...bounds, width: 0, height: 0, presentation: { id: state.presentationId, epoch: 1 }, occlusion: request };
+  const pending = f.host.resize(f.owner, geometry);
+  assert.equal(f.host.resize(f.owner, geometry), pending);
+  assert.equal(view.visible, true);
+  captured.resolve({ isEmpty: () => false, toDataURL: () => "data:image/png;base64,c291cmNl" });
+  const result = await pending;
+  assert.equal(view.visible, false);
+  assert.deepEqual(result.occlusionSnapshot, { ...request, dataUrl: "data:image/png;base64,c291cmNl" });
+  await f.host.resize(f.owner, geometry);
+  assert.equal(captures, 1);
+  f.host.resize(f.owner, { ...bounds, presentation: { id: state.presentationId, epoch: 2 } });
+  assert.equal(view.visible, true);
+  assert.equal(view.focusCalls, 1, "restoring a menu does not steal chat focus");
+  assert.equal(f.views.length, 1, "the original working-copy owner is retained");
+});
+
+test("restored geometry revokes pending captures and rejects a late older occlusion", async t => {
+  const captured = deferred();
+  const f = await setup(t), state = await f.show();
+  const view = f.views[0]; view.webContents.capturePage = () => captured.promise;
+  const geometry = { ...bounds, width: 0, height: 0, presentation: { id: state.presentationId, epoch: 1 },
+    occlusion: { workspaceRoot: f.workspaceA, serverPid: f.processes[0].pid,
+      presentationId: state.presentationId, occlusionId: "menu-1", epoch: 1 } };
+  const pending = f.host.resize(f.owner, geometry);
+  f.host.resize(f.owner, { ...bounds, presentation: { id: state.presentationId, epoch: 2 } });
+  assert.equal(await pending, null);
+  captured.resolve({ isEmpty: () => false, toDataURL: () => "old image" });
+  await delay(0);
+  assert.equal(f.host.resize(f.owner, geometry), undefined);
+  assert.equal(view.visible, true);
+  assert.deepEqual(view.bounds, bounds);
+});
+
+test("a capture from a previous source cannot hide or carry pixels into a successor", async t => {
+  const captured = deferred();
+  const f = await setup(t), state = await f.show();
+  f.views[0].webContents.capturePage = () => captured.promise;
+  const pending = f.host.resize(f.owner, { ...bounds, width: 0, height: 0,
+    presentation: { id: state.presentationId, epoch: 1 }, occlusion: { workspaceRoot: f.workspaceA,
+      serverPid: f.processes[0].pid, presentationId: state.presentationId, occlusionId: "old-owner", epoch: 1 } });
+  await f.show(f.workspaceB);
+  captured.resolve({ isEmpty: () => false, toDataURL: () => "old workspace image" });
+  assert.equal(await pending, null);
+  await delay(0);
+  assert.equal(f.host.getState(f.owner).workspaceRoot, f.workspaceB);
+  assert.equal(f.views[1].visible, true);
+});
+
+for (const failure of ["reject", "empty", "timeout"]) {
+  test(`occlusion ${failure} hides safely without failing the live source`, async t => {
+    const f = await setup(t), state = await f.show();
+    f.views[0].webContents.capturePage = () => failure === "reject" ? Promise.reject(new Error("capture unavailable"))
+      : failure === "empty" ? { isEmpty: () => true } : new Promise(() => {});
+    const result = await f.host.resize(f.owner, { ...bounds, width: 0, height: 0,
+      presentation: { id: state.presentationId, epoch: 1 }, occlusion: { workspaceRoot: f.workspaceA,
+        serverPid: f.processes[0].pid, presentationId: state.presentationId, occlusionId: "menu-failure", epoch: 1 } });
+    assert.equal(result.occlusionSnapshot, undefined);
+    assert.equal(result.status, "ready");
+    assert.equal(result.visible, false);
+    f.host.resize(f.owner, { ...bounds, presentation: { id: state.presentationId, epoch: 2 } });
+    assert.equal(f.host.getState(f.owner).visible, true);
+  });
+}
 
 test("migration boot contains only immutable admission metadata and an unattested source cannot start that consumer", async t => {
   const f = await setup(t), migration = draftAdmission(f.workspaceA);
@@ -1180,7 +1266,8 @@ test("source server is authenticated and reused across canonical workspace hide/
   assert.equal(state.status, "ready");
   assert.equal(state.reused, false);
   assert.equal(state.visible, true);
-  assert.deepEqual(Object.keys(state).sort(), ["reused", "serverPid", "status", "visible", "workspaceRoot"]);
+  assert.deepEqual(Object.keys(state).sort(), ["presentationId", "reused", "serverPid", "status", "visible", "workspaceRoot"]);
+  assert.match(state.presentationId, /^[a-f0-9-]{36}$/);
   const first = f.views[0];
   const firstRecord = await f.recordFor(f.processes[0]);
   const args = firstRecord.args;

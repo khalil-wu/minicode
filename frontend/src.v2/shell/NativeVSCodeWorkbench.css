@@ -6,6 +6,7 @@
 .mc-native-vscode-split { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 .mc-native-vscode-chat { display: flex; flex: 0 0 auto; min-width: 170px; min-height: 0; overflow: hidden; background: var(--surface-base); }
 .mc-native-vscode-chat[hidden] { display: none; }
+.mc-native-vscode-occluded-snapshot { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; object-fit: fill; }
 /* Original FrrB icon empty state and side-chat control sizing, adapted only
  * to the retained main conversation's narrow host. See NOTICE.source-code-chat-density. */
 .mc-native-vscode-chat .message-list-scroll:has(.workbench-empty-state) { padding-inline: 0 !important; }
@@ -44,6 +45,7 @@ html #root .mc-native-vscode-frame[data-source-chrome="integrated"] .mc-native-v
   height: var(--source-titlebar-height);
   padding-inline: 12px;
   background: var(--source-titlebar-background, var(--surface-base));
+  color: var(--source-titlebar-foreground, var(--text-primary));
   font-size: 12px;
   font-weight: 500;
   -webkit-app-region: drag;

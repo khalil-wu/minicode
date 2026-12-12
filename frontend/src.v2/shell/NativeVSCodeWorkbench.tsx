@@ -136,6 +136,8 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
   const [error, setError] = useState("");
   const errorOrigin = useRef<"other" | "lifecycle" | "state-read" | "event" | null>(null);
   const [serverPid, setServerPid] = useState<number | null>(null);
+  const [occlusionSnapshot, setOcclusionSnapshot] = useState<VSCodeWorkbenchState["occlusionSnapshot"]>();
+  const sourcePresentation = useRef<{ id: string; serverPid: number } | null>(null);
   const requests = useAppStore(state => state.editorOpenRequests);
   const conversationId = useAppStore(state => state.conversationId);
   const requestSessionId = useAppStore(() => workspaceSessionId());
@@ -158,7 +160,12 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
   // A renderer dialog temporarily covers the native view without retiring its
   // task or pending folder request. The existing zero-area geometry consumer
   // hides that view while retaining its original session and admission scope.
-  useLayoutEffect(() => { occludedRef.current = occluded; occlusionEpoch.current += 1; resizeSource.current?.schedule(); }, [occluded]);
+  useLayoutEffect(() => {
+    occludedRef.current = occluded;
+    occlusionEpoch.current += 1;
+    setOcclusionSnapshot(undefined);
+    resizeSource.current?.schedule();
+  }, [occluded]);
   useLayoutEffect(() => {
     for (const request of requests) if (!requestRoots.current.has(request)) requestRoots.current.set(request, workspaceRoot);
   }, [requests, workspaceRoot]);
@@ -249,6 +256,8 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
     let timer: ReturnType<typeof setInterval> | undefined;
     let zoom = 1;
     const node = region.current!;
+    setOcclusionSnapshot(undefined);
+    sourcePresentation.current = null;
     const bounds = (): Bounds => {
       const rect = node.getBoundingClientRect();
       // Electron child-view bounds use DIP. Renderer CSS coordinates include
@@ -263,6 +272,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
       // recovery. A later source read must not replace its owner or message.
       if (errorOrigin.current === "other" && origin !== "other") return;
       errorOrigin.current = origin;
+      setOcclusionSnapshot(undefined);
       shellCallbacks.current.onChromeChange?.(null);
       setPresentation("failed");
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -270,7 +280,23 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
     const applyResize = async () => {
       if (cancelled || !visible || !composerDraftsReady || pendingConversationSwitchId || !api) return;
       cancelAnimationFrame(frame);
-      return api.resize(bounds());
+      const epoch = occlusionEpoch.current, source = sourcePresentation.current;
+      const occlusionId = `${source?.id ?? ""}:${epoch}`;
+      const result = await api.resize({ ...bounds(), ...(source ? { presentation: { id: source.id, epoch } } : {}),
+        ...(occludedRef.current && source ? { occlusion: {
+          workspaceRoot, serverPid: source.serverPid, presentationId: source.id, occlusionId, epoch,
+        } } : {}) });
+      const snapshot = result?.occlusionSnapshot;
+      const current = useAppStore.getState();
+      if (!cancelled && occludedRef.current && epoch === occlusionEpoch.current && source === sourcePresentation.current
+        && current.appMode === "code" && current.workingDirectory === workspaceRoot && !current.pendingConversationSwitchId
+        && current.conversationId === conversationId && current.activeConversationDraftId === activeDraftId
+        && workspaceSessionId() === requestSessionId
+        && snapshot?.presentationId === source?.id && snapshot?.occlusionId === occlusionId
+        && snapshot?.workspaceRoot === workspaceRoot && snapshot.serverPid === source?.serverPid) {
+        setOcclusionSnapshot(snapshot);
+      }
+      return result;
     };
     const resize = () => {
       if (cancelled || !visible || !composerDraftsReady || pendingConversationSwitchId || !api) return;
@@ -321,6 +347,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
         // main host -> web.factory -> original CommandsRegistry service path.
         const result = await api.show({ workspaceRoot, bounds: bounds(), ...(prepared ? { migration: prepared.admission } : {}) });
         if (cancelled) return;
+        if (result.presentationId && result.serverPid) sourcePresentation.current = { id: result.presentationId, serverPid: result.serverPid };
         shellCallbacks.current.onChromeChange?.(result.chrome ?? null);
         setServerPid(result.serverPid);
         const notVisible = () => new Error(locale === "en-US" ? "The VS Code workbench did not become visible." : "VS Code 工作台未能显示。");
@@ -402,6 +429,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
     }
     return () => {
       cancelled = true;
+      sourcePresentation.current = null;
       if (resizeSource.current === sourceGeometry) resizeSource.current = null;
       cancelAnimationFrame(frame);
       if (timer) clearInterval(timer);
@@ -477,6 +505,8 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
   const english = locale === "en-US";
   return <div ref={region} className="mc-native-vscode-workbench" data-source-workbench="vscode"
     data-source-status={presentation} data-server-pid={serverPid ?? undefined} aria-label={english ? "VS Code workbench" : "VS Code 工作台"}>
+    {visible && occluded && occlusionSnapshot && occlusionSnapshot.presentationId === sourcePresentation.current?.id
+      && <img className="mc-native-vscode-occluded-snapshot" src={occlusionSnapshot.dataUrl} alt="" aria-hidden="true" />}
     {visible && !occluded && presentation !== "ready" && <div className="mc-native-vscode-status" role={presentation === "failed" ? "alert" : "status"}>
       <p>{presentation === "unavailable" ? (english ? "The complete VS Code workbench is not available." : "完整 VS Code 工作台尚未准备就绪。")
         : presentation === "starting" ? (english ? "Switching to Code mode…" : "正在切换到 Code 模式…")

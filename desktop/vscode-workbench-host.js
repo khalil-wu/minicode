@@ -421,8 +421,13 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
   function publicState(record, reused = true) {
     return { workspaceRoot: record?.workspaceRoot ?? null, status: record?.status ?? "idle",
       visible: !!record?.visible, serverPid: record?.child?.pid ?? null, reused,
-      ...(record?.status === "ready" && record.chrome ? { chrome: record.chrome } : {}),
+      ...(record?.presentationId ? { presentationId: record.presentationId } : {}),
+      ...(record?.status === "ready" && record.chrome ? { chrome: physicalChrome(record) } : {}),
       ...(record?.migrationScope ? { migrationScope: record.migrationScope } : {}) };
+  }
+
+  function physicalChrome(record) {
+    return { ...record.chrome, height: record.chrome.height * (record.contents.getZoomFactor?.() || 1) };
   }
 
   function shellPresentation(owner, record) {
@@ -477,7 +482,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       record.chrome = chrome;
       setTitlebarHeight(win, chrome.height * (contents.getZoomFactor?.() || 1));
     }
-    return { ...(record.chrome ? { chrome: record.chrome } : {}), shellActions: shellActions(owner, record, contents, result) };
+    return { ...(record.chrome ? { chrome: physicalChrome(record) } : {}), shellActions: shellActions(owner, record, contents, result) };
   }
 
   async function setShellState(win, state) {
@@ -563,7 +568,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     record.view.setVisible(visible);
     record.visible = visible;
     owner.active = record;
-    setTitlebarHeight(owner.win, visible && record.chrome ? record.chrome.height * (record.contents.getZoomFactor?.() || 1) : null);
+    setTitlebarHeight(owner.win, record.chrome ? record.chrome.height * (record.contents.getZoomFactor?.() || 1) : null);
     if (visible && restoreFocus && getInputSurface(owner.win) === "workbench") record.contents.focus();
   }
 
@@ -615,6 +620,8 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
   }
 
   async function closeView(owner, record) {
+    cancelOcclusionCapture(record);
+    if (owner.intent?.record === record) setTitlebarHeight(owner.win, null);
     if (record.closing) return record.closing;
     const view = record.view;
     if (!view) return;
@@ -766,7 +773,12 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       if (signal.aborted) throw abortError();
       if (record.serverExited) throw new Error("Code OSS server exited while loading the workbench.");
       await waitForOriginalStartup(owner, record);
-      await installChrome(owner, record);
+      try { await installChrome(owner, record); }
+      catch {
+        if (signal.aborted || record.serverExited || record.contents.isDestroyed()) throw abortError();
+        record.chrome = null;
+        log("The original Code chrome is unavailable; retaining its workbench with the existing shell header.");
+      }
       await installFolderNavigation(owner, record);
       if (signal.aborted) throw abortError();
       if (record.serverExited) throw new Error("Code OSS server exited while loading the workbench.");
@@ -794,6 +806,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     const intent = { bounds: normalizeBounds(bounds), chromeEpoch: crypto.randomUUID() };
     owner.intent = intent;
     for (const record of owner.records.values()) {
+      cancelOcclusionCapture(record);
       if (record.view && !record.contents.isDestroyed()) record.view.setVisible(false);
       record.visible = false;
     }
@@ -828,6 +841,8 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     }
     if (reused) assignFolderNavigationScope(owner, record, folderNavigation);
     intent.record = record;
+    record.presentationId = intent.chromeEpoch;
+    record.resizeEpoch = -1;
     await record.promise;
     if (migration && record.status === "ready") {
       if (!record.migrationReady || !record.migrationActive || record.admissionCurrent && !record.admissionCurrent()) {
@@ -989,6 +1004,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     owner.intent = null;
     setTitlebarHeight(win, null);
     for (const record of owner.records.values()) {
+      cancelOcclusionCapture(record);
       cancelMigration(owner, record);
       record.visible = false;
       if (record.view && !record.contents.isDestroyed()) record.view.setVisible(false);
@@ -999,9 +1015,69 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     const normalized = normalizeBounds(bounds);
     const owner = owners.get(win);
     if (!owner || owner.disposed || !owner.intent) return;
-    owner.intent.bounds = normalized;
     const record = owner.intent.record;
+    if (bounds.occlusion && (!bounds.presentation || bounds.presentation.id !== bounds.occlusion.presentationId
+      || bounds.presentation.epoch !== bounds.occlusion.epoch)) throw new TypeError("Invalid Code occlusion presentation.");
+    if (bounds.presentation) {
+      const { id, epoch } = bounds.presentation;
+      if (typeof id !== "string" || !Number.isSafeInteger(epoch) || epoch < 0) throw new TypeError("Invalid Code geometry presentation.");
+      if (record?.presentationId !== id || owner.intent.chromeEpoch !== id || epoch < record.resizeEpoch) return;
+      record.resizeEpoch = epoch;
+    }
+    if (bounds.occlusion) return captureOcclusion(owner, record, normalized, bounds.occlusion);
+    owner.intent.bounds = normalized;
+    cancelOcclusionCapture(record);
     if (record?.status === "ready") present(owner, record, normalized);
+  }
+
+  function cancelOcclusionCapture(record) {
+    record?.occlusionCapture?.cancel();
+  }
+
+  function captureOcclusion(owner, record, bounds, request) {
+    if (!request || typeof request.presentationId !== "string" || typeof request.occlusionId !== "string"
+      || !request.occlusionId || request.occlusionId.length > 128 || typeof request.workspaceRoot !== "string"
+      || !Number.isSafeInteger(request.serverPid) || !Number.isSafeInteger(request.epoch) || request.epoch < 0
+      || bounds.width !== 0 || bounds.height !== 0) {
+      throw new TypeError("Invalid Code occlusion owner.");
+    }
+    const intent = owner.intent, contents = record?.contents;
+    const current = () => !owner.disposed && owner.intent === intent && intent.record === record
+      && record.status === "ready" && record.contents === contents && !contents.isDestroyed()
+      && record.presentationId === request.presentationId && record.workspaceRoot === request.workspaceRoot
+      && record.resizeEpoch === request.epoch
+      && record.child?.pid === request.serverPid;
+    if (!record || !current()) return Promise.resolve(null);
+    intent.bounds = bounds;
+    const previous = record.occlusionCapture;
+    if (previous?.id === request.occlusionId) return previous.promise;
+    cancelOcclusionCapture(record);
+    if (!record.visible) return Promise.resolve(null);
+    // Reuse BrowserPanel's compositor snapshot-before-hide contract. This is
+    // only an inert image of this exact original view; no second editor exists.
+    let settle, cancel;
+    const pending = { id: request.occlusionId, promise: null, cancel: () => cancel() };
+    pending.promise = new Promise(resolve => {
+      let finished = false, timer;
+      const complete = (image, cancelled = false) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        if (record.occlusionCapture === pending) record.occlusionCapture = null;
+        if (cancelled || !current()) { resolve(null); return; }
+        present(owner, record, bounds);
+        let dataUrl;
+        try { if (image && !image.isEmpty()) dataUrl = image.toDataURL(); } catch { /* no stale or partial image */ }
+        resolve({ ...publicState(record), ...(dataUrl ? { occlusionSnapshot: { ...request, dataUrl } } : {}) });
+      };
+      settle = complete;
+      cancel = () => complete(null, true);
+      timer = setTimeout(() => complete(null), 250);
+    });
+    record.occlusionCapture = pending;
+    try { Promise.resolve(contents.capturePage()).then(image => settle(image), () => settle(null)); }
+    catch { settle(null); }
+    return pending.promise;
   }
 
   function getState(win) {

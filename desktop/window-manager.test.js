@@ -328,7 +328,7 @@ test("UI13-10 & W8DT1-14: setWindowTitle updates native title safely and isTrust
 });
 
 test("UI-03 & W8VIS-11: macOS trafficLightPosition and geometry tokens align with Codex v26.1120 (46px/44px headers, 275px sidebar, context usage ring default true)", (t) => {
-  const { WINDOW_GEOMETRY_TOKENS, windowButtonPosition } = require("./window-manager");
+  const { WINDOW_GEOMETRY_TOKENS, windowButtonPosition, getMacOSWindowControlsPosition } = require("./window-manager");
   const preferences = require("./preferences");
 
   assert.equal(WINDOW_GEOMETRY_TOKENS.toolbarHeight, 46);
@@ -338,6 +338,8 @@ test("UI-03 & W8VIS-11: macOS trafficLightPosition and geometry tokens align wit
   assert.deepEqual(windowButtonPosition(1, 46), { x: 16, y: 16 });
   assert.deepEqual(windowButtonPosition(1, 44), { x: 16, y: 15 });
   assert.deepEqual(windowButtonPosition(1.25, 46), { x: 16, y: 22 });
+  assert.deepEqual(getMacOSWindowControlsPosition(35, "27.2.0", 16), { x: 16, y: 10 });
+  assert.deepEqual(getMacOSWindowControlsPosition(35, "24.6.0", 16), { x: 16, y: 9 });
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-w8vis11-prefs-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

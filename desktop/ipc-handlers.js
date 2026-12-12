@@ -2433,7 +2433,10 @@ function registerIpcHandlers() {
       const win = getWin(event);
       if (!ctx.vscodeWorkbenchHost) throw new Error("The prepared Code OSS source runtime is unavailable.");
       if (action === "hide") ctx.vscodeWorkbenchHost.hide(win);
-      if (action === "resize") ctx.vscodeWorkbenchHost.resize(win, bounds);
+      if (action === "resize") {
+        const resized = ctx.vscodeWorkbenchHost.resize(win, bounds);
+        if (resized && typeof resized.then === "function") return resized.then(state => state ?? ctx.vscodeWorkbenchHost.getState(win));
+      }
       if (action === "setInputSurface") {
         if (bounds !== "chat" && bounds !== "workbench") throw new TypeError("Invalid Code input surface.");
         ctx.vscodeWorkbenchHost.setInputSurface(win, bounds);

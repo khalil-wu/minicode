@@ -63,6 +63,23 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("production Code entry", () => {
+  it("keeps the adjacent titlebar at the source physical height across independent parent zoom", async () => {
+    let receive: ((state: { zoomFactor: number; isFullScreen: boolean }) => void) | undefined;
+    const api = desktopRuntime.desktop()!;
+    vi.spyOn(api.windowControls!, "onStateChanged").mockImplementation(callback => {
+      receive = callback;
+      return () => {};
+    });
+    const { container } = render(<WorkbenchShell />);
+    act(() => sourceCallbacks.current.onChromeChange?.({ height: 35, titleBackground: "rgb(250, 250, 250)", panelBackground: "#fff", foreground: "#222", border: "#ddd" }));
+    await act(async () => {});
+    act(() => receive?.({ zoomFactor: 1.25, isFullScreen: false }));
+    const frame = container.querySelector<HTMLElement>('[data-source-chrome="integrated"]')!;
+    expect(frame.style.getPropertyValue("--source-titlebar-height")).toBe("28px");
+    act(() => receive?.({ zoomFactor: 1, isFullScreen: false }));
+    expect(frame.style.getPropertyValue("--source-titlebar-height")).toBe("35px");
+  });
+
   it("uses the source chrome handshake and retains the same draft through its actual shell actions", () => {
     const { container } = render(<WorkbenchShell />);
     const input = screen.getByRole("textbox", { name: "Same MiniCode conversation" });

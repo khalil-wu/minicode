@@ -42,3 +42,24 @@ adapted from the original Codex side-chat component (see the separate frontend
 NOTICE). Source titlebar/side-bar colors and height come from the current source
 theme/layout. This integration does not assert complete native-desktop lifecycle,
 all-page, custom-theme, accessibility or pixel parity.
+
+Locale updates dispose/reappend only the two titlebar menu contributions through
+the original MenuRegistry change notification. Actual computed titlebar colors
+include the source's inactive/opaque-theme processing. Source CSS height is
+converted once to physical DIP at the host boundary and divided by the parent
+renderer zoom for the adjacent title row; the two WebContents zoom independently.
+
+Temporary renderer menus reuse the existing embedded BrowserPanel compositor
+snapshot-before-hide pattern (frontend/src.v2/panels/BrowserPanel.tsx and
+desktop/embedded-browser-manager.js). The existing resize IPC carries an owned
+presentation/geometry epoch; only that exact source WebContents is captured,
+with the same 250ms upper bound before yielding its surface. The inert PNG is
+returned only to that request and remains in renderer memory while occluded.
+New geometry/presentation, dismissal and disposal revoke pending work. No new
+editor, browser tab, working-copy service or screenshot persistence is created.
+Capture failure retains the source lifecycle and produces no stale pixels.
+
+The source Code traffic-light branch ports getMacOSWindowControlsPosition and
+isTahoeOrNewer's OS test from the fixed Microsoft source noted above; their
+original MIT copyright/license remains in vendor/vscode/License.txt. The
+existing non-Code window-control positioning continues through its own owner.

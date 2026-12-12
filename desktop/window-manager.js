@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const crypto = require("node:crypto");
+const os = require("node:os");
 const { BrowserWindow, shell, dialog } = require("electron");
 const desktopPreferences = require("./preferences");
 const { atomicWriteTextSync } = require("./utils");
@@ -37,6 +38,14 @@ const WINDOW_GEOMETRY_TOKENS = Object.freeze({
 function windowButtonPosition(zoomFactor) {
   const headerHeight = arguments.length > 1 && Number.isFinite(Number(arguments[1])) ? Number(arguments[1]) : 46;
   return { x: 16, y: Math.round((headerHeight * zoomFactor - 14) / 2) };
+}
+
+// Original VS Code getMacOSWindowControlsPosition, MIT; see
+// NOTICE.source-vscode-workbench-chrome. Only the source Code row uses it.
+function getMacOSWindowControlsPosition(height, osVersion, horizontalInset) {
+  const buttonHeight = parseFloat(osVersion) >= 25 ? 14 : 16;
+  const offset = Math.floor((height - buttonHeight) / 2);
+  return !offset && horizontalInset === undefined ? null : { x: horizontalInset ?? offset + 1, y: offset };
 }
 
 function initialWindowBackdropOptions() {
@@ -767,8 +776,9 @@ function publishWindowState(win) {
   const state = getWindowState(win);
   const record = typeof mainWindows !== "undefined" && win?.webContents ? mainWindows.get(win.webContents) : null;
   if (process.platform === "darwin") {
-    win.setWindowButtonPosition(windowButtonPosition(state.zoomFactor, record?.sourceTitlebarHeight
-      ? record.sourceTitlebarHeight / state.zoomFactor : ((record?.popout || record?.detached) ? 44 : 46)));
+    win.setWindowButtonPosition(record?.sourceTitlebarHeight
+      ? getMacOSWindowControlsPosition(record.sourceTitlebarHeight, os.release(), 16)
+      : windowButtonPosition(state.zoomFactor, (record?.popout || record?.detached) ? 44 : 46));
   }
   win.webContents.send("minicode:window:state", state);
 }
@@ -1211,6 +1221,7 @@ module.exports = {
   DEFAULT_WINDOW_STATE,
   WINDOW_GEOMETRY_TOKENS,
   windowButtonPosition,
+  getMacOSWindowControlsPosition,
 
   // Window state
   readWindowState: readWindowStatePublic,

@@ -1116,6 +1116,16 @@ export interface VSCodeWorkbenchBounds {
   y: number;
   width: number;
   height: number;
+  presentation?: { id: string; epoch: number };
+  occlusion?: VSCodeWorkbenchOcclusionOwner;
+}
+
+export interface VSCodeWorkbenchOcclusionOwner {
+  presentationId: string;
+  occlusionId: string;
+  epoch: number;
+  workspaceRoot: string;
+  serverPid: number;
 }
 
 export interface VSCodeWorkbenchState {
@@ -1124,6 +1134,8 @@ export interface VSCodeWorkbenchState {
   visible: boolean;
   serverPid: number | null;
   reused: boolean;
+  presentationId?: string;
+  occlusionSnapshot?: VSCodeWorkbenchOcclusionOwner & { dataUrl: string };
   migrationScope?: VSCodeDraftMigrationScope;
   migrationEvents?: VSCodeDraftMigrationEvent[];
   chrome?: VSCodeWorkbenchChrome;
@@ -1131,9 +1143,11 @@ export interface VSCodeWorkbenchState {
 }
 
 export interface VSCodeWorkbenchChrome {
+  /** Physical DIP height; the adjacent parent renderer has independent zoom. */
   height: number;
   title?: string;
   titleBackground: string;
+  titleForeground?: string;
   panelBackground: string;
   foreground: string;
   border: string;

@@ -103,6 +103,19 @@ export function CodeWorkspaceFrame() {
   const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(true);
   const [sourceChrome, setSourceChrome] = useState<VSCodeWorkbenchChrome | null>(null);
+  const [parentWindow, setParentWindow] = useState({ zoomFactor: 1, isFullScreen: false });
+  useEffect(() => {
+    const controls = desktop()?.windowControls;
+    if (!controls) return;
+    let active = true;
+    const receive = (state: { zoomFactor: number; isFullScreen: boolean }) => {
+      if (active) setParentWindow({ zoomFactor: Number.isFinite(state.zoomFactor) && state.zoomFactor > 0 ? state.zoomFactor : 1,
+        isFullScreen: state.isFullScreen });
+    };
+    const unsubscribe = controls.onStateChanged(receive);
+    void controls.getState().then(receive).catch(() => {});
+    return () => { active = false; unsubscribe(); };
+  }, []);
   useEffect(() => {
     if (!sourceChrome?.title) return;
     document.title = sourceChrome.title;
@@ -119,7 +132,7 @@ export function CodeWorkspaceFrame() {
   useEffect(() => {
     void desktop()?.vscodeWorkbench?.setShellState?.({ chatOpen,
       labels: { mode: tr("切换工作模式"), chat: tr("聊天") } }).catch(() => {});
-  }, [chatOpen, tr, sourceChrome !== null]);
+  }, [chatOpen, tr, sourceChrome !== null, parentWindow.zoomFactor, parentWindow.isFullScreen]);
   const [chatWidth, setChatWidth] = useState(() => Math.min(300, window.innerWidth / 4));
   const chatRegion = useRef<HTMLElement>(null);
   const split = useRef<HTMLDivElement>(null);
@@ -140,8 +153,9 @@ export function CodeWorkspaceFrame() {
   <div className="mc-desktop-shell mc-native-vscode-frame" data-app-mode="code" data-workbench="source-code"
     data-native-titlebar={isMacDesktop() || undefined} data-source-chrome={sourceChrome ? "integrated" : undefined}
     style={sourceChrome ? {
-      "--source-titlebar-height": `${sourceChrome.height}px`,
+      "--source-titlebar-height": `${sourceChrome.height / parentWindow.zoomFactor}px`,
       "--source-titlebar-background": sourceChrome.titleBackground,
+      "--source-titlebar-foreground": sourceChrome.titleForeground ?? sourceChrome.foreground,
       "--source-panel-background": sourceChrome.panelBackground,
       "--source-panel-foreground": sourceChrome.foreground,
       "--source-panel-border": sourceChrome.border,
