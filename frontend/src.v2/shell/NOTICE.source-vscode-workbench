@@ -157,3 +157,24 @@ The first supported body subset is exact UTF-8/LF text. All other complete old
 snapshots and recovery consumers remain intact and require their own actual
 source-consumer acceptance. Build, unit tests and this admission adapter alone
 cannot close original service races or complete recovery/pixel acceptance.
+
+The integrated source frame uses its existing zero-padding, zero-gap host rule;
+the legacy Code islands workbench-stage styles now apply only while that frame
+does not carry data-source-chrome="integrated". Both selectors previously had
+equal specificity, so the later legacy shell rule restored 4px padding/gap and
+the global light-dark background over the live source titlebar theme. This
+scope correction retains the original source layout and its internal floating
+panel margins. The pinned MIT SplitView source in
+src/vs/base/browser/ui/splitview/splitview.css uses an absolute sash-container;
+src/vs/base/browser/ui/sash/sash.css owns the 4px interaction/hover area without
+requiring a visible gutter between the adjacent view hosts. Original
+AuxiliaryBarPart.updateStyles in
+src/vs/workbench/browser/parts/auxiliarybar/auxiliaryBarPart.ts consumes the
+SIDE_BAR_BACKGROUND/FOREGROUND/BORDER and contrastBorder registry roles.
+Existing source borders, Sash, titlebar roles, resize IPC/presentation guards,
+main ChatPane and draft owners are unchanged. The old no-source fallback and
+legacy frame retain their existing styles. Source/raw native pixel evidence
+and the narrow validation are recorded in local output:
+output/continuation-20261212/ui-code-stage-gap-plan-01
+output/continuation-20261212/ui-code-stage-gap-fix-01
+This correction does not establish full native interaction or pixel parity.

@@ -2119,7 +2119,7 @@ html[data-reduced-motion="true"] .session-status-spinner {
   border-radius: 0;
   background: light-dark(#f8f8f8, #181818) !important;
 }
-html #root .mc-desktop-shell[data-app-mode="code"] .workbench-stage {
+html #root .mc-desktop-shell[data-app-mode="code"]:not([data-source-chrome="integrated"]) .workbench-stage {
   background: light-dark(#f8f8f8, #181818) !important;
   border: 0 !important;
   border-radius: 0 !important;
