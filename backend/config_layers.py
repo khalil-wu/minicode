@@ -353,6 +353,8 @@ class ConfigLayerStack:
     project_trusted: bool = True
     config_warnings: tuple[dict[str, Any], ...] = ()
     deprecation_notices: tuple[dict[str, Any], ...] = ()
+    # None retains the boolean contract of manually constructed/custom-resolved stacks.
+    project_instructions_allowed: bool | None = None
 
     def __post_init__(self) -> None:
         if self.managed_policy_errors:
@@ -498,7 +500,11 @@ class ConfigLayerStack:
             )
         else:
             merged.pop("project_root_markers", None)
-        merged["project_trusted"] = bool(self.project_trusted)
+        merged["project_trusted"] = (
+            bool(self.project_trusted)
+            if self.project_instructions_allowed is None
+            else self.project_instructions_allowed
+        )
         return merged
 
     def policy_config(self) -> dict[str, Any] | None:
@@ -524,6 +530,7 @@ class ConfigLayerStack:
             ],
             "requirements": _json_safe(self.requirements.raw),
             "project_trusted": bool(self.project_trusted),
+            "project_instructions_allowed": self.project_instructions_allowed,
         }
         encoded = json.dumps(
             payload,
@@ -800,6 +807,7 @@ def load_config_layers_state(
             _deep_merge(effective_before_project, layer.config)
 
     project_trusted = True
+    project_instructions_allowed = None
     if cwd is not None:
         resolved_cwd = Path(cwd).expanduser().resolve()
         markers = _project_root_markers(effective_before_project)
@@ -815,6 +823,12 @@ def load_config_layers_state(
 
         resolver = trust_resolver or _configured_trust_resolver
         project_trusted = bool(resolver(resolved_cwd))
+        if trust_resolver is None:
+            # Codex 37103d7f core/src/agents_md.rs::load_project_instructions
+            # excludes explicitly untrusted projects; unspecified trust admits docs.
+            project_instructions_allowed = (
+                resolve_project_trust_from_config(effective_before_project, resolved_cwd) != "untrusted"
+            )
         for directory in _directories_between(project_root, resolved_cwd):
             # Discover both official `.codex/config.toml` and `.minicode/config.toml`.
             for folder_name in (".codex", ".minicode"):
@@ -894,6 +908,7 @@ def load_config_layers_state(
         tuple(warnings),
         tuple(str(item) for item in managed_policy_errors if str(item)),
         project_trusted=project_trusted,
+        project_instructions_allowed=project_instructions_allowed,
         config_warnings=tuple(config_warnings),
         deprecation_notices=tuple(deprecation_notices),
     )

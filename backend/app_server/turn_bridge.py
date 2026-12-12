@@ -4542,6 +4542,7 @@ async def run_thread_turn(
                         startup_warnings=config.config_layer_stack.startup_warnings,
                         managed_policy_errors=config.config_layer_stack.managed_policy_errors,
                         project_trusted=config.config_layer_stack.project_trusted,
+                        project_instructions_allowed=config.config_layer_stack.project_instructions_allowed,
                     ),
                 )
                 model_execution = replace(model_execution, config=config)
