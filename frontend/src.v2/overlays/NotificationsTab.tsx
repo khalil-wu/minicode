@@ -5,6 +5,7 @@ import { desktop, isDesktop, MACOS_SYSTEM_NOTIFICATION_SOUNDS, type Notification
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { decodeNotificationSound, previewNotificationAudio } from "./notificationSoundImport";
 import { pushToast } from "./ToastContainer";
+import { TURN_COMPLETION_NOTIFICATION_SETTING_ID } from "./settingsSearch";
 
 type NotificationPermissionState = "enabled" | "disabled" | "not-determined" | null;
 
@@ -241,7 +242,8 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
       <section className="settings-group">
         <h3 className="settings-group-title">{t("桌面通知")}</h3>
         <div className="settings-card">
-          <div className="settings-row settings-row-compact">
+          <div id={TURN_COMPLETION_NOTIFICATION_SETTING_ID} data-settings-search-entry={TURN_COMPLETION_NOTIFICATION_SETTING_ID}
+            tabIndex={-1} className="settings-row settings-row-compact">
             <div className="settings-row-copy">
               <div className="settings-row-title">{t("轮次完成通知")}</div>
               <div className="settings-row-description">{t("设置 MiniCode 完成后何时提醒你")}</div>

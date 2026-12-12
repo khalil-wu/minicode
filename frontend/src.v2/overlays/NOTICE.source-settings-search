@@ -109,3 +109,39 @@ runtime or pixel evidence. Complete native interaction and paired pixel
 acceptance remain open. Existing menu values, count, default action,
 persistence, global Max/Ultra handling, draft state, visual ownership and
 unrelated search destinations remain with their existing owners.
+
+Notifications turn-completion search entry identity, inspected 2026-12-12.
+Read-only source: /Applications/ChatGPT.app/Contents/Resources/webview.asar
+Installed app: 26.1209.22210 / build 38863, bundle com.openai.codex.
+Archive SHA-256: 7d65c5d3d189393254df673d14af62e6b25a3220845e8f8ca89108408ccaacd1
+
+webview/assets/async/550137.ac38e0ef1b.js
+  Registered iV9M factory: UTF-8 bytes [26726,30033), end exclusive,
+  SHA-256 aac929ae400108be595d25ba6357fc76af6bcb6300043f8067e7d8b745b1b3c5.
+  cp.turnMode has ID notifications-turn-completion-notifications; ZjnI
+  consumes that same entry through pO0d.GC for the actual notification row.
+  ZjnI factory [3932,26725), SHA-256
+  d69d463046347614baa7a0e56338be53aa6c564d1b83afdc2dfb8d66856f81fa.
+
+webview/assets/async/526419.e3d68054f9.js
+  pO0d factory [187896,190104), SHA-256
+  e62745c2bf98ebf131f3967d3720a68083c3146e8d992ca172317f2a4ef18f87.
+  GC passes anchored entry.id to the existing AWNZ.ic searchAnchor.
+
+webview/assets/async/11564.2aba765e87.js
+  AWNZ factory [22370,35753), SHA-256
+  bae6b3455739305a4107cf49a29e85f9d5dc0bb6713b9a53a1bc67182c8847bd.
+  ic places the anchor on the real row's id and data-settings-search-entry,
+  with tabIndex -1. jxU8 factory [4872,17002), SHA-256
+  072e2cb730f10363ca547f7646a9d1a0ae0f5a837c7df91d36b6bf1cdb19fbc4,
+  resolves the exact ID and focuses an anchored entry's whole row.
+
+MiniCode shares this one source ID between its existing catalog entry and
+NotificationsTab row, using the existing SettingsCenter exact-ID consumer.
+The menu trigger retains its separate permission-return focus identity and
+the existing preference mutation. No delivery or native service is added.
+Exact original bytes, retained declarations, archive revalidation and page
+regression receipts are under output/continuation-20261212/
+ui-notification-search-anchor-01/ and ui-notification-search-anchor-fix-01/.
+Access availability, other notification entries, complete search animation
+and observer behavior, native interactions and paired pixels remain open.

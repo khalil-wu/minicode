@@ -27,6 +27,8 @@ const options = (tab: Tab, entries: OptionEntry[]): SettingsOption[] =>
 
 // Source ID from SN7i.b -> pO0d.GC -> AWNZ.ic; never derive this from a title.
 export const AVAILABLE_REASONING_SETTING_ID = "general-available-reasoning-efforts";
+// Source ID from iV9M.cp.turnMode -> ZjnI -> pO0d.GC -> AWNZ.ic.
+export const TURN_COMPLETION_NOTIFICATION_SETTING_ID = "notifications-turn-completion-notifications";
 
 export const translateSettingsOptionTitle = (
   option: SettingsOption,
@@ -70,7 +72,7 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["彩纸礼炮", "按你的要求，在应用内展示彩纸特效！", "confetti cannon toys 趣味 彩纸 特效"],
   ]),
   ...options("notifications", [
-    ["轮次完成通知", "设置 MiniCode 完成后何时提醒你", "notifications turn completion finish alert 轮次 完成 通知 提醒"],
+    ["轮次完成通知", "设置 MiniCode 完成后何时提醒你", "notifications turn completion finish alert 轮次 完成 通知 提醒", { settingId: TURN_COMPLETION_NOTIFICATION_SETTING_ID }],
     ["启用权限通知", "当对话中需要你批准时显示提醒", "notifications permission approval alert 启用 权限 通知 提醒"],
     ["启用问题通知", "当对话中有人提问时显示提醒", "notifications question prompt alert 启用 问题 通知 提醒"],
     ["启用 Dot 通知", "当 Dot 向你发送消息或需要你提供意见时显示提醒", "notifications dot alert message input 启用 dot 通知 提醒", { enTitle: "Enable dot notifications", enDescription: "Show alerts when a dot messages you or needs your input" }],

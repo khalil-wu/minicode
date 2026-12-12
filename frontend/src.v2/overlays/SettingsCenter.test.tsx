@@ -3394,6 +3394,48 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
   });
 
+  it.each([
+    { locale: "zh-CN", searchLabel: "搜索设置", panel: "通知", title: "轮次完成通知", always: "始终" },
+    { locale: "en-US", searchLabel: "Search settings", panel: "Notifications", title: "Turn completion notifications", always: "Always" },
+  ] as const)("focuses the source notification row from search in $locale and retains its existing menu consumer", async ({ locale, searchLabel, panel, title, always }) => {
+    const view = render(<LanguageProvider locale={locale}><SettingsCenter /></LanguageProvider>);
+    try {
+      const search = screen.getByRole("searchbox", { name: searchLabel });
+      fireEvent.change(search, { target: { value: title } });
+      fireEvent.click(screen.getByRole("button", { name: `${title}, ${panel}`, exact: true }));
+      const row = await waitFor(() => {
+        const pane = view.container.querySelector<HTMLElement>('[data-settings-tab="notifications"]')!;
+        return within(pane).getByText(title, { selector: ".settings-row-title", exact: true }).closest<HTMLElement>(".settings-row")!;
+      });
+      const trigger = within(row).getByRole("button");
+      await waitFor(() => expect(document.activeElement).toBe(row));
+      expect(row.id).toBe("notifications-turn-completion-notifications");
+      expect(row.getAttribute("data-settings-search-entry")).toBe(row.id);
+      expect(row.tabIndex).toBe(-1);
+      expect(trigger.id).not.toBe(row.id);
+      expect(trigger).toHaveProperty("disabled", false);
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
+      expect(screen.queryByRole("listbox", { name: title })).toBeNull();
+      expect(desktopPreferences.update).not.toHaveBeenCalled();
+      expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
+
+      fireEvent.click(trigger);
+      expect(await screen.findByRole("listbox", { name: title })).toBeTruthy();
+      fireEvent.keyDown(document, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("listbox", { name: title })).toBeNull());
+      expect(document.activeElement).toBe(trigger);
+      expect(desktopPreferences.update).not.toHaveBeenCalled();
+
+      fireEvent.click(trigger);
+      const menu = await screen.findByRole("listbox", { name: title });
+      fireEvent.click(within(menu).getByRole("option", { name: always, exact: true }));
+      expect(desktopPreferences.update).toHaveBeenCalledExactlyOnceWith({ turnCompletionNotifications: "always" });
+      expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
+    } finally {
+      view.rerender(<LanguageProvider locale="zh-CN">{null}</LanguageProvider>);
+    }
+  });
+
   it("finds all 8 parity search queries (plus web search and code navigation) and hides gated options", async () => {
     const view = render(<SettingsCenter />);
     const search = screen.getByRole("searchbox", { name: "搜索设置" });
