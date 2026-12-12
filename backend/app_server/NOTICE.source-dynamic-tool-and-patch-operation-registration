@@ -1,0 +1,42 @@
+Dynamic tool replacement and file approval cancellation: public registration
+
+OpenAI Codex, Copyright 2025 OpenAI. Apache License 2.0.
+Reference revision: 37103d7f01e82162472c6fba7b4088d5a1303321.
+The original license remains at backend/agent/guardian/resources/LICENSE.
+
+Original public request owners:
+- codex-rs/app-server-protocol/src/protocol/common.rs::ClientRequest.
+- codex-rs/app-server-protocol/schema/typescript/ClientRequest.ts.
+
+Original positive operation and response owners:
+- codex-rs/core/src/codex_thread.rs::replace_dynamic_tools queues the internal
+  Op::ReplaceDynamicTools. core/src/session/handlers.rs dispatches it to
+  Session::replace_dynamic_tools in core/src/session/thread_settings.rs,
+  which persists and flushes before publishing under the persistence lock.
+- codex-rs/app-server-protocol/src/protocol/v2/thread.rs exposes dynamicTools
+  on thread/start. app-server/src/request_processors/thread_processor.rs
+  validates that catalog and passes it through StartThreadOptions.
+- codex-rs/app-server/src/bespoke_event_handling.rs sends the formal
+  item/fileChange/requestApproval server request and maps a cancel reply to
+  internal Op::CancelPatchApproval with the requesting item and turn IDs.
+- codex-rs/core/src/session/handlers.rs consumes that operation by taking
+  the matching pending approval, interrupting its requesting turn, and
+  resolving ReviewDecision::Abort. A stale turn-bound cancel is a no-op.
+
+AppServerService.bind no longer exposes "thread/dynamicTools/replace" or
+"approval/cancelPatch" as extra public RPC methods. Independently observed
+captured 0.174.0-alpha.17 and installed 0.177.1 binaries omit both methods from
+their generated --experimental public ClientRequest schemas and reject them
+as unknown variants after initialization. The fixed source revision and
+binary build identities are distinct; no same-revision claim is made.
+
+Both class handlers and directly callable helpers remain. The normal dynamic
+tool startup, catalog persistence and live updater, pending approval state,
+formal file-change approval replies and turn-bound cancellation consumer,
+thread/resume behavior, and every existing valid assertion are preserved.
+No replacement RPC, global name filter or parallel operation path is added.
+
+This change corrects public method admission only. Generic unknown-method
+errors, host opt-in and accepted-update ordering, persistence-failure and
+stale-turn races, successful wire behavior and UI acceptance remain separate
+parity work requiring their own current execution evidence.

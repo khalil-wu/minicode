@@ -4653,8 +4653,6 @@ class AppServerService(AppServerExtendedHandlersMixin):
             "turn/start": self.handle_turn_start,
             "turn/steer": self.handle_turn_steer,
             "turn/interrupt": self.handle_turn_interrupt,
-            "thread/dynamicTools/replace": self.handle_thread_replace_dynamic_tools,
-            "approval/cancelPatch": self.handle_cancel_patch_approval,
             "plugin/list": self.handle_plugin_list,
             "plugin/installed": self.handle_plugin_installed,
             "plugin/read": self.handle_plugin_read,
