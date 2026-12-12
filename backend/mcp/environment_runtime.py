@@ -276,8 +276,7 @@ class PreparedEnvironmentCapabilities:
 
     def bind_registry(self, registry, artifact_store) -> None:
         from backend.services.tool_registry_factory import register_mcp_tools
-        from backend.tools.mcp_tools import (ListMcpResourcesTool, ReadMcpResourceTool, ListMcpResourceTemplatesTool,
-            SubscribeMcpResourceTool, UnsubscribeMcpResourceTool, ListMcpResourceNotificationsTool, ListMcpPromptsTool, GetMcpPromptTool)
+        from backend.tools.mcp_tools import ListMcpResourcesTool, ReadMcpResourceTool, ListMcpResourceTemplatesTool
         from backend.tools.skill_tools import bind_skill_tools
 
         previous = registry.mcp_tool_registry
@@ -285,10 +284,9 @@ class PreparedEnvironmentCapabilities:
             for server_name in tuple(previous._server_tools):
                 previous.unregister_server_tools(server_name)
         registry.mcp_tool_registry = None
+        # spec_plan.rs::add_mcp_resource_tools owns only these three builtins.
         for tool in (ListMcpResourcesTool(self.mcp_manager), ReadMcpResourceTool(self.mcp_manager, artifact_store),
-            ListMcpResourceTemplatesTool(self.mcp_manager), SubscribeMcpResourceTool(self.mcp_manager),
-            UnsubscribeMcpResourceTool(self.mcp_manager), ListMcpResourceNotificationsTool(self.mcp_manager),
-            ListMcpPromptsTool(self.mcp_manager), GetMcpPromptTool(self.mcp_manager)):
+            ListMcpResourceTemplatesTool(self.mcp_manager)):
             if registry.get_tool(tool.name) is not None:
                 registry.unregister(tool.name)
             tool.prepare_call = self.mcp_manager.prepare_server_call if self.mcp_manager is not None else None

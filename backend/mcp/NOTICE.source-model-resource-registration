@@ -1,0 +1,25 @@
+Receiving-environment MCP model resource registration
+
+OpenAI Codex, Copyright 2025 OpenAI. Apache License 2.0.
+Reference revision: 37103d7f01e82162472c6fba7b4088d5a1303321.
+The original license remains at backend/agent/guardian/resources/LICENSE.
+
+Original registration owner:
+- codex-rs/core/src/tools/spec_plan.rs::add_mcp_resource_tools registers
+  ListMcpResourcesHandler, ListMcpResourceTemplatesHandler and
+  ReadMcpResourceHandler. Its server/CodeMode admission is already consumed by
+  backend/tools/source_tool_gates.py::source_mcp_resource_tool_denials.
+
+PreparedEnvironmentCapabilities.bind_registry now creates the same three
+builtins as the existing MiniCode tool registry factory. It no longer adds five
+extra builtins for subscription, notifications or prompts. It retains dynamic
+server proxies and skill binding in their existing registration owners.
+
+The MCP protocol, manager/client subscription and recovery, inventory consumers
+and five explicitly constructible legacy tool classes are retained. Explicit
+SDK/custom tools remain caller-owned; no global name filter or removal pass is
+introduced. This is a registration correction, not a claim that all MCP
+execution, lifecycle or UI parity has been accepted.
+
+The fixed source revision and independently observed native binary versions
+have separate identities; no same-revision binary claim is made.
