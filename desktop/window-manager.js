@@ -767,9 +767,19 @@ function publishWindowState(win) {
   const state = getWindowState(win);
   const record = typeof mainWindows !== "undefined" && win?.webContents ? mainWindows.get(win.webContents) : null;
   if (process.platform === "darwin") {
-    win.setWindowButtonPosition(windowButtonPosition(state.zoomFactor, (record?.popout || record?.detached) ? 44 : 46));
+    win.setWindowButtonPosition(windowButtonPosition(state.zoomFactor, record?.sourceTitlebarHeight
+      ? record.sourceTitlebarHeight / state.zoomFactor : ((record?.popout || record?.detached) ? 44 : 46)));
   }
   win.webContents.send("minicode:window:state", state);
+}
+
+function setSourceTitlebarHeight(win, height) {
+  const record = win?.webContents ? mainWindows.get(win.webContents) : null;
+  if (!record || win.isDestroyed?.()) return;
+  const next = Number.isFinite(height) && height > 0 && height <= 100 ? height : undefined;
+  if (record.sourceTitlebarHeight === next) return;
+  record.sourceTitlebarHeight = next;
+  publishWindowState(win);
 }
 
 function focusSourceWindow(win) {
@@ -1208,6 +1218,7 @@ module.exports = {
   setSystemFocusSuppressed,
   isSystemFocusSuppressed,
   publishWindowState,
+  setSourceTitlebarHeight,
   persistWindowState,
   queueWindowStatePersist,
   clearWindowStateSaveTimer,

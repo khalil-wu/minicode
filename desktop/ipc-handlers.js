@@ -2427,7 +2427,7 @@ function registerIpcHandlers() {
       ...Object.fromEntries(["line", "column", "endLine", "endColumn", "preview", "preserveFocus"]
         .filter(key => payload[key] !== undefined).map(key => [key, payload[key]])) });
   }));
-  for (const action of ["hide", "resize", "getState", "setInputSurface"]) {
+  for (const action of ["hide", "resize", "getState", "setInputSurface", "setShellState"]) {
     const channel = `minicode:vscodeWorkbench:${action}`;
     ipcMain.handle(channel, withMainSender(channel, (event, bounds) => {
       const win = getWin(event);
@@ -2438,10 +2438,18 @@ function registerIpcHandlers() {
         if (bounds !== "chat" && bounds !== "workbench") throw new TypeError("Invalid Code input surface.");
         ctx.vscodeWorkbenchHost.setInputSurface(win, bounds);
       }
+      if (action === "setShellState") {
+        if (!bounds || typeof bounds.chatOpen !== "boolean" || !bounds.labels
+          || typeof bounds.labels.mode !== "string" || typeof bounds.labels.chat !== "string"
+          || bounds.labels.mode.length > 128 || bounds.labels.chat.length > 128) throw new TypeError("Invalid Code shell presentation.");
+        return ctx.vscodeWorkbenchHost.setShellState(win, { chatOpen: bounds.chatOpen,
+          labels: { mode: bounds.labels.mode, chat: bounds.labels.chat } });
+      }
       const state = ctx.vscodeWorkbenchHost.getState(win);
       if (action === "getState" && ctx.vscodeWorkbenchHost.getMigrationState) {
         return Promise.resolve(ctx.vscodeWorkbenchHost.getMigrationState(win))
-          .then(migrationEvents => ({ ...ctx.vscodeWorkbenchHost.getState(win), migrationEvents }));
+          .then(async migrationEvents => ({ ...ctx.vscodeWorkbenchHost.getState(win), migrationEvents,
+            ...await ctx.vscodeWorkbenchHost.getShellState?.(win) }));
       }
       return state;
     }));

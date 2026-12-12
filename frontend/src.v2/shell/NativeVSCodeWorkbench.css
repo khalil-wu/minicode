@@ -6,6 +6,52 @@
 .mc-native-vscode-split { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 .mc-native-vscode-chat { display: flex; flex: 0 0 auto; min-width: 170px; min-height: 0; overflow: hidden; background: var(--surface-base); }
 .mc-native-vscode-chat[hidden] { display: none; }
+/* Original FrrB icon empty state and side-chat control sizing, adapted only
+ * to the retained main conversation's narrow host. See NOTICE.source-code-chat-density. */
+.mc-native-vscode-chat .message-list-scroll:has(.workbench-empty-state) { padding-inline: 0 !important; }
+.mc-native-vscode-chat .chat-pane { background: var(--source-panel-background, var(--surface-base)) !important; color: var(--source-panel-foreground, var(--text-primary)); }
+.mc-native-vscode-chat .chat-pane .workbench-empty-state { width: 100%; max-width: 576px; box-sizing: border-box; padding: 24px 12px; }
+.mc-native-vscode-chat .workbench-empty-brand { gap: 12px; }
+.mc-native-vscode-chat .workbench-empty-mark { width: 32px; height: 32px; flex-basis: 32px; color: var(--text-secondary); opacity: 1; }
+.mc-native-vscode-chat .workbench-empty-mark > svg { width: 32px; height: 32px; }
+.mc-native-vscode-chat .workbench-empty-title { max-width: 100%; font-size: 16px; line-height: 24px; font-weight: 500; }
+.mc-native-vscode-chat .composer-container .composer-footer { justify-content: space-between; gap: 6px; }
+.mc-native-vscode-chat .composer-model-controls { flex: 0 1 auto; }
+.mc-native-vscode-chat .composer-model-trigger-stack,
+.mc-native-vscode-chat .composer-model-trigger-copy { max-width: 100%; }
 .mc-native-vscode-chat-sash { position: relative; flex: 0 0 4px; width: 4px; min-height: 0; --vscode-sash-hoverBorder: var(--focus-ring, #007fd4); }
 .mc-native-vscode-status { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 12px; padding: 24px; box-sizing: border-box; color: var(--text-primary); }
 .mc-native-vscode-status p { margin: 0; }
+
+/* The original Code titlebar now owns the only top row. The neighboring chat
+ * uses its actual height/theme, rather than adding another window titlebar. */
+html #root .mc-native-vscode-frame[data-source-chrome="integrated"] .mc-native-vscode-split {
+  margin-top: 0;
+  padding: 0 !important;
+  gap: 0;
+  background: var(--source-titlebar-background, var(--surface-base)) !important;
+}
+.mc-native-vscode-frame[data-source-chrome="integrated"] .mc-native-vscode-chat {
+  flex-direction: column;
+  background: var(--source-panel-background, var(--surface-base));
+  color: var(--source-panel-foreground, var(--text-primary));
+  border-inline-start: 1px solid var(--source-panel-border, var(--border-subtle));
+}
+.mc-native-vscode-chat-titlebar {
+  display: flex;
+  flex: 0 0 var(--source-titlebar-height);
+  align-items: center;
+  height: var(--source-titlebar-height);
+  padding-inline: 12px;
+  background: var(--source-titlebar-background, var(--surface-base));
+  font-size: 12px;
+  font-weight: 500;
+  -webkit-app-region: drag;
+}
+.mc-native-vscode-frame[data-source-chrome="integrated"] .mc-native-vscode-chat-sash {
+  position: absolute;
+  inset-block: var(--source-titlebar-height) 0;
+  inset-inline-end: var(--source-chat-width);
+  z-index: 1;
+  transform: translateX(2px);
+}

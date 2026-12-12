@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { desktop, runtime, subscribeRuntimeUpdates, type VSCodeDraftMigrationAdmission, type VSCodeDraftMigrationEvent, type VSCodeDraftMigrationScope, type VSCodeWorkbenchState, type VSCodeWorkspaceFolderRequest } from "../desktop/runtime";
+import { desktop, runtime, subscribeRuntimeUpdates, type VSCodeDraftMigrationAdmission, type VSCodeDraftMigrationEvent, type VSCodeDraftMigrationScope, type VSCodeWorkbenchState, type VSCodeWorkspaceFolderRequest, type VSCodeWorkbenchChrome, type VSCodeWorkbenchShellAction } from "../desktop/runtime";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { cachedEditorDrafts, flushEditorDrafts, readEditorDraftMigrationReceipts, reserveEditorDraftMigration, updateEditorDraftMigrationReceipt } from "../stores/editor-drafts";
@@ -121,7 +121,13 @@ async function applySourceDrafts(prepared: Awaited<ReturnType<typeof reserveSour
  * WebContentsView. All IDE UI and services live in vendor/vscode; this renderer
  * never creates an editor, extension catalog, tool bar or extension host.
  * See NOTICE.source-vscode-workbench. */
-export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded = false }: { workspaceRoot: string; visible?: boolean; occluded?: boolean }) {
+export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded = false, onChromeChange, onShellAction }: {
+  workspaceRoot: string; visible?: boolean; occluded?: boolean;
+  onChromeChange?: (chrome: VSCodeWorkbenchChrome | null) => void;
+  onShellAction?: (action: VSCodeWorkbenchShellAction) => void;
+}) {
+  const shellCallbacks = useRef({ onChromeChange, onShellAction });
+  shellCallbacks.current = { onChromeChange, onShellAction };
   const { t: tr, locale } = useI18n();
   const region = useRef<HTMLDivElement>(null);
   const [revision, setRevision] = useState(0);
@@ -158,6 +164,20 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
   }, [requests, workspaceRoot]);
 
   useLayoutEffect(() => subscribeRuntimeUpdates(() => setRevision(value => value + 1)), []);
+
+  useEffect(() => {
+    const api = desktop()?.vscodeWorkbench;
+    if (!visible || presentation !== "ready" || !api?.onShellAction) return;
+    return api.onShellAction(action => {
+      const current = useAppStore.getState();
+      if (!current.pendingConversationSwitchId && current.composerDraftsReady && current.appMode === "code"
+        && current.conversationId === conversationId && current.activeConversationDraftId === activeDraftId
+        && workspaceSessionId() === requestSessionId
+        && current.workingDirectory === workspaceRoot && action.workspaceRoot === workspaceRoot && action.serverPid === serverPid) {
+        shellCallbacks.current.onShellAction?.(action);
+      }
+    });
+  }, [visible, presentation, workspaceRoot, serverPid, conversationId, activeDraftId, requestSessionId]);
 
   useEffect(() => {
     const api = desktop()?.vscodeWorkbench;
@@ -243,6 +263,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
       // recovery. A later source read must not replace its owner or message.
       if (errorOrigin.current === "other" && origin !== "other") return;
       errorOrigin.current = origin;
+      shellCallbacks.current.onChromeChange?.(null);
       setPresentation("failed");
       setError(cause instanceof Error ? cause.message : String(cause));
     };
@@ -300,6 +321,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
         // main host -> web.factory -> original CommandsRegistry service path.
         const result = await api.show({ workspaceRoot, bounds: bounds(), ...(prepared ? { migration: prepared.admission } : {}) });
         if (cancelled) return;
+        shellCallbacks.current.onChromeChange?.(result.chrome ?? null);
         setServerPid(result.serverPid);
         const notVisible = () => new Error(locale === "en-US" ? "The VS Code workbench did not become visible." : "VS Code 工作台未能显示。");
         if (result.status !== "ready") throw notVisible();
@@ -340,6 +362,12 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
               });
             } catch (cause) { failed(cause, "event"); return; }
             if (cancelled) return;
+            shellCallbacks.current.onChromeChange?.(current.chrome ?? null);
+            if (current.status === "ready" && current.visible && current.workspaceRoot === workspaceRoot) {
+              for (const action of current.shellActions ?? []) {
+                if (action.workspaceRoot === workspaceRoot && action.serverPid === current.serverPid) shellCallbacks.current.onShellAction?.(action);
+              }
+            }
             if (failedCommitEvents.size) return;
             if (observed.migrationEvents?.length) {
               try { current = await api.getState(); }

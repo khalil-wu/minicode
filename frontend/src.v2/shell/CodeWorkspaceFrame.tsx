@@ -1,6 +1,6 @@
-import { type RefObject, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useAppStore } from "../stores";
-import { desktop } from "../desktop/runtime";
+import { desktop, type VSCodeWorkbenchChrome, type VSCodeWorkbenchShellAction } from "../desktop/runtime";
 import { isMacDesktop } from "../desktop/platform";
 import { HeaderBar } from "./HeaderBar";
 import { NativeVSCodeWorkbench } from "./NativeVSCodeWorkbench";
@@ -11,6 +11,8 @@ import { PanelVisibilityContext } from "./panelVisibility";
 import { SafeBoundary } from "./ChunkErrorBoundary";
 import { ChatErrorFallback } from "../components/ChatErrorFallback";
 import { useSpotlightStore } from "../overlays/spotlight-store";
+import { selectWorkbenchAppMode } from "./SidebarLeft";
+import { useI18n } from "../i18n";
 
 const noPanelToggle = () => {};
 
@@ -93,12 +95,31 @@ function useSourceWorkbenchOcclusion(split: RefObject<HTMLDivElement>) {
 /** App-level mode/window chrome surrounds the complete source Code workbench.
  * The existing mode menu remains the return route to MiniCode. */
 export function CodeWorkspaceFrame() {
+  const { t: tr } = useI18n();
   const workspaceRoot = useAppStore(state => state.workingDirectory);
   const spotlightOpen = useSpotlightStore(state => state.open);
   const overlayOpen = useAppStore(state => state.commandPaletteOpen || state.quickOpenVisible
     || state.shortcutsHelpOpen || state.liveArtifactsOpen || state.taskRunnerOpen || state.testExplorerOpen || state.pullRequestsOpen);
   const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(true);
+  const [sourceChrome, setSourceChrome] = useState<VSCodeWorkbenchChrome | null>(null);
+  useEffect(() => {
+    if (!sourceChrome?.title) return;
+    document.title = sourceChrome.title;
+    const setTitle = desktop()?.windowControls?.setTitle;
+    if (typeof setTitle === "function") void setTitle(sourceChrome.title).catch(() => {});
+  }, [sourceChrome?.title]);
+  const onChromeChange = useCallback((value: VSCodeWorkbenchChrome | null) => {
+    setSourceChrome(previous => JSON.stringify(previous) === JSON.stringify(value) ? previous : value);
+  }, []);
+  const onShellAction = useCallback((action: VSCodeWorkbenchShellAction) => {
+    if (action.kind === "mode") selectWorkbenchAppMode(action.mode);
+    else setChatOpen(open => !open);
+  }, []);
+  useEffect(() => {
+    void desktop()?.vscodeWorkbench?.setShellState?.({ chatOpen,
+      labels: { mode: tr("切换工作模式"), chat: tr("聊天") } }).catch(() => {});
+  }, [chatOpen, tr, sourceChrome !== null]);
   const [chatWidth, setChatWidth] = useState(() => Math.min(300, window.innerWidth / 4));
   const chatRegion = useRef<HTMLElement>(null);
   const split = useRef<HTMLDivElement>(null);
@@ -117,19 +138,29 @@ export function CodeWorkspaceFrame() {
   };
   return <OrdinaryVisualizationProvider active={chatVisible}>
   <div className="mc-desktop-shell mc-native-vscode-frame" data-app-mode="code" data-workbench="source-code"
-    data-native-titlebar={isMacDesktop() || undefined}>
-    <HeaderBar sourceWorkbench nativeTitlebar={isMacDesktop()} showConversationTitle={false}
+    data-native-titlebar={isMacDesktop() || undefined} data-source-chrome={sourceChrome ? "integrated" : undefined}
+    style={sourceChrome ? {
+      "--source-titlebar-height": `${sourceChrome.height}px`,
+      "--source-titlebar-background": sourceChrome.titleBackground,
+      "--source-panel-background": sourceChrome.panelBackground,
+      "--source-panel-foreground": sourceChrome.foreground,
+      "--source-panel-border": sourceChrome.border,
+      "--source-chat-width": `${chatOpen ? chatWidth : 0}px`,
+    } as CSSProperties : undefined}>
+    {!sourceChrome && <HeaderBar sourceWorkbench nativeTitlebar={isMacDesktop()} showConversationTitle={false}
       leftPanelControls="workbench-code-explorer" leftPanelAvailable={false} leftPanelOpen={false}
       rightPanelControls="workbench-main-chat" rightPanelAvailable rightPanelOpen={chatOpen}
       onToggleLeftPanel={noPanelToggle} onToggleRightPanel={() => setChatOpen(open => !open)}
-      onSourceWorkbenchOverlayChange={setHeaderMenuOpen} />
+      onSourceWorkbenchOverlayChange={setHeaderMenuOpen} />}
     <div ref={split} className="mc-native-vscode-split workbench-stage">
-      <NativeVSCodeWorkbench workspaceRoot={workspaceRoot} visible={shellVisible} occluded={occluded} />
+      <NativeVSCodeWorkbench workspaceRoot={workspaceRoot} visible={shellVisible} occluded={occluded}
+        onChromeChange={onChromeChange} onShellAction={onShellAction} />
       {chatOpen && <NativeVSCodeWorkbenchSash width={chatWidth} onResize={resizeChat}
         onReset={() => resizeChat(Math.min(300, (split.current?.clientWidth ?? window.innerWidth) / 4))} />}
       <aside ref={chatRegion} id="workbench-main-chat" className="mc-native-vscode-chat" data-source-code-chat="true" aria-label="MiniCode"
         aria-hidden={!chatVisible || undefined} hidden={!chatOpen} style={{ width: chatWidth }}
         onPointerDown={markChatInput} onFocusCapture={markChatInput}>
+        {sourceChrome && <div className="mc-native-vscode-chat-titlebar">MiniCode</div>}
         <PanelVisibilityContext.Provider value={chatVisible}>
           <SafeBoundary fallback={<ChatErrorFallback />}><ChatPane active={chatVisible} /></SafeBoundary>
         </PanelVisibilityContext.Provider>

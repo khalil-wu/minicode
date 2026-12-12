@@ -738,6 +738,10 @@ async function setup(t, options = {}) {
       this.webContents.executeJavaScript = async script => {
         this.scripts.push(script);
         if (script.includes("source.env.retrievePerformanceMarks")) return options.startupFacade?.(this, script) ?? [];
+        if (script.includes("async function installSourceChrome")) return options.chromeInstall?.(this, script) ?? null;
+        if (script === "window.__minicodeSourceChrome?.drain()") return options.chromeDrain?.(this, script);
+        if (script === "window.__minicodeSourceChrome?.next()") return options.chromeNext?.(this, script);
+        if (script.startsWith("window.__minicodeSourceChrome?.update(")) return options.chromeUpdate?.(this, script);
         if (script.includes("Navigation API unavailable")) return options.folderNavigationInstall?.(this, script) ?? (() => {
           const url = new URL(this.url); return { origin: url.origin, pathname: url.pathname, remoteAuthority: url.host };
         })();
@@ -792,6 +796,71 @@ async function setup(t, options = {}) {
   };
   return { root, runtime, stateRoot, workspaceA, workspaceB, host, owner, views, processes, logs, show, newHost, newOwner, recordFor };
 }
+
+test("source chrome retains startup presentation and drops actions from a hidden previous intent", { skip: process.platform !== "darwin" }, async t => {
+  const chrome = { height: 35, titleBackground: "#f8f8fc", panelBackground: "#fff", foreground: "#222", border: "#ddd" };
+  let presentation;
+  const f = await setup(t, {
+    chromeInstall() { return chrome; },
+    chromeUpdate(_view, script) { return runInNewContext(script, { window: { __minicodeSourceChrome: { update(state) { presentation = state; return chrome; } } } }); },
+    chromeDrain() { return { chrome, actions: [
+      { kind: "mode", mode: "cowork", epoch: "expired" }, null,
+      { kind: "arbitrary-command", epoch: presentation.epoch },
+      { kind: "toggle-chat", epoch: presentation.epoch },
+    ] }; },
+  });
+  f.runtime.chromeReady = true;
+  await f.host.setShellState(f.owner, { chatOpen: false, labels: { mode: "切换工作模式", chat: "聊天" } });
+  await f.show();
+  assert.equal(f.host.getState(f.owner).chrome.height, 35);
+  assert.equal(presentation.chatOpen, false);
+  assert.equal(presentation.labels.mode, "切换工作模式");
+  const previousEpoch = presentation.epoch;
+  assert.deepEqual((await f.host.getShellState(f.owner)).shellActions,
+    [{ kind: "toggle-chat", workspaceRoot: f.workspaceA, serverPid: f.processes[0].pid }]);
+  f.host.hide(f.owner);
+  assert.deepEqual(await f.host.getShellState(f.owner), {});
+  await f.show();
+  assert.notEqual(presentation.epoch, previousEpoch);
+  assert.equal(f.views.length, 1, "same source working copies remain mounted");
+});
+
+test("source shell clicks reach the current owner without waiting for the health poll", { skip: process.platform !== "darwin" }, async t => {
+  let presentation, pending;
+  const chrome = { height: 35 };
+  const f = await setup(t, { chromeInstall: () => chrome,
+    chromeUpdate(_view, script) { return runInNewContext(script, { window: { __minicodeSourceChrome: { update(state) { presentation = state; return chrome; } } } }); },
+    chromeNext() { pending = deferred(); return pending.promise; } });
+  f.runtime.chromeReady = true;
+  await f.show();
+  pending.resolve({ actions: [{ kind: "toggle-chat", epoch: presentation.epoch }] });
+  await delay(0);
+  assert.deepEqual(f.owner.sent, [{ channel: "minicode:vscodeWorkbench:shellAction",
+    payload: { kind: "toggle-chat", workspaceRoot: f.workspaceA, serverPid: f.processes[0].pid } }]);
+  assert.equal(f.views[0].scripts.includes("window.__minicodeSourceChrome?.drain()"), false);
+  const oldEpoch = presentation.epoch;
+  f.host.hide(f.owner);
+  await f.show();
+  pending.resolve({ actions: [{ kind: "mode", mode: "cowork", epoch: oldEpoch }] });
+  await delay(0);
+  assert.equal(f.owner.sent.length, 1, "queued clicks from an expired presentation cannot switch a later task");
+});
+
+test("late source chrome events cannot act on a successor workspace", { skip: process.platform !== "darwin" }, async t => {
+  const chrome = { height: 35 };
+  const response = deferred(), entered = deferred();
+  const f = await setup(t, { chromeInstall: () => chrome, chromeUpdate: () => chrome,
+    chromeDrain() { entered.resolve(); return response.promise; } });
+  f.runtime.chromeReady = true;
+  await f.show();
+  const pending = f.host.getShellState(f.owner);
+  await entered.promise;
+  await f.show(f.workspaceB);
+  response.resolve({ chrome, actions: [{ kind: "mode", mode: "cowork" }] });
+  assert.deepEqual(await pending, {});
+  assert.equal(f.host.getState(f.owner).workspaceRoot, f.workspaceB);
+  assert.equal(f.host.getState(f.owner).visible, true);
+});
 
 test("migration boot contains only immutable admission metadata and an unattested source cannot start that consumer", async t => {
   const f = await setup(t), migration = draftAdmission(f.workspaceA);

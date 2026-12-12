@@ -9,6 +9,7 @@ const net = require("node:net");
 const { fileURLToPath } = require("node:url");
 const { spawn: spawnProcess } = require("node:child_process");
 const { registerVSCodeWebviewProtocol } = require("./vscode-webview-protocol");
+const { sourceChromeInstallScript } = require("./vscode-workbench-chrome");
 
 const hash = value => crypto.createHash("sha256").update(value).digest("hex").slice(0, 24);
 const abortError = () => new Error("The Code workbench owner has closed.");
@@ -78,12 +79,14 @@ async function reservePort(serverData) {
 }
 
 function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, log = () => {},
-  getSessionRequestHandler = () => undefined, spawn = spawnProcess, startupTimeoutMs = 120000, shutdownTimeoutMs = 2000 } = {}) {
+  getSessionRequestHandler = () => undefined, setTitlebarHeight = () => {},
+  spawn = spawnProcess, startupTimeoutMs = 120000, shutdownTimeoutMs = 2000 } = {}) {
   if (!WebContentsView || typeof getRuntime !== "function" || typeof getStateRoot !== "function") {
     throw new TypeError("Code workbench requires WebContentsView, getRuntime and getStateRoot.");
   }
   const owners = new Map();
   const inputSurfaces = new WeakMap();
+  const shellStates = new WeakMap();
   const folderNavigationKey = "__minicodeWorkspaceFolderNavigation";
 
   function folderNavigationCurrent(owner, record, scope = record.folderNavigationScope) {
@@ -407,6 +410,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       return owner;
     }
     owner = { win, windowKey, records: new Map(), intent: null, active: null, disposed: false, migrationEpoch: 0,
+      shellState: shellStates.get(win),
       controller: new AbortController(), disposal: null };
     owner.closed = () => { void dispose(win); };
     win.once("closed", owner.closed);
@@ -417,7 +421,78 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
   function publicState(record, reused = true) {
     return { workspaceRoot: record?.workspaceRoot ?? null, status: record?.status ?? "idle",
       visible: !!record?.visible, serverPid: record?.child?.pid ?? null, reused,
+      ...(record?.status === "ready" && record.chrome ? { chrome: record.chrome } : {}),
       ...(record?.migrationScope ? { migrationScope: record.migrationScope } : {}) };
+  }
+
+  function shellPresentation(owner, record) {
+    const zoom = record.contents.getZoomFactor?.() || 1;
+    return { chatOpen: owner.shellState?.chatOpen ?? true,
+      labels: owner.shellState?.labels ?? { mode: "Switch mode", chat: "Toggle MiniCode chat" },
+      epoch: owner.intent?.chromeEpoch,
+      nativeInset: owner.win.isFullScreen?.() ? 0 : 82 / zoom };
+  }
+
+  async function installChrome(owner, record) {
+    // Other platforms retain their existing window-control owner. The source
+    // facade is from this exact verified artifact, not a second module graph.
+    if (process.platform !== "darwin" || !record.chromeReady) return;
+    const value = await executeOriginalContents(record.contents,
+      sourceChromeInstallScript(record.facadeModule, shellPresentation(owner, record)));
+    if (!value || !Number.isFinite(value.height) || value.height <= 0 || value.height > 100) return;
+    record.chrome = value;
+    const contents = record.contents;
+    // Use the same owned-source promise/event boundary as folder navigation.
+    // Shell clicks must not wait for the migration/presentation health poll.
+    const read = async () => {
+      while (!owner.disposed && record.contents === contents && !contents.isDestroyed()) {
+        const result = await executeOriginalContents(contents, "window.__minicodeSourceChrome?.next()");
+        if (!result) return;
+        for (const action of shellActions(owner, record, contents, result)) {
+          owner.win.webContents.send("minicode:vscodeWorkbench:shellAction", action);
+        }
+      }
+    };
+    void read().catch(() => { if (!owner.disposed && !contents.isDestroyed()) log("The original Code shell action stream stopped."); });
+  }
+
+  function shellActions(owner, record, contents, result) {
+    if (owner.disposed || owner.intent?.record !== record || record.status !== "ready"
+      || !record.visible || contents.isDestroyed()) return [];
+    return (Array.isArray(result?.actions) ? result.actions : [])
+      .filter(action => action?.epoch === owner.intent.chromeEpoch)
+      .filter(action => action?.kind === "toggle-chat" || action?.kind === "mode" && action.mode === "cowork")
+      .map(action => ({ kind: action.kind, ...(action.kind === "mode" ? { mode: action.mode } : {}),
+        workspaceRoot: record.workspaceRoot, serverPid: record.child?.pid ?? null }));
+  }
+
+  async function getShellState(win) {
+    const owner = owners.get(win), record = owner?.intent?.record;
+    if (!owner || owner.disposed || !record?.chrome || record.status !== "ready" || !record.visible) return {};
+    const contents = record.contents;
+    const result = await executeOriginalContents(contents, "window.__minicodeSourceChrome?.drain()");
+    if (owner.disposed || owner.intent?.record !== record || !record.visible || contents.isDestroyed()) return {};
+    const chrome = result?.chrome;
+    if (chrome && Number.isFinite(chrome.height) && chrome.height > 0 && chrome.height <= 100) {
+      record.chrome = chrome;
+      setTitlebarHeight(win, chrome.height * (contents.getZoomFactor?.() || 1));
+    }
+    return { ...(record.chrome ? { chrome: record.chrome } : {}), shellActions: shellActions(owner, record, contents, result) };
+  }
+
+  async function setShellState(win, state) {
+    shellStates.set(win, state);
+    const owner = owners.get(win);
+    if (!owner || owner.disposed) return getState(win);
+    owner.shellState = state;
+    const record = owner.intent?.record;
+    if (record?.chrome && record.status === "ready" && !record.contents.isDestroyed()) {
+      const value = await executeOriginalContents(record.contents,
+        `window.__minicodeSourceChrome?.update(${JSON.stringify(shellPresentation(owner, record))})`);
+      if (!owner.disposed && owner.intent?.record === record && value
+        && Number.isFinite(value.height) && value.height > 0 && value.height <= 100) record.chrome = value;
+    }
+    return getState(win);
   }
 
   async function sourceCommand(owner, record, command, args = []) {
@@ -488,6 +563,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     record.view.setVisible(visible);
     record.visible = visible;
     owner.active = record;
+    setTitlebarHeight(owner.win, visible && record.chrome ? record.chrome.height * (record.contents.getZoomFactor?.() || 1) : null);
     if (visible && restoreFocus && getInputSurface(owner.win) === "workbench") record.contents.focus();
   }
 
@@ -573,6 +649,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
         throw new Error("The prepared Code OSS source runtime is unavailable.");
       }
       record.migrationReady = runtime.migrationReady === true;
+      record.chromeReady = runtime.chromeReady === true;
       record.facadeModule = runtime.facadeModule || "out/vs/workbench/browser/web.factory.js";
       if (record.migrationScope && (!record.migrationReady || record.admissionCurrent && !record.admissionCurrent())) {
         throw new Error("The prepared Code OSS draft recovery consumer is unavailable.");
@@ -689,6 +766,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       if (signal.aborted) throw abortError();
       if (record.serverExited) throw new Error("Code OSS server exited while loading the workbench.");
       await waitForOriginalStartup(owner, record);
+      await installChrome(owner, record);
       await installFolderNavigation(owner, record);
       if (signal.aborted) throw abortError();
       if (record.serverExited) throw new Error("Code OSS server exited while loading the workbench.");
@@ -713,7 +791,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
   async function show(win, { workspaceRoot, bounds, windowKey, migration, admissionCurrent, folderNavigation } = {}) {
     if (typeof workspaceRoot !== "string" || (workspaceRoot !== "" && !path.isAbsolute(workspaceRoot))) throw new TypeError("Code workspace must be an absolute directory or the original empty window.");
     const owner = ownerFor(win, windowKey);
-    const intent = { bounds: normalizeBounds(bounds) };
+    const intent = { bounds: normalizeBounds(bounds), chromeEpoch: crypto.randomUUID() };
     owner.intent = intent;
     for (const record of owner.records.values()) {
       if (record.view && !record.contents.isDestroyed()) record.view.setVisible(false);
@@ -759,7 +837,10 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
         throw new Error("The original Code draft scope was not admitted.");
       }
     }
-    if (!owner.disposed && owner.intent === intent) present(owner, record, intent.bounds, true);
+    if (!owner.disposed && owner.intent === intent) {
+      if (record.chrome) await setShellState(win, owner.shellState ?? { chatOpen: true, labels: { mode: "Switch mode", chat: "Toggle MiniCode chat" } });
+      if (!owner.disposed && owner.intent === intent) present(owner, record, intent.bounds, true);
+    }
     return publicState(record, reused);
   }
 
@@ -906,6 +987,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     const owner = owners.get(win);
     if (!owner) return;
     owner.intent = null;
+    setTitlebarHeight(win, null);
     for (const record of owner.records.values()) {
       cancelMigration(owner, record);
       record.visible = false;
@@ -965,6 +1047,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
   }
 
   return { show, hide, resize, openFile, getState, hasReadySources, checkWindowClose, closeWindowSources, restoreAfterCloseCancelled,
+    getShellState, setShellState,
     claimWorkspaceFolderRequest, finishWorkspaceFolderRequest,
     updateMigrationScope, restoreLegacyDraft, getMigrationState,
     ackMigrationEvents, setMigrationOwner, dispose, disposeAll, getActiveWebContents, focus, setInputSurface, getInputSurface };

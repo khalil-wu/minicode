@@ -24,6 +24,35 @@ The fixture uses the full bVeK barrel's exact original INk/aEL/h2I/gti exports;
 the smaller similarly named chunk does not export these icons.
 This declaration claims the header layout scope only, not full-menu parity.
 
+Code-pane model popup clipping follow-up (2026-12-12)
+
+Current read-only installed popup source:
+/webview/assets/async/491653.440caa1080.js, erx1 -> rB0a.v;
+/webview/assets/async/897228.23e5da3446.js, MrQ5.yl/Ab -> es/el -> i7gm.s.
+MrQ5.el defaults its container to document.body. i7gm.s creates a contents
+host there and retains createPortal ownership and cleanup. The popup's
+existing trigger, content and outside/focus callbacks remain distinct from
+its DOM placement. Current lossless source slices and hashes are retained
+under output/continuation-20261212/code-model-portal-01.
+
+The existing MiniCode ModelPickerMenu retains its body, controls, selection,
+keyboard and collision consumers. Within the native Code chat host only,
+the same menu now mounts through the existing body-portal pattern used by
+ProjectScopePicker and ContextMenu. A contents wrapper retains its original
+model-picker style scope. Existing viewport collision, visualViewport and
+window-zoom observations place that body surface in fixed coordinates;
+ordinary inline model menus keep their existing positioning and DOM.
+
+FooterRow passes its real trigger and menu refs so existing outside mouse
+and focus consumers recognize both the main popup and its speed submenu.
+The existing close callback restores trigger focus on Escape. The existing
+PanelVisibilityContext closes a Code popup when its retained pane is folded;
+changing conversation/workspace still reaches the original FooterRow owner
+cleanup. No provider or send path is added. CodeWorkspaceFrame's existing
+renderer-overlay geometry observes the same role=menu surface and yields
+the native editor while an open popup overlaps it. That combined native
+consumer still requires desktop interaction acceptance.
+
 Model picker popup material (same original archive)
 
 erx1.Y passes ModelPickerDropdownContent-BBm8p1 and its inline background

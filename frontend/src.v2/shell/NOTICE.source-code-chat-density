@@ -1,0 +1,39 @@
+Code workspace retained chat density
+
+Read-only installed original archive:
+/Applications/ChatGPT.app/Contents/Resources/webview.asar
+
+Current original empty-state primitive FrrB.A:
+/webview/assets/async/448563.6989a96064.js, character offset 5058022.
+Its default layout uses px-3/py-6, compact gap-3, max-w-xl, leading-6
+font-medium text-lg, and illustrationSize="icon" uses size-8 text-secondary.
+The installed Electron text-lg override is 16px. These are the same values
+already retained by MiniCode's SideChatPanel.css source port: 12px horizontal
+and 24px vertical padding, 12px spacing, 32px icon, 16px/24px heading, weight
+500, and 576px maximum content width.
+
+Current original side-chat consumer:
+/webview/assets/async/126753.6e69b8e2d3.js, aMVm.LocalConversationPane.
+It imports FrrB as K and calls K.A with illustrationSize="icon" for
+localConversation.sideChat.empty.title/description. The existing local
+SideChatEmptyState.tsx declaration retains its earlier installed chunk
+attribution. Both historical and current source remain distinct evidence.
+
+The Code right pane continues to mount the existing main ChatPane. Only
+its host's empty-state density is adapted from that primitive: the existing
+main-home illustration, project selector and text keep their consumers.
+The main-home scroll gutter yields to the primitive's own inline padding
+only while that empty state is present.
+
+The footer uses the existing SideChatPanel.css 6px control gap and shared
+model-control shrink rules. The model copy and its existing stack may shrink
+within their host; attachment, permission, model, effort, voice and send
+controls retain their existing event handlers, menus and owners.
+
+All rules are scoped to .mc-native-vscode-chat. Main ChatPane, Composer,
+conversation/draft stores and transport code are reused without a parallel
+chat implementation. This density adaptation does not establish an original
+combined Code/Codex layout or pixel parity. Native integration, narrow menus,
+170px minimum width and active voice/approval/queue states remain separate
+acceptance requirements. Validation and any remaining limitations belong in
+the local output/continuation-20261212/code-chat-density-01 audit directory.

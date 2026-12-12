@@ -1,7 +1,15 @@
 diff --git a/src/vs/code/browser/workbench/workbench.ts b/src/vs/code/browser/workbench/workbench.ts
 --- a/src/vs/code/browser/workbench/workbench.ts
 +++ b/src/vs/code/browser/workbench/workbench.ts
-@@ -633,0 +634,3 @@
+@@ -633,0 +634,11 @@
 +
 +// Retain the original embedder facade from this same live workbench bundle.
 +export { commands, env } from '../../../workbench/workbench.web.main.internal.js';
++// The native embedder contributes its existing mode/chat controls to the
++// original titlebar registry; it does not implement another Code titlebar.
++export { CommandsRegistry } from '../../../platform/commands/common/commands.js';
++export { MenuRegistry, MenuId } from '../../../platform/actions/common/actions.js';
++export { ContextKeyExpr, IContextKeyService } from '../../../platform/contextkey/common/contextkey.js';
++export { Codicon } from '../../../base/common/codicons.js';
++export { IThemeService } from '../../../platform/theme/common/themeService.js';
++export { IWorkbenchLayoutService } from '../../../workbench/services/layout/browser/layoutService.js';

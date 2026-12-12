@@ -3,8 +3,13 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const sourceProps = vi.hoisted(() => vi.fn());
+const sourceCallbacks = vi.hoisted(() => ({ current: {} as {
+  onChromeChange?: (chrome: { height: number; titleBackground: string; panelBackground: string; foreground: string; border: string }) => void;
+  onShellAction?: (action: { kind: "toggle-chat" } | { kind: "mode"; mode: "cowork" }) => void;
+} }));
 const chatInputOwner = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
-vi.mock("./NativeVSCodeWorkbench", () => ({ NativeVSCodeWorkbench: (props: { workspaceRoot: string; visible: boolean; occluded: boolean }) => {
+vi.mock("./NativeVSCodeWorkbench", () => ({ NativeVSCodeWorkbench: (props: { workspaceRoot: string; visible: boolean; occluded: boolean } & typeof sourceCallbacks.current) => {
+  sourceCallbacks.current = props;
   // Preserve the physical-visibility assertions for both task suspension and
   // temporary renderer occlusion; the production trust chain has its own test.
   const visible = props.visible && !props.occluded;
@@ -58,6 +63,24 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("production Code entry", () => {
+  it("uses the source chrome handshake and retains the same draft through its actual shell actions", () => {
+    const { container } = render(<WorkbenchShell />);
+    const input = screen.getByRole("textbox", { name: "Same MiniCode conversation" });
+    fireEvent.change(input, { target: { value: "source titlebar chat draft" } });
+    act(() => sourceCallbacks.current.onChromeChange?.({ height: 35, titleBackground: "#f8f8fc", panelBackground: "#fff", foreground: "#222", border: "#ddd" }));
+    expect(container.querySelector('[data-source-chrome="integrated"]')).toBeTruthy();
+    expect(screen.queryByRole("banner")).toBeNull();
+    act(() => sourceCallbacks.current.onShellAction?.({ kind: "toggle-chat" }));
+    expect(screen.queryByRole("textbox", { name: "Same MiniCode conversation" })).toBeNull();
+    expect(document.querySelector("#workbench-main-chat textarea")).toBe(input);
+    expect(useAppStore.getState().draft).toBe("source titlebar chat draft");
+    act(() => sourceCallbacks.current.onShellAction?.({ kind: "toggle-chat" }));
+    expect(screen.getByRole("textbox", { name: "Same MiniCode conversation" })).toBe(input);
+    act(() => sourceCallbacks.current.onShellAction?.({ kind: "mode", mode: "cowork" }));
+    expect(useAppStore.getState().appMode).toBe("cowork");
+    expect(useAppStore.getState().draft).toBe("source titlebar chat draft");
+  });
+
   it("hands the complete Code region to the source workbench while retaining existing drafts", () => {
     const tabs = useAppStore.getState().editorTabs;
     const { container } = render(<WorkbenchShell />);

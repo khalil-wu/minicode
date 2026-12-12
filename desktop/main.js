@@ -357,6 +357,7 @@ function getVSCodeWorkbenchRuntime() {
   return preparedVSCodeWorkbenchRuntime;
 }
 const vscodeWorkbenchHost = createVSCodeWorkbenchHost({ WebContentsView,
+  setTitlebarHeight: (win, height) => windowManager.setSourceTitlebarHeight(win, height),
   getSessionRequestHandler: createdSession => managedSessionRequestHandlers.get(createdSession),
   getRuntime: getVSCodeWorkbenchRuntime, getStateRoot: () => app.getPath("userData"), log: appendDesktopLog });
 

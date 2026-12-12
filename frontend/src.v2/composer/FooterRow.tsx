@@ -261,11 +261,14 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
       || (effortDraft.accepted && effortDraft.level === authoritativeEffort))) setEffortDraft(null);
   }, [activeModelKey, composerOwnerId, authoritativeEffort, effortDraft]);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const modelTriggerRef = useRef<HTMLButtonElement>(null);
+  const modelMenuRef = useRef<HTMLDivElement | null>(null);
   const permissionRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const insideModelPicker = (target: EventTarget | null) => target instanceof Node && (
-      dropdownRef.current?.contains(target) || document.getElementById(modelSpeedMenuId)?.contains(target));
+      dropdownRef.current?.contains(target) || modelMenuRef.current?.contains(target)
+      || document.getElementById(modelSpeedMenuId)?.contains(target));
     const close = (e: MouseEvent) => {
       const addOwner = contextSuggestionsRef.current ? footerRef.current?.closest(".composer-container") : footerRef.current;
       if (addOpen && !addOwner?.contains(e.target as Node)) setAddOpen(false);
@@ -1003,6 +1006,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
 
         <div ref={dropdownRef} className="composer-model-controls composer-model-picker" role="group" aria-label={tr("模型与推理强度")}>
           <button
+            ref={modelTriggerRef}
             type="button"
             onPointerEnter={() => { void loadModelPickerMenu(); }}
             onFocus={() => { void loadModelPickerMenu(); }}
@@ -1038,6 +1042,8 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
             </span>
           </button>
           {modelOpen && <LazyModelPickerMenu
+            triggerRef={modelTriggerRef}
+            surfaceRef={modelMenuRef}
             view={activeModelView}
             onViewChange={setModelView}
             modelLabel={modelLabel}

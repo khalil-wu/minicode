@@ -1,4 +1,5 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type MutableRefObject, type RefObject, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { animate, AnimatePresence, motion, useMotionValue, useTransform } from "motion/react";
 import { useI18n } from "../i18n";
 import { ChevronDown, ChevronRight, RefreshCw, SlidersHorizontal, Zap } from "../lib/icons";
@@ -14,6 +15,7 @@ import type { EffortLevel } from "../stores/types";
 import { selectedServiceTier, serviceTierDisplayLabel, serviceTierIconKind, serviceTierOptions, type ServiceTierValue } from "./serviceTierState";
 import type { ModelServiceTier } from "../protocol/capabilities";
 import { EffortBurst, EffortMaximumFill, EffortTrackParticles } from "./EffortTrackEffects";
+import { usePanelVisible } from "../shell/panelVisibility";
 
 const LEGACY_MODEL_RE = /^(?:gpt-3\.5|gpt-4-0|gpt-4-32k|gpt-4-turbo-preview|claude-2|claude-3-opus|claude-3-sonnet|o1-preview|o1-mini)/i;
 
@@ -26,6 +28,8 @@ export type EffortOption = {
 };
 
 export interface ModelPickerMenuProps {
+  triggerRef?: RefObject<HTMLButtonElement>;
+  surfaceRef?: MutableRefObject<HTMLDivElement | null>;
   view: ModelPickerView;
   onViewChange: (view: ModelPickerView) => void;
   modelLabel: string;
@@ -56,6 +60,8 @@ export interface ModelPickerMenuProps {
 }
 
 export function ModelPickerMenu({
+  triggerRef,
+  surfaceRef,
   view,
   onViewChange,
   modelLabel,
@@ -91,14 +97,20 @@ export function ModelPickerMenu({
   const primaryModels = useMemo(() => models.filter((m) => !LEGACY_MODEL_RE.test(m)), [models]);
   const legacyModels = useMemo(() => models.filter((m) => LEGACY_MODEL_RE.test(m)), [models]);
   const reducedMotion = useAppStore(state => state.reducedMotion);
-  const menuRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const attachMenu = useCallback((node: HTMLDivElement | null) => {
+    menuRef.current = node;
+    if (surfaceRef) surfaceRef.current = node;
+  }, [surfaceRef]);
+  const portaled = Boolean(triggerRef?.current?.closest('[data-source-code-chat="true"]'));
+  const panelVisible = usePanelVisible();
   const simpleRef = useRef<HTMLDivElement>(null);
   const advancedRef = useRef<HTMLDivElement>(null);
   const [heights, setHeights] = useState<{ simple: number; advanced: number } | null>(null);
   const [transitionsReady, setTransitionsReady] = useState(false);
   const [windowZoom, setWindowZoom] = useState(1);
   const [placement, setPlacement] = useState<{ side: "top" | "bottom"; availableHeight: number;
-    availableWidth: number; horizontalShift: number } | null>(null);
+    availableWidth: number; horizontalShift: number; left?: number; top?: number } | null>(null);
   const advanced = view === "advanced";
   const [speedAnchor, setSpeedAnchor] = useState<HTMLButtonElement | null>(null);
   const selectedTier = selectedServiceTier(serviceTiers, serviceTier);
@@ -114,6 +126,7 @@ export function ModelPickerMenu({
     ? officialAccounts.find(item => item.id === activeOfficialBinding.connection_id)?.registry_agent_id
     : undefined;
   const placementReady = placement !== null;
+  useEffect(() => { if (portaled && !panelVisible) onClose(); }, [portaled, panelVisible, onClose]);
   useEffect(() => {
     const host = desktop();
     if (!host) return;
@@ -140,10 +153,13 @@ export function ModelPickerMenu({
   useLayoutEffect(() => {
     if (!heights) return;
     const menu = menuRef.current!;
-    const trigger = menu.parentElement!.querySelector<HTMLButtonElement>(":scope > button")!;
+    const trigger = triggerRef?.current ?? menu.parentElement!.querySelector<HTMLButtonElement>(":scope > button")!;
+    if (!trigger) return;
     const update = () => {
       const bounds = trigger.getBoundingClientRect();
-      const scale = bounds.width / trigger.offsetWidth;
+      // Body portals use viewport CSS coordinates, as the existing ContextMenu
+      // portal does. The retained inline surface keeps its original scale math.
+      const scale = portaled ? 1 : bounds.width / trigger.offsetWidth;
       const viewport = window.visualViewport;
       const viewportTop = viewport?.offsetTop ?? 0;
       const viewportLeft = viewport?.offsetLeft ?? 0;
@@ -159,13 +175,21 @@ export function ModelPickerMenu({
       const left = bounds.right - width - scale;
       const shiftedLeft = Math.max(viewportLeft + 6, Math.min(left, viewportLeft + viewportWidth - 6 - width));
       const horizontalShift = (shiftedLeft - left) / scale;
+      const fixedLeft = portaled ? shiftedLeft : undefined;
+      const fixedTop = portaled ? side === "top"
+        ? bounds.top - Math.min(heights[view], availableHeight) * scale - offset - scale
+        : bounds.bottom + offset + scale : undefined;
       setPlacement(previous => previous?.side === side && previous.availableHeight === availableHeight
         && previous.availableWidth === availableWidth && previous.horizontalShift === horizontalShift
-        ? previous : { side, availableHeight, availableWidth, horizontalShift });
+        && previous.left === fixedLeft && previous.top === fixedTop
+        ? previous : { side, availableHeight, availableWidth, horizontalShift, left: fixedLeft, top: fixedTop });
     };
     update();
     const observer = new ResizeObserver(update);
     observer.observe(trigger);
+    if (portaled) {
+      for (let ancestor = trigger.parentElement; ancestor; ancestor = ancestor.parentElement) observer.observe(ancestor);
+    }
     window.addEventListener("resize", update);
     window.addEventListener("scroll", update, true);
     window.visualViewport?.addEventListener("resize", update);
@@ -177,7 +201,7 @@ export function ModelPickerMenu({
       window.visualViewport?.removeEventListener("resize", update);
       window.visualViewport?.removeEventListener("scroll", update);
     };
-  }, [heights, view, windowZoom]);
+  }, [heights, view, windowZoom, portaled, triggerRef]);
   useLayoutEffect(() => {
     if (!placementReady) return;
     const panel = advanced ? advancedRef.current : simpleRef.current;
@@ -213,12 +237,14 @@ export function ModelPickerMenu({
     items[next].focus();
   };
   const menuStyle: React.CSSProperties & { [property: `--${string}`]: string } = {
+    ...(portaled ? { position: "fixed", inset: "auto", left: placement?.left, top: placement?.top,
+      margin: 0, translate: "none" } : {}),
     "--composer-menu-side-offset": `${5 - windowZoom}px`,
     ...(placement ? { "--composer-menu-available-height": `${placement.availableHeight}px`,
       "--composer-menu-available-width": `${placement.availableWidth}px`,
       "--composer-menu-horizontal-shift": `${placement.horizontalShift}px` } : { visibility: "hidden" }),
   };
-  return <div ref={menuRef} className="mc-dropdown-menu composer-picker-menu composer-model-menu" role="menu" tabIndex={-1}
+  const menu = <div ref={attachMenu} className="mc-dropdown-menu composer-picker-menu composer-model-menu" role="menu" tabIndex={-1}
     aria-label={tr("模型与推理强度")} data-side={placement?.side} style={menuStyle}
     onKeyDown={handleKeyDown}>
     <div className="composer-model-views" role="group" data-view={view}
@@ -463,6 +489,11 @@ export function ModelPickerMenu({
           onClick: () => { if (!serviceTierDisabled) onServiceTierSelect?.(option.value); } }))} />
     </div>}
   </div>;
+  // Original MrQ5.el -> i7gm.s mounts a contents host in document.body.
+  // Preserve the existing menu, focus, selection and collision consumers.
+  return portaled ? createPortal(<div className="composer-model-controls composer-model-picker" style={{ display: "contents" }}>
+    {menu}
+  </div>, document.body) : menu;
 }
 
 function ServiceTierIcon({ kind }: { kind: "standard" | "fast" | "ultrafast" }) {

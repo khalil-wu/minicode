@@ -21,6 +21,14 @@ CodeWorkspaceFrame and the sourceWorkbench HeaderBar parameter preserve the
 existing MiniCode mode-return and app-window chrome without mounting the old
 Code MainSlots, FileTree, status bar or self-written command/layout controls.
 
+On the prepared macOS artifact, the same original MenuRegistry and
+BrowserTitlebarPart now render those existing mode choices and chat toggle.
+The source chrome handshake removes the outer HeaderBar row, reserving the
+actual native traffic-light area in the source titlebar. HeaderBar remains the
+startup/failure and other-platform return route. The parent window consumes the
+source document title, actual titlebar height and theme through its existing
+owned source state boundary. See desktop/NOTICE.source-vscode-workbench-chrome.
+
 The right pane is the existing MiniCode ChatPane, useAppStore and
 OrdinaryVisualizationProvider, with the same selected conversation, draft,
 execution state and WebSocket consumers. It remains mounted when folded and

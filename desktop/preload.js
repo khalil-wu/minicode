@@ -866,6 +866,12 @@ const runtimeConfig = {
       resize: bounds => ipcRenderer.invoke("minicode:vscodeWorkbench:resize", bounds),
       getState: () => ipcRenderer.invoke("minicode:vscodeWorkbench:getState"),
       setInputSurface: surface => ipcRenderer.invoke("minicode:vscodeWorkbench:setInputSurface", surface),
+      setShellState: state => ipcRenderer.invoke("minicode:vscodeWorkbench:setShellState", state),
+      onShellAction: callback => {
+        const listener = (_event, action) => callback(action);
+        ipcRenderer.on("minicode:vscodeWorkbench:shellAction", listener);
+        return () => ipcRenderer.removeListener("minicode:vscodeWorkbench:shellAction", listener);
+      },
       claimWorkspaceFolderRequest: requestId => ipcRenderer.invoke("minicode:vscodeWorkbench:claimWorkspaceFolderRequest", requestId),
       finishWorkspaceFolderRequest: requestId => ipcRenderer.invoke("minicode:vscodeWorkbench:finishWorkspaceFolderRequest", requestId),
       onWorkspaceFolderRequest: callback => {

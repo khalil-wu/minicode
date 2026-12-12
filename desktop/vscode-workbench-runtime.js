@@ -81,7 +81,7 @@ function resolveProductionVSCodeWorkbenchRuntime(sourceRoot, { platform = proces
       if (JSON.stringify(found) !== JSON.stringify(Object.keys(receipt.files))) return null;
     }
     return { sourceRoot, nodeExecutable: path.join(sourceRoot, nodeFile), migrationReady: true,
-      isBuilt: true, facadeModule: production.facadeModule, artifactSHA256: receipt.artifactSHA256 };
+      isBuilt: true, chromeReady: true, facadeModule: production.facadeModule, artifactSHA256: receipt.artifactSHA256 };
   } catch { return null; }
 }
 

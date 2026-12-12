@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EditorOpenRequest } from "../stores/types";
 import type { EditorTab } from "../stores/types";
 import type { SourceDraftMigrationReceipt } from "../stores/editor-drafts";
-import type { VSCodeWorkspaceFolderRequest } from "../desktop/runtime";
+import type { VSCodeWorkspaceFolderRequest, VSCodeWorkbenchShellAction } from "../desktop/runtime";
 import { createHash, webcrypto } from "node:crypto";
 
 const fixture = vi.hoisted(() => ({
@@ -16,6 +16,7 @@ const fixture = vi.hoisted(() => ({
     editorTabs: [{ id: "dirty", path: "draft.ts", content: "unsaved source" }], activeTabPath: "draft.ts", activeEditorPath: "draft.ts" },
   show: vi.fn(), hide: vi.fn(), resize: vi.fn(), openFile: vi.fn(), getState: vi.fn(), persist: vi.fn(), flush: vi.fn(), openFolder: vi.fn(),
   folderRequestListener: null as null | ((request: VSCodeWorkspaceFolderRequest) => void),
+  shellActionListener: null as null | ((action: VSCodeWorkbenchShellAction) => void),
   claimFolderRequest: vi.fn(), finishFolderRequest: vi.fn(), activateFolder: vi.fn(), activateEmpty: vi.fn(),
   reserve: vi.fn(), readReceipts: vi.fn(), updateReceipt: vi.fn(), restore: vi.fn(), updateScope: vi.fn(), ack: vi.fn(),
   drafts: new Map<string, EditorTab>(), receipts: {} as Record<string, SourceDraftMigrationReceipt>,
@@ -24,6 +25,7 @@ vi.mock("../desktop/runtime", () => ({
   runtime: () => ({ vscodeWorkbench: { available: fixture.available } }),
   desktop: () => ({ vscodeWorkbench: { show: fixture.show, hide: fixture.hide, resize: fixture.resize, openFile: fixture.openFile, getState: fixture.getState,
     onWorkspaceFolderRequest: (callback: (request: VSCodeWorkspaceFolderRequest) => void) => { fixture.folderRequestListener = callback; return () => { fixture.folderRequestListener = null; }; },
+    onShellAction: (callback: (action: VSCodeWorkbenchShellAction) => void) => { fixture.shellActionListener = callback; return () => { fixture.shellActionListener = null; }; },
     claimWorkspaceFolderRequest: fixture.claimFolderRequest, finishWorkspaceFolderRequest: fixture.finishFolderRequest,
     restoreLegacyDraft: fixture.restore, updateMigrationScope: fixture.updateScope, ackMigrationEvents: fixture.ack },
     windowControls: { getState: async () => ({ zoomFactor: fixture.zoom }), onStateChanged: () => () => {} } }),
@@ -50,6 +52,7 @@ beforeEach(() => {
   fixture.available = true; fixture.zoom = 1;
   fixture.sessionId = "owned-session"; fixture.state.isConnected = true; fixture.state.activeConversationDraftId = null;
   fixture.folderRequestListener = null;
+  fixture.shellActionListener = null;
   fixture.claimFolderRequest.mockImplementation(async (requestId: string) => ({ requestId, serverPid: 42, windowKey: "owned-window",
     sourceWorkspaceRoot: "/workspace", workspaceRoot: "/target", requestOwner: { session_id: "owned-session", conversation_id: fixture.state.conversationId } }));
   fixture.finishFolderRequest.mockResolvedValue(true); fixture.activateFolder.mockResolvedValue("/target");
@@ -96,6 +99,25 @@ function admitFixtureScope() {
 }
 
 describe("original draft owner to source command transport", () => {
+  it("delivers live source shell actions before the health poll and rejects another owner", async () => {
+    const onShellAction = vi.fn();
+    const view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" onShellAction={onShellAction} />);
+    await waitFor(() => expect(fixture.shellActionListener).toBeTypeOf("function"));
+    expect(fixture.getState).not.toHaveBeenCalled();
+    const send = fixture.shellActionListener!;
+    act(() => {
+      send({ kind: "toggle-chat", workspaceRoot: "/other", serverPid: 42 });
+      send({ kind: "toggle-chat", workspaceRoot: "/workspace", serverPid: 99 });
+      send({ kind: "toggle-chat", workspaceRoot: "/workspace", serverPid: 42 });
+    });
+    expect(onShellAction).toHaveBeenCalledExactlyOnceWith({ kind: "toggle-chat", workspaceRoot: "/workspace", serverPid: 42 });
+    fixture.state.conversationId = "successor-conversation";
+    act(() => send({ kind: "mode", mode: "cowork", workspaceRoot: "/workspace", serverPid: 42 }));
+    expect(onShellAction).toHaveBeenCalledTimes(1);
+    view.unmount();
+    expect(fixture.shellActionListener).toBeNull();
+  });
+
   it("boots an occluded source with the same original first-delivery receipt and restores its geometry without a new session", async () => {
     const tab = legacyDraft(); fixture.drafts.set(tab.path, tab); admitFixtureScope();
     const admittedShow = fixture.show.getMockImplementation()!;

@@ -1126,7 +1126,21 @@ export interface VSCodeWorkbenchState {
   reused: boolean;
   migrationScope?: VSCodeDraftMigrationScope;
   migrationEvents?: VSCodeDraftMigrationEvent[];
+  chrome?: VSCodeWorkbenchChrome;
+  shellActions?: VSCodeWorkbenchShellAction[];
 }
+
+export interface VSCodeWorkbenchChrome {
+  height: number;
+  title?: string;
+  titleBackground: string;
+  panelBackground: string;
+  foreground: string;
+  border: string;
+}
+
+export type VSCodeWorkbenchShellAction = ({ kind: "mode"; mode: "cowork" } | { kind: "toggle-chat" })
+  & { workspaceRoot: string; serverPid: number | null };
 
 export type VSCodeWorkspaceFolderRequest = {
   requestId: string;
@@ -1526,6 +1540,8 @@ export interface MiniCodeDesktop {
     resize(bounds: VSCodeWorkbenchBounds): Promise<VSCodeWorkbenchState>;
     getState(): Promise<VSCodeWorkbenchState>;
     setInputSurface(surface: "chat" | "workbench"): Promise<VSCodeWorkbenchState>;
+    setShellState?(state: { chatOpen: boolean; labels: { mode: string; chat: string } }): Promise<VSCodeWorkbenchState>;
+    onShellAction?(callback: (action: VSCodeWorkbenchShellAction) => void): () => void;
     claimWorkspaceFolderRequest(requestId: string): Promise<VSCodeWorkspaceFolderRequest | null>;
     finishWorkspaceFolderRequest(requestId: string): Promise<boolean>;
     onWorkspaceFolderRequest(callback: (request: VSCodeWorkspaceFolderRequest) => void): () => void;

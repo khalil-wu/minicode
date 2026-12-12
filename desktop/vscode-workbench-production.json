@@ -2,12 +2,20 @@
   "buildTask": "vscode-reh-web-{platform}-{arch}-min",
   "sourceFile": "src/vs/code/browser/workbench/workbench.ts",
   "originalSHA256": "6830a1c61337c8d0a154b65cd7a773a820b0cb9fb3e879a1832f3137f7b89ac4",
-  "patchedSHA256": "eb31436244117b432292d6e0a95a06fd533069d13c503743ce6e0960a7c09a96",
-  "patchSHA256": "13ba6f982cc512ea0fd3f4405195b4e6abaafbc4aaa341642f5d1d92cf232d70",
+  "patchedSHA256": "7d2c191cccab264863cd582be27ab2e025fe3a5c771532c3211e36fb3b21ee29",
+  "patchSHA256": "a0275b595833db265df4e898f1c41d33702b652fe82b6ef34bf4e8bf2c5dd812",
   "facadeModule": "out/vs/code/browser/workbench/workbench.js",
   "exports": [
     "commands",
-    "env"
+    "env",
+    "CommandsRegistry",
+    "MenuRegistry",
+    "MenuId",
+    "ContextKeyExpr",
+    "IContextKeyService",
+    "Codicon",
+    "IThemeService",
+    "IWorkbenchLayoutService"
   ],
   "receiptFile": "minicode-workbench-runtime.json",
   "signatureVerification": {
