@@ -1,0 +1,10 @@
+Source behavior reference: OpenAI Codex Desktop 26.1209.22210, build 38863.
+
+Installed app.asar early-bootstrap.js module 84766 registers chromeDev and
+chromeInternal with name fields only. Its kC surface filter defaults absent
+excludeFromExecutor and hidden values to false. MiniCode mirrors those policy
+defaults here; install_when_missing remains false under MiniCode's existing
+on-demand bundled-plugin behavior.
+
+The source observation is retained for provenance. No bundled source text is
+copied into this notice.

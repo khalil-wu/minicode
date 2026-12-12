@@ -133,18 +133,10 @@ BUNDLED_PLUGIN_POLICIES: Mapping[str, BundledPluginPolicy] = {
         ),
         # On-demand bundled plugins
         BundledPluginPolicy(name="chrome", category="Productivity"),
-        BundledPluginPolicy(
-            name="chrome-dev",
-            hidden=True,
-            exclude_from_executor=True,
-            category="Productivity",
-        ),
-        BundledPluginPolicy(
-            name="chrome-internal",
-            hidden=True,
-            exclude_from_executor=True,
-            category="Productivity",
-        ),
+        # Desktop build 38863 module 84766 registers chromeDev/chromeInternal
+        # with only their names; kC defaults missing surface flags to false.
+        BundledPluginPolicy(name="chrome-dev", category="Productivity"),
+        BundledPluginPolicy(name="chrome-internal", category="Productivity"),
         BundledPluginPolicy(name="messages", category="Productivity"),
         BundledPluginPolicy(name="record-and-replay", category="Productivity"),
         BundledPluginPolicy(name="computer-history", category="Productivity"),
