@@ -1,6 +1,7 @@
 import { cloneElement, createContext, isValidElement, useCallback, useContext, useId, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { pointInTooltipCorridor, tooltipHoverCorridor } from "./tooltip-hover";
+import { useCodeSourceThemeStyle } from "../shell/codeSourceTheme";
 
 export type TipSide = "top" | "bottom";
 
@@ -36,6 +37,7 @@ export function Tip(props: TipProps) {
 
 function Hint({ content, open: controlledOpen, onOpenChange, side = "top", align = "center", sideOffset = 2, delayDuration = 150,
   interactive = false, preventDismissOnClick = false, inline = false, maxWidth = 320, contentClassName, contentLabel, children, group }: TipProps & { group: HintGroup }) {
+  const sourceThemeStyle = useCodeSourceThemeStyle();
   const anchor = useRef<HTMLSpanElement>(null);
   const bubble = useRef<HTMLSpanElement>(null);
   const timer = useRef<number>();
@@ -218,9 +220,10 @@ function Hint({ content, open: controlledOpen, onOpenChange, side = "top", align
       {trigger}
       {visible && createPortal(<span ref={bubble} id={contentId}
         role="tooltip" aria-label={contentLabel}
+        data-source-code-theme={sourceThemeStyle ? "true" : undefined}
         className={`mc-tip-bubble${contentClassName ? ` ${contentClassName}` : ""}`}
         data-interactive={interactive || undefined}
-        style={{ ...position, maxWidth: `min(${maxWidth}px, calc(100vw - 16px))` }}
+        style={{ ...sourceThemeStyle, ...position, maxWidth: `min(${maxWidth}px, calc(100vw - 16px))` }}
         onPointerEnter={(event) => {
           event.stopPropagation(); corridor.current = null;
           if (group.transitOwner === close) group.transitOwner = undefined;

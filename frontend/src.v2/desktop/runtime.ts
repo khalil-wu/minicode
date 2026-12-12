@@ -1143,6 +1143,8 @@ export interface VSCodeWorkbenchState {
 }
 
 export interface VSCodeWorkbenchChrome {
+  /** Monotonic within the retained original source WebContents. */
+  sourceRevision?: number;
   /** Physical DIP height; the adjacent parent renderer has independent zoom. */
   height: number;
   title?: string;
@@ -1151,6 +1153,18 @@ export interface VSCodeWorkbenchChrome {
   panelBackground: string;
   foreground: string;
   border: string;
+  theme?: {
+    type: "light" | "dark" | "hcDark" | "hcLight";
+    /** A fresh snapshot of colors from the original live source theme. */
+    colors: Record<string, string>;
+  };
+}
+
+export interface VSCodeWorkbenchChromeUpdate {
+  workspaceRoot: string;
+  serverPid: number;
+  presentationId: string;
+  chrome: VSCodeWorkbenchChrome;
 }
 
 export type VSCodeWorkbenchShellAction = ({ kind: "mode"; mode: "cowork" } | { kind: "toggle-chat" })
@@ -1556,6 +1570,7 @@ export interface MiniCodeDesktop {
     setInputSurface(surface: "chat" | "workbench"): Promise<VSCodeWorkbenchState>;
     setShellState?(state: { chatOpen: boolean; labels: { mode: string; chat: string } }): Promise<VSCodeWorkbenchState>;
     onShellAction?(callback: (action: VSCodeWorkbenchShellAction) => void): () => void;
+    onChromeChange?(callback: (update: VSCodeWorkbenchChromeUpdate) => void): () => void;
     claimWorkspaceFolderRequest(requestId: string): Promise<VSCodeWorkspaceFolderRequest | null>;
     finishWorkspaceFolderRequest(requestId: string): Promise<boolean>;
     onWorkspaceFolderRequest(callback: (request: VSCodeWorkspaceFolderRequest) => void): () => void;

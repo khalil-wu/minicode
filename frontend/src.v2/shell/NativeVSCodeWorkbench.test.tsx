@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EditorOpenRequest } from "../stores/types";
 import type { EditorTab } from "../stores/types";
 import type { SourceDraftMigrationReceipt } from "../stores/editor-drafts";
-import type { VSCodeWorkspaceFolderRequest, VSCodeWorkbenchShellAction, VSCodeWorkbenchState } from "../desktop/runtime";
+import type { VSCodeWorkspaceFolderRequest, VSCodeWorkbenchChromeUpdate, VSCodeWorkbenchShellAction, VSCodeWorkbenchState } from "../desktop/runtime";
 import { createHash, webcrypto } from "node:crypto";
 
 const fixture = vi.hoisted(() => ({
@@ -17,6 +17,7 @@ const fixture = vi.hoisted(() => ({
   show: vi.fn(), hide: vi.fn(), resize: vi.fn(), openFile: vi.fn(), getState: vi.fn(), persist: vi.fn(), flush: vi.fn(), openFolder: vi.fn(),
   folderRequestListener: null as null | ((request: VSCodeWorkspaceFolderRequest) => void),
   shellActionListener: null as null | ((action: VSCodeWorkbenchShellAction) => void),
+  chromeListener: null as null | ((update: VSCodeWorkbenchChromeUpdate) => void),
   claimFolderRequest: vi.fn(), finishFolderRequest: vi.fn(), activateFolder: vi.fn(), activateEmpty: vi.fn(),
   reserve: vi.fn(), readReceipts: vi.fn(), updateReceipt: vi.fn(), restore: vi.fn(), updateScope: vi.fn(), ack: vi.fn(),
   drafts: new Map<string, EditorTab>(), receipts: {} as Record<string, SourceDraftMigrationReceipt>,
@@ -26,6 +27,7 @@ vi.mock("../desktop/runtime", () => ({
   desktop: () => ({ vscodeWorkbench: { show: fixture.show, hide: fixture.hide, resize: fixture.resize, openFile: fixture.openFile, getState: fixture.getState,
     onWorkspaceFolderRequest: (callback: (request: VSCodeWorkspaceFolderRequest) => void) => { fixture.folderRequestListener = callback; return () => { fixture.folderRequestListener = null; }; },
     onShellAction: (callback: (action: VSCodeWorkbenchShellAction) => void) => { fixture.shellActionListener = callback; return () => { fixture.shellActionListener = null; }; },
+    onChromeChange: (callback: (update: VSCodeWorkbenchChromeUpdate) => void) => { fixture.chromeListener = callback; return () => { fixture.chromeListener = null; }; },
     claimWorkspaceFolderRequest: fixture.claimFolderRequest, finishWorkspaceFolderRequest: fixture.finishFolderRequest,
     restoreLegacyDraft: fixture.restore, updateMigrationScope: fixture.updateScope, ackMigrationEvents: fixture.ack },
     windowControls: { getState: async () => ({ zoomFactor: fixture.zoom }), onStateChanged: () => () => {} } }),
@@ -47,12 +49,22 @@ vi.mock("../i18n", () => ({ useI18n: () => ({ t: (text: string) => text, locale:
 
 import { NativeVSCodeWorkbench } from "./NativeVSCodeWorkbench";
 
+function captureStatePoll() {
+  let callback!: () => void;
+  vi.spyOn(globalThis, "setInterval").mockImplementation((handler, delay) => {
+    if (delay === 2000) callback = handler as () => void;
+    return 1 as unknown as ReturnType<typeof setInterval>;
+  });
+  return async () => { expect(callback).toBeTypeOf("function"); await act(async () => { callback(); }); };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   fixture.available = true; fixture.zoom = 1;
   fixture.sessionId = "owned-session"; fixture.state.isConnected = true; fixture.state.activeConversationDraftId = null;
   fixture.folderRequestListener = null;
   fixture.shellActionListener = null;
+  fixture.chromeListener = null;
   fixture.claimFolderRequest.mockImplementation(async (requestId: string) => ({ requestId, serverPid: 42, windowKey: "owned-window",
     sourceWorkspaceRoot: "/workspace", workspaceRoot: "/target", requestOwner: { session_id: "owned-session", conversation_id: fixture.state.conversationId } }));
   fixture.finishFolderRequest.mockResolvedValue(true); fixture.activateFolder.mockResolvedValue("/target");
@@ -138,6 +150,71 @@ describe("original draft owner to source command transport", () => {
     expect(onShellAction).toHaveBeenCalledTimes(1);
     view.unmount();
     expect(fixture.shellActionListener).toBeNull();
+  });
+
+  it("receives the current source theme immediately while occluded and rejects stale identity", async () => {
+    const onChromeChange = vi.fn();
+    fixture.show.mockResolvedValue({ workspaceRoot: "/workspace", status: "ready", visible: true,
+      serverPid: 42, presentationId: "live-source" });
+    const view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" onChromeChange={onChromeChange} />);
+    await waitFor(() => expect(fixture.chromeListener).toBeTypeOf("function"));
+    const send = fixture.chromeListener!;
+    const update: VSCodeWorkbenchChromeUpdate = { workspaceRoot: "/workspace", serverPid: 42,
+      presentationId: "live-source", chrome: { height: 35, theme: { type: "dark", colors: { "--vscode-foreground": "#eee" } } } };
+    onChromeChange.mockClear();
+    act(() => {
+      send({ ...update, workspaceRoot: "/other" });
+      send({ ...update, serverPid: 99 });
+      send({ ...update, presentationId: "expired-source" });
+      send(update);
+    });
+    expect(onChromeChange).toHaveBeenCalledExactlyOnceWith(update.chrome);
+    expect(fixture.getState).not.toHaveBeenCalled();
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" onChromeChange={onChromeChange} occluded />);
+    act(() => fixture.chromeListener!(update));
+    expect(onChromeChange).toHaveBeenCalledTimes(2);
+    expect(fixture.hide).not.toHaveBeenCalled();
+    view.unmount();
+    expect(fixture.chromeListener).toBeNull();
+    act(() => send(update));
+    expect(onChromeChange).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["workspace", "conversation", "session", "draft", "mode", "composer", "pending"] as const)(
+    "a source theme event checks the live task before the next React render: %s", async change => {
+      const onChromeChange = vi.fn();
+      fixture.show.mockResolvedValue({ workspaceRoot: "/workspace", status: "ready", visible: true,
+        serverPid: 42, presentationId: "live-source" });
+      render(<NativeVSCodeWorkbench workspaceRoot="/workspace" onChromeChange={onChromeChange} />);
+      await waitFor(() => expect(fixture.chromeListener).toBeTypeOf("function"));
+      onChromeChange.mockClear();
+      if (change === "workspace") fixture.state.workingDirectory = "/other";
+      if (change === "conversation") fixture.state.conversationId = "other-conversation";
+      if (change === "session") fixture.sessionId = "other-session";
+      if (change === "draft") fixture.state.activeConversationDraftId = "other-draft";
+      if (change === "mode") fixture.state.appMode = "cowork";
+      if (change === "composer") fixture.state.composerDraftsReady = false;
+      if (change === "pending") fixture.state.pendingConversationSwitchId = "other-conversation";
+      act(() => fixture.chromeListener!({ workspaceRoot: "/workspace", serverPid: 42,
+        presentationId: "live-source", chrome: { height: 35 } }));
+      expect(onChromeChange).not.toHaveBeenCalled();
+    });
+
+  it("an older fallback state cannot repaint a newer live source theme", async () => {
+    const poll = captureStatePoll(), onChromeChange = vi.fn();
+    const identity = { workspaceRoot: "/workspace", serverPid: 42, presentationId: "live-source" };
+    fixture.show.mockResolvedValue({ ...identity, status: "ready", visible: true });
+    render(<NativeVSCodeWorkbench workspaceRoot="/workspace" onChromeChange={onChromeChange} />);
+    await waitFor(() => expect(fixture.chromeListener).toBeTypeOf("function"));
+    let finishRead!: (state: VSCodeWorkbenchState) => void;
+    fixture.getState.mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve; }));
+    await poll();
+    const chrome = { height: 35, theme: { type: "dark", colors: {} } } as const;
+    onChromeChange.mockClear();
+    act(() => fixture.chromeListener!({ ...identity, chrome }));
+    await act(async () => finishRead({ ...identity, status: "ready", visible: true,
+      chrome: { height: 35, theme: { type: "light", colors: {} } } }));
+    expect(onChromeChange).toHaveBeenCalledExactlyOnceWith(chrome);
   });
 
   it("boots an occluded source with the same original first-delivery receipt and restores its geometry without a new session", async () => {
@@ -454,15 +531,6 @@ describe("complete source workbench presentation", () => {
     await waitFor(() => expect(fixture.finishFolderRequest).toHaveBeenCalledWith(request.requestId));
     expect(fixture.activateFolder).not.toHaveBeenCalled();
   });
-
-  function captureStatePoll() {
-    let callback!: () => void;
-    vi.spyOn(globalThis, "setInterval").mockImplementation((handler, delay) => {
-      if (delay === 2000) callback = handler as () => void;
-      return 1 as unknown as ReturnType<typeof setInterval>;
-    });
-    return async () => { expect(callback).toBeTypeOf("function"); await act(async () => { callback(); }); };
-  }
 
   it("finishes stale-PID or foreign-owner navigation requests without activating them", async () => {
     render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);

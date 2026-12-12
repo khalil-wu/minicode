@@ -10,7 +10,7 @@
 /* Original FrrB icon empty state and side-chat control sizing, adapted only
  * to the retained main conversation's narrow host. See NOTICE.source-code-chat-density. */
 .mc-native-vscode-chat .message-list-scroll:has(.workbench-empty-state) { padding-inline: 0 !important; }
-.mc-native-vscode-chat .chat-pane { background: var(--source-panel-background, var(--surface-base)) !important; color: var(--source-panel-foreground, var(--text-primary)); }
+.mc-native-vscode-chat .chat-pane { background: var(--source-chat-background, var(--source-panel-background, var(--surface-base))) !important; color: var(--source-chat-foreground, var(--source-panel-foreground, var(--text-primary))); }
 .mc-native-vscode-chat .chat-pane .workbench-empty-state { width: 100%; max-width: 576px; box-sizing: border-box; padding: 24px 12px; }
 .mc-native-vscode-chat .workbench-empty-brand { gap: 12px; }
 .mc-native-vscode-chat .workbench-empty-mark { width: 32px; height: 32px; flex-basis: 32px; color: var(--text-secondary); opacity: 1; }
@@ -56,4 +56,72 @@ html #root .mc-native-vscode-frame[data-source-chrome="integrated"] .mc-native-v
   inset-inline-end: var(--source-chat-width);
   z-index: 1;
   transform: translateX(2px);
+}
+
+/* Current live VS Code registry roles, projected only into this Code frame and
+ * its existing body portals. Geometry/focus remain with their original owners.
+ * See NOTICE.source-code-theme; no global app theme attribute is changed. */
+.mc-native-vscode-frame[data-source-code-theme] .composer-textarea {
+  --text-primary: var(--vscode-input-foreground, var(--vscode-foreground));
+  --text-muted: var(--vscode-input-placeholderForeground, var(--vscode-descriptionForeground));
+}
+#root .mc-native-vscode-frame[data-source-code-theme] :is(.composer-project-scope, .composer-menu-list, .composer-add-menu) {
+  --composer-ghost-hover: var(--vscode-list-hoverBackground, transparent);
+}
+
+.context-menu-surface[data-source-code-theme] {
+  background: var(--vscode-menu-background, var(--vscode-dropdown-background));
+  color: var(--vscode-menu-foreground, var(--vscode-dropdown-foreground, var(--vscode-foreground)));
+  box-shadow: 0 0 0 .5px var(--vscode-menu-border, var(--vscode-contrastBorder, transparent)),
+    0 8px 16px -4px var(--vscode-widget-shadow, transparent);
+}
+.context-menu-surface[data-source-code-theme] .mc-menu-item {
+  --text-primary: var(--vscode-menu-foreground, var(--vscode-dropdown-foreground, var(--vscode-foreground)));
+}
+.context-menu-surface[data-source-code-theme] .mc-menu-item:is(:hover, :focus, [aria-expanded="true"]):not(:disabled) {
+  --text-primary: var(--vscode-menu-selectionForeground, var(--vscode-list-activeSelectionForeground, var(--vscode-foreground)));
+  background: var(--vscode-menu-selectionBackground, var(--vscode-list-activeSelectionBackground, transparent)) !important;
+  outline-color: var(--vscode-menu-selectionBorder, var(--vscode-contrastActiveBorder, transparent));
+}
+.context-menu-surface[data-source-code-theme] .mc-menu-item:disabled {
+  color: var(--vscode-disabledForeground) !important;
+}
+.context-menu-surface[data-source-code-theme] [role="separator"] {
+  --border-subtle: var(--vscode-menu-separatorBackground, var(--vscode-contrastBorder, transparent));
+}
+
+.mc-tip-bubble[data-source-code-theme] {
+  --mc-tooltip-text: var(--vscode-editorHoverWidget-foreground, var(--vscode-editorWidget-foreground, var(--vscode-foreground)));
+  background: var(--vscode-editorHoverWidget-background, var(--vscode-editorWidget-background));
+  border-color: var(--vscode-editorHoverWidget-border, var(--vscode-editorWidget-border, var(--vscode-contrastBorder, transparent)));
+  box-shadow: 0 8px 18px var(--vscode-widget-shadow, transparent);
+}
+
+.chat-search-portal[data-source-code-theme] .chat-search-surface {
+  --surface-sunken: var(--vscode-editorWidget-background);
+  --text-primary: var(--vscode-editorWidget-foreground, var(--vscode-foreground));
+  --codex-border-default: var(--vscode-editorWidget-border, var(--vscode-contrastBorder, transparent));
+}
+.chat-search-portal[data-source-code-theme] .chat-search-input,
+.mc-selected-text-overlay[data-source-code-theme] .mc-selected-text-input {
+  color: var(--vscode-input-foreground, var(--vscode-foreground));
+}
+.chat-search-portal[data-source-code-theme] .chat-search-input::placeholder,
+.mc-selected-text-overlay[data-source-code-theme] .mc-selected-text-input::placeholder {
+  color: var(--vscode-input-placeholderForeground, var(--vscode-descriptionForeground));
+}
+.mc-selected-text-overlay[data-source-code-theme] {
+  background: var(--vscode-editorWidget-background);
+  border-color: var(--vscode-editorWidget-border, var(--vscode-contrastBorder, transparent));
+  color: var(--vscode-editorWidget-foreground, var(--vscode-foreground));
+}
+.mc-selected-text-overlay[data-source-code-theme] .mc-selected-text-actions {
+  --text-primary: var(--vscode-editorWidget-foreground, var(--vscode-foreground));
+}
+.mc-selected-text-overlay[data-source-code-theme] .mc-selected-text-input {
+  background: var(--vscode-input-background);
+  border-color: var(--vscode-input-border, var(--vscode-contrastBorder, transparent));
+}
+.mc-selected-text-overlay[data-source-code-theme] .mc-selected-text-btn:hover {
+  background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground, transparent));
 }

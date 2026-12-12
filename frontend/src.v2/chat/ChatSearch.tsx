@@ -5,6 +5,7 @@ import { ArrowDown, ArrowUp, LoaderCircle, Search, X } from "../lib/icons";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { ApiError, searchConversationOccurrences } from "../protocol/api";
 import { usePanelVisible } from "../shell/panelVisibility";
+import { useCodeSourceThemeStyle } from "../shell/codeSourceTheme";
 import { useAppStore } from "../stores";
 import type { ChatMessage } from "../stores/types";
 import { browserOwnerId, readBrowserWorkbench } from "../stores/browser-workbench";
@@ -439,6 +440,7 @@ export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function
   ref,
 ) {
   const { t: tr } = useI18n();
+  const sourceThemeStyle = useCodeSourceThemeStyle();
   const inputId = useId();
   const panelVisible = usePanelVisible();
   const isShown = visible && panelVisible;
@@ -1280,7 +1282,8 @@ export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function
   };
 
   const surface = (
-    <div className="chat-search-portal" hidden={!isShown || undefined}>
+    <div className="chat-search-portal" hidden={!isShown || undefined}
+      data-source-code-theme={sourceThemeStyle ? "true" : undefined} style={sourceThemeStyle}>
       <div
         role="search"
         aria-label={tr("在对话中搜索")}

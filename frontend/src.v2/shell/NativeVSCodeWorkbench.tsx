@@ -138,6 +138,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
   const [serverPid, setServerPid] = useState<number | null>(null);
   const [occlusionSnapshot, setOcclusionSnapshot] = useState<VSCodeWorkbenchState["occlusionSnapshot"]>();
   const sourcePresentation = useRef<{ id: string; serverPid: number } | null>(null);
+  const chromeEventEpoch = useRef(0);
   const requests = useAppStore(state => state.editorOpenRequests);
   const conversationId = useAppStore(state => state.conversationId);
   const requestSessionId = useAppStore(() => workspaceSessionId());
@@ -171,6 +172,24 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
   }, [requests, workspaceRoot]);
 
   useLayoutEffect(() => subscribeRuntimeUpdates(() => setRevision(value => value + 1)), []);
+
+  useEffect(() => {
+    const api = desktop()?.vscodeWorkbench;
+    if (!visible || presentation !== "ready" || !api?.onChromeChange) return;
+    let cancelled = false;
+    const unsubscribe = api.onChromeChange(update => {
+      const current = useAppStore.getState(), source = sourcePresentation.current;
+      if (!cancelled && !current.pendingConversationSwitchId && current.composerDraftsReady && current.appMode === "code"
+        && current.conversationId === conversationId && current.activeConversationDraftId === activeDraftId
+        && workspaceSessionId() === requestSessionId && workspaceViewRoot() === workspaceRoot
+        && current.workingDirectory === workspaceRoot && update.workspaceRoot === workspaceRoot
+        && source && update.presentationId === source.id && update.serverPid === source.serverPid) {
+        chromeEventEpoch.current += 1;
+        shellCallbacks.current.onChromeChange?.(update.chrome);
+      }
+    });
+    return () => { cancelled = true; unsubscribe(); };
+  }, [visible, presentation, workspaceRoot, serverPid, conversationId, activeDraftId, requestSessionId]);
 
   useEffect(() => {
     const api = desktop()?.vscodeWorkbench;
@@ -396,6 +415,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
         timer = setInterval(() => {
           if (polling) return;
           polling = true;
+          const observedChromeEpoch = chromeEventEpoch.current;
           void (async () => {
             let current;
             try { current = await api.getState(); }
@@ -410,7 +430,6 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
               });
             } catch (cause) { if (owned()) failed(cause, "event"); return; }
             if (!owned()) return;
-            shellCallbacks.current.onChromeChange?.(current.chrome ?? null);
             if (failedCommitEvents.size) return;
             if (observed.migrationEvents?.length) {
               try { current = await api.getState(); }
@@ -418,6 +437,14 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
               if (!owned()) return;
             }
             adoptSourcePresentation(current, true);
+            // A live theme event can arrive while this fallback read or draft
+            // commit is pending. That older read must not repaint newer UI.
+            const source = sourcePresentation.current;
+            if (observedChromeEpoch === chromeEventEpoch.current && current.workspaceRoot === workspaceRoot
+              && (current.status !== "ready" || source && current.presentationId === source.id
+                && current.serverPid === source.serverPid)) {
+              shellCallbacks.current.onChromeChange?.(current.chrome ?? null);
+            }
             const deliverShellActions = (state: VSCodeWorkbenchState) => {
               const source = sourcePresentation.current;
               if (state.status !== "ready" || !state.visible || state.workspaceRoot !== workspaceRoot

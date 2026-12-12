@@ -1,10 +1,11 @@
 /* @vitest-environment jsdom */
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { VSCodeWorkbenchChrome } from "../desktop/runtime";
 
 const sourceProps = vi.hoisted(() => vi.fn());
 const sourceCallbacks = vi.hoisted(() => ({ current: {} as {
-  onChromeChange?: (chrome: { height: number; titleBackground: string; panelBackground: string; foreground: string; border: string }) => void;
+  onChromeChange?: (chrome: VSCodeWorkbenchChrome | null) => void;
   onShellAction?: (action: { kind: "toggle-chat" } | { kind: "mode"; mode: "cowork" }) => void;
 } }));
 const chatInputOwner = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
@@ -21,7 +22,9 @@ vi.mock("./SidebarRight", () => ({ SidebarRight: () => null }));
 vi.mock("./NativeVSCodeWorkbenchSash", () => ({ NativeVSCodeWorkbenchSash: () => <div data-testid="source-chat-sash" /> }));
 vi.mock("../chat/ChatPane", () => ({ ChatPane: ({ active }: { active: boolean }) => {
   const draft = useAppStore(state => state.draft);
-  return <textarea aria-label="Same MiniCode conversation" data-chat-active={String(active)} value={draft} onChange={event => useAppStore.getState().setDraft(event.target.value)} />;
+  const sourceStyle = useCodeSourceThemeStyle();
+  return <textarea aria-label="Same MiniCode conversation" data-chat-active={String(active)} data-source-text={sourceStyle?.["--text-primary"]}
+    value={draft} onChange={event => useAppStore.getState().setDraft(event.target.value)} />;
 } }));
 vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({ preferences: { showBottomPanel: true }, error: "", update: vi.fn() }) }));
 vi.mock("../composer/useComposerPlugins", () => ({ useComposerPlugins: () => ({ plugins: [], loading: false, error: "", refresh: vi.fn() }) }));
@@ -31,6 +34,8 @@ import * as desktopRuntime from "../desktop/runtime";
 import { closeAutomations } from "../lib/automations-navigation";
 import { WorkbenchShell } from "./WorkbenchShell";
 import { showConfirm } from "../overlays/DialogService";
+import { useCodeSourceThemeStyle } from "./codeSourceTheme";
+import { LS } from "../stores/shared-helpers";
 
 const rectangle = (x: number, y: number, width: number, height: number): DOMRect =>
   ({ x, y, width, height, left: x, top: y, right: x + width, bottom: y + height, toJSON: () => ({}) });
@@ -63,6 +68,58 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("production Code entry", () => {
+  it("projects successive source themes into the retained Code consumer and clears them without changing app preferences", () => {
+    const globalTheme = { mode: useAppStore.getState().themeMode, resolved: useAppStore.getState().resolvedTheme,
+      attribute: document.documentElement.getAttribute("data-theme"), style: document.documentElement.style.cssText,
+      stored: localStorage.getItem(LS.theme) };
+    const { container, unmount } = render(<WorkbenchShell />);
+    const input = screen.getByRole("textbox", { name: "Same MiniCode conversation" }) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "theme switching draft" } });
+    input.focus();
+    const chrome: VSCodeWorkbenchChrome = { height: 35, titleBackground: "#181818", panelBackground: "#202020", foreground: "#ddd", border: "transparent",
+      theme: { type: "dark", colors: { "--vscode-foreground": "#dddddd", "--vscode-editor-background": "#181818",
+        "--vscode-input-border": "#444444" } } };
+    act(() => sourceCallbacks.current.onChromeChange?.(chrome));
+    const frame = container.querySelector<HTMLElement>('[data-source-code-theme="true"]')!;
+    expect(frame.style.colorScheme).toBe("dark");
+    expect(frame.style.getPropertyValue("--surface-base")).toBe("#181818");
+    expect(input.dataset.sourceText).toBe("#dddddd");
+    act(() => sourceCallbacks.current.onChromeChange?.({ ...chrome,
+      theme: { type: "light", colors: { "--vscode-foreground": "#222222", "--vscode-editor-background": "#ffffff" } } }));
+    expect(frame.style.colorScheme).toBe("light");
+    expect(frame.style.getPropertyValue("--vscode-input-border")).toBe("");
+    expect(input.dataset.sourceText).toBe("#222222");
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("theme switching draft");
+    act(() => sourceCallbacks.current.onChromeChange?.(null));
+    expect(frame.style.colorScheme).toBe("");
+    expect(frame.style.getPropertyValue("--surface-base")).toBe("");
+    expect(input.dataset.sourceText).toBeUndefined();
+    expect(screen.getByRole("textbox", { name: "Same MiniCode conversation" })).toBe(input);
+    unmount();
+    expect({ mode: useAppStore.getState().themeMode, resolved: useAppStore.getState().resolvedTheme,
+      attribute: document.documentElement.getAttribute("data-theme"), style: document.documentElement.style.cssText,
+      stored: localStorage.getItem(LS.theme) }).toEqual(globalTheme);
+    expect(useAppStore.getState().draft).toBe("theme switching draft");
+  });
+
+  it("keeps an absent source sideBar border transparent when editor widgets have a border", () => {
+    const { container } = render(<WorkbenchShell />);
+    act(() => sourceCallbacks.current.onChromeChange?.({ height: 35, titleBackground: "#181818", panelBackground: "#202020",
+      foreground: "#dddddd", border: "", theme: { type: "dark", colors: { "--vscode-foreground": "#dddddd",
+        "--vscode-editor-background": "#181818", "--vscode-editorWidget-border": "#ff0000" } } }));
+    const frame = container.querySelector<HTMLElement>('[data-source-chrome="integrated"]')!;
+    expect(frame.style.getPropertyValue("--border-subtle")).toBe("#ff0000");
+    expect(frame.style.getPropertyValue("--source-panel-border")).toBe("transparent");
+    const input = screen.getByRole("textbox", { name: "Same MiniCode conversation" });
+    act(() => sourceCallbacks.current.onChromeChange?.({ height: 35, titleBackground: "#181818", panelBackground: "#202020",
+      foreground: "#dddddd", border: "#00ff00", theme: { type: "hcDark", colors: { "--vscode-foreground": "#dddddd",
+        "--vscode-editor-background": "#181818", "--vscode-contrastBorder": "#00ff00" } } }));
+    expect(frame.style.getPropertyValue("--source-panel-border")).toBe("#00ff00");
+    expect(screen.getByRole("textbox", { name: "Same MiniCode conversation" })).toBe(input);
+    expect(useAppStore.getState().draft).toBe("retained chat draft");
+  });
+
   it("keeps the adjacent titlebar at the source physical height across independent parent zoom", async () => {
     let receive: ((state: { zoomFactor: number; isFullScreen: boolean }) => void) | undefined;
     const api = desktopRuntime.desktop()!;

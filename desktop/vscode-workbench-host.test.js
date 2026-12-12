@@ -803,7 +803,7 @@ test("source chrome retains startup presentation and drops actions from a hidden
   const f = await setup(t, {
     chromeInstall() { return chrome; },
     chromeUpdate(_view, script) { return runInNewContext(script, { window: { __minicodeSourceChrome: { update(state) { presentation = state; return chrome; } } } }); },
-    chromeDrain() { return { chrome, actions: [
+    chromeDrain() { return { epoch: presentation.epoch, chrome, actions: [
       { kind: "mode", mode: "cowork", epoch: "expired" }, null,
       { kind: "arbitrary-command", epoch: presentation.epoch },
       { kind: "toggle-chat", epoch: presentation.epoch },
@@ -836,7 +836,7 @@ test("source shell clicks reach the current owner without waiting for the health
     chromeNext() { pending = deferred(); return pending.promise; } });
   f.runtime.chromeReady = true;
   await f.show();
-  pending.resolve({ actions: [{ kind: "toggle-chat", epoch: presentation.epoch }] });
+  pending.resolve({ epoch: presentation.epoch, actions: [{ kind: "toggle-chat", epoch: presentation.epoch }] });
   await delay(0);
   assert.deepEqual(f.owner.sent, [{ channel: "minicode:vscodeWorkbench:shellAction",
     payload: { kind: "toggle-chat", workspaceRoot: f.workspaceA, serverPid: f.processes[0].pid, presentationId: presentation.epoch } }]);
@@ -844,9 +844,127 @@ test("source shell clicks reach the current owner without waiting for the health
   const oldEpoch = presentation.epoch;
   f.host.hide(f.owner);
   await f.show();
-  pending.resolve({ actions: [{ kind: "mode", mode: "cowork", epoch: oldEpoch }] });
+  pending.resolve({ epoch: oldEpoch, actions: [{ kind: "mode", mode: "cowork", epoch: oldEpoch }] });
   await delay(0);
   assert.equal(f.owner.sent.length, 1, "queued clicks from an expired presentation cannot switch a later task");
+});
+
+test("live source chrome reaches the current presentation immediately, including temporary renderer occlusion", { skip: process.platform !== "darwin" }, async t => {
+  let presentation, pending;
+  const initial = { height: 35, theme: { type: "light", colors: { "--vscode-foreground": "#111" } } };
+  const f = await setup(t, { chromeInstall: () => initial,
+    chromeUpdate(_view, script) { return runInNewContext(script, { window: { __minicodeSourceChrome: { update(state) { presentation = state; return initial; } } } }); },
+    chromeNext() { pending = deferred(); return pending.promise; } });
+  f.runtime.chromeReady = true;
+  await f.show();
+  f.views[0].webContents.getZoomFactor = () => 1.25;
+  const dark = { height: 35, theme: { type: "dark", colors: { "--vscode-foreground": "#eee" } } };
+  pending.resolve({ epoch: presentation.epoch, chrome: dark });
+  await delay(0);
+  assert.deepEqual(f.owner.sent, [{ channel: "minicode:vscodeWorkbench:chromeChanged", payload: {
+    workspaceRoot: f.workspaceA, serverPid: f.processes[0].pid, presentationId: presentation.epoch,
+    chrome: { ...dark, height: 43.75 },
+  } }]);
+  assert.equal(f.views[0].scripts.includes("window.__minicodeSourceChrome?.drain()"), false);
+  f.host.resize(f.owner, { ...bounds, width: 0, height: 0 });
+  assert.equal(f.host.getState(f.owner).visible, false);
+  const covered = { ...dark, height: 40 };
+  pending.resolve({ epoch: presentation.epoch, chrome: covered });
+  await delay(0);
+  assert.equal(f.owner.sent.length, 2, "an open renderer menu retains its source theme owner");
+  assert.equal(f.owner.sent[1].payload.chrome.height, 50);
+  const expired = presentation.epoch;
+  f.host.hide(f.owner);
+  pending.resolve({ epoch: expired, chrome: initial });
+  await delay(0);
+  assert.equal(f.owner.sent.length, 2, "a true hide retires that source theme owner");
+  await f.show();
+  pending.resolve({ epoch: expired, chrome: dark });
+  await delay(0);
+  assert.equal(f.owner.sent.length, 2, "the same source process cannot deliver a previous presentation's theme");
+  assert.equal(f.host.getState(f.owner).chrome.theme.type, "light");
+});
+
+for (const operation of ["drain", "update"]) {
+  test(`an older source chrome ${operation} cannot repaint a newer stream snapshot within the same presentation`, { skip: process.platform !== "darwin" }, async t => {
+    let presentation, next, block = false;
+    const entered = deferred(), response = deferred();
+    const initial = { height: 35, sourceRevision: 1, theme: { type: "light", colors: {} } };
+    const f = await setup(t, { chromeInstall: () => initial,
+      chromeUpdate(_view, script) { return runInNewContext(script, { window: { __minicodeSourceChrome: { update(state) {
+        presentation = state;
+        if (operation === "update" && block) { block = false; entered.resolve(); return response.promise; }
+        return initial;
+      } } } }); },
+      chromeDrain() { entered.resolve(); return response.promise; },
+      chromeNext() { next = deferred(); return next.promise; } });
+    f.runtime.chromeReady = true;
+    await f.show();
+    block = true;
+    const pending = operation === "drain" ? f.host.getShellState(f.owner)
+      : f.host.setShellState(f.owner, { chatOpen: false, labels: { mode: "Mode", chat: "Chat" } });
+    await entered.promise;
+    const newer = { height: 35, sourceRevision: 3, theme: { type: "dark", colors: {} } };
+    next.resolve({ epoch: presentation.epoch, chrome: newer });
+    await delay(0);
+    assert.equal(f.host.getState(f.owner).chrome.theme.type, "dark");
+    const older = { height: 35, sourceRevision: 2, theme: { type: "light", colors: {} } };
+    response.resolve(operation === "drain" ? { epoch: presentation.epoch, chrome: older, actions: [] } : older);
+    await pending;
+    assert.equal(f.host.getState(f.owner).chrome.theme.type, "dark");
+    assert.equal(f.host.getState(f.owner).chrome.sourceRevision, 3);
+  });
+
+  test(`a late source chrome ${operation} cannot overwrite a successor presentation in the same retained source`, { skip: process.platform !== "darwin" }, async t => {
+    let presentation, block = false;
+    const entered = deferred(), response = deferred();
+    const fresh = { height: 35, theme: { type: "dark", colors: {} } };
+    const f = await setup(t, { chromeInstall: () => fresh,
+      chromeUpdate(_view, script) { return runInNewContext(script, { window: { __minicodeSourceChrome: { update(state) {
+        presentation = state;
+        if (operation === "update" && block) { block = false; entered.resolve(); return response.promise; }
+        return fresh;
+      } } } }); },
+      chromeDrain() { entered.resolve(); return response.promise; } });
+    f.runtime.chromeReady = true;
+    const original = await f.show();
+    block = true;
+    const pending = operation === "drain" ? f.host.getShellState(f.owner)
+      : f.host.setShellState(f.owner, { chatOpen: false, labels: { mode: "Mode", chat: "Chat" } });
+    await entered.promise;
+    f.host.hide(f.owner);
+    const successor = await f.show();
+    assert.equal(original.serverPid, successor.serverPid);
+    assert.notEqual(original.presentationId, successor.presentationId);
+    const stale = { height: 47, theme: { type: "light", colors: {} } };
+    response.resolve(operation === "drain" ? { epoch: original.presentationId, chrome: stale, actions: [] } : stale);
+    const result = await pending;
+    if (operation === "drain") assert.deepEqual(result, {});
+    assert.equal(f.host.getState(f.owner).presentationId, presentation.epoch);
+    assert.equal(f.host.getState(f.owner).chrome.theme.type, "dark");
+    assert.equal(f.host.getState(f.owner).chrome.height, 35);
+    assert.equal(f.processes.length, 1);
+  });
+}
+
+test("a late next result cannot replace a newer same-presentation drain snapshot", { skip: process.platform !== "darwin" }, async t => {
+  let presentation, next;
+  const initial = { height: 35, sourceRevision: 1, theme: { type: "light", colors: {} } };
+  const newer = { height: 35, sourceRevision: 3, theme: { type: "dark", colors: {} } };
+  const f = await setup(t, { chromeInstall: () => initial,
+    chromeUpdate(_view, script) { return runInNewContext(script, { window: { __minicodeSourceChrome: { update(state) {
+      presentation = state; return initial;
+    } } } }); },
+    chromeDrain: () => ({ epoch: presentation.epoch, chrome: newer, actions: [] }),
+    chromeNext() { next = deferred(); return next.promise; } });
+  f.runtime.chromeReady = true;
+  await f.show();
+  await f.host.getShellState(f.owner);
+  next.resolve({ epoch: presentation.epoch, chrome: { ...initial, sourceRevision: 2 } });
+  await delay(0);
+  assert.equal(f.host.getState(f.owner).chrome.theme.type, "dark");
+  assert.equal(f.host.getState(f.owner).chrome.sourceRevision, 3);
+  assert.equal(f.owner.sent.length, 0, "a rejected old next result cannot emit a theme event");
 });
 
 test("a chrome-only failure retains the actual source editor and the existing shell fallback", { skip: process.platform !== "darwin" }, async t => {

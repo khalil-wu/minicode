@@ -1,0 +1,56 @@
+Code source theme projection
+
+Reference VS Code source commit:
+fd90a6deb021003d28f232fd2199a70348aa3d28
+
+Copyright (c) Microsoft Corporation. All rights reserved.
+Licensed under the MIT License. See vendor/vscode/LICENSE.txt.
+
+Original theme data production and consumption:
+src/vs/workbench/services/themes/browser/workbenchThemeService.ts
+  WorkbenchThemeService.applyTheme -> generateColorThemeCSS -> theme event.
+src/vs/workbench/contrib/webview/browser/themeing.ts
+  WebviewThemeDataProvider.getWebviewThemeData -> current theme color registry.
+src/vs/workbench/contrib/webview/browser/webviewElement.ts
+  WebviewElement.style -> styles message.
+src/vs/workbench/contrib/webview/browser/pre/index.html
+  applyStyles removes old --vscode-* variables before applying the new snapshot.
+
+Original MIT color roles used by codeSourceTheme.ts and the scoped rules in
+NativeVSCodeWorkbench.css:
+src/vs/platform/theme/common/colors/baseColors.ts
+  foreground, descriptionForeground, disabledForeground, errorForeground,
+  focusBorder, contrastBorder, contrastActiveBorder, textLink colors.
+src/vs/platform/theme/common/colors/editorColors.ts
+  editor.background/foreground, editorWidget and editorHoverWidget roles,
+  widget border/shadow, toolbar hover roles.
+src/vs/platform/theme/common/colors/inputColors.ts
+  input, dropdown, button colors.
+src/vs/platform/theme/common/colors/listColors.ts
+  hover and selection backgrounds/foregrounds.
+src/vs/platform/theme/common/colors/menuColors.ts
+  menu background/foreground/border, selection and separator roles.
+src/vs/workbench/common/theme.ts
+  sideBar background/foreground/border.
+
+The live source IThemeService remains the producer. MiniCode's existing
+sourceChrome state supplies a fresh read-only style projection to its Code
+frame and the same React subtree's existing ContextMenu/submenu, Tooltip,
+ChatSearch, SelectedTextOverlay, and Code ModelPicker body portals. No theme
+selector, theme store, service, polling loop, persistence, global document
+attribute, or second presentation owner is introduced. The retained local
+surface geometry, event handlers, focus and portal containers are unchanged.
+Existing shadow dimensions use the source registry's current widget.shadow
+color. Optional absent roles do not inherit a prior source snapshot; null
+borders/shadows retain the registry's no-border/no-shadow meaning.
+
+No CSS or JavaScript from the installed commercial Codex extension is copied
+for this implementation. The token aliases adapt existing MiniCode consumers
+to documented VS Code MIT roles; this does not establish original combined
+Code/Codex pixel parity. Syntax/diff, semantic chart colors, tool cards and
+MCP iframe themes, custom themes, complete high contrast, native overlay
+occlusion, and paired screenshots remain separate acceptance requirements.
+Read-only source receipts and implementation validation are in local output:
+output/continuation-20261212/code-source-theme-scope-01
+output/continuation-20261212/code-source-theme-portals-01
+output/continuation-20261212/code-source-theme-implementation-01

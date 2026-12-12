@@ -10,8 +10,8 @@ async function installSourceChrome(source, initial) {
   const registrations = [];
   let labelRegistrations = [], registeredLabels;
   const actions = [];
-  let waiting;
-  let chrome = null, context, enabled, chatVisible, themeListener, layoutListener;
+  let waiting, chromeDirty = false;
+  let chrome = null, chromeKey, sourceRevision = 0, context, enabled, chatVisible, themeService, themeListener, layoutListener;
   let state = initial;
   const style = document.createElement("style");
   // Same container and native-controls reservation as titlebarpart.css. The
@@ -28,26 +28,56 @@ async function installSourceChrome(source, initial) {
     delete window[key];
   };
   try {
-    const publish = () => {
+    // Original WebviewThemeDataProvider projects the current source theme;
+    // keep this limited role snapshot on that same live IThemeService.
+    const colorKeys = [
+      "foreground", "descriptionForeground", "disabledForeground", "errorForeground", "focusBorder", "contrastBorder", "contrastActiveBorder",
+      "textLink-foreground", "textLink-activeForeground", "editor-background", "editor-foreground",
+      "sideBar-background", "sideBar-foreground", "sideBar-border",
+      "menu-background", "menu-foreground", "menu-border", "menu-selectionBackground", "menu-selectionForeground", "menu-selectionBorder", "menu-separatorBackground",
+      "dropdown-background", "dropdown-foreground", "dropdown-border", "input-background", "input-foreground", "input-border", "input-placeholderForeground",
+      "list-hoverBackground", "list-hoverForeground", "list-activeSelectionBackground", "list-activeSelectionForeground",
+      "button-background", "button-foreground", "button-hoverBackground", "button-border",
+      "editorHoverWidget-background", "editorHoverWidget-foreground", "editorHoverWidget-border",
+      "editorWidget-background", "editorWidget-foreground", "editorWidget-border", "widget-shadow", "toolbar-hoverBackground", "toolbar-hoverOutline",
+    ];
+    const readChrome = () => {
       const root = document.querySelector(".monaco-workbench");
       const titlebar = root?.querySelector(".part.titlebar");
       if (!root || !titlebar) return;
       const colors = getComputedStyle(root);
       const titleStyle = getComputedStyle(titlebar);
       const height = titlebar.getBoundingClientRect().height;
-      chrome = { height, title: document.title, titleBackground: titleStyle.backgroundColor, titleForeground: titleStyle.color,
+      const themeType = themeService?.getColorTheme().type;
+      const themeColors = {};
+      for (const key of colorKeys) {
+        const name = `--vscode-${key}`, value = colors.getPropertyValue(name).trim();
+        if (value) themeColors[name] = value;
+      }
+      const nextChrome = { height, title: document.title, titleBackground: titleStyle.backgroundColor, titleForeground: titleStyle.color,
         panelBackground: colors.getPropertyValue("--vscode-sideBar-background").trim(),
         foreground: colors.getPropertyValue("--vscode-sideBar-foreground").trim()
           || colors.getPropertyValue("--vscode-foreground").trim(),
         border: colors.getPropertyValue("--vscode-sideBar-border").trim()
-          || colors.getPropertyValue("--vscode-widget-border").trim() };
+          || colors.getPropertyValue("--vscode-contrastBorder").trim(),
+        ...(["light", "dark", "hcDark", "hcLight"].includes(themeType) ? { theme: { type: themeType, colors: themeColors } } : {}) };
+      const nextKey = JSON.stringify(nextChrome);
+      if (nextKey !== chromeKey) {
+        chromeKey = nextKey;
+        chrome = { ...nextChrome, sourceRevision: ++sourceRevision };
+        chromeDirty = true;
+      }
     };
     const append = (menu, item) => registrations.push(source.MenuRegistry.appendMenuItem(menu, item));
     const command = (id, handler) => registrations.push(source.CommandsRegistry.registerCommand(id, handler));
-    const drain = () => { publish(); return { chrome, actions: actions.splice(0, actions.length) }; };
+    const drain = () => { readChrome(); chromeDirty = false; return { epoch: state.epoch, chrome, actions: actions.splice(0, actions.length) }; };
+    const wake = () => {
+      if (waiting && (chromeDirty || actions.length)) { const resolve = waiting; waiting = null; resolve(drain()); }
+    };
+    const publish = () => { readChrome(); wake(); };
     const enqueue = action => {
       actions.push({ ...action, epoch: state.epoch });
-      if (waiting) { const resolve = waiting; waiting = null; resolve(drain()); }
+      wake();
     };
     const modeMenu = source.MenuId.for("MiniCodeSourceMode");
     command("_minicode.shell.cowork", () => { enqueue({ kind: "mode", mode: "cowork" }); });
@@ -72,9 +102,11 @@ async function installSourceChrome(source, initial) {
         context = accessor.get(source.IContextKeyService);
         enabled = context.createKey("minicode.shell.enabled", false);
         chatVisible = context.createKey("minicode.shell.chatVisible", true);
-        themeListener = accessor.get(source.IThemeService).onDidColorThemeChange(publish);
+        themeService = accessor.get(source.IThemeService);
+        themeListener = themeService.onDidColorThemeChange(publish);
         layoutListener = accessor.get(source.IWorkbenchLayoutService).onDidLayoutMainContainer(publish);
       }
+      if (state.epoch !== value.epoch) chromeDirty = true;
       state = value;
       updateLabels(state.labels);
       enabled.set(true);
@@ -86,7 +118,7 @@ async function installSourceChrome(source, initial) {
     const bridge = {
       async update(value) { return source.commands.executeCommand("_minicode.shell.state", value); },
       drain,
-      next() { return actions.length ? Promise.resolve(drain()) : new Promise(resolve => { waiting = resolve; }); },
+      next() { return chromeDirty || actions.length ? Promise.resolve(drain()) : new Promise(resolve => { waiting = resolve; }); },
       dispose,
     };
     window[key] = bridge;

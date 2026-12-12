@@ -6,6 +6,7 @@ import { SidebarSortSourceIcon } from "../lib/sidebar-sort-icons";
 import { Tip } from "./Tooltip";
 import { usePanelVisible } from "../shell/panelVisibility";
 import { isImeComposingEvent } from "../hooks/useFocusTrap";
+import { useCodeSourceThemeStyle } from "../shell/codeSourceTheme";
 
 export interface ContextMenuItem {
   id?: string;
@@ -184,6 +185,7 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
   alignToParentBottom?: boolean;
   surfaceRef?: RefObject<HTMLDivElement>;
 }) {
+  const sourceThemeStyle = useCodeSourceThemeStyle();
   const ownRef = useRef<HTMLDivElement>(null);
   const ref = surfaceRef ?? ownRef;
   const submenuRef = useRef<HTMLDivElement>(null);
@@ -507,6 +509,7 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
       className={className ? `context-menu-surface ${className}` : "context-menu-surface"}
       tabIndex={-1}
       role="menu"
+      data-source-code-theme={sourceThemeStyle ? "true" : undefined}
       data-side={anchor ? adjusted.side : side}
       onFocusCapture={() => { hadFocusInsideRef.current = true; }}
       onBlurCapture={event => {
@@ -522,7 +525,7 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
         recordPointerMove(event.clientX, event.clientY);
       }}
       aria-label={ariaLabel ?? anchor?.textContent ?? undefined}
-      style={{ ...surfaceStyle, "--mc-menu-origin": anchor ? adjusted.side === "left" ? "top right" : "top left"
+      style={{ ...sourceThemeStyle, ...surfaceStyle, "--mc-menu-origin": anchor ? adjusted.side === "left" ? "top right" : "top left"
         : side === "top" ? "bottom center" : side === "right" ? `${align === "end" ? "bottom" : "top"} left`
           : side === "left" ? `${align === "end" ? "bottom" : "top"} right` : "top center",
         ...style, ...(maxHeight === undefined ? {} : { maxHeight: `min(${maxHeight}px, calc(100dvh - 16px))` }), left: adjusted.x, top: adjusted.y } as CSSProperties}

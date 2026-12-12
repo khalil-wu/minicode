@@ -16,6 +16,7 @@ import { selectedServiceTier, serviceTierDisplayLabel, serviceTierIconKind, serv
 import type { ModelServiceTier } from "../protocol/capabilities";
 import { EffortBurst, EffortMaximumFill, EffortTrackParticles } from "./EffortTrackEffects";
 import { usePanelVisible } from "../shell/panelVisibility";
+import { useCodeSourceThemeStyle } from "../shell/codeSourceTheme";
 
 const LEGACY_MODEL_RE = /^(?:gpt-3\.5|gpt-4-0|gpt-4-32k|gpt-4-turbo-preview|claude-2|claude-3-opus|claude-3-sonnet|o1-preview|o1-mini)/i;
 
@@ -90,6 +91,7 @@ export function ModelPickerMenu({
   onClose,
   onConfigure,
 }: ModelPickerMenuProps) {
+  const sourceThemeStyle = useCodeSourceThemeStyle();
   const { t: tr, locale } = useI18n();
   const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
   const [quotaMode] = useQuotaDisplayMode();
@@ -491,7 +493,8 @@ export function ModelPickerMenu({
   </div>;
   // Original MrQ5.el -> i7gm.s mounts a contents host in document.body.
   // Preserve the existing menu, focus, selection and collision consumers.
-  return portaled ? createPortal(<div className="composer-model-controls composer-model-picker" style={{ display: "contents" }}>
+  return portaled ? createPortal(<div className="composer-model-controls composer-model-picker"
+    data-source-code-theme={sourceThemeStyle ? "true" : undefined} style={{ ...sourceThemeStyle, display: "contents" }}>
     {menu}
   </div>, document.body) : menu;
 }

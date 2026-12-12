@@ -1,0 +1,122 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const { EventEmitter } = require("node:events");
+const { JSDOM } = require("jsdom");
+const { installSourceChrome } = require("./vscode-workbench-chrome");
+
+async function sourceFixture(t) {
+  const dom = new JSDOM('<html><head><title>Original source</title></head><body><div class="monaco-workbench"><div class="part titlebar"></div></div></body></html>', { runScripts: "outside-only" });
+  t.after(() => { dom.window.__minicodeSourceChrome?.dispose(); dom.window.close(); });
+  const root = dom.window.document.querySelector(".monaco-workbench");
+  root.querySelector(".titlebar").getBoundingClientRect = () => ({ height: 35 });
+  const commands = new Map(), themes = new Set(), layouts = new Set();
+  let type = "light";
+  const on = listeners => callback => { listeners.add(callback); return { dispose: () => listeners.delete(callback) }; };
+  const context = { createKey: () => ({ set() {}, reset() {} }) };
+  const themeService = { getColorTheme: () => ({ type }), onDidColorThemeChange: on(themes) };
+  const layoutService = { onDidLayoutMainContainer: on(layouts) };
+  const source = {
+    IContextKeyService: "context", IThemeService: "theme", IWorkbenchLayoutService: "layout",
+    CommandsRegistry: { registerCommand(id, handler) { commands.set(id, handler); return { dispose: () => commands.delete(id) }; } },
+    MenuRegistry: { appendMenuItem: () => ({ dispose() {} }) }, MenuId: { for: id => id, TitleBar: "titlebar" },
+    ContextKeyExpr: { true: () => true, has: key => key }, Codicon: {},
+    commands: { executeCommand: async (id, ...args) => commands.get(id)({ get: id => ({ context, theme: themeService, layout: layoutService })[id] }, ...args) },
+  };
+  const state = { epoch: "first", chatOpen: true, nativeInset: 82, labels: { mode: "Mode", chat: "Chat" } };
+  const apply = (nextType, colors) => {
+    for (const key of Array.from(root.style)) if (key.startsWith("--vscode-")) root.style.removeProperty(key);
+    for (const [key, value] of Object.entries(colors)) root.style.setProperty(`--vscode-${key}`, value);
+    type = nextType;
+  };
+  apply("light", { foreground: "#111111", "sideBar-background": "#ffffff", "menu-border": "#dddddd" });
+  const install = dom.window.eval(`(${installSourceChrome.toString()})`);
+  await install(source, state);
+  const bridge = dom.window.__minicodeSourceChrome;
+  return { bridge, state, themes, layouts, commands, source, apply,
+    theme: (nextType, colors) => { apply(nextType, colors); for (const listener of themes) listener(); } };
+}
+
+test("the live source theme event wakes the existing next waiter with a replacement snapshot", { timeout: 2000 }, async t => {
+  const f = await sourceFixture(t);
+  const before = f.bridge.drain();
+  const pending = f.bridge.next();
+  f.theme("dark", { foreground: "#eeeeee", "sideBar-background": "#181818" });
+  let timer;
+  t.after(() => clearTimeout(timer));
+  const update = await Promise.race([pending, new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("theme event did not wake the source stream")), 500);
+  })]);
+  clearTimeout(timer);
+  assert.equal(update.epoch, "first");
+  assert.equal(update.chrome.sourceRevision, before.chrome.sourceRevision + 1);
+  assert.equal(update.chrome.theme.type, "dark");
+  assert.equal(update.chrome.theme.colors["--vscode-foreground"], "#eeeeee");
+  assert.equal("--vscode-menu-border" in update.chrome.theme.colors, false, "a missing new role must not retain a previous theme color");
+  assert.equal(update.actions.length, 0, "theme updates are state, not invented shell actions");
+});
+
+test("source theme bursts coalesce, presentation changes wake next, and dispose releases its pending consumer", async t => {
+  const f = await sourceFixture(t);
+  f.bridge.drain();
+  f.theme("dark", { foreground: "#eeeeee" });
+  f.theme("hcLight", { foreground: "#000000", contrastBorder: "#111111" });
+  const update = await f.bridge.next();
+  assert.equal(update.chrome.theme.type, "hcLight");
+  assert.equal(update.chrome.theme.colors["--vscode-foreground"], "#000000");
+  assert.equal(update.chrome.border, "#111111", "the source auxiliary bar uses contrastBorder as its fallback");
+  const revision = update.chrome.sourceRevision;
+  const next = f.bridge.next();
+  const current = await f.bridge.update({ ...f.state, epoch: "successor" });
+  const successor = await next;
+  assert.equal(successor.epoch, "successor");
+  assert.equal(current.sourceRevision, revision, "unchanged roles retain their snapshot revision");
+  assert.equal(successor.chrome.sourceRevision, current.sourceRevision, "every existing source return shares the same revision");
+  const disposing = f.bridge.next();
+  f.bridge.dispose();
+  assert.equal(await disposing, null);
+  assert.equal(f.themes.size, 0); assert.equal(f.layouts.size, 0);
+});
+
+test("unchanged theme events leave next pending while real registered source actions still wake it", async t => {
+  const f = await sourceFixture(t);
+  f.bridge.drain();
+  let settled = false;
+  const next = f.bridge.next().then(value => { settled = true; return value; });
+  for (const listener of f.themes) listener();
+  await Promise.resolve();
+  assert.equal(settled, false);
+  await f.source.commands.executeCommand("_minicode.shell.chat");
+  const update = await next;
+  assert.deepEqual(JSON.parse(JSON.stringify(update.actions)), [{ kind: "toggle-chat", epoch: "first" }]);
+});
+
+test("the actual isolated preload delivers source chrome state and removes only the owned subscription", () => {
+  const ipc = new EventEmitter(), exposed = new Map();
+  ipc.sendSync = () => undefined;
+  const root = { dataset: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "preload.js"), "utf8"), {
+    process: { env: {}, argv: [], platform: "darwin", arch: "arm64", contextIsolated: true },
+    window: { addEventListener() {} }, document: { documentElement: root },
+    require(name) {
+      assert.equal(name, "electron");
+      return { ipcRenderer: ipc, contextBridge: { exposeInMainWorld: (name, value) => exposed.set(name, value) } };
+    },
+  });
+  const api = exposed.get("__MINICODE_RUNTIME__").desktop.vscodeWorkbench;
+  const received = [], retained = [];
+  const unsubscribe = api.onChromeChange(value => received.push(value));
+  const other = api.onChromeChange(value => retained.push(value));
+  const update = { workspaceRoot: "/workspace", serverPid: 42, presentationId: "owned", chrome: { height: 35, theme: { type: "dark", colors: {} } } };
+  ipc.emit("minicode:vscodeWorkbench:chromeChanged", { sender: "private event" }, update);
+  assert.deepEqual(received, [update]);
+  unsubscribe();
+  ipc.emit("minicode:vscodeWorkbench:chromeChanged", {}, update);
+  assert.deepEqual(received, [update]); assert.deepEqual(retained, [update, update]);
+  other();
+  assert.equal(ipc.listenerCount("minicode:vscodeWorkbench:chromeChanged"), 0);
+});

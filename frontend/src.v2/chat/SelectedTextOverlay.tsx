@@ -4,6 +4,7 @@ import { Copy, MessageCirclePlus, MessageSquare, Pencil, Quote, X } from "../lib
 import { useI18n } from "../i18n";
 import { copyText } from "../lib/clipboard";
 import { useAppStore } from "../stores";
+import { useCodeSourceThemeStyle } from "../shell/codeSourceTheme";
 import {
   addSelectionQuote,
   focusQuotedSourceAnchor,
@@ -195,6 +196,7 @@ export function SelectedTextOverlay({
   onAskInSideChat,
   onInlineEdit,
 }: SelectedTextOverlayProps) {
+  const sourceThemeStyle = useCodeSourceThemeStyle();
   const { locale } = useI18n();
   const isEn = locale === "en-US";
   const overlayRef = useRef<HTMLDivElement>(null);
@@ -354,7 +356,8 @@ export function SelectedTextOverlay({
       role="toolbar"
       aria-label={isEn ? "Selection actions" : "选区操作"}
       data-selected-text-overlay={mode}
-      style={{ top: `${snapshot.top}px`, left: `${snapshot.left}px` }}
+      data-source-code-theme={sourceThemeStyle ? "true" : undefined}
+      style={{ ...sourceThemeStyle, top: `${snapshot.top}px`, left: `${snapshot.left}px` }}
       onMouseDown={(event) => {
         if (!(event.target instanceof HTMLInputElement)) {
           event.preventDefault();

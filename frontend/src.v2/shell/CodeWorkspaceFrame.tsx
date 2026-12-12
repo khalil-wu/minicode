@@ -1,4 +1,4 @@
-import { type CSSProperties, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "../stores";
 import { desktop, type VSCodeWorkbenchChrome, type VSCodeWorkbenchShellAction } from "../desktop/runtime";
 import { isMacDesktop } from "../desktop/platform";
@@ -13,6 +13,7 @@ import { ChatErrorFallback } from "../components/ChatErrorFallback";
 import { useSpotlightStore } from "../overlays/spotlight-store";
 import { selectWorkbenchAppMode } from "./SidebarLeft";
 import { useI18n } from "../i18n";
+import { CodeSourceThemeContext, codeSourceThemeStyle } from "./codeSourceTheme";
 
 const noPanelToggle = () => {};
 
@@ -103,6 +104,7 @@ export function CodeWorkspaceFrame() {
   const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(true);
   const [sourceChrome, setSourceChrome] = useState<VSCodeWorkbenchChrome | null>(null);
+  const sourceThemeStyle = useMemo(() => codeSourceThemeStyle(sourceChrome?.theme), [sourceChrome?.theme]);
   const [parentWindow, setParentWindow] = useState({ zoomFactor: 1, isFullScreen: false });
   useEffect(() => {
     const controls = desktop()?.windowControls;
@@ -150,15 +152,18 @@ export function CodeWorkspaceFrame() {
     setChatWidth(Math.max(170, Math.min(width, Math.max(170, available - 268))));
   };
   return <OrdinaryVisualizationProvider active={chatVisible}>
+  <CodeSourceThemeContext.Provider value={sourceThemeStyle}>
   <div className="mc-desktop-shell mc-native-vscode-frame" data-app-mode="code" data-workbench="source-code"
     data-native-titlebar={isMacDesktop() || undefined} data-source-chrome={sourceChrome ? "integrated" : undefined}
+    data-source-code-theme={sourceThemeStyle ? "true" : undefined}
     style={sourceChrome ? {
+      ...sourceThemeStyle,
       "--source-titlebar-height": `${sourceChrome.height / parentWindow.zoomFactor}px`,
       "--source-titlebar-background": sourceChrome.titleBackground,
       "--source-titlebar-foreground": sourceChrome.titleForeground ?? sourceChrome.foreground,
       "--source-panel-background": sourceChrome.panelBackground,
       "--source-panel-foreground": sourceChrome.foreground,
-      "--source-panel-border": sourceChrome.border,
+      "--source-panel-border": sourceChrome.border || "transparent",
       "--source-chat-width": `${chatOpen ? chatWidth : 0}px`,
     } as CSSProperties : undefined}>
     {!sourceChrome && <HeaderBar sourceWorkbench nativeTitlebar={isMacDesktop()} showConversationTitle={false}
@@ -181,5 +186,6 @@ export function CodeWorkspaceFrame() {
       </aside>
     </div>
   </div>
+  </CodeSourceThemeContext.Provider>
   </OrdinaryVisualizationProvider>;
 }

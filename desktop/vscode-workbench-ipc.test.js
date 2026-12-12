@@ -58,6 +58,27 @@ function fixture(t) {
   return { root, workspace, outside, win, event, record, nativeState, menuState, calls, invoke, host };
 }
 
+test("state IPC rereads the current source after the shell drain crosses a presentation change", async t => {
+  const f = fixture(t);
+  let finish, entered;
+  const waiting = new Promise(resolve => { entered = resolve; });
+  const identity = { workspaceRoot: f.workspace, serverPid: 42, presentationId: "first", status: "ready", visible: true };
+  Object.assign(f.nativeState, identity, { chrome: { height: 35, theme: { type: "light", colors: {} } } });
+  f.host.getState = () => ({ ...f.nativeState });
+  f.host.getMigrationState = async () => [{ owner: "independent migration receipt" }];
+  f.host.getShellState = () => new Promise(resolve => { finish = resolve; entered(); });
+  const pending = f.invoke("getState");
+  await waiting;
+  const current = { ...identity, presentationId: "successor", chrome: { height: 35, theme: { type: "dark", colors: {} } } };
+  Object.assign(f.nativeState, current);
+  finish({ chrome: { height: 47, theme: { type: "light", colors: {} } }, shellActions: [{ kind: "toggle-chat", presentationId: "first" }] });
+  const result = await pending;
+  assert.deepEqual(result.chrome, current.chrome);
+  assert.equal(result.presentationId, "successor");
+  assert.equal(result.shellActions, undefined);
+  assert.deepEqual(result.migrationEvents, [{ owner: "independent migration receipt" }]);
+});
+
 function migrationFixture(f) {
   const filename = path.join(f.workspace, "notes.txt"), snapshot = { id: "original-id", path: "notes.txt", content: "unsaved legacy\n",
     original: "disk baseline\n", loading: false, encoding: "utf8", lastActivated: 42 };

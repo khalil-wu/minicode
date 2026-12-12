@@ -438,6 +438,25 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       nativeInset: owner.win.isFullScreen?.() ? 0 : 82 / zoom };
   }
 
+  function ownsChrome(owner, record, contents, intent) {
+    return !owner.disposed && !owner.win.isDestroyed?.() && owner.intent === intent
+      && intent?.record === record && owner.records.get(record.workspaceRoot) === record
+      && record.status === "ready" && record.contents === contents && !contents.isDestroyed()
+      && record.presentationId === intent.chromeEpoch;
+  }
+
+  function acceptChrome(owner, record, contents, intent, chrome) {
+    if (!ownsChrome(owner, record, contents, intent) || !chrome
+      || !Number.isFinite(chrome.height) || chrome.height <= 0 || chrome.height > 100) return false;
+    // next, drain and update share a source snapshot revision. Independent
+    // executeJavaScript promises can return in a different order in one epoch.
+    if (Number.isSafeInteger(record.chrome?.sourceRevision)
+      && (!Number.isSafeInteger(chrome.sourceRevision) || chrome.sourceRevision < record.chrome.sourceRevision)) return false;
+    record.chrome = chrome;
+    setTitlebarHeight(owner.win, chrome.height * (contents.getZoomFactor?.() || 1));
+    return true;
+  }
+
   async function installChrome(owner, record) {
     // Other platforms retain their existing window-control owner. The source
     // facade is from this exact verified artifact, not a second module graph.
@@ -446,13 +465,24 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       sourceChromeInstallScript(record.facadeModule, shellPresentation(owner, record)));
     if (!value || !Number.isFinite(value.height) || value.height <= 0 || value.height > 100) return;
     record.chrome = value;
-    const contents = record.contents;
+    const contents = record.contents, serverPid = record.child?.pid;
     // Use the same owned-source promise/event boundary as folder navigation.
     // Shell clicks must not wait for the migration/presentation health poll.
     const read = async () => {
       while (!owner.disposed && record.contents === contents && !contents.isDestroyed()) {
         const result = await executeOriginalContents(contents, "window.__minicodeSourceChrome?.next()");
         if (!result) return;
+        const intent = owner.intent;
+        // This stream belongs to the retained source. Each result belongs to
+        // one presentation, including while a renderer menu covers the view.
+        // hide() retires that intent; old results must not recolor its successor.
+        if (record.child?.pid === serverPid && result.epoch === intent?.chromeEpoch
+          && acceptChrome(owner, record, contents, intent, result.chrome)) {
+          owner.win.webContents.send("minicode:vscodeWorkbench:chromeChanged", {
+            workspaceRoot: record.workspaceRoot, serverPid, presentationId: intent.chromeEpoch,
+            chrome: physicalChrome(record),
+          });
+        }
         for (const action of shellActions(owner, record, contents, result)) {
           owner.win.webContents.send("minicode:vscodeWorkbench:shellAction", action);
         }
@@ -462,8 +492,8 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
   }
 
   function shellActions(owner, record, contents, result) {
-    if (owner.disposed || owner.intent?.record !== record || record.status !== "ready"
-      || !record.visible || contents.isDestroyed()) return [];
+    if (!ownsChrome(owner, record, contents, owner.intent) || !record.visible
+      || result?.epoch !== owner.intent.chromeEpoch) return [];
     return (Array.isArray(result?.actions) ? result.actions : [])
       .filter(action => action?.epoch === owner.intent.chromeEpoch)
       .filter(action => action?.kind === "toggle-chat" || action?.kind === "mode" && action.mode === "cowork")
@@ -472,16 +502,12 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
   }
 
   async function getShellState(win) {
-    const owner = owners.get(win), record = owner?.intent?.record;
-    if (!owner || owner.disposed || !record?.chrome || record.status !== "ready" || !record.visible) return {};
+    const owner = owners.get(win), intent = owner?.intent, record = intent?.record;
+    if (!owner || !record?.chrome || !ownsChrome(owner, record, record.contents, intent)) return {};
     const contents = record.contents;
     const result = await executeOriginalContents(contents, "window.__minicodeSourceChrome?.drain()");
-    if (owner.disposed || owner.intent?.record !== record || !record.visible || contents.isDestroyed()) return {};
-    const chrome = result?.chrome;
-    if (chrome && Number.isFinite(chrome.height) && chrome.height > 0 && chrome.height <= 100) {
-      record.chrome = chrome;
-      setTitlebarHeight(win, chrome.height * (contents.getZoomFactor?.() || 1));
-    }
+    if (!ownsChrome(owner, record, contents, intent) || result?.epoch !== intent.chromeEpoch) return {};
+    acceptChrome(owner, record, contents, intent, result.chrome);
     return { ...(record.chrome ? { chrome: physicalChrome(record) } : {}), shellActions: shellActions(owner, record, contents, result) };
   }
 
@@ -490,12 +516,12 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     const owner = owners.get(win);
     if (!owner || owner.disposed) return getState(win);
     owner.shellState = state;
-    const record = owner.intent?.record;
+    const intent = owner.intent, record = intent?.record;
     if (record?.chrome && record.status === "ready" && !record.contents.isDestroyed()) {
-      const value = await executeOriginalContents(record.contents,
+      const contents = record.contents;
+      const value = await executeOriginalContents(contents,
         `window.__minicodeSourceChrome?.update(${JSON.stringify(shellPresentation(owner, record))})`);
-      if (!owner.disposed && owner.intent?.record === record && value
-        && Number.isFinite(value.height) && value.height > 0 && value.height <= 100) record.chrome = value;
+      acceptChrome(owner, record, contents, intent, value);
     }
     return getState(win);
   }

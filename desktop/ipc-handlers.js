@@ -2451,8 +2451,14 @@ function registerIpcHandlers() {
       const state = ctx.vscodeWorkbenchHost.getState(win);
       if (action === "getState" && ctx.vscodeWorkbenchHost.getMigrationState) {
         return Promise.resolve(ctx.vscodeWorkbenchHost.getMigrationState(win))
-          .then(async migrationEvents => ({ ...ctx.vscodeWorkbenchHost.getState(win), migrationEvents,
-            ...await ctx.vscodeWorkbenchHost.getShellState?.(win) }));
+          .then(async migrationEvents => {
+            const before = ctx.vscodeWorkbenchHost.getState(win);
+            const shell = await ctx.vscodeWorkbenchHost.getShellState?.(win);
+            const current = ctx.vscodeWorkbenchHost.getState(win);
+            const same = ["workspaceRoot", "serverPid", "presentationId", "status", "visible"]
+              .every(key => current[key] === before[key]);
+            return { ...current, migrationEvents, ...(same ? shell : {}) };
+          });
       }
       return state;
     }));

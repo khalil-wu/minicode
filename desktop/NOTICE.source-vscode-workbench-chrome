@@ -49,6 +49,22 @@ include the source's inactive/opaque-theme processing. Source CSS height is
 converted once to physical DIP at the host boundary and divided by the parent
 renderer zoom for the adjacent title row; the two WebContents zoom independently.
 
+Theme changes use the same source promise stream, with its presentation epoch,
+instead of waiting for the existing health poll. The read-only color snapshot
+comes from the live IThemeService and source --vscode-* roles. This follows the
+original WorkbenchThemeService.applyTheme -> WebviewThemeDataProvider ->
+WebviewElement.style -> pre/index.html applyStyles event/role chain; the latter
+replaces old roles before applying a new snapshot. The parent consumes that
+snapshot through its existing sourceChrome state. See the adjacent frontend
+shell/NOTICE.source-code-theme for role sources and portal consumers.
+Main rechecks the exact source intent/contents/presentation after asynchronous
+drains and updates; IPC rereads its current state after the drain. The existing
+renderer poll cannot repaint an older snapshot over a newer live theme event.
+Temporary renderer occlusion retains theme ownership; hide retires it.
+Each source snapshot also carries one monotonic sourceRevision across its
+existing install/update/next/drain returns. Main rejects older snapshots in
+the same presentation when these independent promises return out of order.
+
 Temporary renderer menus reuse the existing embedded BrowserPanel compositor
 snapshot-before-hide pattern (frontend/src.v2/panels/BrowserPanel.tsx and
 desktop/embedded-browser-manager.js). The existing resize IPC carries an owned

@@ -872,6 +872,11 @@ const runtimeConfig = {
         ipcRenderer.on("minicode:vscodeWorkbench:shellAction", listener);
         return () => ipcRenderer.removeListener("minicode:vscodeWorkbench:shellAction", listener);
       },
+      onChromeChange: callback => {
+        const listener = (_event, update) => callback(update);
+        ipcRenderer.on("minicode:vscodeWorkbench:chromeChanged", listener);
+        return () => ipcRenderer.removeListener("minicode:vscodeWorkbench:chromeChanged", listener);
+      },
       claimWorkspaceFolderRequest: requestId => ipcRenderer.invoke("minicode:vscodeWorkbench:claimWorkspaceFolderRequest", requestId),
       finishWorkspaceFolderRequest: requestId => ipcRenderer.invoke("minicode:vscodeWorkbench:finishWorkspaceFolderRequest", requestId),
       onWorkspaceFolderRequest: callback => {
