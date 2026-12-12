@@ -1,0 +1,25 @@
+Native ModelInfo apply_patch Option decoding
+
+OpenAI Codex, Copyright 2025 OpenAI. Apache License 2.0.
+Reference revision: 37103d7f01e82162472c6fba7b4088d5a1303321.
+The original license remains at backend/agent/guardian/resources/LICENSE.
+
+Original consumers:
+- codex-rs/protocol/src/openai_models.rs: ModelInfo.apply_patch_tool_type is
+  Option<ApplyPatchToolType>; an omitted Option decodes as None.
+- codex-rs/models-manager/src/model_info.rs: model_info_from_slug explicitly
+  sets apply_patch_tool_type to None for an unknown-model fallback.
+- codex-rs/core/src/tools/spec_plan.rs: the apply_patch handler is registered
+  only when that admitted model field is Some.
+
+MiniCode's native ModelInfo decoder now supplies the same None default before
+adapting the record into ModelDefinition.extra. The existing
+source_model_request_capabilities -> source_execution_tool_denials -> shared
+schema/discovery/execution policy already consumes explicit None. Freeform
+declarations retain their value. Legacy manually configured ModelDefinition
+records do not enter this decoder, so their compatibility contract is unchanged.
+
+This correction does not remove apply_patch implementation/consumers or change
+CodeMode, MCP, Node companion, approval or tool execution behavior. The fixed
+source revision is distinct from the two observed native runtime binary versions;
+no same-revision binary claim is made.

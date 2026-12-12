@@ -40,6 +40,9 @@ _NATIVE_MODEL_REQUIRED_FIELDS = frozenset({
     "supported_in_api", "priority", "support_verbosity", "truncation_policy", "experimental_supported_tools",
 })
 _NATIVE_MODEL_DEFAULTS = {
+    # Native ModelInfo's absent Option is None, including unknown-model fallback.
+    # Keep this in the native decoder; legacy models retain their own contract.
+    "apply_patch_tool_type": None,
     "additional_speed_tiers": [], "service_tiers": [], "include_skills_usage_instructions": False,
     "include_plugin_usage_instructions": False, "include_apps_usage_instructions": True,
     "supports_reasoning_summary_parameter": True, "default_reasoning_summary": "auto",
