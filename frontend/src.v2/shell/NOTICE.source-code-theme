@@ -66,3 +66,21 @@ attributes, or the source theme producer. Original Code-source absence removes
 the scoped selector with the existing frame theme state. Received pre-fix
 native evidence and the narrow correction are recorded locally in
 output/continuation-20261212/code-project-scope-theme-fix-01.
+
+ProjectScopePicker's existing project and execution-target dialog roots also
+read the same CodeSourceThemeContext projection and apply it directly to their
+existing document.body portals. React context remains with the existing
+ChatPane subtree; the root styles restore CSS roles across the changed DOM
+ancestry. Placement values follow the projection, so the existing geometry,
+refs, focus, search, draft and workspace/worktree consumers keep their owners.
+The marked project-menu surfaces use menu.background/foreground/border with
+the existing dropdown/foreground/contrast fallbacks and widget.shadow, from
+the same MIT registry above. Local background/shadow priority overrides the
+existing global glass light-dark declarations; the menu's primary text alias
+also covers its existing inline token consumers. Source absence removes the
+marker and projection, retaining the original non-Code styles. No compiler
+variables or global theme are changed. WorkLocationMenu is not changed: its
+current caller is limited to Cowork projectless new tasks. Native interaction
+and pixel acceptance remain open; source/design and narrow implementation
+receipts are in output/continuation-20261212/ui-code-project-portals-plan-01
+and output/continuation-20261212/ui-code-project-portals-fix-01.

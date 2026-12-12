@@ -74,6 +74,14 @@ html #root .mc-native-vscode-frame[data-source-chrome="integrated"] .mc-native-v
   --composer-ghost-hover: var(--vscode-list-hoverBackground, transparent);
 }
 
+:root body .mc-dropdown-menu.composer-project-menu[data-source-code-theme] {
+  --text-primary: var(--vscode-menu-foreground, var(--vscode-dropdown-foreground, var(--vscode-foreground))) !important;
+  background: var(--vscode-menu-background, var(--vscode-dropdown-background)) !important;
+  color: var(--text-primary);
+  box-shadow: 0 0 0 .5px var(--vscode-menu-border, var(--vscode-contrastBorder, transparent)),
+    0 8px 16px -4px var(--vscode-widget-shadow, transparent) !important;
+}
+
 .context-menu-surface[data-source-code-theme] {
   background: var(--vscode-menu-background, var(--vscode-dropdown-background));
   color: var(--vscode-menu-foreground, var(--vscode-dropdown-foreground, var(--vscode-foreground)));

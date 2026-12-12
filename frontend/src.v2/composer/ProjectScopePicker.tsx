@@ -12,6 +12,7 @@ import { canonicalWorkspacePath, workspaceDisplayName } from "../lib/workspace-d
 import { workspaceRootsEqual } from "../lib/workspace-path";
 import { isDesktop } from "../desktop/runtime";
 import { usePanelVisible } from "../shell/panelVisibility";
+import { useCodeSourceThemeStyle } from "../shell/codeSourceTheme";
 import { handoffConversationWorktree } from "../lib/handoff-worktree";
 import { commandResultSucceeded, LONG_COMMAND_RESULT_TIMEOUT_MS, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { toBackendPermissionMode } from "../protocol/permissions";
@@ -46,6 +47,7 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
   const { t: tr, locale } = useI18n();
   const isEn = locale === "en-US";
   const visible = usePanelVisible();
+  const sourceThemeStyle = useCodeSourceThemeStyle();
   const align = variant === "hero" ? "center" : "start";
   const workingDirectory = useAppStore(state => state.workingDirectory);
   const projects = useAppStore(state => state.recentWorkspaces);
@@ -272,7 +274,8 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
     ? (menuPosition?.side === "top" ? "bottom center" : "top center")
     : (menuPosition?.side === "top" ? "bottom left" : "top left");
   const dropdownMenu = open && visible ? createPortal(<div ref={menu} id={menuId} className="mc-dropdown-menu composer-project-menu" role="dialog" aria-label={tr("选择项目")}
-    data-side={menuPosition?.side ?? "bottom"} style={{ position: "fixed", left: menuPosition?.left ?? 0, top: menuPosition?.top ?? 0,
+    data-source-code-theme={sourceThemeStyle ? "true" : undefined}
+    data-side={menuPosition?.side ?? "bottom"} style={{ ...sourceThemeStyle, position: "fixed", left: menuPosition?.left ?? 0, top: menuPosition?.top ?? 0,
       bottom: "auto", right: "auto", minWidth: menuPosition?.minWidth, maxWidth: menuPosition?.maxWidth, maxHeight: menuPosition?.maxHeight,
       visibility: menuPosition ? undefined : "hidden", "--mc-menu-origin": menuOrigin } as CSSProperties} onKeyDown={event => {
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
@@ -459,6 +462,7 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
       className="mc-dropdown-menu composer-project-menu"
       role="dialog"
       aria-label={isEn ? "Execution target" : "选择执行目标"}
+      data-source-code-theme={sourceThemeStyle ? "true" : undefined}
       data-testid="execution-target-menu"
       data-side={targetPos?.side ?? "top"}
       onKeyDown={event => {
@@ -474,6 +478,7 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
         buttons[next].focus();
       }}
       style={{
+        ...sourceThemeStyle,
         position: "fixed",
         left: targetPos?.left ?? 0,
         top: targetPos?.top ?? 0,
