@@ -19,6 +19,18 @@ does not implement an editor, extension catalog, extension manager or extension
 host. Host tests exercise a loopback process fixture; those tests alone do not
 validate the original workbench, pixel parity or complete desktop capabilities.
 
+Child startup uses the pinned source out/bootstrap-fork.js with
+VSCODE_ESM_ENTRYPOINT=server-main and VSCODE_PARENT_PID bound to the current
+Electron main process. The original src/bootstrap-fork.ts:176-190,228-233
+terminateWhenParentTerminates consumer checks that parent every 5000ms and
+self-exits after parent loss, loading the existing out/server-main.js entry.
+This retains the source server profile, browser partition and saved authority;
+it does not reclaim a port, kill an unknown listener or introduce a substitute
+server lifecycle. A missing source bootstrap fails admission before spawn.
+Normal owner cleanup still drains the original dedicated process group.
+Prepared-runtime parent-death evidence does not replace native dirty-buffer
+recovery and matched-page pixel acceptance.
+
 scripts/prepare-vscode-workbench.js defaults to the original formal
 vscode-reh-web-{platform}-{arch}-min task in build/gulpfile.reh.ts. It builds an
 isolated copy of the fixed source with the original server-web bundler from

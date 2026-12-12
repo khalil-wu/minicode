@@ -688,6 +688,7 @@ const descendant = spawn(process.execPath, ['-e', (config.ignoreDescendantTerm ?
 fs.writeFileSync(path.join(data, 'fixture-record.json'), JSON.stringify({
   args, pid: process.pid, descendant: descendant.pid, env: {
     VSCODE_DEV: process.env.VSCODE_DEV, NODE_ENV: process.env.NODE_ENV,
+    VSCODE_PARENT_PID: process.env.VSCODE_PARENT_PID, VSCODE_ESM_ENTRYPOINT: process.env.VSCODE_ESM_ENTRYPOINT,
     ELECTRON_RUN_AS_NODE: process.env.ELECTRON_RUN_AS_NODE, NODE_OPTIONS: process.env.NODE_OPTIONS,
   },
 }));
@@ -710,6 +711,9 @@ async function setup(t, options = {}) {
   await Promise.all([fs.mkdir(path.join(sourceRoot, "out"), { recursive: true }),
     fs.mkdir(workspaceA), fs.mkdir(workspaceB)]);
   await fs.writeFile(path.join(sourceRoot, "out", "server-main.js"), serverFixture);
+  // The loopback fixture is not the original bootstrap. Prepared-runtime
+  // evidence separately verifies its actual parent-death/port lifecycle.
+  await fs.writeFile(path.join(sourceRoot, "out", "bootstrap-fork.js"), "require('./' + process.env.VSCODE_ESM_ENTRYPOINT + '.js');\n");
   await fs.writeFile(path.join(sourceRoot, "fixture.json"), JSON.stringify(options.fixture || {}));
   const views = [], processes = [], hosts = [], owners = [], logs = [];
   class WebContentsView {
@@ -811,6 +815,137 @@ test("a verified formal runtime uses the original built environment and the faca
   await f.host.openFile(f.owner, { workspaceRoot: f.workspaceA, path: path.join(f.workspaceA, "file.txt") });
   assert.match(f.views[0].scripts.at(-1), /out\/vs\/code\/browser\/workbench\/workbench\.js/);
   assert.match(f.views[0].scripts.at(-1), /_workbench\.open/);
+});
+
+test("the source bootstrap binds this process as parent and ignores inherited entry ownership", async t => {
+  const beforeParent = process.env.VSCODE_PARENT_PID, beforeEntry = process.env.VSCODE_ESM_ENTRYPOINT;
+  process.env.VSCODE_PARENT_PID = "1";
+  process.env.VSCODE_ESM_ENTRYPOINT = "unowned-entry";
+  t.after(() => {
+    if (beforeParent === undefined) delete process.env.VSCODE_PARENT_PID; else process.env.VSCODE_PARENT_PID = beforeParent;
+    if (beforeEntry === undefined) delete process.env.VSCODE_ESM_ENTRYPOINT; else process.env.VSCODE_ESM_ENTRYPOINT = beforeEntry;
+  });
+  const f = await setup(t);
+  await f.show();
+  const child = f.processes[0], record = await f.recordFor(child);
+  assert.equal(child.spawnargs[1], path.join(f.runtime.sourceRoot, "out", "bootstrap-fork.js"));
+  assert.equal(record.env.VSCODE_PARENT_PID, String(process.pid));
+  assert.equal(record.env.VSCODE_ESM_ENTRYPOINT, "server-main");
+});
+
+test("a missing original child bootstrap cannot silently start a detached server without parent lifetime", async t => {
+  const f = await setup(t);
+  await fs.unlink(path.join(f.runtime.sourceRoot, "out", "bootstrap-fork.js"));
+  await assert.rejects(f.show(), /Unable to prepare the Code OSS workbench/);
+  assert.equal(f.processes.length, 0);
+  assert.equal(f.views.length, 0);
+});
+
+test("prepared original bootstrap releases its actual listener after abrupt parent death", { timeout: 25000 }, async t => {
+  const runtime = path.join(__dirname, ".tmp", "vscode-workbench-production");
+  const bootstrap = path.join(runtime, "out", "bootstrap-fork.js");
+  try { await fs.access(bootstrap); }
+  catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    t.skip("The prepared original source runtime is not installed.");
+    return;
+  }
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "minicode-source-parent-death-")));
+  const readyFile = path.join(root, "ready.json");
+  const parentFile = path.join(root, "parent.cjs");
+  await fs.writeFile(parentFile, `
+const fs = require('node:fs');
+const path = require('node:path');
+const { EventEmitter } = require('node:events');
+const { spawn } = require('node:child_process');
+const { createVSCodeWorkbenchHost } = require(${JSON.stringify(path.join(__dirname, "vscode-workbench-host.js"))});
+let child;
+class View {
+  constructor() {
+    const contents = this.webContents = new EventEmitter();
+    contents.session = { protocol: { handle() {}, unhandle() {} }, webRequest: { onBeforeRequest() {} } };
+    contents.isDestroyed = () => false;
+    contents.setWindowOpenHandler = () => {};
+    contents.loadURL = async url => {
+      this.url = url;
+      // The source redirects the token query into an authenticated cookie.
+      // Node fetch has no browser cookie jar, so retain that original cookie
+      // while following its same-origin redirect for this lifecycle observer.
+      let response = await fetch(url, { redirect: 'manual' });
+      if (response.status === 302) {
+        const next = new URL(response.headers.get('location'), url);
+        if (next.origin !== new URL(url).origin) throw Error('Source redirected outside its listener');
+        const cookie = response.headers.getSetCookie().map(value => value.split(';')[0]).join('; ');
+        response = await fetch(next, { headers: { Cookie: cookie } });
+      }
+      if (!response.ok) throw Error('Source HTTP rejected: ' + response.status);
+      await response.text();
+    };
+    contents.getURL = () => this.url;
+    contents.executeJavaScript = async script => {
+      if (script.includes('source.env.retrievePerformanceMarks')) return [];
+      if (script.includes('Navigation API unavailable')) { const url = new URL(this.url); return { origin: url.origin, pathname: url.pathname, remoteAuthority: url.host }; }
+      return new Promise(() => {});
+    };
+    contents.focus = () => {};
+  }
+  setVisible() {}
+  setBounds() {}
+}
+const owner = new EventEmitter();
+owner.isDestroyed = () => false;
+owner.webContents = new EventEmitter(); owner.webContents.isDestroyed = () => false;
+owner.contentView = { addChildView() {}, removeChildView() {} };
+const host = createVSCodeWorkbenchHost({ WebContentsView: View,
+  getRuntime: () => ({ sourceRoot: ${JSON.stringify(runtime)}, nodeExecutable: ${JSON.stringify(path.join(runtime, "node"))}, isBuilt: true }),
+  getStateRoot: () => ${JSON.stringify(path.join(root, "state"))},
+  startupTimeoutMs: 15000,
+  spawn(...args) { child = spawn(...args); return child; },
+});
+host.show(owner, { workspaceRoot: '', windowKey: 'parent-death-fixture', bounds: { x:0,y:0,width:500,height:400 } }).then(state => {
+  fs.writeFileSync(${JSON.stringify(readyFile)}, JSON.stringify({ parent: process.pid, child: state.serverPid,
+    bootstrap: child.spawnargs[1], port: Number(child.spawnargs[child.spawnargs.indexOf('--port') + 1]) }));
+}).catch(error => { console.error(error); process.exit(1); });
+`);
+  const parent = spawn(process.execPath, [parentFile], { stdio: ["ignore", "pipe", "pipe"] });
+  let diagnostics = "", identity;
+  parent.stdout.on("data", data => { diagnostics += data; });
+  parent.stderr.on("data", data => { diagnostics += data; });
+  t.after(async () => {
+    if (parent.exitCode == null && parent.signalCode == null) parent.kill("SIGKILL");
+    if (identity?.child) {
+      try { process.kill(process.platform === "win32" ? identity.child : -identity.child, "SIGTERM"); }
+      catch (error) { if (error.code !== "ESRCH") throw error; }
+    }
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const started = Date.now();
+  while (Date.now() - started < 16000) {
+    try { identity = JSON.parse(await fs.readFile(readyFile, "utf8")); break; }
+    catch (error) { if (error.code !== "ENOENT") throw error; }
+    assert.equal(parent.exitCode, null, diagnostics);
+    await delay(25);
+  }
+  assert.ok(identity, diagnostics || "Original runtime did not become ready");
+  assert.equal(identity.bootstrap, bootstrap);
+  assert.equal(identity.parent, parent.pid);
+  const exited = new Promise(resolve => parent.once("exit", resolve));
+  parent.kill("SIGKILL");
+  await exited;
+  const killedAt = Date.now();
+  let alive = true;
+  while (Date.now() - killedAt < 7000) {
+    try { process.kill(identity.child, 0); }
+    catch (error) { if (error.code !== "ESRCH") throw error; alive = false; break; }
+    await delay(25);
+  }
+  assert.equal(alive, false, "The original bootstrap left its listener process alive after parent death");
+  const reservation = net.createServer();
+  await new Promise((resolve, reject) => {
+    reservation.once("error", reject);
+    reservation.listen({ host: "127.0.0.1", port: identity.port, exclusive: true }, resolve);
+  });
+  await new Promise(resolve => reservation.close(resolve));
 });
 
 test("draft body admission is single use and new candidates reuse the original source view, command facade and session", async t => {

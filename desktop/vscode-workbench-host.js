@@ -578,7 +578,8 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
         throw new Error("The prepared Code OSS draft recovery consumer is unavailable.");
       }
       const entry = path.join(runtime.sourceRoot, "out", "server-main.js");
-      await raceOwner(Promise.all([fs.access(entry), fs.access(runtime.nodeExecutable)]), signal);
+      const bootstrap = path.join(runtime.sourceRoot, "out", "bootstrap-fork.js");
+      await raceOwner(Promise.all([fs.access(entry), fs.access(bootstrap), fs.access(runtime.nodeExecutable)]), signal);
       const stateRoot = await raceOwner(getStateRoot(), signal);
       if (!path.isAbsolute(stateRoot || "")) throw new Error("Code workbench state root must be absolute.");
       const profile = path.join(stateRoot, "vscode-workbench", hash(owner.windowKey));
@@ -599,7 +600,12 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       if (runtime.isBuilt === true) { delete env.VSCODE_DEV; env.NODE_ENV = "production"; }
       delete env.ELECTRON_RUN_AS_NODE;
       delete env.NODE_OPTIONS;
-      record.child = spawn(runtime.nodeExecutable, [entry, "--host", "127.0.0.1", "--port", String(reservation.port),
+      // Use the source child-process bootstrap's parent-death consumer rather
+      // than leaving a detached server alive after the Electron owner crashes.
+      // bootstrap-fork.ts owns VSCODE_PARENT_PID and loads the same server entry.
+      env.VSCODE_PARENT_PID = String(process.pid);
+      env.VSCODE_ESM_ENTRYPOINT = "server-main";
+      record.child = spawn(runtime.nodeExecutable, [bootstrap, "--host", "127.0.0.1", "--port", String(reservation.port),
         "--connection-token-file", record.tokenFile, "--server-data-dir", serverData,
         "--extensions-dir", extensions, ...(record.workspaceRoot ? ["--default-folder", record.workspaceRoot] : [])], {
         cwd: runtime.sourceRoot, env, detached: process.platform !== "win32", windowsHide: true,
