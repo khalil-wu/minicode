@@ -4625,7 +4625,6 @@ class AppServerService(AppServerExtendedHandlersMixin):
             "thread/start": self.handle_thread_start,
             "thread/resume": self.handle_thread_resume,
             "thread/fork": self.handle_thread_fork,
-            "thread/rollback": self.handle_thread_rollback,
             "thread/revert": self.handle_thread_revert,
             "thread/list": self.handle_thread_list,
             "thread/read": self.handle_thread_read,

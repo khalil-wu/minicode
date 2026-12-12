@@ -1,0 +1,27 @@
+Public thread revert RPC registration
+
+OpenAI Codex, Copyright 2025 OpenAI. Apache License 2.0.
+Reference revision: 37103d7f01e82162472c6fba7b4088d5a1303321.
+The original license remains at backend/agent/guardian/resources/LICENSE.
+
+Original public method and request owners:
+- codex-rs/app-server-protocol/src/protocol/common.rs::ClientRequest
+  registers ThreadRevert as "thread/revert".
+- codex-rs/app-server-protocol/src/protocol/v2/thread.rs::ThreadRevertParams
+  defines thread_id and before_turn_id.
+- codex-rs/app-server/src/message_processor.rs routes ThreadRevert to
+  request_processors/thread_processor.rs::thread_revert.
+
+AppServerService.bind retains "thread/revert" and no longer registers the
+legacy "thread/rollback" public method. The directly callable rollback helper,
+shared history truncation, revert consumers and valid compatibility tests are
+retained. No replacement RPC or global handler filter is introduced.
+
+The fixed source and independently observed captured 0.174.0-alpha.17 and
+installed 0.177.1 app-server binaries have separate identities. Both observed
+binaries reject "thread/rollback" as an unknown variant after initialization.
+No same-revision binary claim is made.
+
+This corrects method admission only. Generic unknown-method and invalid-params
+error serialization remain separate open parity work; no full history,
+persistence, file restoration or UI acceptance is claimed by this change.
