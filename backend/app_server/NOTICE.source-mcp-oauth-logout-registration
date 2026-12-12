@@ -1,0 +1,37 @@
+MCP OAuth logout: public method admission and retained internal consumers
+
+OpenAI Codex, Copyright 2025 OpenAI. Apache License 2.0.
+Reference revision: 37103d7f01e82162472c6fba7b4088d5a1303321.
+The original license remains at backend/agent/guardian/resources/LICENSE.
+
+Original public request owners:
+- codex-rs/app-server-protocol/src/protocol/common.rs::ClientRequest.
+- codex-rs/app-server-protocol/schema/typescript/ClientRequest.ts.
+  These expose mcpServer/oauth/login but no mcpServer/oauth/logout request.
+
+Original positive logout owners:
+- codex-rs/cli/src/mcp_cmd.rs::McpSubcommand::Logout and run_logout dispatch
+  configured-server logout to ordinary delete_oauth_tokens or the enterprise
+  OAuth logout owner.
+- codex-rs/rmcp-client/src/oauth.rs::delete_oauth_tokens holds the credential
+  refresh lock and invalidates the credential version before store deletion.
+- codex-rs/rmcp-client/src/enterprise_oauth_logout_tests.rs retains the
+  cross-process pending-login invalidation contract.
+
+AppServerService.bind no longer registers mcpServer/oauth/logout as an extra
+public RPC. Independently observed captured 0.174.0-alpha.17 and installed
+0.177.1 app-server binaries omit this method from their generated experimental
+ClientRequest schemas and reject it as an unknown variant after initialize.
+The fixed source revision and binary build identities are recorded separately;
+no same-revision binary claim is made.
+
+The directly callable class handler remains. MiniCode's real WS command
+mcp.oauth.logout, logout_mcp_server shared service, MCPServerManager.oauth_logout,
+endpoint/client credential isolation, login cancellation/drain, cleanup owner,
+connection eviction/reload, subscription state and events are retained. All
+existing valid assertions remain. No replacement RPC, global name filter or
+parallel logout path is introduced.
+
+This corrects public method admission only. Generic unknown-method error
+serialization, successful configured-server logout wire behavior, full
+refresh-lock/recovery parity and UI acceptance require separate evidence.
