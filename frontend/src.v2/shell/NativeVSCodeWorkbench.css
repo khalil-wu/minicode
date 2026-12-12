@@ -65,6 +65,11 @@ html #root .mc-native-vscode-frame[data-source-chrome="integrated"] .mc-native-v
   --text-primary: var(--vscode-input-foreground, var(--vscode-foreground));
   --text-muted: var(--vscode-input-placeholderForeground, var(--vscode-descriptionForeground));
 }
+#root .mc-native-vscode-frame[data-source-code-theme] .composer-project-scope {
+  --text-primary: var(--vscode-input-foreground, var(--vscode-foreground));
+  background: var(--vscode-input-background, var(--vscode-editor-background));
+  color: var(--text-primary);
+}
 #root .mc-native-vscode-frame[data-source-code-theme] :is(.composer-project-scope, .composer-menu-list, .composer-add-menu) {
   --composer-ghost-hover: var(--vscode-list-hoverBackground, transparent);
 }

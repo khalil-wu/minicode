@@ -54,3 +54,15 @@ Read-only source receipts and implementation validation are in local output:
 output/continuation-20261212/code-source-theme-scope-01
 output/continuation-20261212/code-source-theme-portals-01
 output/continuation-20261212/code-source-theme-implementation-01
+
+The existing composer-project-scope surface also consumes live input.background
+(falling back to editor.background) and input.foreground (falling back to
+foreground), from the same MIT registry files above. Its local text-primary
+alias reaches the existing project trigger; no geometry or event is changed.
+This Code-only consumer avoids the original MiniCode light-dark hard colors,
+whose compiled --lightningcss-light/--lightningcss-dark variables follow the
+global app theme. It does not modify those compiler variables, global theme
+attributes, or the source theme producer. Original Code-source absence removes
+the scoped selector with the existing frame theme state. Received pre-fix
+native evidence and the narrow correction are recorded locally in
+output/continuation-20261212/code-project-scope-theme-fix-01.
