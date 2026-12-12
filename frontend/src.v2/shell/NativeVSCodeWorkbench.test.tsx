@@ -1046,4 +1046,37 @@ describe("complete source workbench presentation", () => {
     fireEvent(window, new Event("resize"));
     expect(fixture.resize).toHaveBeenLastCalledWith(bounds);
   });
+
+  it.each([
+    [1, { x: 0.6, y: 40.6, width: 835.6, height: 749.6 }],
+    [1.25, { x: 0.4, y: 32.4, width: 668.4, height: 599.6 }],
+  ])("rounds shared endpoints at zoom %s instead of independently rounding a fractional origin and width", async (zoom, rect) => {
+    fixture.zoom = zoom;
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockReturnValue({ ...rect, left: rect.x, top: rect.y,
+      right: rect.x + rect.width, bottom: rect.y + rect.height, toJSON() {} });
+    render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.show).toHaveBeenCalled());
+    const bounds = { x: 1, y: 41, width: 835, height: 749 };
+    expect(fixture.show).toHaveBeenCalledWith({ workspaceRoot: "/workspace", bounds });
+    fireEvent(window, new Event("resize"));
+    expect(fixture.resize).toHaveBeenLastCalledWith(bounds);
+  });
+
+  it("uses the frame's shared DIP geometry for show and later resize without replacing the source session or drafts", async () => {
+    fixture.zoom = 1.25;
+    const first = { x: 17, y: 24, width: 836, height: 750 };
+    const next = { x: 17, y: 24, width: 792, height: 750 };
+    const layoutBounds = vi.fn(() => first), nextLayoutBounds = vi.fn(() => next);
+    const drafts = fixture.state.editorTabs;
+    const { rerender } = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" layoutBounds={layoutBounds} />);
+    await waitFor(() => expect(fixture.show).toHaveBeenCalledWith({ workspaceRoot: "/workspace", bounds: first }));
+    expect(layoutBounds).toHaveBeenCalledWith(1.25);
+    rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" layoutBounds={nextLayoutBounds} />);
+    await waitFor(() => expect(fixture.resize).toHaveBeenLastCalledWith(next));
+    expect(nextLayoutBounds).toHaveBeenCalledWith(1.25);
+    expect(fixture.show).toHaveBeenCalledTimes(1);
+    expect(fixture.hide).not.toHaveBeenCalled();
+    expect(fixture.state.editorTabs).toBe(drafts);
+    expect(drafts[0].content).toBe("unsaved source");
+  });
 });

@@ -109,6 +109,66 @@ async function navigateToTrustDialog(navigation = request) {
 }
 
 describe("source workbench navigation through the production Frame and trust dialog", () => {
+  it("keeps the r6 fractional split's DIP owner through source chrome, collapse, restore and parent zoom", async () => {
+    const rect = (x: number, y: number, width: number, height: number): DOMRect => ({ x, y, width, height,
+      left: x, top: y, right: x + width, bottom: y + height, toJSON() {} });
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockImplementation(function () {
+      if (this.matches(".mc-native-vscode-split")) return rect(0, 0, 1114, 750);
+      if (this.matches('.mc-native-vscode-chat')) return this.hidden ? rect(0, 0, 0, 0) : rect(835.5, 0, 278.5, 750);
+      if (this.matches('[data-source-workbench="vscode"]')) {
+        const chat = this.parentElement!.querySelector<HTMLElement>(".mc-native-vscode-chat")!;
+        return rect(0, 0, chat.hidden ? 1114 : 835.5, 750);
+      }
+      return rect(0, 0, 0, 0);
+    });
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1114 });
+    const api = desktopRuntime.desktop()!;
+    let onAction: ((action: unknown) => void) | undefined;
+    let onChrome: ((chrome: unknown) => void) | undefined;
+    const windowListeners = new Set<(state: { zoomFactor: number; isFullScreen: boolean }) => void>();
+    let zoomFactor = 1;
+    Object.assign(api.vscodeWorkbench!, {
+      onShellAction: (listener: typeof onAction) => { onAction = listener; return () => {}; },
+      onChromeChange: (listener: typeof onChrome) => { onChrome = listener; return () => {}; },
+    });
+    Object.assign(api.windowControls!, {
+      getState: async () => ({ zoomFactor, isFullScreen: false }),
+      onStateChanged: (listener: (state: { zoomFactor: number; isFullScreen: boolean }) => void) => {
+        windowListeners.add(listener); return () => { windowListeners.delete(listener); };
+      },
+    });
+    show.mockImplementation(async ({ workspaceRoot }: { workspaceRoot: string }) => ({ status: "ready", visible: true,
+      workspaceRoot, serverPid: 42, presentationId: "r6-geometry-owner", chrome: { height: 35, titleBackground: "#fafafa",
+        panelBackground: "#fff", foreground: "#222", border: "#ddd" } }));
+    render(<CodeWorkspaceFrame />);
+    await waitFor(() => expect(onAction).toBeTypeOf("function"));
+    const input = screen.getByRole("textbox", { name: "retained MiniCode chat" });
+    const shell = document.querySelector<HTMLElement>('[data-source-chrome="integrated"]')!;
+    expect(shell).toBeTruthy();
+    expect(document.querySelector('.mc-native-vscode-split')?.getAttribute('data-native-split-layout')).toBe("true");
+    fireEvent(window, new Event("resize"));
+    await waitFor(() => expect(resize).toHaveBeenLastCalledWith(expect.objectContaining({ x: 0, y: 0, width: 836, height: 750,
+      presentation: expect.objectContaining({ id: "r6-geometry-owner" }) })));
+    const action = { kind: "toggle-chat", workspaceRoot: "/workspace", serverPid: 42, presentationId: "r6-geometry-owner" };
+    act(() => onAction!(action));
+    await waitFor(() => expect(resize).toHaveBeenLastCalledWith(expect.objectContaining({ width: 1114 })));
+    expect(document.querySelector("#workbench-main-chat textarea")).toBe(input);
+    act(() => onAction!(action));
+    await waitFor(() => expect(resize).toHaveBeenLastCalledWith(expect.objectContaining({ width: 836 })));
+    zoomFactor = 1.25;
+    act(() => { for (const listener of windowListeners) listener({ zoomFactor, isFullScreen: false }); });
+    await waitFor(() => expect(resize).toHaveBeenLastCalledWith(expect.objectContaining({ width: 1044, height: 938 })));
+    const resizeBeforeChrome = resize.mock.calls.length;
+    act(() => onChrome!({ workspaceRoot: "/workspace", serverPid: 42, presentationId: "r6-geometry-owner",
+      chrome: { height: 28, titleBackground: "#fafafa", panelBackground: "#fff", foreground: "#222", border: "#ddd" } }));
+    await waitFor(() => expect(resize.mock.calls.length).toBeGreaterThan(resizeBeforeChrome));
+    expect(shell.style.getPropertyValue("--source-titlebar-height")).toBe("22.4px");
+    expect(show).toHaveBeenCalledOnce();
+    expect(hide).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox", { name: "retained MiniCode chat" })).toBe(input);
+    expect(useAppStore.getState().draft).toBe("preserved chat draft");
+  });
+
   it.each([false, true])("Close Workspace preserves the old conversation and selects its projectless draft (saved=%s)", async saved => {
     let savedDraftId: string | null = null;
     if (saved) {

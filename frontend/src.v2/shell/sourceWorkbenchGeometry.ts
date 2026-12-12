@@ -1,0 +1,70 @@
+type Bounds = { x: number; y: number; width: number; height: number };
+
+/** Keep the existing CSS/Sash layout as the width owner, then share its DIP
+ * endpoints between the native source, renderer chat and source Sash.
+ * See NOTICE.source-vscode-workbench. This is a cross-surface adapter, not a
+ * replacement for the original SplitView's sizing or pointer policies. */
+export function layoutNativeSourceSplit(split: HTMLElement, zoomFactor: number, input: {
+  chatWidth: number; chatOpen: boolean; integrated: boolean;
+}): Bounds | undefined {
+  const source = split.querySelector<HTMLElement>(':scope > [data-source-workbench="vscode"]');
+  const chat = split.querySelector<HTMLElement>(":scope > .mc-native-vscode-chat");
+  const sash = split.querySelector<HTMLElement>(":scope > .mc-native-vscode-chat-sash");
+  if (!source || !chat) return;
+  const previousLayout = split.getAttribute("data-native-split-layout");
+  let applied = false;
+  // Read the unquantized production flex layout in this same synchronous
+  // layout. Its padding/gap/minimums and fallback sash retain their consumers.
+  split.removeAttribute("data-native-split-layout");
+  try {
+    const rawWidth = `${input.chatWidth}px`;
+    if (chat.style.width !== rawWidth) chat.style.width = rawWidth;
+    const frame = split.getBoundingClientRect();
+    if (!(frame.width > 0 && frame.height > 0)) return;
+    const sourceRect = source.getBoundingClientRect();
+    const chatRect = input.chatOpen ? chat.getBoundingClientRect() : undefined;
+    const sashRect = input.chatOpen ? sash?.getBoundingClientRect() : undefined;
+    const style = getComputedStyle(split);
+    const originX = frame.left + (parseFloat(style.borderLeftWidth) || 0);
+    const originY = frame.top + (parseFloat(style.borderTopWidth) || 0);
+    const zoom = Number.isFinite(zoomFactor) && zoomFactor > 0 ? zoomFactor : 1;
+    const dip = (value: number) => Math.round(value * zoom);
+    const left = dip(sourceRect.left), top = dip(sourceRect.top);
+    // The integrated panes have one boundary. The fallback retains its actual
+    // measured gaps, rather than treating the 4px Sash as an integrated pane.
+    const boundary = dip(input.integrated && chatRect ? chatRect.left : sourceRect.right);
+    const bottom = dip(sourceRect.bottom);
+    const write = (name: string, value: number) => {
+      const css = `${value}px`, key = `--source-layout-${name}`;
+      if (split.style.getPropertyValue(key) !== css) split.style.setProperty(key, css);
+    };
+    const region = (name: string, x: number, y: number, right: number, end: number) => {
+      write(`${name}-x`, x / zoom - originX);
+      write(`${name}-y`, y / zoom - originY);
+      write(`${name}-end-x`, right / zoom - originX);
+      write(`${name}-end-y`, end / zoom - originY);
+    };
+    region("source", left, top, boundary, bottom);
+    if (chatRect) region("chat", input.integrated ? boundary : dip(chatRect.left), dip(chatRect.top),
+      dip(chatRect.right), dip(chatRect.bottom));
+    if (sashRect) {
+      const center = input.integrated ? boundary : dip((sashRect.left + sashRect.right) / 2);
+      write("sash-center", center / zoom - originX);
+      write("sash-y", dip(sashRect.top) / zoom - originY);
+      write("sash-height", (dip(sashRect.bottom) - dip(sashRect.top)) / zoom);
+    }
+    split.setAttribute("data-native-split-layout", "true");
+    if (input.integrated && chatRect) {
+      // CSS layout may quantize DIP/zoom to its own subpixel grid. Read the
+      // applied shared source edge once, so chat and Sash use that exact CSS
+      // edge instead of independently quantizing an offset plus a width.
+      const edge = source.getBoundingClientRect().right - originX;
+      write("chat-x", edge);
+      write("sash-center", edge);
+    }
+    applied = true;
+    return { x: left, y: top, width: boundary - left, height: bottom - top };
+  } finally {
+    if (!applied && previousLayout !== null) split.setAttribute("data-native-split-layout", previousLayout);
+  }
+}

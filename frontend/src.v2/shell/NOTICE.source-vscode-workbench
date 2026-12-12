@@ -178,3 +178,34 @@ and the narrow validation are recorded in local output:
 output/continuation-20261212/ui-code-stage-gap-plan-01
 output/continuation-20261212/ui-code-stage-gap-fix-01
 This correction does not establish full native interaction or pixel parity.
+
+The r6 evidence in output/continuation-20261212/code-source-bounds-rounding-r6-01
+records 835.5 CSS pixels for the source host but 836 native DIP, causing its
+1672px occlusion capture to fill 1671 physical pixels at zoom=1/DPR=2.
+sourceWorkbenchGeometry.ts is a cross-surface adapter owned by the existing
+CodeWorkspaceFrame. It measures the existing raw flex layout synchronously,
+including fallback padding/gaps, and rounds absolute left/top/right/bottom
+endpoints once to native DIP. NativeVSCodeWorkbench show/resize consume those
+same bounds through a ref without restarting the source presentation. CSS
+positions are projected back through DIP/zoom; the applied source edge is read
+once more for the integrated chat and Sash, which share that exact CSS edge.
+Chromium can still quantize the CSS projection to its subpixel lattice; that
+residual is recorded rather than hidden by independently rounding each width.
+Only the adapter's scoped CSS variables and layout attribute are changed, and
+an interrupted measurement restores the prior attribute in finally.
+
+The fixed MIT source at fd90a6deb021003d28f232fd2199a70348aa3d28 remains
+vendor/vscode/src/vs/base/browser/ui/splitview/splitview.ts:1341-1397:
+distributeEmptySpace allocates the remainder to the same items, then
+layoutViews accumulates their offsets and lays out the source Sashes. Its
+splitview.css uses absolutely positioned view hosts and Sash overlays.
+Original layout.ts:4126-4128/4223-4224 permits fractional default auxiliary
+sizes, splitview.ts:1060-1073 rounds resizeView requests, and the Sash pointer
+events retain their fractional delta. This adapter does not claim an upstream
+rule that every size must be rounded or that chat must start at 279px. The
+existing raw chatWidth, AuxiliaryBar/editor/activity-bar constraints, source
+Sash, resizeChat/reset body, draft consumer and IPC/presentation owners remain
+the sizing and interaction consumers. Offscreen browser evidence and focused
+chain checks are in output/ui-code-split-dip-07; actual source Sash pointer,
+Electron zoom/resize/capture interaction and paired original pixels remain
+OPEN. Earlier build28/r8 artifacts do not contain this later geometry patch.

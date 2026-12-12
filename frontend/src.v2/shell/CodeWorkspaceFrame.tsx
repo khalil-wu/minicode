@@ -14,6 +14,7 @@ import { useSpotlightStore } from "../overlays/spotlight-store";
 import { selectWorkbenchAppMode } from "./SidebarLeft";
 import { useI18n } from "../i18n";
 import { CodeSourceThemeContext, codeSourceThemeStyle } from "./codeSourceTheme";
+import { layoutNativeSourceSplit } from "./sourceWorkbenchGeometry";
 
 const noPanelToggle = () => {};
 
@@ -138,6 +139,10 @@ export function CodeWorkspaceFrame() {
   const [chatWidth, setChatWidth] = useState(() => Math.min(300, window.innerWidth / 4));
   const chatRegion = useRef<HTMLElement>(null);
   const split = useRef<HTMLDivElement>(null);
+  const integrated = sourceChrome !== null;
+  const layoutBounds = useCallback((zoomFactor: number) => split.current ? layoutNativeSourceSplit(split.current, zoomFactor,
+    { chatWidth, chatOpen, integrated }) : undefined, [chatWidth, chatOpen, integrated, sourceChrome?.height]);
+  useLayoutEffect(() => { layoutBounds(parentWindow.zoomFactor); }, [layoutBounds, parentWindow.zoomFactor]);
   const occluded = useSourceWorkbenchOcclusion(split);
   const shellVisible = !headerMenuOpen && !overlayOpen && !spotlightOpen;
   // An overlapping chat menu must keep its own consumer active while the
@@ -173,7 +178,7 @@ export function CodeWorkspaceFrame() {
       onSourceWorkbenchOverlayChange={setHeaderMenuOpen} />}
     <div ref={split} className="mc-native-vscode-split workbench-stage">
       <NativeVSCodeWorkbench workspaceRoot={workspaceRoot} visible={shellVisible} occluded={occluded}
-        onChromeChange={onChromeChange} onShellAction={onShellAction} />
+        layoutBounds={layoutBounds} onChromeChange={onChromeChange} onShellAction={onShellAction} />
       {chatOpen && <NativeVSCodeWorkbenchSash width={chatWidth} onResize={resizeChat}
         onReset={() => resizeChat(Math.min(300, (split.current?.clientWidth ?? window.innerWidth) / 4))} />}
       <aside ref={chatRegion} id="workbench-main-chat" className="mc-native-vscode-chat" data-source-code-chat="true" aria-label="MiniCode"

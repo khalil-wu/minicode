@@ -121,8 +121,9 @@ async function applySourceDrafts(prepared: Awaited<ReturnType<typeof reserveSour
  * WebContentsView. All IDE UI and services live in vendor/vscode; this renderer
  * never creates an editor, extension catalog, tool bar or extension host.
  * See NOTICE.source-vscode-workbench. */
-export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded = false, onChromeChange, onShellAction }: {
+export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded = false, layoutBounds, onChromeChange, onShellAction }: {
   workspaceRoot: string; visible?: boolean; occluded?: boolean;
+  layoutBounds?: (zoomFactor: number) => Bounds | undefined;
   onChromeChange?: (chrome: VSCodeWorkbenchChrome | null) => void;
   onShellAction?: (action: VSCodeWorkbenchShellAction) => void;
 }) {
@@ -155,6 +156,8 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
   const occludedRef = useRef(occluded);
   const occlusionEpoch = useRef(0);
   const resizeSource = useRef<{ schedule: () => void; apply: () => Promise<VSCodeWorkbenchState | undefined> } | null>(null);
+  const sourceLayout = useRef(layoutBounds);
+  sourceLayout.current = layoutBounds;
 
   useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useLayoutEffect(() => { ownerEpoch.current += 1; }, [workspaceRoot, visible, occluded, conversationId, activeDraftId, requestSessionId, pendingConversationSwitchId, composerDraftsReady, serverPid]);
@@ -167,6 +170,9 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
     setOcclusionSnapshot(undefined);
     resizeSource.current?.schedule();
   }, [occluded]);
+  // Width/chrome changes resize the retained presentation. They must not
+  // restart show(), its draft admission, or its original extension host.
+  useLayoutEffect(() => { resizeSource.current?.schedule(); }, [layoutBounds]);
   useLayoutEffect(() => {
     for (const request of requests) if (!requestRoots.current.has(request)) requestRoots.current.set(request, workspaceRoot);
   }, [requests, workspaceRoot]);
@@ -287,12 +293,14 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
         && workspaceSessionId() === requestSessionId;
     };
     const bounds = (): Bounds => {
-      const rect = node.getBoundingClientRect();
       // Electron child-view bounds use DIP. Renderer CSS coordinates include
       // page zoom; devicePixelRatio must not be applied a second time.
-      return { x: Math.round(rect.x * zoom), y: Math.round(rect.y * zoom),
-        width: occludedRef.current ? 0 : Math.round(rect.width * zoom),
-        height: occludedRef.current ? 0 : Math.round(rect.height * zoom) };
+      const shared = sourceLayout.current?.(zoom);
+      if (shared) return occludedRef.current ? { ...shared, width: 0, height: 0 } : shared;
+      const rect = node.getBoundingClientRect();
+      const x = Math.round(rect.left * zoom), y = Math.round(rect.top * zoom);
+      return { x, y, width: occludedRef.current ? 0 : Math.round(rect.right * zoom) - x,
+        height: occludedRef.current ? 0 : Math.round(rect.bottom * zoom) - y };
     };
     const failed = (cause: unknown, origin: typeof errorOrigin.current = "other") => {
       if (cancelled) return;

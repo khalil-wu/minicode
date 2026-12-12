@@ -58,6 +58,38 @@ html #root .mc-native-vscode-frame[data-source-chrome="integrated"] .mc-native-v
   transform: translateX(2px);
 }
 
+/* One synchronous frame layout projects shared native DIP endpoints back to
+ * CSS. Removing this attribute exposes the same unquantized flex layout for
+ * the next measurement; source Sash/input and fallback gaps stay unchanged. */
+.mc-native-vscode-split[data-native-split-layout] > .mc-native-vscode-workbench {
+  position: absolute;
+  left: var(--source-layout-source-x);
+  top: var(--source-layout-source-y);
+  right: calc(100% - var(--source-layout-source-end-x));
+  bottom: calc(100% - var(--source-layout-source-end-y));
+  width: auto;
+  height: auto;
+}
+.mc-native-vscode-split[data-native-split-layout] > .mc-native-vscode-chat {
+  position: absolute;
+  left: var(--source-layout-chat-x);
+  top: var(--source-layout-chat-y);
+  right: calc(100% - var(--source-layout-chat-end-x));
+  bottom: calc(100% - var(--source-layout-chat-end-y));
+  width: auto !important;
+  height: auto;
+  min-width: 0;
+}
+.mc-native-vscode-split[data-native-split-layout] > .mc-native-vscode-chat-sash {
+  position: absolute;
+  inset: auto;
+  left: calc(var(--source-layout-sash-center) - 2px);
+  top: var(--source-layout-sash-y);
+  width: 4px;
+  height: var(--source-layout-sash-height);
+  transform: none;
+}
+
 /* Current live VS Code registry roles, projected only into this Code frame and
  * its existing body portals. Geometry/focus remain with their original owners.
  * See NOTICE.source-code-theme; no global app theme attribute is changed. */
