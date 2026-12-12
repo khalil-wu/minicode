@@ -146,7 +146,7 @@ const AppContent = () => {
   useEffect(() => { if (agentEditorOpen && agentEditorEnabled) setAgentEditorVisited(true); }, [agentEditorOpen, agentEditorEnabled]);
   useEffect(() => { if (codeReviewRoute.open) setCodeReviewVisited(true); }, [codeReviewRoute.open]);
   useEffect(() => {
-    registerHandoffStoreSnapshotGetter(() => useAppStore.getState());
+    registerHandoffStoreSnapshotGetter(() => useAppStore.getState(), listener => useAppStore.subscribe(listener));
     bindGitPreferencesEventListener();
     void refreshGitBasedReviewPreference();
     const detachWorkspaceTabs = attachWorkspaceTabsBridge();

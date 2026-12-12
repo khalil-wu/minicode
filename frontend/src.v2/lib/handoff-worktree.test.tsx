@@ -8,6 +8,7 @@ import {
   clearBackgroundHandoffTask,
   collectClientHandoffGuards,
   getBackgroundHandoffTasks,
+  registerHandoffStoreSnapshotGetter,
   validateHandoffBranchName,
 } from "./thread-handoff-state";
 import { pushToast } from "../overlays/ToastContainer";
@@ -28,6 +29,7 @@ beforeEach(() => {
   commands = [];
   vi.mocked(pushToast).mockReset();
   registerWebSocketSender(command => { commands.push(command); return true; });
+  registerHandoffStoreSnapshotGetter(() => useAppStore.getState(), listener => useAppStore.subscribe(listener));
 });
 afterEach(async () => {
   registerWebSocketSender(null);
@@ -39,6 +41,7 @@ afterEach(async () => {
     }
   });
   cleanup();
+  registerHandoffStoreSnapshotGetter(null);
 });
 
 async function start(id = "owner-a", target: "local" | "worktree" = "worktree") {
@@ -273,7 +276,59 @@ it("W11UI-20: collects client-side preflight guards for streaming, uploading att
   ]);
   expect(guards.find((g) => g.code === "client.streaming")?.severity).toBe("blocking");
   expect(guards.find((g) => g.code === "client.uploading_attachments")?.severity).toBe("blocking");
-  expect(guards.find((g) => g.code === "client.queued_messages")?.severity).toBe("warning");
+  expect(guards.find((g) => g.code === "client.queued_messages")?.severity).toBe("blocking");
+  expect(collectClientHandoffGuards("conv-1", {
+    conversationId: "conv-1", messages: [{ role: "user", queueState: "cancelled" }],
+  })).toEqual([]);
+});
+
+it("updates handoff availability when the captured thread starts or finishes streaming and uploading", async () => {
+  const before = useAppStore.getState();
+  useAppStore.setState({ conversationId: "owner-live", isStreaming: false, attachments: [], messages: [] });
+  try {
+    const { operation } = await start("owner-live", "worktree");
+    await openConfirmation();
+    const moveBtn = screen.getByRole("button", { name: "移动任务" }) as HTMLButtonElement;
+    expect(moveBtn.disabled).toBe(false);
+
+    const uploading = [{ id: "upload", name: "pending.txt", type: "text/plain", size: 1, status: "uploading" as const }];
+    act(() => useAppStore.setState({ isStreaming: true, attachments: uploading }));
+    await waitFor(() => expect(moveBtn.disabled).toBe(true));
+    expect(screen.getByText(/当前会话正在执行回复回合/)).toBeTruthy();
+    expect(screen.getByText(/仍有 1 个粘贴\/上传中的附件未完成/)).toBeTruthy();
+
+    act(() => useAppStore.setState({ isStreaming: false }));
+    await waitFor(() => expect(screen.queryByText(/当前会话正在执行回复回合/)).toBeNull());
+    expect(moveBtn.disabled).toBe(true);
+    act(() => useAppStore.setState({ attachments: [] }));
+    await waitFor(() => expect(moveBtn.disabled).toBe(false));
+
+    const queued = { id: "queued", role: "user" as const, content: "Pending input", timestamp: 1, artifacts: [], queueState: "queued" as const };
+    const cancelled = { ...queued, id: "cancelled", queueState: "cancelled" as const };
+    act(() => useAppStore.setState({ messages: [queued, cancelled] }));
+    await waitFor(() => expect(moveBtn.disabled).toBe(true));
+    expect(screen.getByText(/发送或移除排队消息后再移交/)).toBeTruthy();
+    act(() => useAppStore.setState({ messages: [cancelled] }));
+    await waitFor(() => expect(moveBtn.disabled).toBe(false));
+
+    fireEvent.click(screen.getByRole("button", { name: "本地检出分支，当前：main" }));
+    fireEvent.click(screen.getByRole("option", { name: "release" }));
+    fireEvent.click(moveBtn);
+    await waitFor(() => expect(commands).toHaveLength(2));
+    expect(commands[1]).toMatchObject({ type: "conversation.worktree.handoff.preflight", local_branch: "release" });
+    act(() => useAppStore.setState({ attachments: uploading }));
+    await act(async () => answer(commands[1], { ...preflight, fingerprint: "release-head", local_checkout_branch: "release" }));
+    expect(commands).toHaveLength(2);
+    expect(moveBtn.disabled).toBe(true);
+    act(() => useAppStore.setState({ attachments: [] }));
+    await waitFor(() => expect(moveBtn.disabled).toBe(false));
+    fireEvent.click(moveBtn);
+    await waitFor(() => expect(commands).toHaveLength(3));
+    expect(commands[2]).toMatchObject({ type: "conversation.worktree.handoff.execute", conversation_id: "owner-live", fingerprint: "release-head" });
+    await act(async () => { answer(commands[2], { completed: true }, "moved"); await operation; });
+  } finally {
+    useAppStore.setState({ conversationId: before.conversationId, isStreaming: before.isStreaming, attachments: before.attachments, messages: before.messages });
+  }
 });
 
 it("W11UI-20: renders multi-step execution timeline and supports continuing handoff in background", async () => {
@@ -281,10 +336,8 @@ it("W11UI-20: renders multi-step execution timeline and supports continuing hand
   await openConfirmation();
   expect(screen.getByTestId("thread-handoff-modal")).toBeTruthy();
 
-  // Mode switcher renders reuse and remote options with honest contract guard when selected
-  fireEvent.click(screen.getByRole("radio", { name: /远程 SSH 主机/ }));
-  expect(screen.getByText("已配置的远程 SSH / WSL 主机")).toBeTruthy();
-  fireEvent.click(screen.getByRole("radio", { name: /新建 Worktree/ }));
+  // Current-host worktree handoff does not expose a cross-host target with no execute consumer.
+  expect(screen.queryByRole("radio", { name: /远程 SSH 主机/ })).toBeNull();
 
   fireEvent.click(screen.getByRole("button", { name: "移动任务" }));
   await waitFor(() => expect(commands).toHaveLength(2));
@@ -361,12 +414,13 @@ it("W10FW8-03 + W10FW8-04: blocks reuse-worktree even when managed list is empty
 });
 
 it("W11UI-20: enables reuse-worktree when backend advertises supports_reuse_worktree, refreshes preflight fingerprint with existing_worktree_path, and executes", async () => {
-  vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+  const listManaged = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({
     worktrees: [
       { path: "/repo/.worktrees/wt-a", branch: "codex/wt-a", repo_root: "/repo" },
       { path: "/repo/.worktrees/wt-b", branch: "codex/wt-b", repo_root: "/repo" },
     ],
-  })));
+  }));
+  vi.stubGlobal("fetch", listManaged);
   try {
     const { operation } = await start("owner-reuse", "worktree");
     await act(async () => answer(commands[0], {
@@ -385,6 +439,13 @@ it("W11UI-20: enables reuse-worktree when backend advertises supports_reuse_work
     fireEvent.click(screen.getByRole("radio", { name: /复用已有 Worktree/ }));
     const wtB = await screen.findByRole("option", { name: /codex\/wt-b/ });
     fireEvent.click(wtB);
+    fireEvent.click(screen.getByRole("option", { name: /codex\/wt-a/ }));
+    fireEvent.click(screen.getByRole("option", { name: /codex\/wt-b/ }));
+    fireEvent.click(screen.getByRole("radio", { name: /新建 Worktree/ }));
+    fireEvent.click(screen.getByRole("radio", { name: /复用已有 Worktree/ }));
+    const managedRequests = () => listManaged.mock.calls.filter(([input]) => String(input).includes("/api/settings/worktrees/managed"));
+    await waitFor(() => expect(managedRequests()).toHaveLength(1));
+    expect(managedRequests()[0][1]?.signal).toBeInstanceOf(AbortSignal);
     expect(screen.getByTestId("handoff-reuse-ready-hint")).toBeTruthy();
 
     const moveBtn = screen.getByRole("button", { name: "移动任务" }) as HTMLButtonElement;

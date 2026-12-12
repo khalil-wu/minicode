@@ -1,7 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { AlertTriangle, Check, Copy, GitBranch, LoaderCircle, RefreshCw, X } from "../lib/icons";
-import { desktop, type RemoteDesktopConnection } from "../desktop/runtime";
 import { getAppLocale, LanguageProvider, useI18n } from "../i18n";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import { apiBase, authHeaders, fetchWithTimeout } from "../protocol/api";
@@ -11,6 +10,7 @@ import {
   collectClientHandoffGuards,
   createInitialHandoffSteps,
   setBackgroundHandoffTask,
+  useClientHandoffGuards,
   validateHandoffBranchName,
   type ClientHandoffGuard,
   type HandoffStepState,
@@ -113,8 +113,7 @@ function ThreadHandoffModalView({
   const [customBranch, setCustomBranch] = useState(initialPreflight.destination?.branch ?? "");
   const [managedWorktrees, setManagedWorktrees] = useState<ManagedWorktreeSummary[]>([]);
   const [selectedWorktreePath, setSelectedWorktreePath] = useState("");
-  const [remoteConnections, setRemoteConnections] = useState<RemoteDesktopConnection[]>([]);
-  const [selectedRemoteId, setSelectedRemoteId] = useState("");
+  const managedWorktreesCacheRef = useRef<ManagedWorktreeSummary[] | null>(null);
 
   const [phase, setPhase] = useState<"configure" | "executing" | "failed" | "done">("configure");
   const [steps, setSteps] = useState<HandoffStepState[]>([]);
@@ -123,44 +122,28 @@ function ThreadHandoffModalView({
   const [copiedError, setCopiedError] = useState(false);
   const lastFailureOutcomeRef = useRef<HandoffModalExecutionOutcome | null>(null);
 
-  const clientGuards: ClientHandoffGuard[] = useMemo(
-    () => collectClientHandoffGuards(conversationId),
-    [conversationId],
-  );
+  const clientGuards: ClientHandoffGuard[] = useClientHandoffGuards(conversationId);
 
-  // Load managed worktrees and remote SSH connections lazily only when those modes are chosen.
+  // Codex BWia.M caches list-worktrees independently of the selected destination.
   useEffect(() => {
     if (targetMode !== "reuse-worktree") return;
+    if (managedWorktreesCacheRef.current) return;
     let active = true;
-    void fetchWithTimeout(new URL("/api/settings/worktrees/managed", apiBase()), { headers: authHeaders() })
+    const controller = new AbortController();
+    void fetchWithTimeout(new URL("/api/settings/worktrees/managed", apiBase()), { headers: authHeaders(), signal: controller.signal })
       .then((res) => (res.ok ? res.json() : null))
       .then((payload) => {
         if (!active || !payload || typeof payload !== "object") return;
         const list = Array.isArray((payload as { worktrees?: unknown }).worktrees)
           ? ((payload as { worktrees: ManagedWorktreeSummary[] }).worktrees)
           : [];
+        managedWorktreesCacheRef.current = list;
         setManagedWorktrees(list);
-        if (!selectedWorktreePath && list[0]?.path) setSelectedWorktreePath(list[0].path);
+        setSelectedWorktreePath((current) => list.some((item) => item.path === current) ? current : list[0]?.path ?? "");
       })
       .catch(() => {});
-    return () => { active = false; };
-  }, [targetMode, selectedWorktreePath]);
-
-  useEffect(() => {
-    if (targetMode !== "remote-worktree") return;
-    const listFn = desktop()?.connections?.list;
-    if (typeof listFn !== "function") return;
-    let active = true;
-    void listFn()
-      .then((items) => {
-        if (!active) return;
-        const sshItems = (items ?? []).filter((item) => item.kind === "ssh" || item.kind === "wsl");
-        setRemoteConnections(sshItems);
-        if (!selectedRemoteId && sshItems[0]?.id) setSelectedRemoteId(sshItems[0].id);
-      })
-      .catch(() => {});
-    return () => { active = false; };
-  }, [targetMode, selectedRemoteId]);
+    return () => { active = false; controller.abort(); };
+  }, [targetMode]);
 
   const checks = Array.isArray(preflight.checks) ? preflight.checks : [];
   const blockingChecks = checks.filter((check) => check.severity === "blocking");
@@ -264,14 +247,6 @@ function ThreadHandoffModalView({
 
   const handleConfirmMove = async () => {
     if (phase === "executing" || preflightBusy) return;
-    if (targetMode === "remote-worktree") {
-      const conn = remoteConnections.find((item) => item.id === selectedRemoteId);
-      const msg = isEn
-        ? `Cross-host SSH worktree handoff${conn ? ` (${conn.displayName})` : ""} requires opening the target host window. Connect to the remote host first or continue locally.`
-        : `跨主机 SSH 远程 Worktree 移交${conn ? `（${conn.displayName}）` : ""}暂需后端跨主机协议支持，可先打开目标远程主机窗口或留在当前主机移交。`;
-      setExecutionError(msg);
-      return;
-    }
     if (targetMode === "reuse-worktree") {
       if (managedWorktrees.length === 0 || !selectedWorktreePath) {
         setExecutionError(
@@ -362,6 +337,12 @@ function ThreadHandoffModalView({
         return;
       }
       activePreflight = refreshed.data;
+    }
+
+    const currentClientGuards = collectClientHandoffGuards(conversationId).filter((guard) => guard.severity === "blocking");
+    if (currentClientGuards.length > 0) {
+      setExecutionError(currentClientGuards.map((guard) => guard.message).join("\n"));
+      return;
     }
 
     const includeStash = activePreflight.dirty_action === "stash";
@@ -500,9 +481,7 @@ function ThreadHandoffModalView({
     onClose({ ok: false, cancelled: true });
   };
 
-  const isUnsupportedTargetMode =
-    targetMode === "remote-worktree"
-    || (targetMode === "reuse-worktree" && (!supportsReuseWorktree || !selectedWorktreePath));
+  const isUnsupportedTargetMode = targetMode === "reuse-worktree" && (!supportsReuseWorktree || !selectedWorktreePath);
   const needsReusePreflightRefresh =
     (targetMode === "reuse-worktree"
       && supportsReuseWorktree
@@ -586,17 +565,6 @@ function ThreadHandoffModalView({
                 >
                   <strong>{isEn ? "Reuse worktree" : "复用已有 Worktree"}</strong>
                   <span>{isEn ? "Attach managed checkout" : "选择托管工作树"}</span>
-                </button>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={targetMode === "remote-worktree"}
-                  className="mc-handoff-mode-btn"
-                  data-active={targetMode === "remote-worktree" ? "true" : "false"}
-                  onClick={() => { setTargetMode("remote-worktree"); setExecutionError(""); }}
-                >
-                  <strong>{isEn ? "Remote SSH" : "远程 SSH 主机"}</strong>
-                  <span>{isEn ? "Cross-host handoff" : "跨主机远程移交"}</span>
                 </button>
               </div>
             )}
@@ -690,33 +658,6 @@ function ThreadHandoffModalView({
                 </div>
               )}
 
-              {targetMode === "remote-worktree" && (
-                <div className="mc-handoff-field">
-                  <label>{isEn ? "Configured remote SSH / WSL hosts" : "已配置的远程 SSH / WSL 主机"}</label>
-                  {remoteConnections.length === 0 ? (
-                    <p className="mc-handoff-subtitle">
-                      {isEn ? "No remote SSH or WSL hosts configured yet." : "尚未配置远程 SSH 或 WSL 主机连接。"}
-                    </p>
-                  ) : (
-                    <div className="mc-handoff-list" role="listbox" aria-label={isEn ? "Remote hosts" : "远程主机"}>
-                      {remoteConnections.map((conn) => (
-                        <button
-                          key={conn.id}
-                          type="button"
-                          role="option"
-                          aria-selected={selectedRemoteId === conn.id}
-                          className="mc-handoff-list-item"
-                          data-active={selectedRemoteId === conn.id ? "true" : "false"}
-                          onClick={() => setSelectedRemoteId(conn.id)}
-                        >
-                          <span>{conn.displayName} ({conn.kind.toUpperCase()})</span>
-                          <span>{conn.status || "disconnected"}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
             </div>
           </>
         )}

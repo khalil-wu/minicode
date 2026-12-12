@@ -13,12 +13,39 @@ export interface HandoffStoreSnapshot {
 }
 
 let storeSnapshotGetter: (() => HandoffStoreSnapshot | null) | null = null;
+let unsubscribeStore: (() => void) | null = null;
+const storeListeners = new Set<() => void>();
 
-export function registerHandoffStoreSnapshotGetter(getter: (() => HandoffStoreSnapshot | null) | null): void {
-  storeSnapshotGetter = getter;
+function notifyStoreListeners(): void {
+  for (const listener of storeListeners) listener();
 }
 
-export type HandoffTargetMode = "local" | "new-worktree" | "reuse-worktree" | "remote-worktree";
+export function registerHandoffStoreSnapshotGetter(
+  getter: (() => HandoffStoreSnapshot | null) | null,
+  subscribe?: (listener: () => void) => () => void,
+): void {
+  unsubscribeStore?.();
+  storeSnapshotGetter = getter;
+  unsubscribeStore = getter && subscribe ? subscribe(notifyStoreListeners) : null;
+  notifyStoreListeners();
+}
+
+function subscribeStore(listener: () => void): () => void {
+  storeListeners.add(listener);
+  return () => { storeListeners.delete(listener); };
+}
+
+function getStoreSnapshot(): HandoffStoreSnapshot | null {
+  return storeSnapshotGetter?.() ?? null;
+}
+
+export function useClientHandoffGuards(conversationId: string): ClientHandoffGuard[] {
+  // Codex BWia.ed reads subscribed conversation state for its running-turn guard.
+  const snapshot = useSyncExternalStore(subscribeStore, getStoreSnapshot, getStoreSnapshot);
+  return collectClientHandoffGuards(conversationId, snapshot);
+}
+
+export type HandoffTargetMode = "local" | "new-worktree" | "reuse-worktree";
 
 export type HandoffStepId = "preflight" | "stash" | "prepare" | "checkout" | "bind";
 export type HandoffStepStatus = "pending" | "active" | "done" | "skipped" | "error" | "rolled_back";
@@ -163,14 +190,15 @@ export function collectClientHandoffGuards(
   const messages = state.getVisibleMessages
     ? state.getVisibleMessages(conversationId)
     : (isActive ? (state.messages ?? []) : (state.conversationMessages?.[conversationId] ?? []));
-  const queuedCount = messages.filter((item) => item.role === "user" && Boolean(item.queueState)).length;
+  const queuedCount = messages.filter((item) => item.role === "user" && item.queueState === "queued").length;
   if (queuedCount > 0) {
     guards.push({
       code: "client.queued_messages",
-      severity: "warning",
+      severity: "blocking",
+      // Codex fw1C.O/usht.g6 blocks queued follow-ups before handing off.
       message: isEn
-        ? `${queuedCount} queued message(s) are pending in this thread. They will remain queued until the workspace handoff finishes.`
-        : `当前会话有 ${queuedCount} 条排队待发消息，将在工作区移交完成后继续处理。`,
+        ? "Send or remove queued messages before handing off this chat"
+        : "发送或移除排队消息后再移交此会话。",
     });
   }
 
