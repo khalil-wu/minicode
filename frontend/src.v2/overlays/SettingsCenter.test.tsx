@@ -959,7 +959,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     render(<SettingsCenter />);
 
     fireEvent.click(screen.getByRole("button", { name: /^发送消息，当前：/ }));
-    fireEvent.click(screen.getByRole("option", { name: "始终按 Ctrl + Enter" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "始终按 Ctrl + Enter" }));
     fireEvent.click(screen.getByRole("radio", { name: "引导" }));
 
     expect(useAppStore.getState().sendShortcut).toBe("mod-enter");

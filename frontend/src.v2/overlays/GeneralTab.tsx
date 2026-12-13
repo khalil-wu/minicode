@@ -134,7 +134,10 @@ export const GeneralTab = ({
         <PlainTextComposerPreference />
         {isDesktop() && <ComposerContextUsagePreference />}
         <SettingsRow title={formatMessage({ id: "settings.keyboardShortcuts.send.enterBehavior" })} description={sendDescription}>
-          <SelectMenu ariaLabel={formatMessage({ id: "settings.keyboardShortcuts.send.enterBehavior" })} className="settings-select settings-select-regular" align="end" value={sendDisabled ? "off" : sendShortcut}
+          {/* Codex 26.1209 law0: MrQ5.Item commands inside w-55, plus two 6px menu gutters. */}
+          <SelectMenu ariaLabel={formatMessage({ id: "settings.keyboardShortcuts.send.enterBehavior" })} className="settings-select settings-select-regular"
+            itemRole="menuitem" align="end" menuWidth={232} sideOffset={5} popoverClassName="settings-send-shortcut-menu"
+            value={sendDisabled ? "off" : sendShortcut}
             selectedLabel={sendDisabled ? formatMessage({ id: "settings.keyboardShortcuts.send.disabled" }) : undefined}
             disabled={composerPreferencesDisabled || savingSendShortcut || pendingKeys?.has("sendShortcut")} onValueChange={value => void selectSendShortcut(value)}>
             {SEND_SHORTCUT_CHOICES.map(choice => <option key={choice.id} value={choice.id}>{formatMessage({ id: choice.messageId }, { modifierSymbol })}</option>)}

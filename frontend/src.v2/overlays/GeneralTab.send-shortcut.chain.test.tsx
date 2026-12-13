@@ -76,7 +76,7 @@ const renderChain = (props: Parameters<typeof Harness>[0] = {}) =>
 const sendTrigger = () => screen.getByRole("button", { name: /^Send message, current:/ });
 const selectPreset = (label: string) => {
   fireEvent.click(sendTrigger());
-  fireEvent.click(screen.getByRole("option", { name: label }));
+  fireEvent.click(screen.getByRole("menuitem", { name: label }));
 };
 const enter = (input: HTMLElement, modifiers: Record<string, unknown> = {}) =>
   fireEvent.keyDown(input, { key: "Enter", code: "Enter", keyCode: 13, ...modifiers });
@@ -95,6 +95,44 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); delete window.__MINICODE_RUNTIME__; vi.restoreAllMocks(); localStorage.clear(); });
 
+it("opens the Send command menu with pointer or keyboard, retains focus on Tab and cancels without writing", async () => {
+  const native = bindDesktop();
+  renderChain();
+  const trigger = await screen.findByRole("button", { name: "Send message, current: Enter" });
+  expect(trigger.getAttribute("aria-haspopup")).toBe("menu");
+  fireEvent.click(trigger);
+  const menu = screen.getByRole("menu", { name: "Send message" });
+  await waitFor(() => expect(document.activeElement).toBe(menu));
+  expect(menu.style.width).toBe("232px");
+  const items = within(menu).getAllByRole("menuitem");
+  expect(items.map(item => item.querySelector(".mc-select-check")?.getAttribute("data-visible"))).toEqual(["true", "false", "false"]);
+  expect(items.every(item => !item.hasAttribute("aria-selected") && !item.hasAttribute("aria-checked"))).toBe(true);
+  fireEvent.mouseMove(items[1]);
+  expect(document.activeElement).toBe(items[1]);
+  fireEvent.keyDown(items[1], { key: "Escape" });
+  expect(document.activeElement).toBe(trigger);
+  fireEvent.keyDown(trigger, { key: "ArrowUp" });
+  expect(screen.queryByRole("menu", { name: "Send message" })).toBeNull();
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  const reopened = screen.getAllByRole("menuitem");
+  await waitFor(() => expect(document.activeElement).toBe(reopened[0]));
+  fireEvent.keyDown(reopened[0], { key: "ArrowDown" });
+  expect(document.activeElement).toBe(reopened[1]);
+  expect(fireEvent.keyDown(reopened[1], { key: "Tab" })).toBe(false);
+  expect(document.activeElement).toBe(reopened[1]);
+  fireEvent.keyDown(reopened[1], { key: "End" });
+  fireEvent.keyDown(reopened[2], { key: "ArrowDown" });
+  expect(document.activeElement).toBe(reopened[2]);
+  fireEvent.keyDown(reopened[2], { key: "Home" });
+  fireEvent.keyDown(reopened[0], { key: "ArrowUp" });
+  expect(document.activeElement).toBe(reopened[0]);
+  fireEvent.keyDown(reopened[0], { key: "Escape" });
+  expect(screen.queryByRole("menu", { name: "Send message" })).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+  expect(native.set).not.toHaveBeenCalled();
+  expect(useAppStore.getState().draft).toBe(draft);
+});
+
 it("resets an explicitly disabled Send on the same preset through the saved keymap owner without writing the preset or replacing the draft", async () => {
   const native = bindDesktop();
   useAppStore.getState().updateShortcutBinding("commandPalette", { type: "set", accelerator: "Mod+Alt+Q" });
@@ -103,8 +141,8 @@ it("resets an explicitly disabled Send on the same preset through the saved keym
   await screen.findByRole("button", { name: "Send message, current: Off" });
   expect(screen.getByText(/Enter shortcuts are off in MiniCode and dot chats/)).toBeTruthy();
   fireEvent.click(sendTrigger());
-  expect(screen.getAllByRole("option").every(option => option.getAttribute("aria-selected") !== "true")).toBe(true);
-  fireEvent.click(screen.getByRole("option", { name: "Enter" }));
+  expect(screen.getAllByRole("menuitem").every(item => !item.querySelector('[data-visible="true"]'))).toBe(true);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Enter" }));
   await waitFor(() => expect(sendTrigger().textContent).toBe("Enter"));
   expect(native.set).not.toHaveBeenCalled();
   expect(useAppStore.getState().shortcutKeymap).toEqual([{ command: "commandPalette", key: "Mod+Alt+Q" }]);
@@ -127,7 +165,7 @@ it("waits for the real preset write before resetting disabled Send and prevents 
   expect(native.set).toHaveBeenCalledExactlyOnceWith({ sendShortcut: "mod-enter" });
   expect(sendTrigger()).toHaveProperty("disabled", true);
   fireEvent.click(sendTrigger());
-  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(screen.queryByRole("menu", { name: "Send message" })).toBeNull();
   expect(useAppStore.getState().shortcutKeymap).toEqual([{ command: "composerSubmit", key: null, explicit: true }]);
   await act(async () => resolve({ ...native.initial, sendShortcut: "mod-enter" }));
   expect(order).toEqual(["preset", "bindings"]);

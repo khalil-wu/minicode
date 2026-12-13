@@ -20,6 +20,8 @@ type SelectOption = {
 
 type SelectMenuProps = ({
   multiple?: false;
+  /** Plain menu commands can display the current value with a checkmark. */
+  itemRole?: "option" | "menuitem";
   value: string;
   onValueChange: (value: string) => void;
 } | {
@@ -158,7 +160,9 @@ export const SelectMenu = (props: SelectMenuProps) => {
   const settingsSelect = className.split(/\s+/).includes("settings-select");
   const selected = typeof value === "string" ? options.find((option) => option.value === value) : undefined;
   const selectedText = selectedLabel ?? selected?.label;
-  const optionSelector = multiple ? '[role^="menuitem"]' : '[role="option"]';
+  const commandMenu = !props.multiple && !search && props.itemRole === "menuitem";
+  const popupRole = search ? "dialog" : multiple || commandMenu ? "menu" : "listbox";
+  const optionSelector = multiple || commandMenu ? '[role^="menuitem"]' : '[role="option"]';
   const actionOption = search && options.find(option => option.value === search.actionValue);
   const menuOptions = search ? options.filter(option => option.value !== search.actionValue && search.matches(option.value, searchQuery)) : options;
   const enabledOptions = menuOptions.filter((option) => !option.disabled);
@@ -218,10 +222,14 @@ export const SelectMenu = (props: SelectMenuProps) => {
       const minWidth = Math.min(menuWidth ?? 0, window.innerWidth - 16);
       const width = Math.min(Math.max(menu.offsetWidth, minWidth), window.innerWidth - 16);
       const left = align === "end" ? rect.right - width : rect.left;
-      const heightInView = Math.min(menu.scrollHeight, maxHeight);
+      // Codex MrQ5 uses the floating box (including subpixels), not rounded scrollHeight.
+      const heightInView = Math.min(commandMenu ? menu.getBoundingClientRect().height : menu.scrollHeight, maxHeight);
       const top = useAbove ? rect.top - sideOffset - heightInView : rect.bottom + sideOffset;
-      setPosition({ left: Math.max(8, Math.min(left, window.innerWidth - width - 8)),
-        top: settingsSelect ? Math.max(8, Math.min(top, window.innerHeight - heightInView - 8)) : top,
+      // Match the desktop floating UI renderer (563538) at fractional device scales.
+      const dpr = window.devicePixelRatio || 1;
+      const snap = (value: number) => commandMenu ? Math.round(value * dpr) / dpr : value;
+      setPosition({ left: snap(Math.max(8, Math.min(left, window.innerWidth - width - 8))),
+        top: snap(settingsSelect ? Math.max(8, Math.min(top, window.innerHeight - heightInView - 8)) : top),
         width: minWidth, maxHeight, above: useAbove });
     };
     place();
@@ -239,7 +247,7 @@ export const SelectMenu = (props: SelectMenuProps) => {
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", followScroll, true);
     };
-  }, [open, menuMaxHeight, menuWidth, requestedSideOffset, options, align, settingsSelect]);
+  }, [open, menuMaxHeight, menuWidth, requestedSideOffset, options, align, settingsSelect, commandMenu]);
 
   useEffect(() => {
     if (!open) return;
@@ -253,7 +261,7 @@ export const SelectMenu = (props: SelectMenuProps) => {
       else (selectedOption ?? first)?.focus();
     });
     return () => { active = false; };
-  }, [open, settingsSelect, search, multiple]);
+  }, [open, settingsSelect, search, multiple, optionSelector]);
   useEffect(() => {
     if (!open) return;
     let active = true;
@@ -292,7 +300,7 @@ export const SelectMenu = (props: SelectMenuProps) => {
 
   const handleTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (open && event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeMenu(); return; }
-    if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Enter" || event.key === " ") {
+    if (event.key === "ArrowDown" || (!commandMenu && event.key === "ArrowUp") || event.key === "Enter" || event.key === " ") {
       event.preventDefault();
       event.stopPropagation();
       openMenu(true);
@@ -372,13 +380,13 @@ export const SelectMenu = (props: SelectMenuProps) => {
       <button
         id={search ? optionId(option) : undefined}
         type="button"
-        role={multiple ? actionItem ? "menuitem" : "menuitemcheckbox" : "option"}
+        role={multiple && !actionItem ? "menuitemcheckbox" : multiple || commandMenu ? "menuitem" : "option"}
         tabIndex={action ? 0 : -1}
-        aria-selected={multiple ? undefined : search ? highlighted : active}
+        aria-selected={multiple || commandMenu ? undefined : search ? highlighted : active}
         aria-checked={multiple && !actionItem ? active : undefined}
         data-search-active={search && highlighted ? "true" : undefined}
         data-value={option.value}
-        title={option.title ?? option.label}
+        title={option.title ?? (commandMenu ? undefined : option.label)}
         className="mc-select-option"
         disabled={option.disabled}
         onPointerMove={search && !option.disabled ? () => setActiveSearchValue(option.value) : undefined}
@@ -386,7 +394,7 @@ export const SelectMenu = (props: SelectMenuProps) => {
         onClick={() => selectValue(option.value)}
         onKeyDown={event => handleOptionKeyDown(event, option)}
       >
-        <span className="mc-select-check" data-visible={active ? "true" : "false"}>{settingsSelect ? <MenuControlSourceIcon icon="check" /> : <Check size={14} />}</span>
+        <span className="mc-select-check" data-visible={active ? "true" : "false"}>{settingsSelect ? <MenuControlSourceIcon icon={commandMenu ? "menuCheck" : "check"} /> : <Check size={14} />}</span>
         <span className="mc-select-option-content">
           {renderOptionIcon && <span className="mc-select-option-icon" aria-hidden="true">{renderOptionIcon(option.value)}</span>}
           {optionDescriptions?.[option.value] ? <span className="mc-select-option-copy">
@@ -435,9 +443,9 @@ export const SelectMenu = (props: SelectMenuProps) => {
         aria-describedby={ariaDescribedBy}
         aria-busy={loading || undefined}
         aria-expanded={open}
-        aria-haspopup={search ? "dialog" : multiple ? "menu" : "listbox"}
+        aria-haspopup={popupRole}
         aria-controls={open ? menuId : undefined}
-        title={title || (selectedDescription ? `${selectedText} (${selectedDescription})` : selectedText) || ariaLabel}
+        title={title || (commandMenu ? undefined : (selectedDescription ? `${selectedText} (${selectedDescription})` : selectedText) || ariaLabel)}
         disabled={effectiveDisabled}
         onPointerDown={event => {
           if (!settingsSelect || event.button !== 0 || event.ctrlKey) return;
@@ -459,7 +467,8 @@ export const SelectMenu = (props: SelectMenuProps) => {
         <div
           ref={menuRef}
           id={menuId}
-          role={search ? "dialog" : multiple ? "menu" : "listbox"}
+          role={popupRole}
+          aria-orientation={commandMenu ? "vertical" : undefined}
           tabIndex={-1}
           aria-label={ariaLabel}
           onKeyDown={event => { if (event.target === event.currentTarget) handleOptionKeyDown(event, activeSearchOption); }}

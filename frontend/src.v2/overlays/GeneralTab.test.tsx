@@ -113,7 +113,7 @@ it("writes full-view and Toys preferences without changing Popout preferences or
 it("writes composer behaviors through the desktop owner without changing the local draft before confirmation", () => {
   render(<GeneralTab />);
   fireEvent.click(screen.getByRole("button", { name: /^发送消息，当前：/ }));
-  fireEvent.click(screen.getByRole("option", { name: "始终按 Ctrl + Enter" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "始终按 Ctrl + Enter" }));
   expect(fixture.update).toHaveBeenLastCalledWith({ sendShortcut: "mod-enter" }, { silent: true, rethrow: true });
   fireEvent.click(screen.getByRole("radio", { name: "引导" }));
   expect(fixture.update).toHaveBeenLastCalledWith({ followUpBehavior: "steer" });

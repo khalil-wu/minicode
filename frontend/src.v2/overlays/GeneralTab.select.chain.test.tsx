@@ -60,11 +60,12 @@ it.each(["发送消息", "默认文件打开位置", "集成终端 Shell", "应�
     const name = new RegExp(`^${label}，当前：`);
     const initialLabel = screen.getByRole("button", { name }).textContent;
     fireEvent.click(screen.getByRole("button", { name }));
-    expect(screen.getByRole("listbox", { name: label })).toBeTruthy();
+    const role = label === "发送消息" ? "menu" : "listbox";
+    expect(screen.getByRole(role, { name: label })).toBeTruthy();
     view.rerender(<GeneralTab active={false} />);
-    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole(role)).toBeNull();
     view.rerender(<GeneralTab active />);
-    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole(role)).toBeNull();
     expect(screen.getByRole("button", { name }).textContent).toBe(initialLabel);
     expect(screen.getByRole("button", { name })).toHaveProperty("disabled", false);
     expect(native.update).not.toHaveBeenCalled();
@@ -189,7 +190,7 @@ it("changes the actual composer choices and keeps unrelated stored media prefere
   useAppStore.setState({ remoteImagePolicy: "block", allowedRemoteImageDomains: ["images.example.com"] });
   render(<GeneralTab />);
   fireEvent.click(screen.getByRole("button", { name: "发送消息，当前：按 Enter 键" }));
-  fireEvent.click(screen.getByRole("option", { name: "始终按 Ctrl + Enter" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "始终按 Ctrl + Enter" }));
   expect(native.update).toHaveBeenLastCalledWith({ sendShortcut: "mod-enter" }, { silent: true, rethrow: true });
   fireEvent.click(screen.getByRole("radio", { name: "引导" }));
   expect(native.update).toHaveBeenLastCalledWith({ followUpBehavior: "steer" });
@@ -277,10 +278,10 @@ it("the global plugins switch uses the true feature mutation and preserves per-c
 it("selects Source's multiline Enter mode and displays the committed preference without changing the current draft", () => {
   const view = render(<GeneralTab />);
   fireEvent.click(screen.getByRole("button", { name: "发送消息，当前：按 Enter 键" }));
-  expect(screen.getAllByRole("option").map(option => option.textContent)).toEqual([
+  expect(screen.getAllByRole("menuitem").map(option => option.textContent)).toEqual([
     "按 Enter 键", "按 Ctrl + Enter 换行", "始终按 Ctrl + Enter",
   ]);
-  fireEvent.click(screen.getByRole("option", { name: "按 Ctrl + Enter 换行" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "按 Ctrl + Enter 换行" }));
   expect(native.update).toHaveBeenLastCalledWith({ sendShortcut: "cmdIfMultiline" }, { silent: true, rethrow: true });
   native.preferences = { ...native.preferences!, sendShortcut: "cmdIfMultiline" };
   view.rerender(<GeneralTab />);

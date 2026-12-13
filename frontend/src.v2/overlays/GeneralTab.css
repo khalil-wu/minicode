@@ -9,13 +9,41 @@
   border-radius: 16px;
 }
 
+.settings-general-groups,
+.settings-send-shortcut-menu {
+  --general-select-hover: light-dark(color-mix(in oklab, var(--codex-base-ink) 5%, transparent), color-mix(in oklab, var(--codex-base-ink) 8%, transparent));
+}
+
+/* Codex 26.1209 QyE3.vg uses the shared toolbar metrics (px-3, text-sm, leading-[18px]). */
 .settings-general-groups .settings-select .mc-select-trigger {
-  height: 28px;
-  min-height: 28px;
-  padding: 0 8px;
-  font-size: var(--text-xs);
-  line-height: 16px;
   font-weight: var(--font-ui-weight);
+  background: light-dark(color-mix(in oklab, var(--codex-base-ink) 2%, transparent), color-mix(in oklab, var(--codex-base-ink) 3%, transparent));
+}
+
+.settings-general-groups .settings-select .mc-select-trigger > svg {
+  color: color-mix(in oklab, var(--codex-base-ink) 50%, transparent);
+}
+
+.settings-general-groups .settings-select .mc-select-trigger:hover:not(:disabled),
+.settings-general-groups .settings-select[data-open="true"] .mc-select-trigger {
+  background: var(--general-select-hover);
+}
+
+#root .settings-general-groups .settings-select .mc-select-trigger:focus-visible {
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--codex-ring-secondary);
+}
+
+/* MrQ5.Content uses m-px at the end edge and a 5px visible gap (Lhpx.ot). */
+.mc-select-popover.settings-send-shortcut-menu[data-settings-select="true"] {
+  --codex-background-secondary-soft-alpha: var(--general-select-hover);
+  --menu-surface: var(--codex-base-surface);
+  --settings-menu-ring: 0 0 0 .5px color-mix(in oklab, var(--codex-base-ink) 8%, transparent);
+  --settings-menu-shadow: var(--settings-menu-ring), var(--settings-menu-ring), 0 8px 16px -4px rgb(0 0 0 / 12%);
+  margin-inline-start: -1px;
+  padding: 6px;
+  outline: none;
 }
 
 .settings-general-groups .settings-row-control [role="alert"] {
