@@ -6,9 +6,11 @@ const os = require("node:os");
 const path = require("node:path");
 
 if (process.env.MINICODE_MULTIWINDOW_TEST_CHILD === "1") {
-  const { app, Menu, screen, webContents, dialog, shell } = require("electron");
+  const { app, Menu, screen, webContents, WebContentsView, dialog, shell } = require("electron");
   const http = require("node:http"), vm = require("node:vm");
   const manager = require("./window-manager"), browser = require("./embedded-browser-manager");
+  const { createVSCodeWorkbenchHost } = require("./vscode-workbench-host");
+  const { resolveVSCodeWorkbenchRuntime } = require("./vscode-workbench-runtime");
   const bridge = require("./embedded-browser-bridge"), terminal = require("./pty-manager"), ipc = require("./ipc-handlers");
   const desktopPreferences = require("./preferences");
   const { captureBridgeCommand } = require("./tests/browser-use-fixtures");
@@ -33,6 +35,14 @@ if (process.env.MINICODE_MULTIWINDOW_TEST_CHILD === "1") {
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
     const origin = `http://127.0.0.1:${server.address().port}`;
     const runtime = { apiBaseUrl: origin, wsBaseUrl: origin.replace("http:", "ws:"), runtimeToken: "oracle-runtime-token", revision: 1 };
+    // Match main.js's real host factory and runtime resolver, but leave the
+    // Code workbench unstarted: this Browser/PTY harness creates no Code view.
+    // The empty owner is important because sendWorkbenchMenuEvent consults the
+    // host on every menu event before routing to the owning main renderer.
+    const vscodeWorkbenchHost = createVSCodeWorkbenchHost({ WebContentsView,
+      getRuntime: () => resolveVSCodeWorkbenchRuntime({ appRoot: path.resolve(__dirname, ".."), packaged: app.isPackaged }),
+      getStateRoot: () => app.getPath("userData"),
+    });
     manager.init({ frontendDevUrl: origin, preloadFile: path.join(__dirname, "preload.js"),
       onMainWindowCreated(window, record) {
         const area = screen.getPrimaryDisplay().workArea;
@@ -40,6 +50,7 @@ if (process.env.MINICODE_MULTIWINDOW_TEST_CHILD === "1") {
         if (record.windowOwnerId === "secondary-1") window.webContents.once("did-finish-load", () => resolveSecond(window));
       },
       onMainWindowClosed(_window, record) {
+        void vscodeWorkbenchHost.dispose(_window);
         bridge.releaseWindow(record.windowInstanceId);
         browser.releaseWindow(record.windowInstanceId);
         closes.set(record.windowInstanceId, terminal.releaseWindow(record.windowInstanceId));
@@ -61,7 +72,7 @@ if (process.env.MINICODE_MULTIWINDOW_TEST_CHILD === "1") {
       const menuModule = { exports: {} };
       vm.runInNewContext(`${sendMenuSource}\n${menuSource}\nmodule.exports = { buildApplicationMenu, setApplicationMenuState, executeApplicationMenuAction };`, {
         module: menuModule, app, desktopPreferences, Menu, windowManager: manager, process, dialog, shell, webContents,
-        embeddedBrowserManager: browser, updater: require("./updater"), dictationHotkeys,
+        embeddedBrowserManager: browser, vscodeWorkbenchHost, updater: require("./updater"), dictationHotkeys,
         appendDesktopLog: message => process.stdout.write(message + "\n"),
       });
       const menu = menuModule.exports;
