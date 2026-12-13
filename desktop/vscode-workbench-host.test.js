@@ -1639,6 +1639,31 @@ test("resizing and restoring a mode menu preserve the chat input owner until the
   assert.equal(view.focusCalls, 2);
 });
 
+test("chat focus moves keyboard input from the visible source view to its active parent only", async t => {
+  const f = await setup(t);
+  await f.show();
+  const source = f.host.getActiveWebContents(f.owner);
+  let frontmost = true, sourceFocused = true, transfers = 0;
+  f.owner.isFocused = () => frontmost;
+  source.isFocused = () => sourceFocused;
+  f.owner.webContents.focus = () => { transfers++; sourceFocused = false; };
+  f.host.setInputSurface(f.owner, "chat");
+  assert.equal(transfers, 1);
+  assert.equal(f.host.getInputSurface(f.owner), "chat");
+  f.host.setInputSurface(f.owner, "chat");
+  assert.equal(transfers, 1, "subsequent pointer and focus events must not refocus the renderer");
+  sourceFocused = true;
+  source.emit("focus");
+  assert.equal(f.host.getInputSurface(f.owner), "workbench");
+  frontmost = false;
+  f.host.setInputSurface(f.owner, "chat");
+  assert.equal(transfers, 1, "a background window cannot take focus");
+  frontmost = true;
+  f.host.hide(f.owner);
+  f.host.setInputSurface(f.owner, "chat");
+  assert.equal(transfers, 1, "a hidden source view cannot trigger a transfer");
+});
+
 test("a chat focus recorded during source startup is retained when the prepared workbench becomes visible", async t => {
   const f = await setup(t);
   f.host.setInputSurface(f.owner, "chat");

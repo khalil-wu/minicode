@@ -23,7 +23,7 @@ vi.mock("./NativeVSCodeWorkbenchSash", () => ({ NativeVSCodeWorkbenchSash: () =>
 vi.mock("../chat/ChatPane", () => ({ ChatPane: ({ active }: { active: boolean }) => {
   const draft = useAppStore(state => state.draft);
   const sourceStyle = useCodeSourceThemeStyle();
-  return <textarea aria-label="Same MiniCode conversation" data-chat-active={String(active)} data-source-text={sourceStyle?.["--text-primary"]}
+  return <textarea data-composer-input aria-label="Same MiniCode conversation" data-chat-active={String(active)} data-source-text={sourceStyle?.["--text-primary"]}
     value={draft} onChange={event => useAppStore.getState().setDraft(event.target.value)} />;
 } }));
 vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({ preferences: { showBottomPanel: true }, error: "", update: vi.fn() }) }));
@@ -144,15 +144,31 @@ describe("production Code entry", () => {
     act(() => sourceCallbacks.current.onChromeChange?.({ height: 35, titleBackground: "#f8f8fc", panelBackground: "#fff", foreground: "#222", border: "#ddd" }));
     expect(container.querySelector('[data-source-chrome="integrated"]')).toBeTruthy();
     expect(screen.queryByRole("banner")).toBeNull();
+    expect(screen.queryByRole("button", { name: "切换工作模式" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "关闭右侧栏" })).toBeNull();
+    expect(chatInputOwner).not.toHaveBeenCalled();
     act(() => sourceCallbacks.current.onShellAction?.({ kind: "toggle-chat" }));
     expect(screen.queryByRole("textbox", { name: "Same MiniCode conversation" })).toBeNull();
     expect(document.querySelector("#workbench-main-chat textarea")).toBe(input);
     expect(useAppStore.getState().draft).toBe("source titlebar chat draft");
     act(() => sourceCallbacks.current.onShellAction?.({ kind: "toggle-chat" }));
     expect(screen.getByRole("textbox", { name: "Same MiniCode conversation" })).toBe(input);
+    expect(document.activeElement).toBe(input);
+    expect(chatInputOwner).toHaveBeenCalledWith("chat");
     act(() => sourceCallbacks.current.onShellAction?.({ kind: "mode", mode: "cowork" }));
     expect(useAppStore.getState().appMode).toBe("cowork");
     expect(useAppStore.getState().draft).toBe("source titlebar chat draft");
+  });
+
+  it("does not take focus from the workbench on startup or when an application overlay closes", () => {
+    render(<WorkbenchShell />);
+    const input = screen.getByRole("textbox", { name: "Same MiniCode conversation" });
+    act(() => sourceCallbacks.current.onChromeChange?.({ height: 35, titleBackground: "#fff", panelBackground: "#fff", foreground: "#222", border: "" }));
+    expect(document.activeElement).not.toBe(input);
+    act(() => useAppStore.setState({ commandPaletteOpen: true }));
+    act(() => useAppStore.setState({ commandPaletteOpen: false }));
+    expect(document.activeElement).not.toBe(input);
+    expect(chatInputOwner).not.toHaveBeenCalled();
   });
 
   it("hands the complete Code region to the source workbench while retaining existing drafts", () => {

@@ -92,7 +92,7 @@ async function installSourceChrome(source, initial) {
         source.MenuRegistry.appendMenuItem(source.MenuId.TitleBar, { submenu: modeMenu, title: labels.mode, icon: source.Codicon.code,
           when: source.ContextKeyExpr.has("minicode.shell.enabled"), group: "0_leading", order: 0 }),
         source.MenuRegistry.appendMenuItem(source.MenuId.TitleBar, { command: { id: "_minicode.shell.chat", title: labels.chat,
-          icon: source.Codicon.layoutSidebarRight, toggled: source.ContextKeyExpr.has("minicode.shell.chatVisible") },
+          icon: source.Codicon.chatSparkle, toggled: source.ContextKeyExpr.has("minicode.shell.chatVisible") },
           when: source.ContextKeyExpr.has("minicode.shell.enabled"), group: "navigation", order: 100 }),
       ];
       registeredLabels = { ...labels };

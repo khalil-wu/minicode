@@ -14,7 +14,7 @@ async function sourceFixture(t) {
   t.after(() => { dom.window.__minicodeSourceChrome?.dispose(); dom.window.close(); });
   const root = dom.window.document.querySelector(".monaco-workbench");
   root.querySelector(".titlebar").getBoundingClientRect = () => ({ height: 35 });
-  const commands = new Map(), themes = new Set(), layouts = new Set();
+  const commands = new Map(), themes = new Set(), layouts = new Set(), menuItems = [];
   let type = "light";
   const on = listeners => callback => { listeners.add(callback); return { dispose: () => listeners.delete(callback) }; };
   const context = { createKey: () => ({ set() {}, reset() {} }) };
@@ -23,8 +23,15 @@ async function sourceFixture(t) {
   const source = {
     IContextKeyService: "context", IThemeService: "theme", IWorkbenchLayoutService: "layout",
     CommandsRegistry: { registerCommand(id, handler) { commands.set(id, handler); return { dispose: () => commands.delete(id) }; } },
-    MenuRegistry: { appendMenuItem: () => ({ dispose() {} }) }, MenuId: { for: id => id, TitleBar: "titlebar" },
-    ContextKeyExpr: { true: () => true, has: key => key }, Codicon: {},
+    MenuRegistry: { appendMenuItem(menu, item) {
+      const registration = { menu, item, dispose() {
+        const index = menuItems.indexOf(registration);
+        if (index >= 0) menuItems.splice(index, 1);
+      } };
+      menuItems.push(registration);
+      return registration;
+    } }, MenuId: { for: id => id, TitleBar: "titlebar" },
+    ContextKeyExpr: { true: () => true, has: key => key }, Codicon: { code: { id: "code" }, chatSparkle: { id: "chat-sparkle" } },
     commands: { executeCommand: async (id, ...args) => commands.get(id)({ get: id => ({ context, theme: themeService, layout: layoutService })[id] }, ...args) },
   };
   const state = { epoch: "first", chatOpen: true, nativeInset: 82, labels: { mode: "Mode", chat: "Chat" } };
@@ -37,9 +44,25 @@ async function sourceFixture(t) {
   const install = dom.window.eval(`(${installSourceChrome.toString()})`);
   await install(source, state);
   const bridge = dom.window.__minicodeSourceChrome;
-  return { bridge, state, themes, layouts, commands, source, apply,
+  return { bridge, state, themes, layouts, commands, menuItems, source, apply,
     theme: (nextType, colors) => { apply(nextType, colors); for (const listener of themes) listener(); } };
 }
+
+test("source titlebar keeps one mode menu and a distinct chat toggle through locale and visibility changes", async t => {
+  const f = await sourceFixture(t);
+  const titlebarItems = () => f.menuItems.filter(entry => entry.menu === "titlebar").map(entry => entry.item);
+  const original = titlebarItems();
+  assert.deepEqual(original.map(item => item.command?.id ?? item.submenu), ["MiniCodeSourceMode", "_minicode.shell.chat"]);
+  assert.equal(original[1].command.icon, f.source.Codicon.chatSparkle);
+  assert.equal(original[1].command.toggled, "minicode.shell.chatVisible");
+  await f.bridge.update({ ...f.state, chatOpen: false });
+  assert.equal(titlebarItems()[1], original[1], "visibility changes retain the original action");
+  await f.bridge.update({ ...f.state, labels: { mode: "切换工作模式", chat: "聊天" } });
+  assert.deepEqual(titlebarItems().map(item => item.command?.title ?? item.title), ["切换工作模式", "聊天"]);
+  assert.equal(f.menuItems.filter(entry => entry.menu === "MiniCodeSourceMode").length, 2);
+  f.bridge.dispose();
+  assert.equal(f.menuItems.length, 0);
+});
 
 test("the live source theme event wakes the existing next waiter with a replacement snapshot", { timeout: 2000 }, async t => {
   const f = await sourceFixture(t);

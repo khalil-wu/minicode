@@ -148,7 +148,17 @@ export function CodeWorkspaceFrame() {
   // An overlapping chat menu must keep its own consumer active while the
   // native view yields; making chat inactive would dismiss that same menu.
   const chatVisible = chatOpen && shellVisible;
-  useLayoutEffect(() => { if (chatRegion.current) chatRegion.current.inert = !chatVisible; }, [chatVisible]);
+  const wasChatOpen = useRef(chatOpen);
+  useLayoutEffect(() => {
+    const region = chatRegion.current;
+    const opened = chatOpen && !wasChatOpen.current;
+    wasChatOpen.current = chatOpen;
+    if (!region) return;
+    region.inert = !chatVisible;
+    // VS Code ToggleChatAction focuses the input only on explicit reveal.
+    // Keep the editor's focus on startup, resize and overlay dismissal.
+    if (opened && chatVisible) region.querySelector<HTMLElement>("[data-composer-input]")?.focus({ preventScroll: true });
+  }, [chatOpen, chatVisible]);
   const markChatInput = () => { void desktop()?.vscodeWorkbench?.setInputSurface("chat").catch(() => {}); };
   const resizeChat = (width: number) => {
     // Original AuxiliaryBarPart permits 170px; leave the source editor's

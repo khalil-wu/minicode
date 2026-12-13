@@ -261,6 +261,11 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     if (surface !== "chat" && surface !== "workbench") throw new TypeError("Code input surface must be chat or workbench.");
     if (!win || win.isDestroyed?.()) return;
     inputSurfaces.set(win, surface);
+    // The source toolbar lives in a child WebContentsView. Focusing the
+    // parent DOM input alone does not return native keystrokes to the parent.
+    if (surface === "chat" && win.isFocused?.() && getActiveWebContents(win)?.isFocused?.()) {
+      win.webContents.focus();
+    }
   }
 
   function getInputSurface(win) { return inputSurfaces.get(win) ?? "workbench"; }

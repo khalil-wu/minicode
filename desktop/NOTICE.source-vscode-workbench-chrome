@@ -99,3 +99,14 @@ The source Code traffic-light branch ports getMacOSWindowControlsPosition and
 isTahoeOrNewer's OS test from the fixed Microsoft source noted above; their
 original MIT copyright/license remains in vendor/vscode/License.txt. The
 existing non-Code window-control positioning continues through its own owner.
+
+The retained chat action uses the original Toggle Chat glyph (Codicon.chatSparkle)
+from src/vs/workbench/contrib/chat/browser/agentSessions/experiments/
+agentTitleBarStatusWidget.ts, distinct from the auxiliary bar layout command.
+The reveal-only focus behavior follows ToggleChatAction.run in
+src/vs/workbench/contrib/chat/browser/actions/chatActions.ts and the visibility
+result from widgetHosts/viewPane/chatViewHostService.ts. The retained parent
+composer owns the input. Its focus event uses the existing setInputSurface IPC
+to transfer native keyboard focus from the visible child WebContentsView in
+an active window. Neither the original chat service nor an additional model
+provider is started for this action.
