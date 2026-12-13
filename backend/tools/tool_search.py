@@ -158,9 +158,6 @@ class DeferredToolCatalog:
         scored.sort(key=lambda item: -item[0])
         return [entry for score, entry in scored if score > 0][:limit]
 
-    def get(self, name: str) -> DeferredToolEntry | None:
-        return next((entry for entry in self.entries() if entry.name == name), None)
-
 
 def deferred_catalog_scope_allows(metadata: dict[str, Any], scope: str) -> bool:
     raw = metadata.get("deferred_catalog_scopes")
