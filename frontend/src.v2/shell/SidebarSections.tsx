@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactElement, type ReactNode } from "react";
+import { useMemo, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type CSSProperties, type ReactElement, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   DndContext,
@@ -16,7 +16,7 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { MoreHorizontal, Plus, SquarePen } from "../lib/icons";
+import { MoreHorizontal, SquarePen } from "../lib/icons";
 import { ContextMenu } from "../components/ContextMenu";
 import type { SidebarSection } from "../protocol/thread-metadata";
 import { useI18n } from "../i18n";
@@ -132,7 +132,7 @@ export function resolveSectionDragOutcome(params: {
   return null;
 }
 
-export function SidebarSectionFrame({ label, collapsed, onToggle, actions, children, className = "", binding, overlay = false, sectionId, dropTarget = false }: {
+export function SidebarSectionFrame({ label, collapsed, onToggle, actions, children, className = "", binding, overlay = false, sectionId, dropTarget = false, onContextMenu, onKeyDown }: {
   label: string;
   collapsed: boolean;
   onToggle: () => void;
@@ -143,6 +143,8 @@ export function SidebarSectionFrame({ label, collapsed, onToggle, actions, child
   overlay?: boolean;
   sectionId?: string;
   dropTarget?: boolean;
+  onContextMenu?: (event: ReactMouseEvent<HTMLDivElement>) => void;
+  onKeyDown?: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
 }) {
   const { t } = useI18n();
   const isRecentsSection = className.split(/\s+/).includes("mc-sidebar-recents");
@@ -154,7 +156,7 @@ export function SidebarSectionFrame({ label, collapsed, onToggle, actions, child
     data-section-drop-target={dropTarget || undefined}
     className={`mc-sidebar-section ${className}`}
   >
-    <div className="mc-sidebar-project-heading">
+    <div className="mc-sidebar-project-heading" onContextMenu={onContextMenu} onKeyDown={onKeyDown}>
       <button ref={binding?.dragActivatorRef} {...binding?.dragAttributes} type="button"
         className="mc-sidebar-section-toggle" aria-expanded={!collapsed} onClick={onToggle}>
         <span className="mc-sidebar-project-label">{label}</span>
@@ -186,6 +188,15 @@ export function SidebarSectionFrame({ label, collapsed, onToggle, actions, child
     </div>}
   </section>;
 }
+
+type SectionMenuPoint = { x: number; y: number };
+type SectionMenuOpenOptions = {
+  focusFirst?: boolean;
+  toggle?: boolean;
+  anchored?: boolean;
+  position?: SectionMenuPoint;
+  returnFocusTo?: HTMLElement;
+};
 
 const SortableSectionItemRow = ({
   sectionId,
@@ -275,7 +286,7 @@ const SortableSectionBlock = ({
   collapsed: boolean;
   menuOpen: boolean;
   onToggle: () => void;
-  onOpenMenu: (anchor: HTMLElement) => void;
+  onOpenMenu: (anchor: HTMLElement, options?: SectionMenuOpenOptions) => void;
   onNewChat: () => void;
   onMoveSection: (offset: number) => void;
   onMoveItem: (itemKey: string, offset: number) => void;
@@ -328,6 +339,22 @@ const SortableSectionBlock = ({
         onToggle={onToggle}
         className="mc-sidebar-custom-section"
         binding={{ dragActivatorRef: setActivatorNodeRef, dragAttributes: attributes }}
+        onContextMenu={event => {
+          event.preventDefault();
+          const trigger = event.currentTarget.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]');
+          if (trigger) onOpenMenu(trigger, {
+            anchored: false,
+            position: { x: event.clientX + 3, y: event.clientY + 1 },
+            returnFocusTo: trigger,
+          });
+        }}
+        onKeyDown={event => {
+          if (!(event.key === "ContextMenu" || event.key === "Menu" || (event.key === "F10" && event.shiftKey))) return;
+          const target = event.target instanceof HTMLElement ? event.target : event.currentTarget;
+          onOpenMenu(target, { focusFirst: true });
+          event.preventDefault();
+          event.stopPropagation();
+        }}
         actions={<>
           <button
             type="button"
@@ -335,9 +362,15 @@ const SortableSectionBlock = ({
             aria-label={menuAriaLabel}
             aria-haspopup="menu"
             aria-expanded={menuOpen}
-            onClick={event => onOpenMenu(event.currentTarget)}
+            onClick={event => onOpenMenu(event.currentTarget, { toggle: true })}
+            onKeyDown={event => {
+              if (event.key !== "ArrowDown") return;
+              event.preventDefault();
+              event.stopPropagation();
+              onOpenMenu(event.currentTarget, { focusFirst: true });
+            }}
           >
-            <MoreHorizontal size={15} />
+            <MoreHorizontal size={16} aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -387,7 +420,7 @@ type Props = {
   renderItem: (section: SidebarSection, key: string, binding?: SidebarDragBinding) => ReactElement | null;
   collapsed: Set<string>;
   onToggle: (id: string) => void;
-  onNew: () => void;
+  onNew: (beforeSectionId?: string) => void;
   onEdit: (section: SidebarSection) => void;
   onRemove: (id: string) => void;
   onRead: (section: SidebarSection) => void;
@@ -397,14 +430,35 @@ type Props = {
   onMoveAcrossSections?: (movedKey: string, fromSectionId: string, toSectionId: string, beforeKey: string | null) => Promise<boolean>;
 };
 
+function SidebarSectionMenuIcon({ kind }: { kind: "rename" | "read" | "archive" | "create" | "remove" }) {
+  const paths = {
+    rename: <path d="M9.4125 2.55c1.15-1.0375 2.875-0.975 3.925 0.0875 1.125 1.0875 1.1625 2.9 0.0125 4.05l-5.6 5.5875c-0.5625 0.6-1.3 1.0125-2.0625 1.1875h0l-3.0875 0.7125 0 0c-0.1375 0.025-0.4 0.0625-0.6125-0.15-0.2125-0.225-0.1875-0.4875-0.1625-0.625l0.7125-3.075c0.175-0.8 0.5875-1.5 1.15-2.0625l5.6125-5.6125 0.1125-0.1zM4.425 9.0125c-0.425 0.425-0.725 0.95-0.8625 1.5375l0 0-0.5625 2.4625 2.45-0.575c0.575-0.125 1.125-0.425 1.55-0.875l0-0.0125 4.525-4.525-2.55-2.55-4.55 4.5375zM12.6 3.3875c-0.675-0.7-1.825-0.725-2.55 0l0 0-0.3375 0.3375 2.55 2.5625 0.3375-0.3375c0.7375-0.7375 0.7125-1.8875 0.0125-2.55l-0.0125-0.0125z" fillRule="evenodd" clipRule="evenodd" />,
+    read: <path d="M11.5625 4.0375c0.1625-0.2375 0.4875-0.3125 0.725-0.1375 0.25 0.1625 0.3 0.4875 0.1375 0.725l-4.8875 7.1875c-0.2375 0.35-0.7375 0.4-1.0375 0.1l-2.875-2.875c-0.2-0.2125-0.2-0.5375 0-0.75 0.2125-0.2 0.5375-0.2 0.75 0l2.55 2.5625 4.6375-6.8125z" />,
+    archive: <><path d="M9.3375 8.1375c0.2875 0 0.525 0.2375 0.525 0.525 0 0.3-0.2375 0.525-0.525 0.525h-2.675c-0.2875 0-0.525-0.225-0.525-0.525 0-0.2875 0.2375-0.525 0.525-0.525h2.675z" /><path d="M12.3375 2.1375c1.025 0 1.85 0.8375 1.85 1.8625v0.6625c0 0.45-0.15 0.85-0.4125 1.175v5.5c0 1.3875-1.125 2.525-2.525 2.525h-6.5c-1.4 0-2.525-1.1375-2.525-2.525v-5.5c-0.2625-0.325-0.4125-0.725-0.4125-1.175v-0.6625c0-1.025 0.825-1.8625 1.85-1.8625h8.675zM12.725 6.4875c-0.125 0.025-0.2625 0.0375-0.3875 0.0375h-8.675c-0.125 0-0.2625-0.0125-0.3875-0.0375v4.85c0 0.8125 0.6625 1.475 1.475 1.475h6.5c0.8125 0 1.475-0.6625 1.475-1.475v-4.85zM3.6625 3.1875c-0.4375 0-0.8 0.3625-0.8 0.8125v0.6625c0 0.2875 0.1375 0.525 0.35 0.675h0.0625v0.0375c0.1125 0.0625 0.25 0.1 0.3875 0.1h8.675c0.1375 0 0.275-0.0375 0.3875-0.1v-0.0375h0.0625c0.2125-0.15 0.35-0.4 0.35-0.675v-0.6625c0-0.45-0.3625-0.8125-0.8-0.8125h-8.675z" fillRule="evenodd" clipRule="evenodd" /></>,
+    create: <path d="M8 2.1375c0.2875 0 0.525 0.2375 0.525 0.525v4.8125h4.8125c0.2875 0 0.525 0.2375 0.525 0.525 0 0.2875-0.2375 0.525-0.525 0.525h-4.8125v4.8125c0 0.2875-0.2375 0.525-0.525 0.525-0.2875 0-0.525-0.2375-0.525-0.525v-4.8125h-4.8125c-0.2875 0-0.525-0.2375-0.525-0.525 0-0.2875 0.2375-0.525 0.525-0.525h4.8125v-4.8125c0-0.2875 0.2375-0.525 0.525-0.525z" />,
+    remove: <path d="M10.9625 4.3c0.2-0.2125 0.5375-0.2125 0.7375 0 0.2125 0.2 0.2125 0.5375 0 0.7375l-2.9625 2.9625 2.9625 2.9625c0.2125 0.2 0.2125 0.5375 0 0.7375-0.2 0.2125-0.5375 0.2125-0.7375 0l-2.9625-2.9625-2.9625 2.9625c-0.2 0.2125-0.5375 0.2125-0.7375 0-0.2125-0.2-0.2125-0.5375 0-0.7375l2.9625-2.9625-2.9625-2.9625c-0.2125-0.2-0.2125-0.5375 0-0.7375 0.2-0.2125 0.5375-0.2125 0.7375 0l2.9625 2.9625 2.9625-2.9625z" />,
+  };
+  return <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" data-source-icon={`section-${kind}`}>{paths[kind]}</svg>;
+}
+
 export function SidebarSections(props: Props) {
-  const { t } = useI18n();
+  const { t, formatMessage } = useI18n();
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
-  const [menu, setMenu] = useState<{ section: SidebarSection; x: number; y: number; anchor: HTMLElement } | null>(null);
+  const [menu, setMenu] = useState<{
+    section: SidebarSection;
+    x: number;
+    y: number;
+    anchor?: HTMLElement;
+    returnFocusTo?: HTMLElement;
+    focusFirst?: boolean;
+  } | null>(null);
   const [activeDndId, setActiveDndId] = useState<string | null>(null);
   const [hoverOutcome, setHoverOutcome] = useState<SectionDragOutcome | null>(null);
   const [pendingSectionOrder, setPendingSectionOrder] = useState<string[] | null>(null);
   const [pendingItemOrders, setPendingItemOrders] = useState<Record<string, string[]>>({});
+
+  const hasSectionChats = (section: SidebarSection) => section.item_keys.some(key => key.startsWith("thread:"))
+    || props.visibleItemKeys(section).some(key => key.startsWith("project:"));
 
   const canonicalSectionIds = useMemo(() => props.sections.map(section => section.id), [props.sections]);
   const orderedSectionIds = useMemo(() => (
@@ -603,9 +657,20 @@ export function SidebarSections(props: Props) {
                   collapsed={collapsed}
                   menuOpen={menu?.section.id === section.id}
                   onToggle={() => props.onToggle(`section:${section.id}`)}
-                  onOpenMenu={anchor => {
+                  onOpenMenu={(anchor, options = {}) => {
+                    if (options.toggle && menu?.section.id === section.id) {
+                      setMenu(null);
+                      return;
+                    }
                     const rect = anchor.getBoundingClientRect();
-                    setMenu({ section, x: rect.left, y: rect.bottom + 4, anchor });
+                    setMenu({
+                      section,
+                      x: options.position?.x ?? rect.left,
+                      y: options.position?.y ?? rect.bottom + 4,
+                      anchor: options.anchored === false ? undefined : anchor,
+                      returnFocusTo: options.returnFocusTo ?? anchor,
+                      focusFirst: options.focusFirst,
+                    });
                   }}
                   onNewChat={() => props.onNewChat(section)}
                   onMoveSection={offset => {
@@ -647,14 +712,26 @@ export function SidebarSections(props: Props) {
         document.body,
       )}
     </DndContext>
-    {menu && <ContextMenu position={menu} anchor={menu.anchor} onClose={() => setMenu(null)} items={[
-      { label: t("编辑"), onClick: () => props.onEdit(menu.section) },
-      { label: "", separator: true },
-      { label: t("全部标记为已读"), onClick: () => props.onRead(menu.section) },
-      { label: t("归档聊天"), onClick: () => props.onArchive(menu.section) },
-      { label: "", separator: true },
-      { label: t("新建分组"), icon: <Plus size={14} />, onClick: props.onNew },
-      { label: t("移除"), onClick: () => props.onRemove(menu.section.id) },
-    ]} />}
+    {menu && <ContextMenu position={menu} anchor={menu.anchor} returnFocusTo={menu.returnFocusTo} onClose={() => setMenu(null)}
+      className="mc-sidebar-section-menu" side="bottom" align="start" alignOffset={0} focusFirst={menu.focusFirst}
+      itemFontSize="13px"
+      style={{
+        width: 172,
+        minWidth: 172,
+        padding: 6,
+        borderRadius: 16,
+        fontSize: 16,
+        translate: "1px -1px",
+        "--radius-md": "12px",
+      } as CSSProperties}
+      ariaLabel={t("分组选项：{name}", { name: menu.section.name })} items={[
+        { label: t("重命名"), icon: <SidebarSectionMenuIcon kind="rename" />, onClick: () => props.onEdit(menu.section) },
+        { label: "", separator: true },
+        { label: t("全部标为已读"), icon: <SidebarSectionMenuIcon kind="read" />, disabled: !hasSectionChats(menu.section), onClick: () => props.onRead(menu.section) },
+        { label: t("归档聊天"), icon: <SidebarSectionMenuIcon kind="archive" />, disabled: !hasSectionChats(menu.section), onClick: () => props.onArchive(menu.section) },
+        { label: "", separator: true },
+        { label: formatMessage({ id: "sidebarCustomSections.createSection" }), icon: <SidebarSectionMenuIcon kind="create" />, onClick: () => props.onNew(menu.section.id) },
+        { label: formatMessage({ id: "sidebarElectron.customSections.remove" }), icon: <SidebarSectionMenuIcon kind="remove" />, onClick: () => props.onRemove(menu.section.id) },
+      ]} />}
   </>;
 }

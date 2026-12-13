@@ -1130,7 +1130,17 @@ html[data-theme="light"] .workbench-home {
 }
 
 .mc-sidebar-section-actions > .mc-icon-button,
-.mc-sidebar-section-actions > .mc-tip > .mc-icon-button { --mc-icon-button-size: 26px; }
+.mc-sidebar-section-actions > .mc-tip > .mc-icon-button { --mc-icon-button-size: 24px; }
+
+.context-menu-surface.mc-sidebar-section-menu:not(.mc-editor-menu-surface) {
+  corner-shape: round;
+}
+
+.context-menu-surface.mc-sidebar-section-menu:not(.mc-editor-menu-surface) .mc-menu-item {
+  border-radius: 12px;
+  corner-shape: round;
+}
+
 .mc-sidebar-section-body { overflow: hidden; }
 .mc-sidebar-section-list { display: flex; flex-direction: column; gap: 1px; padding-top: 4px; }
 
