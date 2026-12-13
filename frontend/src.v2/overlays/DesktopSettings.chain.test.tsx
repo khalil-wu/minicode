@@ -38,7 +38,10 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 it("trusts the displayed hook hash and reloads the returned effective state", async () => {
   const hook = { key: "config:pre_tool_use:0", event: "pre_tool_use", handler_type: "command", command: "node hook.js", source: "user", source_path: "C:/settings.json", enabled: true, is_managed: false, current_hash: "changed-hash", trust_status: "modified", timeout_seconds: 30 };
-  mocks.fetch.mockImplementation(async (_url, init) => response({ hooks: [{ ...hook, ...(init?.method === "PUT" ? { trust_status: "trusted" } : {}) }], warnings: [] }));
+  mocks.fetch.mockImplementation(async (input, init) => {
+    if (new URL(String(input)).pathname === "/api/projects") return response({ projects: [{ path: "C:/project" }] });
+    return response({ hooks: [{ ...hook, ...(init?.method === "PUT" ? { trust_status: "trusted" } : {}) }], warnings: [] });
+  });
   render(<HooksTab />);
   fireEvent.click(await screen.findByRole("button", { name: "用户配置", exact: true }));
   const trust = await screen.findByRole("button", { name: "全部信任" });
@@ -46,7 +49,7 @@ it("trusts the displayed hook hash and reloads the returned effective state", as
   fireEvent.click(trust);
   await waitFor(() => expect(screen.getByRole("switch")).toHaveProperty("disabled", false));
   const request = mocks.fetch.mock.calls.find(([, init]) => init?.method === "PUT")!;
-  expect(JSON.parse(request[1].body)).toEqual({ workspace_root: "", updates: [{ key: hook.key, trusted_hash: "changed-hash" }] });
+  expect(JSON.parse(request[1].body)).toEqual({ cwds: ["C:/project"], updates: [{ key: hook.key, trusted_hash: "changed-hash" }] });
 });
 
 it("saves sandbox selection to the real configuration endpoint", async () => {
@@ -55,8 +58,10 @@ it("saves sandbox selection to the real configuration endpoint", async () => {
     return response({ ...config, ...patch, effective: { ...configFields, ...patch } });
   });
   render(<ConfigTab active />);
-  fireEvent.click(await screen.findByRole("button", { name: /^沙箱设置，当前：/ }));
-  fireEvent.click(screen.getByRole("option", { name: /^只读/ }));
+  const sandbox = await screen.findByRole("button", { name: /^沙箱设置，当前：/ });
+  await waitFor(() => expect(sandbox).not.toHaveProperty("disabled", true));
+  fireEvent.click(sandbox);
+  fireEvent.click(await screen.findByRole("option", { name: /^只读/ }));
   await waitFor(() => expect(screen.queryByRole("switch", { name: "允许网络访问" })).toBeNull());
   const request = mocks.fetch.mock.calls.find(([, init]) => init?.method === "PUT")!;
   expect(new URL(request[0]).pathname).toBe("/api/settings/agent-config");

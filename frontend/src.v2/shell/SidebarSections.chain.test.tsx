@@ -121,7 +121,7 @@ it.each(["全部标记为已读", "归档聊天"])("project %s uses its full col
   const group = within(sectionRegion).getByRole("region", { name: "工作区 Project" });
   expect(within(group).getAllByRole("button", { name: /^Project task/ })).toHaveLength(5);
   fireEvent.click(within(group).getByRole("button", { name: "项目操作：Project" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: label, exact: true }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: label, exact: true }));
   const targets = () => label === "归档聊天" ? mocks.archive.mock.calls.map(([id]) => id)
     : mocks.command.mock.calls.filter(([command]) => command.type === "conversation.read_state.set").map(([command]) => command.conversation_id);
   await waitFor(() => expect(targets()).toHaveLength(7));
