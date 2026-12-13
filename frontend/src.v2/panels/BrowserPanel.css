@@ -139,15 +139,10 @@
 .mc-browser-navigation { display: flex; align-items: center; gap: 2px; }
 .mc-browser-navigation > button { width: 28px; height: 28px; border-radius: var(--radius-full); }
 .mc-browser-toolbar > button { width: 32px; height: 32px; }
-.mc-browser-toolbar > .mc-browser-annotate-toggle[aria-pressed="true"],
-.mc-browser-toolbar > .mc-browser-audio-toggle[aria-pressed="true"],
 .mc-browser-toolbar > .mc-browser-always-on-top[aria-pressed="true"] {
   background: var(--surface-hover);
   border-color: var(--border-strong);
   color: var(--text-primary);
-}
-.mc-browser-toolbar > .mc-browser-audio-toggle[data-muted="true"] {
-  color: var(--state-warning);
 }
 .mc-browser-toolbar > .mc-browser-move-to-sidebar {
   display: inline-flex;
