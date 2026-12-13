@@ -53,6 +53,57 @@
   color: var(--color-text-danger, var(--state-danger));
 }
 
+/* WBaX.aH → EShr.T → ygO2.$ toolbar. The selected background mixes the
+   foreground text, while ghost hover and tertiary labels use base ink. */
+.settings-follow-up-buttons {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  gap: 2px;
+  overflow: auto hidden;
+  scrollbar-width: none;
+}
+
+.settings-follow-up-buttons > button {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: color-mix(in oklab, var(--codex-base-ink) 50%, transparent);
+  background: transparent;
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--font-ui-weight);
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: var(--cursor-interaction, default);
+}
+
+.settings-follow-up-buttons > button:hover:not(:disabled) {
+  background: var(--general-select-hover);
+}
+
+.settings-follow-up-buttons > button[aria-pressed="true"] {
+  color: var(--text-primary);
+  background: color-mix(in oklab, var(--text-primary) 5%, transparent);
+}
+
+.settings-follow-up-buttons > button[aria-pressed="true"]:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--text-primary) 10%, transparent);
+}
+
+#root .settings-follow-up-buttons > button:focus-visible {
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+  box-shadow: inset 0 0 0 2px var(--codex-ring-secondary);
+}
+
 .settings-segmented.settings-general-segmented {
   padding: 0;
   gap: 2px;

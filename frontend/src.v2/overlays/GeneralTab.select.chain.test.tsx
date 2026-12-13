@@ -192,8 +192,8 @@ it("changes the actual composer choices and keeps unrelated stored media prefere
   fireEvent.click(screen.getByRole("button", { name: "发送消息，当前：按 Enter 键" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "始终按 Ctrl + Enter" }));
   expect(native.update).toHaveBeenLastCalledWith({ sendShortcut: "mod-enter" }, { silent: true, rethrow: true });
-  fireEvent.click(screen.getByRole("radio", { name: "引导" }));
-  expect(native.update).toHaveBeenLastCalledWith({ followUpBehavior: "steer" });
+  fireEvent.click(screen.getByRole("button", { name: "引导" }));
+  expect(native.update).toHaveBeenLastCalledWith({ followUpBehavior: "steer" }, { optimistic: true, silent: true });
   expect(screen.queryByText("高级", { selector: "summary" })).toBeNull();
   expect(screen.queryByRole("button", { name: /远程 Markdown 图片/ })).toBeNull();
   expect(screen.queryByRole("button", { name: "清除列表" })).toBeNull();
@@ -203,18 +203,35 @@ it("changes the actual composer choices and keeps unrelated stored media prefere
 
 it("keeps Queue and Steer as one keyboard-accessible segmented preference", () => {
   const view = render(<GeneralTab />);
-  const queue = screen.getByRole("radio", { name: "排队" });
-  const steer = screen.getByRole("radio", { name: "引导" });
-  expect(queue.getAttribute("aria-checked")).toBe("true");
+  const queue = screen.getByRole("button", { name: "排队", pressed: true });
+  const steer = screen.getByRole("button", { name: "引导", pressed: false });
+  expect(within(queue.closest<HTMLElement>('[role="group"]')!).getAllByRole("button")).toEqual([queue, steer]);
+  expect([queue.tabIndex, steer.tabIndex]).toEqual([0, 0]);
   queue.focus();
-  fireEvent.keyDown(queue, { key: "ArrowRight" });
-  expect(native.update).toHaveBeenLastCalledWith({ followUpBehavior: "steer" });
+  expect(fireEvent.keyDown(queue, { key: "ArrowRight" })).toBe(true);
+  expect(document.activeElement).toBe(queue);
+  expect(native.update).not.toHaveBeenCalled();
+  steer.focus();
+  fireEvent.click(steer);
+  expect(native.update).toHaveBeenLastCalledWith({ followUpBehavior: "steer" }, { optimistic: true, silent: true });
   native.preferences = { ...native.preferences!, followUpBehavior: "steer" };
   view.rerender(<GeneralTab />);
-  expect(steer.getAttribute("aria-checked")).toBe("true");
+  expect(steer.getAttribute("aria-pressed")).toBe("true");
+  expect(queue.getAttribute("aria-pressed")).toBe("false");
   expect(document.activeElement).toBe(steer);
-  fireEvent.keyDown(steer, { key: "Home" });
-  expect(native.update).toHaveBeenLastCalledWith({ followUpBehavior: "queue" });
+  for (const key of ["ArrowLeft", "Home", "End"]) expect(fireEvent.keyDown(steer, { key })).toBe(true);
+  expect(document.activeElement).toBe(steer);
+  expect(native.update).toHaveBeenCalledTimes(1);
+  queue.focus();
+  fireEvent.click(queue);
+  expect(native.update).toHaveBeenLastCalledWith({ followUpBehavior: "queue" }, { optimistic: true, silent: true });
+  native.preferences = { ...native.preferences!, followUpBehavior: "queue" };
+  view.rerender(<GeneralTab />);
+  expect(queue.getAttribute("aria-pressed")).toBe("true");
+  expect(document.activeElement).toBe(queue);
+  fireEvent.click(queue);
+  expect(native.update).toHaveBeenCalledTimes(3);
+  expect(native.update).toHaveBeenLastCalledWith({ followUpBehavior: "queue" }, { optimistic: true, silent: true });
   expect(useAppStore.getState().draft).toBe("ORIGINAL UNSENT DRAFT");
 });
 

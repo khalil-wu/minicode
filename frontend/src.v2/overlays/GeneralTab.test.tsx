@@ -115,8 +115,8 @@ it("writes composer behaviors through the desktop owner without changing the loc
   fireEvent.click(screen.getByRole("button", { name: /^发送消息，当前：/ }));
   fireEvent.click(screen.getByRole("menuitem", { name: "始终按 Ctrl + Enter" }));
   expect(fixture.update).toHaveBeenLastCalledWith({ sendShortcut: "mod-enter" }, { silent: true, rethrow: true });
-  fireEvent.click(screen.getByRole("radio", { name: "引导" }));
-  expect(fixture.update).toHaveBeenLastCalledWith({ followUpBehavior: "steer" });
+  fireEvent.click(screen.getByRole("button", { name: "引导" }));
+  expect(fixture.update).toHaveBeenLastCalledWith({ followUpBehavior: "steer" }, { optimistic: true, silent: true });
   expect(useAppStore.getState()).toMatchObject({ sendShortcut: "enter", followUpBehavior: "queue", draft: "Original unsent draft" });
 });
 

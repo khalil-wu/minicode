@@ -960,7 +960,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /^发送消息，当前：/ }));
     fireEvent.click(screen.getByRole("menuitem", { name: "始终按 Ctrl + Enter" }));
-    fireEvent.click(screen.getByRole("radio", { name: "引导" }));
+    fireEvent.click(screen.getByRole("button", { name: "引导" }));
 
     expect(useAppStore.getState().sendShortcut).toBe("mod-enter");
     expect(useAppStore.getState().followUpBehavior).toBe("steer");
@@ -1162,7 +1162,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
       fireEvent.change(search, { target: { value: title } });
       fireEvent.click(screen.getByRole("button", { name: `${title}, ${panel}`, exact: true }));
       const control = title === followUp
-        ? within(screen.getByRole("radiogroup", { name: title })).getAllByRole("radio")[0]
+        ? screen.getByRole("button", { name: locale === "zh-CN" ? "排队" : "Queue" })
         : screen.getByRole("switch", { name: title });
       await waitFor(() => expect(document.activeElement).toBe(control));
       expect(search).toHaveProperty("value", title);

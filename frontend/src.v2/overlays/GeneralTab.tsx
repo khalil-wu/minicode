@@ -37,9 +37,46 @@ const SEND_SHORTCUT_CHOICES = [
 ] as const satisfies readonly { id: SendShortcut; messageId: string }[];
 
 const FOLLOW_UP_CHOICES = [
-  { id: "queue", label: "排队", messageId: "settings.general.followUpQueueMode.queue" },
-  { id: "steer", label: "引导", messageId: "settings.general.followUpQueueMode.interrupt" },
- ] as const satisfies readonly { id: FollowUpBehavior; label: TranslationKey; messageId: string }[];
+  { id: "queue", messageId: "settings.general.followUpQueueMode.queue" },
+  { id: "steer", messageId: "settings.general.followUpQueueMode.interrupt" },
+] as const satisfies readonly { id: FollowUpBehavior; messageId: string }[];
+
+// Codex 26.1209 WBaX.aH → EShr.T (default, toolbar). Both buttons are tab stops.
+const FollowUpButtons = ({ value, onSelect, disabled }: {
+  value: FollowUpBehavior;
+  onSelect: (value: FollowUpBehavior) => void;
+  disabled: boolean;
+}) => {
+  const { formatMessage } = useI18n();
+  const track = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const group = track.current;
+    if (!group) return;
+    const revealSelected = () => {
+      const selected = group.querySelector<HTMLButtonElement>('button[aria-pressed="true"]');
+      if (!selected) return;
+      const left = selected.offsetLeft;
+      const right = left + selected.offsetWidth;
+      if (left < group.scrollLeft) group.scrollLeft = left;
+      else if (right > group.scrollLeft + group.clientWidth) group.scrollLeft = right - group.clientWidth;
+    };
+    if (typeof ResizeObserver === "undefined") return revealSelected();
+    const observer = new ResizeObserver(revealSelected);
+    observer.observe(group);
+    for (const button of group.querySelectorAll("button")) observer.observe(button);
+    return () => observer.disconnect();
+  }, [value]);
+  return <div className="settings-follow-up-buttons" ref={track} role="group" onWheel={event => {
+    const delta = event.deltaX || event.deltaY;
+    if (delta) event.currentTarget.scrollLeft += delta;
+  }}>
+    {FOLLOW_UP_CHOICES.map(choice => {
+      const label = formatMessage({ id: choice.messageId });
+      return <button type="button" key={choice.id} aria-label={label} aria-pressed={choice.id === value}
+        disabled={disabled} onClick={() => onSelect(choice.id)}>{label}</button>;
+    })}
+  </div>;
+};
 
 const TERMINAL_LOCATION_CHOICES = [
   { id: "bottom", label: "底部" },
@@ -52,11 +89,11 @@ type AgentEnvChoice = "windows-native" | "wsl";
 const SegmentedPreference = <T extends string,>({ label, value, choices, onSelect, disabled = false }: {
   label: string;
   value: T;
-  choices: readonly { id: T; label: TranslationKey; title?: TranslationKey; messageId?: string }[];
+  choices: readonly { id: T; label: TranslationKey; title?: TranslationKey }[];
   onSelect: (value: T) => void;
   disabled?: boolean;
 }) => {
-  const { t, formatMessage } = useI18n();
+  const { t } = useI18n();
   return <div className="settings-segmented settings-general-segmented" role="radiogroup" aria-label={label}
     onKeyDown={event => {
       if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
@@ -71,7 +108,7 @@ const SegmentedPreference = <T extends string,>({ label, value, choices, onSelec
     {choices.map(choice => <button key={choice.id} type="button" role="radio" className="settings-segment"
       title={choice.title && t(choice.title)} data-value={choice.id} data-active={value === choice.id} disabled={disabled}
       aria-checked={value === choice.id} tabIndex={value === choice.id ? 0 : -1}
-      onClick={() => onSelect(choice.id)}>{choice.messageId ? formatMessage({ id: choice.messageId }) : t(choice.label)}</button>)}
+      onClick={() => onSelect(choice.id)}>{t(choice.label)}</button>)}
   </div>;
 };
 
@@ -144,11 +181,11 @@ export const GeneralTab = ({
           </SelectMenu>
         </SettingsRow>
         <SettingsRow title={formatMessage({ id: "settings.general.followUpQueueMode.label" })} description={formatMessage({ id: "settings.general.followUpQueueMode.description" }, { appName: "MiniCode", invertFollowUpShortcutLabel })}>
-          <SegmentedPreference label={formatMessage({ id: "settings.general.followUpQueueMode.label" })} value={followUpBehavior} choices={FOLLOW_UP_CHOICES}
-            onSelect={(value) => {
-              if (desktopPreferences) void update({ followUpBehavior: value });
-              else setFollowUpBehavior(value);
-            }} disabled={composerPreferencesDisabled} />
+          <FollowUpButtons value={followUpBehavior} disabled={composerPreferencesDisabled} onSelect={async value => {
+            if (!desktopPreferences) return setFollowUpBehavior(value);
+            const saved = await update({ followUpBehavior: value }, { optimistic: true, silent: true });
+            if (saved === false) pushToast(formatMessage({ id: "settings.general.followUpQueueMode.saveError" }), "error");
+          }} />
         </SettingsRow>
       </SettingsGroup>
 
@@ -177,22 +214,25 @@ const ComposerContextUsagePreference = () => {
   return <SettingsRow title={formatMessage({ id: "settings.general.contextUsageIndicator.label" })} description={formatMessage({ id: "settings.composer.contextUsage.help" })}>
     <button type="button" className="settings-toggle" role="switch" aria-label={formatMessage({ id: "settings.general.contextUsageIndicator.ariaLabel" })}
       aria-checked={preferences.showContextWindowUsage} data-active={preferences.showContextWindowUsage}
-      onClick={() => void update({ showContextWindowUsage: !preferences.showContextWindowUsage })}><span /></button>
+      onClick={() => void update({ showContextWindowUsage: !preferences.showContextWindowUsage }, { optimistic: true })}><span /></button>
   </SettingsRow>;
 };
 
 const PlainTextComposerPreference = () => {
   const { formatMessage } = useI18n();
-  const plain = useAppStore(state => state.composerPlainTextMode);
+  const { preferences, update } = useDesktopPreferences();
+  const localPlain = useAppStore(state => state.composerPlainTextMode);
+  const plain = preferences?.composerPlainTextMode ?? localPlain;
   const setPlain = useAppStore(state => state.setComposerPlainTextMode);
-  const [saving, setSaving] = useState(false);
   return <SettingsRow title={formatMessage({ id: "settings.general.composer.plainTextMode.label" })} description={formatMessage({ id: "settings.general.composer.plainTextMode.messageFormattingDescription" })}>
     <button type="button" className="settings-toggle" role="switch" aria-label={formatMessage({ id: "settings.general.composer.plainTextMode.label" })}
-      aria-checked={plain} data-active={plain} disabled={saving} onClick={async () => {
-        setSaving(true);
-        try { await setPlain(!plain); }
-        catch (error) { pushToast(String(error), "error"); }
-        finally { setSaving(false); }
+      aria-checked={plain} data-active={plain} onClick={async () => {
+        try {
+          if (isDesktop()) await update({ composerPlainTextMode: !plain }, { optimistic: true, silent: true, rethrow: true });
+          else await setPlain(!plain);
+        } catch {
+          pushToast(formatMessage({ id: "settings.general.composer.plainTextMode.saveError" }), "error");
+        }
       }}><span /></button>
   </SettingsRow>;
 };
