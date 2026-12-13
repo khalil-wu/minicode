@@ -748,14 +748,28 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       : []),
     [addressFocused, addressEdited, activeTab.draftUrl, activeTab.id, bookmarks, historyVisits, tabs],
   );
+  const requiresNativeClose = (tab: BrowserTab) => createdIdsRef.current.has(tab.id)
+    || inFlightNavigationsRef.current.has(tab.id) || tab.isSuspended || tab.browserStorageId
+    || isBackgroundBrowserPage({ id: tab.id, conversationId: ownerRef.current });
   const selectAutocompleteItem = (item: BrowserAutocompleteItem) => {
     setAddressFocused(false);
     setAddressEdited(false);
     setAutocompleteIdx(-1);
     if (document.activeElement === addressRef.current) addressRef.current?.blur();
     if (item.tabId) {
+      const source = tabsRef.current.find(tab => tab.id === activeTab.id);
+      if (!source || activeIdRef.current !== source.id || !browserVisibleRef.current
+        || ownerRef.current !== conversationId || useAppStore.getState().pendingConversationSwitchId
+        || !tabsRef.current.some(tab => tab.id === item.tabId && tab.id !== source.id)) return;
+      // Codex 26.1209.32027, r3kG.H → DA0K.q: select the target first so closing
+      // the replaceable new tab cannot redirect the shared strip to a neighbor.
       activeIdRef.current = item.tabId;
       setActiveId(item.tabId);
+      if (!source.url && !source.committedUrl && !source.pendingNavigationUrl && !source.loading
+        && !source.canGoBack && !source.canGoForward && !source.error && !source.sessionState
+        && !savedPagesToRestoreRef.current.has(source.id) && !requiresNativeClose(source)) {
+        removeClosedTab(source.id);
+      }
       return;
     }
     void navigate(activeTab.id, item.url);
@@ -1997,9 +2011,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     const generation = ownerGenerationRef.current;
     if (!owner) return false;
     const targetTab = tabsRef.current[index];
-    if (createdIdsRef.current.has(tabId) || inFlightNavigationsRef.current.has(tabId)
-      || Boolean(targetTab?.isSuspended || targetTab?.browserStorageId)
-      || isBackgroundBrowserPage({ id: tabId, conversationId: owner })) {
+    if (requiresNativeClose(targetTab)) {
       try {
         const closed = await embeddedBrowserClose(owner, tabId);
         if (ownerRef.current !== owner || ownerGenerationRef.current !== generation) return false;

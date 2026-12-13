@@ -271,6 +271,61 @@ describe("BrowserPanel", () => {
     expect(runtimeMocks.navigate).not.toHaveBeenCalled();
   });
 
+  it.each(["keyboard", "pointer"])("replaces only the local blank when accepting an open-tab suggestion by %s", async method => {
+    useAppStore.setState({ rightPanelOpen: true, rightStackTab: "browser", draft: "Unsent test draft" });
+    runtimeMocks.list.mockResolvedValueOnce([
+      page("guide", "Guide", "https://preview.example/guide"),
+      page("index", "Index", "https://preview.example/index", true),
+    ]);
+    const ref = createRef<BrowserPanelHandle>();
+    const onTabClosed = vi.fn();
+    const onLastTabClosed = vi.fn();
+    const onTabsChanged = vi.fn();
+    render(<BrowserPanel ref={ref} externalTabs onTabClosed={onTabClosed} onLastTabClosed={onLastTabClosed} onTabsChanged={onTabsChanged} />);
+    await waitFor(() => expect(runtimeMocks.activate).toHaveBeenCalledWith("conv-browser", "index"));
+    act(() => ref.current!.newTabRight!("index"));
+    const address = screen.getByRole("textbox", { name: "搜索或输入网址" });
+    await waitFor(() => expect(document.activeElement).toBe(address));
+    const blank = readBrowserWorkbench("conv-browser")!.activeId;
+    fireEvent.change(address, { target: { value: "Guide" } });
+    const option = screen.getByRole("option", { name: /Guide/ });
+    if (method === "keyboard") {
+      fireEvent.keyDown(address, { key: "ArrowDown" });
+      expect(option.getAttribute("aria-selected")).toBe("true");
+      fireEvent.submit(address.closest("form")!);
+    } else {
+      fireEvent.mouseDown(option);
+    }
+    expect(onTabClosed).toHaveBeenCalledExactlyOnceWith(blank, false);
+    expect(onLastTabClosed).not.toHaveBeenCalled();
+    expect(onTabsChanged).toHaveBeenLastCalledWith([
+      expect.objectContaining({ id: "guide", active: true }), expect.objectContaining({ id: "index", active: false }),
+    ]);
+    expect(readBrowserWorkbench("conv-browser")?.tabs.map(tab => tab.id)).toEqual(["guide", "index"]);
+    expect(runtimeMocks.activate).toHaveBeenLastCalledWith("conv-browser", "guide");
+    expect(runtimeMocks.close).not.toHaveBeenCalled();
+    expect(runtimeMocks.navigate).not.toHaveBeenCalled();
+    expect(useAppStore.getState().draft).toBe("Unsent test draft");
+  });
+
+  it("keeps a native blank with history when switching via an open-tab suggestion", async () => {
+    runtimeMocks.list.mockResolvedValueOnce([
+      { ...page("previous", "Previous", "about:blank", true), canGoBack: true },
+      page("guide", "Guide", "https://preview.example/guide"),
+    ]);
+    const onTabClosed = vi.fn();
+    render(<BrowserPanel onTabClosed={onTabClosed} />);
+    await screen.findByRole("tab", { name: "Previous" });
+    const address = screen.getByRole("textbox", { name: "搜索或输入网址" });
+    act(() => address.focus());
+    fireEvent.change(address, { target: { value: "Guide" } });
+    fireEvent.mouseDown(screen.getByRole("option", { name: /Guide/ }));
+    expect(screen.getByRole("tab", { name: "Guide", selected: true })).toBeTruthy();
+    expect(readBrowserWorkbench("conv-browser")?.tabs.map(tab => tab.id)).toEqual(["previous", "guide"]);
+    expect(onTabClosed).not.toHaveBeenCalled();
+    expect(runtimeMocks.close).not.toHaveBeenCalled();
+  });
+
   it("adopts a native child page without replaying its POST navigation and applies the saved new-tab device preference", async () => {
     useAppStore.setState({ rightPanelOpen: true, rightStackTab: "browser", draft: "Keep source draft" });
     runtimeMocks.list.mockResolvedValueOnce([page("original-opener", "Original opener", "https://source.example/", true)]);
