@@ -2,8 +2,8 @@
   "buildTask": "vscode-reh-web-{platform}-{arch}-min",
   "sourceFile": "src/vs/code/browser/workbench/workbench.ts",
   "originalSHA256": "6830a1c61337c8d0a154b65cd7a773a820b0cb9fb3e879a1832f3137f7b89ac4",
-  "patchedSHA256": "7d2c191cccab264863cd582be27ab2e025fe3a5c771532c3211e36fb3b21ee29",
-  "patchSHA256": "a0275b595833db265df4e898f1c41d33702b652fe82b6ef34bf4e8bf2c5dd812",
+  "patchedSHA256": "4bf09d4a254eaf1223c39b0b07aca85965410181f1976341fad54713b95b0c5a",
+  "patchSHA256": "34d8d6d68ddcd2f69f94ac469becfb01756bd4304cae10ad24268c81ce9ec670",
   "facadeModule": "out/vs/code/browser/workbench/workbench.js",
   "exports": [
     "commands",
@@ -25,5 +25,15 @@
     "version": "2.1.1",
     "consumer": "src/main.js",
     "consumerSHA256": "0c9307a30aa7dee8aae701cd798dab43cb8801255a91817296f16b6a60d72449"
+  },
+  "sources": {
+    "src/vs/workbench/browser/layout.ts": {
+      "originalSHA256": "353f38bda2b6c1f59f0fdf2b53dae47e0eb257e5c8eaef0d3c50d97cc9bf0f12",
+      "patchedSHA256": "13fd42a9564454936c57fea3ceb159fbe264ed4ca8c703f23979f28dc7836a40"
+    },
+    "src/vs/code/browser/workbench/workbench.ts": {
+      "originalSHA256": "6830a1c61337c8d0a154b65cd7a773a820b0cb9fb3e879a1832f3137f7b89ac4",
+      "patchedSHA256": "4bf09d4a254eaf1223c39b0b07aca85965410181f1976341fad54713b95b0c5a"
+    }
   }
 }

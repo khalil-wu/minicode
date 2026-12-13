@@ -65,20 +65,34 @@ async function withWorkbenchConfigurationDefaults(sourceRoot, build) {
 }
 
 async function withWorkbenchFacadeExports(sourceRoot, build) {
-  const filename = path.join(sourceRoot, production.sourceFile);
   const patch = path.resolve(__dirname, "../patches/vscode-workbench-facade-exports.patch");
-  const original = await fs.readFile(filename);
-  if (sha256(original) !== production.originalSHA256 || sha256(await fs.readFile(patch)) !== production.patchSHA256) {
-    throw new Error("VS Code workbench facade source or patch differs; preserve it and reconcile the pinned source.");
+  const patchBytes = await fs.readFile(patch);
+  const originals = new Map();
+  const facadeSource = production.sources?.[production.sourceFile];
+  if (!facadeSource || facadeSource.originalSHA256 !== production.originalSHA256
+    || facadeSource.patchedSHA256 !== production.patchedSHA256
+    || sha256(patchBytes) !== production.patchSHA256) {
+    throw new Error("VS Code workbench facade patch differs; preserve it and reconcile the pinned source.");
+  }
+  for (const [relative, identity] of Object.entries(production.sources)) {
+    const filename = path.join(sourceRoot, relative), original = await fs.readFile(filename);
+    if (sha256(original) !== identity.originalSHA256) {
+      throw new Error("VS Code workbench facade source differs; preserve it and reconcile the pinned source.");
+    }
+    originals.set(filename, original);
   }
   await execute("git", ["apply", "--check", patch], { cwd: sourceRoot });
   await execute("git", ["apply", patch], { cwd: sourceRoot });
   try { return await build(); }
   finally {
-    if (sha256(await fs.readFile(filename)) !== production.patchedSHA256) {
-      throw new Error("VS Code workbench facade source changed during its build; preserve the current source and reconcile it.");
+    // Verify every source hunk before restoring any file. Concurrent work in
+    // any patched file remains intact for review rather than being overwritten.
+    for (const [relative, identity] of Object.entries(production.sources)) {
+      if (sha256(await fs.readFile(path.join(sourceRoot, relative))) !== identity.patchedSHA256) {
+        throw new Error("VS Code workbench facade source changed during its build; preserve the current source and reconcile it.");
+      }
     }
-    await fs.writeFile(filename, original);
+    for (const [filename, original] of originals) await fs.writeFile(filename, original);
   }
 }
 
@@ -189,12 +203,33 @@ async function installProductionArtifact(artifact, destinationRoot, previousRoot
   catch (error) { if (error.code !== "ENOENT") throw error; }
   await copyBuildDirectory(artifact, candidate);
   if (!resolveProductionVSCodeWorkbenchRuntime(candidate)) throw new Error("Copied production artifact verification failed; preserve its candidate.");
+  let movedPreviousRuntime = false;
   try {
     await fs.access(destinationRoot);
     if (!resolveProductionVSCodeWorkbenchRuntime(destinationRoot)) throw new Error("Existing Code runtime differs; preserve it before installation.");
     await fs.rename(destinationRoot, previousRoot);
+    movedPreviousRuntime = true;
   } catch (error) { if (error.code !== "ENOENT") throw error; }
-  await fs.rename(candidate, destinationRoot);
+  try {
+    await fs.rename(candidate, destinationRoot);
+  } catch (installError) {
+    if (movedPreviousRuntime) {
+      try {
+        await fs.access(destinationRoot);
+        throw new Error("A different Code runtime appeared during installation; the previous verified runtime remains in its recovery path.");
+      } catch (destinationError) {
+        if (destinationError.code !== "ENOENT") {
+          throw new AggregateError([installError, destinationError], "New Code runtime installation failed and automatic recovery could not safely restore the previous runtime.");
+        }
+      }
+      try {
+        await fs.rename(previousRoot, destinationRoot);
+      } catch (restoreError) {
+        throw new AggregateError([installError, restoreError], "New Code runtime installation failed; the previous verified runtime remains in its recovery path.");
+      }
+    }
+    throw installError;
+  }
 }
 
 async function resolveProductionTemporaryRoot(temporaryRoot, projectRoot = path.resolve(__dirname, "../..")) {
@@ -306,6 +341,7 @@ async function prepareProduction({ sourceRoot = path.resolve(__dirname, "../../v
     originalProductSHA256: sha256(originalProduct), mixedProductSHA256: mixedProductHash,
     facadeModule: production.facadeModule, signatureVerificationSHA256: sha256(JSON.stringify(production.signatureVerification)), signatureVerification,
     browserExtensionEntries: await verifyBrowserExtensionEntrypoints(artifact), files: await productionArtifactFiles(artifact) };
+  receipt.browserExtensionEntriesSHA256 = sha256(JSON.stringify(receipt.browserExtensionEntries));
   receipt.artifactSHA256 = sha256(JSON.stringify(receipt.files));
   await fs.writeFile(path.join(artifact, production.receiptFile), JSON.stringify(receipt, null, 2) + "\n", { flag: "wx" });
   await installProductionArtifact(artifact, destinationRoot, path.join(buildRoot, "previous-runtime"));

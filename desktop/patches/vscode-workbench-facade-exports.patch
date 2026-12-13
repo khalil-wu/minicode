@@ -1,7 +1,9 @@
-diff --git a/src/vs/code/browser/workbench/workbench.ts b/src/vs/code/browser/workbench/workbench.ts
 --- a/src/vs/code/browser/workbench/workbench.ts
 +++ b/src/vs/code/browser/workbench/workbench.ts
-@@ -633,0 +634,11 @@
+@@ -601,6 +601,18 @@
+ 	return undefined;
+ }
+ 
 +
 +// Retain the original embedder facade from this same live workbench bundle.
 +export { commands, env } from '../../../workbench/workbench.web.main.internal.js';
@@ -13,3 +15,27 @@ diff --git a/src/vs/code/browser/workbench/workbench.ts b/src/vs/code/browser/wo
 +export { Codicon } from '../../../base/common/codicons.js';
 +export { IThemeService } from '../../../platform/theme/common/themeService.js';
 +export { IWorkbenchLayoutService } from '../../../workbench/services/layout/browser/layoutService.js';
++
+ (function () {
+ 
+ 	// This script running at all means the page scripts were not blocked or rewritten.
+--- a/src/vs/workbench/browser/layout.ts
++++ b/src/vs/workbench/browser/layout.ts
+@@ -8,7 +8,7 @@
+ import { onUnexpectedError } from '../../base/common/errors.js';
+ import { alert } from '../../base/browser/ui/aria/aria.js';
+ import { EventType, addDisposableListener, getClientArea, size, IDimension, isAncestorUsingFlowTo, computeScreenAwareSize, getActiveDocument, getWindows, getActiveWindow, isActiveDocument, getWindow, getWindowId, getActiveElement, Dimension, isHTMLElement } from '../../base/browser/dom.js';
+-import { onDidChangeFullscreen, isFullscreen, isWCOEnabled } from '../../base/browser/browser.js';
++import { onDidChangeFullscreen, isFullscreen, isWCOEnabled, isElectron } from '../../base/browser/browser.js';
+ import { isWindows, isLinux, isMacintosh, isWeb, isIOS } from '../../base/common/platform.js';
+ import { EditorInputCapabilities, GroupIdentifier, isResourceEditorInput, IUntypedEditorInput, pathsToEditors } from '../common/editor.js';
+ import { SidebarPart } from './parts/sidebar/sidebarPart.js';
+@@ -1524,7 +1524,7 @@
+ 	}
+ 
+ 	private shouldShowBannerFirst(): boolean {
+-		return isWeb && !isWCOEnabled();
++		return isWeb && !(isMacintosh && isElectron) && !isWCOEnabled();
+ 	}
+ 
+ 	focus(): void {

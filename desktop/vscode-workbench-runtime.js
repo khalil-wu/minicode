@@ -11,6 +11,48 @@ const gallery = require("./vscode-workbench-gallery.json");
 const { WEBVIEW_CONSUMERS } = require("./vscode-webview-protocol");
 const sha256 = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
 
+function readBrowserExtensionEntrypoints(sourceRoot, files) {
+  try {
+    const extensionRoot = path.join(sourceRoot, "extensions");
+    const found = {};
+    for (const name of fs.readdirSync(extensionRoot).sort()) {
+      const packageRoot = path.join(extensionRoot, name);
+      const packageRootStat = fs.lstatSync(packageRoot);
+      if (packageRootStat.isSymbolicLink()) return null;
+      if (!packageRootStat.isDirectory()) continue;
+      const manifestPath = path.join(packageRoot, "package.json");
+      let bytes;
+      try { bytes = fs.readFileSync(manifestPath); }
+      catch (error) { if (error.code === "ENOENT" || error.code === "ENOTDIR") continue; throw error; }
+      const manifestRelative = `extensions/${name}/package.json`;
+      const manifestStat = fs.lstatSync(manifestPath);
+      if (manifestStat.isSymbolicLink() || !manifestStat.isFile() || files[manifestRelative] !== sha256(bytes)) return null;
+      const manifest = JSON.parse(bytes.toString("utf8"));
+      if (typeof manifest.browser !== "string") continue;
+      const entry = path.resolve(packageRoot, manifest.browser);
+      if (!entry.startsWith(packageRoot + path.sep)) return null;
+      let emitted;
+      for (const candidate of [entry, entry + ".js"]) {
+        try {
+          let current = sourceRoot;
+          let safe = true;
+          for (const segment of path.relative(sourceRoot, candidate).split(path.sep)) {
+            current = path.join(current, segment);
+            const stat = fs.lstatSync(current);
+            if (stat.isSymbolicLink()) { safe = false; break; }
+          }
+          if (safe && fs.statSync(candidate).isFile()) { emitted = candidate; break; }
+        } catch (error) { if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error; }
+      }
+      if (!emitted) return null;
+      const relative = path.relative(sourceRoot, emitted).split(path.sep).join("/");
+      if (!files[relative]) return null;
+      found[`${manifest.publisher}.${manifest.name}`] = relative;
+    }
+    return found;
+  } catch { return null; }
+}
+
 function resolveProductionVSCodeWorkbenchRuntime(sourceRoot, { platform = process.platform, arch = process.arch, verifyFullClosure = true } = {}) {
   try {
     if (!fs.lstatSync(sourceRoot).isDirectory()) return null;
@@ -50,6 +92,22 @@ function resolveProductionVSCodeWorkbenchRuntime(sourceRoot, { platform = proces
       `node_modules/${production.signatureVerification.packageName}/${production.signatureVerification.consumer}`,
       `node_modules/${production.signatureVerification.packageName}/bin/vsce-sign${platform === "win32" ? ".exe" : ""}`,
       `node_modules/${production.signatureVerification.packageName}/LICENSE.txt`];
+    // The original worker host starts browser extensions before their views can
+    // resolve. Pin both its MessagePort bootstrap and every emitted browser
+    // entry declared by the build receipt; otherwise a damaged entry can pass
+    // fast admission and leave the original extension service silently empty.
+    const workerIframe = "out/vs/workbench/services/extensions/worker/webWorkerExtensionHostIframe.html";
+    const browserEntries = receipt.browserExtensionEntries;
+    if (!browserEntries || typeof browserEntries !== "object" || Array.isArray(browserEntries)) return null;
+    if (receipt.browserExtensionEntriesSHA256 !== undefined &&
+      (!/^[a-f0-9]{64}$/.test(receipt.browserExtensionEntriesSHA256) ||
+        sha256(JSON.stringify(browserEntries)) !== receipt.browserExtensionEntriesSHA256)) return null;
+    const declaredBrowserEntries = Object.fromEntries(Object.entries(browserEntries).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0));
+    const actualBrowserEntries = readBrowserExtensionEntrypoints(sourceRoot, receipt.files);
+    if (!actualBrowserEntries || JSON.stringify(Object.fromEntries(Object.entries(actualBrowserEntries).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0))) !== JSON.stringify(declaredBrowserEntries)) return null;
+    const entries = Object.values(browserEntries);
+    if (entries.some(relative => typeof relative !== "string" || !relative.startsWith("extensions/"))) return null;
+    required.push(...entries, workerIframe);
     // Keep the existing runtime pin/consumer boundary and main-process memo.
     // The original server does not hash every packaged extension/dependency at
     // startup. Full closure verification remains mandatory during preparation,

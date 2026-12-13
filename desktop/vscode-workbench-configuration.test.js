@@ -79,10 +79,10 @@ test("pre-existing and concurrently changed source files are retained instead of
   assert.deepEqual(await fs.readFile(f.filename), changed);
 });
 
-async function draftPatchFixture(t) {
+async function patchFixture(t, sources = draftRecovery.sources) {
   const f = await fixture(t);
   const originals = new Map();
-  for (const [relative, identity] of Object.entries(draftRecovery.sources)) {
+  for (const [relative, identity] of Object.entries(sources)) {
     if (identity.originalSHA256 === null) continue;
     const original = await fs.readFile(path.join(__dirname, "../vendor/vscode", relative));
     await fs.mkdir(path.dirname(path.join(f.root, relative)), { recursive: true });
@@ -93,7 +93,7 @@ async function draftPatchFixture(t) {
 }
 
 test("the original lifecycle preflight reuses finalVeto without unloading or flushing the still-live source", async t => {
-  const f = await draftPatchFixture(t);
+  const f = await patchFixture(t);
   await withLegacyDraftRecoveryPatch(f.root, async () => {
     const text = await fs.readFile(path.join(f.root, "src/vs/workbench/services/lifecycle/browser/lifecycleService.ts"), "utf8");
     const start = text.indexOf("\tprivate doShutdown(");
@@ -131,7 +131,7 @@ test("the original lifecycle preflight reuses finalVeto without unloading or flu
 });
 
 test("the migration patch builds with the original startup and final bulk guards and restores only its exact source bytes", async t => {
-  const f = await draftPatchFixture(t);
+  const f = await patchFixture(t);
   const result = await withLegacyDraftRecoveryPatch(f.root, async () => {
     for (const [relative, identity] of Object.entries(draftRecovery.sources)) {
       assert.equal(crypto.createHash("sha256").update(await fs.readFile(path.join(f.root, relative))).digest("hex"), identity.patchedSHA256);
@@ -146,7 +146,7 @@ test("the migration patch builds with the original startup and final bulk guards
 });
 
 test("failed builds restore the known migration patch and a concurrent source edit preserves the entire patch for review", async t => {
-  const f = await draftPatchFixture(t);
+  const f = await patchFixture(t);
   await assert.rejects(withLegacyDraftRecoveryPatch(f.root, async () => { throw new Error("original compile failed"); }), /original compile failed/);
   for (const [relative, original] of f.originals) assert.deepEqual(await fs.readFile(path.join(f.root, relative)), original);
   const changed = [...f.originals.keys()][0];
@@ -187,19 +187,52 @@ test("runtime admission requires the migration patch identity and every actual e
   assert.equal(resolveVSCodeWorkbenchRuntime({ appRoot: root }), null);
 });
 
-test("the original bundle exports its existing live facade and preserves its source on a failed build", async t => {
-  const f = await fixture(t), filename = path.join(f.root, production.sourceFile);
-  const original = await fs.readFile(path.join(__dirname, "../vendor/vscode", production.sourceFile));
-  await fs.mkdir(path.dirname(filename), { recursive: true }); await fs.writeFile(filename, original);
+const layoutSource = "src/vs/workbench/browser/layout.ts";
+const workbenchSource = "src/vs/code/browser/workbench/workbench.ts";
+
+test("the production grid leaves native Mac controls in the title row and retains the original web and WCO orders", async t => {
+  const f = await patchFixture(t, production.sources);
+  await withWorkbenchFacadeExports(f.root, async () => {
+    const layout = await fs.readFile(path.join(f.root, layoutSource), "utf8");
+    const body = /private shouldShowBannerFirst\(\): boolean \{([^}]+)\}/.exec(layout)?.[1];
+    assert.ok(layout.includes("import { onDidChangeFullscreen, isFullscreen, isWCOEnabled, isElectron } from '../../base/browser/browser.js';"));
+    assert.ok(body);
+    const bannerFirst = require("node:vm").runInNewContext(`(isWeb, isMacintosh, isElectron, isWCOEnabled) => {${body}}`);
+    for (const mac of [true, false]) {
+      for (const electron of [true, false]) {
+        assert.equal(bannerFirst(true, mac, electron, () => false), !(mac && electron));
+        assert.equal(bannerFirst(true, mac, electron, () => true), false);
+        assert.equal(bannerFirst(false, mac, electron, () => false), false);
+      }
+    }
+  });
+  for (const [relative, bytes] of f.originals) assert.deepEqual(await fs.readFile(path.join(f.root, relative)), bytes);
+});
+
+test("the original bundle exports its existing live facade and preserves both sources on a failed build", async t => {
+  const f = await patchFixture(t, production.sources), filename = path.join(f.root, workbenchSource);
   await assert.rejects(withWorkbenchFacadeExports(f.root, async () => {
-    const bytes = await fs.readFile(filename);
-    assert.equal(crypto.createHash("sha256").update(bytes).digest("hex"), production.patchedSHA256);
-    assert.match(bytes.toString(), /export \{ commands, env \} from '\.\.\/\.\.\/\.\.\/workbench\/workbench\.web\.main\.internal\.js'/);
+    for (const [relative, identity] of Object.entries(production.sources)) {
+      const bytes = await fs.readFile(path.join(f.root, relative));
+      assert.equal(crypto.createHash("sha256").update(bytes).digest("hex"), identity.patchedSHA256);
+    }
+    assert.match(await fs.readFile(filename, "utf8"), /export \{ commands, env \} from '\.\.\/\.\.\/\.\.\/workbench\/workbench\.web\.main\.internal\.js'/);
     throw new Error("original bundle failed");
   }), /original bundle failed/);
-  assert.deepEqual(await fs.readFile(filename), original);
+  for (const [relative, bytes] of f.originals) assert.deepEqual(await fs.readFile(path.join(f.root, relative)), bytes);
   await assert.rejects(withWorkbenchFacadeExports(f.root, async () => { await fs.appendFile(filename, "\n// preserved concurrent source\n"); }), /preserve the current source/);
   assert.match(await fs.readFile(filename, "utf8"), /preserved concurrent source/);
+  const layout = await fs.readFile(path.join(f.root, layoutSource));
+  assert.equal(crypto.createHash("sha256").update(layout).digest("hex"), production.sources[layoutSource].patchedSHA256);
+});
+
+test("a local layout edit prevents patching either workbench source", async t => {
+  const f = await patchFixture(t, production.sources);
+  const layout = path.join(f.root, layoutSource);
+  await fs.appendFile(layout, "\n// keep local layout\n");
+  await assert.rejects(withWorkbenchFacadeExports(f.root, () => assert.fail("unexpected build")), /preserve it/);
+  assert.match(await fs.readFile(layout, "utf8"), /keep local layout/);
+  assert.deepEqual(await fs.readFile(path.join(f.root, workbenchSource)), f.originals.get(workbenchSource));
 });
 
 test("the formal artifact preserves its full physical dependency closure, blocks corruption and never downgrades a present artifact", async t => {
@@ -207,19 +240,25 @@ test("the formal artifact preserves its full physical dependency closure, blocks
   const nodeFile = process.platform === "win32" ? "node.exe" : "node";
   const required = [...WEBVIEW_CONSUMERS, nodeFile, "out/server-main.js", "out/bootstrap-fork.js", production.facadeModule,
     "out/vs/code/browser/workbench/workbench.html", "out/nls.messages.js", "out/vs/code/browser/workbench/workbench.css", "out/vs/workbench/api/node/extensionHostProcess.js",
-    "out/vs/workbench/api/worker/extensionHostWorkerMain.js", "License.txt", "ThirdPartyNotices.txt", "node_modules/real-production-dependency/index.js", "extensions/git/dist/main.js"];
+    "out/vs/workbench/api/worker/extensionHostWorkerMain.js", "out/vs/workbench/services/extensions/worker/webWorkerExtensionHostIframe.html",
+    "License.txt", "ThirdPartyNotices.txt", "node_modules/real-production-dependency/index.js", "extensions/git/dist/main.js",
+    "extensions/references-view/package.json", "extensions/references-view/dist/browser/extension.js"];
+  const browserEntries = { "vscode.references-view": "extensions/references-view/dist/browser/extension.js" };
   const verifier = `node_modules/${production.signatureVerification.packageName}`;
   required.push(`${verifier}/package.json`, `${verifier}/${production.signatureVerification.consumer}`,
     `${verifier}/bin/vsce-sign${process.platform === "win32" ? ".exe" : ""}`, `${verifier}/LICENSE.txt`);
   for (const relative of required) { await fs.mkdir(path.dirname(path.join(root, relative)), { recursive: true }); await fs.writeFile(path.join(root, relative), "original task output: " + relative); }
   await fs.writeFile(path.join(root, "package.json"), JSON.stringify({ version: source.version }));
   await fs.writeFile(path.join(root, "product.json"), JSON.stringify({ commit: source.commit, version: source.version, ...gallery }));
+  await fs.writeFile(path.join(root, "extensions/references-view/package.json"), JSON.stringify({ publisher: "vscode", name: "references-view", browser: "dist/browser/extension.js" }));
   const files = await productionArtifactFiles(root);
   const receipt = { ...source, layout: "reh-web-production", platform: process.platform, arch: process.arch,
     configurationPatchSHA256: configuration.patchSHA256, draftRecoveryPatchSHA256: draftRecovery.patchSHA256,
     facadePatchSHA256: production.patchSHA256, facadeModule: production.facadeModule,
     signatureVerificationSHA256: crypto.createHash("sha256").update(JSON.stringify(production.signatureVerification)).digest("hex"),
-    gallerySHA256: crypto.createHash("sha256").update(await fs.readFile(path.join(__dirname, "vscode-workbench-gallery.json"))).digest("hex"), files,
+    gallerySHA256: crypto.createHash("sha256").update(await fs.readFile(path.join(__dirname, "vscode-workbench-gallery.json"))).digest("hex"),
+    browserExtensionEntries: browserEntries,
+    browserExtensionEntriesSHA256: crypto.createHash("sha256").update(JSON.stringify(browserEntries)).digest("hex"), files,
     artifactSHA256: crypto.createHash("sha256").update(JSON.stringify(files)).digest("hex") };
   await fs.writeFile(path.join(root, production.receiptFile), JSON.stringify(receipt));
   assert.equal(resolveVSCodeWorkbenchRuntime({ appRoot: f.root }).isBuilt, true);

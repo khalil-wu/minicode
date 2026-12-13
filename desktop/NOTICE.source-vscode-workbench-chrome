@@ -110,3 +110,14 @@ composer owns the input. Its focus event uses the existing setInputSurface IPC
 to transfer native keyboard focus from the visible child WebContentsView in
 an active window. Neither the original chat service nor an additional model
 provider is started for this action.
+
+
+The native macOS window's traffic lights occupy the same top row as the source
+Code titlebar. Source ordering is retained through layout.ts's shouldShowBannerFirst
+and existing titlebar/banner grid moves, which use the original isMacintosh,
+isElectron and isWCOEnabled checks. In a native Electron embedder, the original
+restricted-mode banner stays below the titlebar instead of being covered by the
+native controls. The banner content, trust action, close button, source web and
+WCO ordering, and all existing layout consumers remain original. The bounded
+production patch and both source hashes are pinned by
+vscode-workbench-production.json and restored after the isolated build.
