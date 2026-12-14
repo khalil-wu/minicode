@@ -151,7 +151,7 @@ const runtimeMocks = vi.hoisted(() => ({
   pets: { current: null as null | Record<string, unknown> },
   windowControls: { current: null as null | Record<string, unknown> },
   setSitePolicy: vi.fn(async () => ({ sites: [] })),
-  setAudioMuted: { current: null as null | ((viewId: string, muted: boolean) => Promise<unknown> | unknown) },
+  setAudioMuted: { current: null as null | ((request: { browserTabId: string; conversationId: string; muted: boolean }) => Promise<unknown> | unknown) },
 }));
 const nativeListeners = new Set<(event: EmbeddedBrowserState) => void>();
 const downloadListListeners = new Set<(records: Array<Record<string, unknown>>) => void>();
@@ -3371,6 +3371,107 @@ describe("BrowserPanel", () => {
     await waitFor(() => expect(toggleMini).toHaveBeenCalledOnce());
   });
 
+  it("keeps same-origin tab mute local and follows native updates after a site sound change", async () => {
+    const guide = page("guide", "Guide", "http://127.0.0.1:8100/guide", false);
+    const index = page("index", "Index", "http://127.0.0.1:8100/index", true);
+    runtimeMocks.list.mockResolvedValueOnce([guide, index]);
+    const setAudioMuted = vi.fn(async ({ muted }: { muted: boolean }) => ({ audioMuted: muted }));
+    runtimeMocks.setAudioMuted.current = setAudioMuted;
+    try {
+      render(<BrowserPanel />);
+      await screen.findByRole("tab", { name: "Index", selected: true });
+      openBrowserAction("静音标签页");
+      await screen.findByRole("button", { name: "取消静音 Index" });
+      expect(setAudioMuted).toHaveBeenCalledWith({ browserTabId: "index", conversationId: "conv-browser", muted: true });
+      expect(screen.queryByRole("button", { name: "取消静音 Guide" })).toBeNull();
+      act(() => emitNative({ ...index, audioMuted: false }));
+      expect(screen.queryByRole("button", { name: "取消静音 Index" })).toBeNull();
+      act(() => emitNative({ ...guide, audioMuted: true }));
+      setAudioMuted.mockResolvedValueOnce({ audioMuted: true });
+      fireEvent.click(screen.getByRole("button", { name: "取消静音 Guide" }));
+      await waitFor(() => expect(setAudioMuted).toHaveBeenLastCalledWith({ browserTabId: "guide", conversationId: "conv-browser", muted: false }));
+      expect(screen.getByRole("button", { name: "取消静音 Guide" })).toBeTruthy();
+      expect(screen.getByRole("tab", { name: "Index", selected: true })).toBeTruthy();
+      expect(runtimeMocks.setSitePolicy).not.toHaveBeenCalled();
+    } finally {
+      runtimeMocks.setAudioMuted.current = null;
+    }
+  });
+
+  it("removes the mute badge and menu while a tab is suspended, including a late mute reply", async () => {
+    const guide = page("guide", "Guide", "http://127.0.0.1:8100/guide", false);
+    const index = page("index", "Index", "http://127.0.0.1:8100/index", true);
+    runtimeMocks.list.mockResolvedValueOnce([{ ...guide, audioMuted: true }, index]);
+    const reply = pending<{ audioMuted: boolean }>();
+    const setAudioMuted = vi.fn(() => reply.promise);
+    runtimeMocks.setAudioMuted.current = setAudioMuted;
+    runtimeMocks.windowControls.current = { detachTarget: vi.fn() };
+    const ref = createRef<BrowserPanelHandle>();
+    try {
+      render(<BrowserPanel ref={ref} />);
+      fireEvent.click(await screen.findByRole("button", { name: "取消静音 Guide" }));
+      act(() => emitNative({ ...guide, type: "suspended", isSuspended: true }));
+      await act(async () => reply.resolve({ audioMuted: true }));
+      expect(screen.queryByRole("button", { name: "取消静音 Guide" })).toBeNull();
+      fireEvent.contextMenu(screen.getByRole("tab", { name: "Guide" }));
+      expect(await screen.findByRole("menuitem", { name: "关闭" })).toBeTruthy();
+      expect(screen.queryByRole("menuitem", { name: /静音标签页/ })).toBeNull();
+      expect(screen.queryByRole("menuitem", { name: "在新窗口中打开" })).toBeNull();
+      expect(screen.getByRole("tab", { name: "Guide" }).parentElement?.draggable).toBe(false);
+      await ref.current?.toggleMute?.("guide");
+      expect(setAudioMuted).toHaveBeenCalledTimes(1);
+      expect(runtimeMocks.setSitePolicy).not.toHaveBeenCalled();
+    } finally {
+      runtimeMocks.windowControls.current = null;
+      runtimeMocks.setAudioMuted.current = null;
+    }
+  });
+
+  it("keeps the current tab selected when a suspended background page loads again under a sound block", async () => {
+    const guide = page("guide", "Guide", "http://127.0.0.1:8100/guide");
+    const index = page("index", "Index", "http://127.0.0.1:8100/index", true);
+    runtimeMocks.list.mockResolvedValueOnce([guide, index]);
+    render(<BrowserPanel />);
+    await screen.findByRole("tab", { name: "Index", selected: true });
+    act(() => emitNative({ ...guide, type: "suspended", isSuspended: true, audioMuted: false }));
+    act(() => emitNative({ ...guide, type: "loading", loading: true, isSuspended: false }));
+    act(() => emitNative({ ...guide, type: "restored", isSuspended: false, audioMuted: true }));
+    expect(screen.getByRole("button", { name: "取消静音 Guide" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Index", selected: true })).toBeTruthy();
+    expect(runtimeMocks.activate).not.toHaveBeenCalledWith("conv-browser", "guide");
+  });
+
+  it("does not change site permissions when the native tab mute method is unavailable", async () => {
+    runtimeMocks.list.mockResolvedValueOnce([page("index", "Index", "http://127.0.0.1:8100/index", true)]);
+    render(<BrowserPanel />);
+    await screen.findByRole("tab", { name: "Index" });
+    openBrowserAction("静音标签页");
+    expect(runtimeMocks.setSitePolicy).not.toHaveBeenCalled();
+    expect(document.querySelector(".mc-browser-tab-audio")).toBeNull();
+  });
+
+  it("sends the background tab owner from a local blank and leaves site permissions untouched on rejection", async () => {
+    const guide = page("guide", "Guide", "http://127.0.0.1:8100/guide", true);
+    runtimeMocks.list.mockResolvedValueOnce([guide]);
+    const setAudioMuted = vi.fn().mockRejectedValueOnce(new Error("Tab unavailable"));
+    const toast = vi.spyOn(toastModule, "pushToast");
+    runtimeMocks.setAudioMuted.current = setAudioMuted;
+    try {
+      render(<BrowserPanel />);
+      const tab = await screen.findByRole("tab", { name: "Guide" });
+      fireEvent.click(screen.getByRole("button", { name: "新建标签页" }));
+      fireEvent.contextMenu(tab);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "静音标签页" }));
+      await waitFor(() => expect(toast).toHaveBeenCalledWith("Tab unavailable", "error"));
+      expect(setAudioMuted).toHaveBeenCalledWith({ browserTabId: "guide", conversationId: "conv-browser", muted: true });
+      expect(runtimeMocks.setSitePolicy).not.toHaveBeenCalled();
+      expect(tab.getAttribute("aria-selected")).toBe("false");
+      expect(document.querySelector(".mc-browser-tab-audio")).toBeNull();
+    } finally {
+      runtimeMocks.setAudioMuted.current = null;
+    }
+  });
+
   it("AUDIT261204-DESKTOP-03 / W9FDR-05 / W10UX-09: passes viewId on detachTarget without destroying transferred views, toggles per-tab audio mute, and exposes Always-on-top + Move to sidebar in detached windows", async () => {
     const detachTarget = vi.fn(async () => ({ transferred: true, viewId: "tab-live-1", detached: true }));
     const restoreDetachedTarget = vi.fn(async () => ({ restored: true, transferred: true }));
@@ -3387,7 +3488,7 @@ describe("BrowserPanel", () => {
 
       // Mute through the current page menu and verify the native view and tab badge.
       openBrowserAction("静音标签页");
-      await waitFor(() => expect(setAudioMuted).toHaveBeenCalledWith("tab-live-1", true));
+      await waitFor(() => expect(setAudioMuted).toHaveBeenCalledWith({ browserTabId: "tab-live-1", conversationId: "conv-browser", muted: true }));
       expect(document.querySelector(".mc-browser-tab-audio")?.getAttribute("data-muted")).toBe("true");
 
       // 2. Context menu detachTarget passes real viewId + workspaceRoot + conversationId and does NOT call embeddedBrowserClose when transferred=true

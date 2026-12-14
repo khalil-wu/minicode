@@ -1130,12 +1130,20 @@ function removeSiteDevice({ id }) {
   return getSitePolicy();
 }
 
-function applyAudioPolicy(entry) {
-  const origin = normalizeOrigin(entry.view.webContents.getURL());
-  if (!origin) return;
-  const muted = effectiveSiteSetting(origin, "sound") === "block";
-  if (muted || entry.audioPolicyMuted) entry.view.webContents.setAudioMuted(muted);
-  entry.audioPolicyMuted = muted;
+function applyAudioPolicy(entry, tabMuted) {
+  const contents = entry.view?.webContents;
+  if (!contents || contents.isDestroyed()) return;
+  const origin = normalizeOrigin(contents.getURL());
+  const blocked = Boolean(origin && effectiveSiteSetting(origin, "sound") === "block");
+  // Site sound blocks take precedence, but resetting them must preserve an explicit tab mute.
+  const muted = blocked || (tabMuted ?? entry.tabAudioMuted);
+  if (tabMuted !== undefined || muted || entry.audioPolicyMuted) {
+    const changed = contents.isAudioMuted?.() !== muted;
+    if (changed) contents.setAudioMuted(muted);
+    if (changed) emit(entry, "updated");
+  }
+  entry.audioPolicyMuted = blocked;
+  if (tabMuted !== undefined) entry.tabAudioMuted = tabMuted;
 }
 
 function loadBrowserSettings() {
@@ -3005,6 +3013,7 @@ function navigationState(entry, type, extra = {}) {
     title: (live ? webContents.getTitle() : suspendedSummary?.title) || entry.title || "新标签页",
     faviconUrl: entry.faviconUrl || suspendedSummary?.faviconUrl || "",
     loading: live ? Boolean(webContents.isLoading?.()) : false,
+    audioMuted: live && Boolean(webContents.isAudioMuted?.()),
     canGoBack: live ? Boolean(history?.canGoBack?.()) : Boolean(suspendedSummary?.canGoBack),
     canGoForward: live ? Boolean(history?.canGoForward?.()) : Boolean(suspendedSummary?.canGoForward),
     ...(entry.loadError ? { loadError: entry.loadError } : {}),
@@ -3033,6 +3042,7 @@ function targetState(entry) {
     isSuspended: state.isSuspended,
     active: entry.id === activeViewIds.get(entry.windowInstanceId),
     loading: state.loading,
+    audioMuted: state.audioMuted,
     canGoBack: state.canGoBack,
     canGoForward: state.canGoForward,
     ...(entry.loadError ? { loadError: entry.loadError } : {}),
@@ -3396,6 +3406,10 @@ function acknowledgeTeardown(payload = {}) {
       } catch {}
     }
     entry.view = null;
+    // Codex browserHost.syncThreadState reads mute from a live WebContents only.
+    // Neither the tab override nor the old view's policy flag belongs to the snapshot.
+    entry.tabAudioMuted = false;
+    entry.audioPolicyMuted = false;
     entry.presented = false;
     entry.isRestoring = false;
     entry.isSuspended = true;
@@ -3438,6 +3452,21 @@ function suspendTab(payload = {}) {
   return suspendDetachedEntry(windowInstanceId, entry);
 }
 
+function restoreEntryHistory(entry, snapshot) {
+  const { view, navigationVersion, navigationGeneration } = entry;
+  const expectedUrl = snapshot.navigation?.entries?.[snapshot.navigation.currentIndex]?.url;
+  return restoreNavigationHistoryToWebContents(view.webContents, snapshot, {
+    isSuperseded: () => {
+      if (views.get(entry.key) !== entry || entry.view !== view || view.webContents.isDestroyed()) return true;
+      // A normal Electron restore starts and commits its own main-frame navigation.
+      // Reject a replacement navigation, not the expected history commit itself.
+      if (entry.navigationGeneration > navigationGeneration + 1) return true;
+      const commits = entry.navigationVersion - navigationVersion;
+      return commits > 1 || (commits === 1 && view.webContents.getURL() !== expectedUrl);
+    },
+  });
+}
+
 async function restoreSuspendedEntry(entry, { snapshotOverride = null } = {}) {
   if (!entry || views.get(entry.key) !== entry) {
     throw new Error("Embedded browser tab is no longer available.");
@@ -3469,13 +3498,10 @@ async function restoreSuspendedEntry(entry, { snapshotOverride = null } = {}) {
   view.setBounds({ x: 0, y: 0, width, height });
   view.setVisible(false);
   updateEntrySessionState(entry);
-  const startNavVersion = entry.navigationVersion;
   let historyResult = { restored: false, usedNavigationHistory: false };
   try {
     if (storedSnapshot) {
-      historyResult = await restoreNavigationHistoryToWebContents(view.webContents, storedSnapshot, {
-        isSuperseded: () => entry.navigationVersion !== startNavVersion || views.get(entry.key) !== entry,
-      });
+      historyResult = await restoreEntryHistory(entry, storedSnapshot);
     } else if (entry.url) {
       await view.webContents.loadURL(entry.url);
       historyResult = { restored: true, usedNavigationHistory: false };
@@ -3619,12 +3645,9 @@ async function restoreTab(payload = {}) {
   entry.title = stored.title || entry.title;
   entry.faviconUrl = stored.faviconUrl || "";
   entry.isRestoring = true;
-  const startNavVersion = entry.navigationVersion;
   let historyResult = { restored: false, usedNavigationHistory: false };
   try {
-    historyResult = await restoreNavigationHistoryToWebContents(entry.view.webContents, stored, {
-      isSuperseded: () => entry.navigationVersion !== startNavVersion || views.get(entry.key) !== entry,
-    });
+    historyResult = await restoreEntryHistory(entry, stored);
   } finally {
     if (views.get(entry.key) === entry) {
       entry.isRestoring = false;
@@ -4607,6 +4630,7 @@ function createViewEntry({ id, conversationId, windowInstanceId, mainWindow, url
     isRestoring: false,
     isColdRestore: Boolean(options.isColdRestore),
     isTabCaptureActive: false,
+    tabAudioMuted: false,
     isAudible: false,
     isCapturingUserMedia: false,
     pendingTeardown: null,
@@ -6825,6 +6849,14 @@ function sanitizeDesignCssValue(value) {
 }
 
 async function runPageCommand(payload = {}) {
+  // Codex 26.1209.22210 browserHost.setAudioMuted: address one live page, then sync its native state.
+  if (payload.action === "set-audio-muted") {
+    const id = assertViewId(payload.id);
+    if (typeof payload.muted !== "boolean") throw new Error("muted must be a boolean.");
+    const entry = selectEntry(id, conversationIdFrom(payload), payload.window_instance_id);
+    applyAudioPolicy(entry, payload.muted);
+    return { audioMuted: entry.view.webContents.isAudioMuted() };
+  }
   const entry = selectEntry(payload.id, conversationIdFrom(payload), payload.window_instance_id);
   const contents = entry.view.webContents;
   if (payload.action === "find") {
@@ -7185,7 +7217,7 @@ function transferViewToWindow({
   const requestedId = assertViewId(id);
   const oldKey = viewKey(fromWindowInstanceId, requestedId);
   const entry = views.get(oldKey);
-  if (!entry || entry.view.webContents.isDestroyed()) return null;
+  if (!entry?.view || entry.isSuspended || entry.view.webContents.isDestroyed()) return null;
   if (fromConversationId && entry.conversationId && entry.conversationId !== requireConversationId(fromConversationId)) {
     return null;
   }

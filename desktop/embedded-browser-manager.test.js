@@ -4213,7 +4213,7 @@ test("DESK-014: WebMCP enforces page-level 100-tool and 65536-byte quotas across
   await assert.rejects(() => churn.list(), (err) => err.code === "ERR_WEBMCP_DISABLED" && err.reason === "registration_changes");
 });
 
-test("DESK-001: live-detached tab budget suspends eligible tabs by rank, verifies ACK re-activation guard, persists snapshots, and restores full navigationHistory stack", async () => {
+function browserHistoryFixture({ onRestore } = {}) {
   const vm = require("node:vm");
   const { EventEmitter } = require("node:events");
   const root = makeTestDirectory(path.join(os.tmpdir(), "minicode-desk001-"));
@@ -4249,6 +4249,8 @@ test("DESK-001: live-detached tab budget suspends eligible tabs by rank, verifie
       wc.isLoading = () => false;
       wc.isLoadingMainFrame = () => false;
       wc.isCurrentlyAudible = () => false;
+      wc.isAudioMuted = () => wc.audioMuted === true;
+      wc.setAudioMuted = muted => { wc.audioMuted = muted; };
       wc.isCapturingUserMedia = () => false;
       wc.isBeingCaptured = () => false;
       wc.getURL = () => (activeIndex >= 0 && entries[activeIndex] ? entries[activeIndex].url : "");
@@ -4264,6 +4266,11 @@ test("DESK-001: live-detached tab budget suspends eligible tabs by rank, verifie
           entries = restored.map(e => ({ ...e }));
           activeIndex = index;
           restoredHistories.push({ entries: entries.map(e => ({ ...e })), index });
+          // Electron commits the restored document before navigationHistory.restore resolves.
+          wc.emit("did-start-navigation", { isMainFrame: true, url: wc.getURL() });
+          wc.emit("did-navigate", {}, wc.getURL());
+          wc.emit("did-stop-loading");
+          await onRestore?.(wc);
         },
       };
       wc.loadURL = async (url) => {
@@ -4337,6 +4344,124 @@ test("DESK-001: live-detached tab budget suspends eligible tabs by rank, verifie
     return m;
   }
 
+  return { loadManager, sentEvents, teardownRequests, restoredHistories, settingsFile, advance: ms => { fakeNow += ms; } };
+}
+
+test("tab mute isolates same-origin pages and respects the window, conversation and site sound policy", async t => {
+  const { loadManager, sentEvents, settingsFile } = browserHistoryFixture();
+  const manager = loadManager();
+  t.after(() => manager.disposeAll());
+  const origin = "http://127.0.0.1:8100";
+  manager.init({ isOwnedPreviewUrl: url => new URL(url).origin === origin });
+  const target = { id: "guide", conversationId: "owner", window_instance_id: "win-1" };
+  const mute = (muted, extra = {}) => manager.runPageCommand({
+    ...target, action: "set-audio-muted", muted, ...extra,
+  });
+  const states = () => Array.from(manager.listTargets("owner", "win-1"), tab => tab.audioMuted);
+  await manager.create({ ...target, url: `${origin}/guide` });
+  await manager.create({ ...target, id: "index", url: `${origin}/index` });
+  await assert.rejects(mute(true, { conversationId: undefined }), /conversation owner/);
+  // A local new tab can be selected after the last active native page was closed.
+  assert.equal((await mute(true)).audioMuted, true);
+  assert.equal(manager.listTargets("owner", "win-1").some(tab => tab.active), false);
+  assert.equal((await mute(false)).audioMuted, false);
+  manager.activate("index", "owner", "win-1");
+  await assert.rejects(mute(true, { conversationId: undefined }), /conversation owner/);
+  await assert.rejects(mute(true, { id: "" }), /tab id/);
+  await assert.rejects(mute("false"), /boolean/);
+  await assert.rejects(mute(true, { conversationId: "other" }), /another conversation/);
+  await assert.rejects(mute(true, { window_instance_id: "win-2", conversationId: undefined }), /conversation owner/);
+  await assert.rejects(mute(true, { window_instance_id: "win-2" }), /No embedded browser tab/);
+  assert.deepEqual(states(), [false, false]);
+  assert.equal((await mute(true)).audioMuted, true);
+  assert.deepEqual(states(), [true, false]);
+  assert.equal(sentEvents.at(-1).payload.id, "guide");
+  assert.equal(sentEvents.at(-1).payload.audioMuted, true);
+  assert.equal(manager.listTargets("owner", "win-1").find(tab => tab.active).id, "index");
+  assert.equal(fs.existsSync(settingsFile), false);
+  await manager.navigate({ ...target, url: `${origin}/next` });
+  assert.deepEqual(states(), [true, false]);
+  manager.setSitePolicy({ origin, category: "sound", setting: "block" });
+  assert.deepEqual(states(), [true, true]);
+  const blocked = fs.readFileSync(settingsFile, "utf8");
+  assert.equal((await mute(false, { id: "index" })).audioMuted, true);
+  assert.equal(fs.readFileSync(settingsFile, "utf8"), blocked);
+  manager.setSitePolicy({ origin, category: "sound", setting: "default" });
+  assert.deepEqual(states(), [true, false]);
+  assert.equal(sentEvents.at(-1).payload.id, "index");
+  assert.equal(sentEvents.at(-1).payload.audioMuted, false);
+  manager.setSitePolicy({ origin, category: "sound", setting: "block" });
+  const blockedAgain = fs.readFileSync(settingsFile, "utf8");
+  for (const id of ["index", "index", "guide", "guide", "guide"]) {
+    assert.equal((await mute(false, { id })).audioMuted, true);
+    assert.deepEqual(states(), [true, true]);
+    assert.equal(fs.readFileSync(settingsFile, "utf8"), blockedAgain);
+  }
+  manager.setSitePolicy({ origin, category: "sound", setting: "default" });
+  assert.deepEqual(states(), [false, false]);
+  await mute(true);
+  await mute(false);
+  assert.deepEqual(states(), [false, false]);
+  await manager.create({ ...target, id: "other", conversationId: "other", url: `${origin}/other` });
+  await assert.rejects(mute(true, { id: "other" }), /another conversation/);
+  assert.equal(manager.listTargets("other", "win-1")[0].audioMuted, false);
+});
+
+test("tab mute ends at teardown and a restored guest uses the current site sound policy", async t => {
+  const { loadManager, sentEvents } = browserHistoryFixture();
+  const manager = loadManager();
+  t.after(() => manager.disposeAll());
+  const origin = "http://127.0.0.1:8100";
+  const target = { id: "guide", conversationId: "owner", window_instance_id: "win-1" };
+  manager.init({ isOwnedPreviewUrl: url => new URL(url).origin === origin });
+  await manager.create({ ...target, url: `${origin}/guide` });
+  await manager.create({ ...target, id: "index", url: `${origin}/index` });
+  manager.activate("index", "owner", "win-1");
+  const mute = () => manager.runPageCommand({ ...target, action: "set-audio-muted", muted: true });
+  const sound = setting => manager.setSitePolicy({ origin, category: "sound", setting });
+  const states = () => Array.from(manager.listTargets("owner", "win-1"), tab => tab.audioMuted);
+  for (const [before, during] of [["default", "default"], ["block", "block"], ["block", "default"], ["default", "block"]]) {
+    await mute();
+    sound(before);
+    const request = manager.suspendTab(target);
+    const ack = manager.acknowledgeTeardown({ ...target, ...request });
+    assert.equal(ack.suspended, true);
+    assert.equal(manager.transferViewToWindow({
+      id: target.id, fromConversationId: target.conversationId, fromWindowInstanceId: "win-1", toWindowInstanceId: "win-2",
+    }), null);
+    assert.equal(Object.hasOwn(ack.snapshot, "audioMuted"), false);
+    assert.equal(sentEvents.at(-1).payload.audioMuted, false);
+    assert.deepEqual(states(), [false, before === "block"]);
+    await assert.rejects(mute(), /no longer available/);
+    if (during !== before) sound(during);
+    const restored = await manager.restoreTab(target);
+    assert.equal(restored.restored, true);
+    assert.equal(restored.usedNavigationHistory, true);
+    assert.equal(restored.target.active, false);
+    assert.equal(restored.target.audioMuted, during === "block");
+    assert.deepEqual(states(), [during === "block", during === "block"]);
+    sound("default");
+    assert.deepEqual(states(), [false, false]);
+  }
+});
+
+test("a second navigation still supersedes a browser history restore", async t => {
+  const origin = "http://127.0.0.1:8100";
+  const { loadManager } = browserHistoryFixture({ onRestore: wc => wc.loadURL(`${origin}/newer`) });
+  const manager = loadManager();
+  t.after(() => manager.disposeAll());
+  manager.init({ isOwnedPreviewUrl: url => new URL(url).origin === origin });
+  const target = { id: "guide", conversationId: "owner", window_instance_id: "win-1" };
+  await manager.create({ ...target, url: `${origin}/guide` });
+  const request = manager.suspendTab(target);
+  assert.equal(manager.acknowledgeTeardown({ ...target, ...request }).suspended, true);
+  const result = await manager.restoreTab(target);
+  assert.equal(result.restored, false);
+  assert.equal(result.target.url, `${origin}/newer`);
+});
+
+test("DESK-001: live-detached tab budget suspends eligible tabs by rank, verifies ACK re-activation guard, persists snapshots, and restores full navigationHistory stack", async () => {
+  const { loadManager, teardownRequests, restoredHistories, advance } = browserHistoryFixture();
   const mgr = loadManager();
   // Create 3 tabs across 2 conversations; tab_inactive_sec builds multi-entry navigation history
   await mgr.create({ id: "tab_inactive_sel", conversation_id: "conv_old", window_instance_id: "win-1", url: "https://example.com/old-sel" });
@@ -4371,7 +4496,7 @@ test("DESK-001: live-detached tab budget suspends eligible tabs by rank, verifie
   // Switch back to conv_cur so tab_inactive_sec becomes eligible again and trigger explicit suspend -> ACK
   mgr.activate("tab_cur_main", "conv_cur", "win-1");
   // Advance past 30-min workingSet protection so tab_inactive_sec (now selected of conv_old) is eligible
-  fakeNow += 31 * 60 * 1000;
+  advance(31 * 60 * 1000);
   const req2 = mgr.suspendTab({ id: "tab_inactive_sec", conversation_id: "conv_old", window_instance_id: "win-1" });
   assert.ok(req2 && req2.teardownId);
   const ack2 = mgr.acknowledgeTeardown({

@@ -483,10 +483,8 @@ const updateTabFromEvent = (tab: BrowserTab, event: EmbeddedBrowserState): Brows
     loadError: event.type === "error" ? (event.loadError ?? tab.loadError ?? null) : (event.loadError ?? null),
     unresponsive: event.unresponsive ?? false,
     crashed: event.crashed ?? null,
-    audioMuted: typeof (event as { audioMuted?: unknown }).audioMuted === "boolean"
-      ? (event as { audioMuted?: boolean }).audioMuted
-      : tab.audioMuted,
-    audible: typeof (event as { audible?: unknown }).audible === "boolean"
+    audioMuted: isSuspended ? false : event.audioMuted ?? tab.audioMuted,
+    audible: isSuspended ? false : typeof (event as { audible?: unknown }).audible === "boolean"
       ? (event as { audible?: boolean }).audible
       : tab.audible,
   };
@@ -540,15 +538,14 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const isConnected = useAppStore((state) => state.isConnected);
   const [tabs, setRenderedTabs] = useState<BrowserTab[]>(() => [blankTab()]);
   const [activeId, setActiveId] = useState(() => tabs[0].id);
-  const [perTabAudioMuted, setPerTabAudioMuted] = useState<Record<string, boolean>>({});
   const [blockedAudioOrigins, setBlockedAudioOrigins] = useState<Set<string>>(() => new Set());
   const [alwaysOnTop, setAlwaysOnTop] = useState(false);
   const isTabAudioMuted = useCallback((tab: BrowserTab): boolean => {
-    if (Object.hasOwn(perTabAudioMuted, tab.id)) return Boolean(perTabAudioMuted[tab.id]);
+    if (tab.isSuspended) return false;
     if (typeof tab.audioMuted === "boolean") return tab.audioMuted;
     const origin = parseOriginSafe(tab.url);
     return origin ? blockedAudioOrigins.has(origin) : false;
-  }, [blockedAudioOrigins, perTabAudioMuted]);
+  }, [blockedAudioOrigins]);
   useEffect(() => {
     onTabsChanged?.(tabs.map((tab) => ({
       id: tab.id,
@@ -1513,7 +1510,6 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     setFeedbackStatus((current) => omitTabPageKeys(current, tabId));
     setSavedAnnotationPreviews((current) => omitTabPageKeys(current, tabId));
     setViewports((current) => omitTabIdKey(current, tabId));
-    setPerTabAudioMuted((current) => omitTabIdKey(current, tabId));
     setAiViewportByTab((current) => omitTabIdKey(current, tabId));
     setAgentControlByTab((current) => omitTabIdKey(current, tabId));
     setInspectorPage((current) => (current && pageKeyBelongsToTab(current, tabId) ? null : current));
@@ -1685,9 +1681,10 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         openTab(event.requestedUrl);
         return;
       }
-      const knownTab = createdIdsRef.current.has(event.id);
-      createdIdsRef.current.add(event.id);
       const trackedTab = tabsRef.current.find((tab) => tab.id === event.id);
+      // A restored guest can emit loading before restored. Its tab already exists.
+      const knownTab = createdIdsRef.current.has(event.id) || trackedTab?.isSuspended;
+      createdIdsRef.current.add(event.id);
       const explicitBlank = trackedTab?.url === "about:blank" || trackedTab?.pendingNavigationUrl === "about:blank";
       if (event.url && (event.url !== "about:blank" || explicitBlank)) visibleIdsRef.current.add(event.id);
       else if (event.url === "about:blank") visibleIdsRef.current.delete(event.id);
@@ -2051,37 +2048,20 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
 
   const toggleTabAudioMute = useCallback(async (tabId: string) => {
     const targetTab = tabsRef.current.find((item) => item.id === tabId);
-    if (!targetTab || !targetTab.url) return;
-    const currentlyMuted = isTabAudioMuted(targetTab);
-    const nextMuted = !currentlyMuted;
-    const eb = desktop()?.embeddedBrowser as (NonNullable<ReturnType<typeof desktop>>["embeddedBrowser"] & {
-      setAudioMuted?: (viewId: string, muted: boolean) => Promise<unknown> | unknown;
-    }) | undefined;
-    try {
-      if (typeof eb?.setAudioMuted === "function") {
-        await Promise.resolve(eb.setAudioMuted(targetTab.id, nextMuted));
-        setPerTabAudioMuted((current) => ({ ...current, [targetTab.id]: nextMuted }));
-        setTabs((current) => current.map((item) => (
-          item.id === targetTab.id ? { ...item, audioMuted: nextMuted } : item
-        )));
-        return;
-      }
-      const origin = parseOriginSafe(targetTab.url);
-      if (origin && typeof eb?.setSitePolicy === "function") {
-        await eb.setSitePolicy({ origin, category: "sound", setting: nextMuted ? "block" : "allow" });
-        setBlockedAudioOrigins((current) => {
-          const next = new Set(current);
-          if (nextMuted) next.add(origin);
-          else next.delete(origin);
-          return next;
-        });
-        setPerTabAudioMuted((current) => ({ ...current, [targetTab.id]: nextMuted }));
-        setTabs((current) => current.map((item) => (
-          item.id === targetTab.id ? { ...item, audioMuted: nextMuted } : item
-        )));
-        return;
-      }
+    const owner = ownerRef.current;
+    if (!owner || !targetTab?.url || targetTab.isSuspended) return;
+    const nextMuted = !isTabAudioMuted(targetTab);
+    const eb = desktop()?.embeddedBrowser;
+    if (!eb?.setAudioMuted) {
       pushToast(locale === "en-US" ? "Tab audio mute is unavailable in this runtime." : "当前运行环境不支持标签页静音控制。", "error");
+      return;
+    }
+    try {
+      const result = await eb.setAudioMuted({ browserTabId: targetTab.id, conversationId: owner, muted: nextMuted });
+      // A newer native event, close or owner switch takes precedence over a late reply.
+      if (!tabsRef.current.includes(targetTab)) return;
+      const audioMuted = typeof result === "object" && result ? result.audioMuted : nextMuted;
+      setTabs(current => current.map(item => item === targetTab ? { ...item, audioMuted } : item));
     } catch (error) {
       pushToast(error instanceof Error ? error.message : String(error), "error");
     }
@@ -2092,7 +2072,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       detachTarget?: (payload: Record<string, unknown>) => Promise<{ transferred?: boolean; viewId?: string; detached?: boolean } | void>;
     } | undefined;
     const detach = controls?.detachTarget;
-    if (!detach || !tab.url || !/^https?:\/\//i.test(tab.url)) return;
+    if (!detach || tab.isSuspended || !tab.url || !/^https?:\/\//i.test(tab.url)) return;
     const workspaceRoot = useAppStore.getState().workingDirectory || "";
     const remoteHostId = runtime()?.remoteHost?.id;
     void Promise.resolve(detach({
@@ -2123,7 +2103,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       }) => Promise<{ restored?: boolean; transferred?: boolean } | void>;
     } | undefined;
     const restore = controls?.restoreDetachedTarget;
-    if (!restore || !tab.url) return;
+    if (!restore || tab.isSuspended || !tab.url) return;
     const shouldCloseWindow = tabsRef.current.length <= 1;
     void Promise.resolve(restore({
       viewId: tab.id,
@@ -2574,7 +2554,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       {!externalTabs && <div className="mc-browser-tabs" role="tablist" aria-label={t("浏览器标签页")} onKeyDown={navigateTabList}>
         <div className="mc-browser-tabs-scroll">
           {tabs.map(tab => {
-            const canDetach = Boolean(tab.url && /^https?:\/\//i.test(tab.url) && desktop()?.windowControls?.detachTarget);
+            const canDetach = Boolean(!tab.isSuspended && tab.url && /^https?:\/\//i.test(tab.url) && desktop()?.windowControls?.detachTarget);
             const muted = isTabAudioMuted(tab);
             return (
               <BrowserTabFace
@@ -2603,7 +2583,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
                 }}
                 onActivate={() => setActiveId(tab.id)}
                 onClose={() => void closeTab(tab.id)}
-                onToggleAudioMute={() => void toggleTabAudioMute(tab.id)}
+                onToggleAudioMute={tab.isSuspended ? undefined : () => void toggleTabAudioMute(tab.id)}
               />
             );
           })}
@@ -2614,8 +2594,8 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         const targetTab = tabs.find(item => item.id === tabMenu.id);
         if (!targetTab) return null;
         const detachedWindow = isDetachedBrowserWindow();
-        const canDetach = Boolean(!detachedWindow && targetTab.url && /^https?:\/\//i.test(targetTab.url) && desktop()?.windowControls?.detachTarget);
-        const canRestore = Boolean(detachedWindow && targetTab.url && (desktop()?.windowControls as { restoreDetachedTarget?: unknown } | undefined)?.restoreDetachedTarget);
+        const canDetach = Boolean(!detachedWindow && !targetTab.isSuspended && targetTab.url && /^https?:\/\//i.test(targetTab.url) && desktop()?.windowControls?.detachTarget);
+        const canRestore = Boolean(detachedWindow && !targetTab.isSuspended && targetTab.url && (desktop()?.windowControls as { restoreDetachedTarget?: unknown } | undefined)?.restoreDetachedTarget);
         const targetMuted = isTabAudioMuted(targetTab);
         return (
           <ContextMenu
@@ -2623,7 +2603,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
             ariaLabel={t("标签页操作")}
             onClose={() => setTabMenu(null)}
             items={[
-              ...(targetTab.url ? [{
+              ...(targetTab.url && !targetTab.isSuspended ? [{
                 label: targetMuted
                   ? (locale === "en-US" ? "Unmute tab" : "取消静音标签页")
                   : (locale === "en-US" ? "Mute tab" : "静音标签页"),
@@ -2919,7 +2899,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
             setInspectorPage(inspectorOpen ? null : pageKey);
           }}
           audioMuted={isTabAudioMuted(activeTab)}
-          onToggleAudioMute={() => void toggleTabAudioMute(activeTab.id)}
+          onToggleAudioMute={activeTab.isSuspended ? undefined : () => void toggleTabAudioMute(activeTab.id)}
           annotationOpen={annotationOpen}
           onToggleAnnotation={() => updateAnnotationDraft({ open: !annotationOpen })}
           commentBubbleOpen={commentBubbleOpen}

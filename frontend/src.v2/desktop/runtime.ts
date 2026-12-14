@@ -494,6 +494,7 @@ export interface EmbeddedBrowserState {
   canGoBack: boolean;
   canGoForward: boolean;
   active?: boolean;
+  audioMuted?: boolean;
   insertToRightOfTabId?: string;
   error?: string;
   loadError?: BrowserLoadError | null;
@@ -2001,6 +2002,7 @@ export interface MiniCodeDesktop {
     removeSiteDevice(request: { id: string }): Promise<BrowserSitePolicy>;
     listSitePermissions(): Promise<BrowserSitePermissions[]>;
     removeSitePermissions(request: { origin: string }): Promise<void>;
+    setAudioMuted?(request: { browserTabId: string; conversationId: string; muted: boolean }): Promise<{ audioMuted: boolean } | boolean | void>;
     pageCommand(payload: BrowserPageCommand): Promise<{
       requestId?: number; matches?: number; activeMatchOrdinal?: number; zoomFactor?: number; zoomPercent?: number;
       saved?: boolean; copied?: boolean; success?: boolean; error?: string; origin?: string; hostname?: string; secure?: boolean;

@@ -895,6 +895,9 @@ const runtimeConfig = {
       listSitePermissions: () => ipcRenderer.invoke("minicode:embeddedBrowser:listSitePermissions"),
       removeSitePermissions: request => ipcRenderer.invoke("minicode:embeddedBrowser:removeSitePermissions", request),
       pageCommand: payload => ipcRenderer.invoke("minicode:embeddedBrowser:pageCommand", payload),
+      setAudioMuted: ({ browserTabId, conversationId, muted }) => ipcRenderer.invoke("minicode:embeddedBrowser:pageCommand", {
+        action: "set-audio-muted", id: browserTabId, conversationId, muted,
+      }),
       commentOverlay: payload => ipcRenderer.invoke("minicode:embeddedBrowser:commentOverlay", payload),
       designOverlay: payload => ipcRenderer.invoke("minicode:embeddedBrowser:designOverlay", payload),
       recover: payload => ipcRenderer.invoke("minicode:embeddedBrowser:recover", payload),
