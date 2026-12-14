@@ -21,7 +21,7 @@ vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
 
 import { SelectMenu } from "../components/SelectMenu";
 import { ShortcutsTab } from "../overlays/ShortcutsTab";
-import { DEFAULT_SHORTCUT_BINDINGS, nativeMenuBindings } from "../lib/keyboard-shortcuts";
+import { DEFAULT_SHORTCUT_BINDINGS, getDefaultShortcutBindings, nativeMenuBindings } from "../lib/keyboard-shortcuts";
 import { initialShortcutBindings, LS } from "../stores/shared-helpers";
 import { useAppStore } from "../stores";
 import { useKeyboardShortcuts } from "./useKeyboardShortcuts";
@@ -240,6 +240,46 @@ describe("platform shortcut routing through actual menu and recorder inputs", ()
     fireEvent.keyDown(search, { key: "Escape", code: "Escape" });
     expect(screen.getByRole("textbox", { name: "搜索快捷键" }).getAttribute("value")).toBe("");
     expect(screen.getByRole("button", { name: "按键搜索" }).getAttribute("aria-pressed")).toBe("false");
+  });
+});
+
+describe("browser history shortcuts", () => {
+  const setup = (platform: string) => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    const execute = vi.fn(async () => true);
+    window.__MINICODE_RUNTIME__ = { desktop: { menu: { execute } } } as never;
+    useAppStore.setState({ settingsOpen: false, shortcutBindings: getDefaultShortcutBindings() });
+    render(<><ShortcutHarness /><input aria-label="Address" /><button>Tab</button></>);
+    return { execute, address: screen.getByRole("textbox"), tab: screen.getByRole("button") };
+  };
+
+  it.each(["MacIntel", "Win32", "Linux x86_64"])("leaves address editing to %s and routes history after focus moves", platform => {
+    const { execute, address, tab } = setup(platform);
+    const modifier = platform === "MacIntel" ? { metaKey: true } : { altKey: true };
+    const back = { key: "ArrowLeft", code: "ArrowLeft", ...modifier };
+    const forward = { key: "ArrowRight", code: "ArrowRight", ...modifier };
+    address.focus();
+    expect(fireEvent.keyDown(address, back)).toBe(true);
+    expect(fireEvent.keyDown(address, forward)).toBe(true);
+    expect(execute).not.toHaveBeenCalled();
+    tab.focus();
+    expect(fireEvent.keyDown(tab, back)).toBe(false);
+    expect(fireEvent.keyDown(tab, forward)).toBe(false);
+    expect(execute.mock.calls).toEqual([["browserBack"], ["browserForward"]]);
+  });
+
+  it("yields a rebound browser shortcut to selection without blocking app history on the former key", () => {
+    const { execute, address, tab } = setup("MacIntel");
+    useAppStore.getState().updateShortcutBinding("browserForward", { type: "set", accelerator: "Mod+Shift+ArrowRight" });
+    useAppStore.getState().setShortcutBinding("navigateForward", "Mod+ArrowRight");
+    const arrow = { key: "ArrowRight", code: "ArrowRight", metaKey: true };
+    address.focus();
+    expect(fireEvent.keyDown(address, { ...arrow, shiftKey: true })).toBe(true);
+    expect(execute).not.toHaveBeenCalled();
+    expect(fireEvent.keyDown(address, arrow)).toBe(false);
+    tab.focus();
+    expect(fireEvent.keyDown(tab, { ...arrow, shiftKey: true })).toBe(false);
+    expect(execute.mock.calls).toEqual([["navigateForward"], ["browserForward"]]);
   });
 });
 
