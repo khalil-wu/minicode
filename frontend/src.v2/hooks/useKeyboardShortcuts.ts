@@ -126,7 +126,7 @@ export const useKeyboardShortcuts = () => {
       const s = useAppStore.getState();
       const match = (action: ShortcutActionId) => (s.appMode === "code" || !isCodeShortcut(action))
         && (completedAction !== undefined ? completedAction === action
-          : s.shortcutBindings[action].some(binding => matchesShortcut(e, binding) && shortcutBindingAllowedInContext(e, binding)));
+          : s.shortcutBindings[action].some(binding => matchesShortcut(e, binding) && shortcutBindingAllowedInContext(e, binding, action)));
       const editorFocused = isEditorTextFocused();
       // Monaco owns Code's chord prefix and Delete Line.
       if (!completedAction && s.appMode === "code" && editorFocused
@@ -428,7 +428,7 @@ export const useKeyboardShortcuts = () => {
       if (match("previousConversation")) { e.preventDefault(); window.dispatchEvent(new Event("previous-thread")); return; }
       if (match("browserAddress")) { e.preventDefault(); focusBrowserAddressBar(); return; }
       const reverseConversation = !completedAction && s.shortcutBindings.nextConversation.some(binding =>
-        matchesShiftedShortcutVariant(e, binding) && shortcutBindingAllowedInContext(e, binding));
+        matchesShiftedShortcutVariant(e, binding) && shortcutBindingAllowedInContext(e, binding, "nextConversation"));
       if (match("nextConversation") || reverseConversation) {
         e.preventDefault();
         const conversations = s.conversations.filter((conversation) => !conversation.archived);
@@ -451,7 +451,7 @@ export const useKeyboardShortcuts = () => {
         && (!THREAD_ACTION_IDS.includes(action as ThreadActionId)
           || owner !== null && !modalContext && canExecuteThreadAction(action as ThreadActionId, owner));
       const matchesNext = (candidate: { action: ShortcutActionId; chords: string[] }) => enabled(candidate.action)
-        && shortcutBindingAllowedInContext(event, candidate.chords.join(" ")) && matchesShortcut(event, candidate.chords[sequenceIndex]);
+        && shortcutBindingAllowedInContext(event, candidate.chords.join(" "), candidate.action) && matchesShortcut(event, candidate.chords[sequenceIndex]);
       let candidates = pendingSequences.filter(matchesNext);
       if (!candidates.length) {
         resetSequence();

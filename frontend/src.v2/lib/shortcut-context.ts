@@ -1,7 +1,7 @@
 import type { AppStore } from "../stores/types";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { hasActiveFocusTrap } from "../hooks/useFocusTrap";
-import { shortcutChords } from "./keyboard-shortcuts";
+import { shortcutChords, type ShortcutActionId } from "./keyboard-shortcuts";
 
 const EDITABLE_SHORTCUT_TARGET = "input,textarea,select,[contenteditable='true'],[data-composer-input],.composer-container,[data-codex-composer],.xterm,[data-codex-terminal]";
 const TERMINAL_SHORTCUT_TARGET = ".xterm,[data-codex-terminal]";
@@ -67,8 +67,10 @@ export const shortcutEventWithin = (event: Event, selector: string): boolean =>
   || event.composedPath().some(target => target instanceof Element && target.closest(selector) !== null);
 
 /** Native webview sequences and typing keys yield to editors, composers and terminals. */
-export const shortcutBindingAllowedInContext = (event: KeyboardEvent, binding: string): boolean => {
+export const shortcutBindingAllowedInContext = (event: KeyboardEvent, binding: string, action: ShortcutActionId): boolean => {
   if (!shortcutEventWithin(event, EDITABLE_SHORTCUT_TARGET)) return true;
+  // Codex 81727 nM yields browser history to the editing target even for modified keys.
+  if (action === "browserBack" || action === "browserForward") return false;
   const chords = shortcutChords(binding);
   if (chords.length !== 1) return false;
   const tokens = chords[0].split("+");
