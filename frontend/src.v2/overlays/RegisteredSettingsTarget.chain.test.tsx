@@ -7,6 +7,7 @@ import { StorageTab } from "./StorageTab";
 import { ImportSettingsTab } from "./ImportSettingsTab";
 import { useAppStore, waitEditorDraftRecovery } from "../stores";
 import { useSettingsHostStore } from "../hooks/useSettingsHost";
+import type { WorkspaceRecentProjectPayload } from "../protocol/workspace-types";
 import { bindWorkspaceOwnerRuntime } from "../protocol/workspace-owner";
 import { fsReadFileInfo, openManagedSettingsTarget, registeredSettingsEditorOwner, type ManagedSettingsOpenResult, type ManagedSettingsTarget } from "../desktop/runtime";
 
@@ -17,6 +18,8 @@ vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: "reg
 
 const workspaceRoot = "C:/Current workspace";
 const executionOwner = { sessionId: "registered-session", conversationId: "registered-conversation" };
+const project: WorkspaceRecentProjectPayload = { path: workspaceRoot, name: "Current workspace", source_folders: [workspaceRoot],
+  project_type: "project", last_opened: 1 };
 const hook = { key: "catalog-owned-plugin-key", event: "stop", handler_type: "command", command: "node installed-hook.js",
   source: "plugin", source_path: "C:/Installed plugin/.minicode-plugin/plugin.json", plugin_id: "installed-plugin",
   enabled: true, is_managed: false, current_hash: "registered-hash", trust_status: "trusted", timeout_seconds: null };
@@ -65,6 +68,7 @@ beforeEach(() => {
   useSettingsHostStore.setState({ selectedHostId: "local", hosts, error: "" });
   mocks.listHosts.mockResolvedValue(hosts);
   mocks.settingsRequest.mockImplementation(async (_host: string, action: string, payload?: { workspace_root?: string | null }) => {
+    if (action === "read-projects") return { projects: [project] };
     const endpoint = action === "read-hooks"
       ? "/api/settings/hooks"
       : action === "read-storage"
@@ -286,6 +290,8 @@ it("opens a registered hook configuration in the internal editor when MiniCode i
   mocks.openTarget.mockResolvedValue({ openInEditor: true, path: hook.source_path, workspaceRoot });
   render(<HooksTab active />);
   fireEvent.click(await screen.findByRole("button", { name: hook.plugin_id, exact: true }));
+  expect(mocks.settingsRequest).toHaveBeenNthCalledWith(1, "local", "read-projects", undefined);
+  expect(mocks.settingsRequest).toHaveBeenNthCalledWith(2, "local", "read-hooks", { cwds: [workspaceRoot] });
   const dialog = await screen.findByRole("dialog", { name: hook.plugin_id });
   fireEvent.click(within(dialog).getByRole("button", { name: "打开配置文件" }));
   await waitFor(() => expect(useAppStore.getState().editorOpenRequests).toHaveLength(1));

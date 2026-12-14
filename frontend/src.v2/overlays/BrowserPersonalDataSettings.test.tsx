@@ -1,11 +1,16 @@
 /* @vitest-environment jsdom */
 import { sidebarWidthHost } from "../../test/sidebar-width-host";
+import { createRequire } from "node:module";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { useRef } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BrowserPersonalDataSettings } from "./BrowserPersonalDataSettings";
 import { BrowserBookmarksSettings } from "./BrowserBookmarksSettings";
-import { syncDesktopBrowserBookmarks } from "../panels/browserBookmarks";
+import { clearDesktopBrowserBookmarks, importDesktopBrowserBookmarks, syncDesktopBrowserBookmarks } from "../panels/browserBookmarks";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { LanguageProvider } from "../i18n";
 import { clearBrowserData } from "../lib/browser-data";
@@ -18,13 +23,17 @@ const { records, api, clearBrowsingDataMock, getBrowsingDataSummaryMock, bookmar
   const bookmarksStore = {
     items: [] as Array<{ id: string; title: string; url: string; folder: string; createdAt: number }>,
     listeners: new Set<(items: any[]) => void>(),
+    libraryListeners: new Set<(value: any) => void>(),
+    adapter: null as null | any,
   };
   const emitBookmarks = () => {
-    const snap = bookmarksStore.items.map(item => ({ ...item }));
+    const snap = bookmarksStore.adapter ? bookmarksStore.adapter.list() : bookmarksStore.items.map(item => ({ ...item }));
     for (const cb of bookmarksStore.listeners) cb(snap);
+    const library = bookmarksStore.adapter?.getLibrary() ?? null;
+    for (const cb of bookmarksStore.libraryListeners) cb(library);
   };
   const bookmarksApi = {
-    bookmarks: vi.fn(async () => bookmarksStore.items.map(item => ({ ...item }))),
+    bookmarks: vi.fn(async (query?: { text?: string; folder?: string }) => bookmarksStore.adapter ? bookmarksStore.adapter.list(query) : bookmarksStore.items.map(item => ({ ...item }))),
     addBookmark: vi.fn(async (entry: { title?: string; url: string; folder?: string }) => {
       const next = { id: `bm-${bookmarksStore.items.length + 1}`, title: entry.title || entry.url, url: entry.url, folder: entry.folder || "", createdAt: Date.now() };
       bookmarksStore.items = [next, ...bookmarksStore.items.filter(i => !(i.url === next.url && i.folder === next.folder))];
@@ -32,6 +41,7 @@ const { records, api, clearBrowsingDataMock, getBrowsingDataSummaryMock, bookmar
       return { bookmark: next, bookmarks: bookmarksStore.items.map(i => ({ ...i })) };
     }),
     updateBookmark: vi.fn(async (id: string, patch: { title?: string; url?: string; folder?: string }) => {
+      if (bookmarksStore.adapter) { const value = bookmarksStore.adapter.update(id, patch); emitBookmarks(); return value; }
       bookmarksStore.items = bookmarksStore.items.map(item => item.id === id
         ? { ...item, title: patch.title ?? item.title, url: patch.url ?? item.url, folder: patch.folder ?? item.folder }
         : item);
@@ -45,7 +55,8 @@ const { records, api, clearBrowsingDataMock, getBrowsingDataSummaryMock, bookmar
       emitBookmarks();
       return ids.length;
     }),
-    importBookmarks: vi.fn(async (items: Array<{ title?: string; url: string; folder?: string }>) => {
+    importBookmarks: vi.fn(async (items: Array<{ title?: string; url: string; folder?: string }>, options?: { source?: string }) => {
+      if (bookmarksStore.adapter) { const value = bookmarksStore.adapter.importBookmarks(items, options); if (value.imported) emitBookmarks(); return value; }
       let imported = 0;
       let skippedExisting = 0;
       for (const item of items) {
@@ -60,6 +71,7 @@ const { records, api, clearBrowsingDataMock, getBrowsingDataSummaryMock, bookmar
       return { imported, skippedExisting, skippedInvalid: 0, total: bookmarksStore.items.length, bookmarks: bookmarksStore.items.map(i => ({ ...i })) };
     }),
     clearBookmarks: vi.fn(async () => {
+      if (bookmarksStore.adapter) { const value = bookmarksStore.adapter.clear(); if (value) emitBookmarks(); return value; }
       bookmarksStore.items = [];
       emitBookmarks();
       return true;
@@ -67,6 +79,17 @@ const { records, api, clearBrowsingDataMock, getBrowsingDataSummaryMock, bookmar
     onBookmarksChanged: (cb: (items: any[]) => void) => {
       bookmarksStore.listeners.add(cb);
       return () => { bookmarksStore.listeners.delete(cb); };
+    },
+    bookmarkLibrary: vi.fn(async () => bookmarksStore.adapter?.getLibrary() ?? null),
+    bookmarkAction: vi.fn(async (action: any) => {
+      if (!bookmarksStore.adapter) return { ok: false, reason: "storage-unavailable" };
+      const result = await bookmarksStore.adapter.action(action);
+      if (result.ok) emitBookmarks();
+      return result;
+    }),
+    onBookmarkLibraryChanged: (cb: (value: any) => void) => {
+      bookmarksStore.libraryListeners.add(cb);
+      return () => { bookmarksStore.libraryListeners.delete(cb); };
     },
   };
   const records = {
@@ -133,8 +156,11 @@ vi.mock("../desktop/runtime", async (load) => ({
   browserBookmarkAdd: (entry: { title?: string; url: string; folder?: string }) => bookmarksApi.addBookmark(entry),
   browserBookmarkUpdate: (id: string, patch: { title?: string; url?: string; folder?: string }) => bookmarksApi.updateBookmark(id, patch),
   browserBookmarksRemove: (ids: string[]) => bookmarksApi.removeBookmarks({ ids }),
-  browserBookmarksImport: (items: Array<{ title?: string; url: string; folder?: string }>) => bookmarksApi.importBookmarks(items),
+  browserBookmarksImport: (items: Array<{ title?: string; url: string; folder?: string }>, options?: { source?: string }) => bookmarksApi.importBookmarks(items, options),
   browserBookmarksClear: () => bookmarksApi.clearBookmarks(),
+  browserBookmarkLibraryGet: () => bookmarksApi.bookmarkLibrary(),
+  browserBookmarkLibraryAction: (action: unknown) => bookmarksApi.bookmarkAction(action),
+  onDesktopBrowserBookmarkLibraryChanged: (cb: (value: any) => void) => bookmarksApi.onBookmarkLibraryChanged(cb),
   onDesktopBrowserBookmarksChanged: (cb: (items: any[]) => void) => bookmarksApi.onBookmarksChanged(cb),
   embeddedBrowserClearBrowsingData: (...args: Parameters<typeof clearBrowsingDataMock>) => clearBrowsingDataMock(...args),
   embeddedBrowserGetBrowsingDataSummary: (...args: Parameters<typeof getBrowsingDataSummaryMock>) => getBrowsingDataSummaryMock(...args),
@@ -1734,48 +1760,67 @@ it("W4FE2-03: renders malformed saved password origins without crashing and guar
   expect(() => fireEvent.click(editMenuItem)).not.toThrow();
 });
 
-it("DESK-018: BrowserBookmarksSettings persists bookmark edits, JSON imports, and clear-all through desktop IPC across sync", async () => {
+it("DESK-018: the source bookmark UI and legacy import/clear helpers persist through the production desktop store", async () => {
   localStorage.clear();
-  bookmarksStore.items = [
-    { id: "bm-1", title: "Original Docs", url: "https://docs.example.com/", folder: "Work", createdAt: 1000 },
-  ];
-  render(<LanguageProvider locale="zh-CN"><BrowserBookmarksSettings active /></LanguageProvider>);
+  const desktopPath = fileURLToPath(new URL("../../../desktop/browser-bookmarks.js", import.meta.url));
+  const desktopRequire = createRequire(desktopPath);
+  const nodeModule = desktopRequire("node:module") as { _load: (request: string, parent: unknown, isMain: boolean) => unknown };
+  const nodeFs = desktopRequire("node:fs") as typeof import("node:fs");
+  const nodeOs = desktopRequire("node:os") as typeof import("node:os");
+  const originalLoad = nodeModule._load;
+  nodeModule._load = function (request: string, parent: unknown, isMain: boolean) {
+    if (request === "electron") return { app: { getPath: () => nodeOs.tmpdir(), getLocale: () => "zh-CN" } };
+    if (request === "write-file-atomic") {
+      try { return originalLoad.call(this, request, parent, isMain); }
+      catch { return { sync: (file: string, data: string) => nodeFs.writeFileSync(file, data) }; }
+    }
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  let native!: { init(file: string): void; action(value: unknown): Promise<any>; list(query?: unknown): any[]; add(entry: unknown): any; update(id: string, patch: unknown): any; importBookmarks(items: unknown[], options?: unknown): any; clear(): boolean; getLibrary(): any; flushSync(): boolean };
+  try { native = desktopRequire(desktopPath); }
+  finally { nodeModule._load = originalLoad; }
+  const directory = mkdtempSync(join(tmpdir(), "minicode-bookmark-owner-"));
+  const file = join(directory, "browser-bookmarks.json");
+  const originalRuntime = window.__MINICODE_RUNTIME__;
+  bookmarksStore.adapter = native;
 
-  // Initial desktop sync loads persisted bookmark
-  expect(await screen.findByText(/Original Docs/)).toBeTruthy();
-
-  // 1) Edit bookmark -> persists via browserBookmarkUpdate and survives subsequent desktop sync
-  fireEvent.click(screen.getByRole("button", { name: "编辑" }));
-  const titleInput = screen.getByDisplayValue("Original Docs");
-  fireEvent.change(titleInput, { target: { value: "Edited Docs Title" } });
-  fireEvent.click(screen.getByRole("button", { name: "保存" }));
-  await waitFor(() => expect(bookmarksApi.updateBookmark).toHaveBeenCalledWith("bm-1", expect.objectContaining({
-    title: "Edited Docs Title",
-    url: "https://docs.example.com/",
-    folder: "Work",
-  })));
-  await syncDesktopBrowserBookmarks();
-  expect(await screen.findByText(/Edited Docs Title/)).toBeTruthy();
-
-  // 2) JSON import -> persists via browserBookmarksImport and survives subsequent desktop sync
-  const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
-  const jsonFile = new File(
-    [JSON.stringify([{ title: "Imported Guide", url: "https://guide.example.com/", folder: "Ref" }])],
-    "bookmarks.json",
-    { type: "application/json" },
-  );
-  Object.defineProperty(jsonFile, "text", {
-    value: async () => JSON.stringify([{ title: "Imported Guide", url: "https://guide.example.com/", folder: "Ref" }]),
-  });
-  fireEvent.change(fileInput, { target: { files: [jsonFile] } });
-  await waitFor(() => expect(bookmarksApi.importBookmarks).toHaveBeenCalledWith([
-    expect.objectContaining({ title: "Imported Guide", url: "https://guide.example.com/", folder: "Ref" }),
-  ]));
-  await syncDesktopBrowserBookmarks();
-  expect(await screen.findByText(/Imported Guide/)).toBeTruthy();
-
-  // 3) Clear all -> persists via browserBookmarksClear
-  fireEvent.click(screen.getByRole("button", { name: "清空全部" }));
-  await waitFor(() => expect(bookmarksApi.clearBookmarks).toHaveBeenCalledTimes(1));
-  expect(bookmarksStore.items).toEqual([]);
+  try {
+    native.init(file);
+    const originalBookmark = native.add({ id: "bm-1", title: "Original Docs", url: "https://docs.example.com/", folder: "Work", addedAt: 1000 });
+    const workFolderId = native.getLibrary().folders.find((item: any) => item.title === "Work").id;
+    expect(native.getLibrary().bookmarks.map((item: any) => item.title)).toEqual(["Original Docs"]);
+    expect(native.getLibrary().tree[0].children?.[0]?.title).toBe("Bookmarks bar");
+    history.replaceState(null, "", "/");
+    window.__MINICODE_RUNTIME__ = { desktop: { browser: bookmarksApi } } as never;
+    render(<LanguageProvider locale="zh-CN"><BrowserBookmarksSettings active /></LanguageProvider>);
+    await screen.findByRole("button", { name: "新建文件夹" });
+    fireEvent.click(await screen.findByRole("button", { name: "Work", exact: true }));
+    expect(await screen.findByRole("link", { name: "Original Docs" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "管理 Original Docs" }));
+    fireEvent.change(screen.getByLabelText("名称"), { target: { value: "Edited Docs Title" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存对书签所做的更改" }));
+    await waitFor(() => expect(bookmarksApi.bookmarkAction).toHaveBeenCalledWith({ type: "update", id: originalBookmark.id, title: "Edited Docs Title", folderId: workFolderId }));
+    expect(await screen.findByRole("link", { name: "Edited Docs Title" })).toBeTruthy();
+    await syncDesktopBrowserBookmarks();
+    expect(JSON.parse(nodeFs.readFileSync(file, "utf8")).version).toBe(2);
+    native.init(file);
+    expect(native.list().map(item => item.title)).toContain("Edited Docs Title");
+    expect((await importDesktopBrowserBookmarks([{ title: "Imported Guide", url: "https://guide.example.com/", folder: "Ref" }]))?.imported).toBe(1);
+    fireEvent.change(screen.getByRole("textbox", { name: "搜索书签" }), { target: { value: "Imported Guide" } });
+    expect(await screen.findByRole("link", { name: "Imported Guide" })).toBeTruthy();
+    expect(native.list().map(item => item.title)).toContain("Imported Guide");
+    expect(await clearDesktopBrowserBookmarks()).toBe(true);
+    expect(native.list()).toEqual([]);
+    expect(native.getLibrary().bookmarks).toEqual([]);
+    expect(await syncDesktopBrowserBookmarks()).toEqual([]);
+    native.init(file);
+    expect(native.list()).toEqual([]);
+    expect(bookmarksApi.bookmarkAction).toHaveBeenCalledWith({ type: "update", id: originalBookmark.id, title: "Edited Docs Title", folderId: workFolderId });
+  } finally {
+    cleanup();
+    bookmarksStore.adapter = null;
+    window.__MINICODE_RUNTIME__ = originalRuntime;
+    native.init("");
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

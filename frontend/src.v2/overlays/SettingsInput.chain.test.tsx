@@ -59,7 +59,8 @@ it("persists keyboard-selected theme and Source numeric sizes without modifying 
   expect(document.documentElement.style.getPropertyValue("--code-text-scale")).toBe(String(18 / 12));
   expect(localStorage.getItem(LS.codeTextScale)).toBe(String(18 / 12));
   expect(screen.getByRole("button", { name: /^浅色界面字体样式/ })).toHaveProperty("disabled", true);
-  expect(screen.getByRole("switch", { name: "字体连字" }).getAttribute("aria-checked")).toBe("false");
+  expect(screen.queryByRole("switch", { name: "字体连字" })).toBeNull();
+  expect(useAppStore.getState().workbenchPreferences.fontLigatures).toBe(false);
   expect(screen.queryByRole("radiogroup", { name: "界面字号" })).toBeNull();
   expect(screen.queryByRole("radiogroup", { name: "代码字体大小" })).toBeNull();
   fireEvent.click(within(screen.getByRole("radiogroup", { name: "减少动态效果" })).getByRole("radio", { name: "开启" }));
@@ -99,7 +100,7 @@ it("commits native font-size drafts on blur, Enter and spinner release while ret
 it("resets sizes separately from editing behavior and retains custom code snippets", async () => {
   const snippet = { id: "saved", language: "typescript", prefix: "log", body: "console.log($1)", description: "log" };
   useAppStore.setState({ textScale: 16 / 14, codeTextScale: 18 / 14,
-    workbenchPreferences: { ...defaultWorkbenchPreferences, proseSize: 17, tabSize: 2, wordWrap: true, formatOnSave: true,
+    workbenchPreferences: { ...defaultWorkbenchPreferences, proseSize: 17, tabSize: 2, wordWrap: true, fontLigatures: true, formatOnSave: true,
       aiEnabled: true, aiModel: "saved-model", snippets: [snippet] } });
   render(<AppearanceTab />);
 
@@ -108,10 +109,11 @@ it("resets sizes separately from editing behavior and retains custom code snippe
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "重置为默认设置", exact: true })); });
 
   expect(useAppStore.getState()).toMatchObject({ textScale: 1, codeTextScale: 1,
-    workbenchPreferences: { proseSize: 17, tabSize: 2, wordWrap: true, formatOnSave: true, aiEnabled: true, aiModel: "saved-model", snippets: [snippet] } });
-  expect(screen.getByRole("switch", { name: "自动换行" }).getAttribute("aria-checked")).toBe("true");
+    workbenchPreferences: { proseSize: 17, tabSize: 2, wordWrap: true, fontLigatures: true, formatOnSave: true, aiEnabled: true, aiModel: "saved-model", snippets: [snippet] } });
+  expect(screen.queryByRole("switch", { name: "自动换行" })).toBeNull();
+  expect(screen.queryByRole("switch", { name: "字体连字" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "恢复编辑器默认设置" }));
-  expect(useAppStore.getState().workbenchPreferences).toMatchObject({ proseSize: 17, tabSize: 4, wordWrap: false, formatOnSave: false,
+  expect(useAppStore.getState().workbenchPreferences).toMatchObject({ proseSize: 17, tabSize: 4, wordWrap: false, fontLigatures: false, formatOnSave: false,
     aiEnabled: true, aiModel: "saved-model", snippets: [snippet] });
 });
 
