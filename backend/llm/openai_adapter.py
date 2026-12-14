@@ -6666,21 +6666,20 @@ class OpenAIAdapter(LLMAdapter):
                     and (str(item.get("type") or "") in {"reasoning", "function_call", "tool_search_call", "message", "agent_message"}
                          or (self._settings.supports_custom_tools and item.get("type") == "custom_tool_call"))
                 ]
-                provider_function_call_ids = {
-                    str(item.get("call_id") or item.get("id") or "")
-                    for item in provider_items
-                    if item.get("type") in {"function_call", "custom_tool_call", "tool_search_call"}
-                }
-                custom_call_ids.update(
-                    item["call_id"] for item in provider_items if item.get("type") == "custom_tool_call"
-                )
-                for item in provider_items:
-                    if item.get("type") in {"reasoning", "message", "agent_message"}:
-                        # Repair history saved before empty summaries were kept.
-                        # These are copied wire items, not mutations of history.
-                        if item.get("type") == "reasoning":
-                            item.setdefault("summary", [])
-                        result.append(item)
+                # Codex ContextManager::for_prompt preserves the model's item order.
+                # Keep calls interleaved with their messages and reasoning on replay.
+                provider_function_call_ids: set[str] = set()
+                first_call = len(provider_items)
+                for index, item in enumerate(provider_items):
+                    kind = item.get("type")
+                    if kind == "reasoning":
+                        # Repair legacy summaries on the wire copy only.
+                        item.setdefault("summary", [])
+                    elif kind in {"function_call", "custom_tool_call", "tool_search_call"}:
+                        first_call = min(first_call, index)
+                        provider_function_call_ids.add(str(item.get("call_id") or item.get("id") or ""))
+                        if kind == "custom_tool_call":
+                            custom_call_ids.add(item["call_id"])
                 assistant_text = _message_content_text(msg.content)
                 if assistant_text and not any(item.get("type") in {"message", "agent_message"} for item in provider_items):
                     assistant_item: dict[str, Any] = {
@@ -6691,14 +6690,10 @@ class OpenAIAdapter(LLMAdapter):
                     phase = str(getattr(msg, "phase", "") or "").strip()
                     if phase:
                         assistant_item["phase"] = phase[:40]
-                    result.append(assistant_item)
-                for item in provider_items:
-                    if item.get("type") in {"function_call", "custom_tool_call", "tool_search_call"}:
-                        result.append(item)
+                    # Scalar-only histories store the narration preceding the first call.
+                    provider_items.insert(first_call, assistant_item)
+                result.extend(provider_items)
                 if msg.tool_calls:
-                    # Responses represents assistant text and function calls as
-                    # adjacent items. Keep the short pre-tool narration in
-                    # history instead of dropping it when tool_calls are present.
                     for tc in msg.tool_calls:
                         if tc.id not in provider_function_call_ids:
                             result.append(_responses_function_call_input_item(tc))
