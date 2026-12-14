@@ -144,6 +144,24 @@ test.describe("Model settings diagnostics", () => {
     await openApp(page);
   });
 
+  test("reduced motion keeps model picker focus and Escape on the active view", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect(page.locator("html")).toHaveAttribute("data-reduced-motion", "true");
+    const trigger = page.locator(".composer-model-select");
+    const menu = page.locator(".composer-model-menu");
+    await trigger.click();
+    await expect(menu.locator('[data-reasoning-slider]')).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    await page.keyboard.press("Enter");
+    await menu.locator(".composer-model-view-toggle").click();
+    await expect(menu.locator('[role="menuitemradio"][aria-checked="true"]')).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+  });
+
   test("shows provider settings without a generation check", async ({ page }) => {
     const checks: string[] = [];
     page.on("request", (request) => { if (request.url().includes("/api/llm/check")) checks.push(request.url()); });

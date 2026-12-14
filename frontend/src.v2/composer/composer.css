@@ -1391,6 +1391,9 @@
   translate: var(--composer-menu-horizontal-shift, 0px) 0;
 }
 .composer-model-controls .composer-model-menu[data-side="bottom"] { inset-block: calc(100% + var(--composer-menu-side-offset)) auto; }
+/* The reduced-motion duration override would otherwise animate inherited
+ * visibility during placement, making the first menu focus request fail. */
+html[data-reduced-motion="true"] :is(.composer-model-menu, .composer-model-menu *) { transition-property: none; }
 .composer-model-views { position: relative; flex-shrink: 0; }
 .composer-model-views[data-transitions-ready="true"] { transition: height var(--duration-model-picker-view) var(--easing-enter); }
 .composer-model-view-track { position: relative; width: 100%; height: 100%; overflow: clip; }

@@ -135,3 +135,20 @@ runtime boundaries are retained under the local audit directory:
 output/continuation-20261211/ui-slider-current-source-01/
 Current native interactions, theme values and pixels are not accepted by
 source reads or component tests; full-menu and harness parity remain open.
+
+Reduced-motion placement and focus (2026-12-14)
+
+Installed ChatGPT 26.1209.41427, build 40556, webview.asar
+/webview/assets/async/491653.07f6034960.js, erx1 → rB0a, bytes 97420–97721
+SHA-256 7f2510b533f45dfcb68af0feea2215d50e32518dfa053ba1a2ba0b6c58184aa8
+/webview/assets/9e999ec9564d.css, Menu-FcZccz[data-reduced-motion=true], byte 1411
+SHA-256 17117422f2509d4bb3804ec8d27d9cc5ee9c0301e2c2e47442068ead48a37ca4
+
+The original picker disables view transitions for reduced motion and focuses
+its reasoning slider or the selected model in the active view. MiniCode's
+placement measurement starts under visibility:hidden. Its global 0.01ms
+transition duration also transitions inherited visibility on descendants
+without an explicit transition property. Suppress that property on this
+menu and its descendants in reduced motion only. Keep the existing focus,
+keyboard, selection and close handlers. Browser trace and pixel evidence
+are in local output/continue-parity-1214/focus/.
