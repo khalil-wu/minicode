@@ -287,25 +287,66 @@ it.each([false, true])("does not send custom shortcuts during IME, repeat, sugge
   expect(useAppStore.getState().draft).toBe(draft);
 });
 
-it("registers single-chord Send in the actual shortcut capture/delete UI and shares its persisted binding with General and the input", async () => {
-  bindDesktop();
+function renderSendPages() {
   const view = render(<DesktopLanguageProvider><Harness /><ShortcutsTab /></DesktopLanguageProvider>);
-  await screen.findByRole("button", { name: "Send message, current: Enter" });
-  expect(allowsShortcutSequences("composerSubmit")).toBe(false);
-  const row = view.container.querySelector('[data-shortcut-id="composerSubmit"]')! as HTMLElement;
+  const general = within(view.container.querySelector<HTMLElement>(".settings-general-groups")!);
+  const shortcuts = within(view.container.querySelector<HTMLElement>(".settings-shortcuts")!);
+  const row = view.container.querySelector<HTMLElement>('[data-shortcut-id="composerSubmit"]')!;
   expect(row).toBeTruthy();
-  fireEvent.click(within(row).getByRole("button", { name: "Set shortcut for Send message" }));
-  fireEvent.keyDown(within(row).getByRole("textbox", { name: "Edit Send message" }), { key: "Enter", code: "Enter", shiftKey: true });
+  return { general, shortcuts, custom: within(row) };
+}
+
+it("resets the last custom Send shortcut to the saved preset in General, Shortcuts and the input", async () => {
+  const native = bindDesktop();
+  const { general, shortcuts, custom } = renderSendPages();
+  await general.findByRole("button", { name: "Send message, current: Enter" });
+  expect(shortcuts.getByRole("button", { name: "Send message, current: Enter" })).toBeTruthy();
+  expect(allowsShortcutSequences("composerSubmit")).toBe(false);
+  fireEvent.click(custom.getByRole("button", { name: "Set shortcut for Send message (custom)" }));
+  const capture = custom.getByRole("textbox", { name: "Shortcut capture for Send message (custom)" });
+  enter(capture);
+  expect(custom.getByRole("alert").textContent).toBe("Choose Enter in the menu to change how it sends.");
+  expect(document.activeElement).toBe(capture);
+  expect(localStorage.getItem(bindingStorageKey)).toBeNull();
+  enter(capture, { shiftKey: true });
   await waitFor(() => expect(useAppStore.getState().shortcutBindings.composerSubmit).toEqual(["Shift+Enter"]));
+  expect(custom.queryByRole("alert")).toBeNull();
   expect(JSON.parse(localStorage.getItem(bindingStorageKey)!)).toEqual([{ command: "composerSubmit", key: "Shift+Enter" }]);
   enter(screen.getByRole("textbox", { name: "Send-chain input" }), { shiftKey: true });
   expect(submit).toHaveBeenCalledOnce();
-  fireEvent.click(within(row).getByRole("button", { name: "Remove the Send message shortcut" }));
-  await screen.findByRole("button", { name: "Send message, current: Off" });
-  expect(useAppStore.getState().shortcutKeymap).toEqual([{ command: "composerSubmit", key: null, explicit: true }]);
-  selectPreset("Enter");
-  await screen.findByRole("button", { name: "Send message, current: Enter" });
+  fireEvent.click(shortcuts.getByRole("button", { name: "Send message, current: Enter" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Ctrl + Enter always" }));
+  await general.findByRole("button", { name: "Send message, current: Ctrl + Enter always" });
+  expect(shortcuts.getByText("Shift+Enter sends and Enter inserts a new line")).toBeTruthy();
+  fireEvent.click(custom.getByRole("button", { name: "Clear shortcut for Send message (custom)" }));
   expect(useAppStore.getState().shortcutKeymap).toEqual([]);
+  expect(JSON.parse(localStorage.getItem(bindingStorageKey)!)).toEqual([]);
+  expect(custom.getByText("Unassigned")).toBeTruthy();
+  expect(general.getByRole("button", { name: "Send message, current: Ctrl + Enter always" })).toBeTruthy();
+  expect(shortcuts.getByRole("button", { name: "Send message, current: Ctrl + Enter always" })).toBeTruthy();
+  const input = screen.getByRole("textbox", { name: "Send-chain input" });
+  enter(input);
+  expect(submit).toHaveBeenCalledOnce();
+  enter(input, { ctrlKey: true });
+  expect(submit).toHaveBeenCalledTimes(2);
+  expect(native.set).toHaveBeenCalledExactlyOnceWith({ sendShortcut: "mod-enter" });
+  expect(useAppStore.getState().draft).toBe(draft);
+});
+
+it("shows Off independently for explicit clear and restores both pages when reselecting the same preset", async () => {
+  const native = bindDesktop();
+  const { general, shortcuts } = renderSendPages();
+  await general.findByRole("button", { name: "Send message, current: Enter" });
+  act(() => { useAppStore.getState().updateShortcutBinding("composerSubmit", { type: "clear" }); });
+  await general.findByRole("button", { name: "Send message, current: Off" });
+  expect(shortcuts.getByRole("button", { name: "Send message, current: Off" })).toBeTruthy();
+  expect(useAppStore.getState().shortcutKeymap).toEqual([{ command: "composerSubmit", key: null, explicit: true }]);
+  fireEvent.click(general.getByRole("button", { name: "Send message, current: Off" }));
+  fireEvent.click(within(screen.getByRole("menu", { name: "Send message" })).getByRole("menuitem", { name: "Enter" }));
+  await general.findByRole("button", { name: "Send message, current: Enter" });
+  expect(shortcuts.getByRole("button", { name: "Send message, current: Enter" })).toBeTruthy();
+  expect(useAppStore.getState().shortcutKeymap).toEqual([]);
+  expect(native.set).not.toHaveBeenCalled();
   expect(useAppStore.getState().draft).toBe(draft);
 });
 

@@ -195,20 +195,24 @@ it("W10CHK-09: hides desktop-shell-only shortcuts in Web mode while exposing the
   }
 });
 
-it("W10APP-12: exposes category filter sections, recentChats preset, sendShortcutPreset, voiceDictationMode, and toggleChatFocus", async () => {
+it("W10APP-12: exposes category filters, recentChats, desktop Send, voiceDictationMode, and toggleChatFocus", async () => {
   const prevRuntime = window.__MINICODE_RUNTIME__;
+  const previousWorkbench = useAppStore.getState().workbenchPreferences;
+  const set = vi.fn(async (patch: Record<string, unknown>) => ({ primaryNumberShortcutTarget: "tabs", externalBrowserLinkShortcut: "primary", ...patch }));
   window.__MINICODE_RUNTIME__ = {
     desktop: {
       platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
       preferences: {
         get: async () => ({ primaryNumberShortcutTarget: "tabs", externalBrowserLinkShortcut: "primary" }),
-        set: async (patch: Record<string, unknown>) => ({ primaryNumberShortcutTarget: "tabs", externalBrowserLinkShortcut: "primary", ...patch }),
+        set,
         onChanged: () => () => {},
       },
     },
   } as never;
 
   try {
+    // Even an old saved Shift+Enter preset cannot supply or override the desktop choice.
+    useAppStore.getState().setWorkbenchPreferences({ sendShortcutPreset: "shift-enter" });
     const { container } = render(<ShortcutsTab active />);
     const categories = screen.getByRole("group", { name: "快捷键分类" });
     const panelsFilter = within(categories).getByTestId("shortcuts-group-tab-panels");
@@ -232,15 +236,19 @@ it("W10APP-12: exposes category filter sections, recentChats preset, sendShortcu
     fireEvent.click(screen.getByRole("option", { name: /1–6 切换最近聊天/ }));
     expect(localStorage.getItem("minicode.shortcuts.numberPreset")).toBe("recentChats");
 
-    // sendShortcutPreset & voiceDictationMode persist into workbenchPreferences
-    fireEvent.click(screen.getByRole("button", { name: /^消息发送快捷键预设，当前：/ }));
-    fireEvent.click(screen.getByRole("option", { name: "Shift+Enter" }));
+    fireEvent.click(screen.getByRole("button", { name: "发送消息，当前：按 Enter 键" }));
+    const items = within(screen.getByRole("menu", { name: "发送消息" })).getAllByRole("menuitem");
+    expect(items.map(item => item.textContent)).toEqual(["按 Enter 键", "按 Ctrl + Enter 换行", "始终按 Ctrl + Enter"]);
+    fireEvent.click(items[2]);
+    await screen.findByRole("button", { name: "发送消息，当前：始终按 Ctrl + Enter" });
+    expect(set).toHaveBeenCalledExactlyOnceWith({ sendShortcut: "mod-enter" });
     expect(useAppStore.getState().workbenchPreferences.sendShortcutPreset).toBe("shift-enter");
 
     fireEvent.click(screen.getByRole("button", { name: /^语音听写触发方式，当前：/ }));
     fireEvent.click(screen.getByRole("option", { name: "单击开关" }));
     expect(useAppStore.getState().workbenchPreferences.voiceDictationMode).toBe("tap");
   } finally {
+    act(() => useAppStore.setState({ workbenchPreferences: previousWorkbench }));
     window.__MINICODE_RUNTIME__ = prevRuntime;
   }
 });
