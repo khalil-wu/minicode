@@ -8,6 +8,20 @@ import { useAppStore } from "../stores";
 afterEach(() => localStorage.removeItem(LS.shortcutBindings));
 
 describe("Source shortcut settings and native accelerator contract", () => {
+  it("restores the default Forward chord only when no saved user binding owns it", () => {
+    expect(nativeMenuAccelerators(initialShortcutBindings())).toMatchObject({
+      navigateBack: "CommandOrControl+[", navigateForward: "CommandOrControl+]",
+    });
+    for (const saved of [{ modelMenu: ["Mod+BracketRight"] }, [{ command: "modelMenu", key: "Mod+BracketRight" }]]) {
+      localStorage.setItem(LS.shortcutBindings, JSON.stringify(saved));
+      expect(initialShortcutBindings()).toMatchObject({ modelMenu: ["Mod+BracketRight"], navigateForward: [] });
+      const reset = updateShortcutKeymap(initialShortcutKeymap(), "modelMenu", { type: "reset" });
+      expect(resolveShortcutKeymap(reset).navigateForward).toEqual(["Mod+BracketRight"]);
+    }
+    localStorage.setItem(LS.shortcutBindings, JSON.stringify([{ command: "navigateForward", key: null }]));
+    expect(nativeMenuAccelerators(initialShortcutBindings()).navigateForward).toBeNull();
+  });
+
   it("reserves the Source browser and folder keys without clearing or rerouting the user's draft", () => {
     expect(DEFAULT_SHORTCUT_BINDINGS).toMatchObject({ browserAddress: ["Mod+L"], browserReload: ["Mod+R"], openFolder: ["Mod+O"],
       terminal: ["Ctrl+Backquote"], leftSidebar: ["Mod+Shift+S", "Mod+B"], promptHistory: [], clearComposer: [], processDetail: [] });

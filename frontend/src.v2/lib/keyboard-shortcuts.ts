@@ -132,7 +132,7 @@ export const SHORTCUT_DEFINITIONS = [
   { id: "findNext", label: "下一个匹配项", description: "下一个匹配项", action: "Find Next", defaultBinding: "Mod+G" },
   { id: "findPrevious", label: "上一个匹配项", description: "上一个匹配项", action: "Find Previous", defaultBinding: "Shift+F3" },
   { id: "navigateBack", group: "navigation", label: "返回", description: "返回导航历史中的上一项", action: "Back", defaultBinding: "Mod+BracketLeft" },
-  { id: "navigateForward", group: "navigation", label: "前进", description: "前进到导航历史中的下一项", action: "Forward", defaultBinding: "" },
+  { id: "navigateForward", group: "navigation", label: "前进", description: "前进到导航历史中的下一项", action: "Forward", defaultBinding: "Mod+BracketRight" },
   { id: "previousConversation", group: "navigation", nativeId: "previousThread", label: "上一个侧栏项目", description: "切换到上一个侧栏项目", action: "Previous sidebar item", defaultBinding: "Mod+Alt+BracketLeft" },
   { id: "previousTab", group: "navigation", label: "上一个标签页", description: "切换到上一个标签页", action: "Previous tab", defaultBinding: "Mod+Shift+BracketLeft" },
   { id: "nextTab", group: "navigation", label: "下一个标签页", description: "切换到下一个标签页", action: "Next tab", defaultBinding: "Mod+Shift+BracketRight" },

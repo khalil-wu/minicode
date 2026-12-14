@@ -12,3 +12,20 @@ Installed app 26.1209.41427, webview/assets/async/
   d08b642a4fe9d4a03f9033f83a13d8f51357e124ebbe211af4daf8628181bad7
   SettingsCenter.tsx retains the original 16px viewBox, three path data
   strings and currentColor fills. The selected category reuses SourcePetIcon.
+
+Settings history shortcuts, inspected 2026-12-15 (same installed build)
+webview.asar, webview/assets/async/
+  569669.e8e897365b.js and 897228.632c8444fa.js register navigateBack and
+  navigateForward with CmdOrCtrl+[ and CmdOrCtrl+] alongside mouse bindings.
+  925098.04bcbc9e79.js handles navigate-back / navigate-forward, consulting
+  the focused owner, settings navigation and the unsaved-settings guard.
+  187470.e79a9ba263.js (rM), 291102.841fb00f46.js (wLYU) and
+  464724.eb18626318.js (z1hD) register and guard the dialog's history.
+app.asar, .vite/build/
+  early-bootstrap-868-e980d0acd4017e78.js declares the same keyboard defaults.
+  early-bootstrap-916-d7f9461fabeceed4.js (ez/eY) sets the native Forward
+  accelerator on macOS only, with both actions available as menu commands.
+MiniCode maps keyboard defaults through the saved keymap and existing
+menu.execute / preload / HeaderBar / navigatePageHistory path. The current
+instructions page reuses its Back and Escape confirmation. No change here
+to mouse bindings, the hosting feature flag or push/replace behavior.

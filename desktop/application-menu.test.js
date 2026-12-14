@@ -92,6 +92,30 @@ const visible = (items) => items.filter(item => item.visible !== false);
 const titles = (items) => visible(items).map(item => item.type === "separator" ? "---" : item.label);
 const submenu = (harness, key) => harness.menu.find(item => item.id === "minicode-menu-" + key).submenu;
 
+for (const platform of ["darwin", "win32", "linux"]) {
+  test(`${platform} routes both history commands and reserves the default native Forward accelerator for macOS`, () => {
+    const h = applicationMenuHarness("en-US", platform);
+    const item = action => submenu(h, "view").find(entry => entry.id === "minicode-shortcut-" + action);
+    const accelerators = { navigateBack: "CommandOrControl+[", navigateForward: "CommandOrControl+]" };
+    const checkDefaults = () => {
+      assert.equal(item("navigateBack").accelerator, accelerators.navigateBack);
+      assert.equal(item("navigateForward").accelerator, platform === "darwin" ? accelerators.navigateForward : undefined);
+    };
+    checkDefaults();
+    h.setApplicationMenuState(h.owner, { accelerators });
+    checkDefaults();
+    for (const direction of ["Back", "Forward"]) {
+      assert.equal(h.executeApplicationMenuAction(h.owner, "navigate" + direction), true);
+      assert.equal(h.events.at(-1).channel, "minicode:menu:navigate-" + direction.toLowerCase());
+    }
+    assert.equal(h.events.length, 2);
+    h.setApplicationMenuState(h.owner, { accelerators: { navigateForward: "CommandOrControl+Alt+Y" }, shortcutOverrides: ["navigateForward"] });
+    assert.equal(item("navigateForward").accelerator, "CommandOrControl+Alt+Y");
+    h.setApplicationMenuState(h.owner, { accelerators: { navigateForward: null }, shortcutOverrides: ["navigateForward"] });
+    assert.equal(item("navigateForward").accelerator, undefined);
+  });
+}
+
 test("Windows native menu follows the installed production groups without MiniCode-only controls", () => {
   const h = applicationMenuHarness();
   assert.deepEqual(Array.from(h.menu, item => item.label), ["File", "Edit", "View", "Help"]);

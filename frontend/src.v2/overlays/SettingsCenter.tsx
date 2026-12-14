@@ -13,7 +13,7 @@ import { desktop, isDesktop, runtime } from "../desktop/runtime";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { openDictationProviderSettings } from "../lib/dictation-preferences";
-import { openModelsAccounts, consumePendingIntegrationSearch, consumePendingSettingsQuery, consumePendingReturnFocus, consumePendingSettingsDeepLink, captureMarketplaceReturnFocus, type SettingsDeepLinkIntent, type SettingsReturnFocus } from "../lib/settings-navigation";
+import { openModelsAccounts, consumePendingIntegrationSearch, consumePendingSettingsQuery, consumePendingReturnFocus, consumePendingSettingsDeepLink, captureMarketplaceReturnFocus, handleInstructionsHistory, type SettingsDeepLinkIntent, type SettingsReturnFocus } from "../lib/settings-navigation";
 import { pushToast } from "./ToastContainer";
 import { sendClientCommand } from "../protocol/ws-outbox";
 import { useEscapeKey } from "../hooks/useFocusTrap";
@@ -408,14 +408,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
         return;
       }
     }
-    if (activeTab === "personalization" && root) {
-      const personalizationBack = root.querySelector<HTMLButtonElement>(".personalization-instructions-page .personalization-back:not(:disabled)");
-      if (personalizationBack) {
-        personalizationBack.click();
-        return;
-      }
-      if (root.querySelector(".personalization-instructions-page")) return;
-    }
+    if (activeTab === "personalization" && root && handleInstructionsHistory(root, -1)) return;
     if (activeTab === "computerUse" && root) {
       const computerUseBack = root.querySelector<HTMLButtonElement>('[data-testid="computer-use-subpage-back"]:not(:disabled)');
       if (computerUseBack) {

@@ -28,6 +28,17 @@ afterEach(() => {
 });
 
 describe("platform modifiers and the native shortcut contract", () => {
+  it.each(["MacIntel", "Win32", "Linux x86_64"])("uses the platform modifier for both history commands on %s", value => {
+    platform(value);
+    for (const [key, code, action] of [["[", "BracketLeft", "navigateBack"], ["]", "BracketRight", "navigateForward"]]) {
+      const command = (metaKey: boolean) => nativeShortcutAction(new KeyboardEvent("keydown", {
+        key, code, metaKey, ctrlKey: !metaKey,
+      }), DEFAULT_SHORTCUT_BINDINGS, false);
+      expect(command(value === "MacIntel")).toBe(action);
+      expect(command(value !== "MacIntel")).toBeUndefined();
+    }
+  });
+
   it("reserves the macOS file command for Command and preserves Control for list navigation", () => {
     platform("MacIntel");
     expect(nativeShortcutAction(fileKey({ metaKey: true }), DEFAULT_SHORTCUT_BINDINGS, false)).toBe("globalSearch");

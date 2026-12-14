@@ -12,7 +12,7 @@ export type ShortcutBindingUpdate =
   | { type: "clear" | "reset" };
 
 const DEFAULT_ALIAS_ACTIONS = new Set<ShortcutActionId>([
-  "leftSidebar", "previousTab", "nextTab", "previousConversation", "nextConversation",
+  "leftSidebar", "previousTab", "nextTab", "previousConversation", "nextConversation", "navigateForward",
 ]);
 const shadowableDefault = (action: ShortcutActionId) =>
   DEFAULT_SHORTCUT_BINDINGS[action].length > 1 || DEFAULT_ALIAS_ACTIONS.has(action);

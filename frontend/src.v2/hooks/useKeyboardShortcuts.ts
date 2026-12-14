@@ -15,7 +15,7 @@ import { numberedShortcut } from "../lib/shortcut-navigation";
 import { SHORTCUT_DEFINITIONS } from "../lib/keyboard-shortcuts";
 import { queueHistoryShortcutIsStandard, routeQueuedMessageHistory } from "../composer/queued-message-undo";
 import { canExecuteThreadAction, captureThreadActionOwner, executeThreadAction, THREAD_ACTION_IDS, type ThreadActionId } from "../lib/thread-actions";
-import { isEditorTextFocused, isModalTarget, isTerminalClearShortcut, isTopLevelModalOpen, isVisibleTerminalFocused, shortcutBindingAllowedInContext } from "../lib/shortcut-context";
+import { canNavigateSettingsHistory, isEditorTextFocused, isModalTarget, isTerminalClearShortcut, isTopLevelModalOpen, isVisibleTerminalFocused, recordingShortcut, shortcutBindingAllowedInContext } from "../lib/shortcut-context";
 import { cancelPendingCodeCopy } from "../chat/copyLastCodeBlock";
 import { focusBrowserAddressBar } from "../chat/openWebInBrowser";
 import { handoffConversationWorktree } from "../lib/handoff-worktree";
@@ -54,6 +54,11 @@ const announceViewMode = (mode: string) => {
 const MODAL_SHORTCUT_ACTIONS = new Set<ShortcutActionId>([
   "commandPalette", "spotlightSearch", "settings", "shortcutHelp", "globalSearch", "openGeneralSettings",
 ]);
+const isHistoryAction = (action: ShortcutActionId | undefined) => action === "navigateBack" || action === "navigateForward";
+const dispatchHistory = (event: KeyboardEvent, action: "navigateBack" | "navigateForward") => {
+  event.preventDefault();
+  window.dispatchEvent(new Event(action === "navigateBack" ? "navigate-back" : "navigate-forward"));
+};
 
 const recentThreadMru: string[] = [];
 
@@ -103,7 +108,6 @@ export const useKeyboardShortcuts = () => {
       if (sequenceTimer !== null) clearTimeout(sequenceTimer);
       sequenceTimer = null;
     };
-    const recordingShortcut = () => document.querySelector('[data-shortcut-recording="true"]') !== null;
     const onFileSearch = (event: KeyboardEvent) => {
       const state = useAppStore.getState();
       if (event.defaultPrevented || recordingShortcut()) return;
@@ -161,8 +165,9 @@ export const useKeyboardShortcuts = () => {
       }
       const threadAction = THREAD_ACTION_IDS.find(match);
       const nativeAction = NATIVE_MENU_SHORTCUT_ACTIONS.find(match);
+      const settingsHistory = isHistoryAction(nativeAction) && canNavigateSettingsHistory(s, e.target);
       if (window.__MINICODE_RUNTIME__?.desktop?.menu && nativeAction) {
-        if ((modalOpen || isModalTarget(e.target)) && !MODAL_SHORTCUT_ACTIONS.has(nativeAction)) {
+        if ((modalOpen || isModalTarget(e.target)) && !MODAL_SHORTCUT_ACTIONS.has(nativeAction) && !settingsHistory) {
           return;
         }
         e.preventDefault();
@@ -191,6 +196,7 @@ export const useKeyboardShortcuts = () => {
       // remain global so users can close or switch top-level surfaces while a
       // search field is focused; workspace mutations stay blocked.
       if (modalOpen || isModalTarget(e.target)) {
+        if (settingsHistory) return dispatchHistory(e, nativeAction);
         if (match("commandPalette")) { e.preventDefault(); s.toggleCommandPalette(); return; }
         if (match("spotlightSearch")) { e.preventDefault(); useSpotlightStore.getState().toggleSpotlight(); return; }
         if (match("settings")) { e.preventDefault(); s.toggleSettings(); return; }
@@ -415,8 +421,8 @@ export const useKeyboardShortcuts = () => {
       if (match("find")) { e.preventDefault(); window.dispatchEvent(new Event("find-in-thread")); return; }
       if (match("findNext")) { e.preventDefault(); window.dispatchEvent(new Event("find-next-in-thread")); return; }
       if (match("findPrevious")) { e.preventDefault(); window.dispatchEvent(new Event("find-previous-in-thread")); return; }
-      if (match("navigateBack")) { e.preventDefault(); window.dispatchEvent(new Event("navigate-back")); return; }
-      if (match("navigateForward")) { e.preventDefault(); window.dispatchEvent(new Event("navigate-forward")); return; }
+      if (match("navigateBack")) return dispatchHistory(e, "navigateBack");
+      if (match("navigateForward")) return dispatchHistory(e, "navigateForward");
       if (match("previousTab")) { e.preventDefault(); window.dispatchEvent(new Event("previous-tab")); return; }
       if (match("nextTab")) { e.preventDefault(); window.dispatchEvent(new Event("next-tab")); return; }
       if (match("previousConversation")) { e.preventDefault(); window.dispatchEvent(new Event("previous-thread")); return; }
@@ -441,7 +447,7 @@ export const useKeyboardShortcuts = () => {
       const owner = captureThreadActionOwner();
       const modalContext = isTopLevelModalOpen(state) || isModalTarget(event.target);
       const enabled = (action: ShortcutActionId) => (state.appMode === "code" || !isCodeShortcut(action))
-        && (!modalContext || MODAL_SHORTCUT_ACTIONS.has(action))
+        && (!modalContext || MODAL_SHORTCUT_ACTIONS.has(action) || (isHistoryAction(action) && canNavigateSettingsHistory(state, event.target)))
         && (!THREAD_ACTION_IDS.includes(action as ThreadActionId)
           || owner !== null && !modalContext && canExecuteThreadAction(action as ThreadActionId, owner));
       const matchesNext = (candidate: { action: ShortcutActionId; chords: string[] }) => enabled(candidate.action)
@@ -449,7 +455,7 @@ export const useKeyboardShortcuts = () => {
       let candidates = pendingSequences.filter(matchesNext);
       if (!candidates.length) {
         resetSequence();
-        candidates = SHORTCUT_DEFINITIONS.flatMap(definition => !enabled(definition.id) || !allowsShortcutSequences(definition.id) ? []
+        candidates = SHORTCUT_DEFINITIONS.flatMap(definition => !allowsShortcutSequences(definition.id) ? []
           : state.shortcutBindings[definition.id].flatMap(binding => {
             const chords = shortcutChords(binding);
             const candidate = { action: definition.id, chords };

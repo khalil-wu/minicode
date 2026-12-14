@@ -1629,10 +1629,13 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
         hidden("Find Previous", process.platform === "darwin" ? "Command+Shift+G" : "Shift+F3", () => find("find-previous", "minicode:menu:find-previous-in-thread")),
         { type: "separator" },
         {
-          label: label("返回", "Back"), accelerator: "Ctrl+[",
+          label: label("返回", "Back"), accelerator: "CommandOrControl+[",
           click: () => send("minicode:menu:navigate-back"),
         },
-        { label: label("前进", "Forward"), click: () => send("minicode:menu:navigate-forward") },
+        {
+          label: label("前进", "Forward"), accelerator: process.platform === "darwin" ? "CommandOrControl+]" : undefined,
+          click: () => send("minicode:menu:navigate-forward"),
+        },
         { type: "separator" },
         {
           label: label("侧边栏中的上一项", "Previous Sidebar Item"), accelerator: "Ctrl+Alt+[",
@@ -1770,6 +1773,8 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
   const isUnmodifiedCtrlLetter = (chord) => typeof chord === "string" && /^(?:Ctrl|CommandOrControl)\+[A-Za-z]$/i.test(chord.trim());
   const shouldYieldAccelerator = (action, chord, isAlias) => {
     if (!chord) return false;
+    // The renderer owns the default Forward chord outside macOS.
+    if (action === "navigateForward" && process.platform !== "darwin" && !overrides.has(action)) return true;
     if ((action === "browserBack" || action === "browserForward") && !canNavigateBrowser) return true;
     if (editorFocused && !overrides.has(action)) {
       if (action === "browserTab" || action === "commandPalette" || action === "find") return true;

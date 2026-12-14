@@ -172,6 +172,14 @@ export const consumePendingReturnFocus = (): SettingsReturnFocus | null => {
 
 export const openModelsAccounts = (searchTarget?: string) => useAppStore.getState().openModelsAccounts(searchTarget);
 
+/** The instructions subpage owns its draft and confirmation, even when the sidebar has focus. */
+export function handleInstructionsHistory(root: ParentNode, delta: -1 | 1): boolean {
+  const editor = root.querySelector(".settings-tab-pane:not([hidden]) .personalization-instructions-page");
+  if (!editor) return false;
+  if (delta === -1) editor.querySelector<HTMLButtonElement>(".personalization-back:not(:disabled)")?.click();
+  return true;
+}
+
 export const openSettings = (tab?: Tab, options?: OpenSettingsOptions) => {
   if (tab === "provider") { openModelsAccounts(); return; }
   if (options?.query !== undefined) {

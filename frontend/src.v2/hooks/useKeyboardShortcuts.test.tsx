@@ -74,6 +74,82 @@ describe("useKeyboardShortcuts modal routing", () => {
     window.__MINICODE_RUNTIME__ = undefined;
   });
 
+  describe("settings page history", () => {
+    beforeEach(() => {
+      useAppStore.setState({ appMode: "cowork", settingsOpen: true, shortcutsHelpOpen: false,
+        skillsMarketplaceOpen: false, liveArtifactsOpen: false, agentEditorOpen: false, projectsOpen: false,
+        projectEditTarget: null, taskRunnerOpen: false, testExplorerOpen: false, pullRequestsOpen: false });
+    });
+
+    const setup = () => {
+      render(<><ShortcutHarness /><main className="settings-workspace">
+        <aside className="settings-workspace-sidebar"><input aria-label="Search" /><button>Category</button></aside>
+      </main></>);
+      return screen.getByRole("button", { name: "Category" });
+    };
+    const back = { key: "[", code: "BracketLeft", ctrlKey: true };
+    const forward = { key: "]", code: "BracketRight", ctrlKey: true };
+
+    it("sends each desktop history command once to the native menu, including from Search", () => {
+      const execute = vi.fn(async () => true);
+      window.__MINICODE_RUNTIME__ = { desktop: { menu: { execute } } } as never;
+      const category = setup();
+      expect(fireEvent.keyDown(category, back)).toBe(false);
+      expect(fireEvent.keyDown(screen.getByLabelText("Search"), forward)).toBe(false);
+      expect(execute.mock.calls).toEqual([["navigateBack"], ["navigateForward"]]);
+    });
+
+    it("dispatches the existing web history events once and leaves unbound keys alone", () => {
+      const events: string[] = [];
+      const observe = (event: Event) => { events.push(event.type); };
+      window.addEventListener("navigate-back", observe);
+      window.addEventListener("navigate-forward", observe);
+      try {
+        const category = setup();
+        fireEvent.keyDown(category, back);
+        fireEvent.keyDown(category, forward);
+        useAppStore.setState({ shortcutBindings: { ...DEFAULT_SHORTCUT_BINDINGS, navigateForward: [] } });
+        expect(fireEvent.keyDown(category, forward)).toBe(true);
+        expect(events).toEqual(["navigate-back", "navigate-forward"]);
+      } finally {
+        window.removeEventListener("navigate-back", observe);
+        window.removeEventListener("navigate-forward", observe);
+      }
+    });
+
+    it("respects a custom history sequence without consuming searchable text or the old chord", () => {
+      const execute = vi.fn(async () => true);
+      window.__MINICODE_RUNTIME__ = { desktop: { menu: { execute } } } as never;
+      useAppStore.setState({ shortcutBindings: { ...DEFAULT_SHORTCUT_BINDINGS, navigateBack: ["G B"] } });
+      const category = setup();
+      const first = { key: "g", code: "KeyG" };
+      expect(fireEvent.keyDown(screen.getByLabelText("Search"), first)).toBe(true);
+      expect(fireEvent.keyDown(category, back)).toBe(true);
+      expect(fireEvent.keyDown(category, first)).toBe(false);
+      fireEvent.keyDown(category, { key: "b", code: "KeyB" });
+      expect(execute).toHaveBeenCalledExactlyOnceWith("navigateBack");
+    });
+
+    it("keeps IME, repeated keys, recording, menus, nested dialogs and other overlays in control", () => {
+      const execute = vi.fn(async () => true);
+      window.__MINICODE_RUNTIME__ = { desktop: { menu: { execute } } } as never;
+      const category = setup();
+      fireEvent.keyDown(category, { ...back, isComposing: true });
+      fireEvent.keyDown(category, { ...back, repeat: true });
+      category.dataset.shortcutRecording = "true";
+      fireEvent.keyDown(category, forward);
+      delete category.dataset.shortcutRecording;
+      for (const role of ["menu", "listbox", "dialog", "alertdialog"]) {
+        const nested = render(<div role={role}><button>Nested</button></div>);
+        expect(fireEvent.keyDown(screen.getByText("Nested"), back)).toBe(true);
+        nested.unmount();
+      }
+      useAppStore.setState({ commandPaletteOpen: true });
+      expect(fireEvent.keyDown(category, forward)).toBe(true);
+      expect(execute).not.toHaveBeenCalled();
+    });
+  });
+
   it("dispatches a configured native chord once through the owned menu command without forcing Code", () => {
     const execute = vi.fn(async () => true);
     window.__MINICODE_RUNTIME__ = { desktop: { menu: { execute } } } as never;

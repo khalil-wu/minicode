@@ -3,6 +3,8 @@ import { useAppStore } from "../stores";
 import type { AppStore } from "../stores/types";
 import { closeAutomations, getAutomationsPageState, openAutomations, useAutomationsPageState } from "./automations-navigation";
 import { currentNewConversationOptions } from "./new-conversation";
+import { handleInstructionsHistory } from "./settings-navigation";
+import { canNavigateSettingsHistory } from "./shortcut-context";
 
 export type NavigationRoot = "home" | "plugins" | "automations" | "projects" | "models";
 type PageTarget =
@@ -124,6 +126,11 @@ export function visitNavigationRoot(root: NavigationRoot) {
 
 export function navigatePageHistory(delta: -1 | 1) {
   const state = useAppStore.getState();
+  // Native menu clicks/accelerators can arrive without a renderer keydown.
+  if (state.settingsOpen) {
+    if (!canNavigateSettingsHistory(state)) return;
+    if (state.settingsTab === "personalization" && handleInstructionsHistory(document, delta)) return;
+  }
   const navigation = state.pageNavigation;
   const history = navigation.roots[navigation.activeRoot];
   if (state.pendingConversationSwitchId || navigation.pending || !history) return;

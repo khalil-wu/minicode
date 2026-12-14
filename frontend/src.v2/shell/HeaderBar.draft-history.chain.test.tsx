@@ -146,6 +146,39 @@ function navigation() {
   return { back: screen.getByRole("button", { name: "后退" }), forward: screen.getByRole("button", { name: "前进" }) };
 }
 
+it("keeps native history on the active settings owner and lets the instructions editor guard Back", () => {
+  navigation();
+  act(() => { useAppStore.getState().setDraft("unsent"); useAppStore.getState().toggleSettings(); });
+  act(() => useAppStore.getState().setSettingsTab("personalization"));
+  act(() => useAppStore.getState().setSettingsTab("pets"));
+  const back = () => act(() => window.dispatchEvent(new Event("navigate-back")));
+  const forward = () => act(() => window.dispatchEvent(new Event("navigate-forward")));
+  const dialog = render(<div role="dialog" aria-modal="true"><button>Cancel</button></div>);
+  back();
+  expect(useAppStore.getState().settingsTab).toBe("pets");
+  dialog.unmount();
+  const recording = render(<button data-shortcut-recording="true">Record</button>);
+  back();
+  expect(useAppStore.getState().settingsTab).toBe("pets");
+  recording.unmount();
+  back();
+  expect(useAppStore.getState().settingsTab).toBe("personalization");
+  const onBack = vi.fn();
+  const editor = (hidden: boolean) => <main className="settings-workspace">
+    <div className="settings-tab-pane" hidden={hidden}><section className="personalization-instructions-page">
+      <button className="personalization-back" onClick={onBack}>Guard Back</button>
+    </section></div>
+  </main>;
+  const instructions = render(editor(false));
+  back();
+  expect(onBack).toHaveBeenCalledOnce();
+  forward();
+  expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, settingsTab: "personalization", draft: "unsent" });
+  instructions.rerender(editor(true));
+  forward();
+  expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, settingsTab: "pets", draft: "unsent" });
+});
+
 it("visits settings and catalog pages in the active root and preserves the chat draft through Back/Forward", () => {
   const { back, forward } = navigation();
   act(() => { useAppStore.getState().setDraft("unsent in A"); useAppStore.getState().toggleSettings(); });

@@ -25,7 +25,7 @@ import { getDesktopVoiceControlState, installDesktopVoiceControl, subscribeDeskt
 import { captureThreadActionOwner, COPY_SESSION_ID_EVENT, copyConversationSessionId, executeThreadAction, THREAD_ACTION_EVENTS, THREAD_ACTION_IDS } from "../lib/thread-actions";
 import { applyDesktopDotNotificationEvent, clearDotUnreadForConversation, setDotNotificationsEnabled, type DesktopDotNotificationEvent } from "../chat/completionNotifications";
 import { latestConversationAttentionTarget } from "../chat/controlEvents";
-import { bindingMatchesTerminalClear, isEditableElementFocused, isEditorTextFocused, isModalTarget, isTextInputFocused, isTopLevelModalOpen, isVisibleTerminalFocused } from "../lib/shortcut-context";
+import { bindingMatchesTerminalClear, isEditableElementFocused, isEditorTextFocused, isModalTarget, isTextInputFocused, isTopLevelModalOpen, isVisibleTerminalFocused, recordingShortcut } from "../lib/shortcut-context";
 import { browserOwnerId, readBrowserWorkbench, saveBrowserWorkbenchLayout } from "../stores/browser-workbench";
 import { automaticReadHolds, setThreadReadState } from "../chat/threadReadState";
 import { hasNativeLocalThreadReadState, startNativeThreadReadState } from "../desktop/nativeThreadReadState";
@@ -404,7 +404,7 @@ export const useDesktopEvents = () => {
         accelerators: nativeMenuAccelerators(state.shortcutBindings),
         acceleratorBindings: nativeMenuBindings(state.shortcutBindings),
         shortcutOverrides: shortcutKeymapActions(state.shortcutKeymap),
-        shortcutRecording: Boolean(document.querySelector('[data-shortcut-recording="true"]')),
+        shortcutRecording: recordingShortcut(),
         workspaceRoot: state.workingDirectory,
         activeConversationId: state.conversationId || null,
         activeConversationDraftId: state.composerDraftsReady && state.isConnected && !state.conversationId ? state.activeConversationDraftId : null,

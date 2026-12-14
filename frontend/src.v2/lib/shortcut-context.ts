@@ -76,18 +76,30 @@ export const shortcutBindingAllowedInContext = (event: KeyboardEvent, binding: s
   return tokens.some(token => /^F(?:[1-9]|1\d|2[0-4])$/i.test(token)) && !shortcutEventWithin(event, TERMINAL_SHORTCUT_TARGET);
 };
 
+const DIALOG_TARGET = "[role='dialog'], [role='alertdialog'], .modal-content, .modal-backdrop, .overlay-backdrop";
 export const isModalTarget = (target: EventTarget | null): boolean =>
-  target instanceof HTMLElement
-  && Boolean(target.closest("[role='dialog'], [role='alertdialog'], .modal-content, .modal-backdrop, .overlay-backdrop, .settings-workspace"));
+  target instanceof HTMLElement && Boolean(target.closest(`${DIALOG_TARGET}, .settings-workspace`));
 
-export const isTopLevelModalOpen = (state: AppStore): boolean =>
-  state.commandPaletteOpen || state.quickOpenVisible || state.settingsOpen || state.modelsOpen
+const hasModalOutsideSettings = (state: AppStore): boolean =>
+  state.commandPaletteOpen || state.quickOpenVisible || state.modelsOpen
   || state.shortcutsHelpOpen || state.liveArtifactsOpen
   || state.taskRunnerOpen || state.testExplorerOpen || state.pullRequestsOpen
   || state.projectsOpen || state.skillsMarketplaceOpen || Boolean(state.projectEditTarget)
   || (state.agentEditorOpen && capabilityFeatureEnabled(state.runtimeCapabilities, "agent_editor", true))
   || hasActiveFocusTrap()
   || hasOpenModalDialogInDom();
+
+export const isTopLevelModalOpen = (state: AppStore): boolean => state.settingsOpen || hasModalOutsideSettings(state);
+
+export const recordingShortcut = () => typeof document !== "undefined"
+  && document.querySelector('[data-shortcut-recording="true"]') !== null;
+
+/** Settings is a page for history commands only. A nested surface retains keyboard ownership. */
+export const canNavigateSettingsHistory = (state: AppStore, target?: EventTarget | null): boolean => {
+  if (!state.settingsOpen || hasModalOutsideSettings(state) || recordingShortcut()) return false;
+  const element = target instanceof Element ? target : typeof document !== "undefined" ? document.activeElement : null;
+  return !element?.closest(`${DIALOG_TARGET}, [role='menu'], [role='listbox']`);
+};
 
 export const isMacShortcutPlatform = (): boolean => {
   const runtimePlatform = typeof window !== "undefined"
