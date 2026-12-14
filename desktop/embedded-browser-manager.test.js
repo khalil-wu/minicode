@@ -763,9 +763,9 @@ test("FE-BROWSER-OCCLUSION-CAPTURE-WAITS-UNTIL-CLOSE: occlusion capture resolves
           if (pendingExecuteJs) return pendingExecuteJs();
           return Promise.resolve(undefined);
         },
-        capturePage() {
+        capturePage(...args) {
           capturePageCalls += 1;
-          if (pendingCapturePage) return pendingCapturePage();
+          if (pendingCapturePage) return pendingCapturePage(...args);
           return Promise.resolve({
             isEmpty: () => false,
             getSize: () => ({ width: 600, height: 400 }),
@@ -872,6 +872,26 @@ test("FE-BROWSER-OCCLUSION-CAPTURE-WAITS-UNTIL-CLOSE: occlusion capture resolves
   manager.setBounds({ id: "tab-occ", conversation_id: "owner-a", window_instance_id: "win-occ", x: 0, y: 0, width: 600, height: 400 });
   assert.equal(capturedView.visible, true);
   assert.deepEqual(capturedView.bounds, { x: 0, y: 0, width: 600, height: 400 });
+
+  // An unpainted guest can reject even with nonzero native bounds. Release the
+  // deferred hide and restore throttling without requesting a tab thumbnail.
+  const unavailableFrame = new Error("UnknownVizError");
+  pendingCapturePage = (...args) => {
+    assert.deepEqual(args, []);
+    return Promise.reject(unavailableFrame);
+  };
+  const target = { id: "tab-occ", conversation_id: "owner-a", window_instance_id: "win-occ" };
+  const failedShot = manager.capture({ ...target, expectedUrl: capturedView.webContents.url, purpose: "occlusion" });
+  manager.setBounds({ ...target, x: 0, y: 0, width: 0, height: 0 });
+  assert.equal(capturedView.visible, true);
+  assert.equal(capturedView.webContents.bgThrottling, false);
+  await assert.rejects(failedShot, error => error === unavailableFrame);
+  assert.equal(capturePageCalls, 2);
+  assert.equal(capturedView.webContents.bgThrottling, true);
+  assert.equal(capturedView.visible, false);
+  assert.deepEqual(capturedView.bounds, { x: 0, y: 0, width: 0, height: 0 });
+  manager.setBounds({ ...target, x: 0, y: 0, width: 600, height: 400 });
+  assert.equal(capturedView.visible, true);
 
   // 2) If menu closes before capturePage finishes, old capture rejects cleanly and a late resolution
   // must NOT re-hide the restored view.
