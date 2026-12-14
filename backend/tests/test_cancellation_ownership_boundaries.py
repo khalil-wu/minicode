@@ -327,8 +327,9 @@ async def _run_unwrapped_completed_notify(tmp_path, monkeypatch, caplog, stop_mo
 
     starts = [n['params']['item'] for n in notifications if n['method'] == 'item/started' and n['params']['item']['type'] == 'dynamicToolCall']
     finishes = [n['params']['item'] for n in notifications if n['method'] == 'item/completed' and n['params']['item']['type'] == 'dynamicToolCall']
-    assert len(starts) == 2 and len(finishes) == 1 and len(dynamic_requests) == 1 and len(requests) == 1
+    assert len(starts) == 1 and len(finishes) == 1 and len(dynamic_requests) == 1 and len(requests) == 1
     [expected] = finishes
+    assert starts[0]['arguments'] == dynamic_requests[0]['params']['arguments'] == expected['arguments']
     assert all(start['startedAtMs'] == expected['startedAtMs'] == int(clock.seconds * 1000) for start in starts)
     assert expected['completedAtMs'] == int(clock.seconds * 1000) and expected['durationMs'] == 0
     assert expected['status'] == 'completed' and expected['success'] is True

@@ -249,12 +249,25 @@ async def test_real_responses_tool_chronology_survives_partial_and_cold_history(
 
     expected = (["reason-before"] if before_reasoning else []) + ["call-read", "reason-after"]
     starts = [event["params"]["item"] for event in events if event["method"] == "item/started"]
-    assert list(dict.fromkeys(item["id"] for item in starts)) == expected + ["reply"]
+    # SDK announcements and previews remain available to the chat stream. Only
+    # the completed provider call can start a v2 dynamicToolCall.
+    calls = [event["data"] for event in sdk_events if event["type"] == "tool_call"]
+    assert [call["status"] for call in calls] == ["pending", "pending", "running"]
+    assert [item["id"] for item in starts] == expected + ["reply"]
+    [started] = [item for item in starts if item["id"] == "call-read"]
+    [completed] = [event["params"]["item"] for event in events if event["method"] == "item/completed"
+                   and event["params"]["item"]["id"] == "call-read"]
+    assert started["arguments"] == completed["arguments"] == {"file_path": "fixture.txt"}
+    assert started["startedAtMs"] == completed["startedAtMs"]
+    assert isinstance(completed["completedAtMs"], int) and completed["durationMs"] >= 0
     if same_millisecond:
         assert len({item["startedAtMs"] for item in starts}) == 1
     tool_results = [event["data"] for event in sdk_events if event["type"] == "tool_result"]
     assert len(tool_results) == 1 and tool_results[0]["is_error"] is False
     assert len(requests) == 2
+    replay = [item for item in requests[1]["body"]["input"] if item.get("call_id") == "call-read"]
+    assert [item["type"] for item in replay] == ["function_call", "function_call_output"]
+    assert json.loads(replay[0]["arguments"]) == started["arguments"]
     output = [item for item in requests[1]["body"]["input"]
               if item.get("type") == "function_call_output" and item.get("call_id") == "call-read"]
     assert len(output) == 1 and fixture_hash in output[0]["output"]
@@ -272,6 +285,9 @@ async def test_real_responses_tool_chronology_survives_partial_and_cold_history(
             mismatches.append((phase + "Raw", raw, phase_expected))
         for temperature in ("Warm", "Cold"):
             payload = receipt[phase + temperature]
+            [entry] = [entry for entry in payload["items"]["data"] if entry["item"]["id"] == "call-read"]
+            assert entry["item"] == completed
+            assert (entry["startedAtMs"], entry["completedAtMs"]) == (started["startedAtMs"], completed["completedAtMs"])
             orders = {name: _public_order([item for turn in payload[name]["thread"]["turns"] for item in turn["items"]])
                       for name in ("read", "resume")}
             orders["turns"] = _public_order([item for turn in payload["turns"]["data"] for item in turn["items"]])
@@ -289,8 +305,13 @@ async def test_real_responses_tool_chronology_survives_partial_and_cold_history(
                            if event["method"] == "item/completed" and event["params"]["item"]["id"] == "reply")
     assert reason_delta < reply_delta
     observed = set()
+    call_done = next(i for i, frame in enumerate(frames_seen, 1)
+                     if frame["type"] == "response.output_item.done" and frame["item"].get("call_id") == "call-read")
     for index, write in enumerate(writes):
         message = write["input"]
+        for call in message.get("tool_calls", []):
+            assert write["wireCount"] >= call_done
+            assert call["args"] == started["arguments"] and call["startedAtMs"] == started["startedAtMs"]
         order = _raw_order([message])
         if write["wireCount"] < reason_delta:
             assert order == expected[:len(order)] and len(order) < len(expected)
