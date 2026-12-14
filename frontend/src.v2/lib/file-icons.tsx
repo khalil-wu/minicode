@@ -76,7 +76,7 @@ export const fileGlyphKind = (name: string): FileGlyphKind => {
   const base = baseName(name);
   const ext = extensionOf(base);
   if (base.endsWith(".lock") || base.includes("-lock.") || base === "lockfile") return "lock";
-  if (base.startsWith(".git") || base === ".gitattributes" || base === ".gitignore") return "git";
+  if (base.startsWith(".git")) return "git";
   if (["package.json", "cargo.toml"].includes(base) || base.startsWith("requirements")) return "package";
   if (base.startsWith(".env") || base.includes("config") || ["dockerfile", "makefile", "pyproject.toml", "compose.yml", "compose.yaml"].includes(base)) return "config";
   if (/^(readme|license|changelog|contributing)(\.|$)/.test(base)) return "document";
