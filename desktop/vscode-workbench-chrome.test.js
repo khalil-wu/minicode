@@ -9,7 +9,7 @@ const { EventEmitter } = require("node:events");
 const { JSDOM } = require("jsdom");
 const { installSourceChrome } = require("./vscode-workbench-chrome");
 
-async function sourceFixture(t) {
+async function sourceFixture(t, layout = {}) {
   const dom = new JSDOM('<html><head><title>Original source</title></head><body><div class="monaco-workbench"><div class="part titlebar"></div></div></body></html>', { runScripts: "outside-only" });
   t.after(() => { dom.window.__minicodeSourceChrome?.dispose(); dom.window.close(); });
   const root = dom.window.document.querySelector(".monaco-workbench");
@@ -19,7 +19,7 @@ async function sourceFixture(t) {
   const on = listeners => callback => { listeners.add(callback); return { dispose: () => listeners.delete(callback) }; };
   const context = { createKey: () => ({ set() {}, reset() {} }) };
   const themeService = { getColorTheme: () => ({ type }), onDidColorThemeChange: on(themes) };
-  const layoutService = { onDidLayoutMainContainer: on(layouts) };
+  const layoutService = { onDidLayoutMainContainer: on(layouts), ...layout };
   const source = {
     IContextKeyService: "context", IThemeService: "theme", IWorkbenchLayoutService: "layout",
     CommandsRegistry: { registerCommand(id, handler) { commands.set(id, handler); return { dispose: () => commands.delete(id) }; } },
@@ -44,9 +44,70 @@ async function sourceFixture(t) {
   const install = dom.window.eval(`(${installSourceChrome.toString()})`);
   await install(source, state);
   const bridge = dom.window.__minicodeSourceChrome;
-  return { bridge, state, themes, layouts, commands, menuItems, source, apply,
+  return { bridge, state, themes, layouts, layoutService, commands, menuItems, source, apply,
     theme: (nextType, colors) => { apply(nextType, colors); for (const listener of themes) listener(); } };
 }
+
+test("source minimum follows live part constraints even when the current editor is narrower", { timeout: 2000 }, async t => {
+  const grid = minimumWidth => {
+    const listeners = new Set();
+    return { minimumWidth, listeners, onDidChange(listener) {
+      listeners.add(listener);
+      return { dispose: () => listeners.delete(listener) };
+    } };
+  };
+  let visible = true, taken = 48 + 170;
+  const mainContainer = {}, mainContainerDimension = { width: 310 };
+  const first = grid(310);
+  const f = await sourceFixture(t, {
+    mainContainer, mainContainerDimension, workbenchGrid: first,
+    editorPartView: { getId: () => "editor", minimumWidth: 92, centeredLayoutWidget: { minimumWidth: 220 } },
+    isVisible(id) { assert.equal(id, "editor"); return visible; },
+    getMaximumEditorDimensions(container) {
+      assert.equal(container, mainContainer);
+      return { width: mainContainerDimension.width - taken };
+    },
+  });
+  const initial = f.bridge.drain().chrome;
+  assert.equal(initial.sourceMinimumWidth, 438);
+  const changed = f.bridge.next();
+  taken = 48;
+  first.minimumWidth = 268;
+  for (const listener of first.listeners) listener();
+  const folded = (await changed).chrome;
+  assert.equal(folded.sourceMinimumWidth, 268);
+  assert.equal(folded.sourceRevision, initial.sourceRevision + 1);
+  mainContainerDimension.width = 740;
+  for (const listener of f.layouts) listener();
+  assert.equal(f.bridge.drain().chrome.sourceRevision, folded.sourceRevision);
+
+  // Layout.applyPartsLayoutState can replace the entire grid while retaining the editor.
+  const second = grid(500);
+  f.layoutService.workbenchGrid = second;
+  for (const listener of f.layouts) listener();
+  assert.equal(f.bridge.drain().chrome.sourceMinimumWidth, 500);
+  assert.equal(first.listeners.size, 0);
+  assert.equal(second.listeners.size, 1);
+  visible = false;
+  second.minimumWidth = 170;
+  for (const listener of second.listeners) listener();
+  assert.equal(f.bridge.drain().chrome.sourceMinimumWidth, 170);
+  f.bridge.dispose();
+  assert.equal(second.listeners.size, 0);
+  assert.equal(f.layouts.size, 0);
+});
+
+test("a pending source grid does not prevent titlebar and theme delivery", async t => {
+  const f = await sourceFixture(t, { mainContainerDimension: { width: 740 }, editorPartView: {} });
+  const { chrome } = f.bridge.drain();
+  assert.equal(chrome.height, 35);
+  assert.equal(chrome.sourceMinimumWidth, undefined);
+  f.layoutService.workbenchGrid = { minimumWidth: 268 };
+  f.theme("dark", { foreground: "#eeeeee" });
+  const next = await f.bridge.next();
+  assert.equal(next.chrome.theme.type, "dark");
+  assert.equal(next.chrome.sourceMinimumWidth, 268);
+});
 
 test("source titlebar keeps one mode menu and a distinct chat toggle through locale and visibility changes", async t => {
   const f = await sourceFixture(t);

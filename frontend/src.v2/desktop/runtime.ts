@@ -1148,6 +1148,8 @@ export interface VSCodeWorkbenchChrome {
   sourceRevision?: number;
   /** Physical DIP height; the adjacent parent renderer has independent zoom. */
   height: number;
+  /** Live main workbench minimum, in DIP before the parent chat is allocated. */
+  sourceMinimumWidth?: number;
   title?: string;
   titleBackground: string;
   titleForeground?: string;

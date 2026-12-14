@@ -11,7 +11,8 @@ async function installSourceChrome(source, initial) {
   let labelRegistrations = [], registeredLabels;
   const actions = [];
   let waiting, chromeDirty = false;
-  let chrome = null, chromeKey, sourceRevision = 0, context, enabled, chatVisible, themeService, themeListener, layoutListener;
+  let chrome = null, chromeKey, sourceRevision = 0, context, enabled, chatVisible, themeService, themeListener, layoutService;
+  let observedGrid, gridListener;
   let state = initial;
   const style = document.createElement("style");
   // Same container and native-controls reservation as titlebarpart.css. The
@@ -20,7 +21,7 @@ async function installSourceChrome(source, initial) {
   document.head.appendChild(style);
   const dispose = () => {
     enabled?.reset(); chatVisible?.reset();
-    themeListener?.dispose(); layoutListener?.dispose();
+    themeListener?.dispose(); gridListener?.dispose();
     for (const registration of labelRegistrations) registration.dispose();
     for (const registration of registrations.reverse()) registration.dispose();
     style.remove(); document.documentElement.style.removeProperty("--minicode-native-controls-inset");
@@ -41,6 +42,28 @@ async function installSourceChrome(source, initial) {
       "editorHoverWidget-background", "editorHoverWidget-foreground", "editorHoverWidget-border",
       "editorWidget-background", "editorWidget-foreground", "editorWidget-border", "widget-shadow", "toolbar-hoverBackground", "toolbar-hoverOutline",
     ];
+    const readSourceMinimumWidth = () => {
+      // Layout.applyPartsLayoutState replaces the grid, keeping the same
+      // layout service and editor. Follow the live grid on the next layout.
+      const grid = layoutService?.workbenchGrid;
+      if (grid !== observedGrid) {
+        gridListener?.dispose();
+        observedGrid = grid;
+        gridListener = grid?.onDidChange?.(publish);
+      }
+      const width = layoutService?.mainContainerDimension?.width;
+      if (!grid || !Number.isFinite(width) || width <= 0) return;
+      const gridMinimum = grid.minimumWidth;
+      if (!Number.isFinite(gridMinimum)) return;
+      // Layout.getMaximumEditorDimensions already accounts for visible bars
+      // and the panel orientation. EditorPart.minimumWidth is capped by the
+      // current viewport, so use the original constraint before that cap.
+      const editor = layoutService.editorPartView;
+      const editorMinimum = editor?.centeredLayoutWidget?.minimumWidth;
+      if (!Number.isFinite(editorMinimum) || !editor.getId || !layoutService.isVisible?.(editor.getId())) return gridMinimum;
+      const available = layoutService.getMaximumEditorDimensions?.(layoutService.mainContainer)?.width;
+      return Number.isFinite(available) ? Math.max(gridMinimum, width - available + editorMinimum) : gridMinimum;
+    };
     const readChrome = () => {
       const root = document.querySelector(".monaco-workbench");
       const titlebar = root?.querySelector(".part.titlebar");
@@ -54,7 +77,8 @@ async function installSourceChrome(source, initial) {
         const name = `--vscode-${key}`, value = colors.getPropertyValue(name).trim();
         if (value) themeColors[name] = value;
       }
-      const nextChrome = { height, title: document.title, titleBackground: titleStyle.backgroundColor, titleForeground: titleStyle.color,
+      const sourceMinimumWidth = readSourceMinimumWidth();
+      const nextChrome = { height, ...(sourceMinimumWidth > 0 ? { sourceMinimumWidth } : {}), title: document.title, titleBackground: titleStyle.backgroundColor, titleForeground: titleStyle.color,
         panelBackground: colors.getPropertyValue("--vscode-sideBar-background").trim(),
         foreground: colors.getPropertyValue("--vscode-sideBar-foreground").trim()
           || colors.getPropertyValue("--vscode-foreground").trim(),
@@ -104,7 +128,8 @@ async function installSourceChrome(source, initial) {
         chatVisible = context.createKey("minicode.shell.chatVisible", true);
         themeService = accessor.get(source.IThemeService);
         themeListener = themeService.onDidColorThemeChange(publish);
-        layoutListener = accessor.get(source.IWorkbenchLayoutService).onDidLayoutMainContainer(publish);
+        layoutService = accessor.get(source.IWorkbenchLayoutService);
+        if (layoutService?.onDidLayoutMainContainer) registrations.push(layoutService.onDidLayoutMainContainer(publish));
       }
       if (state.epoch !== value.epoch) chromeDirty = true;
       state = value;

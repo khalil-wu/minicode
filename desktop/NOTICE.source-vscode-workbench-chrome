@@ -121,3 +121,22 @@ native controls. The banner content, trust action, close button, source web and
 WCO ordering, and all existing layout consumers remain original. The bounded
 production patch and both source hashes are pinned by
 vscode-workbench-production.json and restored after the isolated build.
+
+The existing chrome stream also carries the live minimum width reserved for
+Code next to the parent chat. References at the same pinned VS Code commit:
+- src/vs/workbench/browser/layout.ts: Layout.getMaximumEditorDimensions,
+  onDidLayoutMainContainer and applyPartsLayoutState (grid replacement).
+- src/vs/base/browser/ui/grid/grid.ts: minimumWidth and onDidChange.
+- src/vs/workbench/browser/parts/editor/editorPart.ts: EditorPart.minimumWidth
+  caps the centered layout's constraint to the current available space.
+- src/vs/workbench/browser/parts/auxiliarybar/auxiliaryBarPart.ts and
+  src/vs/base/browser/ui/splitview/splitview.ts: auxiliary minimum and sizing.
+
+The adapter combines the original grid minimum with the visible editor's
+uncapped constraint and the space reserved by Layout for visible parts. This
+keeps a previously narrowed source viewport from becoming its own size limit.
+The pinned grid and editor fields are internal. An unavailable grid omits
+this optional measurement while leaving the existing titlebar stream intact.
+The host projects source CSS pixels to DIP. The parent converts DIP using its
+own zoom and retains the constrained chat width for subsequent Sash gestures.
+The workbench still owns its internal layout, part visibility and editor state.
