@@ -1,0 +1,55 @@
+/* ChatGPT 26.1209.32027, pJ → fkqc, f66df09b000c.css. The transparent
+   variant suppresses the ghost background (::before has content: none). */
+#root .mc-sidebar-custom-section .mc-sidebar-section-actions > .mc-icon-button[aria-haspopup="menu"] {
+  position: relative;
+  border: 0;
+  background: transparent;
+  /* MR1J dark textForegroundTertiary = .42 + .13 * contrast.
+     The shared muted role carries .45 + .10 * contrast. */
+  color: light-dark(var(--text-muted), rgb(from var(--text-muted) r g b / calc(.42 + (alpha - .45) * 1.3)));
+
+  &:is(:hover, [aria-expanded="true"]) { color: var(--text-primary); }
+  &:focus-visible { outline: none; }
+  &:focus-visible::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    will-change: transform;
+    outline: 2px solid var(--codex-ring-secondary);
+    outline-offset: -1px;
+  }
+}
+
+/* pJ → rmk3. Use the MR1J roles projected by appearanceColorTokens.
+   The dropdown ring and --shadow-xl-spread each paint a half-pixel border. */
+.context-menu-surface.mc-sidebar-section-menu {
+  -webkit-font-smoothing: antialiased;
+  --section-menu-ring: 0 0 0 .5px var(--codex-border-default);
+  --menu-shadow: var(--section-menu-ring), var(--section-menu-ring), 0 8px 16px -4px #0000001f;
+  --surface-hover: var(--codex-background-secondary-ghost-hover);
+  --border-subtle: var(--codex-border-default);
+}
+
+.context-menu-surface.mc-sidebar-section-menu .mc-menu-leading-icon {
+  opacity: 1;
+}
+
+.context-menu-surface.mc-sidebar-section-menu .mc-menu-content > .truncate {
+  flex: 0 1 auto;
+}
+
+/* rmk3 renders the title's right-click popup with the opaque context surface. */
+.context-menu-surface.mc-sidebar-section-menu[data-side="right"] {
+  overscroll-behavior: contain;
+  --menu-background-color: var(--codex-surface-elevated-secondary);
+  --menu-backdrop-filter: none;
+  --menu-shadow: var(--section-menu-ring), 0 4px 8px -2px #0000001a;
+  --mc-menu-item-padding: 6px;
+  --border-subtle: color-mix(in oklab, var(--codex-border-default) 60%, transparent);
+}
+
+.context-menu-surface.mc-sidebar-section-menu[data-side="right"] > [role="separator"] {
+  margin-inline: 4px !important; /* Override ContextMenu's inline dropdown inset. */
+}

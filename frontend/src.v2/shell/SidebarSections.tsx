@@ -1,4 +1,4 @@
-import { useMemo, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type CSSProperties, type ReactElement, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type CSSProperties, type ReactElement, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   DndContext,
@@ -16,13 +16,15 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { MoreHorizontal, SquarePen } from "../lib/icons";
-import { ContextMenu } from "../components/ContextMenu";
+import { SquarePen } from "../lib/icons";
+import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
+import { desktop } from "../desktop/runtime";
 import type { SidebarSection } from "../protocol/thread-metadata";
 import { useI18n } from "../i18n";
 import { moveSidebarBefore, type SidebarDragBinding } from "./SidebarSortableList";
 import { useProcessDisclosure } from "../agent-loop/components/useProcessDisclosure";
 import "./PinnedConversationList.css";
+import "./SidebarSectionMenu.css";
 
 const SECTION_ORDER_PREFIX = "sec-order:";
 const SECTION_DROP_PREFIX = "sec-drop:";
@@ -132,7 +134,7 @@ export function resolveSectionDragOutcome(params: {
   return null;
 }
 
-export function SidebarSectionFrame({ label, collapsed, onToggle, actions, children, className = "", binding, overlay = false, sectionId, dropTarget = false, onContextMenu, onKeyDown }: {
+export function SidebarSectionFrame({ label, collapsed, onToggle, actions, children, className = "", binding, overlay = false, sectionId, dropTarget = false, onContextMenu }: {
   label: string;
   collapsed: boolean;
   onToggle: () => void;
@@ -144,7 +146,6 @@ export function SidebarSectionFrame({ label, collapsed, onToggle, actions, child
   sectionId?: string;
   dropTarget?: boolean;
   onContextMenu?: (event: ReactMouseEvent<HTMLDivElement>) => void;
-  onKeyDown?: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
 }) {
   const { t } = useI18n();
   const isRecentsSection = className.split(/\s+/).includes("mc-sidebar-recents");
@@ -156,7 +157,7 @@ export function SidebarSectionFrame({ label, collapsed, onToggle, actions, child
     data-section-drop-target={dropTarget || undefined}
     className={`mc-sidebar-section ${className}`}
   >
-    <div className="mc-sidebar-project-heading" onContextMenu={onContextMenu} onKeyDown={onKeyDown}>
+    <div className="mc-sidebar-project-heading" onContextMenu={onContextMenu}>
       <button ref={binding?.dragActivatorRef} {...binding?.dragAttributes} type="button"
         className="mc-sidebar-section-toggle" aria-expanded={!collapsed} onClick={onToggle}>
         <span className="mc-sidebar-project-label">{label}</span>
@@ -194,7 +195,7 @@ type SectionMenuOpenOptions = {
   focusFirst?: boolean;
   toggle?: boolean;
   anchored?: boolean;
-  position?: SectionMenuPoint;
+  contextPoint?: SectionMenuPoint;
   returnFocusTo?: HTMLElement;
 };
 
@@ -341,19 +342,14 @@ const SortableSectionBlock = ({
         binding={{ dragActivatorRef: setActivatorNodeRef, dragAttributes: attributes }}
         onContextMenu={event => {
           event.preventDefault();
+          event.stopPropagation();
           const trigger = event.currentTarget.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]');
           if (trigger) onOpenMenu(trigger, {
             anchored: false,
-            position: { x: event.clientX + 3, y: event.clientY + 1 },
-            returnFocusTo: trigger,
+            focusFirst: event.button === -1,
+            contextPoint: { x: event.clientX, y: event.clientY },
+            returnFocusTo: event.target instanceof Element ? event.target.closest("button") ?? trigger : trigger,
           });
-        }}
-        onKeyDown={event => {
-          if (!(event.key === "ContextMenu" || event.key === "Menu" || (event.key === "F10" && event.shiftKey))) return;
-          const target = event.target instanceof HTMLElement ? event.target : event.currentTarget;
-          onOpenMenu(target, { focusFirst: true });
-          event.preventDefault();
-          event.stopPropagation();
         }}
         actions={<>
           <button
@@ -362,15 +358,39 @@ const SortableSectionBlock = ({
             aria-label={menuAriaLabel}
             aria-haspopup="menu"
             aria-expanded={menuOpen}
-            onClick={event => onOpenMenu(event.currentTarget, { toggle: true })}
-            onKeyDown={event => {
-              if (event.key !== "ArrowDown") return;
+            onPointerDown={event => {
+              // MrQ5 → DropdownMenuTrigger opens before mouseup, without focusing the trigger.
+              if (event.defaultPrevented || event.button !== 0 || event.ctrlKey) return;
+              if (!menuOpen) event.preventDefault();
+              onOpenMenu(event.currentTarget, { toggle: true });
+            }}
+            onClick={event => {
+              // Keep activation without a pointer sequence (e.g. assistive technology).
+              if (event.detail === 0) onOpenMenu(event.currentTarget, { toggle: true, focusFirst: true });
+            }}
+            onContextMenu={event => {
+              // rmk3 handles the click trigger before the section title's context menu.
               event.preventDefault();
               event.stopPropagation();
-              onOpenMenu(event.currentTarget, { focusFirst: true });
+              onOpenMenu(event.currentTarget, { contextPoint: { x: event.clientX, y: event.clientY } });
+            }}
+            onKeyDown={event => {
+              // rmk3 → bpnf.yz only intercepts the trigger's own unmodified menu shortcut.
+              const contextKey = event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey);
+              if (event.defaultPrevented || event.target !== event.currentTarget) return;
+              const toggle = event.key === "Enter" || event.key === " ";
+              if (!contextKey && !toggle && event.key !== "ArrowDown") return;
+              if (contextKey && (event.altKey || event.ctrlKey || event.metaKey)) return;
+              event.preventDefault();
+              event.stopPropagation();
+              const rect = event.currentTarget.getBoundingClientRect();
+              onOpenMenu(event.currentTarget, {
+                toggle, focusFirst: true,
+                contextPoint: contextKey ? { x: rect.left, y: rect.bottom } : undefined,
+              });
             }}
           >
-            <MoreHorizontal size={16} aria-hidden="true" />
+            <SidebarSectionMenuIcon kind="options" />
           </button>
           <button
             type="button"
@@ -430,8 +450,14 @@ type Props = {
   onMoveAcrossSections?: (movedKey: string, fromSectionId: string, toSectionId: string, beforeKey: string | null) => Promise<boolean>;
 };
 
-function SidebarSectionMenuIcon({ kind }: { kind: "rename" | "read" | "archive" | "create" | "remove" }) {
+function SidebarSectionMenuIcon({ kind }: { kind: "options" | "rename" | "read" | "archive" | "create" | "remove" }) {
   const paths = {
+    // ChatGPT 26.1209.32027, pJ → bVeK.l0Y → gsKE.P (754301.797f1fb9d5.js).
+    options: <>
+      <path d="M3.3375 6.8125c0.65 0 1.1875 0.525 1.1875 1.1875 0 0.6625-0.5375 1.1875-1.1875 1.1875-0.6625 0-1.2-0.525-1.2-1.1875 0-0.6625 0.5375-1.1875 1.2-1.1875z" />
+      <path d="M8 6.8125c0.6625 0 1.1875 0.525 1.1875 1.1875 0 0.6625-0.525 1.1875-1.1875 1.1875-0.6625 0-1.1875-0.525-1.1875-1.1875 0-0.6625 0.525-1.1875 1.1875-1.1875z" />
+      <path d="M12.6625 6.8125c0.6625 0 1.2 0.525 1.2 1.1875 0 0.6625-0.5375 1.1875-1.2 1.1875-0.65 0-1.1875-0.525-1.1875-1.1875 0-0.6625 0.5375-1.1875 1.1875-1.1875z" />
+    </>,
     rename: <path d="M9.4125 2.55c1.15-1.0375 2.875-0.975 3.925 0.0875 1.125 1.0875 1.1625 2.9 0.0125 4.05l-5.6 5.5875c-0.5625 0.6-1.3 1.0125-2.0625 1.1875h0l-3.0875 0.7125 0 0c-0.1375 0.025-0.4 0.0625-0.6125-0.15-0.2125-0.225-0.1875-0.4875-0.1625-0.625l0.7125-3.075c0.175-0.8 0.5875-1.5 1.15-2.0625l5.6125-5.6125 0.1125-0.1zM4.425 9.0125c-0.425 0.425-0.725 0.95-0.8625 1.5375l0 0-0.5625 2.4625 2.45-0.575c0.575-0.125 1.125-0.425 1.55-0.875l0-0.0125 4.525-4.525-2.55-2.55-4.55 4.5375zM12.6 3.3875c-0.675-0.7-1.825-0.725-2.55 0l0 0-0.3375 0.3375 2.55 2.5625 0.3375-0.3375c0.7375-0.7375 0.7125-1.8875 0.0125-2.55l-0.0125-0.0125z" fillRule="evenodd" clipRule="evenodd" />,
     read: <path d="M11.5625 4.0375c0.1625-0.2375 0.4875-0.3125 0.725-0.1375 0.25 0.1625 0.3 0.4875 0.1375 0.725l-4.8875 7.1875c-0.2375 0.35-0.7375 0.4-1.0375 0.1l-2.875-2.875c-0.2-0.2125-0.2-0.5375 0-0.75 0.2125-0.2 0.5375-0.2 0.75 0l2.55 2.5625 4.6375-6.8125z" />,
     archive: <><path d="M9.3375 8.1375c0.2875 0 0.525 0.2375 0.525 0.525 0 0.3-0.2375 0.525-0.525 0.525h-2.675c-0.2875 0-0.525-0.225-0.525-0.525 0-0.2875 0.2375-0.525 0.525-0.525h2.675z" /><path d="M12.3375 2.1375c1.025 0 1.85 0.8375 1.85 1.8625v0.6625c0 0.45-0.15 0.85-0.4125 1.175v5.5c0 1.3875-1.125 2.525-2.525 2.525h-6.5c-1.4 0-2.525-1.1375-2.525-2.525v-5.5c-0.2625-0.325-0.4125-0.725-0.4125-1.175v-0.6625c0-1.025 0.825-1.8625 1.85-1.8625h8.675zM12.725 6.4875c-0.125 0.025-0.2625 0.0375-0.3875 0.0375h-8.675c-0.125 0-0.2625-0.0125-0.3875-0.0375v4.85c0 0.8125 0.6625 1.475 1.475 1.475h6.5c0.8125 0 1.475-0.6625 1.475-1.475v-4.85zM3.6625 3.1875c-0.4375 0-0.8 0.3625-0.8 0.8125v0.6625c0 0.2875 0.1375 0.525 0.35 0.675h0.0625v0.0375c0.1125 0.0625 0.25 0.1 0.3875 0.1h8.675c0.1375 0 0.275-0.0375 0.3875-0.1v-0.0375h0.0625c0.2125-0.15 0.35-0.4 0.35-0.675v-0.6625c0-0.45-0.3625-0.8125-0.8-0.8125h-8.675z" fillRule="evenodd" clipRule="evenodd" /></>,
@@ -442,23 +468,91 @@ function SidebarSectionMenuIcon({ kind }: { kind: "rename" | "read" | "archive" 
 }
 
 export function SidebarSections(props: Props) {
-  const { t, formatMessage } = useI18n();
+  const { t, formatMessage, locale } = useI18n();
+  const sectionMenuLabel = (sectionName: string) => formatMessage({
+    id: "sidebarElectron.customSections.optionsAriaLabel",
+    defaultMessage: locale === "zh-CN" ? "{sectionName} 的选项" : "Options for {sectionName}",
+  }, { sectionName });
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
   const [menu, setMenu] = useState<{
     section: SidebarSection;
+    native: boolean;
     x: number;
     y: number;
     anchor?: HTMLElement;
     returnFocusTo?: HTMLElement;
     focusFirst?: boolean;
   } | null>(null);
+  const nativeRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => nativeRequest.current?.abort(), []);
   const [activeDndId, setActiveDndId] = useState<string | null>(null);
   const [hoverOutcome, setHoverOutcome] = useState<SectionDragOutcome | null>(null);
   const [pendingSectionOrder, setPendingSectionOrder] = useState<string[] | null>(null);
   const [pendingItemOrders, setPendingItemOrders] = useState<Record<string, string[]>>({});
 
-  const hasSectionChats = (section: SidebarSection) => section.item_keys.some(key => key.startsWith("thread:"))
-    || props.visibleItemKeys(section).some(key => key.startsWith("project:"));
+  // pJ.getContextMenuItems supplies both rmk3 presentations and the same action callbacks.
+  const sectionItems = (section: SidebarSection, titleContext = false): ContextMenuItem[] => {
+    const hasChats = section.item_keys.some(key => key.startsWith("thread:"))
+      || props.visibleItemKeys(section).some(key => key.startsWith("project:"));
+    // rmk3 uses aria-disabled alone in the title context menu. Its anchored
+    // dropdown skips disabled items, including when opened by right-click.
+    const chatAction = { disabled: !hasChats, focusableWhenDisabled: titleContext };
+    return [
+      { id: "edit-section", label: t("重命名"), icon: <SidebarSectionMenuIcon kind="rename" />, onClick: () => props.onEdit(section) },
+      { id: "section-chat-actions-separator", label: "", separator: true },
+      { id: "mark-section-chats-read", label: t("全部标为已读"), icon: <SidebarSectionMenuIcon kind="read" />, ...chatAction, onClick: () => props.onRead(section) },
+      { id: "archive-section-chats", label: t("归档聊天"), icon: <SidebarSectionMenuIcon kind="archive" />, ...chatAction, onClick: () => props.onArchive(section) },
+      { id: "remove-section-separator", label: "", separator: true },
+      { id: "new-section", label: formatMessage({ id: "sidebarCustomSections.createSection" }), icon: <SidebarSectionMenuIcon kind="create" />, onClick: () => props.onNew(section.id) },
+      { id: "remove-section", label: formatMessage({ id: "sidebarElectron.customSections.remove" }), icon: <SidebarSectionMenuIcon kind="remove" />, onClick: () => props.onRemove(section.id) },
+    ];
+  };
+
+  const openSectionMenu = async (section: SidebarSection, trigger: HTMLElement, options: SectionMenuOpenOptions = {}) => {
+    nativeRequest.current?.abort();
+    nativeRequest.current = null;
+    if (options.toggle && menu?.section.id === section.id) {
+      setMenu(null);
+      return;
+    }
+    const { contextPoint, focusFirst } = options;
+    const anchor = options.anchored === false ? undefined : trigger;
+    const returnFocusTo = options.returnFocusTo ?? trigger;
+    // rmk3 → bpnf.tG / bH. The existing preload returns an id or null. Only a
+    // context invocation uses Electron, never ordinary clicks or ArrowDown.
+    const host = contextPoint && desktop()?.menu;
+    if (contextPoint && host && "showContextMenu" in host && typeof host.showContextMenu === "function") {
+      const items = sectionItems(section);
+      const request = new AbortController();
+      nativeRequest.current = request;
+      const previous = document.activeElement;
+      setMenu({ section, anchor, native: true, ...contextPoint });
+      let id: string | null;
+      try {
+        id = await host.showContextMenu(items.map(item => ({
+          id: item.id, label: item.label, enabled: !item.disabled, type: item.separator ? "separator" : undefined,
+        })), contextPoint);
+      } catch (error) {
+        if (!request.signal.aborted) console.error("Context menu preparation failed", error);
+        return;
+      } finally {
+        if (!request.signal.aborted) {
+          nativeRequest.current = null;
+          setMenu(null);
+        }
+      }
+      if (request.signal.aborted || !trigger.isConnected) return;
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+      items.find(item => item.id === id && !item.disabled)?.onClick?.();
+      return;
+    }
+    const rect = trigger.getBoundingClientRect();
+    setMenu({
+      section, anchor, returnFocusTo, focusFirst, native: false,
+      x: !anchor && contextPoint ? contextPoint.x + 3 : rect.left,
+      y: !anchor && contextPoint ? contextPoint.y + 1 : rect.bottom + 4,
+    });
+  };
 
   const canonicalSectionIds = useMemo(() => props.sections.map(section => section.id), [props.sections]);
   const orderedSectionIds = useMemo(() => (
@@ -562,6 +656,7 @@ export function SidebarSections(props: Props) {
 
   if (props.sections.length === 0) return null;
 
+  const menuWidth = menu?.anchor ? 172 : 180;
   const sortableSectionIds = orderedSectionIds.map(sectionDndOrderId);
   const overlayNode = (() => {
     if (!activeParsed) return null;
@@ -592,6 +687,7 @@ export function SidebarSections(props: Props) {
       sensors={sensors}
       collisionDetection={collisionDetection}
       onDragStart={event => {
+        nativeRequest.current?.abort();
         setActiveDndId(String(event.active.id));
         setHoverOutcome(null);
         setMenu(null);
@@ -655,23 +751,9 @@ export function SidebarSections(props: Props) {
                   dropBeforeKey={itemDropBeforeKey}
                   keys={keys}
                   collapsed={collapsed}
-                  menuOpen={menu?.section.id === section.id}
+                  menuOpen={menu?.section.id === section.id && !!menu.anchor}
                   onToggle={() => props.onToggle(`section:${section.id}`)}
-                  onOpenMenu={(anchor, options = {}) => {
-                    if (options.toggle && menu?.section.id === section.id) {
-                      setMenu(null);
-                      return;
-                    }
-                    const rect = anchor.getBoundingClientRect();
-                    setMenu({
-                      section,
-                      x: options.position?.x ?? rect.left,
-                      y: options.position?.y ?? rect.bottom + 4,
-                      anchor: options.anchored === false ? undefined : anchor,
-                      returnFocusTo: options.returnFocusTo ?? anchor,
-                      focusFirst: options.focusFirst,
-                    });
-                  }}
+                  onOpenMenu={(anchor, options) => { void openSectionMenu(section, anchor, options); }}
                   onNewChat={() => props.onNewChat(section)}
                   onMoveSection={offset => {
                     const target = index + offset;
@@ -685,7 +767,7 @@ export function SidebarSections(props: Props) {
                     void commitItemReorder(section.id, itemKey, offset < 0 ? keys[target] : keys[target + 1] ?? null);
                   }}
                   renderItem={props.renderItem}
-                  menuAriaLabel={t("分组选项：{name}", { name: section.name })}
+                  menuAriaLabel={sectionMenuLabel(section.name)}
                   newChatAriaLabel={t("在 {name} 中新建聊天", { name: section.name })}
                 />
               </div>
@@ -712,26 +794,18 @@ export function SidebarSections(props: Props) {
         document.body,
       )}
     </DndContext>
-    {menu && <ContextMenu position={menu} anchor={menu.anchor} returnFocusTo={menu.returnFocusTo} onClose={() => setMenu(null)}
-      className="mc-sidebar-section-menu" side="bottom" align="start" alignOffset={0} focusFirst={menu.focusFirst}
+    {menu && !menu.native && <ContextMenu position={menu} anchor={menu.anchor} returnFocusTo={menu.returnFocusTo} onClose={() => setMenu(null)}
+      className="mc-sidebar-section-menu" side={menu.anchor ? "bottom" : "right"} align="start" alignOffset={0} focusFirst={menu.focusFirst}
       itemFontSize="13px"
       style={{
-        width: 172,
-        minWidth: 172,
+        width: menuWidth,
+        minWidth: menuWidth,
         padding: 6,
         borderRadius: 16,
         fontSize: 16,
-        translate: "1px -1px",
+        translate: menu.anchor ? "1px -1px" : undefined,
         "--radius-md": "12px",
       } as CSSProperties}
-      ariaLabel={t("分组选项：{name}", { name: menu.section.name })} items={[
-        { label: t("重命名"), icon: <SidebarSectionMenuIcon kind="rename" />, onClick: () => props.onEdit(menu.section) },
-        { label: "", separator: true },
-        { label: t("全部标为已读"), icon: <SidebarSectionMenuIcon kind="read" />, disabled: !hasSectionChats(menu.section), onClick: () => props.onRead(menu.section) },
-        { label: t("归档聊天"), icon: <SidebarSectionMenuIcon kind="archive" />, disabled: !hasSectionChats(menu.section), onClick: () => props.onArchive(menu.section) },
-        { label: "", separator: true },
-        { label: formatMessage({ id: "sidebarCustomSections.createSection" }), icon: <SidebarSectionMenuIcon kind="create" />, onClick: () => props.onNew(menu.section.id) },
-        { label: formatMessage({ id: "sidebarElectron.customSections.remove" }), icon: <SidebarSectionMenuIcon kind="remove" />, onClick: () => props.onRemove(menu.section.id) },
-      ]} />}
+      ariaLabel={sectionMenuLabel(menu.section.name)} items={sectionItems(menu.section, !menu.anchor)} />}
   </>;
 }

@@ -13,10 +13,10 @@ import { handleControlPlaneProjectionEvent } from "../chat/controlPlaneEvents";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-const mocks = vi.hoisted(() => ({ fetch: vi.fn(), prompt: vi.fn(), confirm: vi.fn(), command: vi.fn(), archive: vi.fn(),
+const mocks = vi.hoisted(() => ({ desktop: vi.fn(), fetch: vi.fn(), prompt: vi.fn(), confirm: vi.fn(), command: vi.fn(), archive: vi.fn(),
   sessionId: "original-window-session", sections: [] as SidebarSection[] }));
 vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: mocks.sessionId }) }));
-vi.mock("../desktop/runtime", () => ({ isDesktop: () => false, desktop: () => undefined, runtime: () => undefined, revealPath: vi.fn(), openExternal: vi.fn() }));
+vi.mock("../desktop/runtime", () => ({ isDesktop: () => false, desktop: mocks.desktop, runtime: () => undefined, revealPath: vi.fn(), openExternal: vi.fn() }));
 vi.mock("../overlays/DialogService", async importOriginal => ({ ...await importOriginal<object>(), showConfirm: mocks.confirm, showPrompt: mocks.prompt }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
 vi.mock("../chat/archiveConversation", () => ({ setConversationArchived: mocks.archive }));
@@ -38,6 +38,7 @@ const projectChats = Array.from({ length: 7 }, (_, index) => ({ id: `project-${i
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.desktop.mockReset();
   localStorage.removeItem("minicode.sidebar.conversations.state");
   mocks.sessionId = "original-window-session";
   mocks.sections = [section()];
@@ -72,13 +73,57 @@ it("keeps the measured source section menu geometry and corner shape", () => {
   expect(shellCss).toMatch(/\.context-menu-surface\.mc-sidebar-section-menu:not\(\.mc-editor-menu-surface\) \.mc-menu-item \{[\s\S]*?border-radius: 12px;[\s\S]*?corner-shape: round/);
 });
 
+it("applies the source icon, highlight and ring styles only to the custom section popup", async () => {
+  const style = document.createElement("style");
+  style.textContent = readFileSync(resolve(__dirname, "./SidebarSectionMenu.css"), "utf8");
+  document.head.append(style);
+  try {
+    render(<ConversationsTab conversationId="direct" onSetConfirmDialog={vi.fn()} />);
+    const group = await screen.findByRole("region", { name: "Source section" });
+    fireEvent.click(within(group).getByRole("button", { name: "Source section 的选项" }));
+    const menu = screen.getByRole("menu");
+    const dropdown = getComputedStyle(menu);
+    // jsdom does not expose the WebKit font smoothing property.
+    expect(style.textContent).toMatch(/\.context-menu-surface\.mc-sidebar-section-menu\s*\{[^}]*-webkit-font-smoothing:\s*antialiased/);
+    expect(dropdown.getPropertyValue("--menu-shadow").match(/var\(--section-menu-ring\)/g)).toHaveLength(2);
+    expect(dropdown.getPropertyValue("--surface-hover")).toBe("var(--codex-background-secondary-ghost-hover)");
+    expect(dropdown.getPropertyValue("--section-menu-ring")).toBe("0 0 0 .5px var(--codex-border-default)");
+    expect(dropdown.getPropertyValue("--border-subtle")).toBe("var(--codex-border-default)");
+    const icons = menu.querySelectorAll(".mc-menu-leading-icon");
+    expect(icons).toHaveLength(5);
+    for (const icon of icons) expect(getComputedStyle(icon).opacity).toBe("1");
+    const labels = menu.querySelectorAll(".mc-menu-content > .truncate");
+    expect(labels).toHaveLength(5);
+    for (const label of labels) expect(getComputedStyle(label).flexGrow).toBe("0");
+    fireEvent.keyDown(menu, { key: "Escape" });
+
+    fireEvent.contextMenu(group.querySelector(".mc-sidebar-project-heading")!, { clientX: 37, clientY: 140 });
+    const context = screen.getByRole("menu");
+    const popup = getComputedStyle(context);
+    expect(popup.overscrollBehavior).toBe("contain");
+    expect(popup.getPropertyValue("--menu-background-color")).toBe("var(--codex-surface-elevated-secondary)");
+    expect(popup.getPropertyValue("--menu-backdrop-filter")).toBe("none");
+    expect(popup.getPropertyValue("--menu-shadow").match(/var\(--section-menu-ring\)/g)).toHaveLength(1);
+    expect(popup.getPropertyValue("--mc-menu-item-padding")).toBe("6px");
+    expect(popup.getPropertyValue("--surface-hover")).toBe("var(--codex-background-secondary-ghost-hover)");
+    expect(popup.getPropertyValue("--border-subtle").replace(/,\s*/g, ", ")).toBe("color-mix(in oklab, var(--codex-border-default) 60%, transparent)");
+    for (const line of within(context).getAllByRole("separator")) expect(getComputedStyle(line).marginInline).toBe("4px");
+  } finally {
+    style.remove();
+  }
+});
+
 it("matches the source custom section menu, repeated-click dismissal, ArrowDown focus and Escape return focus", async () => {
   render(<ConversationsTab conversationId="direct" onSetConfirmDialog={vi.fn()} />);
   const group = await screen.findByRole("region", { name: "Source section" });
-  const trigger = within(group).getByRole("button", { name: "分组选项：Source section" });
+  const trigger = within(group).getByRole("button", { name: "Source section 的选项" });
 
-  fireEvent.click(trigger);
-  const menu = screen.getByRole("menu", { name: "分组选项：Source section" });
+  expect(fireEvent.pointerDown(trigger, { button: 0 })).toBe(false);
+  const menu = screen.getByRole("menu", { name: "Source section 的选项" });
+  await waitFor(() => expect(document.activeElement).toBe(menu));
+  fireEvent.pointerUp(trigger, { button: 0 });
+  fireEvent.click(trigger, { detail: 1 });
+  expect(screen.getByRole("menu")).toBe(menu);
   expect(trigger.getAttribute("aria-expanded")).toBe("true");
   expect(within(menu).getAllByRole("menuitem").map(item => item.textContent)).toEqual([
     "重命名", "全部标为已读", "归档聊天", "新建分区", "移除分区",
@@ -87,6 +132,8 @@ it("matches the source custom section menu, repeated-click dismissal, ArrowDown 
   expect(menu.querySelectorAll('[data-source-icon^="section-"]')).toHaveLength(5);
   expect((within(menu).getByRole("menuitem", { name: "全部标为已读" }) as HTMLButtonElement).disabled).toBe(false);
   expect(menu.style.width).toBe("172px");
+  expect(menu.dataset.side).toBe("bottom");
+  expect(menu.style.translate).toBe("1px -1px");
 
   fireEvent.click(trigger);
   expect(screen.queryByRole("menu")).toBeNull();
@@ -103,15 +150,15 @@ it("matches the source custom section menu, repeated-click dismissal, ArrowDown 
 it.each([
   ["Enter", "Enter"],
   ["Space", " "],
-])("uses native button activation for %s and opens the custom menu", async (_name, key) => {
+])("opens the custom menu on %s keydown without a second click", async (_name, key) => {
   render(<ConversationsTab conversationId="direct" onSetConfirmDialog={vi.fn()} />);
   const group = await screen.findByRole("region", { name: "Source section" });
-  const trigger = within(group).getByRole("button", { name: "分组选项：Source section" });
+  const trigger = within(group).getByRole("button", { name: "Source section 的选项" });
 
-  expect(fireEvent.keyDown(trigger, { key })).toBe(true);
-  // The browser's native button activation emits this click after Enter/Space.
-  fireEvent.click(trigger);
-  expect(await screen.findByRole("menu", { name: "分组选项：Source section" })).toBeTruthy();
+  expect(fireEvent.keyDown(trigger, { key })).toBe(false);
+  expect(await screen.findByRole("menu", { name: "Source section 的选项" })).toBeTruthy();
+  const firstItem = screen.getByRole("menuitem", { name: "重命名" });
+  await waitFor(() => expect(document.activeElement).toBe(firstItem));
 });
 
 it.each([
@@ -120,27 +167,149 @@ it.each([
 ])("opens the same custom section menu for %s and returns focus on Escape", async (_name, key) => {
   render(<ConversationsTab conversationId="direct" onSetConfirmDialog={vi.fn()} />);
   const group = await screen.findByRole("region", { name: "Source section" });
-  const trigger = within(group).getByRole("button", { name: "分组选项：Source section" });
+  const trigger = within(group).getByRole("button", { name: "Source section 的选项" });
 
   expect(fireEvent.keyDown(trigger, key)).toBe(false);
   const firstItem = await screen.findByRole("menuitem", { name: "重命名" });
   expect(screen.getAllByRole("menu")).toHaveLength(1);
+  expect(screen.getByRole("menu").dataset.side).toBe("bottom");
   await waitFor(() => expect(document.activeElement).toBe(firstItem));
   fireEvent.keyDown(firstItem, { key: "Escape" });
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   expect(document.activeElement).toBe(trigger);
 });
 
+it("keeps right-click on the ellipsis anchored, including a second right-click", async () => {
+  render(<ConversationsTab conversationId="direct" onSetConfirmDialog={vi.fn()} />);
+  const group = await screen.findByRole("region", { name: "Source section" });
+  const trigger = within(group).getByRole("button", { name: "Source section 的选项" });
+  const icon = trigger.querySelector('[data-source-icon="section-options"]')!;
+  for (const target of [icon, trigger]) {
+    expect(fireEvent.contextMenu(target, { button: 2, clientX: 219, clientY: 141 })).toBe(false);
+    const menu = screen.getByRole("menu");
+    expect(menu.dataset.side).toBe("bottom");
+    expect(menu.style.width).toBe("172px");
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    await waitFor(() => expect(document.activeElement).toBe(menu));
+  }
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+  expect(document.activeElement).toBe(trigger);
+});
+
+it("limits dropdown shortcuts to the options trigger and leaves title context events to the browser", async () => {
+  render(<ConversationsTab conversationId="direct" onSetConfirmDialog={vi.fn()} />);
+  const group = await screen.findByRole("region", { name: "Source section" });
+  const trigger = within(group).getByRole("button", { name: "Source section 的选项" });
+  const title = within(group).getByRole("button", { name: "Source section" });
+  const newChat = within(group).getByRole("button", { name: "在 Source section 中新建聊天" });
+  const shortcut = { key: "F10", shiftKey: true };
+  for (const modifier of ["altKey", "ctrlKey", "metaKey"]) {
+    expect(fireEvent.keyDown(trigger, { ...shortcut, [modifier]: true })).toBe(true);
+    expect(fireEvent.keyDown(trigger, { key: "ContextMenu", [modifier]: true })).toBe(true);
+  }
+  expect(fireEvent.keyDown(title, shortcut)).toBe(true);
+  expect(fireEvent.keyDown(newChat, shortcut)).toBe(true);
+  expect(fireEvent.keyDown(title, { key: "ContextMenu" })).toBe(true);
+  expect(screen.queryByRole("menu")).toBeNull();
+  fireEvent.contextMenu(title, { button: -1, clientX: 105, clientY: 143 });
+  const menu = screen.getByRole("menu");
+  expect(menu.dataset.side).toBe("right");
+  expect(menu.style.left).toBe("108px");
+  expect(menu.style.top).toBe("144px");
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  const first = within(menu).getByRole("menuitem", { name: "重命名" });
+  await waitFor(() => expect(document.activeElement).toBe(first));
+  fireEvent.keyDown(first, { key: "Escape" });
+  expect(document.activeElement).toBe(title);
+});
+
+it("routes only context invocations through the desktop menu and dispatches its returned section id", async () => {
+  let finish!: (id: string | null) => void;
+  const showContextMenu = vi.fn(() => new Promise<string | null>(resolve => { finish = resolve; }));
+  mocks.desktop.mockReturnValue({ menu: { showContextMenu } });
+  render(<ConversationsTab conversationId="direct" onSetConfirmDialog={vi.fn()} />);
+  const group = await screen.findByRole("region", { name: "Source section" });
+  const trigger = within(group).getByRole("button", { name: "Source section 的选项" });
+  vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(new DOMRect(206, 131, 24, 24));
+  fireEvent.click(trigger);
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+  expect(showContextMenu).not.toHaveBeenCalled();
+
+  fireEvent.contextMenu(trigger, { button: 2, clientX: 218, clientY: 143 });
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  expect(showContextMenu).toHaveBeenCalledWith([
+    { id: "edit-section", label: "重命名", enabled: true },
+    { id: "section-chat-actions-separator", type: "separator", label: "", enabled: true },
+    { id: "mark-section-chats-read", label: "全部标为已读", enabled: true },
+    { id: "archive-section-chats", label: "归档聊天", enabled: true },
+    { id: "remove-section-separator", type: "separator", label: "", enabled: true },
+    { id: "new-section", label: "新建分区", enabled: true },
+    { id: "remove-section", label: "移除分区", enabled: true },
+  ], { x: 218, y: 143 });
+  await act(async () => finish(null));
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(trigger);
+  fireEvent.keyDown(trigger, { key: "F10", shiftKey: true });
+  expect(showContextMenu).toHaveBeenLastCalledWith(expect.any(Array), { x: 206, y: 155 });
+  await act(async () => finish("edit-section"));
+  expect(await screen.findByRole("dialog", { name: "重命名分区" })).toBeTruthy();
+  expect(useAppStore.getState().draft).toBe("Keep the active draft");
+});
+
+it("ignores disabled, superseded and unmounted desktop section menu results", async () => {
+  const replies: ((id: string | null) => void)[] = [];
+  const showContextMenu = vi.fn(() => new Promise<string | null>(resolve => replies.push(resolve)));
+  mocks.desktop.mockReturnValue({ menu: { showContextMenu } });
+  mocks.sections = [section([])];
+  const view = render(<ConversationsTab conversationId="direct" onSetConfirmDialog={vi.fn()} />);
+  const group = await screen.findByRole("region", { name: "Source section" });
+  const title = within(group).getByRole("button", { name: "Source section" });
+  const trigger = within(group).getByRole("button", { name: "Source section 的选项" });
+  fireEvent.contextMenu(title, { button: 2, clientX: 37, clientY: 140 });
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  expect(showContextMenu).toHaveBeenCalledWith(expect.arrayContaining([
+    expect.objectContaining({ id: "mark-section-chats-read", enabled: false }),
+    expect.objectContaining({ id: "archive-section-chats", enabled: false }),
+  ]), { x: 37, y: 140 });
+  await act(async () => replies[0]("archive-section-chats"));
+  expect(mocks.confirm).not.toHaveBeenCalled();
+  fireEvent.keyDown(trigger, { key: "ContextMenu" });
+  fireEvent.keyDown(trigger, { key: "ContextMenu" });
+  await act(async () => replies[1]("remove-section"));
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  view.unmount();
+  await act(async () => replies[2]("remove-section"));
+  expect(mocks.fetch.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
+});
+
+it("returns focus to the section title after dismissing its context menu", async () => {
+  render(<ConversationsTab conversationId="direct" onSetConfirmDialog={vi.fn()} />);
+  const group = await screen.findByRole("region", { name: "Source section" });
+  const label = group.querySelector<HTMLElement>(".mc-sidebar-project-label")!;
+  fireEvent.contextMenu(label, { clientX: 37, clientY: 140 });
+  const menu = await screen.findByRole("menu");
+  expect(within(group).getByRole("button", { name: "Source section 的选项" }).getAttribute("aria-expanded")).toBe("false");
+  fireEvent.keyDown(menu, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  expect(document.activeElement).toBe(label.closest("button"));
+});
+
 it("opens the same custom section menu on title right-click and dispatches its selected action", async () => {
   render(<ConversationsTab conversationId="direct" onSetConfirmDialog={vi.fn()} />);
   const group = await screen.findByRole("region", { name: "Source section" });
-  const trigger = within(group).getByRole("button", { name: "分组选项：Source section" });
+  const trigger = within(group).getByRole("button", { name: "Source section 的选项" });
   const heading = group.querySelector<HTMLElement>(".mc-sidebar-project-heading")!;
 
   expect(fireEvent.contextMenu(heading, { clientX: 37, clientY: 140 })).toBe(false);
-  const menu = await screen.findByRole("menu", { name: "分组选项：Source section" });
+  const menu = await screen.findByRole("menu", { name: "Source section 的选项" });
   expect(menu.style.left).toBe("40px");
   expect(menu.style.top).toBe("141px");
+  expect(menu.dataset.side).toBe("right");
+  expect(menu.style.translate).toBe("");
+  expect(menu.style.width).toBe("180px");
   expect(within(menu).getAllByRole("menuitem")).toHaveLength(5);
   fireEvent.click(within(menu).getByRole("menuitem", { name: "重命名" }));
   expect(await screen.findByRole("dialog", { name: "重命名分区" })).toBeTruthy();
@@ -153,11 +322,56 @@ it("keeps read/archive disabled in the source menu for an empty section", async 
   mocks.sections = [section([])];
   render(<ConversationsTab conversationId="direct" onSetConfirmDialog={vi.fn()} />);
   const group = await screen.findByRole("region", { name: "Source section" });
-  fireEvent.click(within(group).getByRole("button", { name: "分组选项：Source section" }));
-  const menu = screen.getByRole("menu", { name: "分组选项：Source section" });
+  fireEvent.click(within(group).getByRole("button", { name: "Source section 的选项" }));
+  const menu = screen.getByRole("menu", { name: "Source section 的选项" });
   expect((within(menu).getByRole("menuitem", { name: "全部标为已读" }) as HTMLButtonElement).disabled).toBe(true);
   expect((within(menu).getByRole("menuitem", { name: "归档聊天" }) as HTMLButtonElement).disabled).toBe(true);
   expect((within(menu).getByRole("menuitem", { name: "新建分区" }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+it("lets the title context menu focus unavailable section actions without invoking or dismissing them", async () => {
+  mocks.sections = [section([])];
+  render(<ConversationsTab conversationId="direct" onSetConfirmDialog={vi.fn()} />);
+  const group = await screen.findByRole("region", { name: "Source section" });
+  const title = group.querySelector(".mc-sidebar-section-toggle")!;
+  const options = within(group).getByRole("button", { name: "Source section 的选项" });
+  fireEvent.contextMenu(title, { button: 2, clientX: 37, clientY: 140 });
+  const menu = screen.getByRole("menu");
+  const [rename, read, archive, create] = within(menu).getAllByRole("menuitem");
+  fireEvent.keyDown(menu, { key: "Home" });
+  expect(document.activeElement).toBe(rename);
+  fireEvent.keyDown(rename, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(read);
+  for (const item of [read, archive]) {
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+    expect(item).toHaveProperty("disabled", false);
+    fireEvent.mouseEnter(item);
+    expect(document.activeElement).toBe(item);
+    for (const key of ["Enter", " "]) {
+      fireEvent.keyDown(item, { key });
+      fireEvent.click(item, { detail: 0 });
+      expect(document.activeElement).toBe(item);
+    }
+    fireEvent.click(item, { detail: 1 });
+    expect(screen.getByRole("menu")).toBe(menu);
+  }
+  expect(mocks.archive).not.toHaveBeenCalled();
+  expect(mocks.command).not.toHaveBeenCalled();
+  expect(mocks.confirm).not.toHaveBeenCalled();
+  fireEvent.keyDown(archive, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(create);
+  fireEvent.keyDown(create, { key: "Escape" });
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.activeElement).toBe(title);
+  // The options button uses the anchored dropdown for either mouse button on web.
+  for (const open of [() => fireEvent.click(options), () => fireEvent.contextMenu(options, { button: 2 })]) {
+    open();
+    const dropdown = screen.getByRole("menu");
+    fireEvent.keyDown(dropdown, { key: "Home" });
+    fireEvent.keyDown(dropdown, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(within(dropdown).getByRole("menuitem", { name: "新建分区" }));
+    fireEvent.keyDown(dropdown, { key: "Escape" });
+  }
 });
 
 async function saveSectionName(name: string) {
@@ -190,12 +404,12 @@ it("keeps a grouped project's real expansion, unique selected row and section-aw
 it("marks and archives every real chat in the section and its project, including collapsed project rows", async () => {
   render(<ConversationsTab conversationId="project-0" onSetConfirmDialog={vi.fn()} />);
   const group = await screen.findByRole("region", { name: "Source section" });
-  fireEvent.click(within(group).getByRole("button", { name: "分组选项：Source section" }));
+  fireEvent.click(within(group).getByRole("button", { name: "Source section 的选项" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "全部标为已读" }));
   await waitFor(() => expect(mocks.command.mock.calls.filter(([command]) => command.type === "conversation.read_state.set")).toHaveLength(8));
   const ids = mocks.command.mock.calls.filter(([command]) => command.type === "conversation.read_state.set").map(([command]) => command.conversation_id);
   expect(new Set(ids)).toEqual(new Set(["direct", ...projectChats.map(chat => chat.id)]));
-  fireEvent.click(within(group).getByRole("button", { name: "分组选项：Source section" }));
+  fireEvent.click(within(group).getByRole("button", { name: "Source section 的选项" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "归档聊天" }));
   await waitFor(() => expect(mocks.archive).toHaveBeenCalledTimes(8));
   expect(mocks.archive.mock.calls.map(([id]) => id)).toEqual(ids);
@@ -269,7 +483,7 @@ it("keeps the project's chats in its section when the committed project inventor
 it("uses Source's empty create name and original session without adding a directory or appearance control", async () => {
   render(<ConversationsTab conversationId="project-0" onSetConfirmDialog={vi.fn()} />);
   const group = await screen.findByRole("region", { name: "Source section" });
-  fireEvent.click(within(group).getByRole("button", { name: "分组选项：Source section" }));
+  fireEvent.click(within(group).getByRole("button", { name: "Source section 的选项" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "新建分区" }));
   await saveSectionName("   ");
   await waitFor(() => expect(mocks.fetch.mock.calls.some(([_url, options]) => options?.method === "POST")).toBe(true));
@@ -335,7 +549,7 @@ it("closes a same-name source rename without PATCH or Undo and keeps both reader
   resetQueuedMessageHistoryForTests();
   render(<ConversationsTab conversationId="direct" onSetConfirmDialog={vi.fn()} />);
   const group = await screen.findByRole("region", { name: "Source section" });
-  fireEvent.click(within(group).getByRole("button", { name: "分组选项：Source section" }));
+  fireEvent.click(within(group).getByRole("button", { name: "Source section 的选项" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "重命名" }));
   await saveSectionName("  Source section  ");
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -353,7 +567,7 @@ it("holds the actual section dialog through failed HTTP save, preserves draft an
     ? new Promise((_resolve, fail) => { reject = fail; }) : base(url, options));
   render(<ConversationsTab conversationId="direct" onSetConfirmDialog={vi.fn()} />);
   const group = await screen.findByRole("region", { name: "Source section" });
-  fireEvent.click(within(group).getByRole("button", { name: "分组选项：Source section" }));
+  fireEvent.click(within(group).getByRole("button", { name: "Source section 的选项" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "重命名" }));
   await saveSectionName("  Retry section  ");
   const input = screen.getByRole<HTMLInputElement>("textbox", { name: "分区名称" });
@@ -453,7 +667,7 @@ it("W10UX-11: resolves cross-section DnD targets (including empty sections) and 
     const group = await screen.findByRole("region", { name: "Source section" });
 
     // Rename section -> undo restores previous name -> redo reapplies new name
-    fireEvent.click(within(group).getByRole("button", { name: "分组选项：Source section" }));
+    fireEvent.click(within(group).getByRole("button", { name: "Source section 的选项" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "重命名" }));
     await saveSectionName("Renamed section");
     await waitFor(() => expect(mocks.fetch.mock.calls.some(([url, opt]) => url.pathname === "/api/thread-metadata/sections/source-section" && opt?.method === "PATCH")).toBe(true));
@@ -474,7 +688,7 @@ it("W10UX-11: resolves cross-section DnD targets (including empty sections) and 
 
     // Delete section -> undo recreates section and moves its members back
     mocks.fetch.mockClear();
-    fireEvent.click(within(group).getByRole("button", { name: "分组选项：Source section" }));
+    fireEvent.click(within(group).getByRole("button", { name: "Source section 的选项" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "移除分区" }));
     await waitFor(() => expect(mocks.fetch.mock.calls.some(([url, opt]) => url.pathname === "/api/thread-metadata/sections/source-section" && opt?.method === "DELETE")).toBe(true));
     mocks.fetch.mockClear();
@@ -495,7 +709,7 @@ it("W10UX-11: resolves cross-section DnD targets (including empty sections) and 
 
     // Section batch archive -> undo unarchives all archived chats
     mocks.archive.mockClear();
-    fireEvent.click(within(group).getByRole("button", { name: "分组选项：Source section" }));
+    fireEvent.click(within(group).getByRole("button", { name: "Source section 的选项" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "归档聊天" }));
     await waitFor(() => expect(mocks.archive).toHaveBeenCalledTimes(8));
     mocks.archive.mockClear();

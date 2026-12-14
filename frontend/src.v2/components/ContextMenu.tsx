@@ -19,6 +19,8 @@ export interface ContextMenuItem {
   rightIconTooltip?: string;
   shortcut?: string;
   disabled?: boolean;
+  /** Keep an unavailable item in the roving focus order without enabling selection. */
+  focusableWhenDisabled?: boolean;
   danger?: boolean;
   separator?: boolean;
   sectionHeader?: boolean;
@@ -260,7 +262,11 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
     shiftedKeysRef.current.delete(itemKey);
     if (headingToSubmenu(event)) return;
     clearGrace();
-    if (item.disabled) { clearHover(); setSubmenu(null); ref.current!.focus({ preventScroll: true }); return; }
+    if (item.disabled) {
+      clearHover(); setSubmenu(null);
+      (item.focusableWhenDisabled ? event.currentTarget : ref.current!).focus({ preventScroll: true });
+      return;
+    }
     const button = event.currentTarget;
     button.focus({ preventScroll: true });
     if (!item.submenu || submenu?.key === itemKey) { clearHover(); return; }
@@ -576,7 +582,7 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
             aria-expanded={item.submenu ? submenu?.key === itemKey : undefined}
             title={item.tooltip}
             className="mc-menu-item"
-            disabled={item.disabled}
+            disabled={item.disabled && !item.focusableWhenDisabled}
             onMouseEnter={event => enterItem(event, item, itemKey)}
             onMouseMove={event => enterItem(event, item, itemKey)}
             onMouseLeave={event => leaveItem(event, itemKey)}
@@ -608,6 +614,7 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
             onClick={event => {
               const fromKeyboard = keyboardActivatingRef.current === event.currentTarget;
               keyboardActivatingRef.current = null;
+              if (item.disabled) { event.preventDefault(); return; }
               if (fromKeyboard) {
                 clearDisplacementShield();
                 pressedRef.current = null;
