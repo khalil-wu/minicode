@@ -27,6 +27,8 @@ import { desktop } from "../desktop/runtime";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { hasActiveFocusTrap, useFocusTrap } from "../hooks/useFocusTrap";
 import { openPreviewServiceManager } from "../lib/preview-server-actions";
+import { PreviewServiceCommandDialog } from "../panels/PreviewServerManager";
+import { mountDialog } from "./DialogService";
 import { openNewBrowserTab, resumeBrowserTab } from "../chat/openWebInBrowser";
 import { formatShortcut, matchesShortcut, SHORTCUT_DEFINITIONS, translateShortcutLabel, type ShortcutActionId } from "../lib/keyboard-shortcuts";
 import { executeExtendedShortcutAction } from "../hooks/useKeyboardShortcuts";
@@ -735,7 +737,14 @@ const CommandPaletteActions = ({
       label: tr("管理预览服务"),
       hint: tr("启动、停止、日志与配置"),
       group: "工作区",
-      run: openPreviewServiceManager,
+      run: () => {
+        // CodeWorkspaceFrame replaces SidebarRight. Its occlusion observer owns
+        // body dialogs, while the panel layout keeps its BrowserPanel anchor.
+        if (!document.querySelector('[data-workbench="source-code"]')) return openPreviewServiceManager();
+        const { conversationId, workingDirectory } = useAppStore.getState();
+        const scope = { conversation_id: conversationId || "", workspace_root: workingDirectory };
+        queueMicrotask(() => void mountDialog<void>(close => <PreviewServiceCommandDialog scope={scope} onClose={close} />));
+      },
     },
     {
       id: "preview.open",

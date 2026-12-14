@@ -13,7 +13,9 @@ import type { PreviewLaunchProcessInfo } from "../protocol/events";
 import type { PreviewVerificationInfo } from "../stores/types";
 import { pushToast } from "../overlays/ToastContainer";
 import { workspaceRootsEqual } from "../lib/workspace-path";
+import { useFocusTrap } from "../hooks/useFocusTrap";
 import { usePanelVisible } from "../shell/panelVisibility";
+import { useCodeWorkbenchPage } from "../shell/workbench-page";
 import "./PreviewServerManager.css";
 
 const isAllowedHttpPreviewUrl = (rawUrl: string): boolean => {
@@ -42,7 +44,6 @@ export const PreviewServerManager = ({ commandAnchor, onOpenChange }: {
   const panelVisible = usePanelVisible();
   const conversationId = useAppStore((state) => state.conversationId) || "";
   const workspaceRoot = useAppStore((state) => state.workingDirectory);
-  const connected = useAppStore((state) => state.isConnected);
   const openRequest = useAppStore((state) => state.previewServiceManagerRequest);
   const processes = useAppStore((state) => selectPreviewForConversation(state, conversationId).previewLaunchProcesses);
   const [openScope, setOpenScope] = useState<string | null>(null);
@@ -82,20 +83,36 @@ export const PreviewServerManager = ({ commandAnchor, onOpenChange }: {
         <Server size={15} /><span>{tr("服务")}{activeCount ? ` ${activeCount}` : ""}</span>
       </button>
     )}
-    {open && anchor && createPortal(<PreviewServicesMenu scope={{ conversation_id: conversationId, workspace_root: workspaceRoot }} connected={connected}
+    {open && anchor && createPortal(<PreviewServicesMenu scope={{ conversation_id: conversationId, workspace_root: workspaceRoot }}
       anchor={anchor} togglesFromAnchor={!commandAnchor} onClose={close} onDismiss={dismiss} />, document.body)}
   </>;
 };
 
-const PreviewServicesMenu = ({ scope, connected, anchor, togglesFromAnchor, onClose, onDismiss }: {
+// DialogService owns this root after the palette unmounts. Retire it before
+// the same menu can issue a config request under a different owner.
+export function PreviewServiceCommandDialog({ scope, onClose }: { scope: PreviewServiceScope; onClose: () => void }) {
+  const codePage = useCodeWorkbenchPage();
+  const current = useAppStore(state => !state.commandPaletteOpen && !state.pendingConversationSwitchId
+    && (state.conversationId || "") === scope.conversation_id && workspaceRootsEqual(state.workingDirectory, scope.workspace_root));
+  const active = codePage && current;
+  const trap = useFocusTrap(active);
+  useEffect(() => { if (!active) queueMicrotask(onClose); }, [active, onClose]);
+  if (!active) return null;
+  return <div ref={trap} role="presentation" className="mc-dialog-backdrop mc-service-dialog-backdrop"
+    onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
+    <PreviewServicesMenu scope={scope} onClose={onClose} onDismiss={onClose} />
+  </div>;
+}
+
+const PreviewServicesMenu = ({ scope, anchor, togglesFromAnchor, onClose, onDismiss }: {
   scope: PreviewServiceScope;
-  connected: boolean;
-  anchor: HTMLElement;
-  togglesFromAnchor: boolean;
+  anchor?: HTMLElement;
+  togglesFromAnchor?: boolean;
   onClose: () => void;
   onDismiss: () => void;
 }) => {
   const { t: tr } = useI18n();
+  const connected = useAppStore(state => state.isConnected);
   const configs = useAppStore((state) => selectPreviewForConversation(state, scope.conversation_id).previewLaunchConfigs);
   const processes = useAppStore((state) => selectPreviewForConversation(state, scope.conversation_id).previewLaunchProcesses);
   const verification = useAppStore((state) => selectPreviewForConversation(state, scope.conversation_id).previewVerification);
@@ -170,6 +187,7 @@ const PreviewServicesMenu = ({ scope, connected, anchor, togglesFromAnchor, onCl
     });
   }, [processes]);
   useLayoutEffect(() => {
+    if (!anchor) return;
     const menu = menuRef.current!;
     const place = () => {
       if (!anchor.isConnected) { onDismiss(); return; }
@@ -231,7 +249,7 @@ const PreviewServicesMenu = ({ scope, connected, anchor, togglesFromAnchor, onCl
   }, [loading, busy, scope.conversation_id, scope.workspace_root]);
   useEffect(() => {
     const outside = (event: PointerEvent) => {
-      if (!(event.target instanceof Node) || menuRef.current?.contains(event.target)) return;
+      if (!anchor || !(event.target instanceof Node) || menuRef.current?.contains(event.target)) return;
       if (togglesFromAnchor && anchor.contains(event.target)) return;
       onDismiss();
     };
@@ -331,7 +349,8 @@ const PreviewServicesMenu = ({ scope, connected, anchor, togglesFromAnchor, onCl
     window.open(process.url, "_blank", "noopener,noreferrer");
     onClose();
   };
-  return <section ref={menuRef} role="dialog" aria-label={tr("预览服务管理")} tabIndex={-1} className="mc-preview-services-menu" style={position}
+  return <section ref={menuRef} role="dialog" aria-modal={!anchor || undefined} aria-label={tr("预览服务管理")} tabIndex={-1}
+    className="mc-preview-services-menu" style={anchor ? position : { position: "relative" }}
     onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); } }}>
     <header><div><strong>{tr("预览服务")}</strong><span>{scope.workspace_root || tr("先打开项目工作区")}</span></div><button type="button" aria-label={tr("关闭服务菜单")} onClick={onClose}><X size={16} /></button></header>
     <div className="mc-preview-services-toolbar">
