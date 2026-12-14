@@ -156,7 +156,7 @@
   height: 28px;
   min-height: 28px;
   border-radius: var(--radius-full);
-  border-color: var(--color-border);
+  border-color: var(--app-color-border, color-mix(in oklab, var(--codex-base-ink) 8%, transparent));
 }
 
 .skills-catalog-actions .skills-create-button:is(:hover, [aria-expanded="true"]):not(:disabled) {
