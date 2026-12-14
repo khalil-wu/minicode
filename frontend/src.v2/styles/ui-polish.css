@@ -1107,7 +1107,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace.set
   .provider-card-list,
   .plugin-summary,
   .plugin-dev-card,
-  .skills-installed-summary,
   .skills-catalog-row,
   .skills-empty-state,
   .scheduler-editor
