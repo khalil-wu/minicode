@@ -154,17 +154,6 @@
   color: var(--text-primary);
 }
 
-.mc-browser-toolbar > .mc-browser-select-target {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  width: auto;
-  padding-inline: 8px;
-  color: var(--accent-primary);
-  background: color-mix(in oklch, var(--accent-primary) 9%, var(--surface-base));
-  font-size: var(--text-xs);
-}
-
 .mc-browser-selected-target {
   display: flex;
   min-width: 0;
@@ -179,8 +168,6 @@
 .mc-browser-element-details input { width: 100%; margin-top: 6px; }
 
 @container mc-browser-panel (max-width: 500px) {
-  .mc-browser-select-label { display: none; }
-  .mc-browser-toolbar > .mc-browser-select-target { width: 30px; padding-inline: 0; justify-content: center; }
   .mc-browser-toolbar { gap: 6px; }
   .mc-browser-address { padding-inline: 8px; }
 }
@@ -482,7 +469,6 @@
 }
 
 .mc-browser-picker-button:disabled { cursor: default; opacity: 0.65; }
-.mc-browser-picker-result { color: var(--text-muted); font: 400 10px/1.4 var(--font-ui); }
 
 .mc-browser-settings {
   display: grid;
@@ -835,7 +821,19 @@ html[data-reduced-motion="true"] .mc-browser-find { animation: none; }
 .mc-browser-site-detail p { margin: 0; color: var(--text-secondary); }
 .mc-browser-site-detail > span { overflow-wrap: anywhere; color: var(--text-muted); }
 .mc-browser-site-detail > button { padding: 7px 10px; background: var(--surface-soft); }
+/* Adapt Chromium Settings' scrollable #container and site-details-permission .md-select
+   (Codex Framework resources.pak, build 40556) to the anchored site-info surface. */
+.mc-browser-site-info:has(> .mc-browser-site-permissions) {
+  bottom: 8px;
+  height: max-content;
+  max-height: calc(100% - 100px);
+  display: flex;
+  flex-direction: column;
+}
+.mc-browser-site-permissions { min-height: 0; flex: 1 1 auto; overflow-y: auto; }
 .mc-browser-site-permissions > label { padding: 8px 2px; }
+.mc-browser-site-permissions > label > span { flex-basis: auto; }
+.mc-browser-site-permissions > label > .mc-select-menu { width: 200px; max-width: 100%; }
 .mc-browser-viewport-controls { container: browser-device-toolbar / inline-size; gap: 6px; padding: 6px 8px; }
 .mc-browser-device-dimensions-label { flex-shrink: 1; max-width: 112px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--text-sm); font-weight: var(--fw-medium); }
 .mc-browser-viewport-controls > select { flex-shrink: 0; height: 28px; padding: 0 4px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--text-secondary); color-scheme: light; font: inherit; font-size: var(--text-sm); font-weight: var(--fw-medium); outline: none; }
@@ -1096,3 +1094,7 @@ html[data-reduced-motion="true"] .mc-browser-find { animation: none; }
 .mc-browser-shared-tab .mc-browser-tab-audio:hover { background: var(--panel-tab-hover); }
 
 .mc-panel-tab-actions { position: relative; z-index: 10; display: flex; flex-shrink: 0; align-items: center; gap: 6px; }
+
+@container mc-browser-panel (max-width: 400px) {
+  .mc-browser-site-permissions > label > .mc-select-menu { width: min(200px, 64%); }
+}
