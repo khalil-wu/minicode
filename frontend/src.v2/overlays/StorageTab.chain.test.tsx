@@ -116,21 +116,87 @@ it("loads a complete inventory before opening, projects real tree bytes, and fil
   expect(within(dialog).getByRole("checkbox", { name: "Archived parent" })).toHaveProperty("checked", true);
   expect(within(dialog).getByText(/已选聊天：1 · 子智能体：2/)).toBeTruthy();
   const size = new Intl.NumberFormat("zh-CN", { style: "unit", unit: "kilobyte", unitDisplay: "short", maximumFractionDigits: 1 }).format(1234 / 1024);
-  expect(within(dialog).getByText(size)).toBeTruthy();
+  expect(within(dialog).getByText(`聊天记录大小：${size}`)).toBeTruthy();
+  expect(within(dialog).getByText("聊天记录大小包含子智能体记录的大小。删除聊天及其子智能体后将无法恢复。")).toBeTruthy();
+  for (const [label, help] of [
+    ["上次更新时间", "按上次更新时间筛选聊天"], ["包含", "仅显示已归档的聊天，或显示所有聊天"],
+  ]) {
+    const trigger = within(dialog).getByRole("button", { name: new RegExp(`^${label}，当前`) });
+    expect(trigger.getAttribute("aria-describedby")).toBe(within(dialog).getByText(help).id);
+  }
   fireEvent.click(within(dialog).getByRole("checkbox", { name: "Archived parent" }));
   expect(within(dialog).getByRole("button", { name: "删除所选" })).toHaveProperty("disabled", true);
   fireEvent.click(within(dialog).getByRole("button", { name: /^包含，当前/ }));
   fireEvent.click(screen.getByRole("option", { name: "所有聊天" }));
   expect(within(dialog).getAllByRole("checkbox")).toHaveLength(2);
-  expect(within(dialog).getAllByRole("checkbox").every(box => (box as HTMLInputElement).checked)).toBe(true);
-  fireEvent.click(within(dialog).getByRole("button", { name: /^最后更新，当前/ }));
-  fireEvent.click(screen.getByRole("option", { name: "超过 30 天" }));
+  expect(within(dialog).getByRole("checkbox", { name: "Archived parent" })).toHaveProperty("checked", false);
+  expect(within(dialog).getByRole("checkbox", { name: "Unarchived parent" })).toHaveProperty("checked", true);
+  fireEvent.click(within(dialog).getByRole("button", { name: /^上次更新时间，当前/ }));
+  fireEvent.click(screen.getByRole("option", { name: "早于 30 天前" }));
   expect(within(dialog).getAllByRole("checkbox")).toHaveLength(3);
+  expect(within(dialog).getByText("已选聊天：2 · 子智能体：1")).toBeTruthy();
   expect(vi.mocked(fetch).mock.calls.filter(([input]) => String(input).includes("/review"))).toHaveLength(1);
   fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
   expect(screen.queryByRole("dialog")).toBeNull(); expect(document.activeElement).toBe(open);
   expect(useAppStore.getState().draft).toBe("Keep this unsent draft");
   vi.mocked(fetch).mockImplementation(fetcher);
+});
+
+it("keeps exclusions across both filters and measures and deletes only matching, checked chats", async () => {
+  render(<StorageTab />);
+  const dialog = await readyReview();
+  const reviewUI = within(dialog);
+  const toggle = (name: string) => fireEvent.click(reviewUI.getByRole("checkbox", { name }));
+  const filter = (name: RegExp, value: string) => {
+    fireEvent.click(reviewUI.getByRole("button", { name }));
+    fireEvent.click(screen.getByRole("option", { name: value }));
+  };
+  const remove = reviewUI.getByRole("button", { name: "删除所选" });
+  toggle("Archived parent");
+  filter(/^包含，当前/, "所有聊天");
+  expect(reviewUI.getByRole("checkbox", { name: "Archived parent" })).toHaveProperty("checked", false);
+  expect(reviewUI.getByText("已选聊天：1 · 子智能体：0")).toBeTruthy();
+  filter(/^上次更新时间，当前/, "早于 30 天前");
+  toggle("Recent archive");
+  filter(/^上次更新时间，当前/, "早于 365 天前");
+  expect(reviewUI.getByText("没有符合这些筛选条件的聊天")).toBeTruthy();
+  expect(reviewUI.getByText("已选聊天：0 · 子智能体：0")).toBeTruthy();
+  expect(remove).toHaveProperty("disabled", true);
+  filter(/^上次更新时间，当前/, "早于 30 天前");
+  filter(/^包含，当前/, "已归档的聊天");
+  expect(reviewUI.getAllByRole("checkbox").map(box => (box as HTMLInputElement).checked)).toEqual([false, false]);
+  expect(remove).toHaveProperty("disabled", true);
+  toggle("Recent archive");
+  expect(reviewUI.getByText("已选聊天：1 · 子智能体：1")).toBeTruthy();
+  expect(command).not.toHaveBeenCalled();
+  fireEvent.click(remove);
+  const confirmation = screen.getByRole("dialog", { name: "删除选中的聊天？" });
+  expect(confirmation.textContent).toContain("1 个聊天");
+  fireEvent.click(within(confirmation).getByRole("button", { name: "删除" }));
+  await waitFor(() => expect(vi.mocked(fetch).mock.calls.filter(([input]) => String(input).endsWith("/measure"))).toHaveLength(2));
+  expect(command).toHaveBeenCalledTimes(1);
+  expect(command.mock.calls[0][0]).toMatchObject({ conversation_id: "Recent archive", storage_review: { revision: 7 } });
+  for (const [input, init] of vi.mocked(fetch).mock.calls) {
+    if (String(input).endsWith("/measure")) expect(JSON.parse(String(init?.body)).conversation_ids).toEqual(["Recent archive"]);
+  }
+  expect(vi.mocked(fetch).mock.calls.filter(([input]) => String(input).includes("/review"))).toHaveLength(1);
+  expect(useAppStore.getState().draft).toBe("Keep this unsent draft");
+});
+
+it("limits checkbox activation to the control and starts a fresh selection on reopening", async () => {
+  render(<StorageTab />);
+  const dialog = await readyReview();
+  const checkbox = within(dialog).getByRole("checkbox", { name: "Archived parent" });
+  fireEvent.click(within(dialog).getByText("Archived parent"));
+  expect(checkbox).toHaveProperty("checked", true);
+  fireEvent.click(within(dialog).getByText(/^聊天记录大小：/));
+  expect(checkbox).toHaveProperty("checked", true);
+  fireEvent.click(checkbox);
+  expect(checkbox).toHaveProperty("checked", false);
+  fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+  const reopened = await readyReview();
+  expect(within(reopened).getByRole("checkbox", { name: "Archived parent" })).toHaveProperty("checked", true);
+  expect(command).not.toHaveBeenCalled();
 });
 
 it("drops an inventory response after leaving the page and opens only the next active read", async () => {
@@ -165,7 +231,10 @@ it("keeps a failed inventory closed and supports an actual retry and Close focus
   expect((await screen.findByRole("alert")).textContent).toContain("Original inventory read failure");
   expect(screen.queryByRole("dialog")).toBeNull();
   const dialog = await readyReview();
-  fireEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
+  const close = within(dialog).getByRole("button", { name: "关闭对话框" });
+  expect(close.querySelector("svg")?.getAttribute("viewBox")).toBe("0 0 21 21");
+  expect(close.querySelector("svg")?.getAttribute("width")).toBe("16");
+  fireEvent.click(close);
   expect(screen.queryByRole("dialog")).toBeNull(); expect(document.activeElement).toBe(open);
 });
 
@@ -194,8 +263,8 @@ it.each(["cancel", "escape", "outside"])("replaces the review with confirmation 
   const reviewDialog = await readyReview();
   fireEvent.click(within(reviewDialog).getByRole("button", { name: /^包含，当前/ }));
   fireEvent.click(screen.getByRole("option", { name: "所有聊天" }));
-  fireEvent.click(within(reviewDialog).getByRole("button", { name: /^最后更新，当前/ }));
-  fireEvent.click(screen.getByRole("option", { name: "超过 30 天" }));
+  fireEvent.click(within(reviewDialog).getByRole("button", { name: /^上次更新时间，当前/ }));
+  fireEvent.click(screen.getByRole("option", { name: "早于 30 天前" }));
   fireEvent.click(within(reviewDialog).getByRole("checkbox", { name: "Archived parent" }));
   const requests = vi.mocked(fetch).mock.calls.length;
   fireEvent.click(within(reviewDialog).getByRole("button", { name: "删除所选" }));
@@ -203,8 +272,8 @@ it.each(["cancel", "escape", "outside"])("replaces the review with confirmation 
   expect(screen.getAllByRole("dialog")).toHaveLength(1);
   expect(screen.queryByRole("dialog", { name: "查看旧聊天" })).toBeNull();
   expect(screen.queryByRole("checkbox")).toBeNull();
-  expect(within(confirmation).queryByRole("button", { name: "关闭" })).toBeNull();
-  expect(within(confirmation).getByText("这将永久删除 2 个聊天及其子智能体，无法撤销。")).toBeTruthy();
+  expect(within(confirmation).queryByRole("button", { name: "关闭对话框" })).toBeNull();
+  expect(within(confirmation).getByText("这将永久删除 2 个聊天及其子智能体。此操作无法撤消。")).toBeTruthy();
   expect(document.activeElement).toBe(within(confirmation).getByRole("button", { name: "取消" }));
   if (dismiss === "cancel") fireEvent.click(within(confirmation).getByRole("button", { name: "取消" }));
   else if (dismiss === "escape") fireEvent.keyDown(confirmation, { key: "Escape" });
@@ -212,7 +281,7 @@ it.each(["cancel", "escape", "outside"])("replaces the review with confirmation 
   const restored = screen.getByRole("dialog", { name: "查看旧聊天" });
   expect(screen.getAllByRole("dialog")).toHaveLength(1);
   expect(within(restored).getByRole("button", { name: /^包含，当前/ }).textContent).toContain("所有聊天");
-  expect(within(restored).getByRole("button", { name: /^最后更新，当前/ }).textContent).toContain("超过 30 天");
+  expect(within(restored).getByRole("button", { name: /^上次更新时间，当前/ }).textContent).toContain("早于 30 天前");
   expect(within(restored).getByRole("checkbox", { name: "Archived parent" })).toHaveProperty("checked", false);
   expect(within(restored).getByRole("checkbox", { name: "Unarchived parent" })).toHaveProperty("checked", true);
   expect(within(restored).getByRole("checkbox", { name: "Recent archive" })).toHaveProperty("checked", true);
