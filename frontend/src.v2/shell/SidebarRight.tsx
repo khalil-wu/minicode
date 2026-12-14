@@ -70,7 +70,7 @@ import {
   sideChatTabKey,
 } from "../chat/openSideChat";
 import { showConfirm } from "../overlays/DialogService";
-import { openExternal } from "../desktop/runtime";
+import { openExternal, type DesktopCloseTabDetail } from "../desktop/runtime";
 import { copyText } from "../lib/clipboard";
 import type { SideChatThread } from "../stores/types";
 import { projectAgentViews } from "../lib/agent-view-model";
@@ -964,12 +964,22 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
     if (initialTab !== undefined) return;
     const run = (event: Event) => {
       const state = useAppStore.getState();
+      const close = event.type === "close-tab" ? (event as CustomEvent<DesktopCloseTabDetail>).detail : undefined;
+      const workspaceVisible = !state.settingsOpen && !state.skillsMarketplaceOpen && !state.projectsOpen;
+      if (close?.browserTab) {
+        // A delayed guest command must never fall through to another tab, dock, or window.
+        const { conversationId, id } = close.browserTab;
+        if (ownerVisible && workspaceVisible && !state.pendingConversationSwitchId && browserOwnerId(state) === conversationId
+          && state.rightStackTab === "browser" && browserTabs.some(tab => tab.id === id && tab.active)) {
+          void closeSharedTabsRef.current([`browser:${id}`]);
+        }
+        return;
+      }
       const numbered = event.type === "select-numbered-tab" ? (event as CustomEvent<{ index: number; conversationId: string | null; surface?: "sidebar" }>).detail : null;
       if (numbered && numbered.conversationId !== state.conversationId) return;
       // Native commands target Window, so an earlier sidebar listener can run
       // before the dock's capture listener. Leave the focused dock its action.
       if (!numbered && !state.dockCollapsed && document.activeElement?.closest('.mc-bottom-drawer[data-open="true"]')) return;
-      const workspaceVisible = !state.settingsOpen && !state.skillsMarketplaceOpen && !state.projectsOpen;
       const inSidebar = sidebarRef.current?.contains(document.activeElement) || tabListRef.current?.contains(document.activeElement);
       const editorFocused = workspaceVisible && numbered?.surface !== "sidebar" && state.appMode === "code" && !inSidebar
         && state.panelSlots.find(slot => slot.focused)?.kind === "editor";
@@ -998,7 +1008,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
         return;
       }
       if (event.type === "close-tab") {
-        const source = (event as CustomEvent<{ source?: "button" | "keyboard" }>).detail?.source;
+        const source = close?.source;
         void (source === "button" || source === "keyboard"
           ? window.__MINICODE_RUNTIME__?.desktop?.windowControls.close(source)
           : window.__MINICODE_RUNTIME__?.desktop?.windowControls.close());
@@ -1014,7 +1024,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
       window.removeEventListener("close-tab", run);
       window.removeEventListener("select-numbered-tab", run);
     };
-  }, [initialTab, visible, orderedTabs, browserTabs, terminalTabs]);
+  }, [initialTab, ownerVisible, orderedTabs, browserTabs, terminalTabs]);
   const prevSideChatStateRef = useRef({ open: false, scope: tabScopeKey });
   // openPreviewSurface selects the tab explicitly. Restoring cached content is not an open action.
   useEffect(() => {

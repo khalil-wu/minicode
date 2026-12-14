@@ -1393,9 +1393,9 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
   const state = owner && applicationMenuStates.get(owner);
   const targetWindow = () => owner ?? windowManager.getFocusedMainWindow();
   const send = (event, payload) => sendWorkbenchMenuEvent(event, targetWindow(), payload);
-  const browserCommand = (action) => {
+  const browserCommand = (action, source) => {
     const window = targetWindow();
-    return window && embeddedBrowserManager.runMenuCommand(window, webContents.getFocusedWebContents(), action);
+    return window && embeddedBrowserManager.runMenuCommand(window, webContents.getFocusedWebContents(), action, source);
   };
   const find = (action, event) => {
     if (!browserCommand(action)) send(event);
@@ -1418,8 +1418,8 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
     }
   };
   const close = (_item, browserWindow, menuEvent) => {
-    if (browserCommand("close")) return;
     const source = menuEvent?.triggeredByAccelerator === true ? "keyboard" : "button";
+    if (browserCommand("close", source)) return;
     if (send("minicode:menu:close-tab", { source }) === false) {
       const win = browserWindow && !browserWindow.isDestroyed?.() ? browserWindow : targetWindow();
       if (win && !win.isDestroyed?.()) void windowManager.requestCloseWindow?.(win, source);

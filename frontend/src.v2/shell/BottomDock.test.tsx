@@ -275,6 +275,10 @@ describe("BottomDock", () => {
     try {
       surface.focus(); fireEvent(window, new Event("next-tab"));
       expect(second.getAttribute("aria-selected")).toBe("true");
+      fireEvent(window, new CustomEvent("close-tab", { detail: { browserTab: { id: "page", conversationId: "A" } } }));
+      expect(terminalCloseMock).not.toHaveBeenCalled();
+      expect(otherPanelRoute).toHaveBeenCalledOnce();
+      otherPanelRoute.mockClear();
       surface.focus(); fireEvent(window, new Event("close-tab"));
       await waitFor(() => expect(terminalCloseMock).toHaveBeenCalledTimes(1));
       expect(second.getAttribute("aria-selected")).toBe("true");

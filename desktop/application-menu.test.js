@@ -61,7 +61,10 @@ function applicationMenuHarness(locale = "en-US", platform = "win32", extraConte
     sendWorkbenchMenuEvent: (channel, window) => { events.push({ channel, window }); },
     embeddedBrowserManager: {
       canReloadVisiblePage: () => browserVisible,
-      runMenuCommand: (window, contents, action) => { native.push({ window, contents, action }); return handleBrowser; },
+      runMenuCommand: (window, contents, action, source) => {
+        native.push({ window, contents, action, ...(source === undefined ? {} : { source }) });
+        return handleBrowser;
+      },
     },
     Menu: { buildFromTemplate: (template) => wrapMenuItems(template, menuClicks), setApplicationMenu: (value) => { menu = value; },
       getApplicationMenu: () => ({ getMenuItemById(id) { const find = items => { for (const item of items) { if (item.id === id) return item; const nested = item.submenu && find(item.submenu); if (nested) return nested; } }; return find(menu); } }) },
@@ -212,6 +215,10 @@ test("menu clicks preserve their owner and native browser commands precede chat 
   assert.deepEqual(h.native.slice(-2).map(item => item.action), ["open-find", "close"]);
   assert.equal(h.native.at(-1).window, h.owner);
   assert.equal(h.native.at(-1).contents, h.focusedContents);
+  assert.equal(h.native.at(-1).source, "button");
+  submenu(h, "file").find(item => item.label === "Close").click({ triggeredByAccelerator: true }, h.owner, h.focusedContents);
+  assert.equal(h.native.at(-1).source, "keyboard");
+  assert.equal(h.events.length, eventsBefore);
   h.setBrowser(false);
   submenu(h, "file").find(item => item.label === "Close").click();
   assert.equal(h.events.at(-1).channel, "minicode:menu:close-tab");
@@ -489,6 +496,9 @@ test("close shortcut propagates keyboard source across main, preload close-tab, 
   listeners.get("minicode:menu:close-tab")({}, sendCalls.at(-1).payload);
   assert.equal(dispatched.at(-1).type, "close-tab");
   assert.deepEqual(structuredClone(dispatched.at(-1).detail), { source: "keyboard" });
+  const browserClose = { source: "keyboard", browserTab: { id: "page", conversationId: "A" } };
+  listeners.get("minicode:menu:close-tab")({}, browserClose);
+  assert.deepEqual(structuredClone(dispatched.at(-1).detail), browserClose);
 
   moduleValue.exports.executeApplicationMenuAction(win, "closeTab");
   assert.deepEqual(structuredClone(sendCalls.at(-1).payload), { source: "keyboard" });

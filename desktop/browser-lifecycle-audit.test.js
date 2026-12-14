@@ -836,8 +836,25 @@ test("application-menu page commands require the presented owner and use Source 
   assert.equal(reloads, 1); assert.equal(hardReloads, 1);
   manager.setBounds({ ...target, x: 0, y: 0, width: 0, height: 0 });
   assert.equal(manager.runMenuCommand(ownerWindow, contents, "reload"), false);
+  assert.equal(manager.runMenuCommand(ownerWindow, contents, "close"), false);
   manager.setBounds({ ...target, x: 50, y: 100, width: 700, height: 600 });
+  const sent = [];
+  const publish = ownerWindow.webContents.send;
+  ownerWindow.webContents.send = (channel, detail) => {
+    sent.push([channel, structuredClone(detail)]);
+    publish(channel, detail);
+  };
+  assert.equal(manager.runMenuCommand({}, contents, "close"), false);
+  assert.equal(manager.runMenuCommand(ownerWindow, { id: 7000 }, "close"), false);
+  assert.equal(manager.runMenuCommand(ownerWindow, contents, "close", "keyboard"), true);
+  const browserTab = { id: target.id, conversationId: target.conversation_id };
+  assert.deepEqual(sent, [["minicode:menu:close-tab", { source: "keyboard", browserTab }]]);
+  // Cancelling the renderer confirmation leaves the original native entry live.
+  assert.equal(manager.listTargets(target.conversation_id, target.window_instance_id).length, 1);
   assert.equal(manager.runMenuCommand(ownerWindow, contents, "close"), true);
+  assert.deepEqual(sent.at(-1), ["minicode:menu:close-tab", { source: "button", browserTab }]);
+  assert.equal(manager.listTargets(target.conversation_id, target.window_instance_id).length, 1);
+  assert.equal(manager.close(target), true);
   assert.equal(events.at(-1).type, "closed");
   assert.equal(manager.listTargets(target.conversation_id, target.window_instance_id).length, 0);
   assert.equal(changed.length, 4);

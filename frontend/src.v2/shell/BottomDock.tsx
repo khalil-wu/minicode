@@ -2,7 +2,7 @@ import { useI18n } from "../i18n";
 import { Bug, ChevronDown, ChevronUp, CircleAlert, Columns2, FileText, MoreHorizontal, Plus, TerminalSquare, Trash2, X } from "../lib/icons";
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "../stores";
-import { desktop, isDesktop } from "../desktop/runtime";
+import { desktop, isDesktop, type DesktopCloseTabDetail } from "../desktop/runtime";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import type { TerminalPanelHandle, TerminalTabSummary } from "../panels/TerminalPanel";
 import { TerminalShellProfilePicker } from "../panels/TerminalShellProfilePicker";
@@ -203,6 +203,8 @@ export const BottomDock = ({ visible = true }: { visible?: boolean } = {}) => {
   useEffect(() => {
     const route = (event: Event) => {
       if (!isOpen || !dockRef.current?.contains(document.activeElement)) return;
+      // The host document can retain terminal focus while a guest WebContents has native focus.
+      if (event.type === "close-tab" && (event as CustomEvent<DesktopCloseTabDetail>).detail?.browserTab) return;
       event.stopImmediatePropagation();
       if (event.type === "close-tab") {
         const id = useAppStore.getState().activeTerminalSessionId;

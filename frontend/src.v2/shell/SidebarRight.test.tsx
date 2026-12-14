@@ -449,6 +449,44 @@ describe("SidebarRight activity", () => {
     expect(useAppStore.getState()).toMatchObject({ rightStackTab: "files", rightPanelOpen: true, draft: "Keep close others draft" });
   });
 
+  it("only confirms the still-active native browser page in the owning conversation", async () => {
+    const key = "minicode:right-pinned-tabs:v1";
+    const id = "fixture-browser-2";
+    const pinned = { A: [`browser:${id}`] };
+    localStorage.setItem(key, JSON.stringify(pinned));
+    browserFixtureCount = 2;
+    useAppStore.setState({ conversationId: "A", rightStackTab: "browser", appMode: "cowork" });
+    const request = (conversationId = "A", page = id) => fireEvent(window, new CustomEvent("close-tab", {
+      detail: { source: "keyboard", browserTab: { id: page, conversationId } },
+    }));
+    try {
+      const { rerender } = render(<SidebarRight />);
+      const second = await screen.findByRole("tab", { name: "浏览器 2", exact: true });
+      fireEvent.click(second);
+      request("B");
+      request("A", "fixture-browser-1");
+      act(() => useAppStore.setState({ pendingConversationSwitchId: "B" }));
+      request();
+      act(() => useAppStore.setState({ pendingConversationSwitchId: null }));
+      rerender(<SidebarRight visible={false} />);
+      request();
+      rerender(<SidebarRight />);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(browserCloseMock).not.toHaveBeenCalled();
+      request();
+      await act(async () => { fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "取消" })); });
+      expect(browserCloseMock).not.toHaveBeenCalled();
+      expect(JSON.parse(localStorage.getItem(key)!)).toEqual(pinned);
+      expect(second.getAttribute("aria-selected")).toBe("true");
+      request();
+      await act(async () => { fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "关闭" })); });
+      expect(browserCloseMock).toHaveBeenCalledExactlyOnceWith(id);
+      expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ A: [] });
+      request();
+      expect(browserCloseMock).toHaveBeenCalledTimes(1);
+    } finally { localStorage.removeItem(key); }
+  });
+
   it("keeps a pending or rejected browser close selected and selects the adjacent tab after success", async () => {
     browserFixtureCount = 3;
     let finish!: (closed: boolean) => void;

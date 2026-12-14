@@ -2164,6 +2164,7 @@ export interface MiniCodeDesktop {
 export type DesktopWindowCloseSource = "button" | "keyboard";
 export interface DesktopCloseTabDetail {
   source?: DesktopWindowCloseSource;
+  browserTab?: { id: string; conversationId: string };
 }
 
 export type DesktopPickedAttachment = { kind: "folder"; name: string; path: string }

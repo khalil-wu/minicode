@@ -6303,7 +6303,7 @@ function canReloadVisiblePage(window, focusedContents) {
   return Boolean(menuTarget(window, focusedContents, true));
 }
 
-function runMenuCommand(window, focusedContents, action) {
+function runMenuCommand(window, focusedContents, action, source = "button") {
   const entry = menuTarget(window, focusedContents, action === "reload" || action === "hard-reload");
   if (!entry) return false;
   const contents = entry.view.webContents;
@@ -6312,7 +6312,11 @@ function runMenuCommand(window, focusedContents, action) {
     entry.visitSource = "other";
     if (action === "hard-reload") contents.reloadIgnoringCache(); else contents.reload();
   } else if (action === "close") {
-    closeEntry(entry);
+    // Codex Desktop 40556: closeFocusedVisibleBrowserTab → eoa → sendAppShellAction.
+    // The owning sidebar confirms pinned tabs before BrowserPanel requests native close.
+    window.webContents.send("minicode:menu:close-tab", {
+      source, browserTab: { id: entry.id, conversationId: entry.conversationId },
+    });
   } else if (action === "undo" || action === "redo") {
     contents[action]();
   } else if (action === "open-find") {
