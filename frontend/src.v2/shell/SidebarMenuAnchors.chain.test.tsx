@@ -27,7 +27,7 @@ beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(180);
   useAppStore.setState({ conversationId: "reader", workingDirectory: "C:/reader", draft: "unchanged reader draft" });
 });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 it.each(["conversation", "sort"])("anchors the %s menu to its real trigger as the sidebar scrolls", async kind => {
   render(kind === "conversation" ? <ConversationMenuHarness /> : <SidebarSortMenu section="chats" mode="manual" onSelect={vi.fn()} />);
@@ -94,6 +94,63 @@ it("native projects Options uses the shared tooltip and Escape dismisses it", as
   await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
   expect(document.activeElement).toBe(trigger);
   expect(screen.queryByRole("menu")).toBeNull();
+});
+
+it.each(["projects", "chats"] as const)("%s ArrowUp targets its own last item with a duplicate menu label elsewhere", section => {
+  const label = section === "projects" ? "项目侧边栏选项" : "聊天侧边栏选项";
+  render(<>
+    <div role="menu" aria-label={label}><button role="menuitem">Other menu</button></div>
+    <SidebarSortMenu section={section} mode="updated_at" onSelect={vi.fn()} organizeMode="project"
+      onSelectOrganize={vi.fn()} onNewSection={vi.fn()} />
+  </>);
+  fireEvent.keyDown(screen.getByRole("button", { name: label }), { key: "ArrowUp" });
+  expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: section === "projects" ? "聊天排序方式" : "新建分区" }));
+});
+
+it.each(["projects", "chats"] as const)("%s Escape keeps the same root and parent for pointer and keyboard flyouts", section => {
+  vi.useFakeTimers();
+  const onSelect = vi.fn(), onSelectOrganize = vi.fn();
+  render(<SidebarSortMenu section={section} mode="updated_at" onSelect={onSelect} organizeMode="project"
+    onSelectOrganize={onSelectOrganize} onNewSection={vi.fn()} />);
+  const trigger = screen.getByRole("button", { name: section === "projects" ? "项目侧边栏选项" : "聊天侧边栏选项" });
+  const restore = vi.spyOn(trigger, "focus");
+  fireEvent.keyDown(trigger, { key: "Enter" });
+  const root = screen.getByRole("menu");
+  const sort = screen.getByRole("menuitem", { name: section === "projects" ? "聊天排序方式" : "排序方式" });
+  const organize = screen.getByRole("menuitem", { name: "整理侧边栏" });
+  for (const parent of [sort, organize]) {
+    for (const input of ["hover", "keyboard"]) {
+      if (input === "hover") {
+        fireEvent.mouseMove(parent);
+        act(() => vi.advanceTimersByTime(200));
+        expect(document.activeElement).toBe(parent);
+      } else {
+        parent.focus();
+        fireEvent.keyDown(parent, { key: "ArrowRight" });
+        expect(document.activeElement).toBe(screen.getAllByRole("menuitemradio")[0]);
+        if (parent === sort) {
+          const manual = screen.getByRole("menuitemradio", { name: "手动排序" });
+          fireEvent.mouseEnter(manual);
+          expect(document.activeElement).toBe(screen.getByRole("menuitemradio", { name: "最近更新" }));
+          fireEvent.mouseMove(manual);
+          expect(document.activeElement).toBe(manual);
+        }
+      }
+      expect(screen.getAllByRole("menu")).toHaveLength(2);
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+      expect(screen.getByRole("menu")).toBe(root);
+      expect(trigger.getAttribute("aria-expanded")).toBe("true");
+      expect(parent.getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(parent);
+      expect(restore).not.toHaveBeenCalled();
+    }
+  }
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  act(() => vi.advanceTimersByTime(500));
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(onSelectOrganize).not.toHaveBeenCalled();
 });
 
 it("projects Options opens from the original keys, focuses the edge item, and dismisses one menu layer per Escape", async () => {
