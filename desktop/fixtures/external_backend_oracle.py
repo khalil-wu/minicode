@@ -53,8 +53,9 @@ class NativeBrowserModel(LLMAdapter):
             (messages, metadata, [self._tool_text(message) for message in messages])
         )
         if self.calls == 1:
+            assert "exec" in direct, "The Code Mode catalog probe must use the advertised entry point"
             yield StreamEvent(type=StreamEventType.TOOL_CALL, tool_calls=[ToolCallEvent(
-                id="external-native-discovery", name="tool_exec", arguments={"code": """
+                id="external-native-discovery", name="exec", arguments={"code": """
 const nativeCua = ALL_TOOLS.find(tool => tool.name === 'mcp__cua_repl__js');
 if (nativeCua) throw new Error('The direct-only native CUA is unexpectedly available in Code Mode');
 if (ALL_TOOLS.some(tool => tool.name === 'browser_control')) throw new Error('Legacy browser_control is unexpectedly available');
