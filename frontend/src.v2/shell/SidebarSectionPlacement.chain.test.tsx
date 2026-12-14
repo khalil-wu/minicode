@@ -92,3 +92,40 @@ it("discards a cancelled placement when creating from the general chat menu", as
   expect(Object.fromEntries(writes[0].url.searchParams)).toEqual({ session_id: "owner" });
   expect(writes[0].body).toEqual({ name: "Append" });
 });
+
+it.each([0, 1, 2])("restores section %i at its original position and keeps its logical identity on repeated undo", async index => {
+  render(<ConversationsTab conversationId="reader" onSetConfirmDialog={vi.fn()} />);
+  const section = sections[index];
+  fireEvent.click(await screen.findByRole("button", { name: `${section.name} 的选项` }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "移除分区" }));
+  await waitFor(() => expect(writes).toHaveLength(1));
+  for (const action of ["undo", "redo", "undo"] as const) {
+    expect(dispatchQueuedMessageHistory(action)).toBe(true);
+    await act(async () => { await waitForQueuedMessageHistory(); });
+  }
+  expect(writes.map(w => w.method)).toEqual(["DELETE", "POST", "DELETE", "POST"]);
+  for (const write of [writes[1], writes[3]]) {
+    expect(write.url.searchParams.get("logical_section_id")).toBe(section.id);
+    expect(write.url.searchParams.get("before_section_id")).toBe(index === 0 ? sections[1].id : null);
+    expect(write.body).toEqual({ name: section.name, item_keys: [], ...(index ? { after_section_id: sections[index - 1].id } : {}) });
+  }
+  expect(writes[2].url.pathname).toBe("/api/thread-metadata/sections/created-2");
+  expect(useAppStore.getState().draft).toBe("Keep me");
+});
+
+it.each(["undo", "redo"] as const)("never applies section removal %s to a replacement session", async direction => {
+  render(<ConversationsTab conversationId="reader" onSetConfirmDialog={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "First 的选项" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "移除分区" }));
+  await waitFor(() => expect(writes).toHaveLength(1));
+  if (direction === "redo") {
+    expect(dispatchQueuedMessageHistory("undo")).toBe(true);
+    await act(async () => { await waitForQueuedMessageHistory(); });
+    expect(writes).toHaveLength(2);
+  }
+  host.sessionId = "replacement";
+  expect(dispatchQueuedMessageHistory(direction)).toBe(true);
+  await act(async () => { await waitForQueuedMessageHistory(); });
+  expect(writes.map(w => w.url.searchParams.get("session_id"))).toEqual(direction === "redo" ? ["owner", "owner"] : ["owner"]);
+  expect(useAppStore.getState().draft).toBe("Keep me");
+});

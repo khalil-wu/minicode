@@ -686,7 +686,7 @@ it("W10UX-11: resolves cross-section DnD targets (including empty sections) and 
       expect.objectContaining({ method: "PATCH", body: JSON.stringify({ name: "Renamed section" }) }),
     );
 
-    // Delete section -> undo recreates section and moves its members back
+    // Delete section -> undo restores both ordered members in the same mutation.
     mocks.fetch.mockClear();
     fireEvent.click(within(group).getByRole("button", { name: "Source section 的选项" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "移除分区" }));
@@ -694,18 +694,14 @@ it("W10UX-11: resolves cross-section DnD targets (including empty sections) and 
     mocks.fetch.mockClear();
     expect(dispatchQueuedMessageHistory("undo")).toBe(true);
     await act(async () => { await waitForQueuedMessageHistory(); });
-    expect(mocks.fetch).toHaveBeenCalledWith(
-      expect.objectContaining({ pathname: "/api/thread-metadata/sections" }),
-      expect.objectContaining({ method: "POST", body: JSON.stringify({ name: "Source section" }) }),
-    );
-    expect(mocks.fetch).toHaveBeenCalledWith(
-      expect.objectContaining({ pathname: "/api/thread-metadata/sections/move" }),
-      expect.objectContaining({ method: "POST", body: JSON.stringify({ kind: "thread", id: "direct", section_id: "created-section" }) }),
-    );
-    expect(mocks.fetch).toHaveBeenCalledWith(
-      expect.objectContaining({ pathname: "/api/thread-metadata/sections/move" }),
-      expect.objectContaining({ method: "POST", body: JSON.stringify({ kind: "project", id: "c:/project", section_id: "created-section" }) }),
-    );
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    const [restoreUrl, restoreOptions] = mocks.fetch.mock.calls[0];
+    expect(restoreUrl.pathname).toBe("/api/thread-metadata/sections");
+    expect(restoreUrl.searchParams.get("logical_section_id")).toBe("source-section");
+    expect(restoreOptions.method).toBe("POST");
+    expect(JSON.parse(restoreOptions.body)).toEqual({
+      name: "Source section", item_keys: ["thread:direct", "project:c:/project"],
+    });
 
     // Section batch archive -> undo unarchives all archived chats
     mocks.archive.mockClear();

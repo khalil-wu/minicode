@@ -7,6 +7,7 @@ import logging
 from pathlib import Path
 import time
 from typing import Any
+from uuid import UUID
 
 from backend.atomic_io import atomic_write_text, canonical_file_path_key, file_mutation_locks
 from backend.conversations.sidebar_order import replace_visible_slots
@@ -105,7 +106,8 @@ class ThreadSectionStore:
         with file_mutation_locks([self.path]):
             return self._read()
 
-    def create(self, name, *, appearance=None, after_section_id=None, before_section_id=None, item_keys=None):
+    def create(self, name, *, appearance=None, after_section_id=None, before_section_id=None, item_keys=None,
+               logical_section_id: UUID | None = None):
         if before_section_id is not None and after_section_id is not None:
             raise ValueError("Section placement cannot specify both before and after")
         name, validated_appearance = self._validate_name_and_appearance(name, appearance, validate_appearance=True)
@@ -138,13 +140,24 @@ class ThreadSectionStore:
             sections = self._read()
             if len(sections) >= MAX_SECTIONS:
                 raise ValueError(f"Cannot exceed {MAX_SECTIONS} thread sections")
-            section = {"id": new_uuid7(), "name": name, "appearance": validated_appearance, "item_keys": keys}
+            # Desktop 40556 jVb3.Kb restores the logical section, not a new sidebar identity.
+            section_id = str(logical_section_id) if logical_section_id is not None else new_uuid7()
+            moved = set(keys)
+            if logical_section_id is not None:
+                if logical_section_id.version != 7 or is_builtin_pinned_section_id(section_id):
+                    raise ValueError("Invalid custom section ID")
+                if any(item["id"] == section_id for item in sections):
+                    raise ValueError("Section already exists")
+                # A later placement by another window must survive a stale undo.
+                if (any(record.pinned for record in records.values()) or any(registered[key].pinned for key in project_ids)
+                        or any(not moved.isdisjoint(item["item_keys"]) for item in sections)):
+                    raise ValueError("Section members changed before undo")
+            section = {"id": section_id, "name": name, "appearance": validated_appearance, "item_keys": keys}
             if keys:
                 section["item_entered_at"] = {key: int(time.time()) for key in keys}
             # jFzS.Jn → owEK.zy uses the current order and keeps O7's append if the anchor disappeared.
             anchor_id, offset = (before_section_id, 0) if before_section_id is not None else (after_section_id, 1)
             position = next((index + offset for index, item in enumerate(sections) if item["id"] == anchor_id), len(sections))
-            moved = set(keys)
             next_sections = deepcopy(sections)
             for previous in next_sections:
                 previous["item_keys"] = [key for key in previous["item_keys"] if key not in moved]

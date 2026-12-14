@@ -533,11 +533,20 @@ export const ConversationsTab = memo(function ConversationsTab({
     });
   }, [formatMessage, mutateSections, sectionByThread]);
   const removeSection = useCallback(async (id: string) => {
+    const sessionId = getWebSocket()?.sessionId;
+    if (!sessionId) return;
     const index = sections.findIndex(item => item.id === id);
     const snapshot = index >= 0 ? sections[index] : null;
     const afterSectionId = index > 0 ? sections[index - 1]?.id ?? null : null;
     const removed = await sectionAction(`/sections/${id}`, undefined, "DELETE");
     if (removed === undefined || !snapshot) return;
+    // Desktop 40556 pJ → jFzS.HW → JpbF.pA / jVb3.Kb restores the original
+    // logical ID, position and ordered itemKeys together. Individual moves prepend.
+    const placement = new URLSearchParams({ logical_section_id: snapshot.id });
+    if (index === 0 && sections[1]) placement.set("before_section_id", sections[1].id);
+    const assertOwner = () => {
+      if (getWebSocket()?.sessionId !== sessionId) throw new Error(tr("后端连接尚未就绪，恢复连接后将重新读取。"));
+    };
     const isEn = locale === "en-US";
     let restoredSectionId: string | null = null;
     recordAppUndo({
@@ -547,22 +556,18 @@ export const ConversationsTab = memo(function ConversationsTab({
       undoToast: isEn ? `Restored section "${snapshot.name}"` : `已恢复分组「${snapshot.name}」`,
       redoToast: isEn ? `Removed section "${snapshot.name}"` : `已重新移除分组「${snapshot.name}」`,
       undo: async () => {
-        const created = await mutateSections<{ section: SidebarSection }>("/sections", {
+        assertOwner();
+        const created = await mutateSections<{ section: SidebarSection }>(`/sections?${placement}`, {
           name: snapshot.name,
+          item_keys: snapshot.item_keys,
           ...(snapshot.appearance ? { appearance: snapshot.appearance } : {}),
           ...(afterSectionId ? { after_section_id: afterSectionId } : {}),
         }, "POST");
         restoredSectionId = created.section.id;
-        for (const itemKey of snapshot.item_keys) {
-          if (itemKey.startsWith("thread:")) {
-            await mutateSections("/sections/move", { kind: "thread", id: itemKey.slice(7), section_id: restoredSectionId });
-          } else if (itemKey.startsWith("project:")) {
-            await mutateSections("/sections/move", { kind: "project", id: itemKey.slice(8), section_id: restoredSectionId });
-          }
-        }
       },
       redo: async () => {
         if (!restoredSectionId) return;
+        assertOwner();
         await mutateSections(`/sections/${restoredSectionId}`, undefined, "DELETE");
         restoredSectionId = null;
       },
@@ -573,7 +578,7 @@ export const ConversationsTab = memo(function ConversationsTab({
       5000,
       undoActionToast(`section-remove-${snapshot.id}`),
     );
-  }, [locale, mutateSections, sectionAction, sections, undoActionToast]);
+  }, [locale, mutateSections, sectionAction, sections, tr, undoActionToast]);
   const moveToSection = useCallback((id: string, sectionId: string | null) => {
     const previousSectionId = sectionByThread.get(id) ?? null;
     if (previousSectionId === sectionId) return;
