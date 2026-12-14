@@ -288,11 +288,7 @@ def _frozen_provider_frames(request_number):
     return [{**frame, "sequence_number": index} for index, frame in enumerate(frames)]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("reply,text", FROZEN_NATIVE_RESULTS)
-async def test_frozen_dynamic_replies_reach_live_sdk_cold_history_and_actual_http_payload(
-    tmp_path, monkeypatch, reply, text,
-):
+async def _run_dynamic_turn(tmp_path, monkeypatch, reply, text, *, first_frames=None):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     repository = ConversationRepository(base_dir=tmp_path / "repository")
@@ -327,6 +323,8 @@ async def test_frozen_dynamic_replies_reach_live_sdk_cold_history_and_actual_htt
         assert request.method == "POST" and request.path == "/v1/responses"
         assert len(http_requests) <= 2
         frames = _frozen_provider_frames(len(http_requests))
+        if len(http_requests) == 1 and first_frames is not None:
+            frames = first_frames
         frames_seen.append(deepcopy(frames))
         await send_sse(writer, frames)
 
@@ -382,7 +380,18 @@ async def test_frozen_dynamic_replies_reach_live_sdk_cold_history_and_actual_htt
         receipt.update({"sdkEvents": sdk_events, "rpcNotifications": notifications,
             "dynamicRequests": dynamic_requests, "httpRequests": http_requests, "providerFrames": frames_seen})
         (tmp_path / "dynamic-result-receipt.json").write_text(json.dumps(receipt, ensure_ascii=False, indent=2, default=str) + "\n")
+    assert receipt["endpointClosed"] and receipt["fixtureErrors"] == []
+    return receipt
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply,text", FROZEN_NATIVE_RESULTS)
+async def test_frozen_dynamic_replies_reach_live_sdk_cold_history_and_actual_http_payload(
+    tmp_path, monkeypatch, reply, text,
+):
+    receipt = await _run_dynamic_turn(tmp_path, monkeypatch, reply, text)
+    sdk_events, notifications = receipt["sdkEvents"], receipt["rpcNotifications"]
+    dynamic_requests, http_requests = receipt["dynamicRequests"], receipt["httpRequests"]
     results = [event["data"] for event in sdk_events if event["type"] == "tool_result"]
     assert len(results) == 1
     assert results[0]["dynamic_content_items"] == [{"type": "inputText", "text": text}]
@@ -400,6 +409,10 @@ async def test_frozen_dynamic_replies_reach_live_sdk_cold_history_and_actual_htt
     outputs = [item for item in http_requests[1]["body"]["input"]
                if item.get("type") == "function_call_output" and item.get("call_id") == "call-read"]
     assert len(outputs) == 1 and outputs[0]["output"] == text
+    _assert_dynamic_history(receipt, [expected])
+
+
+def _assert_dynamic_history(receipt, expected):
     for temperature in ("warmHistory", "coldHistory"):
         payload = receipt[temperature]
         consumers = {
@@ -410,5 +423,43 @@ async def test_frozen_dynamic_replies_reach_live_sdk_cold_history_and_actual_htt
         }
         for name, items in consumers.items():
             dynamic = [item for item in items if item["type"] == "dynamicToolCall"]
-            assert dynamic == [expected], (temperature, name, dynamic, expected)
-    assert receipt["endpointClosed"] and receipt["fixtureErrors"] == []
+            assert dynamic == expected, (temperature, name, dynamic, expected)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("last_frame,status,error_kind", [
+    ("response.output_item.added", "failed", "incomplete_tool_stream"),
+    ("response.function_call_arguments.done", "failed", "provider_retry_before_tool_execution"),
+    ("response.output_item.added", "incomplete", "incomplete_tool_stream"),
+])
+async def test_cancelled_dynamic_preview_has_no_public_item_or_replay(
+    tmp_path, monkeypatch, last_frame, status, error_kind,
+):
+    # Stop before OutputItemDone, then let the provider retry return its final answer.
+    frames = []
+    for frame in _frozen_provider_frames(1):
+        frames.append(frame)
+        if frame["type"] == last_frame:
+            break
+    assert frames[-1]["type"] == last_frame
+    response = {**frames[0]["response"], "status": status}
+    if status == "failed":
+        response["error"] = {"code": "invalid_request_error", "message": "Owned early failure"}
+    else:
+        response["incomplete_details"] = {"reason": "max_output_tokens"}
+    frames.append({"type": f"response.{status}", "response": response, "sequence_number": len(frames)})
+    receipt = await _run_dynamic_turn(tmp_path, monkeypatch, None, None, first_frames=frames)
+
+    # The SDK still needs a cancellation to close the streaming preview in Chat.
+    assert [(e["type"], e["data"]["status"], e["data"].get("error_kind")) for e in receipt["sdkEvents"]
+            if e["type"] in ("tool_call", "tool_result") and e["data"]["id"] == "call-read"] == [
+        ("tool_call", "pending", None), ("tool_result", "cancelled", error_kind),
+    ]
+    assert receipt["dynamicRequests"] == []
+    notifications = receipt["rpcNotifications"]
+    assert [e["params"]["turn"]["status"] for e in notifications if e["method"] == "turn/completed"] == ["completed"]
+    assert not [e for e in notifications if e["params"].get("item", {}).get("type") == "dynamicToolCall"]
+    assert not any(message.get("tool_calls") for message in receipt["finalRaw"])
+    assert len(receipt["httpRequests"]) == 2
+    assert not [item for item in receipt["httpRequests"][1]["body"]["input"] if item.get("call_id") == "call-read"]
+    _assert_dynamic_history(receipt, [])
