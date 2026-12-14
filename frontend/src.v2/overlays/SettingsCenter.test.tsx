@@ -382,9 +382,10 @@ describe("SettingsCenter reasoning effort visibility", () => {
     const view = render(<SettingsCenter />);
     await screen.findByRole("button", { name: "应用快照", exact: true });
     const search = screen.getByRole("searchbox", { name: "搜索设置" });
-    const navigation = screen.getByRole("navigation", { name: "设置分类" });
+    const navigation = screen.getByRole("navigation", { name: "设置" });
     fireEvent.change(search, { target: { value: "Mini" } });
-    const otherMiniResults = within(navigation).getAllByRole("button").map(button => button.getAttribute("aria-label"));
+    const navigationList = navigation.querySelector<HTMLElement>("[data-settings-nav-scroll-container]")!;
+    const otherMiniResults = within(navigationList).getAllByRole("button").map(button => button.getAttribute("aria-label"));
     fireEvent.change(search, { target: { value: "可见时使用 Mini" } });
     expect(within(navigation).queryByRole("button", { name: "可见时使用 Mini，应用快照", exact: true })).toBeNull();
     act(() => listeners.forEach(listener => listener({ ...state, quickChatEnabled: true })));
@@ -398,7 +399,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
       expect(within(navigation).getByRole("button", { name: title + "，应用快照", exact: true })).toBeTruthy();
     }
     fireEvent.change(search, { target: { value: "Mini" } });
-    expect(within(navigation).getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual(otherMiniResults);
+    expect(within(navigationList).getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual(otherMiniResults);
     expect(within(navigation).queryByRole("button", { name: /可见时使用 Mini/ })).toBeNull();
     expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, settingsTab: "general", conversationId: "existing-owner",
       workingDirectory: "/existing-project", draft: "Keep the existing unsent draft", attachments: [attachment] });
@@ -675,7 +676,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(container.querySelector(".settings-workspace-sidebar")).toHaveProperty("hidden", false);
     expect(container.querySelector(".settings-workspace")?.getAttribute("style")).toContain(withGlobalRail
       ? "--settings-sidebar-width: calc(340px - var(--desktop-rail-width))" : "--settings-sidebar-width: 340px");
-    expect(screen.getByRole("navigation", { name: "设置分类" })).toBeTruthy();
+    expect(screen.getByRole("navigation", { name: "设置" })).toBeTruthy();
     expect(screen.getByPlaceholderText("搜索快捷键")).toHaveProperty("value", "终端");
     act(() => useAppStore.getState().setLeftSidebarWidth(340));
     expect(screen.getByRole("button", { name: "键盘快捷键" }).getAttribute("aria-current")).toBe("page");
@@ -869,8 +870,9 @@ describe("SettingsCenter reasoning effort visibility", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     render(<SettingsCenter />);
-    const navigation = screen.getByRole("navigation", { name: "设置分类" });
-    const labels = within(navigation).getAllByRole("button").map(button => button.textContent);
+    const navigation = screen.getByRole("navigation", { name: "设置" });
+    const navigationList = navigation.querySelector<HTMLElement>("[data-settings-nav-scroll-container]")!;
+    const labels = within(navigationList).getAllByRole("button").map(button => button.textContent);
     expect(labels.slice(0, 3)).toEqual(["常规", "外观", "通知"]);
     expect(labels).toContain("导入");
     expect(labels).toEqual(expect.arrayContaining(["已归档的聊天", "迷你界面和智能伙伴", "键盘快捷键", "Worktrees"]));
@@ -1221,7 +1223,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     useAppStore.setState({ draft: "Keep this unsent settings draft" });
     render(<SettingsCenter />);
     const search = screen.getByRole("searchbox", { name: "搜索设置" });
-    const navigation = screen.getByRole("navigation", { name: "设置分类" });
+    const navigation = screen.getByRole("navigation", { name: "设置" });
     fireEvent.change(search, { target: { value: "外观" } });
     const page = within(navigation).getByRole("button", { name: "外观", exact: true });
     expect(page.querySelector(".settings-center-tab-icon")).toBeTruthy();
@@ -1229,7 +1231,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(document.querySelectorAll("button[data-settings-panel]")).toHaveLength(0);
     fireEvent.change(search, { target: { value: "字号" } });
     const destination = within(navigation).getByRole("button", { name: "界面字号，外观", exact: true });
-    expect(within(navigation).getAllByRole("button")).toHaveLength(2);
+    expect(within(navigation.querySelector<HTMLElement>("[data-settings-nav-scroll-container]")!).getAllByRole("button")).toHaveLength(2);
     expect(destination.querySelector(".settings-search-result-panel")?.textContent).toBe("外观");
     expect(within(navigation).queryByText("调整 MiniCode 的基础字号")).toBeNull();
     fireEvent.click(destination);
@@ -1469,7 +1471,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
   it("uses the installed MCP Settings title in search while keeping installed capabilities under plugins", () => {
     useAppStore.setState({ mcpServers: [{ name: "node_repl", status: "connected", tools: 7 }, { name: "browser", status: "connected", tools: 3 }] });
     render(<SettingsCenter />);
-    const navigation = screen.getByRole("navigation", { name: "设置分类" });
+    const navigation = screen.getByRole("navigation", { name: "设置" });
     const settingsSearch = screen.getByRole("searchbox", { name: "搜索设置" });
     fireEvent.change(settingsSearch, { target: { value: "MCP 服务器" } });
     expect(within(navigation).getByRole("button", { name: "MCP 服务器，插件" })).toBeTruthy();
@@ -1816,7 +1818,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(fetchLLMSettingsMock).not.toHaveBeenCalled();
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/api/settings/feature-flags"))).toBe(false);
     expect(screen.queryByRole("button", { name: "编辑 DeepSeek" })).toBeNull();
-    expect(within(screen.getByRole("navigation", { name: "设置分类" })).queryByRole("button", { name: "模型与账号" })).toBeNull();
+    expect(within(screen.getByRole("navigation", { name: "设置" })).queryByRole("button", { name: "模型与账号" })).toBeNull();
     expect(screen.queryByText("响应式上下文压缩")).toBeNull();
     act(() => openSettings("provider"));
     fireEvent.click(await screen.findByRole("button", { name: "编辑 DeepSeek" }));
@@ -3171,7 +3173,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     const sharedCss = readFileSync(resolve(process.cwd(), "src.v2/styles/shared-controls.css"), "utf8");
 
     expect(css).toMatch(/\.settings-search input\s*\{[^}]*box-shadow:\s*none;[^}]*font-size:\s*var\(--text-sm\);[^}]*font-weight:\s*var\(--font-ui-weight\);[^}]*line-height:\s*20px;/s);
-    expect(css).toMatch(/\.settings-search-result\[data-highlighted\]\s*\{\s*background:\s*var\(--codex-background-secondary-soft-alpha\)\s*!important;/);
+    expect(css).toMatch(/\.settings-search-result\[data-highlighted\]\s*\{\s*background:\s*var\(--settings-nav-hover\)\s*!important;/);
     expect(sharedCss).toMatch(/\.settings-toggle > span\s*\{[^}]*width:\s*16px;[^}]*height:\s*16px;[^}]*border:\s*1px solid currentColor;[^}]*color:\s*white;[^}]*background:\s*currentColor;/s);
     expect(css).toMatch(/:root:has\(\.settings-workspace \.settings-select\[data-open="true"\]\)\s*\.mc-select-popover\[data-settings-select="true"\]\s*\{[^}]*color-mix\(in oklab,\s*var\(--menu-surface\) 90%,\s*transparent\)[^}]*backdrop-filter:\s*blur\(8px\);/s);
 
@@ -3263,19 +3265,20 @@ describe("SettingsCenter search IME Escape and narrow layout", () => {
     expect(css).toMatch(/@media\s*\(max-width:\s*760px\)[\s\S]*\.settings-center\s+\.settings-center-tabs\[data-search-active="true"\]\s+\.settings-search-result-detailed\s*\{[^}]*height:\s*auto;[^}]*min-height:\s*44px;/s);
 
     const view = render(<SettingsCenter />);
-    const nav = await within(view.container).findByRole("navigation", { name: "设置分类" });
-    expect(nav.getAttribute("data-search-active")).toBeNull();
+    const nav = await within(view.container).findByRole("navigation", { name: "设置" });
+    const navigationList = nav.querySelector<HTMLElement>("[data-settings-nav-scroll-container]")!;
+    expect(navigationList.getAttribute("data-search-active")).toBeNull();
 
     const searchbox = within(view.container).getByRole("searchbox", { name: "搜索设置" }) as HTMLInputElement;
     fireEvent.change(searchbox, { target: { value: "模型" } });
-    expect(nav.getAttribute("data-search-active")).toBe("true");
+    expect(navigationList.getAttribute("data-search-active")).toBe("true");
     const detailedResults = nav.querySelectorAll(".settings-search-result-detailed");
     expect(detailedResults.length).toBeGreaterThan(1);
     expect(detailedResults[0].querySelector(".settings-center-tab-label")?.textContent).toBeTruthy();
     expect(detailedResults[0].querySelector(".settings-search-result-panel")?.textContent).toBeTruthy();
 
     fireEvent.change(searchbox, { target: { value: "" } });
-    expect(nav.getAttribute("data-search-active")).toBeNull();
+    expect(navigationList.getAttribute("data-search-active")).toBeNull();
   });
 
   it("applies integrationSearch when openSettings navigates to plugins and clears pending search afterward", async () => {
@@ -3369,7 +3372,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
 
   it("matches Codex App and Data & Privacy sidebar groups and standalone Notifications page with history", async () => {
     render(<><SettingsPageHistoryBridge /><SettingsCenter /></>);
-    const nav = screen.getByRole("navigation", { name: "设置分类" });
+    const nav = screen.getByRole("navigation", { name: "设置" });
     const groupNodes = Array.from(nav.querySelectorAll(".settings-nav-group"));
     expect(groupNodes.map((node) => node.querySelector(".settings-nav-group-label")?.textContent)).toEqual([
       "应用", "数据与隐私", "集成", "编码",
@@ -3437,7 +3440,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
 
   it("uses the installed English navigation titles for configuration, code review, and environments", () => {
     render(<LanguageProvider locale="en-US"><SettingsCenter /></LanguageProvider>);
-    const navigation = screen.getByRole("navigation", { name: "Settings categories" });
+    const navigation = screen.getByRole("navigation", { name: "Settings" });
     expect(within(navigation).getByRole("button", { name: "Configuration", exact: true })).toBeTruthy();
     expect(within(navigation).getByRole("button", { name: "Code Review", exact: true })).toBeTruthy();
     expect(within(navigation).getByRole("button", { name: "Environments", exact: true })).toBeTruthy();
@@ -3619,7 +3622,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
   it("finds all 8 parity search queries (plus web search and code navigation) and hides gated options", async () => {
     const view = render(<SettingsCenter />);
     const search = screen.getByRole("searchbox", { name: "搜索设置" });
-    const nav = screen.getByRole("navigation", { name: "设置分类" });
+    const nav = screen.getByRole("navigation", { name: "设置" });
 
     // Query -> expected [buttonName, expectedTab, expectedFocusSelectorOrLabel]
     const queries = [

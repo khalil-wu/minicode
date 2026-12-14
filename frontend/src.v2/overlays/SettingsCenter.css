@@ -17,12 +17,10 @@
  *    因此同优先级非 !important 的声明本文件生效；ui-polish 的 !important 仍压过
  *    本文件。凡 polish 已用 !important 接管的属性，这里一律不再重复：
  *      · 页面 / 侧栏 / 头部底色，卡片与行的圆角 / 描边 / 底色 / 阴影 / hover
- *      · 导航项高度 / 圆角 / 字号 / 选中态底色
  *      · settings-center-main 内 input/select/textarea 的高度 / 圆角 / 描边 / 字号
  *      · 通用次级文字与状态信息字号（state-pill / code / kbd…）
- *  - 图标尺寸与导航项 hover 由 styles/components.css 拥有。
+ *  - 设置导航单独处理分页选中与结果高亮，覆盖共享按钮的 hover 和 aria-current 样式。
  *  - 本文件拥有设置页布局、标题、间距和功能区块；公共壳对应原生 slate 分支。
- *  - 无 !important；无 hex 字面量（主题预览的固定色板除外，见该节说明）。
  *
  * 尺寸以桌面端 settings 消费者为准；字号继续乘用户 text scale。
  */
@@ -53,16 +51,12 @@
 .settings-tab-pane { display: grid; gap: 40px; min-width: 0; }
 .settings-search-results { display: flex; flex-direction: column; gap: 1px; width: 100%; min-width: 0; flex: 0 0 auto; }
 .settings-center .settings-search-result { width: 100%; flex: 0 0 auto; justify-content: flex-start; }
-.settings-center .settings-search-result[aria-current="page"] { background: transparent !important; }
-.settings-center .settings-search-result:hover,
-.settings-center .settings-search-result:focus-visible,
-.settings-center .settings-search-result[data-highlighted] { background: var(--codex-background-secondary-soft-alpha) !important; }
 :root #root .settings-center-tab.settings-search-result-detailed { height: auto !important; padding-block: 5px !important; }
 .settings-search-result-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; }
 .settings-search-result-detailed .settings-search-result-copy { gap: 2px; padding-bottom: 2px; }
 .settings-search-result-detailed .settings-center-tab-label { line-height: 24px; }
 .settings-search-result-detailed .settings-center-tab-icon { height: 24px; align-self: flex-start; }
-.settings-search-result-panel { overflow: hidden; color: var(--text-muted); font-size: var(--text-xs); line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
+.settings-search-result-panel { overflow: hidden; color: var(--settings-nav-tertiary); font-size: var(--text-xs); line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
 .settings-search-highlight { outline: 2px solid color-mix(in oklch, var(--accent-primary) 55%, transparent); outline-offset: 5px; border-radius: var(--radius-sm); }
 .scheduler-task-title { border: 0; padding: 0; background: transparent; color: var(--text-primary); font-weight: var(--fw-medium); font-size: var(--mc-font-body); text-align: left; }
 .scheduler-task-title:hover { color: var(--accent-primary); }
@@ -89,7 +83,19 @@
   -webkit-app-region: no-drag;
 }
 .settings-workspace-sidebar[hidden] { display: none; }
-.settings-workspace-sidebar-content { display: flex; flex-direction: column; min-width: 0; height: 100%; min-height: 0; padding: 0 8px 8px; overflow: hidden; box-sizing: border-box; }
+/* E0CP.e6 → jc85 and sGhZ in NOTICE.source-settings-search. */
+.settings-workspace-sidebar-content {
+  --settings-nav-hover: var(--app-color-background-button-secondary-hover, light-dark(color-mix(in oklab, var(--text-primary) 5%, transparent), color-mix(in oklab, white 8%, transparent)));
+  --settings-nav-tertiary: var(--app-color-text-foreground-tertiary, light-dark(color-mix(in oklab, var(--text-primary) 50%, transparent), color-mix(in oklab, white 50%, transparent)));
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  box-sizing: border-box;
+  user-select: none;
+}
 html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace-sidebar::before {
   content: "";
   position: absolute;
@@ -101,7 +107,10 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace-sid
   padding-top: var(--header-height);
 }
 
-.settings-navigation-heading { display: flex; flex: 0 0 34px; align-items: center; gap: 8px; min-height: 34px; margin: 0 0 4px 8px; }
+.settings-navigation-header { display: flex; flex-direction: column; flex-shrink: 0; padding-inline: 8px; }
+.settings-navigation-heading { display: flex; height: 32px; align-items: center; margin-inline-start: 8px; }
+.settings-workspace .settings-navigation-header > .settings-search { margin-bottom: 0; }
+.settings-navigation-header > .settings-search input::placeholder { color: var(--settings-nav-tertiary); }
 .settings-integration-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 40px; }
 .settings-integration-tabs { position: relative; display: inline-flex; flex: 0 1 auto; min-width: 0; max-width: 100%; align-items: center; gap: 2px; margin: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .settings-integration-tabs::-webkit-scrollbar { display: none; }
@@ -117,7 +126,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace-sid
 .settings-integration-search-clear:hover { color: var(--text-primary); }
 .settings-mcp-search { display: flex; align-items: center; gap: 8px; padding: 7px 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-full); color: var(--text-muted); }
 .settings-mcp-search input { width: min(220px, 18vw); min-width: 100px; padding: 0; border: 0; background: transparent; color: var(--text-primary); font: inherit; outline: none; }
-.settings-navigation-heading > h2 { margin: 0; color: var(--text-primary); font-family: var(--font-brand); font-size: var(--text-heading-sm); font-weight: var(--fw-semibold); line-height: 24px; font-synthesis-weight: auto; }
+.settings-navigation-heading > h1 { min-width: 0; flex: 1; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-primary); font-family: var(--font-brand); font-size: var(--text-heading-sm); font-weight: var(--fw-semibold); line-height: 24px; font-synthesis-weight: auto; }
 
 .settings-center-main {
   grid-column: 2;
@@ -197,28 +206,33 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-center-main {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 13px;
-  padding: 2px 0 8px;
+  gap: 16px;
+  padding: 4px 8px 8px;
   overflow-y: auto;
 }
 
 .settings-nav-group {
-  display: grid;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.settings-nav-group-items {
+  display: flex;
+  flex-direction: column;
   gap: 1px;
 }
 
 .settings-nav-group-label {
   display: flex;
   align-items: center;
-  min-height: 20px;
-  height: 20px;
-  margin-bottom: 2px;
-  padding: 0 10px;
-  color: var(--text-muted);
-  font-size: calc(12px * var(--app-text-scale));
+  min-height: 30px;
+  padding-inline: 8px 6px;
+  color: var(--settings-nav-tertiary);
+  font-size: var(--text-base);
   font-weight: var(--fw-medium);
-  line-height: 18px;
-  letter-spacing: 0;
+  line-height: 1.5;
 }
 
 /* Native IpGD → sGhZ.jl: sidebar-navigation uses a 30px row and text-base; descriptions expand the row. */
@@ -233,27 +247,28 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-center-main {
   padding: 5px 8px !important;
   border: 0;
   border-radius: 10px !important;
-  background: transparent;
+  corner-shape: var(--codex-corner-shape, round);
+  background: transparent !important;
+  transition: none !important;
   color: var(--text-primary);
   cursor: pointer;
   font: inherit;
   font-size: var(--text-base) !important;
-  font-weight: var(--fw-regular);
+  font-weight: var(--font-ui-weight);
   line-height: 1.5 !important;
-  text-align: left;
+  text-align: start;
 }
 
-:root #root .settings-center-tab:hover:not([aria-current="page"]) {
-  background: light-dark(rgba(26, 28, 31, 0.04), rgba(255, 255, 255, 0.055)) !important;
+:root #root .settings-center-tab[data-settings-panel] {
+  font-weight: 400;
 }
 
-:root #root .settings-center-tab[aria-current="page"] {
-  background: light-dark(rgba(26, 28, 31, 0.055), rgba(255, 255, 255, 0.08)) !important;
-  color: var(--text-primary);
-  font-weight: var(--fw-regular);
+/* E0CP.tt passes aria-current for the destination, isActive for the keyboard row. */
+:root #root .settings-center-tab:hover,
+:root #root .settings-center-tab[data-settings-panel][aria-current="page"],
+:root #root .settings-search-result[data-highlighted] {
+  background: var(--settings-nav-hover) !important;
 }
-
-.settings-center-tab.settings-search-result { font-weight: var(--font-ui-weight); }
 
 /* Installed sGhZ.jl: outline-ring, outline-2, outline-offset-[-2px].
    Match the source row after the global button rule; see NOTICE.source-settings-search. */
@@ -2145,7 +2160,8 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
     flex: 0 0 auto;
   }
 
-  .settings-nav-group {
+  .settings-nav-group,
+  .settings-nav-group-items {
     display: contents;
   }
 
@@ -2513,7 +2529,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
 }
 
 .settings-global-host-selector {
-  padding: 0 0 8px;
+  padding: 10px 0 8px;
 }
 
 .settings-global-host-select {
