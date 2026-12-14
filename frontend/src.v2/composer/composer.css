@@ -1367,19 +1367,6 @@
 .composer-model-trigger-effort { flex-shrink: 0; white-space: nowrap; color: var(--text-muted); }
 .composer-model-trigger-effort[data-effort="ultra"] { color: var(--codex-chart-purple); }
 
-.composer-model-select > svg,
-.composer-model-select > .composer-model-chevron {
-  flex-shrink: 0;
-  color: var(--text-muted);
-}
-.composer-model-chevron {
-  display: none;
-}
-.composer-model-select:not([data-reasoning-supported="true"]) > .composer-model-chevron {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
 .composer-model-controls .mc-dropdown-menu.composer-picker-menu.composer-model-menu {
   position: absolute;
   inset: auto 0 calc(100% + var(--composer-menu-side-offset)) auto;
