@@ -39,6 +39,8 @@ _MAX_EVENT_JSON_STRING_CHARS = 262_144
 _MAX_SAFE_INTEGER = 9_007_199_254_740_991
 _USER_MESSAGE_QUEUE_STATUSES = frozenset({"queued", "dequeued", "cancelled"})
 _USER_MESSAGE_TURN_MODES = frozenset({"follow_up", "steer"})
+# Codex protocol/src/models.rs::MessagePhase. An omitted phase stays unknown.
+MESSAGE_PHASES = frozenset({"commentary", "partial_answer", "final_answer"})
 _AGENT_MESSAGE_COMPLETION_STATUSES = frozenset(
     {"completed", "partial", "cancelled", "failed"}
 )
@@ -456,6 +458,7 @@ class AgentEvent:
         *,
         item_id: str = "agent-message",
         source: str = "",
+        phase: str = "",
     ) -> AgentEvent:
         clean_item_id = _required_event_text(
             item_id,
@@ -474,6 +477,8 @@ class AgentEvent:
         clean_source = _optional_event_text(source, field_name="source", maximum=256)
         if clean_source:
             data["item"]["source"] = clean_source
+        if phase in MESSAGE_PHASES:
+            data["item"]["phase"] = phase
         return cls(
             type="item.started",
             data=data,
@@ -532,6 +537,7 @@ class AgentEvent:
         *,
         item_id: str = "agent-message",
         source: str = "model_final",
+        phase: str = "",
         status: str = "completed",
         finish_reason: str = "",
         provider_raw: dict[str, Any] | None = None,
@@ -585,6 +591,8 @@ class AgentEvent:
             "source": clean_source,
             "status": clean_status,
         }
+        if phase in MESSAGE_PHASES:
+            item["phase"] = phase
         data: dict[str, Any] = {"item": item}
         if tool_calls:
             # Keep provider-native tool blocks out of the visible MiniCode

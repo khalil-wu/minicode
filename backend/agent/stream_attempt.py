@@ -29,6 +29,7 @@ class ProviderTextItem:
     """The character storage of one assistant item, shared by its phase views."""
 
     chunks: list[str] = field(default_factory=list)
+    phase: str = ""
 
     def text(self) -> str:
         return "".join(self.chunks)
@@ -60,6 +61,7 @@ class StreamTextState:
     """
 
     iteration_id: str = ""
+    project_commentary_as_message: bool = False
     saw_final_answer_phase: bool = False
     agent_message_started: bool = False
     agent_message_sequence: int = 0
@@ -282,7 +284,12 @@ class StreamTextState:
         return AgentEvent.agent_message_started(
             item_id=self.active_agent_message_id,
             source=source,
+            phase=self._active_item.phase,
         )
+
+    def update_active_message_phase(self, item_id: str, phase: str) -> None:
+        if self._active_item is not None and (not item_id or item_id == self.active_agent_message_id):
+            self._active_item.phase = phase
 
     def project_agent_message_delta(
         self,
@@ -372,6 +379,7 @@ class StreamTextState:
         if not self.agent_message_started or not self.active_agent_message_id:
             return None
         item_id = self.active_agent_message_id
+        phase = self._active_item.phase if self._active_item is not None else ""
         self._completed_messages[item_id] = text
         self.agent_message_started = False
         self.active_agent_message_id = ""
@@ -382,6 +390,7 @@ class StreamTextState:
             text,
             item_id=item_id,
             source=source,
+            phase=phase,
             status=status,
             finish_reason=finish_reason,
             provider_raw=provider_raw,

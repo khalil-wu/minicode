@@ -1,0 +1,536 @@
+"""Codex 37103d7f core/src/event_mapping.rs and v2/item.rs preserve assistant message phases."""
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+import json
+import os
+from pathlib import Path
+
+import pytest
+from websockets.asyncio.client import connect
+from websockets.asyncio.server import serve
+
+from backend.app_server.__main__ import WebsocketAuthPolicy, build_ws_process_request, build_ws_process_response
+from backend.app_server.protocol import JsonRpcSession, WebSocketServerTransport
+from backend.app_server.service import AppServerService
+from backend.conversations.repository import ConversationRepository
+from backend.tests.guardian_http_fixture import http_endpoint, send_sse
+from backend.tests.test_app_server_prompt_and_shell_lifecycle import _isolate_settings_env
+
+
+def _compaction_response():
+    item = {"type": "compaction", "id": "fixture_compaction", "encrypted_content": "fixture-window"}
+    response = {"id": "compact_fixture", "status": "completed", "output": [item],
+                "usage": {"input_tokens": 41, "output_tokens": 7}}
+    events = [
+        {"type": "response.created", "response": {"id": response["id"], "status": "in_progress", "output": []}},
+        {"type": "response.output_item.done", "output_index": 0, "item": item},
+        {"type": "response.completed", "response": response},
+    ]
+    return [{**event, "sequence_number": index} for index, event in enumerate(events)]
+
+
+def _responses(messages):
+    response = {"id": "resp_fixture", "model": "gpt-5.4", "status": "in_progress", "output": []}
+    events = [{"type": "response.created", "response": response}]
+    output = []
+    for index, (item_id, phase, text) in enumerate(messages):
+        item = {"type": "message", "role": "assistant", "id": item_id, "status": "in_progress", "content": []}
+        if phase:
+            item["phase"] = phase
+        events.append({"type": "response.output_item.added", "output_index": index, "item": item})
+        for delta in ((text[:5], text[5:]) if text else ()):
+            events.append({"type": "response.output_text.delta", "output_index": index,
+                           "item_id": item_id, "content_index": 0, "delta": delta})
+        output.append({**item, "status": "completed", "content": [{"type": "output_text", "text": text}]})
+        events.append({"type": "response.output_item.done", "output_index": index, "item": output[-1]})
+    events.append({"type": "response.completed", "response": {**response, "status": "completed", "output": output}})
+    return [{**event, "sequence_number": index} for index, event in enumerate(events)]
+
+
+@asynccontextmanager
+async def _desktop_socket(workspace, store):
+    service = AppServerService(repository=ConversationRepository(store), default_workspace=workspace)
+
+    async def handle(connection):
+        session = JsonRpcSession(WebSocketServerTransport(connection), on_disconnect=lambda: service.unbind(session))
+        service.bind(session)
+        await session.serve_forever()
+
+    try:
+        async with serve(handle, "127.0.0.1", 0,
+                         process_request=build_ws_process_request(service, WebsocketAuthPolicy()),
+                         process_response=build_ws_process_response()) as server:
+            async with connect(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}", proxy=None) as socket:
+                events = []
+
+                async def receive():
+                    message = json.loads(await asyncio.wait_for(socket.recv(), 15))
+                    events.append(message)
+                    return message
+
+                async def rpc(method, **params):
+                    request_id = len(events) + 1
+                    await socket.send(json.dumps({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}))
+                    while (reply := await receive()).get("id") != request_id:
+                        pass
+                    assert "error" not in reply, reply.get("error")
+                    return reply["result"]
+
+                await rpc("initialize", clientInfo={"name": "fixture", "version": "1"}, capabilities={"experimentalApi": True})
+                await socket.send(json.dumps({"jsonrpc": "2.0", "method": "initialized", "params": {}}))
+                yield rpc, receive, events
+    finally:
+        await service.shutdown()
+
+
+def _messages(items):
+    return [(item["id"], item.get("phase"), item["text"]) for item in items if item["type"] == "agentMessage"]
+
+
+def _write_phase_settings(settings, workspace, endpoint):
+    settings.write_text(json.dumps({
+        "projects": {str(workspace): {"trust_level": "trusted"}}, "features": {"hooks": False, "memories": False},
+        "agent": {"code_mode_only": False, "max_iterations": 3, "live_text_streaming": True},
+        "model": "gpt-5.4", "model_provider": "phase_fixture",
+        "model_providers": {"phase_fixture": {"name": "Phase fixture", "base_url": endpoint.url + "/v1",
+            "wire_api": "responses", "requires_openai_auth": False, "supports_websockets": False}},
+    }))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("progress_phase,answer_phase", [
+    ("commentary", "final_answer"),
+    ("partial_answer", "final_answer"),
+    ("commentary", None),
+])
+async def test_responses_message_phase_through_socket_and_cold_history(tmp_path, monkeypatch, progress_phase, answer_phase):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = tmp_path / "repository"
+    messages = [("msg_progress", progress_phase, "Inspecting fixture."), ("msg_final", answer_phase, "Fixture checked.")]
+
+    async def respond(request, reader, writer):
+        assert (request.method, request.path) == ("POST", "/v1/responses")
+        await send_sse(writer, _responses(messages))
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            result = await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture", approvalPolicy="never")
+            tid = result["thread"]["id"]
+            started = await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Check fixture."}])
+            turn_id = started["turn"]["id"]
+            async with asyncio.timeout(20):
+                while not any(e.get("method") == "turn/completed" for e in events):
+                    await receive()
+            turn = next(e["params"]["turn"] for e in events if e.get("method") == "turn/completed")
+            assert turn["id"] == turn_id and turn["status"] == "completed", turn
+            live = {method: _messages(e["params"]["item"] for e in events if e.get("method") == method)
+                    for method in ("item/started", "item/completed")}
+            deltas = [(e["params"]["itemId"], e["params"]["delta"]) for e in events
+                      if e.get("method") == "item/agentMessage/delta"]
+            warm = await rpc("thread/read", threadId=tid, includeTurns=True)
+            exact = await rpc("thread/items/read", threadId=tid, turnId=turn_id,
+                              itemIds=["msg_progress", "msg_final"])
+        async with _desktop_socket(workspace, store) as (rpc, _, _):
+            resumed = await rpc("thread/resume", threadId=tid)
+            items = await rpc("thread/items/list", threadId=tid)
+            cold_exact = await rpc("thread/items/read", threadId=tid, turnId=turn_id,
+                                   itemIds=["msg_progress", "msg_final"])
+        assert len(endpoint.requests) == 1
+        assert endpoint.requests[0].body["model"] == "gpt-5.4"
+        history = {"turn/completed": _messages(turn["items"]),
+                   "thread/read": _messages(warm["thread"]["turns"][0]["items"]),
+                   "thread/resume": _messages(resumed["thread"]["turns"][0]["items"]),
+                   "thread/items/list": _messages(row["item"] for row in items["data"]),
+                   "thread/items/read": _messages(row["item"] for row in exact["data"]),
+                   "cold thread/items/read": _messages(row["item"] for row in cold_exact["data"])}
+        print(json.dumps({"thread": tid, "turn": turn_id, "provider": endpoint.url, "live": live, "deltas": deltas,
+                          "history": history, "stored": ConversationRepository(store).get_conversation(tid).transcript[-1]}))
+        assert live["item/started"] == [(item_id, phase, "") for item_id, phase, _ in messages]
+        assert live["item/completed"] == messages
+        for item_id, _, text in messages:
+            assert "".join(delta for owner, delta in deltas if owner == item_id) == text
+        for method, actual in history.items():
+            assert actual == messages, method
+        assert ConversationRepository(store).get_conversation(tid).transcript[-1]["content"] == messages[-1][2]
+
+
+@pytest.mark.asyncio
+async def test_message_phase_compaction_cold_resume_and_followup_request(tmp_path, monkeypatch):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = tmp_path / "repository"
+    first_messages = [("compact_progress", "commentary", "Before compaction."),
+                      ("compact_final", "final_answer", "Answer before compaction.")]
+    followup_messages = [("compact_followup", "final_answer", "Answer after compaction.")]
+
+    async def respond(request, reader, writer):
+        assert (request.method, request.path) == ("POST", "/v1/responses")
+        body = request.body or {}
+        if any(isinstance(item, dict) and item.get("type") == "compaction_trigger"
+               for item in body.get("input", [])):
+            await send_sse(writer, _compaction_response())
+            return
+        if "fixture-window" in json.dumps(body.get("input", []), ensure_ascii=False):
+            await send_sse(writer, _responses(followup_messages))
+            return
+        await send_sse(writer, _responses(first_messages))
+
+    from backend.agent.execution_journal import execution_journal_owner
+    from backend.agent.runtime import AgentRuntime
+
+    runtime = AgentRuntime(metrics_file=tmp_path / "runtime" / "metrics.jsonl", enable_lease_heartbeat=False)
+    monkeypatch.setattr("backend.agent.runtime.default_runtime", lambda: runtime)
+    try:
+        async with http_endpoint(respond) as endpoint:
+            settings.write_text(json.dumps({
+                "projects": {str(workspace): {"trust_level": "trusted"}},
+                "features": {"hooks": False, "memories": False},
+                "agent": {"code_mode_only": False, "max_iterations": 3, "live_text_streaming": True},
+                "model": "gpt-5.4", "model_provider": "phase_fixture",
+                "model_providers": {"phase_fixture": {
+                    "name": "Phase fixture", "base_url": endpoint.url + "/v1",
+                    "wire_api": "responses", "requires_openai_auth": False, "supports_websockets": False,
+                    "capabilities": {"remote_compaction": "v2"},
+                }},
+            }))
+            async with _desktop_socket(workspace, store) as (rpc, receive, events):
+                started = await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture",
+                                    approvalPolicy="never")
+                tid = started["thread"]["id"]
+                first = await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Compact this fixture."}])
+                first_turn_id = first["turn"]["id"]
+                async with asyncio.timeout(20):
+                    while not any(e.get("method") == "turn/completed" and
+                                   e.get("params", {}).get("turn", {}).get("id") == first_turn_id
+                                   for e in events):
+                        await receive()
+                before_compact = await rpc("thread/read", threadId=tid, includeTurns=True)
+                exact_before_compact = await rpc("thread/items/read", threadId=tid, turnId=first_turn_id,
+                                                 itemIds=["compact_progress", "compact_final"])
+                compacted = await rpc("thread/compact/start", threadId=tid, cwd=str(workspace))
+                compact_events = [
+                    {
+                        "method": event.get("method"),
+                        "type": event.get("params", {}).get("item", {}).get("type"),
+                        "itemId": event.get("params", {}).get("item", {}).get("id"),
+                        "turnId": event.get("params", {}).get("turn", {}).get("id")
+                        or event.get("params", {}).get("turnId"),
+                        "status": event.get("params", {}).get("turn", {}).get("status"),
+                    }
+                    for event in events
+                    if event.get("method") in {"item/started", "item/completed", "thread/compacted", "turn/completed"}
+                    and (str(event.get("params", {}).get("turn", {}).get("id") or "").startswith("compact_")
+                         or str(event.get("params", {}).get("turnId") or "").startswith("compact_"))
+                ]
+                after_compact = await rpc("thread/read", threadId=tid, includeTurns=True)
+
+            async with _desktop_socket(workspace, store) as (rpc, receive, events):
+                resumed = await rpc("thread/resume", threadId=tid)
+                cold_items = await rpc("thread/items/list", threadId=tid)
+                cold_exact = await rpc("thread/items/read", threadId=tid, turnId=first_turn_id,
+                                       itemIds=["compact_progress", "compact_final"])
+                followup = await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Continue after compaction."}])
+                followup_turn_id = followup["turn"]["id"]
+                async with asyncio.timeout(20):
+                    while not any(e.get("method") == "turn/completed" and
+                                   e.get("params", {}).get("turn", {}).get("id") == followup_turn_id
+                                   for e in events):
+                        await receive()
+                followup_read = await rpc("thread/read", threadId=tid, includeTurns=True)
+
+        def history_messages(payload):
+            return _messages(item for turn in payload["thread"]["turns"] for item in turn["items"])
+
+        journal_owner = execution_journal_owner(
+            "conversation", ConversationRepository(store).store_instance_id(), tid,
+        )
+        journal = runtime.execution_journal(journal_owner)
+        journal_rows = [json.loads(line) for line in journal.path.read_text().splitlines() if line]
+        journal_messages = [
+            {
+                "itemId": row["payload"].get("item_id"),
+                "source": row["payload"].get("source"),
+                "phase": row["payload"].get("phase"),
+                "status": row["payload"].get("status"),
+                "content": row["payload"].get("content"),
+            }
+            for row in journal_rows
+            if row.get("event_type") == "progress" and row.get("payload", {}).get("kind") == "assistant_message"
+            and row["payload"].get("item_id") in {"compact_progress", "compact_final"}
+        ]
+        request_summaries = []
+        for request in endpoint.requests:
+            input_items = request.body.get("input", []) if isinstance(request.body, dict) else []
+            request_summaries.append({
+                "index": request.index,
+                "path": request.path,
+                "hasCompactionTrigger": any(isinstance(item, dict) and item.get("type") == "compaction_trigger"
+                                             for item in input_items),
+                "inputTypes": [item.get("type") for item in input_items if isinstance(item, dict)],
+                "assistantItems": [
+                    {"id": item.get("id"), "phase": item.get("phase"),
+                     "contentTypes": [part.get("type") for part in item.get("content", []) if isinstance(part, dict)]}
+                    for item in input_items
+                    if isinstance(item, dict) and item.get("type") == "message" and item.get("role") == "assistant"
+                ],
+                "containsBeforeAnswer": "Answer before compaction." in json.dumps(input_items, ensure_ascii=False),
+                "containsCompactionWindow": "fixture-window" in json.dumps(input_items, ensure_ascii=False),
+            })
+        receipt = {
+            "threadId": tid,
+            "firstTurnId": first_turn_id,
+            "compaction": compacted,
+            "compactionEvents": compact_events,
+            "providerRequests": request_summaries,
+            "beforeCompact": history_messages(before_compact),
+            "afterCompact": history_messages(after_compact),
+            "coldResume": history_messages(resumed),
+            "coldItems": _messages(row["item"] for row in cold_items["data"]),
+            "itemsReadBeforeCompact": _messages(row["item"] for row in exact_before_compact["data"]),
+            "coldItemsRead": _messages(row["item"] for row in cold_exact["data"]),
+            "followup": history_messages(followup_read),
+            "journalMessages": journal_messages,
+        }
+        receipt_path = os.environ.get("MINICODE_HARNESS_RECEIPT")
+        if receipt_path:
+            path = Path(receipt_path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n")
+        print(json.dumps(receipt, ensure_ascii=False))
+
+        assert len(endpoint.requests) == 3, request_summaries
+        assert request_summaries[0]["hasCompactionTrigger"] is False
+        assert request_summaries[1]["hasCompactionTrigger"] is True
+        assert request_summaries[1]["assistantItems"] == [
+            {"id": item_id, "phase": phase, "contentTypes": ["output_text"]}
+            for item_id, phase, _ in first_messages
+        ]
+        assert request_summaries[1]["containsBeforeAnswer"] is True
+        assert request_summaries[2]["hasCompactionTrigger"] is False
+        assert request_summaries[2]["containsCompactionWindow"] is True
+        assert request_summaries[2]["containsBeforeAnswer"] is False
+        assert request_summaries[2]["assistantItems"] == []
+        assert [event["method"] for event in compact_events] == [
+            "item/started", "item/completed", "thread/compacted", "turn/completed",
+        ]
+        assert any(event["method"] == "item/started" and event["type"] == "contextCompaction"
+                   for event in compact_events), compact_events
+        assert any(event["method"] == "item/completed" and event["type"] == "contextCompaction"
+                   for event in compact_events), compact_events
+        assert any(event["method"] == "thread/compacted" for event in compact_events), compact_events
+        assert any(event["method"] == "turn/completed" and event["status"] == "completed"
+                   for event in compact_events), compact_events
+        assert history_messages(before_compact) == first_messages
+        assert _messages(row["item"] for row in exact_before_compact["data"]) == first_messages
+        assert history_messages(after_compact) == first_messages
+        assert history_messages(resumed) == first_messages
+        assert history_messages(followup_read)[-1:] == followup_messages
+        assert _messages(row["item"] for row in cold_items["data"]) == first_messages
+        assert _messages(row["item"] for row in cold_exact["data"]) == first_messages
+        assert [message for message in journal_messages if message["status"] == "completed"] == [
+            {"itemId": "compact_progress", "source": "commentary", "phase": "commentary",
+             "status": "completed", "content": "Before compaction."},
+            {"itemId": "compact_final", "source": "model_final", "phase": "final_answer",
+             "status": "completed", "content": "Answer before compaction."},
+        ]
+    finally:
+        runtime.close(release_lease=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fallback", [False, True], ids=["intact-snapshot", "transcript-fallback"])
+async def test_completed_empty_provider_message_survives_live_and_cold_v2_history(tmp_path, monkeypatch, fallback):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = tmp_path / "repository"
+    messages = [
+        ("msg_empty_commentary", "commentary", ""),
+        ("msg_visible_final", "final_answer", "Visible answer."),
+    ]
+    recovered_input = []
+
+    async def respond(request, reader, writer):
+        assert (request.method, request.path) == ("POST", "/v1/responses")
+        if request.index == 1:
+            await send_sse(writer, _responses(messages))
+            return
+        assert request.index == 2, request.index
+        recovered_input.extend(request.body.get("input", []))
+        await send_sse(writer, _responses([("msg_followup", "final_answer", "Recovered answer.")]))
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            started = await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture",
+                                approvalPolicy="never")
+            thread_id = started["thread"]["id"]
+            turn = await rpc("turn/start", threadId=thread_id,
+                             input=[{"type": "text", "text": "Preserve the empty provider item."}])
+            turn_id = turn["turn"]["id"]
+            async with asyncio.timeout(20):
+                while not any(event.get("method") == "turn/completed"
+                              and event.get("params", {}).get("turn", {}).get("id") == turn_id
+                              for event in events):
+                    await receive()
+            live_items = [
+                (event["method"], event["params"].get("item", {}).get("id"),
+                 event["params"].get("item", {}).get("phase"))
+                for event in events
+                if event.get("method") in {"item/started", "item/completed"}
+                and event.get("params", {}).get("item", {}).get("type") == "agentMessage"
+            ]
+            warm = await rpc("thread/read", threadId=thread_id, includeTurns=True)
+        # Exercise the production transcript fallback used when a restored
+        # checkpoint has no usable history, without altering persisted transcript.
+        repository = ConversationRepository(store)
+        record = repository.get_conversation(thread_id)
+        assert record is not None
+        assert record.context_snapshot["history"]
+        if fallback:
+            repository.save_context_snapshot(thread_id, {**record.context_snapshot, "history": []})
+        restored_record = repository.get_conversation(thread_id)
+        assert restored_record is not None
+        fallback_snapshot_history_empty = restored_record.context_snapshot["history"] == []
+        assert fallback_snapshot_history_empty is fallback
+        async with _desktop_socket(workspace, store) as (rpc, _receive, _events):
+            resumed = await rpc("thread/resume", threadId=thread_id)
+            cold = await rpc("thread/read", threadId=thread_id, includeTurns=True)
+            listed = await rpc("thread/items/list", threadId=thread_id)
+            follow_up = await rpc(
+                "turn/start", threadId=thread_id,
+                input=[{"type": "text", "text": "Continue after cold history recovery."}],
+            )
+            follow_up_turn_id = follow_up["turn"]["id"]
+            async with asyncio.timeout(20):
+                while not any(
+                    event.get("method") == "turn/completed"
+                    and event.get("params", {}).get("turn", {}).get("id") == follow_up_turn_id
+                    for event in _events
+                ):
+                    await _receive()
+            follow_up_completed = next(
+                event["params"]["turn"]
+                for event in _events
+                if event.get("method") == "turn/completed"
+                and event.get("params", {}).get("turn", {}).get("id") == follow_up_turn_id
+            )
+
+    def history_messages(payload):
+        return _messages(item for item_turn in payload["thread"]["turns"] for item in item_turn["items"])
+
+    expected = messages
+    cold_listed = _messages(row["item"] for row in listed["data"])
+    stored = ConversationRepository(store).get_conversation(thread_id).transcript
+    replayed_assistant_items = [
+        item for item in recovered_input
+        if isinstance(item, dict) and item.get("type") == "message" and item.get("role") == "assistant"
+    ]
+    stored_blocks = [block for message in stored if message.get("role") == "assistant"
+                     for block in message.get("blocks", []) if block.get("type") == "text"]
+    receipt = {
+        "threadId": thread_id,
+        "turnId": turn_id,
+        "followUpTurnId": follow_up_turn_id,
+        "fallbackSnapshotHistoryEmpty": fallback_snapshot_history_empty,
+        "providerRequestCount": len(endpoint.requests),
+        "liveItems": live_items,
+        "warmHistory": history_messages(warm),
+        "resumedHistory": history_messages(resumed),
+        "coldHistory": history_messages(cold),
+        "coldItemsList": cold_listed,
+        "followUpStatus": follow_up_completed.get("status"),
+        "followUpProviderAssistantItems": replayed_assistant_items,
+        "storedBlocks": stored_blocks,
+    }
+    assert len(endpoint.requests) == 2
+    assert [(item["id"], item.get("phase")) for item in replayed_assistant_items] == [
+        (item_id, phase) for item_id, phase, _ in messages
+    ]
+    assert any(
+        item.get("type") == "message"
+        and item.get("role") == "assistant"
+        and item.get("id") == "msg_empty_commentary"
+        and item.get("phase") == "commentary"
+        and item.get("content") == ([] if fallback else [{"type": "output_text", "text": ""}])
+        for item in replayed_assistant_items
+    ), replayed_assistant_items
+    assert any(
+        item.get("type") == "message"
+        and any(part.get("text") == "Visible answer."
+                for part in item.get("content", []) if isinstance(part, dict))
+        and item.get("id") == "msg_visible_final"
+        and item.get("phase") == "final_answer"
+        for item in replayed_assistant_items
+    ), replayed_assistant_items
+    assert live_items == [
+        ("item/started", "msg_empty_commentary", "commentary"),
+        ("item/completed", "msg_empty_commentary", "commentary"),
+        ("item/started", "msg_visible_final", "final_answer"),
+        ("item/completed", "msg_visible_final", "final_answer"),
+    ]
+    assert history_messages(warm) == expected
+    assert history_messages(resumed) == expected
+    assert history_messages(cold) == expected
+    assert cold_listed == expected
+    assert follow_up_completed.get("status") == "completed", follow_up_completed
+    assert any(block.get("itemId") == "msg_empty_commentary" and block.get("content") == ""
+               for block in stored_blocks)
+    receipt_path = os.environ.get("MINICODE_EMPTY_HISTORY_RECEIPT")
+    if receipt_path:
+        path = Path(receipt_path)
+        if not fallback:
+            path = path.with_stem(path.stem + "-intact")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n")
+    print(json.dumps(receipt, ensure_ascii=False))
+
+
+@pytest.mark.asyncio
+async def test_empty_final_fails_without_losing_the_completed_provider_item(tmp_path, monkeypatch):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = tmp_path / "repository"
+    empty_final = [("empty-final", "final_answer", "")]
+    frames = _responses(empty_final)
+    frames[-1]["response"]["output"][0]["content"] = []
+
+    async def respond(request, _reader, writer):
+        assert (request.method, request.path) == ("POST", "/v1/responses")
+        assert request.index in (1, 2)
+        await send_sse(writer, frames if request.index == 1 else _responses([("next", "final_answer", "Next answer.")]))
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        for first in (True, False):
+            async with _desktop_socket(workspace, store) as (rpc, receive, events):
+                if first:
+                    thread = await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture", approvalPolicy="never")
+                    thread_id = thread["thread"]["id"]
+                else:
+                    resumed = await rpc("thread/resume", threadId=thread_id)
+                    assert _messages(resumed["thread"]["turns"][0]["items"]) == empty_final
+                result = await rpc("turn/start", threadId=thread_id, input=[{"type": "text", "text": "Continue."}])
+                turn_id = result["turn"]["id"]
+                async with asyncio.timeout(20):
+                    while not (completed := [event["params"]["turn"] for event in events
+                                             if event.get("method") == "turn/completed"
+                                             and event["params"]["turn"]["id"] == turn_id]):
+                        await receive()
+                assert completed[0]["status"] == ("failed" if first else "completed")
+                if first:
+                    assert _messages(completed[0]["items"]) == empty_final
+                    assert not any(event.get("method") == "item/agentMessage/delta" for event in events)
+                    assert ConversationRepository(store).get_conversation(thread_id).transcript[-1]["content"] == ""
+        assert len(endpoint.requests) == 2
+        assert [item for item in endpoint.requests[1].body["input"] if item.get("role") == "assistant"] == [
+            {"id": "empty-final", "type": "message", "role": "assistant", "phase": "final_answer",
+             "status": "completed", "content": []},
+        ]

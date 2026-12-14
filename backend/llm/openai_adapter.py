@@ -1533,7 +1533,7 @@ def _responses_provider_item_from_output(item: Any) -> dict[str, Any] | None:
 
     This preserves encrypted reasoning state for stateless / ZDR-compatible
     operation and native function_call ids for the immediate tool-result turn.
-    Message text is handled separately through normal assistant history.
+    Assistant messages are captured separately by the Responses history path.
     """
     item_type = str(_get_attr_or_item(item, "type", "") or "").strip()
     item_id = str(_get_attr_or_item(item, "id", "") or "").strip()
@@ -1601,10 +1601,31 @@ def _responses_provider_item_from_output(item: Any) -> dict[str, Any] | None:
     return None
 
 
-def _responses_provider_items_from_response(response: Any, *, include_messages: bool = False) -> list[dict[str, Any]]:
+def _responses_provider_items_from_response(
+    response: Any, *, include_messages: bool = False,
+    completed_messages: dict[str, tuple[int, dict[str, Any]]] | None = None,
+) -> list[dict[str, Any]]:
     output = _get_attr_or_item(response, "output", []) or []
     if not isinstance(output, list):
         return []
+    if completed_messages:
+        # Codex records OutputItemDone independently of response.completed.
+        # Some gateways omit already-closed messages from the terminal array.
+        # Reconcile only messages, leaving tool validation to the terminal frame.
+        output = list(output)
+        positions = {
+            _get_attr_or_item(item, "id", None): index
+            for index, item in enumerate(output)
+            if _get_attr_or_item(item, "type", "") == "message"
+        }
+        missing = []
+        for item_id, (index, message) in completed_messages.items():
+            if item_id in positions:
+                output[positions[item_id]] = message
+            else:
+                missing.append((index, message))
+        for index, message in sorted(missing, key=lambda entry: entry[0]):
+            output.insert(index, message)
     items: list[dict[str, Any]] = []
     for item in output:
         if include_messages and _get_attr_or_item(item, "type", "") == "message":
@@ -1711,6 +1732,8 @@ def _responses_message_phase_from_response(response: Any) -> str:
 
 def _responses_message_text_from_item(item: Any) -> str:
     content = _get_attr_or_item(item, "content", []) or []
+    if isinstance(content, str):
+        return content
     if not isinstance(content, list):
         return ""
     text_parts: list[str] = []
@@ -4392,6 +4415,7 @@ class OpenAIAdapter(LLMAdapter):
         }
         finish_reason = ""
         completed_response_provider_items: list[dict[str, Any]] = []
+        completed_messages: dict[str, tuple[int, dict[str, Any]]] = {}
         closed_response_items: list[dict[str, Any]] = []
         terminal_tool_calls: list[ToolCallEvent] = []
         completed_response_message_phase = ""
@@ -5687,12 +5711,16 @@ class OpenAIAdapter(LLMAdapter):
                             provider_activity=activity,
                         )
                     if item_type == "message":
-                        # Message history has its own serializer; opaque replay
-                        # items deliberately exclude assistant messages.
+                        # Publish the item boundary independently of response completion.
                         completed_message = _responses_provider_items_from_response(
                             {"output": [item]}, include_messages=True,
                         )[0]
                         msg_item_id = str(_get_attr_or_item(item, "id", "") or "").strip()
+                        if msg_item_id and completed_message.get("role") == "assistant":
+                            position = output_index_value if output_index_value is not None else (
+                                len(closed_response_items) + len(completed_messages)
+                            )
+                            completed_messages.setdefault(msg_item_id, (position, completed_message))
                         msg_phase = str(_get_attr_or_item(item, "phase", "") or "").strip()
                         msg_content = _get_attr_or_item(item, "content", []) or []
                         if isinstance(msg_content, list):
@@ -5767,6 +5795,7 @@ class OpenAIAdapter(LLMAdapter):
                             item_id=msg_item_id,
                             content_kind="text",
                             lifecycle="item_completed",
+                            raw={"provider": "openai_responses"},
                             provider_items=[completed_message],
                         )
                     if item_type in {"function_call", "custom_tool_call", "tool_search_call"}:
@@ -5974,9 +6003,20 @@ class OpenAIAdapter(LLMAdapter):
                     response_id = str(
                         _get_attr_or_item(response_obj, "id", "") or ""
                     ).strip()
-                    completed_response_provider_items = (
-                        _responses_provider_items_from_response(response_obj, include_messages=completed_response_end_turn is False)
+                    # end_turn controls further sampling. A scalar answer cannot
+                    # represent the ordered history of multiple or empty items.
+                    completed_response_provider_items = _responses_provider_items_from_response(
+                        response_obj, include_messages=True, completed_messages=completed_messages,
                     )
+                    if completed_response_end_turn is not False:
+                        completed_response_provider_items = [
+                            item for item in completed_response_provider_items
+                            if item.get("type") != "message" or (
+                                item.get("role") == "assistant"
+                                and item.get("status") in (None, "completed")
+                                and isinstance(item.get("content"), (str, list))
+                            )
+                        ]
                     terminal_tool_calls = _responses_tool_calls_from_provider_items(
                         completed_response_provider_items, custom_fields
                     )
@@ -6681,7 +6721,14 @@ class OpenAIAdapter(LLMAdapter):
                         if kind == "custom_tool_call":
                             custom_call_ids.add(item["call_id"])
                 assistant_text = _message_content_text(msg.content)
-                if assistant_text and not any(item.get("type") in {"message", "agent_message"} for item in provider_items):
+                provider_replaces_scalar = any(
+                    item.get("type") == "agent_message"
+                    or (item.get("type") == "message" and _responses_message_text_from_item(item))
+                    for item in provider_items
+                )
+                # An empty provider message does not replace scalar transcript
+                # text carried alongside it by cold-history reconstruction.
+                if assistant_text and not provider_replaces_scalar:
                     assistant_item: dict[str, Any] = {
                         "type": "message",
                         "role": "assistant",

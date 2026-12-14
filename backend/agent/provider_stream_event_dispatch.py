@@ -10,8 +10,7 @@ from typing import Any, Literal
 
 from backend.agent.loop_process_events import model_process_text_event
 from backend.agent.loop_runtime_helpers import epoch_ms
-from backend.agent.message import AgentEvent
-from backend.agent.run_events import public_provider_trace
+from backend.agent.message import MESSAGE_PHASES, AgentEvent
 from backend.agent.provider_event_projection import (
     ProviderProjectionResult,
     project_non_text_provider_event,
@@ -25,10 +24,38 @@ from backend.agent.provider_text_projection import (
     finish_provider_text_item,
     project_provider_text_chunk,
 )
+from backend.agent.run_events import public_provider_trace
+from backend.agent.stream_attempt import ProviderTextItem
 from backend.llm.base import StreamEventType
 
-
 logger = logging.getLogger(__name__)
+
+
+def _completed_empty_assistant_item(event: Any) -> dict[str, Any] | None:
+    """Return an empty completed Responses assistant message for v2 item projection."""
+    raw = getattr(event, "raw", None)
+    if not isinstance(raw, dict) or raw.get("provider") != "openai_responses":
+        return None
+    provider_items = getattr(event, "provider_items", None)
+    if not isinstance(provider_items, list):
+        return None
+    for item in provider_items:
+        if not isinstance(item, dict) or item.get("type") != "message" or item.get("role") != "assistant":
+            continue
+        content = item.get("content")
+        if isinstance(content, str):
+            has_text = bool(content)
+        elif isinstance(content, list):
+            has_text = any(
+                isinstance(part, dict)
+                and (part.get("text") or part.get("refusal"))
+                for part in content
+            )
+        else:
+            has_text = False
+        if not has_text:
+            return item
+    return None
 
 
 @dataclass(slots=True)
@@ -176,6 +203,58 @@ async def dispatch_provider_event(
             mark_completed = getattr(stream_text, "mark_provider_item_completed", None)
             if callable(mark_completed):
                 mark_completed(item_id=event.item_id)
+            if (
+                stream_text.project_commentary_as_message
+                and stream_text.active_agent_message_source == "commentary"
+                and (not event.item_id or event.item_id == stream_text.active_agent_message_id)
+            ):
+                completed = stream_text.complete_active_agent_message(
+                    stream_text.active_agent_message_text, source="commentary", status="completed",
+                )
+                if completed is not None:
+                    yield completed
+            empty_item = (
+                _completed_empty_assistant_item(event)
+                if stream_text.project_commentary_as_message else None
+            )
+            empty_item_id = str((empty_item or {}).get("id") or event.item_id or "").strip()
+            if empty_item is not None and empty_item_id and empty_item_id not in stream_text.emitted_agent_messages:
+                if stream_text.agent_message_started:
+                    active_source = stream_text.active_agent_message_source or "model_final"
+                    if active_source == "pending":
+                        active_source = "model_final"
+                    prior = stream_text.complete_active_agent_message(
+                        stream_text.active_agent_message_text, source=active_source, status="completed",
+                    )
+                    if prior is not None:
+                        yield prior
+                phase = str(empty_item.get("phase") or event.phase or "").strip().lower()
+                if phase not in MESSAGE_PHASES:
+                    phase = ""
+                source = {
+                    "commentary": "commentary",
+                    "partial_answer": "partial_answer",
+                    "final_answer": "model_final",
+                }.get(phase, "model_final")
+                if phase == "final_answer":
+                    stream_text.saw_final_answer_phase = True
+                if phase:
+                    stream_state.response_phase = phase
+                started = stream_text.start_agent_message(
+                    source=source,
+                    item_id=empty_item_id,
+                    text_item=ProviderTextItem(phase=phase),
+                )
+                if started is not None:
+                    yield started
+                completed = stream_text.complete_active_agent_message(
+                    "",
+                    source=source,
+                    status="completed",
+                    provider_raw={"message_phase": phase} if phase else None,
+                )
+                if completed is not None:
+                    yield completed
             if event.provider_items:
                 turn_kernel.observe_completed_assistant_item(event.provider_items[0])
         steer_result = None

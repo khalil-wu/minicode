@@ -20,6 +20,7 @@ from backend.agent.answer_recovery import (
 from backend.agent.final_answer_runtime import commit_accepted_final_answer
 from backend.agent.loop_process_events import model_process_text_event
 from backend.agent.message import AgentEvent
+from backend.agent.response_utils import append_assistant_history
 from backend.agent.terminal_projection import TurnTerminalProjection
 
 
@@ -110,6 +111,14 @@ async def orchestrate_final_answer(
         provider_raw_done=provider_raw_done,
         has_non_text_result=has_non_text_result,
     )
+    # Completed Responses items belong to history even if no answer was
+    # accepted. Keep the empty-reply failure and never synthesize reply text.
+    if (
+        empty_recovery.action == "terminate"
+        and provider_raw_done.get("provider") == "openai_responses"
+        and any(item.get("type") == "message" and item.get("role") == "assistant" for item in provider_items)
+    ):
+        append_assistant_history(context_builder, "", phase=provider_phase, provider_items=provider_items)
     for event in empty_recovery.events:
         yield event
     if empty_recovery.action in {"retry", "terminate"}:

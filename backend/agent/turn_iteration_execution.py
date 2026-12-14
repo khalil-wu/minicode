@@ -341,7 +341,10 @@ class TurnIterationExecutor:
         iteration_id: str,
         execution_state: IterationExecutionState,
     ) -> AsyncIterator[AgentEvent | TurnTerminalProjection | IterationExecutionResult]:
-        stream_text = StreamTextState(iteration_id=iteration_id)
+        stream_text = StreamTextState(
+            iteration_id=iteration_id,
+            project_commentary_as_message=self.tool_context.run_context.app_server_message_phases,
+        )
         execution_state.stream_text = stream_text
         streaming_tools = StreamingToolExecution(self, iteration_id)
         provider_stream_result = None

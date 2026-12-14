@@ -13,7 +13,9 @@ import time
 from typing import Any, Callable
 import uuid
 
+from backend.agent.message import MESSAGE_PHASES
 from backend.agent.turn_input import TurnInput, TurnInputQueue
+from backend.agent.turn_state import complete_agent_message_block, content_from_blocks
 from backend.async_cleanup import to_thread_cancel_safe
 from .protocol import JsonRpcSession
 
@@ -555,6 +557,26 @@ def _extract_image_view_path(
         if display_summary and display_summary.lower() not in {"view image", "view_image"}:
             return display_summary
     return ""
+
+
+def _agent_message_phase(raw_item: Mapping[str, Any] | None) -> str:
+    if not isinstance(raw_item, Mapping):
+        return ""
+    phase = str(raw_item.get("phase") or raw_item.get("response_message_phase") or "").strip().lower()
+    return phase if phase in MESSAGE_PHASES else ""
+
+
+def _agent_message_source(raw_item: Mapping[str, Any] | None) -> str:
+    phase = _agent_message_phase(raw_item)
+    if phase == "commentary":
+        return "commentary"
+    if phase == "partial_answer":
+        return "partial_answer"
+    if isinstance(raw_item, Mapping):
+        source = str(raw_item.get("source") or "").strip().lower()
+        if source in {"model_final", "reply", "partial", "commentary"}:
+            return source
+    return "model_final"
 
 
 def _build_v2_agent_message_item(
@@ -1499,6 +1521,76 @@ def _normalize_turn_plan_updated_payload(
     }
 
 
+def _transcript_assistant_items(msg: Mapping[str, Any]) -> tuple[list[dict[str, Any]], bool]:
+    """Project identified text blocks and check that they account for the scalar answer."""
+    raw_blocks = msg.get("blocks")
+    if not isinstance(raw_blocks, list):
+        return [], False
+    blocks: list[dict[str, Any]] = []
+    items: list[dict[str, Any]] = []
+    for block in raw_blocks:
+        if not isinstance(block, dict) or block.get("type") != "text":
+            continue
+        if block.get("delivery") == "async" or block.get("isStreaming") is True or block.get("private_model_only"):
+            continue
+        status = str(block.get("status") or "").strip().lower()
+        item_id = str(block.get("itemId") or block.get("item_id") or "").strip()
+        text = str(block.get("content") or "")
+        if not item_id or not (status == "completed" or (status == "partial" and text)):
+            continue
+        raw = block.get("providerRaw")
+        raw = raw if isinstance(raw, Mapping) else {}
+        phase = str(raw.get("message_phase") or block.get("phase") or "").strip().lower()
+        content = []
+        if text:
+            if raw.get("provider_refusal") is True:
+                content.append({"type": "refusal", "refusal": text})
+            else:
+                content.append({"type": "output_text", "text": text})
+        item = {"type": "message", "id": item_id, "role": "assistant", "content": content}
+        if phase in MESSAGE_PHASES:
+            item["phase"] = phase
+        items.append(item)
+        blocks.append(block)
+
+    # The current writer uses the latest accepted answer. Older carriers
+    # can instead contain the concatenated text of every message.
+    scalar = str(msg.get("content") or "")
+    covered = content_from_blocks(blocks) == scalar or "".join(str(b.get("content") or "") for b in blocks) == scalar
+    return items, covered
+
+
+def _restore_scalar_message_items(history: list[dict[str, Any]], transcript: Sequence[Any]) -> None:
+    """Repair only a retained user/answer pair with a matching turn and a lost empty item."""
+    candidates = {}
+    for user, answer in zip(history, history[1:]):
+        if not isinstance(user, dict) or not isinstance(answer, dict):
+            continue
+        accepted = user.get("accepted_input")
+        if user.get("role") != "user" or not user.get("is_user_input") or not isinstance(accepted, dict):
+            continue
+        turn_id = accepted.get("turn_id")
+        if (
+            not isinstance(turn_id, str) or not turn_id or user.get("private_model_only")
+            or answer.get("role") != "assistant" or answer.get("answer_source") != "model_final"
+            or not answer.get("content") or answer.get("provider_items") or answer.get("tool_calls")
+            or answer.get("private_model_only")
+        ):
+            continue
+        candidates[turn_id] = answer if turn_id not in candidates else None
+    if not candidates:
+        return
+    for msg in transcript:
+        if not isinstance(msg, dict) or msg.get("role") != "assistant" or msg.get("terminal_status") != "completed":
+            continue
+        answer = candidates.get(msg.get("turn_id"))
+        if not answer or msg.get("tool_calls") or msg.get("private_model_only") or msg.get("content") != answer["content"]:
+            continue
+        items, covered = _transcript_assistant_items(msg)
+        if covered and any(not item["content"] for item in items):
+            answer["provider_items"] = items
+
+
 def build_restored_context_builder(
     record: Any,
     *,
@@ -1553,6 +1645,8 @@ def build_restored_context_builder(
     snapshot = copy.deepcopy(dict(raw_snapshot)) if isinstance(raw_snapshot, dict) else {}
     existing_history = snapshot.get("history")
     if isinstance(existing_history, list) and existing_history:
+        if not snapshot.get("compaction_count"):
+            _restore_scalar_message_items(existing_history, getattr(record, "transcript", None) or ())
         builder.load_snapshot(snapshot)
         return builder
 
@@ -1571,6 +1665,7 @@ def build_restored_context_builder(
             if role == "user" and isinstance(raw_content, list)
             else str(raw_content or "")
         )
+        assistant_provider_items: list[dict[str, Any]] = []
         if role == "assistant":
             calls = msg.get("tool_calls") or []
             summaries = [
@@ -1581,13 +1676,26 @@ def build_restored_context_builder(
             summary_block = "\n".join(part for part in summaries if part).strip()
             if summary_block:
                 content = f"{content}\n{summary_block}".strip() if content.strip() else summary_block
-        if not content:
+            assistant_provider_items, covered = _transcript_assistant_items(msg)
+            if summary_block or not covered:
+                # An incomplete projection must not replace the scalar answer
+                # or tool summary on the Responses wire.
+                assistant_provider_items = [item for item in assistant_provider_items if not item["content"]]
+        if not content and not assistant_provider_items:
             continue
         entry: dict[str, Any] = {
             "role": role,
             "content": content,
             "is_user_input": role == "user",
         }
+        if assistant_provider_items:
+            entry["provider_items"] = assistant_provider_items
+            if (
+                (not content or assistant_provider_items[0]["content"])
+                and len(assistant_provider_items) == 1
+                and assistant_provider_items[0].get("phase")
+            ):
+                entry["phase"] = assistant_provider_items[0]["phase"]
         if role == "developer" and msg.get("client_authored") is True:
             entry["client_authored"] = True
             entry["content_kind"] = "client_injected"
@@ -3699,6 +3807,7 @@ async def run_thread_turn(
     exited_review_emitted = False
     auth_recovery_token: Any = None
     message_text_by_id: dict[str, list[str]] = {}
+    agent_message_blocks: list[dict[str, Any]] = []
     final_chunks: list[str] = []
     reasoning_chunks: list[str] = []
     active_reasoning_item_id: str | None = None
@@ -3901,7 +4010,19 @@ async def run_thread_turn(
             return
 
         persisted_terminal_status = "in_progress" if terminal_status == "suspended" else terminal_status
-        assistant_text = "".join(final_chunks)
+        persisted_message_blocks = copy.deepcopy(agent_message_blocks)
+        for pending_id, chunks in message_text_by_id.items():
+            if pending_id in completed_messages:
+                continue
+            pending_meta = pending_agent_message_meta.get(pending_id, {})
+            phase = str(pending_meta.get("phase") or pending_meta.get("response_message_phase") or "").strip().lower()
+            source = "commentary" if phase == "commentary" else "partial_answer" if phase == "partial_answer" else "partial"
+            complete_agent_message_block(
+                persisted_message_blocks,
+                {"id": pending_id, "text": "".join(chunks), "source": source, "status": "partial"},
+                provider_raw={"message_phase": phase} if phase in MESSAGE_PHASES else None,
+            )
+        assistant_text = content_from_blocks(persisted_message_blocks)
         reasoning_text = "".join(reasoning_chunks)
         reasoning_items = [
             copy.deepcopy(item)
@@ -3918,6 +4039,7 @@ async def run_thread_turn(
         if (
             persist_empty_assistant
             or assistant_text
+            or persisted_message_blocks
             or turn_tool_calls
             or turn_async_items
             or turn_plan_items
@@ -3929,6 +4051,7 @@ async def run_thread_turn(
             blocks: list[dict[str, Any]] = []
             for reasoning_item in reasoning_items:
                 blocks.append({"type": "thread_item", "item": reasoning_item})
+            blocks.extend(copy.deepcopy(persisted_message_blocks))
             for call in turn_tool_calls:
                 blocks.append({"type": "tool_call", "record": call})
             for extra_item in turn_extra_items:
@@ -3954,13 +4077,6 @@ async def run_thread_turn(
                     "itemId": str(plan_item.get("id") or f"{turn_id}-plan"),
                     "content": str(plan_item.get("text") or ""),
                     "status": "completed" if plan_item.get("completed") else "in_progress",
-                })
-            if assistant_text:
-                blocks.append({
-                    "type": "text",
-                    "content": assistant_text,
-                    "source": "partial" if persisted_terminal_status in {"interrupted", "in_progress"} else "model_final",
-                    "status": "partial" if persisted_terminal_status in {"interrupted", "in_progress"} else "completed",
                 })
             # Preserve first item position, as the source history creation ordinal does.
             item_order = {iid: index for index, iid in enumerate(item_started_at_ms)}
@@ -5472,6 +5588,7 @@ async def run_thread_turn(
                 )
 
         run_context = RunContext(
+            app_server_message_phases=True,
             cancel_event=active_turn.cancel_event,
             agent_runtime=runtime,
             execution_journal=journal,
@@ -5788,6 +5905,7 @@ async def run_thread_turn(
                     or raw_item.get("questions") is not None
                 )
                 if phase_event in {"agent_message.started", "item.started"}:
+                    pending_agent_message_meta[msg_id] = dict(raw_item)
                     if msg_id in started_messages:
                         return
                     if is_plan_collaboration_mode and not is_async_delivery and not str(raw_item.get("text") or ""):
@@ -5803,7 +5921,7 @@ async def run_thread_turn(
                     return
                 text_val = str(raw_item.get("text") or "")
                 if is_plan_collaboration_mode and not is_async_delivery:
-                    source = str(raw_item.get("source") or "model_final")
+                    source = _agent_message_source(raw_item)
                     record_final = source in {"model_final", "reply", "partial"}
                     parser = plan_parsers_by_msg_id.pop(msg_id, None)
                     if parser is not None:
@@ -5823,19 +5941,37 @@ async def run_thread_turn(
                     completed_messages.add(msg_id)
                     if was_started or final_item_text:
                         v2_item = _build_v2_agent_message_item(msg_id, final_item_text, raw_item)
+                        source = _agent_message_source(raw_item)
+                        phase = _agent_message_phase(raw_item)
+                        complete_agent_message_block(
+                            agent_message_blocks,
+                            {"id": msg_id, "text": final_item_text, "source": source, "status": "completed"},
+                            provider_raw={"message_phase": phase} if phase in MESSAGE_PHASES else None,
+                        )
                         await _emit_item_completed(v2_item)
                     await _persist_turn_progress("in_progress")
                     return
 
                 streamed_chunks = message_text_by_id.pop(msg_id, None)
-                if not is_async_delivery and text_val and streamed_chunks is None:
-                    source = str(raw_item.get("source") or "model_final")
-                    if source in {"model_final", "reply", "partial"}:
-                        final_chunks.append(text_val)
+                source = _agent_message_source(raw_item)
+                phase = _agent_message_phase(raw_item)
+                pending_agent_message_meta.pop(msg_id, None)
+                if not is_async_delivery and text_val and streamed_chunks is None and source in {"model_final", "reply", "partial"}:
+                    final_chunks.append(text_val)
                 final_item_text = "".join(streamed_chunks or []) or text_val
                 started_messages.discard(msg_id)
                 completed_messages.add(msg_id)
                 v2_item = _build_v2_agent_message_item(msg_id, final_item_text, raw_item)
+                if not is_async_delivery:
+                    block_metadata: dict[str, Any] = {"message_phase": phase} if phase in MESSAGE_PHASES else {}
+                    provider_raw = event_data.get("provider_raw")
+                    if isinstance(provider_raw, Mapping) and provider_raw.get("provider_refusal") is True:
+                        block_metadata["provider_refusal"] = True
+                    complete_agent_message_block(
+                        agent_message_blocks,
+                        {"id": msg_id, "text": final_item_text, "source": source, "status": "completed"},
+                        provider_raw=block_metadata,
+                    )
                 if is_async_delivery and msg_id not in seen_async_item_ids:
                     seen_async_item_ids.add(msg_id)
                     turn_async_items.append(copy.deepcopy(v2_item))
@@ -6372,7 +6508,9 @@ async def run_thread_turn(
                                 started_messages.add(item_id)
                                 await _emit_item_started({"id": item_id, "type": "agentMessage", "text": ""})
                             message_text_by_id.setdefault(item_id, []).append(delta)
-                            final_chunks.append(delta)
+                            meta = pending_agent_message_meta.get(item_id, {})
+                            if _agent_message_source(meta) in {"model_final", "reply", "partial"}:
+                                final_chunks.append(delta)
                             await session.notify("item/agentMessage/delta", {
                                 "threadId": thread_id,
                                 "turnId": turn_id,
@@ -7699,7 +7837,11 @@ async def run_thread_turn(
                         )
                         final_attention_text = ""
                         for item in reversed(turn_completed_items):
-                            if isinstance(item, Mapping) and item.get("type") == "agentMessage":
+                            if (
+                                isinstance(item, Mapping)
+                                and item.get("type") == "agentMessage"
+                                and _agent_message_source(item) in {"model_final", "reply", "partial"}
+                            ):
                                 candidate = str(item.get("text") or "")
                                 if candidate:
                                     final_attention_text = candidate
@@ -7898,7 +8040,11 @@ async def run_thread_turn(
 
                         last_assistant_text: str | None = None
                         for item in reversed(turn_completed_items):
-                            if isinstance(item, Mapping) and item.get("type") == "agentMessage":
+                            if (
+                                isinstance(item, Mapping)
+                                and item.get("type") == "agentMessage"
+                                and _agent_message_source(item) in {"model_final", "reply", "partial"}
+                            ):
                                 candidate_text = str(item.get("text") or "")
                                 if candidate_text:
                                     last_assistant_text = candidate_text

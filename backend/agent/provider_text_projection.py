@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
-from backend.agent.message import AgentEvent
+from backend.agent.message import AgentEvent, MESSAGE_PHASES
 from backend.agent.stream_attempt import StreamAttemptState, StreamTextState
 from backend.llm.base import StreamEvent
 
@@ -122,6 +122,8 @@ async def _project_visible_provider_text(
         # Content-part completion may carry the first authoritative phase.
         # It updates the already-projected item without inventing a text delta
         # or treating the part boundary as whole-response completion.
+        if provider_phase in MESSAGE_PHASES:
+            stream_text.update_active_message_phase(event.item_id, provider_phase)
         same_pending_item = (
             not event.item_id or not stream_text.pending_unphased_item_id
             or event.item_id == stream_text.pending_unphased_item_id
@@ -173,6 +175,7 @@ async def _project_visible_provider_text(
                 yield process_event
         stream_text.saw_final_answer_phase = True
         text_item = stream_text.append_final_text(visible_chunk, item_id=event.item_id)
+        text_item.phase = "final_answer"
         if visible_chunk:
             for projected in stream_text.project_agent_message_delta(
                 visible_chunk,
@@ -186,12 +189,17 @@ async def _project_visible_provider_text(
     elif provider_phase == "commentary" or (not provider_phase and stream_state.committed_tool_ids):
         if provider_phase == "commentary":
             stream_state.response_phase = "commentary"
-        if stream_state.committed_tool_ids or (
+        # Codex core/src/event_mapping.rs::parse_agent_message keeps a phased
+        # preamble on the same item lifecycle as the reply. Other hosts use
+        # their existing process-text timeline for pre-tool narration.
+        if (stream_text.project_commentary_as_message and provider_phase == "commentary") or stream_state.committed_tool_ids or (
             stream_text.agent_message_started and stream_text.active_agent_message_source == "commentary"
         ):
             # Narration after a committed tool owns a new ordered item. Reusing
             # the iteration's process buffer would replace earlier commentary.
             text_item = stream_text.append_agent_text(visible_chunk, source="commentary", item_id=event.item_id)
+            if provider_phase:
+                text_item.phase = provider_phase
             for projected in stream_text.project_agent_message_delta(
                 visible_chunk, text_item=text_item, source="commentary", item_id=event.item_id,
             ):
@@ -232,6 +240,8 @@ async def _project_visible_provider_text(
             # assistant item. Otherwise a pre-tool sentence briefly appears as
             # a final reply and is only retracted after the tool frame arrives.
             text_item = stream_text.append_unphased_text(visible_chunk)
+            if provider_phase == "partial_answer":
+                text_item.phase = provider_phase
             if event.item_id:
                 stream_text.pending_unphased_item_id = event.item_id
             if visible_chunk:

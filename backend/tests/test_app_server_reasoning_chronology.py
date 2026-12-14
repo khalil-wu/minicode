@@ -95,8 +95,7 @@ def _raw_order(transcript):
 
 
 def _public_order(items):
-    return ["text" if item["type"] == "agentMessage" else item["id"]
-            for item in items if item["type"] != "userMessage"]
+    return [item["id"] for item in items if item["type"] != "userMessage"]
 
 
 @pytest.mark.asyncio
@@ -176,8 +175,11 @@ async def test_real_responses_tool_chronology_survives_partial_and_cold_history(
     upsert = ConversationRepository.upsert_transcript_message
 
     def observed_upsert(owner, thread_id, message):
+        # Snapshot the input timeline before the repository consumes this write.
+        write = {"threadId": thread_id, "input": deepcopy(message),
+                 "wireCount": len(frames_seen), "rpcCount": len(events)}
         result = upsert(owner, thread_id, message)
-        writes.append({"threadId": thread_id, "input": deepcopy(message)})
+        writes.append(write)
         return result
 
     monkeypatch.setattr(ConversationRepository, "upsert_transcript_message", observed_upsert)
@@ -264,7 +266,7 @@ async def test_real_responses_tool_chronology_survives_partial_and_cold_history(
     assert journal_ids == expected
     mismatches = []
     for phase in ("partial", "final"):
-        phase_expected = expected + (["text"] if phase == "final" else [])
+        phase_expected = expected + (["reply"] if phase == "final" else [])
         raw = _raw_order(receipt[phase + "Raw"])
         if raw != phase_expected:
             mismatches.append((phase + "Raw", raw, phase_expected))
@@ -277,9 +279,27 @@ async def test_real_responses_tool_chronology_survives_partial_and_cold_history(
             for consumer, order in orders.items():
                 if order != phase_expected:
                     mismatches.append((phase + temperature + "." + consumer, order, phase_expected))
-    for write in writes:
+    # The SSE fixture pauses after reason-after. Use its actual frame offsets,
+    # independent of persisted IDs, text and timestamps (which may all tie).
+    reason_delta = next(i for i, frame in enumerate(frames_seen, 1)
+                        if frame["type"] == "response.reasoning_summary_text.delta" and frame["item_id"] == "reason-after")
+    reply_delta = next(i for i, frame in enumerate(frames_seen, 1)
+                       if frame["type"] == "response.output_text.delta" and frame["item_id"] == "reply")
+    reply_completed = next(i for i, event in enumerate(events, 1)
+                           if event["method"] == "item/completed" and event["params"]["item"]["id"] == "reply")
+    assert reason_delta < reply_delta
+    observed = set()
+    for index, write in enumerate(writes):
         message = write["input"]
         order = _raw_order([message])
-        if "reason-after" in order and order != expected + (["text"] if message.get("content") else []):
-            mismatches.append(("repositoryWrite", order, expected))
+        if write["wireCount"] < reason_delta:
+            assert order == expected[:len(order)] and len(order) < len(expected)
+            continue
+        has_answer = write["wireCount"] >= reply_delta
+        write_expected = expected + (["reply"] if has_answer else [])
+        if order != write_expected:
+            mismatches.append((f"repositoryWrite[{index}]", order, write_expected))
+        assert message["content"] == (frames_seen[reply_delta - 1]["delta"] if has_answer else "")
+        observed.add((has_answer, write["rpcCount"] >= reply_completed, message["terminal_status"]))
+    assert {(False, False, "in_progress"), (True, True, "in_progress"), (True, True, "completed")} <= observed
     assert mismatches == [], f"Provider/tool chronology changed in persistence or cold consumers: {mismatches}"

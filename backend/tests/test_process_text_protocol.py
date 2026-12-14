@@ -1020,6 +1020,7 @@ def test_final_phase_text_before_tool_preserves_final_source_and_terminal_visibi
         "type": "agent_message",
         "text": "我先从官方气象源确认一下。",
         "source": "model_final",
+        "phase": "final_answer",
         "status": "completed",
     }
     terminal = QueryTerminalTransaction(

@@ -104,6 +104,7 @@ class RunContext:
     network_step: Any | None = None
     network_approval_service: Any | None = None
     session_source: str = "sdk"
+    app_server_message_phases: bool = False
     isolated: bool = False
     # Private response capture runs the canonical turn up to provider I/O.
     # Its owner drains the turn before publishing the captured response.

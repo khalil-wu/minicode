@@ -1,0 +1,37 @@
+Message phase projection provenance
+
+OpenAI Codex, Apache License 2.0. See backend/agent/codex_prompt_resources/LICENSE.txt.
+Official source: https://github.com/openai/codex
+
+Codex source was read directly from the local source checkout at commit
+37103d7f01e82162472c6fba7b4088d5a1303321. Relevant upstream locations:
+
+- codex-rs/protocol/src/models.rs:1003-1019 defines MessagePhase as
+  commentary, partial_answer, and final_answer, with missing phase kept unknown.
+- codex-rs/core/src/event_mapping.rs:142-171 constructs an AgentMessageItem
+  from each assistant ResponseItem without dropping it when its text content is
+  empty; lines 150-180 carry the optional phase into that item.
+- codex-rs/app-server-protocol/src/protocol/v2/item.rs:357-370 defines the
+  optional phase on the public v2 AgentMessage item.
+- codex-rs/app-server/src/thread_state.rs:243-250 only updates the terminal
+  assistant summary for final_answer or unknown-phase messages.
+- codex-rs/core/src/stream_events_utils.rs:93-113,407-451 records completed
+  output items individually, including messages without a tool dispatch.
+- codex-rs/core/src/context_manager/history.rs:636-739,1262-1271 retains
+  ordinary non-system messages in insertion order through for_prompt.
+  core/src/session/turn.rs:1943-1962 builds the next input from this history.
+- codex-rs/core/src/agent/history.rs:43-53 retains partial/final assistant
+  messages in the forked history filter. This filter is specific to forks,
+  not the ordinary follow-up or resume path covered here.
+- codex-rs/core/src/session/rollout_reconstruction.rs:524-549 restores a
+  compaction checkpoint and the subsequent history.
+- codex-rs/core/src/compact_remote_v2.rs:958-1002 tests the retained history
+  shape when commentary, final output, and provider compaction are present.
+
+This MiniCode bridge preserves the provider phase as public v2 item metadata and
+as the persisted message block's providerRaw.message_phase field; it does not
+claim that the Python implementation is a verbatim source transplant. The WS/SSE
+fixtures are in backend/tests/test_app_server_message_phase.py. The timeline is
+in backend/tests/test_app_server_reasoning_chronology.py. The Python bridge's
+legacy scalar-history repair and adapter reconciliation when a terminal frame
+omits a completed message are MiniCode compatibility paths.

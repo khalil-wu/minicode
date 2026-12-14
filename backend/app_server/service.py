@@ -45,7 +45,7 @@ import uuid
 logger = logging.getLogger(__name__)
 
 from backend.agent.conversation_query_guard import conversation_query_guards
-from backend.agent.message import UserCommand
+from backend.agent.message import MESSAGE_PHASES, UserCommand
 from backend.async_cleanup import (
     CANCELLATION_DRAIN_TIMEOUT_SECONDS,
     await_with_deadline,
@@ -1340,6 +1340,7 @@ def _extract_transcript_turns(
             message_item_offset = len(turn["items"])
             message_entry_offset = len(entries)
             block_item_ids: dict[int, str] = {}
+            projected_answer_texts: set[str] = set()
             terminal = str(msg.get("terminal_status") or "").strip().lower()
             if turn["id"] not in active_set:
                 if terminal in {"interrupted", "cancelled", "in_progress", "partial", "running"}:
@@ -1634,6 +1635,34 @@ def _extract_transcript_turns(
                             started_at_ms=msg_started_ms,
                             completed_at_ms=msg_completed_ms,
                         )
+                elif block.get("type") == "text" and block.get("delivery") != "async":
+                    if block.get("private_model_only") or block.get("isStreaming") is True:
+                        continue
+                    text_id = str(block.get("itemId") or block.get("item_id") or "").strip()
+                    text_value = str(block.get("content") or "")
+                    existing_ids = {str(existing.get("id") or "") for existing in turn["items"]}
+                    if (
+                        text_id
+                        and text_id not in existing_ids
+                        and (text_value or block.get("status") in {"completed", "partial"})
+                    ):
+                        provider_raw = block.get("providerRaw")
+                        provider_raw = provider_raw if isinstance(provider_raw, Mapping) else {}
+                        phase = str(provider_raw.get("message_phase") or block.get("phase") or "").strip().lower()
+                        rebuilt = {"id": text_id, "type": "agentMessage", "text": text_value}
+                        if phase in MESSAGE_PHASES:
+                            rebuilt["phase"] = phase
+                        # Only a projected answer can replace the legacy scalar carrier.
+                        source = str(block.get("source") or "").strip().lower()
+                        if phase not in {"commentary", "partial_answer"} and source not in {"commentary", "partial_answer"}:
+                            if source in {"model_final", "reply", "partial"} or phase == "final_answer" or not (source or phase):
+                                projected_answer_texts.add(text_value)
+                        _append_item(
+                            turn,
+                            rebuilt,
+                            started_at_ms=msg_started_ms,
+                            completed_at_ms=msg_completed_ms,
+                        )
                 elif block.get("type") == "plan":
                     pid = str(block.get("itemId") or block.get("item_id") or block.get("id") or f"{turn['id']}-plan")
                     if pid not in {str(existing.get("id") or "") for existing in turn["items"]}:
@@ -1733,7 +1762,7 @@ def _extract_transcript_turns(
                 entries[message_entry_offset + offset] = entry
 
             text = str(msg.get("content") or "")
-            if text:
+            if text and text not in projected_answer_texts:
                 _append_item(
                     turn,
                     {
