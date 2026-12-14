@@ -987,12 +987,10 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
         if (numbered) { const tab = orderedTabs[numbered.index]; if (tab) activateSharedTab(tab.key); return; }
         const index = orderedTabs.findIndex(tab => tab.panel.id === state.rightStackTab
           && (!tab.nativeId || nativeTabActive(tab)));
-        const tab = orderedTabs[index];
         if (event.type === "close-tab") {
-          if (tab.nativeId && tab.panel.id === "terminal") void terminalPanelRef.current!.close(tab.nativeId);
-          else if (tab.nativeId && tab.panel.id === "browser") void browserPanelRef.current!.close(tab.nativeId);
-          else if (tab.nativeId && tab.panel.id === "sidechat") void closeSideChatTab(tab.nativeId);
-          else closeOpenTab(tab.panel.id);
+          // Codex 40556, ZU27: closeActiveTab and closeTab share the pinned confirmation in eO.
+          const tab = orderedTabs[index];
+          if (tab) void closeSharedTabsRef.current([tab.key]);
         } else {
           const next = (index + (event.type === "next-tab" ? 1 : -1) + orderedTabs.length) % orderedTabs.length;
           scheduleTabActivation(orderedTabs[next].key);
@@ -1016,7 +1014,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
       window.removeEventListener("close-tab", run);
       window.removeEventListener("select-numbered-tab", run);
     };
-  }, [initialTab, visible, orderedTabs, browserTabs, terminalTabs, closeOpenTab, closeSideChatTab]);
+  }, [initialTab, visible, orderedTabs, browserTabs, terminalTabs]);
   const prevSideChatStateRef = useRef({ open: false, scope: tabScopeKey });
   // openPreviewSurface selects the tab explicitly. Restoring cached content is not an open action.
   useEffect(() => {

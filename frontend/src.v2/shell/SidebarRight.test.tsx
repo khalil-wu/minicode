@@ -405,6 +405,34 @@ describe("SidebarRight activity", () => {
     expect(useAppStore.getState().draft).toBe("Keep failed close draft");
   });
 
+  it("waits for pinned confirmation and a successful terminal close on global close-tab", async () => {
+    const pins = "minicode:right-pinned-tabs:v1";
+    const id = "fixture-terminal-2";
+    const pinned = { A: [`terminal:${id}`] };
+    localStorage.setItem(pins, JSON.stringify(pinned));
+    terminalFixtureCount = 2;
+    terminalCloseMock.mockResolvedValueOnce(false);
+    useAppStore.setState({ conversationId: "A", rightStackTab: "terminal", appMode: "cowork", activeTerminalSessionId: id });
+    try {
+      render(<SidebarRight />);
+      const active = await screen.findByRole("tab", { name: "终端 2" });
+      const requestClose = () => fireEvent(window, new CustomEvent("close-tab", { detail: { source: "keyboard" } }));
+      const confirm = () => fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "关闭" }));
+      requestClose();
+      expect(terminalCloseMock).not.toHaveBeenCalled();
+      await act(async () => { confirm(); });
+      expect(terminalCloseMock).toHaveBeenCalledExactlyOnceWith(id);
+      expect(active.getAttribute("aria-selected")).toBe("true");
+      expect(JSON.parse(localStorage.getItem(pins)!)).toEqual(pinned);
+      requestClose();
+      await act(async () => { confirm(); });
+      expect(terminalCloseMock.mock.calls).toEqual([[id], [id]]);
+      expect(screen.queryByRole("tab", { name: "终端 2" })).toBeNull();
+      expect(screen.getByRole("tab", { name: "终端 1" }).getAttribute("aria-selected")).toBe("true");
+      expect(JSON.parse(localStorage.getItem(pins)!)).toEqual({ A: [] });
+    } finally { localStorage.removeItem(pins); }
+  });
+
   it("preserves terminal tabs rejected by close-other-tabs while retaining the chosen file panel", async () => {
     terminalFixtureCount = 1;
     terminalCloseMock.mockResolvedValue(false);

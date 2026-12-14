@@ -1,10 +1,11 @@
 /* @vitest-environment jsdom */
 
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { handleArtifactEvent } from "../chat/artifactEvents";
 import { openArtifactPreview, openLocalFilePreview } from "../chat/openAttachmentPreview";
 import { resetPreviewRequestScopesForTests } from "../chat/previewRequestScope";
+import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
 import { useAppStore } from "../stores";
 import { SidebarRight } from "./SidebarRight";
 
@@ -103,6 +104,30 @@ it("closes the side-chat surface without discarding the primary owner's cached f
   expect(state().previewArtifact?.name).toBe("A.txt");
   expect(state().conversationWorkbenchStates.side.previewArtifact).toBeNull();
   expect(tab("preview")).toBeNull();
+});
+
+it("routes global close-tab from Mod+W and the menu through pinned preview confirmation", async () => {
+  const pins = "minicode:right-pinned-tabs:v1";
+  localStorage.setItem(pins, JSON.stringify({ A: ["preview"] }));
+  renderHook(useKeyboardShortcuts);
+  render(<SidebarRight />);
+  open("A");
+  const mod = navigator.platform.startsWith("Mac") ? { metaKey: true } : { ctrlKey: true };
+  fireEvent.keyDown(tab("preview")!, { key: "w", code: "KeyW", ...mod });
+  expect(state().previewArtifact?.name).toBe("A.txt");
+  const dialog = screen.getByRole("dialog", { name: /关闭已固定的标签页|Close pinned tab/ });
+  await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: /取消|Cancel/ })); });
+  expect(tab("preview")?.getAttribute("aria-selected")).toBe("true");
+  expect(state().previewArtifact?.name).toBe("A.txt");
+  expect(JSON.parse(localStorage.getItem(pins)!)).toEqual({ A: ["preview"] });
+
+  fireEvent(window, new CustomEvent("close-tab", { detail: { source: "button" } }));
+  const confirm = within(screen.getByRole("dialog")).getByRole("button", { name: /^(关闭|Close)$/ });
+  await act(async () => { fireEvent.click(confirm); });
+  expect(tab("preview")).toBeNull();
+  expect(tab("tasks")?.getAttribute("aria-selected")).toBe("true");
+  expect(state().conversationWorkbenchStates.A.previewArtifact).toBeNull();
+  expect(JSON.parse(localStorage.getItem(pins)!)).toEqual({ A: [] });
 });
 
 it("does not apply a pending pinned close to another conversation", async () => {
