@@ -505,6 +505,7 @@
   "放大图片": "imagePreviewDialog.zoomIn",
   "加载中": "restricted.aeon.attachedThread.loadingTitle",
   "查看预览": "markdownFileEditor.mode.viewPreview",
+  "查看源代码": "markdownFileEditor.mode.viewSource",
   "服务": "settings.mcp.myServers",
   "正在启动…": "chatgpt.workHandoffSuggestion.starting",
   "正在重启…": "sidebar.updateBanner.restarting",

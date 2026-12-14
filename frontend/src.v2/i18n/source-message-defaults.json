@@ -457,6 +457,7 @@
   "markdown.video.fullscreen": "Fullscreen",
   "markdown.videoUnavailable": "Video unavailable",
   "markdownFileEditor.mode.viewPreview": "View preview",
+  "markdownFileEditor.mode.viewSource": "View source",
   "mcpApp.permissions.ask": "Ask",
   "meetings.dotBackup.interrupted": "Recording interrupted",
   "meetings.sidebar.preparing": "Preparing",

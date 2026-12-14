@@ -55,6 +55,7 @@ import { ConversationFilesTree } from "../shell/tabs/ConversationFilesTree";
 import { fileViewerRows, type FileViewerRow } from "./file-viewer-rows";
 import { FileViewerRenderScope } from "./FileViewerRenderScope";
 import { FileViewerBreadcrumbs } from "./FileViewerBreadcrumbs";
+import { FileViewModeButton } from "./FileViewModeButton";
 import { FileBrowserFrame } from "./FileBrowserFrame";
 import { useFileBrowserShell } from "./file-browser-state";
 import { PanelVisibilityContext, usePanelVisible } from "../shell/panelVisibility";
@@ -396,7 +397,10 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   const mediaUrl = mediaSource?.key === refreshKey ? mediaSource.url : "";
   const [mediaLoading, setMediaLoading] = useState(false);
   const [renderRich, setRenderRichState] = useState<boolean>(() => readStoredRichPreviewPreference() ?? Boolean(tab.isPreview));
+  // td.htmlSourcePath belongs to the current tab, unlike the shared rich-view preference.
+  const [htmlMode, setHtmlMode] = useState<{ file: string; mode: "preview" | "source" }>();
   const setRenderRich = (next: boolean) => {
+    setHtmlMode(undefined);
     setRenderRichState(next);
     writeStoredRichPreviewPreference(next);
   };
@@ -510,7 +514,10 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   const supportsRichView = media === "text/markdown" || isHtmlFile;
   const findActive = find || externalFindActive;
   const previewingMarkdown = renderRich && media === "text/markdown" && !findActive;
-  const previewingHtml = renderRich && isHtmlFile && !findActive && !nativeMedia && preview?.kind !== "binary";
+  const canToggleHtml = isHtmlFile && preview !== null && !nativeMedia && preview.kind !== "binary"
+    && tab.line == null && tab.column == null && tab.endLine == null;
+  const renderHtml = htmlMode?.file === fileKey ? htmlMode.mode === "preview" : renderRich;
+  const previewingHtml = canToggleHtml && renderHtml && !findActive;
   const previewingCsv = Boolean(delimitedType) && renderCsvTable && !findActive && !goToLineOpen && !nativeMedia && preview?.kind !== "binary";
   const rows = useMemo(() => {
     const source = fileViewerRows(preview?.content ?? "", "", false);
@@ -862,6 +869,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   const isNavActionExplicitlyUnsupported = (capKey: string) =>
     lspMode === "unsupported"
     || (activeServerCapabilities !== null && Object.prototype.hasOwnProperty.call(activeServerCapabilities, capKey) && !activeServerCapabilities[capKey]);
+  const richViewEnabled = isHtmlFile ? renderHtml : renderRich;
   const viewerItems: ContextMenuItem[] = [
     { label: t("复制路径"), icon: <ClipboardCopy size={16} />, onClick: () => { void copyPath(); } },
     { label: t("复制相对路径"), icon: <ClipboardCopy size={16} />, onClick: () => { void copyPath(true); } },
@@ -869,7 +877,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     ...(isGitRepo && !nativeMedia && preview?.kind !== "binary" ? [{ label: t(showGitBlame ? "隐藏 Git Blame" : "显示 Git Blame"), icon: <GitBranch size={16} />, onClick: () => setShowGitBlame(value => !value) }] : []),
     ...(!nativeMedia && preview?.kind !== "binary" ? [{ label: t("复制文件内容"), icon: <ClipboardCopy size={16} />, onClick: () => { void copy(); } }] : []),
     ...(delimitedType ? [{ label: renderCsvTable ? (isEn ? "View raw text" : "查看源码原文") : (isEn ? "View structured table" : "启用表格预览"), icon: <Table2 size={16} />, onClick: () => setRenderCsvTable(value => !value) }] : []),
-    ...(supportsRichView ? [{ label: t(renderRich ? "禁用富文本视图" : "启用富文本视图"), icon: renderRich ? <DisableRichView size={16} /> : <EnableRichView size={16} />, onClick: () => setRenderRich(!renderRich) }] : []),
+    ...(supportsRichView && (!isHtmlFile || canToggleHtml) ? [{ label: t(richViewEnabled ? "禁用富文本视图" : "启用富文本视图"), icon: richViewEnabled ? <DisableRichView size={16} /> : <EnableRichView size={16} />, onClick: () => setRenderRich(!richViewEnabled) }] : []),
     ...(!nativeMedia && preview?.kind !== "binary" ? [{ label: t(wordWrap ? "禁用自动换行" : "启用自动换行"), icon: wordWrap ? <DisableWordWrap size={16} /> : <EnableWordWrap size={16} />, onClick: () => setWordWrap(!wordWrap) }] : []),
   ];
   const toggleMenu = (kind: "viewer" | "open", button: HTMLButtonElement) => {
@@ -890,9 +898,11 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
       comparison={workspaceRootsEqual(treeRoot, comparisonRoot) ? branches ?? null : undefined}
       comparisonBase={workspaceRootsEqual(treeRoot, comparisonRoot) ? base : undefined}
       comparisonTarget={workspaceRootsEqual(treeRoot, comparisonRoot) ? tab.comparisonTarget : undefined}
-      renderFrame={tree => <FileBrowserFrame tree={tree}
+      renderFrame={tree => <FileBrowserFrame density="compact" tree={tree}
         navigation={<FileViewerBreadcrumbs owner={tab.owner} path={tab.path} connected={active && connected} version={treeVersion} />}
         actions={<div className="mc-file-viewer-toolbar">
+      {canToggleHtml && !findActive && !error && <FileViewModeButton mode={renderHtml ? "preview" : "source"}
+        onModeChange={mode => setHtmlMode({ file: fileKey, mode })} />}
       {showSource && language !== "plaintext" && (
         <span
           className="mc-file-viewer-lsp-status"

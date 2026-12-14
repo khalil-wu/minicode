@@ -1,0 +1,29 @@
+Source-based file view mode control
+
+Read-only reference: /Applications/ChatGPT.app/Contents/Resources/webview.asar
+Installed ChatGPT Desktop: 26.1209.41427 (40556).
+
+Relevant original resources and recorded slices:
+- webview/assets/async/440149.cfb6a5b83c.js: non-split markdown/html mode control and
+  markdownFileEditor.mode.viewSource/viewPreview labels.
+- webview/assets/async/942637.654cc50a97.js: editable Markdown mode controller,
+  persisted file-preview-view-modes state, save guard and split mode.
+- webview/assets/async/448563.52dbe3f1e8.js: file header passes density="compact".
+- webview/assets/async/445bcd10012f.css and dce23e3d70a0.css: viewer control
+  surface, compact height, hover/active and dark ring rules.
+
+MiniCode reuses the existing PreviewPanel artifact content path and the existing
+FileViewerPanel workspace preview/sandbox path. FileViewModeButton follows the
+verified non-split control: its label names the next action, toggles only the
+current rendered view, and does not claim an aria-pressed selection state. The
+FileViewerPanel passes the original compact density to its file header, while the
+shared FilesPanel frame remains on its existing density because it is a separate
+consumer. Existing sandbox, line-reveal, rich-view preference, workspace owner,
+draft and menu consumers remain intact.
+
+This change does not port the editable Markdown split view, save-confirmation
+controller, persisted per-file mode map, or all original file-header actions.
+Those behaviors remain open parity work and are not represented as complete.
+
+Original raw slices, hashes, screenshots, interaction logs and call-chain notes
+are retained in output/continue-parity-1214/preview/.

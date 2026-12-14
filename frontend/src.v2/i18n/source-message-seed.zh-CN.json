@@ -457,6 +457,7 @@
   "markdown.video.fullscreen": "全屏",
   "markdown.videoUnavailable": "视频不可用",
   "markdownFileEditor.mode.viewPreview": "查看预览",
+  "markdownFileEditor.mode.viewSource": "查看源代码",
   "mcpApp.permissions.ask": "询问",
   "meetings.dotBackup.interrupted": "录制已中断",
   "meetings.sidebar.preparing": "准备中",

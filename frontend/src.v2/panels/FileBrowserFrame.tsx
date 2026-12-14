@@ -14,9 +14,9 @@ const FILE_TREE_TRANSITION = { type: "spring", duration: 0.5, bounce: 0.1 } as c
 const elementCssZoom = (element: HTMLElement | null) =>
   ((element as (HTMLElement & { currentCSSZoom?: number }) | null)?.currentCSSZoom || 1);
 
-export function FileBrowserFrame({ navigation, controls, actions, beforeContent, tree, treeAvailable = true, children }: {
+export function FileBrowserFrame({ navigation, controls, actions, beforeContent, tree, treeAvailable = true, density, children }: {
   navigation: ReactNode; controls?: ReactNode; actions?: ReactNode; beforeContent?: ReactNode;
-  tree: ReactNode; treeAvailable?: boolean; children: ReactNode;
+  tree: ReactNode; treeAvailable?: boolean; density?: "compact"; children: ReactNode;
 }) {
   const { t } = useI18n();
   const { treeVisible, treeWidth, animateTree, setTreeVisible, setTreeWidth } = useFileBrowserShell();
@@ -50,7 +50,7 @@ export function FileBrowserFrame({ navigation, controls, actions, beforeContent,
   const label = t(treeVisible ? "隐藏文件" : "显示文件");
 
   return <div className="mc-file-browser-frame">
-    <header className="mc-file-browser-header">
+    <header className="mc-file-browser-header" data-viewer-density={density}>
       <div className="mc-file-browser-navigation">{navigation}</div>
       <div className="mc-file-browser-toolbar">{controls}{actions}
         <Tip content={label}><button type="button" className="mc-file-browser-toggle" aria-label={label} aria-pressed={treeVisible}

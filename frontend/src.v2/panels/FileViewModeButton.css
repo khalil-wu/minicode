@@ -1,0 +1,51 @@
+/* Codex Desktop 40556, Y3Vu.DW / Pyoj.button and controlSurface. See NOTICE.source-file-view-mode. */
+.mc-file-view-mode {
+  --viewer-control-bg: var(--color-background-viewer-control, light-dark(
+    color-mix(in oklab, var(--codex-background-control), oklab(from var(--wallpaper-average-color, var(--codex-background-control)) none a b / none) 1.25%),
+    color-mix(in oklab, var(--codex-surface-elevated-secondary), oklab(from var(--wallpaper-average-color, var(--codex-surface-elevated-secondary)) none a b / none) 2%)
+  ));
+  -webkit-app-region: no-drag;
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--viewer-control-height, 36px);
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-full, 9999px);
+  background: linear-gradient(var(--viewer-control-bg), var(--viewer-control-bg));
+  box-shadow: 0 0 0 1px rgb(from var(--codex-base-ink) r g b / .049), var(--codex-shadow-card);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-sm);
+  line-height: 20px;
+  white-space: nowrap;
+  user-select: none;
+  cursor: var(--cursor-interaction, pointer);
+}
+.mc-file-view-mode:not(:where([data-minicode-window-type="browser"] *)) { backdrop-filter: blur(24px); }
+[data-theme="dark"] .mc-file-view-mode {
+  box-shadow: 0 0 0 .5px var(--codex-border-default), var(--codex-model-picker-overlay-shadow);
+}
+[data-viewer-density="compact"] .mc-file-view-mode { height: 32px; }
+.mc-file-view-mode::after {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  corner-shape: inherit;
+}
+.mc-file-view-mode:hover::after { background-color: var(--codex-background-secondary-ghost-hover); }
+.mc-file-view-mode:active::after {
+  background-color: light-dark(color-mix(in oklab, var(--text-primary) 12%, transparent), color-mix(in oklab, var(--text-primary) 16%, transparent));
+}
+#root .mc-file-view-mode:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--codex-ring-secondary);
+}
+@media (forced-colors: active) {
+  #root .mc-file-view-mode:focus-visible { outline: 2px solid transparent; }
+}
