@@ -2536,6 +2536,35 @@ describe("BrowserPanel", () => {
     }
   });
 
+  it("keeps an unpainted page behind the dialog and captures again on the next opening", async () => {
+    const toast = vi.spyOn(toastModule, "pushToast");
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(16, 88, 398, 652));
+    const active = page("index", "Index", "https://example.com/index", true);
+    runtimeMocks.list.mockResolvedValueOnce([active]);
+    runtimeMocks.capture.mockRejectedValueOnce(new Error("UnknownVizError"));
+    render(<BrowserPanel />);
+    await screen.findByRole("tab", { name: active.title });
+
+    const request = { id: active.id, conversationId: active.conversationId, expectedUrl: active.url, purpose: "occlusion" };
+    const dialog = <div role="dialog" aria-modal="true">Close pinned tab?</div>;
+    const first = render(dialog);
+    await waitFor(() => expect(runtimeMocks.capture).toHaveBeenCalledExactlyOnceWith(request));
+    fireEvent(window, new Event("resize"));
+    expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({ id: active.id, width: 0, height: 0 }));
+    expect(document.querySelector(".mc-browser-occluded-snapshot")).toBeNull();
+    expect(toast).not.toHaveBeenCalled();
+    first.unmount();
+    await waitFor(() => expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({ id: active.id, width: 398, height: 652 })));
+    expect(runtimeMocks.capture).toHaveBeenCalledOnce();
+
+    const second = render(dialog);
+    await loadOccludedSnapshot();
+    expect(runtimeMocks.capture).toHaveBeenCalledTimes(2);
+    expect(runtimeMocks.capture).toHaveBeenLastCalledWith(request);
+    expect(runtimeMocks.navigate).not.toHaveBeenCalled();
+    second.unmount();
+  });
+
   it("suppresses transient occlusion capture errors during navigation, avoids annotation toasts, and safely recaptures once settled", async () => {
     const toastSpy = vi.spyOn(toastModule, "pushToast");
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(700, 150, 300, 600));

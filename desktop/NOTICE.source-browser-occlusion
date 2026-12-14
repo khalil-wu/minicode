@@ -1,0 +1,27 @@
+Source: installed Codex Desktop 26.1209.41427 (40556), read-only
+/Applications/ChatGPT.app/Contents/Resources.
+
+This notice records the read-only source audit for the Browser occlusion capture
+special case. No installed application archive was modified.
+
+Archives and integrity:
+- app.asar SHA256 5263f5ab0f2f08a8648e47b3b80adeada62d7718b75d894d4cca9b9044e5e86e
+- webview.asar SHA256 a2f3c118a012a47870f97351c6d2375cdceff0c477a45e439a3bca4814cb11e1
+- main bundle .vite/build/early-bootstrap-916-d7f9461fabeceed4.js SHA256
+  4b5e948e7dd271d5968d96144a04c33656d188c99b59a53f1ef81a34304632fd
+
+The source scan and byte-offset evidence are preserved in the local ignored
+output directory:
+output/continue-parity-1214/browser/installed-source.json
+output/continue-parity-1214/browser/installed-source-rerun.log
+
+The installed main bundle contains a separate captureTabThumbnail path using
+capturePage(void 0, { stayHidden: true, outputSize: { width: 608, height: 320 },
+fit: "cover-top" }). The scan found no purpose:"occlusion" or UnknownVizError
+literal in the installed JavaScript. This does not establish that the installed
+close-confirmation UI uses the thumbnail path for occlusion; that connection was
+not present in the audited evidence.
+
+The MiniCode occlusion path intentionally remains on its existing no-argument
+contents.capturePage() call. No retry, polling delay, thumbnail options, or
+production capture behavior is introduced by this audit.
