@@ -19,6 +19,9 @@ let nextPreviewGeneration = 0;
 const slotFor = (conversationId?: string): string =>
   String(conversationId || "").trim() || GLOBAL_PREVIEW_SLOT;
 
+export const previewRequestGeneration = (conversationId?: string): number | undefined =>
+  previewSlots.get(slotFor(conversationId))?.generation;
+
 const revokeObjectUrl = (url?: string): void => {
   if (!url) return;
   URL.revokeObjectURL(url);

@@ -44,6 +44,7 @@ import { getActiveComposerPromptInput } from "../composer/composer-prompt-input"
 import { pushToast } from "../overlays/ToastContainer";
 import type { NewTabAction, NewTabArtifact } from "./NewTabPage";
 import { openArtifactPreview } from "../chat/openAttachmentPreview";
+import { previewRequestGeneration, releasePreviewScope } from "../chat/previewRequestScope";
 import { BrowserTab } from "../panels/BrowserTab";
 import { TerminalTab } from "../panels/TerminalTab";
 import type { BrowserPanelHandle, BrowserTabSummary } from "../panels/BrowserPanel";
@@ -95,6 +96,15 @@ interface SidebarRightProps {
   closeInTitlebar?: boolean;
   titlebar?: HTMLElement | null;
 }
+
+// Codex 40556 ZU27 / fOao: dispose the closed tab's content, including pending reads.
+const disposePreviewTab = () => {
+  const state = useAppStore.getState();
+  const { conversationId } = selectPreviewSurface(state);
+  releasePreviewScope(conversationId);
+  if (conversationId) state.setConversationPreviewArtifact(conversationId, null);
+  else state.setPreviewArtifact(null);
+};
 
 const normalizeInitialTab = (tab: SidebarRightProps["initialTab"]): StackTab => {
   if (tab === "details") return "inspector";
@@ -787,6 +797,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
     const scope = tabScopeKeyRef.current;
     setOpenTabIds(nextTabs);
     setTabOrderByScope(previous => removeScopedTabOrderKeys(previous, scope, [tab]));
+    if (dispose && tab === "preview") disposePreviewTab();
     if (dispose && tab.startsWith("file:")) useAppStore.getState().closeWorkspaceFileTab(tab.slice(5));
     if (tab === "browser") setBrowserTabs([]);
     if (tab === "terminal") setTerminalTabs([]);
@@ -810,6 +821,17 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
   const closeSharedTabs = async (keys: string[], options?: { skipPinnedConfirm?: boolean; closeAll?: boolean }) => {
     setTabMenu(null);
     const scope = tabScopeKey;
+    // A pinned confirmation or native close can outlive the file it targeted.
+    // Completing that same read is fine, opening another file starts a new generation.
+    const preview = keys.includes("preview") ? selectPreviewSurface(useAppStore.getState()) : null;
+    const generation = preview && previewRequestGeneration(preview.conversationId);
+    const previewWasReplaced = () => {
+      if (!preview) return false;
+      const current = selectPreviewSurface(useAppStore.getState());
+      return current.conversationId !== preview.conversationId
+        || current.previewArtifact?.artifactId !== preview.previewArtifact?.artifactId
+        || previewRequestGeneration(current.conversationId) !== generation;
+    };
     const pinnedInScope = new Set(pinnedTabKeysByScope[scope] ?? []);
     const closingPinned = keys.filter((key) => pinnedInScope.has(key));
     if (!options?.skipPinnedConfirm && closingPinned.length > 0) {
@@ -825,13 +847,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
         confirmLabel: tr("关闭"),
         danger: true,
       });
-      if (!ok) return;
-      setPinnedTabKeysByScope((current) => {
-        const nextList = (current[scope] ?? []).filter((item) => !closingPinned.includes(item));
-        const next = { ...current, [scope]: nextList };
-        try { localStorage.setItem("minicode:right-pinned-tabs:v1", JSON.stringify(next)); } catch { /* ignore */ }
-        return next;
-      });
+      if (!ok || tabScopeKeyRef.current !== scope || previewWasReplaced()) return;
     }
     const closing = orderedTabs.filter(tab => keys.includes(tab.key));
     const closedKeys = new Set<string>();
@@ -865,8 +881,18 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
       }
       closedKeys.add(tab.key);
     }
+    if (previewWasReplaced()) closedKeys.delete("preview");
+    if (!options?.skipPinnedConfirm && closingPinned.some(key => closedKeys.has(key))) {
+      setPinnedTabKeysByScope((current) => {
+        const nextList = (current[scope] ?? []).filter(item => !closingPinned.includes(item) || !closedKeys.has(item));
+        const next = { ...current, [scope]: nextList };
+        try { localStorage.setItem("minicode:right-pinned-tabs:v1", JSON.stringify(next)); } catch { /* ignore */ }
+        return next;
+      });
+    }
     const confirmed = closing.filter(tab => closedKeys.has(tab.key));
     const closedPanels = new Set(confirmed.filter(tab => !tab.nativeId).map(tab => tab.panel.id));
+    if (closedPanels.has("preview")) disposePreviewTab();
     if (closedAllSideChats) {
       closedPanels.add("sidechat");
       closeSideChat();
@@ -992,6 +1018,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
     };
   }, [initialTab, visible, orderedTabs, browserTabs, terminalTabs, closeOpenTab, closeSideChatTab]);
   const prevSideChatStateRef = useRef({ open: false, scope: tabScopeKey });
+  // openPreviewSurface selects the tab explicitly. Restoring cached content is not an open action.
   useEffect(() => {
     if (
       rightPanelOpen
@@ -1088,10 +1115,6 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
   useEffect(() => {
     if (diffReview || gitChangeCount > 0) addOpenTab("diff");
   }, [addOpenTab, diffReview, gitChangeCount]);
-
-  useEffect(() => {
-    if (previewSurfaceArtifact) addOpenTab("preview");
-  }, [addOpenTab, previewSurfaceArtifact]);
 
   const mainContentWidth = measuredMainContentWidth ?? viewport.width - leftSidebarWidth;
   const minSidebarWidth = embedded ? 0 : rightPanelMinimumWidth(mainContentWidth);
