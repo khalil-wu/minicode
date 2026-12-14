@@ -1,5 +1,5 @@
 import type { Tab } from "./settingsShared";
-import type { TranslationKey } from "../i18n";
+import type { TranslationKey, useI18n } from "../i18n";
 import { createNativeTextMatcher } from "../lib/native-text-matcher";
 
 export type SettingsSearchPlatform = "darwin" | "win32" | "linux";
@@ -11,6 +11,8 @@ export type SettingsOptionMeta = {
   featureFlag?: "agent_editor";
   enTitle?: string;
   enDescription?: string;
+  titleId?: string;
+  descriptionId?: string;
 };
 type SettingsOption = {
   tab: Tab;
@@ -32,17 +34,40 @@ export const TURN_COMPLETION_NOTIFICATION_SETTING_ID = "notifications-turn-compl
 // Source ID from iV9M.cp.dot, shared by the catalog and its real ZjnI row.
 export const DOT_NOTIFICATION_SETTING_ID = "notifications-dot-notifications";
 
-export const translateSettingsOptionTitle = (
-  option: SettingsOption,
-  tr: (key: TranslationKey) => string,
-  locale: string,
-): string => (option.enTitle !== undefined ? (locale === "en-US" ? option.enTitle : option.title) : tr(option.title as TranslationKey));
+// Codex 26.1209.41427, 736060.734847ecf3.js: wX1B.wY / Yf. The search
+// catalog and pO0d.GC rows use the same IDs, titles and descriptions.
+export const STORAGE_SETTINGS = {
+  cleanup: {
+    tab: "storage", settingId: "storage-clean-up-old-chats", keywords: "",
+    titleId: "settings.storage.cleanup.title", title: "清理旧聊天", enTitle: "Clean up old chats",
+    descriptionId: "settings.storage.cleanup.description", description: "永久删除前，请先查看聊天及其子智能体",
+    enDescription: "Review chats and their subagents before permanently deleting them",
+  },
+  worktrees: {
+    tab: "storage", settingId: "storage-manage-worktrees", keywords: "",
+    titleId: "settings.storage.worktreeManagement", title: "管理工作树", enTitle: "Manage worktrees",
+    descriptionId: "settings.storage.worktreeDescription", description: "查看工作副本，并选择要保留的旧工作树数量",
+    enDescription: "Review working copies and choose how many old worktrees to keep",
+  },
+  archivedChats: {
+    tab: "storage", settingId: "storage-archived-chats", keywords: "",
+    titleId: "settings.storage.archiveManagement", title: "已归档的聊天", enTitle: "Archived chats",
+    descriptionId: "settings.storage.archiveDescription", description: "恢复或删除单个已归档的聊天",
+    enDescription: "Restore or delete individual archived chats",
+  },
+} as const satisfies Record<string, SettingsOption>;
 
-export const translateSettingsOptionDescription = (
-  option: SettingsOption,
-  tr: (key: TranslationKey) => string,
-  locale: string,
-): string => (option.enDescription !== undefined ? (locale === "en-US" ? option.enDescription : option.description) : tr(option.description as TranslationKey));
+type SettingsLanguage = ReturnType<typeof useI18n>;
+
+export function translateSettingsOptionTitle(option: SettingsOption, { t, locale, formatMessage }: SettingsLanguage) {
+  if (option.titleId) return formatMessage({ id: option.titleId, defaultMessage: locale === "zh-CN" ? option.title : option.enTitle });
+  return option.enTitle !== undefined ? (locale === "en-US" ? option.enTitle : option.title) : t(option.title as TranslationKey);
+}
+
+export function translateSettingsOptionDescription(option: SettingsOption, { t, locale, formatMessage }: SettingsLanguage) {
+  if (option.descriptionId) return formatMessage({ id: option.descriptionId, defaultMessage: locale === "zh-CN" ? option.description : option.enDescription });
+  return option.enDescription !== undefined ? (locale === "en-US" ? option.enDescription : option.description) : t(option.description as TranslationKey);
+}
 
 export const SETTINGS_OPTIONS: SettingsOption[] = [
   ...options("appearance", [["编辑器", "配置编辑器与预览标签。", "workbench.editor workbench.editor.enablePreview editor preview tabs", { enTitle: "Editor", enDescription: "Configure editors and preview tabs." }]]),
@@ -204,7 +229,7 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["已安装的服务器", "查看并控制内置或系统安装的语言服务器状态。", "installed language servers pyright clangd yaml 已安装 服务器 语言服务器"],
   ]),
   ...options("hooks", [["钩子", "管理来自配置和已启用插件的生命周期钩子。", "hooks lifecycle trusted command"]]),
-  ...options("storage", [["清理旧聊天", "永久删除前，先查看聊天及其子智能体。", "storage cleanup subagent 清理 删除 存储"]]),
+  ...Object.values(STORAGE_SETTINGS),
   ...options("worktrees", [
     ["工作树根目录", "MiniCode 创建托管工作树的目录。留空则使用默认位置。", "worktree root 文件夹"],
     ["自动删除旧工作树", "先保存一份恢复快照", "worktree cleanup prune snapshot"],
@@ -217,7 +242,8 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["播放音效", "播放音效", "appshot sound audio 快照 音效 声音"],
   ]),
   ...options("scheduler", [["任务名称", "创建或编辑任务时间、提示词和工作区。", "定时 计划 cron 时区 自动"]]),
-  ...options("archived", [["搜索已归档任务", "按任务标题、项目和日期找回对话。", "归档 历史 恢复 搜索"]]),
+  // 905476.cfff78f9ec.js IgyW: "archived-chats" has no catalog entries.
+  // Its own filter stays inside ArchivedTab, distinct from the storage row.
 ];
 
 export type SearchableSettingsOption = {
@@ -237,12 +263,15 @@ export function settingsPanelTab(tab: Tab): Tab {
     : tab === "features" ? "config" : tab;
 }
 
-/** Native DDOY.s9 ranks catalog entries; IpGD then appends matching page destinations. */
-export function rankSettingsSearchResults(panels: readonly SettingsSearchPanel[], options: readonly SearchableSettingsOption[], query: string): SettingsSearchResult[] {
+/** 610328.151e4d736b.js E0CP.e6: exact sections, DDOY.s9 entries, then partial sections. */
+export function rankSettingsSearchResults(panels: readonly SettingsSearchPanel[], options: readonly SearchableSettingsOption[], query: string, locale?: string): SettingsSearchResult[] {
   const trimmed = query.trim();
   if (trimmed.length === 0) return [];
-  const normalized = trimmed.toLocaleLowerCase();
-  const queryScore = createNativeTextMatcher(trimmed);
+  const normalized = trimmed.toLocaleLowerCase(locale);
+  const pageScore = createNativeTextMatcher(trimmed);
+  // DDOY.aM folds en dashes for title and keyword matches only.
+  const matchEntry = createNativeTextMatcher(trimmed.replaceAll("–", "-"));
+  const queryScore = (text: string) => matchEntry(text.replaceAll("–", "-"));
   const panelByTab = new Map(panels.map(panel => [panel.tab, panel]));
   const destination = (tab: Tab) => {
     const panelTab = settingsPanelTab(tab);
@@ -252,7 +281,7 @@ export function rankSettingsSearchResults(panels: readonly SettingsSearchPanel[]
   const entries = options.flatMap(option => {
     if (!panelByTab.has(option.tab)) return [];
     const score = queryScore(option.title);
-    const descriptionMatches = option.description.toLocaleLowerCase().includes(normalized);
+    const descriptionMatches = option.description.toLocaleLowerCase(locale).includes(normalized);
     const keywordMatches = option.keywords.split(/\s+/).some(keyword => queryScore(keyword) > 0);
     if (score === 0 && !descriptionMatches && !keywordMatches) return [];
     const identity = JSON.stringify([option.tab, option.sourceTitle, option.settingId]);
@@ -266,15 +295,17 @@ export function rankSettingsSearchResults(panels: readonly SettingsSearchPanel[]
     .map(({ score: _score, ...entry }) => entry);
 
   const tokenScores = trimmed.split(/\s+/u).map(createNativeTextMatcher);
-  const environmentPrefix = panels.some(panel => panel.tab === "advanced" && panel.label.toLocaleLowerCase().startsWith(normalized));
-  const environmentOrder = (tab: Tab) => tab === "advanced" ? 0 : tab === "worktrees" ? 1 : 2;
+  const environmentPrefix = panels.some(panel => panel.tab === "advanced" && panel.label.toLocaleLowerCase(locale).startsWith(normalized));
+  const environmentOrder = (tab: Tab) => tab === "advanced" || tab === "worktrees" ? 1 : 2;
   const pages = panels.flatMap(panel => {
-    if (entries.some(entry => entry.tab === panel.tab && entry.label === panel.label)) return [];
-    const score = queryScore(panel.label);
+    const exact = panel.label.toLocaleLowerCase(locale) === normalized;
+    const sameEntry = entries.some(entry => entry.tab === panel.tab && entry.label === panel.label);
+    if (sameEntry && (!exact || settingsPanelTab(panel.tab) !== panel.tab)) return [];
+    const score = pageScore(panel.label);
     const scores = tokenScores.map(match => match(panel.label));
     if (score === 0 && scores.some(value => value <= 0)) return [];
     return [{
-      tab: panel.tab, ...destination(panel.tab), label: panel.label, target: null,
+      tab: panel.tab, ...destination(panel.tab), label: panel.label, target: null, exact,
       score: score || scores.reduce((sum, value) => sum + value, 0), matchesWholeQuery: score > 0,
     }];
   }).sort((left, right) => {
@@ -282,14 +313,17 @@ export function rankSettingsSearchResults(panels: readonly SettingsSearchPanel[]
       const order = environmentOrder(left.tab) - environmentOrder(right.tab);
       if (order !== 0) return order;
     }
-    const exact = (label: string) => label.toLocaleLowerCase() === normalized;
-    return Number(exact(right.label)) - Number(exact(left.label))
+    return Number(right.exact) - Number(left.exact)
       || Number(right.matchesWholeQuery) - Number(left.matchesWholeQuery) || right.score - left.score;
   });
   const seenPages = new Set<Tab>();
-  return [...entries, ...pages.filter(page => {
-    if (seenPages.has(page.panelTab)) return false;
+  const exactPages: SettingsSearchResult[] = [];
+  const partialPages: SettingsSearchResult[] = [];
+  for (const { score: _score, matchesWholeQuery: _matchesWholeQuery, exact, ...page } of pages) {
+    if (seenPages.has(page.panelTab)) continue;
     seenPages.add(page.panelTab);
-    return true;
-  }).map(({ score: _score, matchesWholeQuery: _matchesWholeQuery, ...page }) => page)];
+    (exact ? exactPages : partialPages).push(page);
+  }
+  const controls = entries.filter(entry => !exactPages.some(page => page.tab === entry.tab && page.label === entry.label));
+  return [...exactPages, ...controls, ...partialPages];
 }

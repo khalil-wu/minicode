@@ -21,7 +21,7 @@ import { browserUseSettings, embeddedBrowserSettings } from "../../test/browser-
 import { SkillsMarketplace } from "./SkillsMarketplace";
 import { DEFAULT_SHORTCUT_BINDINGS } from "../lib/keyboard-shortcuts";
 import { installAppThemeTokens } from "../../test/app-theme-tokens";
-import { openSettings } from "../lib/settings-navigation";
+import { openSettings, publishSettingsDeepLink } from "../lib/settings-navigation";
 import { navigatePageHistory, usePageHistory, visitNavigationRoot } from "../lib/page-navigation";
 import { useSettingsHostStore } from "../hooks/useSettingsHost";
 import { LanguageProvider } from "../i18n";
@@ -386,16 +386,16 @@ describe("SettingsCenter reasoning effort visibility", () => {
     fireEvent.change(search, { target: { value: "Mini" } });
     const otherMiniResults = within(navigation).getAllByRole("button").map(button => button.getAttribute("aria-label"));
     fireEvent.change(search, { target: { value: "可见时使用 Mini" } });
-    expect(within(navigation).queryByRole("button", { name: "可见时使用 Mini, 应用快照", exact: true })).toBeNull();
+    expect(within(navigation).queryByRole("button", { name: "可见时使用 Mini，应用快照", exact: true })).toBeNull();
     act(() => listeners.forEach(listener => listener({ ...state, quickChatEnabled: true })));
-    expect(within(navigation).getByRole("button", { name: "可见时使用 Mini, 应用快照", exact: true })).toBeTruthy();
+    expect(within(navigation).getByRole("button", { name: "可见时使用 Mini，应用快照", exact: true })).toBeTruthy();
     act(() => listeners.forEach(listener => listener({ ...state, quickChatEnabled: false })));
-    expect(within(navigation).queryByRole("button", { name: "可见时使用 Mini, 应用快照", exact: true })).toBeNull();
+    expect(within(navigation).queryByRole("button", { name: "可见时使用 Mini，应用快照", exact: true })).toBeNull();
     expect(search).toHaveProperty("value", "可见时使用 Mini");
 
     for (const title of ["快捷键", "应用快照目标位置", "播放音效"]) {
       fireEvent.change(search, { target: { value: title } });
-      expect(within(navigation).getByRole("button", { name: title + ", 应用快照", exact: true })).toBeTruthy();
+      expect(within(navigation).getByRole("button", { name: title + "，应用快照", exact: true })).toBeTruthy();
     }
     fireEvent.change(search, { target: { value: "Mini" } });
     expect(within(navigation).getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual(otherMiniResults);
@@ -417,13 +417,13 @@ describe("SettingsCenter reasoning effort visibility", () => {
       approved_apps: [{ app_id: "actual-app", display_name: "Actual App", icon_data_url: null }], controls: [] };
     useAppStore.setState({ isConnected: true, conversationId: "A", workingDirectory: "C:/project", draft: "Keep this draft" });
     render(<SettingsCenter />);
-    fireEvent.click(await screen.findByRole("button", { name: "计算机操作" }));
+    fireEvent.click(await screen.findByRole("button", { name: "电脑操控" }));
     expect(await screen.findByRole("heading", { name: "始终允许的应用" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "移除 Actual App" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "控制" })).toBeTruthy();
     expect(useAppStore.getState().draft).toBe("Keep this draft");
     fireEvent.change(screen.getByRole("searchbox", { name: "搜索设置" }), { target: { value: "始终允许" } });
-    expect(screen.getByRole("button", { name: /^始终允许.*计算机操作$/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^始终允许.*电脑操控$/ })).toBeTruthy();
   });
 
   it("hides unsupported provider management from navigation and search and redirects a hidden direct route", async () => {
@@ -434,9 +434,9 @@ describe("SettingsCenter reasoning effort visibility", () => {
     useAppStore.setState({ isConnected: true, conversationId: null, workingDirectory: "", settingsTab: "computerUse" });
     render(<SettingsCenter />);
     await waitFor(() => expect(useAppStore.getState().settingsTab).toBe("general"));
-    expect(screen.queryByRole("button", { name: "计算机操作" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "电脑操控" })).toBeNull();
     fireEvent.change(screen.getByRole("searchbox", { name: "搜索设置" }), { target: { value: "始终允许" } });
-    expect(screen.queryByRole("button", { name: /^始终允许.*计算机操作$/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^始终允许.*电脑操控$/ })).toBeNull();
     expect(screen.queryByRole("heading", { name: "始终允许的应用" })).toBeNull();
   });
 
@@ -483,7 +483,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
       appearance: "外观", page: "选择应用中显示的颜色和字体", mode: "颜色模式",
       descriptions: ["使用浅色或深色模式，或跟随系统设置", "先选择一个预设，再调整其颜色和字体", "设置高亮显示和选中控件的颜色", "设置应用内容的背景颜色", "选择主要文本颜色", "设置菜单和控件的字体"],
     } : {
-      appearance: "Appearance", page: "Choose the colors and fonts shown in the app", mode: "Color mode",
+      appearance: "Appearance", page: "Choose the colors and fonts you see in the app", mode: "Color mode",
       descriptions: ["Use light or dark colors, or follow your system setting", "Start with a preset, then adjust its colors and fonts", "Set the color for highlights and selected controls", "Set the color behind app content", "Choose the main text color", "Set the font for menus and controls"],
     };
     act(() => useAppStore.getState().setThemeMode("light"));
@@ -894,7 +894,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(fetchMock.mock.calls.some(([input, init]) => new URL(String(input)).pathname === "/api/settings/import" && init?.method === "POST")).toBe(false);
     fireEvent.click(within(navigation).getByRole("button", { name: "常规", exact: true }));
     fireEvent.change(screen.getByRole("searchbox", { name: "搜索设置" }), { target: { value: "自动同步" } });
-    fireEvent.click(within(navigation).getByRole("button", { name: "自动同步, 导入" }));
+    fireEvent.click(within(navigation).getByRole("button", { name: "自动同步，导入" }));
     expect(useAppStore.getState().settingsTab).toBe("import");
     expect(document.querySelector('[data-settings-tab="import"]')).toBe(importPage);
     fireEvent.click(await screen.findByRole("button", { name: "从 Claude Code 导入" }));
@@ -1023,7 +1023,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     fireEvent.change(screen.getByRole("searchbox", { name: "搜索设置" }), { target: { value: "下载" } });
 
     expect(screen.getByRole("heading", { name: "常规", level: 1 })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "浏览数据, 浏览器" }));
+    fireEvent.click(screen.getByRole("button", { name: "浏览数据，浏览器" }));
 
     expect(screen.getByRole("heading", { name: "浏览器", level: 1 })).toBeTruthy();
     expect(document.querySelectorAll("button[data-settings-panel]")).toHaveLength(0);
@@ -1036,7 +1036,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     useAppStore.setState({ browserSettingsSection: "history", draft: "Unsent browser search draft" });
     render(<SettingsCenter />);
     fireEvent.change(screen.getByRole("searchbox", { name: "搜索设置" }), { target: { value: "浏览数据" } });
-    fireEvent.click(screen.getByRole("button", { name: "浏览数据, 浏览器" }));
+    fireEvent.click(screen.getByRole("button", { name: "浏览数据，浏览器" }));
     await screen.findByRole("heading", { name: "浏览器", level: 1 });
     expect(useAppStore.getState()).toMatchObject({ settingsTab: "browser", browserSettingsSection: "general", draft: "Unsent browser search draft" });
   });
@@ -1160,7 +1160,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     const search = screen.getByRole("searchbox", { name: searchLabel });
     for (const title of [followUp, plain, sleep]) {
       fireEvent.change(search, { target: { value: title } });
-      fireEvent.click(screen.getByRole("button", { name: `${title}, ${panel}`, exact: true }));
+      fireEvent.click(screen.getByRole("button", { name: locale === "zh-CN" ? `${title}，${panel}` : `${title}, ${panel}`, exact: true }));
       const control = title === followUp
         ? screen.getByRole("button", { name: locale === "zh-CN" ? "排队" : "Queue" })
         : screen.getByRole("switch", { name: title });
@@ -1212,7 +1212,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
   it("finds reduced motion by an animation synonym and focuses the real option", async () => {
     render(<SettingsCenter />);
     fireEvent.change(screen.getByRole("searchbox", { name: "搜索设置" }), { target: { value: "减少动画" } });
-    fireEvent.click(screen.getByRole("button", { name: "减少动态效果, 外观" }));
+    fireEvent.click(screen.getByRole("button", { name: "减少动态效果，外观" }));
     expect(screen.getByRole("heading", { name: "外观", level: 1 })).toBeTruthy();
     await waitFor(() => expect(document.activeElement).toBe(within(screen.getByRole("radiogroup", { name: "减少动态效果" })).getByRole("radio", { name: "系统" })));
   });
@@ -1228,19 +1228,19 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(page.querySelector(".settings-search-result-panel")).toBeNull();
     expect(document.querySelectorAll("button[data-settings-panel]")).toHaveLength(0);
     fireEvent.change(search, { target: { value: "字号" } });
-    const destination = within(navigation).getByRole("button", { name: "界面字号, 外观", exact: true });
+    const destination = within(navigation).getByRole("button", { name: "界面字号，外观", exact: true });
     expect(within(navigation).getAllByRole("button")).toHaveLength(2);
     expect(destination.querySelector(".settings-search-result-panel")?.textContent).toBe("外观");
     expect(within(navigation).queryByText("调整 MiniCode 的基础字号")).toBeNull();
     fireEvent.click(destination);
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("spinbutton", { name: "界面字号" })));
-    const codeSize = within(navigation).getByRole("button", { name: "代码字体大小, 外观", exact: true });
+    const codeSize = within(navigation).getByRole("button", { name: "代码字体大小，外观", exact: true });
     expect(codeSize.id).not.toBe(destination.id);
     fireEvent.click(codeSize);
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("spinbutton", { name: "代码字体大小" })));
     expect(search).toHaveProperty("value", "字号");
     expect(useAppStore.getState().draft).toBe("Keep this unsent settings draft");
-    const clear = screen.getByRole("button", { name: "清除搜索" });
+    const clear = screen.getByRole("button", { name: "清除设置搜索" });
     expect(clear.querySelector("svg")?.getAttribute("data-source-icon")).toBe("xmark-circle-fill-regular-16");
     expect(clear.querySelector("svg")?.getAttribute("viewBox")).toBe("0 0 16 16");
     fireEvent.click(clear);
@@ -1261,7 +1261,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     const search = screen.getByRole("searchbox", { name: searchLabel });
     for (const [title, controlLabel] of controls) {
       fireEvent.change(search, { target: { value: title } });
-      fireEvent.click(screen.getByRole("button", { name: `${title}, ${panel}`, exact: true }));
+      fireEvent.click(screen.getByRole("button", { name: locale === "zh-CN" ? `${title}，${panel}` : `${title}, ${panel}`, exact: true }));
       const control = await screen.findByRole("button", { name: controlLabel, exact: true });
       await waitFor(() => expect(document.activeElement).toBe(control));
       expect(control.closest(".settings-row")?.classList.contains("settings-search-highlight")).toBe(true);
@@ -1291,7 +1291,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     act(() => useAppStore.setState({ settingsOpen: true }));
     const search = screen.getByRole("searchbox", { name: searchLabel });
     fireEvent.change(search, { target: { value: title } });
-    fireEvent.click(await screen.findByRole("button", { name: `${title}, ${panel}`, exact: true }));
+    fireEvent.click(await screen.findByRole("button", { name: locale === "zh-CN" ? `${title}，${panel}` : `${title}, ${panel}`, exact: true }));
     const control = await screen.findByRole("switch", { name: controlLabel, exact: true });
     await waitFor(() => expect(document.activeElement).toBe(control));
     expect(document.querySelector('.settings-appearance-advanced-trigger[aria-expanded="true"]')).toBeTruthy();
@@ -1299,7 +1299,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(subscribe).toHaveBeenCalledTimes(1);
     expect(listeners.size).toBe(1);
     act(() => { for (const listener of listeners) listener({ ...state, supportsTranslucency: false }); });
-    expect(screen.queryByRole("button", { name: `${title}, ${panel}`, exact: true })).toBeNull();
+    expect(screen.queryByRole("button", { name: locale === "zh-CN" ? `${title}，${panel}` : `${title}, ${panel}`, exact: true })).toBeNull();
     expect(screen.queryByRole("switch", { name: controlLabel, exact: true })).toBeNull();
     expect(useAppStore.getState().draft).toBe("Keep the native capability draft");
     act(() => useAppStore.setState({ settingsOpen: false }));
@@ -1371,7 +1371,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(document.activeElement).toBe(search);
     fireEvent.keyDown(search, { key: "ArrowDown", isComposing: true });
     expect(search.getAttribute("aria-activedescendant")).toBe(results[0].id);
-    fireEvent.click(screen.getByRole("button", { name: "清除搜索" }));
+    fireEvent.click(screen.getByRole("button", { name: "清除设置搜索" }));
     expect(search.value).toBe(""); expect(document.activeElement).toBe(search);
     fireEvent.change(search, { target: { value: "no-setting-matches-987654" } });
     fireEvent.keyDown(search, { key: "Escape" });
@@ -1409,10 +1409,10 @@ describe("SettingsCenter reasoning effort visibility", () => {
     fireEvent.change(search, { target: { value: "代码字体大小" } });
     expect(screen.queryByRole("button", { name: /正文字号.*外观/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /编辑器字号.*外观/ })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "代码字体大小, 外观" }));
+    fireEvent.click(screen.getByRole("button", { name: "代码字体大小，外观" }));
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("spinbutton", { name: "代码字体大小" })));
     fireEvent.change(search, { target: { value: "pointer" } });
-    fireEvent.click(screen.getByRole("button", { name: "使用指针光标, 外观" }));
+    fireEvent.click(screen.getByRole("button", { name: "使用指针光标，外观" }));
     const pointer = screen.getByRole("switch", { name: "使用指针光标" });
     await waitFor(() => expect(document.activeElement).toBe(pointer));
     fireEvent.click(pointer);
@@ -1466,10 +1466,14 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(screen.queryByRole("region", { name: "常规" })).toBeNull();
   });
 
-  it("groups installed capabilities under plugins while keeping real MCP state searchable", () => {
+  it("uses the installed MCP Settings title in search while keeping installed capabilities under plugins", () => {
     useAppStore.setState({ mcpServers: [{ name: "node_repl", status: "connected", tools: 7 }, { name: "browser", status: "connected", tools: 3 }] });
     render(<SettingsCenter />);
     const navigation = screen.getByRole("navigation", { name: "设置分类" });
+    const settingsSearch = screen.getByRole("searchbox", { name: "搜索设置" });
+    fireEvent.change(settingsSearch, { target: { value: "MCP 服务器" } });
+    expect(within(navigation).getByRole("button", { name: "MCP 服务器，插件" })).toBeTruthy();
+    fireEvent.change(settingsSearch, { target: { value: "" } });
     expect(within(navigation).queryByRole("button", { name: "MCP", exact: true })).toBeNull();
     expect(within(navigation).queryByRole("button", { name: "技能", exact: true })).toBeNull();
     fireEvent.click(within(navigation).getByRole("button", { name: "插件", exact: true }));
@@ -3403,6 +3407,137 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
   });
 
   it.each([
+    ["zh-CN", "搜索设置", "已归档的聊天", "已归档的聊天，设备存储", "清除设置搜索", "未找到结果"],
+    ["en-US", "Search settings", "Archived chats", "Archived chats, Device storage", "Clear settings search", "No results found"],
+  ])("opens the exact archive page first and leaves its separate storage row reachable in %s", async (locale, label, title, row, clear, empty) => {
+    render(<LanguageProvider locale={locale}><SettingsCenter /></LanguageProvider>);
+    const search = screen.getByRole("searchbox", { name: label });
+    const nav = document.querySelector<HTMLElement>(".settings-center-tabs")!;
+    search.focus();
+    fireEvent.change(search, { target: { value: title } });
+    const buttons = within(nav).getAllByRole("button");
+    expect(buttons.slice(0, 2).map(button => button.getAttribute("aria-label"))).toEqual([title, row]);
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    expect(search.getAttribute("aria-activedescendant")).toBe(buttons[0].id);
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(useAppStore.getState().settingsTab).toBe("archived");
+    expect(await screen.findByRole("heading", { name: title, level: 1 })).toBeTruthy();
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("/settings/storage"))).toBe(false);
+    expect(search).toHaveProperty("value", title);
+    nav.scrollTop = 95;
+    fireEvent.change(search, { target: { value: "no-setting-matches-987654" } });
+    expect(nav.scrollTop).toBe(0);
+    expect(search.hasAttribute("aria-activedescendant")).toBe(false);
+    expect(within(nav).getByText(empty)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: clear }));
+    expect(document.activeElement).toBe(search);
+    expect(within(nav).getByRole("button", { name: title }).getAttribute("aria-current")).toBe("page");
+    expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
+  });
+
+  it("uses the installed English navigation titles for configuration, code review, and environments", () => {
+    render(<LanguageProvider locale="en-US"><SettingsCenter /></LanguageProvider>);
+    const navigation = screen.getByRole("navigation", { name: "Settings categories" });
+    expect(within(navigation).getByRole("button", { name: "Configuration", exact: true })).toBeTruthy();
+    expect(within(navigation).getByRole("button", { name: "Code Review", exact: true })).toBeTruthy();
+    expect(within(navigation).getByRole("button", { name: "Environments", exact: true })).toBeTruthy();
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search settings" }), { target: { value: "MCP servers" } });
+    expect(within(navigation).getByRole("button", { name: "MCP servers, Plugins" })).toBeTruthy();
+  });
+
+  it("routes a registered desktop hash through the lazy storage pane and ignores an unrelated duplicate id", async () => {
+    const request = vi.fn(async () => ({ path: "/fixture/data", total_bytes: 0, root_bytes: 0, categories: [] }));
+    settingsNativeOverride.api = { listHosts: async () => [{ id: "local", kind: "local", displayName: "Local" }], request };
+    try {
+      const id = "storage-manage-worktrees";
+      const { container } = render(<><div hidden id={id} /><SettingsCenter /></>);
+      act(() => {
+        openSettings("storage");
+        publishSettingsDeepLink({ section: "storage", hash: `#${id}` });
+      });
+      await waitFor(() => expect(document.activeElement).toBe(container.querySelector(`[data-settings-search-entry="${id}"]`)));
+      expect(request).toHaveBeenCalledWith("local", "read-storage", undefined);
+      expect(useAppStore.getState().settingsTab).toBe("storage");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
+    } finally { settingsNativeOverride.api = null; }
+  });
+
+  it("retains a highlighted storage result across a host change but never reselects a removed local action", async () => {
+    const hosts = [{ id: "local", kind: "local" as const, displayName: "Local" }, { id: "ssh-prod", kind: "ssh" as const, displayName: "Prod" }];
+    const request = vi.fn(async () => ({ path: "/fixture/data", total_bytes: 0, root_bytes: 0, categories: [] }));
+    settingsNativeOverride.api = { listHosts: async () => hosts, request };
+    try {
+      useSettingsHostStore.setState({ hosts });
+      useAppStore.setState({ settingsTab: "storage" });
+      render(<SettingsCenter />);
+      const search = screen.getByRole("searchbox", { name: "搜索设置" });
+      const selectHost = (id: string) => act(() => useSettingsHostStore.getState().selectHost(id));
+      fireEvent.change(search, { target: { value: "已归档的聊天" } });
+      fireEvent.keyDown(search, { key: "ArrowDown" });
+      fireEvent.keyDown(search, { key: "ArrowDown" });
+      selectHost("ssh-prod");
+      expect(search.getAttribute("aria-activedescendant")).toBe(screen.getByRole("button", { name: "已归档的聊天，设备存储" }).id);
+      fireEvent.keyDown(search, { key: "Enter" });
+      await waitFor(() => expect(document.activeElement?.id).toBe("storage-archived-chats"));
+      expect(request).toHaveBeenCalledWith("ssh-prod", "read-storage", undefined);
+      selectHost("local");
+      search.focus();
+      fireEvent.change(search, { target: { value: "清理旧聊天" } });
+      fireEvent.keyDown(search, { key: "ArrowDown" });
+      expect(search.getAttribute("aria-activedescendant")).toBeTruthy();
+      selectHost("ssh-prod");
+      expect(screen.queryByRole("button", { name: "清理旧聊天，设备存储" })).toBeNull();
+      expect(search.getAttribute("aria-activedescendant")).toBeNull();
+      act(() => publishSettingsDeepLink({ section: "storage", hash: "#storage-clean-up-old-chats" }));
+      expect(document.activeElement).toBe(search);
+      selectHost("local");
+      expect(screen.getByRole("button", { name: "清理旧聊天，设备存储" })).toBeTruthy();
+      expect(search.getAttribute("aria-activedescendant")).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
+    } finally { settingsNativeOverride.api = null; }
+  });
+
+  it.each([
+    ["zh-CN", "搜索设置", "选择要保留的旧工作树数量", "管理工作树", "storage-manage-worktrees", "管理", "worktrees"],
+    ["zh-CN", "搜索设置", "已归档的聊天", "已归档的聊天", "storage-archived-chats", "管理", "archived"],
+    ["zh-CN", "搜索设置", "清理旧聊天", "清理旧聊天", "storage-clean-up-old-chats", "查看", null],
+    ["en-US", "Search settings", "choose how many old worktrees", "Manage worktrees", "storage-manage-worktrees", "Manage", "worktrees"],
+    ["en-US", "Search settings", "Archived chats", "Archived chats", "storage-archived-chats", "Manage", "archived"],
+    ["en-US", "Search settings", "Clean up old chats", "Clean up old chats", "storage-clean-up-old-chats", "Review", null],
+  ] as const)("focuses the %s storage entry for %s / %s without invoking its control", async (locale, searchLabel, query, title, id, label, destination) => {
+    const request = vi.fn(async (_host: string, action: string) => {
+      if (action === "read-storage") return { path: "/fixture/data", root_bytes: 0, total_bytes: 0, categories: [] };
+      throw new Error(`Unexpected storage request: ${action}`);
+    });
+    settingsNativeOverride.api = { listHosts: async () => [{ id: "local", displayName: "Local", kind: "local" }], request };
+    try {
+      render(<LanguageProvider locale={locale}><SettingsCenter /></LanguageProvider>);
+      const search = screen.getByRole("searchbox", { name: searchLabel });
+      fireEvent.change(search, { target: { value: query } });
+      const panelTitle = locale === "zh-CN" ? "设备存储" : "Device storage";
+      if (destination === "archived") expect(screen.getByRole("button", { name: title, exact: true })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: locale === "zh-CN" ? `${title}，${panelTitle}` : `${title}, ${panelTitle}`, exact: true }));
+      await waitFor(() => expect(document.activeElement?.id).toBe(id));
+      const row = document.getElementById(id)!;
+      expect(row.getAttribute("data-settings-search-entry")).toBe(id);
+      expect(row.tabIndex).toBe(-1);
+      const trigger = within(row).getByRole("button", { name: title });
+      expect(trigger.textContent).toBe(label);
+      expect(trigger.getAttribute("aria-describedby")).toBe(row.querySelector(".settings-row-description")?.id);
+      expect(request).toHaveBeenCalledWith("local", "read-storage", undefined);
+      expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("/storage/review"))).toBe(false);
+      expect(useAppStore.getState().settingsTab).toBe("storage");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      if (destination) {
+        fireEvent.click(trigger);
+        expect(useAppStore.getState().settingsTab).toBe(destination);
+      }
+      expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
+    } finally { settingsNativeOverride.api = null; }
+  });
+
+  it.each([
     { locale: "zh-CN", searchLabel: "搜索设置", panel: "通知", title: "轮次完成通知", always: "始终" },
     { locale: "en-US", searchLabel: "Search settings", panel: "Notifications", title: "Turn completion notifications", always: "Always" },
   ] as const)("focuses the source notification row from search in $locale and retains its existing menu consumer", async ({ locale, searchLabel, panel, title, always }) => {
@@ -3410,7 +3545,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     try {
       const search = screen.getByRole("searchbox", { name: searchLabel });
       fireEvent.change(search, { target: { value: title } });
-      fireEvent.click(screen.getByRole("button", { name: `${title}, ${panel}`, exact: true }));
+      fireEvent.click(screen.getByRole("button", { name: locale === "zh-CN" ? `${title}，${panel}` : `${title}, ${panel}`, exact: true }));
       const row = await waitFor(() => {
         const pane = view.container.querySelector<HTMLElement>('[data-settings-tab="notifications"]')!;
         return within(pane).getByText(title, { selector: ".settings-row-title", exact: true }).closest<HTMLElement>(".settings-row")!;
@@ -3455,7 +3590,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     try {
       const search = screen.getByRole("searchbox", { name: searchLabel });
       fireEvent.change(search, { target: { value: title } });
-      fireEvent.click(screen.getByRole("button", { name: `${title}, ${panel}`, exact: true }));
+      fireEvent.click(screen.getByRole("button", { name: locale === "zh-CN" ? `${title}，${panel}` : `${title}, ${panel}`, exact: true }));
       const toggle = await screen.findByRole("switch", { name: switchLabel, exact: true });
       const row = toggle.closest<HTMLElement>(".settings-row")!;
       await waitFor(() => expect(document.activeElement).toBe(row));
@@ -3488,16 +3623,16 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
 
     // Query -> expected [buttonName, expectedTab, expectedFocusSelectorOrLabel]
     const queries = [
-      ["通知", "轮次完成通知, 通知", "notifications"],
-      ["通知提示音", "通知提示音, 通知", "notifications"],
-      ["轮次完成通知", "轮次完成通知, 通知", "notifications"],
-      ["关闭窗口前确认", "关闭窗口前确认, 常规", "general"],
-      ["自动归档不活跃的聊天", "自动归档不活跃的聊天, 常规", "general"],
-      ["网页搜索", "网页搜索, 配置", "config"],
-      ["语言", "应用语言, 常规", "general"],
-      ["界面字号", "界面字号, 外观", "appearance"],
-      ["启用代码导航", "启用代码导航, 代码审查", "codeReview"],
-      ["发送快捷键", "发送消息, 常规", "general"],
+      ["通知", "轮次完成通知，通知", "notifications"],
+      ["通知提示音", "通知提示音，通知", "notifications"],
+      ["轮次完成通知", "轮次完成通知，通知", "notifications"],
+      ["关闭窗口前确认", "关闭窗口前确认，常规", "general"],
+      ["自动归档不活跃的聊天", "自动归档不活跃的聊天，常规", "general"],
+      ["网页搜索", "网页搜索，配置", "config"],
+      ["语言", "应用语言，常规", "general"],
+      ["界面字号", "界面字号，外观", "appearance"],
+      ["启用代码导航", "启用代码导航，代码审查", "codeReview"],
+      ["发送快捷键", "发送消息，常规", "general"],
     ] as const;
 
     for (const [query, resultName, expectedTab] of queries) {
@@ -3796,7 +3931,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       view.rerender(<LanguageProvider locale="en-US"><SettingsCenter /></LanguageProvider>);
       expect(headingCopy().querySelector("p")?.textContent).toBe("Manage separate working copies of your projects");
       act(() => openSettings("workspaceGit"));
-      await waitFor(() => expect(headingCopy().querySelector("p")?.textContent).toBe("Choose how the app interacts with your Git repositories"));
+      await waitFor(() => expect(headingCopy().querySelector("p")?.textContent).toBe("Choose how the app works with your Git repositories"));
 
       view.rerender(<SettingsCenter />);
       const borderFor = (el: HTMLElement) => Array.from(style.sheet!.cssRules)
@@ -3814,6 +3949,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
 
       act(() => openSettings("personalization"));
       await waitFor(() => expect(screen.getByRole("button", { name: "编辑 MiniCode 自定义指令" })).toBeTruthy());
+      expect(headingCopy().querySelector("p")?.textContent).toBe("选择助手要记住的内容及其回复方式");
       const personalizationPane = document.querySelector<HTMLElement>('.settings-tab-pane[data-settings-tab="personalization"]')!;
       const memoryHeader = personalizationPane.querySelector<HTMLElement>(".personalization-memory-heading")!;
       const customInstructionsHeader = personalizationPane.querySelector<HTMLElement>(".settings-section > .settings-section-heading")!;
@@ -3859,7 +3995,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     // Runtime locale switch while settings stay open, then re-select translated result.
     view.rerender(<LanguageProvider locale="zh-CN"><SettingsCenter /></LanguageProvider>);
     fireEvent.change(screen.getByRole("searchbox", { name: "搜索设置" }), { target: { value: "插件来源" } });
-    fireEvent.click(screen.getByRole("button", { name: "插件来源, 插件" }));
+    fireEvent.click(screen.getByRole("button", { name: "插件来源，插件" }));
     expect(await screen.findByRole("dialog", { name: "添加插件市场" })).toBeTruthy();
     expect(useAppStore.getState().draft).toBe("Keep search draft");
   });
@@ -4517,6 +4653,15 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
       });
       expect(screen.getByRole("button", { name: "Worktrees" })).toBeTruthy();
       expect(screen.getByRole("button", { name: "设备存储" })).toBeTruthy();
+
+      const search = screen.getByRole("searchbox", { name: "搜索设置" });
+      fireEvent.change(search, { target: { value: "清理旧聊天" } });
+      expect(screen.queryByRole("button", { name: "清理旧聊天，设备存储" })).toBeNull();
+      fireEvent.change(search, { target: { value: "管理工作树" } });
+      expect(screen.getByRole("button", { name: "管理工作树，设备存储" })).toBeTruthy();
+      fireEvent.change(search, { target: { value: "已归档的聊天" } });
+      expect(screen.getByRole("button", { name: "已归档的聊天，设备存储" })).toBeTruthy();
+      fireEvent.change(search, { target: { value: "" } });
 
       act(() => {
         useAppStore.setState({ settingsTab: "storage" });

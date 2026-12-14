@@ -152,8 +152,8 @@ it("rechecks Storage snapshots through the authoritative delete command and repo
   ] }));
   mocks.command.mockImplementation(async command => ({ level: command.conversation_id === "failed" ? "error" : command.conversation_id === "changed" ? "warning" : "success", data: { deleted: command.conversation_id === "deleted", reason: command.conversation_id === "changed" ? "storage_review_changed" : undefined } }));
   render(<><StorageTab /><ToastContainer /></>);
-  await waitFor(() => expect((screen.getByRole("button", { name: "查看" }) as HTMLButtonElement).disabled).toBe(false));
-  fireEvent.click(screen.getByRole("button", { name: "查看" }));
+  await waitFor(() => expect((screen.getByRole("button", { name: "清理旧聊天" }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole("button", { name: "清理旧聊天" }));
   const dialog = await screen.findByRole("dialog", { name: "查看旧聊天" });
   await within(dialog).findByText("已选聊天：3 · 子智能体：3");
   fireEvent.click(within(dialog).getByRole("button", { name: "删除所选" }));

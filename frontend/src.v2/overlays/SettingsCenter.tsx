@@ -26,7 +26,7 @@ import {
 import { GeneralTab as GeneralTabComponent } from "./GeneralTab";
 import { FeatureFlagsTab as FeatureFlagsTabComponent } from "./FeatureFlagsTab";
 import { PluginsTab as PluginsTabComponent, PluginSettingsToolbar } from "./PluginsTab";
-import { AVAILABLE_REASONING_SETTING_ID, SETTINGS_OPTIONS, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionTitle } from "./settingsSearch";
+import { AVAILABLE_REASONING_SETTING_ID, SETTINGS_OPTIONS, STORAGE_SETTINGS, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionTitle } from "./settingsSearch";
 import { orderReasoningEfforts } from "../lib/reasoning-effort-label";
 import { formatShortcut, isCodeShortcut, isDesktopOnlyShortcut, SHORTCUT_DEFINITIONS, translateShortcutLabel } from "../lib/keyboard-shortcuts";
 import { ImportSettingsTab as ImportSettingsTabComponent } from "./ImportSettingsTab";
@@ -148,7 +148,8 @@ export const SettingsCenter = memo(function SettingsCenter(props: { withGlobalRa
 });
 
 const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRail = false }: { withGlobalRail?: boolean }) {
-  const { t: tr, locale, formatMessage } = useI18n();
+  const language = useI18n();
+  const { t: tr, locale, formatMessage } = language;
   const supportsTranslucency = useAppearanceTranslucency();
   const settingsOpen = useAppStore((s) => s.settingsOpen);
   const { sidebarRef, contentTotalWidth: sidebarTotalWidth, resizeHandleProps } = useLeftSidebarResize({ withGlobalRail, collapsible: false });
@@ -284,9 +285,19 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
   const { skills: skillCount, plugins: pluginCount, marketplaces: marketplaceCount } = inventoryCounts.owner === inventoryOwner ? inventoryCounts : {};
   const [settingsQuery, setSettingsQuery] = useState("");
   const settingsSearchRef = useRef<HTMLInputElement>(null);
+  const navigationRef = useRef<HTMLElement>(null);
   const searchResultsRef = useRef<HTMLDivElement>(null);
   const searchResultsId = useId();
-  const [highlightedSearchIndex, setHighlightedSearchIndex] = useState(-1);
+  // E0CP.e6 -> v7NL.C preserves a user-selected item by key when the
+  // host, capabilities or catalog change underneath the current query.
+  const [highlightedSearchKey, setHighlightedSearchKey] = useState<string | null>(null);
+  const [searchTarget, setSearchTarget] = useState<{ tab: Tab; title: string; sourceTitle: string; settingId?: string } | null>(null);
+  const changeSettingsSearch = useCallback((query: string) => {
+    setHighlightedSearchKey(null);
+    if (query.trim() && navigationRef.current) navigationRef.current.scrollTop = 0;
+    setSettingsQuery(query);
+    setSearchTarget(null);
+  }, []);
   const focusSettingsSearch = useCallback(() => {
     settingsSearchRef.current?.focus();
     settingsSearchRef.current?.select();
@@ -392,6 +403,8 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
   const [environmentsDeepLink, setEnvironmentsDeepLink] = useState<SettingsDeepLinkIntent | null>(null);
   const [browserBookmarksDeepLinkSeq, setBrowserBookmarksDeepLinkSeq] = useState(0);
   const [computerUseSubpath, setComputerUseSubpath] = useState<string | null>(null);
+  const { hosts: settingsHosts = [], selectedHost, hostId: settingsHostId, selectHost: selectSettingsHost, loadHosts: loadSettingsHosts } = useSettingsHost(settingsOpen);
+  const isRemoteSettingsHost = Boolean(selectedHost && selectedHost.kind !== "local");
   useEffect(() => {
     if (!settingsOpen) return;
     const applyDeepLink = (intent: SettingsDeepLinkIntent | null) => {
@@ -436,6 +449,15 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
       }
       const anchor = (intent.hash || intent.app || intent.params?.view || "").trim().replace(/^#/, "");
       if (anchor) {
+        // The desktop route can arrive before a lazy page has mounted. Give
+        // registered hashes the same row lookup as a sidebar search selection.
+        const entry = intent.hash && SETTINGS_OPTIONS.find(option => option.tab === intent.section && option.settingId === anchor);
+        if (entry) {
+          if (!isRemoteSettingsHost || anchor !== STORAGE_SETTINGS.cleanup.settingId) {
+            setSearchTarget({ tab: entry.tab, title: entry.title, sourceTitle: entry.title, settingId: anchor });
+          }
+          return;
+        }
         window.requestAnimationFrame(() => {
           const root = pageRef.current;
           if (!root) return;
@@ -455,7 +477,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
     };
     window.addEventListener("settings:deep-link", onSettingsDeepLink);
     return () => window.removeEventListener("settings:deep-link", onSettingsDeepLink);
-  }, [settingsOpen, activeTab, openLicenses]);
+  }, [settingsOpen, activeTab, openLicenses, isRemoteSettingsHost]);
   const [marketplaceRequest, setMarketplaceRequest] = useState(0);
   const [pluginImportRequest, setPluginImportRequest] = useState<{ seq: number; mode: "folder" | "archive" } | null>(null);
   const [mcpEditorRequest, setMcpEditorRequest] = useState(0);
@@ -464,13 +486,12 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
     if (contentRef.current) contentRef.current.scrollTop = pagePositions.current.get(activeTab) || 0;
   }, [activeTab]);
   const [visitedTabs, setVisitedTabs] = useState<Tab[]>([activeTab]);
-  const [searchTarget, setSearchTarget] = useState<{ tab: Tab; title: string; sourceTitle: string; settingId?: string } | null>(null);
   useEffect(() => {
     if (!settingsOpen) return;
     const applyQuery = (explicit?: string) => {
       const pending = consumePendingSettingsQuery(), query = explicit ?? pending;
       if (query === null || query === undefined) return;
-      setSettingsQuery(query);
+      changeSettingsSearch(query);
       if (query === "workbench.editor") setSearchTarget({ tab: "appearance", title: tr("编辑器"), sourceTitle: "编辑器" });
       window.requestAnimationFrame(focusSettingsSearch);
     };
@@ -478,29 +499,37 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
     const onQuery = (event: Event) => applyQuery((event as CustomEvent<{ query?: string }>).detail?.query);
     window.addEventListener("settings:set-search-query", onQuery);
     return () => window.removeEventListener("settings:set-search-query", onQuery);
-  }, [settingsOpen, tr, focusSettingsSearch]);
+  }, [settingsOpen, tr, focusSettingsSearch, changeSettingsSearch]);
   useEffect(() => {
     if (settingsOpen) setVisitedTabs((tabs) => tabs.includes(activeTab) ? tabs : [...tabs, activeTab]);
   }, [activeTab, settingsOpen]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!settingsOpen || !searchTarget || searchTarget.tab !== activeTab) return;
     if (activeTab === "general" && licensesOpen) return;
+    if (isRemoteSettingsHost && searchTarget.settingId === STORAGE_SETTINGS.cleanup.settingId) {
+      setSearchTarget(null);
+      return;
+    }
+    const pane = pageRef.current?.querySelector<HTMLElement>(`[data-settings-tab="${activeTab}"]`);
+    if (!pane || pane.hidden) return;
     let highlighted: Element | undefined;
     let clearHighlight: number;
+    // jxU8.P (11564.2aba765e87.js) re-centers registered rows after layout
+    // changes until the user takes over. Never focus a hidden or stale pane.
+    const resize = searchTarget.settingId ? new ResizeObserver(() => {
+      if (highlighted && !highlighted.closest('[hidden], [aria-hidden="true"]')) highlighted.scrollIntoView?.({ block: "center" });
+    }) : null;
     const locate = () => {
-      const pane = pageRef.current?.querySelector(`[data-settings-tab="${activeTab}"]`);
       const target = searchTarget.settingId
-        ? (() => {
-          const element = document.getElementById(searchTarget.settingId);
-          return element instanceof HTMLElement && pane?.contains(element) && !element.closest("[hidden], [aria-hidden=\"true\"]") ? element : undefined;
-        })()
-        : Array.from(pane?.querySelectorAll<HTMLElement>("h3, .settings-row-title, .settings-shortcut-action, .feature-flag-row span, [aria-label]") || [])
+        ? Array.from(pane.querySelectorAll<HTMLElement>("[data-settings-search-entry]"))
+          .find(element => element.id === searchTarget.settingId && !element.closest('[hidden], [aria-hidden="true"]'))
+        : Array.from(pane.querySelectorAll<HTMLElement>("h3, .settings-row-title, .settings-shortcut-action, .feature-flag-row span, [aria-label]"))
           .find((element) => [searchTarget.title, searchTarget.sourceTitle].includes(element.textContent?.trim() || "") || [searchTarget.title, searchTarget.sourceTitle].includes(element.getAttribute("aria-label") || ""));
       if (!target) {
         // The source Advanced button conditionally mounts its body. Use its
         // existing click consumer; the observer then locates the real control.
-        pane?.querySelector<HTMLButtonElement>('.settings-appearance-advanced-trigger[aria-expanded="false"]')?.click();
+        pane.querySelector<HTMLButtonElement>('.settings-appearance-advanced-trigger[aria-expanded="false"]')?.click();
         return;
       }
       for (let disclosure = target.closest("details"); disclosure; disclosure = disclosure.parentElement?.closest("details") ?? null) {
@@ -512,14 +541,23 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
       const control = searchTarget.settingId ? target
         : target.matches("input, textarea, select, button") ? target : highlighted.querySelector<HTMLElement>("input, textarea, select, button") || target;
       control.focus({ preventScroll: true });
-      clearHighlight = window.setTimeout(() => highlighted?.classList.remove("settings-search-highlight"), 2200);
+      clearHighlight = window.setTimeout(() => highlighted?.classList.remove("settings-search-highlight"), searchTarget.settingId ? 1400 : 2200);
       observer.disconnect();
     };
     const observer = new MutationObserver(locate);
-    if (pageRef.current) observer.observe(pageRef.current, { childList: true, subtree: true });
+    const stopTracking = () => {
+      observer.disconnect();
+      resize?.disconnect();
+      for (const event of ["wheel", "pointerdown", "keydown"]) document.removeEventListener(event, stopTracking);
+    };
+    if (resize) {
+      resize.observe(pane);
+      for (const event of ["wheel", "pointerdown", "keydown"]) document.addEventListener(event, stopTracking, { passive: true });
+    }
+    observer.observe(pane, { childList: true, subtree: true });
     locate();
-    return () => { observer.disconnect(); window.clearTimeout(clearHighlight); highlighted?.classList.remove("settings-search-highlight"); };
-  }, [activeTab, licensesOpen, searchTarget, settingsOpen, pageRef]);
+    return () => { stopTracking(); window.clearTimeout(clearHighlight); highlighted?.classList.remove("settings-search-highlight"); };
+  }, [activeTab, licensesOpen, searchTarget, settingsOpen, isRemoteSettingsHost]);
 
   useEffect(() => {
     if (settingsOpen && activeTab === "skills") {
@@ -542,35 +580,39 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
     });
   }, [activeTab, settingsOpen, reducedMotion]);
 
+  // Y6nA.G (11564.2aba765e87.js) supplies section titles to both the page and E0CP.e6.
   const tabs = useMemo(() => [
     { id: "general" as const, group: tr("settings.nav.group.app"), label: tr("常规"), description: formatMessage({ id: "settings.overview.general-settings" }), keywords: "permissions composer terminal updates", icon: <SettingsSourceIcon icon="general" /> },
-    { id: "appearance" as const, group: tr("settings.nav.group.app"), label: tr("外观"), description: tr("选择应用中显示的颜色和字体"), keywords: tr("系统 浅色 深色 紧凑 字号"), icon: <SettingsSourceIcon icon="appearance" /> },
-    { id: "notifications" as const, group: tr("settings.nav.group.app"), label: tr("通知"), description: locale === "en-US" ? "Choose which notifications you get and how you get them" : "选择要接收的通知及接收方式", keywords: "notifications alert sound turn completion permission question dot 通知 提示音", icon: <Bell size={16} /> },
-    { id: "voice" as const, group: tr("settings.nav.group.app"), label: tr("语音"), description: locale === "en-US" ? "Set up voice chat and dictation" : "设置语音聊天和听写", keywords: tr("听写 录音 转录 麦克风 词汇"), icon: <SettingsSourceIcon icon="voice" /> },
-    { id: "config" as const, group: tr("settings.nav.group.app"), label: tr("配置"), description: locale === "en-US" ? "Configure permissions, web access, and agent responses for new chats" : "配置新聊天的权限、网页访问和智能体回复", keywords: "config model permissions web search agent", icon: <SettingsSourceIcon icon="config" /> },
-    { id: "personalization" as const, group: tr("settings.nav.group.app"), label: tr("个性化"), description: tr("管理主机记忆与自定义指令。"), keywords: tr("INSTRUCTIONS.md AGENTS.md 摘要 偏好 规则"), icon: <SettingsSourceIcon icon="personalization" /> },
+    { id: "appearance" as const, group: tr("settings.nav.group.app"), label: tr("外观"), description: formatMessage({ id: "settings.overview.appearance", defaultMessage: locale === "zh-CN" ? "选择应用中显示的颜色和字体" : "Choose the colors and fonts you see in the app" }), keywords: tr("系统 浅色 深色 紧凑 字号"), icon: <SettingsSourceIcon icon="appearance" /> },
+    { id: "notifications" as const, group: tr("settings.nav.group.app"), label: tr("通知"), description: formatMessage({ id: "settings.overview.notifications", defaultMessage: locale === "zh-CN" ? "选择要接收的通知及接收方式" : "Choose which notifications you get and how you get them" }), keywords: "notifications alert sound turn completion permission question dot 通知 提示音", icon: <Bell size={16} /> },
+    { id: "voice" as const, group: tr("settings.nav.group.app"), label: tr("语音"), description: formatMessage({ id: "settings.overview.voice", defaultMessage: locale === "zh-CN" ? "设置语音聊天和听写" : "Set up voice chat and dictation" }), keywords: tr("听写 录音 转录 麦克风 词汇"), icon: <SettingsSourceIcon icon="voice" /> },
+    { id: "config" as const, group: tr("settings.nav.group.app"), label: formatMessage({ id: "settings.nav.agent", defaultMessage: locale === "zh-CN" ? "配置" : "Configuration" }), description: locale === "en-US" ? "Configure permissions, web access, and agent responses for new chats" : "配置新聊天的权限、网页访问和智能体回复", keywords: "config model permissions web search agent", icon: <SettingsSourceIcon icon="config" /> },
+    { id: "personalization" as const, group: tr("settings.nav.group.app"), label: tr("个性化"), description: formatMessage({ id: "settings.overview.personalization", defaultMessage: locale === "zh-CN" ? "选择助手要记住的内容及其回复方式" : "Choose what the assistant remembers and how it responds" }), keywords: tr("INSTRUCTIONS.md AGENTS.md 摘要 偏好 规则"), icon: <SettingsSourceIcon icon="personalization" /> },
     { id: "pets" as const, group: tr("settings.nav.group.app"), label: tr("Mini 与虚拟宠物"), description: tr("Mini 管理聊天并显示需要关注的事项"), keywords: "mini pets avatar sprite hatch companion 迷你界面 智能伙伴", icon: <SourcePetIcon active={activeTab === "pets"} size={16} /> },
-    { id: "shortcuts" as const, group: tr("settings.nav.group.app"), label: tr("键盘快捷键"), description: locale === "en-US" ? "View and change keyboard shortcuts" : "查看并更改键盘快捷键", keywords: tr("命令面板 终端 侧栏 发送 换行"), icon: <SettingsSourceIcon icon="shortcuts" /> },
+    { id: "shortcuts" as const, group: tr("settings.nav.group.app"), label: tr("键盘快捷键"), description: formatMessage({ id: "settings.overview.keyboard-shortcuts", defaultMessage: locale === "zh-CN" ? "查看并更改键盘快捷键" : "Review and change keyboard shortcuts" }), keywords: tr("命令面板 终端 侧栏 发送 换行"), icon: <SettingsSourceIcon icon="shortcuts" /> },
     { id: "provider" as const, group: tr("settings.nav.group.app"), label: tr("模型与账号"), description: tr("配置提供商、接口、认证与默认模型。"), keywords: tr("API 密钥 Base URL 推理 供应商"), icon: <SettingsSourceIcon icon="provider" /> },
     { id: "import" as const, group: tr("settings.nav.group.dataPrivacy"), label: tr("导入"), description: tr("将其他 AI 应用的设置、项目和聊天导入 MiniCode"), keywords: "Claude Code Cursor", icon: <SettingsSourceIcon icon="import" /> },
-    { id: "archived" as const, group: tr("settings.nav.group.dataPrivacy"), label: tr("已归档的聊天"), description: locale === "en-US" ? "Find archived chats and restore the ones you want to continue" : "查找已归档的聊天，并恢复你想继续使用的聊天", keywords: tr("会话 消息 恢复 隐藏"), icon: <SettingsSourceIcon icon="archived" /> },
-    { id: "storage" as const, group: tr("settings.nav.group.dataPrivacy"), label: locale === "en-US" ? "Device storage" : "设备存储", description: locale === "en-US" ? "View storage usage on this computer and manage local files" : "查看此电脑的存储空间占用情况并管理本地文件", keywords: "disk storage cleanup device storage 设备存储 存储", icon: <SettingsSourceIcon icon="storage" /> },
+    { id: "archived" as const, group: tr("settings.nav.group.dataPrivacy"), label: formatMessage({ id: "settings.nav.archived-chats", defaultMessage: locale === "zh-CN" ? "已归档的聊天" : "Archived chats" }), description: formatMessage({ id: "settings.overview.archived-chats", defaultMessage: locale === "zh-CN" ? "查找已归档的聊天，并恢复你想继续使用的聊天" : "Find chats you’ve archived and restore the ones you want to keep using" }), keywords: tr("会话 消息 恢复 隐藏"), icon: <SettingsSourceIcon icon="archived" /> },
+    { id: "storage" as const, group: tr("settings.nav.group.dataPrivacy"),
+      label: formatMessage({ id: "settings.nav.deviceStorage", defaultMessage: locale === "zh-CN" ? "设备存储" : "Device storage" }),
+      description: formatMessage({ id: "settings.overview.device-storage", defaultMessage: locale === "zh-CN" ? "查看此电脑的存储空间占用情况并管理本地文件" : "See what takes up space on this computer and manage local files" }),
+      keywords: "disk storage cleanup device storage 设备存储 存储", icon: <SettingsSourceIcon icon="storage" /> },
     { id: "plugins" as const, group: tr("集成"), label: tr("插件"), description: tr("管理插件、技能和 MCP"), keywords: tr("导入 Zip 验证 打包 Hook App MCP 技能 服务"), icon: <SettingsSourceIcon icon="plugins" /> },
-    { id: "fileTypeHandlers" as const, group: tr("集成"), label: tr("查看器"), description: tr("选择用于打开特定文件扩展名和 URL 来源的插件查看器。"), keywords: "viewers file type handlers extensions url origin plugin 查看器 文件类型 扩展名 插件 处理程序", icon: <SettingsSourceIcon icon="fileTypeHandlers" /> },
+    { id: "fileTypeHandlers" as const, group: tr("集成"), label: formatMessage({ id: "settings.nav.viewers", defaultMessage: locale === "zh-CN" ? "查看器" : "Viewers" }), description: tr("选择用于打开特定文件扩展名和 URL 来源的插件查看器。"), keywords: "viewers file type handlers extensions url origin plugin 查看器 文件类型 扩展名 插件 处理程序", icon: <SettingsSourceIcon icon="fileTypeHandlers" /> },
     { id: "marketplace" as const, group: tr("集成"), label: tr("插件市场"), description: tr("管理插件市场"), keywords: "marketplace git source upgrade", icon: <SettingsSourceIcon icon="plugins" /> },
     { id: "skills" as const, group: tr("集成"), label: tr("技能"), description: tr("查看任务工作流，并选择用于下一条消息。"), keywords: tr("SKILL.md 工作流 市场 安装"), icon: <SettingsSourceIcon icon="skills" /> },
-    { id: "connectors" as const, group: tr("集成"), label: "MCP", description: tr("安装和管理外部工具服务、连接与认证状态。"), keywords: tr("stdio HTTP 服务 工具 市场"), icon: <SettingsSourceIcon icon="mcp" /> },
-    { id: "computerUse" as const, group: tr("集成"), label: tr("电脑操控"), description: locale === "en-US" ? "Manage how MiniCode uses other apps on your computer" : "管理 MiniCode 如何使用你电脑上的其他应用程序", keywords: "computer use apps approvals permissions 电脑 应用 授权", icon: <ComputerUseSourceIcon /> },
-    { id: "appshots" as const, group: tr("集成"), label: tr("应用快照"), description: locale === "en-US" ? "Choose when the app can capture your active window" : "选择何时允许应用截取当前活动窗口", keywords: "appshot screenshot snapshot application 应用 截图 快照", icon: <AppshotsSourceIcon /> },
+    { id: "connectors" as const, group: tr("集成"), label: formatMessage({ id: "settings.nav.mcp-settings", defaultMessage: locale === "zh-CN" ? "MCP 服务器" : "MCP servers" }), description: tr("安装和管理外部工具服务、连接与认证状态。"), keywords: tr("stdio HTTP 服务 工具 市场"), icon: <SettingsSourceIcon icon="mcp" /> },
+    { id: "computerUse" as const, group: tr("集成"), label: formatMessage({ id: "settings.nav.computer-use", defaultMessage: locale === "zh-CN" ? "电脑操控" : "Computer use" }), description: locale === "en-US" ? "Manage how MiniCode uses other apps on your computer" : "管理 MiniCode 如何使用你电脑上的其他应用程序", keywords: "computer use apps approvals permissions 电脑 应用 授权", icon: <ComputerUseSourceIcon /> },
+    { id: "appshots" as const, group: tr("集成"), label: formatMessage({ id: "settings.nav.appshots", defaultMessage: locale === "zh-CN" ? "应用快照" : "Appshots" }), description: formatMessage({ id: "settings.overview.appshots", defaultMessage: locale === "zh-CN" ? "选择何时允许应用截取当前活动窗口" : "Choose when the app can capture your active window" }), keywords: "appshot screenshot snapshot application 应用 截图 快照", icon: <AppshotsSourceIcon /> },
     { id: "browser" as const, group: tr("集成"), label: tr("浏览器"), description: tr("管理内置浏览器页面、下载与站点权限。"), keywords: tr("控制台 网络 下载 数据 网站"), icon: <SettingsSourceIcon icon="browser" /> },
     { id: "scheduler" as const, group: tr("集成"), label: tr("已安排"), description: tr("管理自动运行的任务与最近记录。"), keywords: tr("计划 Cron 时区 Worktree 自动"), icon: <CalendarCheck size={16} /> },
     { id: "hooks" as const, group: tr("编码"), label: tr("钩子"), description: locale === "en-US" ? "Manage lifecycle hooks from configuration and enabled plugins." : "通过配置和已启用的插件管理生命周期钩子。", keywords: "hooks lifecycle command", icon: <SettingsSourceIcon icon="hooks" /> },
     { id: "connections" as const, group: tr("编码"), label: tr("连接"), description: tr("连接到远程设备。"), keywords: tr("SSH WSL 远程 设备"), icon: <SettingsSourceIcon icon="connections" /> },
-    { id: "codeReview" as const, group: tr("编码"), label: tr("代码审查"), description: locale === "en-US" ? "Choose how MiniCode reviews changes in your repositories" : "选择 MiniCode 如何审查你的代码仓库中的变更", keywords: "code review navigation lsp pyright clangd yaml definition references 代码审查 代码导航", icon: <SettingsSourceIcon icon="codeReview" /> },
-    { id: "workspaceGit" as const, group: tr("编码"), label: "Git", description: tr("选择应用与你的 Git 代码仓库的交互方式"), keywords: tr("diff 状态 文件 提交"), icon: <SettingsSourceIcon icon="workspaceGit" /> },
+    { id: "codeReview" as const, group: tr("编码"), label: formatMessage({ id: "settings.nav.codeReview", defaultMessage: locale === "zh-CN" ? "代码审查" : "Code Review" }), description: locale === "en-US" ? "Choose how MiniCode reviews changes in your repositories" : "选择 MiniCode 如何审查你的代码仓库中的变更", keywords: "code review navigation lsp pyright clangd yaml definition references 代码审查 代码导航", icon: <SettingsSourceIcon icon="codeReview" /> },
+    { id: "workspaceGit" as const, group: tr("编码"), label: "Git", description: formatMessage({ id: "settings.overview.git-settings", defaultMessage: locale === "zh-CN" ? "选择应用与你的 Git 代码仓库的交互方式" : "Choose how the app works with your Git repositories" }), keywords: tr("diff 状态 文件 提交"), icon: <SettingsSourceIcon icon="workspaceGit" /> },
     { id: "features" as const, group: tr("编码"), label: tr("实验功能"), description: tr("启用或停用当前运行时支持的实验能力。"), keywords: tr("开关 运行时 SDK 预览"), icon: <SettingsSourceIcon icon="features" /> },
-    { id: "advanced" as const, group: tr("编码"), label: tr("环境"), description: locale === "en-US" ? "Local environments guide MiniCode on how to set up worktrees for your projects." : "本地环境用于指导 MiniCode 如何为项目设置工作树。", keywords: "environment setup cleanup actions worktree", icon: <SettingsSourceIcon icon="advanced" /> },
-    { id: "worktrees" as const, group: tr("编码"), label: "Worktrees", description: tr("管理项目的独立工作副本"), keywords: "worktree root upstream cleanup", icon: <SettingsSourceIcon icon="worktrees" /> },
+    { id: "advanced" as const, group: tr("编码"), label: formatMessage({ id: "settings.nav.local-environments", defaultMessage: locale === "zh-CN" ? "环境" : "Environments" }), description: locale === "en-US" ? "Local environments guide MiniCode on how to set up worktrees for your projects." : "本地环境用于指导 MiniCode 如何为项目设置工作树。", keywords: "environment setup cleanup actions worktree", icon: <SettingsSourceIcon icon="advanced" /> },
+    { id: "worktrees" as const, group: tr("编码"), label: formatMessage({ id: "settings.nav.worktrees.v2", defaultMessage: "Worktrees" }), description: formatMessage({ id: "settings.overview.worktrees" }), keywords: "worktree root upstream cleanup", icon: <SettingsSourceIcon icon="worktrees" /> },
   ], [tr, locale, formatMessage, activeTab === "pets"]);
   useLayoutEffect(() => {
     if (!settingsOpen || !integrationOpen) return;
@@ -606,9 +648,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
   useEffect(() => {
     if (settingsOpen && !selectedTabMeta) setActiveTab("general");
   }, [settingsOpen, selectedTabMeta, setActiveTab]);
-  const { hosts: settingsHosts = [], selectedHost, hostId: settingsHostId, selectHost: selectSettingsHost, loadHosts: loadSettingsHosts } = useSettingsHost(settingsOpen);
   const windowSettingsHost = currentSettingsHost();
-  const isRemoteSettingsHost = Boolean(selectedHost && selectedHost.kind !== "local");
   const isDifferentFromWindowHost = Boolean(selectedHost && selectedHost.id !== windowSettingsHost.id);
   const showGlobalHostSelector = settingsHosts.length > 1 || isRemoteSettingsHost;
   // Remote hosts support host-scoped settings (config/hooks/worktrees/storage/etc.) and window-host-scoped tabs
@@ -669,6 +709,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
   const searchableOptions = useMemo(() => [...SETTINGS_OPTIONS
     .filter(option => {
       if (!availableTabIds.has(settingsPanelTab(option.tab))) return false;
+      if (isRemoteSettingsHost && option.settingId === STORAGE_SETTINGS.cleanup.settingId) return false;
       if (option.settingId === AVAILABLE_REASONING_SETTING_ID
         && !orderReasoningEfforts(availableModelOptions.flatMap(model => model.reasoningEffortLevels)).some(level => level !== "persistent")) return false;
       if (option.tab === "appshots" && option.title === "可见时使用 Mini" && appshots.state?.quickChatEnabled !== true) return false;
@@ -681,21 +722,25 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
     .map((option) => ({
       ...option,
       sourceTitle: option.title,
-      title: translateSettingsOptionTitle(option, tr, locale),
-      description: translateSettingsOptionDescription(option, tr, locale),
+      title: translateSettingsOptionTitle(option, language),
+      description: translateSettingsOptionDescription(option, language),
     })),
     ...(availableTabIds.has("shortcuts")
       ? SHORTCUT_DEFINITIONS.filter(shortcut => (appMode === "code" || !isCodeShortcut(shortcut.id)) && (isDesktop() || !isDesktopOnlyShortcut(shortcut.id))).map((shortcut) => ({ tab: "shortcuts" as const, sourceTitle: shortcut.label, title: translateShortcutLabel(shortcut, tr, locale), description: tr("快捷键绑定：{binding}", { binding: formatShortcut(shortcutBindings[shortcut.id]) || tr("未绑定") }), keywords: `${shortcut.action} ${formatShortcut(shortcutBindings[shortcut.id])}` }))
       : []),
-  ], [availableTabIds, tr, locale, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible, supportsTranslucency, availableModelOptions]);
-  const matchingOptions = rankSettingsSearchResults(availableTabs
-    .map(tab => ({ tab: tab.id, label: tab.label, terms: tab.keywords.split(/\s+/) })), searchableOptions, settingsQuery);
-  const searchResultKeys = matchingOptions.map(option => JSON.stringify([option.tab, option.label, option.target?.sourceTitle, option.target?.settingId])).join("\0");
-  useEffect(() => { setHighlightedSearchIndex(-1); }, [settingsQuery, searchResultKeys]);
+  ], [availableTabIds, language, tr, locale, isRemoteSettingsHost, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible, supportsTranslucency, availableModelOptions]);
+  const matchingOptions = rankSettingsSearchResults(
+    availableTabs.map(tab => ({ tab: tab.id, label: tab.label })), searchableOptions, settingsQuery, locale,
+  );
+  const searchResultKeys = matchingOptions.map(option => JSON.stringify([option.tab, option.target?.sourceTitle, option.target?.settingId]));
+  const highlightedSearchIndex = highlightedSearchKey === null ? -1 : searchResultKeys.indexOf(highlightedSearchKey);
+  useLayoutEffect(() => {
+    if (highlightedSearchIndex < 0 && highlightedSearchKey !== null) setHighlightedSearchKey(null);
+  }, [highlightedSearchIndex, highlightedSearchKey]);
   useEffect(() => {
     if (highlightedSearchIndex < 0) return;
     (searchResultsRef.current?.children[highlightedSearchIndex] as HTMLElement | undefined)?.scrollIntoView?.({ block: "nearest" });
-  }, [highlightedSearchIndex]);
+  }, [highlightedSearchIndex, matchingOptions.length]);
   const selectSearchOption = (option: typeof matchingOptions[number]) => {
     setExtraSection(null);
     if (option.tab === "provider" && option.target?.sourceTitle === "听写模型" && runtime()?.remoteHost) {
@@ -713,16 +758,11 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
     setActiveTab(option.tab);
     setSearchTarget(option.target ? { tab: option.tab, ...option.target } : null);
   };
-  const clearSettingsSearch = () => {
-    setSettingsQuery("");
-    setSearchTarget(null);
-    setHighlightedSearchIndex(-1);
-  };
   const navigateSearchResults = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229 || !settingsQuery) return;
     if (event.key === "Escape") {
       event.preventDefault(); event.stopPropagation();
-      clearSettingsSearch();
+      changeSettingsSearch("");
       return;
     }
     const count = matchingOptions.length;
@@ -734,7 +774,8 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
     if (down || up) {
       event.preventDefault(); event.stopPropagation();
       const direction = down ? 1 : -1;
-      setHighlightedSearchIndex(current => current < 0 ? (direction > 0 ? 0 : count - 1) : (current + direction + count) % count);
+      const next = highlightedSearchIndex < 0 ? (down ? 0 : count - 1) : (highlightedSearchIndex + direction + count) % count;
+      setHighlightedSearchKey(searchResultKeys[next]);
     } else if (event.key === "Enter" && highlightedSearchIndex >= 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
       event.preventDefault(); event.stopPropagation();
       selectSearchOption(matchingOptions[highlightedSearchIndex]);
@@ -793,13 +834,15 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
         </div>
         <div className="settings-search">
           <Search size={16} aria-hidden="true" />
-          <input ref={settingsSearchRef} role="searchbox" value={settingsQuery}
+          <input ref={settingsSearchRef} id="settings-search" role="searchbox" value={settingsQuery}
             aria-controls={matchingOptions.length ? searchResultsId : undefined}
             aria-activedescendant={highlightedSearchIndex >= 0 ? `${searchResultsId}-${highlightedSearchIndex}` : undefined}
-            onChange={(event) => { setSettingsQuery(event.target.value); setSearchTarget(null); setHighlightedSearchIndex(-1); }}
-            onKeyDown={navigateSearchResults} placeholder={tr("搜索")} aria-label={tr("搜索设置")} />
-          {settingsQuery.length > 0 && <button type="button" className="settings-search-clear" aria-label={tr("清除搜索")}
-            onClick={() => { settingsSearchRef.current?.focus(); clearSettingsSearch(); }}><XmarkCircleFill size={16} aria-hidden="true" /></button>}
+            onChange={event => changeSettingsSearch(event.target.value)} onKeyDown={navigateSearchResults}
+            placeholder={formatMessage({ id: "settings.search.placeholder", defaultMessage: locale === "zh-CN" ? "搜索" : "Search" })}
+            aria-label={formatMessage({ id: "settings.search.label" })} />
+          {settingsQuery.length > 0 && <button type="button" className="settings-search-clear"
+            aria-label={formatMessage({ id: "settings.search.clear", defaultMessage: locale === "zh-CN" ? "清除设置搜索" : "Clear settings search" })}
+            onClick={() => { settingsSearchRef.current?.focus(); changeSettingsSearch(""); }}><XmarkCircleFill size={16} aria-hidden="true" /></button>}
         </div>
         {showGlobalHostSelector && (
           <div className="settings-global-host-selector" data-testid="settings-global-host-selector">
@@ -829,7 +872,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
             </SelectMenu>
           </div>
         )}
-        <nav className="settings-center-tabs" data-search-active={normalizedSettingsQuery ? "true" : undefined} aria-label={tr("设置分类")} onKeyDown={event => {
+        <nav ref={navigationRef} className="settings-center-tabs" data-search-active={normalizedSettingsQuery ? "true" : undefined} aria-label={tr("设置分类")} onKeyDown={event => {
           if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
           const current = (event.target as Element).closest<HTMLButtonElement>("button[data-settings-panel]");
           if (!current) return;
@@ -839,9 +882,11 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
           next?.focus(); next?.click();
         }}>
           {matchingOptions.length > 0 && <div ref={searchResultsRef} id={searchResultsId} className="settings-search-results" aria-label={tr("设置选项结果")}>
-            {matchingOptions.map((option, index) => <button key={JSON.stringify([option.tab, option.target?.sourceTitle ?? null, option.target?.settingId ?? null])} type="button"
+            {matchingOptions.map((option, index) => <button key={searchResultKeys[index]} type="button"
               id={`${searchResultsId}-${index}`} aria-current={navigationTab === option.panelTab ? "page" : undefined}
-              aria-label={option.label === option.panelLabel ? option.label : `${option.label}, ${option.panelLabel}`}
+              aria-label={option.label === option.panelLabel ? option.label : formatMessage({
+                id: "settings.search.result.ariaLabel", defaultMessage: locale === "zh-CN" ? "{destination}，{panel}" : "{destination}, {panel}",
+              }, { destination: option.label, panel: option.panelLabel })}
               data-highlighted={highlightedSearchIndex === index || undefined}
               className={`settings-center-tab settings-search-result${option.label !== option.panelLabel ? " settings-search-result-detailed" : ""}`}
               onClick={() => selectSearchOption(option)}>
@@ -883,7 +928,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
               </div>
             );
           })}
-          {visibleTabs.length === 0 && matchingOptions.length === 0 && <div className="settings-nav-empty">{formatMessage({ id: "settings.search.noResults", defaultMessage: "No results found" })}</div>}
+          {visibleTabs.length === 0 && matchingOptions.length === 0 && <div className="settings-nav-empty">{formatMessage({ id: "settings.search.noResults", defaultMessage: locale === "zh-CN" ? "未找到结果" : "No results found" })}</div>}
         </nav>
         </div>
         <LeftSidebarResizeHandle {...resizeHandleProps} />
@@ -931,6 +976,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
               {!hasExtraSection && activeTab === "appearance" && <p>{activeTabMeta?.description}</p>}
               {!hasExtraSection && activeTab === "notifications" && <p>{activeTabMeta?.description}</p>}
               {!hasExtraSection && activeTab === "voice" && <p>{activeTabMeta?.description}</p>}
+              {!hasExtraSection && activeTab === "personalization" && <p>{activeTabMeta?.description}</p>}
               {!hasExtraSection && activeTab === "shortcuts" && <p>{activeTabMeta?.description}</p>}
               {!hasExtraSection && activeTab === "archived" && <p>{activeTabMeta?.description}</p>}
               {!hasExtraSection && activeTab === "storage" && <p>{activeTabMeta?.description}</p>}

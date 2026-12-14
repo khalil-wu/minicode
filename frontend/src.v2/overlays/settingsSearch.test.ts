@@ -5,16 +5,43 @@ const catalog = SETTINGS_OPTIONS.map(option => ({ ...option, sourceTitle: option
 const panels: SettingsSearchPanel[] = [
   { tab: "general", label: "常规" }, { tab: "appearance", label: "外观" },
   { tab: "provider", label: "模型与 API" }, { tab: "plugins", label: "插件" },
-  { tab: "skills", label: "技能" }, { tab: "connectors", label: "MCP" },
+  { tab: "skills", label: "技能" }, { tab: "connectors", label: "MCP 服务器" },
   { tab: "marketplace", label: "插件市场" }, { tab: "advanced", label: "环境" },
   { tab: "worktrees", label: "Worktrees" },
 ];
 const option = (tab: SearchableSettingsOption["tab"], title: string, description = "", keywords = ""): SearchableSettingsOption => ({ tab, title, sourceTitle: title, description, keywords });
 
 describe("Native Settings search destinations", () => {
-  it("retains the page destination when its title matches", () => {
+  it("places the page destination first when its title matches exactly", () => {
     const results = rankSettingsSearchResults(panels, catalog, " 外观 ");
-    expect(results.at(-1)).toEqual({ tab: "appearance", panelTab: "appearance", panelLabel: "外观", label: "外观", target: null });
+    expect(results[0]).toEqual({ tab: "appearance", panelTab: "appearance", panelLabel: "外观", label: "外观", target: null });
+  });
+
+  it("distinguishes an exact Archived chats page from the same label under Device storage", () => {
+    const sections: SettingsSearchPanel[] = [{ tab: "storage", label: "设备存储" }, { tab: "archived", label: "已归档的聊天" }];
+    expect(rankSettingsSearchResults(sections, catalog, "已归档的聊天")).toMatchObject([
+      { tab: "archived", target: null },
+      { tab: "storage", target: { settingId: "storage-archived-chats" } },
+    ]);
+    expect(rankSettingsSearchResults(sections, catalog, "归档").map(result => result.tab)).toEqual(["storage", "archived"]);
+    expect(rankSettingsSearchResults(sections, catalog, "存储")).toMatchObject([{ tab: "storage", target: null }]);
+    expect(rankSettingsSearchResults(sections, catalog, "搜索已归档任务")).toEqual([]);
+    expect(rankSettingsSearchResults(sections, catalog, "子智能体")).toMatchObject([{ target: { settingId: "storage-clean-up-old-chats" } }]);
+  });
+
+  it("replaces a duplicate row with its exact page while retaining a partial row's target", () => {
+    const sections: SettingsSearchPanel[] = [{ tab: "browser", label: "Browser" }];
+    const entries = [option("browser", "Browser"), option("browser", "Browser data")];
+    expect(rankSettingsSearchResults(sections, entries, " browser ")).toMatchObject([
+      { label: "Browser", target: null }, { label: "Browser data", target: { sourceTitle: "Browser data" } },
+    ]);
+    expect(rankSettingsSearchResults(sections, entries, "Brow").map(item => item.target?.title)).toEqual(["Browser", "Browser data"]);
+  });
+
+  it("folds en dashes in labels and keywords and matches descriptions using the selected locale", () => {
+    const entries = [option("general", "A–B"), option("general", "Other", "", "A–B"), option("general", "Third", "A–B ISI")];
+    expect(rankSettingsSearchResults(panels, entries, "A-B").map(result => result.label)).toEqual(["A–B", "Other"]);
+    expect(rankSettingsSearchResults(panels, entries, "ısı", "tr-TR").map(result => result.label)).toEqual(["Third"]);
   });
 
   it("keeps each matching font control with its actual title and destination", () => {
@@ -82,7 +109,7 @@ describe("Native Settings search destinations", () => {
   it("keeps distinct MCP controls and child destinations within the same containing page", () => {
     const matched = rankSettingsSearchResults(panels, catalog, "MCP");
     expect(matched.filter(result => result.panelTab === "plugins").map(result => [result.tab, result.label]))
-      .toEqual([["connectors", "MCP 服务"], ["connectors", "服务名称"], ["connectors", "MCP"]]);
+      .toEqual([["connectors", "MCP 服务"], ["connectors", "服务名称"], ["connectors", "MCP 服务器"]]);
   });
 
   it("deduplicates repeated catalog identities, while retaining same labels in distinct sections", () => {
