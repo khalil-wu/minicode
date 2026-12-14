@@ -4515,18 +4515,19 @@ class ContextBuilder:
                 return True
         return False
 
-    def append_user(self, content: str) -> None:
+    def append_user(self, content: str, *, is_user_input: bool = False) -> None:
         content_text = str(content)
         previous = self._history[-1] if self._history else None
         if (
-            previous is not None
+            not is_user_input
+            and previous is not None
             and previous.role == "user"
             and content_text.strip()
             and content_text.strip() == previous.content.strip()
         ):
             return
         self._history_store.append(
-            LLMMessage(role="user", content=content_text),
+            LLMMessage(role="user", content=content_text, is_user_input=is_user_input),
             raw_content=content,
         )
 

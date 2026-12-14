@@ -3678,6 +3678,37 @@ class ProposedPlanStreamParser:
         return out
 
 
+def _turn_block_id(block: Mapping[str, Any]) -> str:
+    if block.get("type") == "thread_item":
+        return str(block.get("item", {}).get("id") or "")
+    if block.get("type") == "tool_call":
+        return str(block.get("record", {}).get("id") or "")
+    return str(block.get("itemId") or block.get("item_id") or "")
+
+
+def _extend_recovered_history(
+    previous: list[dict[str, Any]],
+    updates: list[dict[str, Any]],
+    *,
+    item_id: Callable[[dict[str, Any]], str],
+) -> list[dict[str, Any]]:
+    # Codex thread_history.rs::upsert_item keeps the first creation ordinal.
+    # Unidentified blocks do not establish identity, even with identical text.
+    if not previous:
+        return updates
+    result: list[dict[str, Any]] = []
+    positions: dict[str, int] = {}
+    for item in (*previous, *updates):
+        key = item_id(item)
+        if key and key in positions:
+            result[positions[key]] = item
+        else:
+            if key:
+                positions[key] = len(result)
+            result.append(item)
+    return result
+
+
 async def run_thread_turn(
     *,
     session: JsonRpcSession,
@@ -3816,6 +3847,9 @@ async def run_thread_turn(
     reasoning_item_counter = 0
     item_started_at_ms: dict[str, int] = {}
     turn_completed_items: list[dict[str, Any]] = []
+    recovered_items: list[dict[str, Any]] = []
+    recovered_blocks: list[dict[str, Any]] = []
+    recovered_content = ""
     turn_started_at_ms = int(time.time() * 1000)
     turn_started_at_sec = turn_started_at_ms // 1000
     active_flags_count: dict[str, int] = {"waitingOnApproval": 0, "waitingOnUserInput": 0}
@@ -4022,7 +4056,7 @@ async def run_thread_turn(
                 {"id": pending_id, "text": "".join(chunks), "source": source, "status": "partial"},
                 provider_raw={"message_phase": phase} if phase in MESSAGE_PHASES else None,
             )
-        assistant_text = content_from_blocks(persisted_message_blocks)
+        assistant_text = content_from_blocks(persisted_message_blocks) or recovered_content
         reasoning_text = "".join(reasoning_chunks)
         reasoning_items = [
             copy.deepcopy(item)
@@ -4038,6 +4072,7 @@ async def run_thread_turn(
             })
         if (
             persist_empty_assistant
+            or recovered_blocks
             or assistant_text
             or persisted_message_blocks
             or turn_tool_calls
@@ -4083,12 +4118,7 @@ async def run_thread_turn(
             positioned_blocks: list[tuple[int, dict[str, Any]]] = []
             positioned_indices: list[int] = []
             for index, block in enumerate(blocks):
-                if block.get("type") == "thread_item":
-                    block_id = str(block.get("item", {}).get("id") or "")
-                elif block.get("type") == "tool_call":
-                    block_id = str(block.get("record", {}).get("id") or "")
-                else:
-                    block_id = str(block.get("itemId") or "")
+                block_id = _turn_block_id(block)
                 if block_id in item_order:
                     positioned_indices.append(index)
                     positioned_blocks.append((item_order[block_id], block))
@@ -4096,6 +4126,7 @@ async def run_thread_turn(
                 positioned_indices, sorted(positioned_blocks, key=lambda pair: pair[0])
             ):
                 blocks[index] = block
+            blocks = _extend_recovered_history(recovered_blocks, blocks, item_id=_turn_block_id)
             assistant_msg: dict[str, Any] = {
                 "id": assistant_msg_id,
                 "role": "assistant",
@@ -4210,6 +4241,40 @@ async def run_thread_turn(
                 "error": error_payload,
             })
             return
+        if recovered_assistant_id:
+            # The very first in-progress write replaces the entire assistant by
+            # ID. Restore its ordered carriers before even a pre-cancel flush.
+            # Project through the same reader as thread/resume. Prior items are
+            # history only, never live tool executions or notifications.
+            from .service import (
+                _dynamic_tool_identity_map_from_record,
+                _transcript_to_turns_with_entries,
+                _transcript_tool_calls,
+            )
+
+            previous = next((
+                msg for msg in reversed(record.transcript)
+                if isinstance(msg, dict) and msg.get("id") == recovered_assistant_id
+            ), None)
+            if previous is not None and (previous.get("role") != "assistant" or previous.get("turn_id") != turn_id):
+                # The repository keys upserts by message ID alone.
+                assistant_msg_id = f"ast_{uuid.uuid4().hex}"
+            elif previous is not None:
+                recovered_content = str(previous.get("content") or "")
+                recovered_blocks = [copy.deepcopy(b) for b in previous.get("blocks") or () if isinstance(b, dict)]
+                turn_tool_calls.extend(copy.deepcopy(_transcript_tool_calls(previous)))
+                if previous.get("thinking"):
+                    reasoning_chunks.append(str(previous["thinking"]))
+                turns, _ = _transcript_to_turns_with_entries(
+                    [previous], active_turn_ids=(turn_id,),
+                    dynamic_tool_identities=_dynamic_tool_identity_map_from_record(record),
+                )
+                recovered_items = turns[0]["items"]
+                for item in recovered_items:
+                    if item["type"] == "reasoning":
+                        reasoning_item_counter += 1
+                    elif item["type"] == "enteredReviewMode":
+                        completed_extra_items.add(item["id"])
         if getattr(record, "archived", False):
             from backend.conversations.public_projection import build_structured_turn_error
 
@@ -4959,6 +5024,7 @@ async def run_thread_turn(
         if tool_output_spec is not None:
             tool_out_msg = build_turn_tool_output_message(tool_output_spec)
             context_builder._history_store.append(tool_out_msg, raw_content=tool_out_msg.content)
+            active_turn.initial_input_state["already_recorded"] = True
 
         if active_turn.cancel_event.is_set():
             status = "interrupted"
@@ -6425,7 +6491,14 @@ async def run_thread_turn(
         turn_input_messages: list[str] = [prompt] if isinstance(prompt, str) and prompt else []
         current_attachments = attachments
         current_selected_skills = list(selected_skills)
-        turn_base_metadata: dict[str, Any] = {}
+
+        def _report_initial_admission(*, boundary_input: Any) -> None:
+            # turn_iteration_runtime reports only after start_turn and its rollback
+            # boundary. Transcript persistence happens earlier, before admission.
+            if boundary_input.consumed_steer is None:
+                active_turn.initial_input_state["already_recorded"] = True
+
+        turn_base_metadata: dict[str, Any] = {"report_turn_admission": _report_initial_admission}
         if is_goal_continuation:
             turn_base_metadata["_goal_continuation"] = goal_continuation_id
         if raw_client_msg_id:
@@ -6456,6 +6529,7 @@ async def run_thread_turn(
             if current_attachments:
                 query_kwargs["attachments"] = current_attachments
             iter_metadata = dict(turn_base_metadata)
+            turn_base_metadata.pop("report_turn_admission", None)
             if current_selected_skills:
                 iter_metadata["selected_skills"] = current_selected_skills
             if iter_metadata:
@@ -7508,20 +7582,17 @@ async def run_thread_turn(
                             reconcile_fn()
                         except Exception:
                             pass
-                    if not init_already_recorded and init_prompt.strip():
-                        raw_hist = list(getattr(live_cb, "_history", None) or [])
-                        if any(
-                            getattr(msg, "role", None) == "user"
-                            and str(getattr(msg, "content", "") or "").strip() == init_prompt.strip()
-                            for msg in reversed(raw_hist[-6:])
-                        ):
+                    # Only unclaimed plain input can be recorded here. Keep media
+                    # and skill input pending for the normal SDK admission path.
+                    if (
+                        not init_already_recorded and init_prompt.strip()
+                        and not init_state.get("attachments") and not init_state.get("selected_skills")
+                    ):
+                        try:
+                            live_cb.append_user(init_prompt, is_user_input=True)
                             init_already_recorded = True
-                        elif callable(getattr(live_cb, "append_user", None)):
-                            try:
-                                live_cb.append_user(init_prompt)
-                                init_already_recorded = True
-                            except Exception:
-                                pass
+                        except Exception:
+                            logger.debug("Keeping initial input pending for recovery", exc_info=True)
                 if (
                     not init_state.get("transcript_recorded")
                     and init_state.get("tool_output") is None
@@ -8067,7 +8138,9 @@ async def run_thread_turn(
                 turn_obj: dict[str, Any] = {
                     "id": turn_id,
                     "rootTurnId": turn_id,
-                    "items": copy.deepcopy(turn_completed_items),
+                    "items": copy.deepcopy(_extend_recovered_history(
+                        recovered_items, turn_completed_items, item_id=lambda item: str(item.get("id") or ""),
+                    )),
                     "itemsView": "full",
                     "status": status,
                     "error": error_payload,
