@@ -1,29 +1,46 @@
-/* gbnW → JNtf compact dialog → mUDD sections → zLIa default input / ygO2 medium buttons. */
+/* 40556: gbnW → fUne compact dialog → mUDD sections → zLIa input / ygO2 buttons. */
 .mc-sidebar-rename-backdrop {
   position: fixed;
   inset: 0;
   z-index: var(--z-dialog);
-  display: grid;
-  place-items: center;
   background: var(--dialog-overlay);
   font-family: var(--font-ui);
+  text-rendering: auto;
 }
 
 .mc-sidebar-rename-dialog {
-  position: relative;
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
   box-sizing: border-box;
   width: 420px;
+  height: var(--dialog-content-height, auto);
   max-width: 92vw;
   overflow: hidden;
-  border-radius: var(--radius-3xl-base, 20px);
+  border-radius: var(--radius-3xl);
   outline: none;
   background: color-mix(in oklab, var(--codex-surface-elevated-secondary) 90%, transparent);
   color: var(--text-primary);
   box-shadow: 0 0 0 .5px var(--codex-border-default), 0 4px 8px -2px #0000001a;
   backdrop-filter: blur(24px);
+  transition: none;
+}
+
+:root[data-reduced-motion="false"] .mc-sidebar-rename-dialog[data-dialog-height-ready] {
+  transition: height var(--transition-duration-relaxed, .3s) var(--ease-enter-snappy, cubic-bezier(.23, 1, .32, 1));
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduced-motion]) .mc-sidebar-rename-dialog[data-dialog-height-ready] {
+    transition: height var(--transition-duration-relaxed, .3s) var(--ease-enter-snappy, cubic-bezier(.23, 1, .32, 1));
+  }
 }
 
 .mc-sidebar-rename-form {
+  /* MR1J uses .45 + .10c for light tertiary, .42 + .13c for dark.
+     MiniCode's --text-muted carries the former alpha in both modes. */
+  --rename-tertiary: light-dark(var(--text-muted), rgb(from var(--text-muted) r g b / round(nearest, .42 + (alpha - .45) * 1.3, 1 / 255)));
+  --rename-description: color-mix(in oklab, var(--rename-tertiary), oklab(from var(--wallpaper-average-color, var(--rename-tertiary)) none a b / none) 6.25%);
   display: flex;
   flex-direction: column;
   gap: 0;
@@ -49,10 +66,10 @@
   font-size: var(--text-heading-md);
   font-weight: 600;
   line-height: 28px;
-  letter-spacing: -.36px;
+  letter-spacing: normal;
 }
 
-.mc-sidebar-rename-heading p { margin: 0; color: var(--text-tertiary); font-size: var(--text-base); line-height: 1.5; letter-spacing: normal; }
+.mc-sidebar-rename-heading p { margin: 0; color: var(--color-text-tertiary, var(--rename-description)); }
 .mc-sidebar-rename-fields { gap: 8px; }
 .mc-sidebar-rename-input {
   box-sizing: border-box;
@@ -60,54 +77,75 @@
   min-width: 0;
   height: 36px;
   padding: 0 10px;
-  border: 1px solid var(--color-border-primary-outline, light-dark(#0d0d0d29, #ffffff40));
-  border-radius: var(--radius-md-base, 8px);
+  border: 1px solid var(--color-border-primary-outline, var(--codex-border-strong));
+  border-radius: var(--radius-md);
   outline: none;
-  background: var(--codex-background-control);
+  background: var(--color-background-primary-soft, light-dark(
+    color-mix(in oklab, var(--codex-background-control), oklab(from var(--wallpaper-average-color, var(--codex-background-control)) none a b / none) 1.25%),
+    color-mix(in oklab, var(--codex-background-control), oklab(from var(--wallpaper-average-color, var(--codex-background-control)) none a b / none) 2%)
+  ));
   color: var(--text-primary);
   font: inherit;
   font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height, calc(1.25 / .875));
 }
 
-.mc-sidebar-rename-input::placeholder { color: var(--text-tertiary); }
-.mc-sidebar-rename-input:focus { border-color: var(--focus-ring); }
-.mc-sidebar-rename-input[aria-invalid="true"] { border-color: var(--state-danger); box-shadow: 0 0 0 2px color-mix(in oklab, var(--state-danger) 20%, transparent); }
-.mc-sidebar-rename-error { color: var(--state-danger); font-size: var(--text-sm); line-height: 1.5; }
+.mc-sidebar-rename-input::placeholder { color: var(--color-text-tertiary, var(--rename-description)); }
+.mc-sidebar-rename-input::selection { background-color: var(--codex-background-text-selection); }
+/* Default MR1J accentBackgroundActive at 45% light / 60% dark contrast. */
+:root:not([data-code-theme]) .mc-sidebar-rename-input::selection {
+  background-color: light-dark(
+    color-mix(in srgb, var(--codex-base-surface), var(--codex-base-accent) 15.25%),
+    color-mix(in srgb, #000, var(--codex-base-accent) 29.2%)
+  );
+}
+.mc-sidebar-rename-input:focus { border-color: var(--codex-ring-secondary); }
+.mc-sidebar-rename-input[aria-invalid="true"] { border-color: var(--color-text-danger); box-shadow: 0 0 0 2px color-mix(in oklab, var(--color-text-danger) 20%, transparent); }
+.mc-sidebar-rename-error { color: var(--color-text-danger); font-size: var(--text-sm); line-height: var(--text-sm--line-height, calc(1.25 / .875)); }
 .mc-sidebar-rename-actions { display: flex; width: 100%; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; }
 .mc-sidebar-rename-button {
-  display: inline-flex;
+  display: flex;
+  user-select: none;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 4px;
   padding: 6px 16px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-full);
+  border: 1px solid var(--codex-border-default);
+  border-radius: var(--radius-button-action, var(--radius-lg));
   color: var(--text-primary);
   font: inherit;
   font-size: var(--text-base);
-  font-weight: 500;
   line-height: 18px;
   white-space: nowrap;
-  cursor: pointer;
+  cursor: var(--cursor-interaction);
 }
 
 .mc-sidebar-rename-button[data-color="outline"] { background: var(--codex-background-neutral-soft-alpha); }
-.mc-sidebar-rename-button[data-color="primary"] { background: var(--color-background-primary-solid, light-dark(#181818, #f3f3f3)); color: var(--color-text-primary-solid, light-dark(#fff, #0d0d0d)); }
+.mc-sidebar-rename-button[data-color="primary"] { background: var(--color-background-primary-solid, var(--text-primary)); color: var(--color-text-primary-solid, var(--codex-surface-elevated-secondary)); }
 .mc-sidebar-rename-button[data-color="outline"]:hover:not(:disabled), .mc-sidebar-rename-close:hover { background: var(--codex-background-secondary-ghost-hover); }
-.mc-sidebar-rename-button[data-color="primary"]:hover:not(:disabled) { background: var(--color-background-primary-solid-hover, light-dark(#303030, #ededed)); }
+.mc-sidebar-rename-button[data-color="primary"]:hover:not(:disabled) { background: var(--color-background-primary-solid-hover, var(--codex-background-primary-solid-hover)); }
 .mc-sidebar-rename-button:disabled { opacity: .4; cursor: default; }
-.mc-sidebar-rename-button:focus-visible, .mc-sidebar-rename-close:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 0; }
-.mc-sidebar-rename-spinner { display: inline-flex; flex-shrink: 0; }
+.mc-sidebar-rename-button:focus-visible, .mc-sidebar-rename-close:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--codex-ring-secondary);
+}
+@media (forced-colors: active) {
+  .mc-sidebar-rename-button:focus-visible, .mc-sidebar-rename-close:focus-visible { outline: 2px solid transparent; }
+}
+.mc-sidebar-rename-button, .mc-sidebar-rename-close, .mc-sidebar-rename-input { transition: none; }
+.mc-sidebar-rename-spinner { display: inline-flex; flex-shrink: 0; line-height: 1; contain: layout paint style; }
 .mc-sidebar-rename-close {
   position: absolute;
   top: 16px;
   right: 16px;
-  display: inline-flex;
+  display: block;
   padding: 4px;
   border: 0;
   border-radius: 4px;
   background: transparent;
   color: color-mix(in oklab, var(--text-primary) 80%, transparent);
-  line-height: 0;
-  cursor: pointer;
+  font-size: 1rem;
+  line-height: 1;
+  cursor: var(--cursor-interaction);
 }
+.mc-sidebar-rename-close svg { display: block; }

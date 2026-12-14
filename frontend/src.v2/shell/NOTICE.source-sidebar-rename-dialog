@@ -1,0 +1,34 @@
+Sidebar section rename/create dialog close control provenance
+
+Source: installed Codex Desktop 26.1209.41427, build 40556, read-only asar bundle.
+Original `SidebarRenameDialog` renders the close glyph with the `icon-xs`
+class; its installed stylesheet resolves the glyph to 16×16 CSS pixels.
+The original icon path matches the glyph identified by `data-sidebar-rename-source-icon="YWua"`.
+
+A paired, isolated source/component inspection, click test, and pixel/geometry
+record are retained under output/continuation-20261213/agent-sidebar-dialog-pixels-05/.
+That evidence identified a 12×12 MiniCode glyph as the cause of the 20×20
+close-button hit target. MiniCode retains its local SVG path and 4px padding;
+the glyph is rendered at the source 16×16 size. This source mapping does not
+claim the remaining dialog typography, field, button, or pixel differences
+are resolved.
+
+Additional component and interaction mapping, same installed build 40556
+
+The following locations are byte offsets within webview.asar/webview/assets/async/.
+  832892.4a1e44060a.js  37306   CjgN, create/rename entry and section options
+  880847.011818bc4f.js  46897   gbnW, form selection, submit and pending state
+  897228.632c8444fa.js  1148474 fUne, compact dialog, close icon and height observer
+  897228.632c8444fa.js  1141777 mUDD, content sections
+  897228.632c8444fa.js  1252295 zLIa, name input
+  897228.632c8444fa.js  1848327 t6CX, outside press handling
+  448563.52dbe3f1e8.js  8630900 IMs3, outside interaction and dismissal
+  897228.632c8444fa.js  1859089 xQ7M, focus scope and selection on re-entry
+  68172.a123182c33.js   43064   ygO2, action button styling
+  68172.a123182c33.js   21926   MR1J, accent and text selection colors
+
+MiniCode adapts these behaviors using the existing dialog service, focus and
+Escape hooks, CSS tokens and section mutation client. The source and MiniCode
+component fixtures under output/continuation-20261214/sidebar-final/ compare
+input, pointer, keyboard, save, and dismissal states. The full application
+focus return path and some non-default pixel states remain unverified.

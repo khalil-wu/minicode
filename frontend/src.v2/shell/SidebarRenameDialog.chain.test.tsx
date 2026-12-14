@@ -13,7 +13,13 @@ const messages: SidebarRenameDialogMessages = {
 const options = { initialValue: "Original section", trimOnSave: true, requireNonEmpty: true, messages };
 const textbox = () => screen.getByRole<HTMLInputElement>("textbox", { name: "分区名称" });
 const save = () => fireEvent.submit(textbox().closest("form")!);
-const outside = (button = 0, ctrlKey = false) => fireEvent(document.querySelector(".mc-sidebar-rename-backdrop")!, new MouseEvent("pointerdown", { bubbles: true, button, ctrlKey }));
+const backdrop = () => document.querySelector<HTMLElement>(".mc-sidebar-rename-backdrop")!;
+const outside = (button = 0, ctrlKey = false) => {
+  const overlay = backdrop();
+  fireEvent.pointerDown(overlay, { button, ctrlKey });
+  fireEvent.pointerUp(overlay, { button, ctrlKey });
+  if (button === 0) fireEvent.click(overlay, { button, ctrlKey });
+};
 afterEach(() => {
   act(() => document.querySelector<HTMLButtonElement>(".mc-sidebar-rename-close")?.click());
   cleanup();
@@ -35,6 +41,14 @@ it("uses the source descriptors and focuses/selects the initial name through the
   expect(document.activeElement).toBe(opener);
   expect(onSave).not.toHaveBeenCalled();
   opener.remove();
+});
+
+it("uses the source 16px close glyph inside the padded button", () => {
+  render(<SidebarRenameDialog {...options} onSave={vi.fn()} onClose={vi.fn()} />);
+  const close = screen.getByRole<HTMLButtonElement>("button", { name: "关闭对话框" });
+  const icon = close.querySelector("svg");
+  expect(icon?.getAttribute("width")).toBe("16");
+  expect(icon?.getAttribute("height")).toBe("16");
 });
 
 it("disables blank edit and restores input selection for an invalid form submission", () => {
@@ -74,6 +88,12 @@ it("keeps pending input readonly, guards dismissal and duplicate submission, the
   expect(screen.queryByRole("button", { name: "关闭对话框" })).toBeNull();
   expect(document.querySelector('[data-sidebar-rename-source-icon="uXmq"]')).toBeTruthy();
   fireEvent.keyDown(textbox(), { key: "Escape" }); outside();
+  const dialog = screen.getByRole("dialog");
+  dialog.focus();
+  textbox().setSelectionRange(2, 2);
+  fireEvent.keyDown(dialog, { key: "Tab" });
+  expect(document.activeElement).toBe(textbox());
+  expect([textbox().selectionStart, textbox().selectionEnd]).toEqual([0, textbox().value.length]);
   fireEvent.click(screen.getByRole("button", { name: "取消" }));
   expect(onClose).not.toHaveBeenCalled();
   await act(async () => { resolve(false); });
@@ -113,16 +133,92 @@ it.each(["取消", "关闭对话框", "Escape", "outside"])("dismisses via %s wi
   opener.remove(); document.body.style.overflow = "";
 });
 
-it("ignores composing Escape/nonprimary outside pointers and cycles focus inside the actual dialog", () => {
+it("ignores composing Escape and context clicks, then selects edited text when Tab wraps", () => {
   const onClose = vi.fn();
   render(<SidebarRenameDialog {...options} onSave={vi.fn()} onClose={onClose} />);
   fireEvent.keyDown(textbox(), { key: "Escape", isComposing: true });
   fireEvent.keyDown(textbox(), { key: "Escape", keyCode: 229 });
   outside(2); outside(0, true);
   expect(onClose).not.toHaveBeenCalled();
+  fireEvent.change(textbox(), { target: { value: "Changed" } });
+  textbox().setSelectionRange(7, 7);
   fireEvent.keyDown(textbox(), { key: "Tab", shiftKey: true });
   const close = screen.getByRole("button", { name: "关闭对话框" });
   expect(document.activeElement).toBe(close);
   fireEvent.keyDown(close, { key: "Tab" });
   expect(document.activeElement).toBe(textbox());
+  expect([textbox().selectionStart, textbox().selectionEnd]).toEqual([0, 7]);
+});
+
+it("waits for an outside click and ignores canceled presses and drags across the dialog edge", () => {
+  const onClose = vi.fn();
+  render(<SidebarRenameDialog {...options} onSave={vi.fn()} onClose={onClose} />);
+  const overlay = backdrop();
+  fireEvent.pointerDown(overlay, { button: 0 });
+  expect(onClose).not.toHaveBeenCalled();
+  fireEvent.pointerCancel(overlay);
+  fireEvent.click(overlay);
+  fireEvent.pointerDown(textbox(), { button: 0 });
+  fireEvent.pointerUp(overlay, { button: 0 });
+  fireEvent.click(overlay);
+  fireEvent.pointerDown(overlay, { button: 0 });
+  fireEvent.pointerUp(textbox(), { button: 0 });
+  fireEvent.click(overlay);
+  expect(onClose).not.toHaveBeenCalled();
+  outside();
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+it("dismisses immediately on a middle-button outside press", () => {
+  const onClose = vi.fn();
+  render(<SidebarRenameDialog {...options} onSave={vi.fn()} onClose={onClose} />);
+  fireEvent.pointerDown(backdrop(), { button: 1 });
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+it("returns a stray outside focus to the last control and keeps Escape working", () => {
+  const onClose = vi.fn();
+  render(<><button type="button">Background</button><SidebarRenameDialog {...options} onSave={vi.fn()} onClose={onClose} /></>);
+  const outsideButton = screen.getByRole("button", { name: "Background" });
+  textbox().setSelectionRange(2, 2);
+  outsideButton.focus();
+  expect(document.activeElement).toBe(textbox());
+  expect([textbox().selectionStart, textbox().selectionEnd]).toEqual([0, options.initialValue.length]);
+  const cancel = screen.getByRole("button", { name: "取消" });
+  cancel.focus();
+  outsideButton.focus();
+  expect(document.activeElement).toBe(cancel);
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+it("measures the natural form height again after failure and disconnects on unmount", async () => {
+  let resized!: () => void;
+  const observe = vi.fn(), disconnect = vi.fn();
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: () => void) { resized = callback; }
+    observe = observe;
+    disconnect = disconnect;
+  });
+  try {
+    const view = render(<SidebarRenameDialog {...options} onSave={vi.fn().mockRejectedValue(new Error())} onClose={vi.fn()} />);
+    const form = textbox().closest("form")!;
+    const dialog = screen.getByRole("dialog");
+    dialog.style.borderWidth = "0px";
+    const height = vi.spyOn(form, "offsetHeight", "get").mockReturnValue(185);
+    expect(observe).toHaveBeenCalledWith(form);
+    await waitFor(() => expect(dialog.dataset.dialogHeightReady).toBe("true"));
+    expect(dialog.style.getPropertyValue("--dialog-content-height")).toBe("185px");
+    save();
+    await screen.findByRole("alert");
+    height.mockReturnValue(212);
+    resized();
+    await waitFor(() => expect(dialog.style.getPropertyValue("--dialog-content-height")).toBe("212px"));
+    view.unmount();
+    expect(disconnect).toHaveBeenCalledOnce();
+    expect(dialog.dataset.dialogHeightReady).toBeUndefined();
+    expect(dialog.style.getPropertyValue("--dialog-content-height")).toBe("");
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
