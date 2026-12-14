@@ -14,9 +14,9 @@ import {
   withPreviewCacheBust,
 } from "../lib/artifact-resource";
 import { selectPreviewSurface } from "../lib/preview-projection";
-import { fetchArtifactOriginal, fetchAttachmentOriginal } from "../protocol/api";
+import { ApiError, fetchArtifactOriginal, fetchAttachmentOriginal } from "../protocol/api";
 import { pushToast } from "../overlays/ToastContainer";
-import { kindForMediaType } from "../lib/media-types";
+import { isTextMediaType, kindForMediaType } from "../lib/media-types";
 import { copyText } from "../lib/clipboard";
 import { openWorkspaceSourceFile } from "../workspace/openWorkspaceFolder";
 import { workspaceRootsEqual } from "../lib/workspace-path";
@@ -28,6 +28,7 @@ interface AttachmentDownloadTarget {
   conversationId: string;
   name: string;
   source: "attachment" | "artifact";
+  originalText?: { content: string; mediaType: string; sizeBytes?: number };
 }
 
 const PdfAttachmentPreview = lazy(() =>
@@ -86,19 +87,15 @@ const ArtifactView = () => {
   const [sourceView, setSourceView] = useState(false);
   useEffect(() => setSourceView(false), [conversationId, previewArtifact?.artifactId]);
 
+  const sizeLabel = useMemo(() => formatArtifactSize(previewArtifact?.sizeBytes, previewArtifact?.content),
+    [previewArtifact?.sizeBytes, previewArtifact?.content]);
+
   if (!previewArtifact) {
     return <ArtifactState icon={<FileText size={18} />} label={tr("在对话中打开文件后，可在这里查看完整内容。")} />;
   }
 
   const artifactUrl = previewArtifact.url ?? "";
   const name = previewArtifact.name || tr("生成文件");
-  const downloadTarget = conversationId && (
-    (previewArtifact.source === "attachment" && previewArtifact.hasNative)
-    || previewArtifact.source === "artifact"
-  )
-    ? { artifactId: previewArtifact.artifactId, conversationId, name, source: previewArtifact.source as "attachment" | "artifact" }
-    : undefined;
-  const sizeLabel = formatArtifactSize(previewArtifact.sizeBytes, previewArtifact.content.length);
   const rawContent = String(previewArtifact.content || "");
   const warning = String(previewArtifact.warning || "").trim();
   const hasContent = rawContent.trim().length > 0;
@@ -106,6 +103,16 @@ const ArtifactView = () => {
   const isBinary = previewArtifact.kind === "binary"
     || (Boolean(normalizedMediaType) && kindForMediaType(normalizedMediaType) === "binary");
   const contentIsDiagnostic = Boolean(warning && rawContent.trim() === warning);
+  const downloadTarget: AttachmentDownloadTarget | undefined = conversationId && (
+    (previewArtifact.source === "attachment" && previewArtifact.hasNative)
+    || previewArtifact.source === "artifact"
+  ) ? {
+    artifactId: previewArtifact.artifactId, conversationId, name, source: previewArtifact.source,
+    originalText: previewArtifact.source === "artifact" && !previewArtifact.truncated && !warning
+      && hasContent && !isBinary && isTextMediaType(normalizedMediaType)
+      ? { content: rawContent, mediaType: normalizedMediaType, sizeBytes: previewArtifact.sizeBytes }
+      : undefined,
+  } : undefined;
   const isOwnerScopedImage = isDisplayableImageMediaType(previewArtifact.mediaType)
     && (previewArtifact.source === "artifact" || previewArtifact.source === "attachment");
   const isOwnerScopedPdf = normalizedMediaType === "application/pdf"
@@ -151,9 +158,10 @@ const ArtifactView = () => {
     artifactId={previewArtifact.artifactId} conversationId={conversationId} name={name} sizeLabel={sizeLabel}
     source={previewArtifact.source} url={previewArtifact.url} isConnected={isConnected} downloadTarget={downloadTarget} />;
 
-  const content = prettyContent(rawContent);
   const richExtracted = isRichExtractedPreview(normalizedMediaType);
   const isMarkdown = normalizedMediaType === "text/markdown";
+  // Codex 40556, 440149 (tv) and 769666 (XYNW): both modes use the original Markdown.
+  const content = isMarkdown ? rawContent : prettyContent(rawContent);
   const canCopy = hasContent && !isBinary && !contentIsDiagnostic;
   const copy = async () => {
     if (await copyText(rawContent, tr("文件内容"))) pushToast(tr("文件内容已复制。"), "success", 1600);
@@ -175,7 +183,7 @@ const ArtifactView = () => {
   return (
     <ArtifactFrame header={header}>
       {warning && <ArtifactWarning message={warning} />}
-      {previewArtifact.preview && previewArtifact.preview !== rawContent && <div style={artifactNoticeStyle}>{previewArtifact.preview}</div>}
+      {shouldShowArtifactPreviewNotice(previewArtifact.preview, rawContent, normalizedMediaType) && <div style={artifactNoticeStyle}>{previewArtifact.preview}</div>}
       {previewArtifact.truncated && <div style={artifactNoticeStyle}>{tr("文件较大，仅显示前") + " "}{rawContent.length.toLocaleString()} {tr("个字符。")}</div>}
       {richExtracted && !sourceView ? <div className="md-prose mc-preview-panel-markdown" style={artifactRichContentStyle}><MarkdownRenderer content={content} conversationId={conversationId} workspaceRoot={previewArtifact.source === "workspace" ? previewArtifact.workspaceRoot ?? "" : ""} /></div> : <pre style={textContentStyle}>{content}</pre>}
     </ArtifactFrame>
@@ -398,7 +406,15 @@ const AttachmentDownloadButton = ({ target, label }: { target: AttachmentDownloa
     try {
       const blob = await (
         target.source === "artifact" ? fetchArtifactOriginal : fetchAttachmentOriginal
-      )(sessionId, target.conversationId, target.artifactId);
+      )(sessionId, target.conversationId, target.artifactId).catch((error: unknown) => {
+        // /api/artifacts/raw serves native bytes. For a text-only artifact, read_artifact
+        // already returned the original. Use the same byte save path (Codex 40556, F0Fl.V).
+        if (!(error instanceof ApiError) || error.status !== 415 || !target.originalText) throw error;
+        const { content, mediaType, sizeBytes } = target.originalText;
+        const original = new Blob([content], { type: mediaType });
+        if (sizeBytes != null && original.size !== sizeBytes) throw error;
+        return original;
+      });
       await saveBlobFile(blob, target.name);
     } catch (error) {
       pushToast(error instanceof Error ? error.message : tr("原文件下载失败。"), "error");
@@ -414,8 +430,8 @@ const AttachmentDownloadButton = ({ target, label }: { target: AttachmentDownloa
   );
 };
 
-const formatArtifactSize = (sizeBytes?: number, contentLength = 0): string => {
-  const bytes = Math.max(0, Number(sizeBytes || 0)) || Math.max(0, contentLength);
+const formatArtifactSize = (sizeBytes?: number, content = ""): string => {
+  const bytes = sizeBytes != null && sizeBytes >= 0 ? sizeBytes : new TextEncoder().encode(content).byteLength;
   if (!bytes) return "";
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -425,6 +441,13 @@ const formatArtifactSize = (sizeBytes?: number, contentLength = 0): string => {
 const isRichExtractedPreview = (mediaType?: string): boolean => {
   const media = String(mediaType || "").toLowerCase();
   return media === "text/markdown" || media.includes("wordprocessingml") || media.includes("msword") || media.includes("spreadsheetml") || media.includes("presentation") || media === "application/zip";
+};
+
+const shouldShowArtifactPreviewNotice = (preview: string | undefined, content: string, mediaType: string): boolean => {
+  if (!preview || preview === content) return false;
+  if (mediaType !== "text/markdown") return true;
+  const firstLines = preview.replace(/\n\.\.\. \(\d+ lines total\)$/, "");
+  return !content.startsWith(firstLines);
 };
 
 const previewTypeLabel = (tr: Translate, mediaType?: string, kind?: string, size = ""): string => {
