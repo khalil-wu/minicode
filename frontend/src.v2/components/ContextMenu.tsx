@@ -50,12 +50,16 @@ interface ContextMenuProps {
   align?: "start" | "end";
   alignOffset?: number;
   focusFirst?: boolean;
+  initialFocus?: "first" | "last";
+  escapeBehavior?: "dismiss" | "back";
   loopTab?: boolean;
 }
 
-export const ContextMenu = ({ items, position, onClose, onEscape, id, ariaLabel, className, style, itemFontSize, returnFocusTo, anchor, side = "bottom", align = "end", alignOffset = 0, focusFirst = false, loopTab = false }: ContextMenuProps) => {
+type MenuSurfaces = Map<HTMLElement, (() => void) | undefined>;
+
+export const ContextMenu = ({ items, position, onClose, onEscape, id, ariaLabel, className, style, itemFontSize, returnFocusTo, anchor, side = "bottom", align = "end", alignOffset = 0, focusFirst = false, initialFocus = focusFirst ? "first" : undefined, escapeBehavior = "dismiss", loopTab = false }: ContextMenuProps) => {
   const visible = usePanelVisible();
-  const surfaces = useRef(new Set<HTMLElement>());
+  const surfaces = useRef<MenuSurfaces>(new Map());
   const surfaceRef = useRef<HTMLDivElement>(null);
   const closing = useRef(false);
   const triggerRef = useRef(returnFocusTo ?? anchor ?? document.activeElement as HTMLElement);
@@ -68,6 +72,13 @@ export const ContextMenu = ({ items, position, onClose, onEscape, id, ariaLabel,
     return true;
   };
   const dismiss = () => { if (!closeMenu()) return false; triggerRef.current?.focus({ preventScroll: true }); return true; };
+  const escapeMenu = () => {
+    // Hover opens a flyout without moving focus into it. Use the last mounted
+    // surface's ArrowLeft action, regardless of which surface received Escape.
+    const back = escapeBehavior === "back" && [...surfaces.current.values()].at(-1);
+    if (back) back();
+    else if (dismiss()) onEscape?.();
+  };
 
   // Dismiss on outside mousedown or Escape; arrow/Home/End roving focus
   useEffect(() => {
@@ -77,7 +88,7 @@ export const ContextMenu = ({ items, position, onClose, onEscape, id, ariaLabel,
       return;
     }
     const containsEvent = (event: Event) => (anchor != null && event.composedPath().includes(anchor))
-      || [...surfaces.current].some(surface => event.composedPath().includes(surface));
+      || [...surfaces.current.keys()].some(surface => event.composedPath().includes(surface));
     const handleMouseDown = (e: MouseEvent) => {
       if (!containsEvent(e)) closeMenu();
     };
@@ -93,13 +104,13 @@ export const ContextMenu = ({ items, position, onClose, onEscape, id, ariaLabel,
       const activeEl = document.activeElement;
       const activeModal = activeEl instanceof Element ? activeEl.closest('[role="dialog"][aria-modal="true"]') : null;
       const hostModal = (anchor ?? triggerRef.current)?.closest('[role="dialog"][aria-modal="true"]') ?? null;
-      if (activeModal && activeModal !== hostModal && ![...surfaces.current].some(surface => activeModal.contains(surface))) {
+      if (activeModal && activeModal !== hostModal && ![...surfaces.current.keys()].some(surface => activeModal.contains(surface))) {
         return;
       }
       event.preventDefault();
       event.stopPropagation();
       event.stopImmediatePropagation?.();
-      if (dismiss()) onEscape?.();
+      escapeMenu();
     };
     focusListenerRef.current = handleFocus;
     // Watch anchor connection and visibility ancestors so hiding/unmounting the owning panel dismisses without stealing focus.
@@ -130,12 +141,12 @@ export const ContextMenu = ({ items, position, onClose, onEscape, id, ariaLabel,
       window.removeEventListener("mousedown", handleMouseDown);
       window.removeEventListener("focusin", handleFocus);
     };
-  }, [onClose, onEscape, anchor, visible]);
+  }, [onClose, onEscape, escapeBehavior, anchor, visible]);
   useEffect(() => { if (!visible) closeMenu(); }, [visible]);
 
   const select = (item: ContextMenuItem, event?: ReactMouseEvent<HTMLButtonElement>) => { if (dismiss()) item.onClick?.(event); };
-  return visible ? createPortal(<MenuSurface items={items} position={position} surfaces={surfaces.current} onDismiss={dismiss} onSelect={select}
-    id={id} ariaLabel={ariaLabel} className={className} style={style} itemFontSize={itemFontSize} trigger={anchor} side={side} align={align} alignOffset={alignOffset} focusFirst={focusFirst} loopTab={loopTab} surfaceRef={surfaceRef} />, document.body) : null;
+  return visible ? createPortal(<MenuSurface items={items} position={position} surfaces={surfaces.current} onDismiss={escapeMenu} onSelect={select}
+    id={id} ariaLabel={ariaLabel} className={className} style={style} itemFontSize={itemFontSize} trigger={anchor} side={side} align={align} alignOffset={alignOffset} initialFocus={initialFocus} loopTab={loopTab} surfaceRef={surfaceRef} />, document.body) : null;
 };
 
 const surfaceStyle: CSSProperties = {
@@ -164,7 +175,7 @@ const containsPoint = (point: Point, polygon: Point[]) => {
   return inside;
 };
 
-function MenuSurface({ items, position, anchor, trigger, side, align = "end", alignOffset = 0, focusFirst = false, loopTab = false, surfaces, onDismiss, onSelect, onBack, id, ariaLabel, className, style, itemFontSize, maxHeight, alignToParentBottom, surfaceRef }: {
+function MenuSurface({ items, position, anchor, trigger, side, align = "end", alignOffset = 0, initialFocus, loopTab = false, surfaces, onDismiss, onSelect, onBack, id, ariaLabel, className, style, itemFontSize, maxHeight, alignToParentBottom, surfaceRef }: {
   items: ContextMenuItem[];
   position: { x: number; y: number };
   anchor?: HTMLButtonElement;
@@ -172,9 +183,9 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
   side?: "top" | "bottom" | "left" | "right";
   align?: "start" | "end";
   alignOffset?: number;
-  focusFirst?: boolean;
+  initialFocus?: ContextMenuProps["initialFocus"];
   loopTab?: boolean;
-  surfaces: Set<HTMLElement>;
+  surfaces: MenuSurfaces;
   onDismiss: () => void;
   onSelect: (item: ContextMenuItem, event?: ReactMouseEvent<HTMLButtonElement>) => void;
   onBack?: () => void;
@@ -255,7 +266,10 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
     clearHover(); clearGrace();
     setSubmenu({ key, anchor: button, focusFirst });
   };
-  const enterItem = (event: ReactMouseEvent<HTMLButtonElement>, item: ContextMenuItem, itemKey: string) => {
+  const enterItem = (event: ReactMouseEvent<HTMLButtonElement>, item: ContextMenuItem, itemKey: string, focusOnMove = false) => {
+    const pointerStayed = pointerPosRef.current.seen
+      && event.clientX === pointerPosRef.current.x
+      && event.clientY === pointerPosRef.current.y;
     recordPointerMove(event.clientX, event.clientY);
     hoveredKeyRef.current = itemKey;
     if (shiftedKeysRef.current.has(itemKey) && !pointerMovedSinceShift(event.clientX, event.clientY)) return;
@@ -268,7 +282,7 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
       return;
     }
     const button = event.currentTarget;
-    button.focus({ preventScroll: true });
+    if (focusOnMove || !pointerStayed) button.focus({ preventScroll: true });
     if (!item.submenu || submenu?.key === itemKey) { clearHover(); return; }
     if (hover.current?.key === itemKey) return;
     clearHover();
@@ -438,10 +452,16 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
     buttons[next]?.scrollIntoView?.({ block: "nearest" });
   };
 
+  // Updating the callback in place preserves mount order on rerender or resize.
+  useLayoutEffect(() => { surfaces.set(ref.current!, onBack); }, [surfaces, ref, onBack]);
+  useLayoutEffect(() => {
+    const el = ref.current!;
+    return () => { surfaces.delete(el); };
+  }, [surfaces, ref]);
+
   // Adjust position to stay within viewport
   useLayoutEffect(() => {
     const el = ref.current!;
-    surfaces.add(el);
     const place = () => {
       // Placement uses layout size; the menu's entrance transform only affects paint.
       const width = el.offsetWidth, height = el.offsetHeight;
@@ -475,20 +495,20 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
     const followScroll = (event: Event) => { if (!event.composedPath().includes(el)) place(); };
     window.addEventListener("resize", place);
     window.addEventListener("scroll", followScroll, true);
-    return () => { surfaces.delete(el); observer.disconnect(); window.removeEventListener("resize", place); window.removeEventListener("scroll", followScroll, true); };
-  }, [position, anchor, trigger, side, align, alignOffset, surfaces, alignToParentBottom]);
+    return () => { observer.disconnect(); window.removeEventListener("resize", place); window.removeEventListener("scroll", followScroll, true); };
+  }, [position, anchor, trigger, side, align, alignOffset, alignToParentBottom]);
 
   // Focus the menu so keyboard events work
   const initialFocusApplied = useRef(false);
   useEffect(() => {
     const surface = ref.current!;
-    if (focusFirst) {
+    if (initialFocus) {
       if (initialFocusApplied.current) return;
-      const firstButton = interactiveButtons(surface)[0];
-      if (firstButton) {
+      const target = interactiveButtons(surface).at(initialFocus === "last" ? -1 : 0);
+      if (target) {
         initialFocusApplied.current = true;
         if (document.activeElement === surface || !surface.contains(document.activeElement)) {
-          firstButton.focus({ preventScroll: true });
+          target.focus({ preventScroll: true });
         }
       } else if (document.activeElement === surface || !surface.contains(document.activeElement)) {
         surface.focus({ preventScroll: true });
@@ -496,7 +516,7 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
     } else if (!anchor) {
       surface.focus({ preventScroll: true });
     }
-  }, [anchor, focusFirst, loopTab, focusFirst ? items : null]);
+  }, [anchor, initialFocus, loopTab, initialFocus ? items : null]);
 
   useLayoutEffect(() => {
     const surface = ref.current;
@@ -583,8 +603,7 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
             title={item.tooltip}
             className="mc-menu-item"
             disabled={item.disabled && !item.focusableWhenDisabled}
-            onMouseEnter={event => enterItem(event, item, itemKey)}
-            onMouseMove={event => enterItem(event, item, itemKey)}
+            onMouseMove={event => enterItem(event, item, itemKey, true)}
             onMouseLeave={event => leaveItem(event, itemKey)}
             onPointerDown={event => {
               if (item.disabled) return;
@@ -687,7 +706,7 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
     {submenu && submenuEntry && !submenuEntry.item.disabled && submenuEntry.item.submenu && createPortal(<MenuSurface items={submenuEntry.item.submenu} position={{ x: 0, y: 0 }} anchor={submenu.anchor}
       className={[className?.split(/\s+/).includes("mc-editor-menu-surface") ? "mc-editor-menu-surface" : "", submenuEntry.item.submenuClassName].filter(Boolean).join(" ") || undefined}
       ariaLabel={typeof submenuEntry.item.label === "string" ? submenuEntry.item.label : undefined}
-      focusFirst={submenu.focusFirst} surfaces={surfaces} onDismiss={onDismiss} onSelect={onSelect}
+      initialFocus={submenu.focusFirst ? "first" : undefined} surfaces={surfaces} onDismiss={onDismiss} onSelect={onSelect}
       itemFontSize={itemFontSize}
       surfaceRef={submenuRef}
       alignToParentBottom={submenuEntry.item.alignToParentBottom}

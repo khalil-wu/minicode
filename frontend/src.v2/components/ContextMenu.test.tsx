@@ -14,6 +14,67 @@ const menuLayout = (width: number, height: number) => {
 };
 
 describe("ContextMenu keyboard navigation", () => {
+  it("keeps whole-tree Escape and the owning picker's callback as the default", () => {
+    const close = vi.fn(), escape = vi.fn();
+    render(<ContextMenu position={{ x: 0, y: 0 }} onClose={close} onEscape={escape} focusFirst
+      items={[{ label: "Parent", submenu: [{ label: "Child" }] }]} />);
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Child" }));
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(close).toHaveBeenCalledOnce();
+    expect(escape).toHaveBeenCalledOnce();
+  });
+
+  it("backs out of the topmost flyout after a rerender, even with focus still on its parent", () => {
+    vi.useFakeTimers();
+    const close = vi.fn(), escape = vi.fn();
+    const menu = (x: number) => <ContextMenu position={{ x, y: 0 }} onClose={close} onEscape={escape}
+      escapeBehavior="back" initialFocus="last" items={[
+        { label: "First" }, { label: "Parent", submenu: [{ label: "Child", submenu: [{ label: "Leaf" }] }] },
+        { label: "Disabled", disabled: true }, { label: "", separator: true },
+      ]} />;
+    const { rerender } = render(menu(0));
+    const root = screen.getByRole("menu"), parent = screen.getByRole("menuitem", { name: "Parent" });
+    expect(document.activeElement).toBe(parent);
+    fireEvent.keyDown(parent, { key: "ArrowRight" });
+    const child = screen.getByRole("menuitem", { name: "Child" });
+    fireEvent.mouseMove(child);
+    act(() => vi.advanceTimersByTime(200));
+    rerender(menu(30));
+    expect(document.activeElement).toBe(child);
+    fireEvent.keyDown(child, { key: "Escape", isComposing: true });
+    expect(screen.getAllByRole("menu")).toHaveLength(3);
+    fireEvent.keyDown(child, { key: "Escape" });
+    expect(screen.getAllByRole("menu")).toHaveLength(2);
+    expect(document.activeElement).toBe(child);
+    fireEvent.keyDown(child, { key: "Escape" });
+    expect(screen.getByRole("menu")).toBe(root);
+    expect(document.activeElement).toBe(parent);
+    expect(close).not.toHaveBeenCalled();
+    expect(escape).not.toHaveBeenCalled();
+    fireEvent.keyDown(parent, { key: "Escape" });
+    expect(close).toHaveBeenCalledOnce();
+    expect(escape).toHaveBeenCalledOnce();
+  });
+
+  it("does not let a stationary pointer steal focus from a keyboard-opened flyout", () => {
+    vi.useFakeTimers();
+    render(<ContextMenu position={{ x: 0, y: 0 }} onClose={vi.fn()} focusFirst items={[
+      { label: "Parent", submenu: [{ label: "First" }, { label: "Last" }] },
+    ]} />);
+    const parent = screen.getByRole("menuitem", { name: "Parent" });
+    fireEvent.keyDown(parent, { key: "ArrowRight" });
+    const child = screen.getByRole("menuitem", { name: "First" });
+    const last = screen.getByRole("menuitem", { name: "Last" });
+    // Opening the flyout with the keyboard must not let the stationary pointer
+    // choose a different row. A real pointer move still follows the source menu.
+    expect(document.activeElement).toBe(child);
+    fireEvent.keyDown(child, { key: "End" });
+    expect(document.activeElement).toBe(last);
+    fireEvent.mouseMove(child);
+    expect(document.activeElement).toBe(child);
+  });
+
   it("renders optional row descriptions and reports Escape to the owning picker", () => {
     const close = vi.fn(), escape = vi.fn(), action = vi.fn();
     render(<ContextMenu position={{ x: 0, y: 0 }} onClose={close} onEscape={escape}
@@ -175,14 +236,14 @@ describe("ContextMenu keyboard navigation", () => {
       { label: "Help", submenu: [{ label: "Guide" }] },
     ]} />);
     const help = screen.getByRole("menuitem", { name: "Help" });
-    fireEvent.mouseEnter(help);
+    fireEvent.mouseMove(help);
     expect(document.activeElement).toBe(help);
     act(() => vi.advanceTimersByTime(199));
     expect(screen.queryByRole("menuitem", { name: "Guide" })).toBeNull();
     fireEvent.mouseLeave(help);
     act(() => vi.advanceTimersByTime(1));
     expect(screen.queryByRole("menuitem", { name: "Guide" })).toBeNull();
-    fireEvent.mouseEnter(help);
+    fireEvent.mouseMove(help);
     fireEvent.keyDown(help, { key: "h" });
     act(() => vi.advanceTimersByTime(200));
     expect(screen.queryByRole("menuitem", { name: "Guide" })).toBeNull();
@@ -196,7 +257,7 @@ describe("ContextMenu keyboard navigation", () => {
     vi.useFakeTimers();
     const view = render(<ContextMenu position={{ x: 20, y: 20 }} onClose={vi.fn()} items={[{ label: "Open", submenu: [{ label: "Editor" }] }]} />);
     const parent = screen.getByRole("menuitem", { name: "Open" });
-    fireEvent.mouseEnter(parent);
+    fireEvent.mouseMove(parent);
     view.rerender(<ContextMenu position={{ x: 20, y: 20 }} onClose={vi.fn()} items={[{ label: "Open", disabled: true, submenu: [{ label: "Editor" }] }]} />);
     act(() => vi.advanceTimersByTime(200));
     expect(screen.queryByRole("menuitem", { name: "Editor" })).toBeNull();
@@ -234,7 +295,7 @@ describe("ContextMenu keyboard navigation", () => {
     fireEvent.mouseMove(parent, { clientX: leaveX + (side === "right" ? -20 : 20), clientY: 120 });
     fireEvent.mouseMove(parent, { clientX: leaveX, clientY: 132 });
     fireEvent.mouseLeave(parent, { clientX: leaveX, clientY: 132 });
-    fireEvent.mouseEnter(sibling, { clientX: siblingX, clientY: 145 });
+    fireEvent.mouseMove(sibling, { clientX: siblingX, clientY: 145 });
     expect(screen.getByRole("menuitem", { name: "Editor" })).toBeTruthy();
     expect(document.activeElement).toBe(parent);
     act(() => vi.advanceTimersByTime(300));
@@ -443,7 +504,7 @@ describe("ContextMenu keyboard navigation", () => {
 
     // 1. Hover "删除", insert item above so "归档" moves into its slot -> same-position click blocked
     const view1 = render(<ContextMenu position={{ x: 20, y: 20 }} onClose={vi.fn()} items={baseItems} />);
-    fireEvent.mouseEnter(screen.getByRole("menuitem", { name: "删除" }), { clientX: 50, clientY: 120 });
+    fireEvent.mouseMove(screen.getByRole("menuitem", { name: "删除" }), { clientX: 50, clientY: 120 });
     view1.rerender(<ContextMenu position={{ x: 20, y: 20 }} onClose={vi.fn()} items={expandedItems} />);
     const shiftedArchive1 = screen.getByRole("menuitem", { name: "归档" });
     fireEvent.pointerDown(shiftedArchive1, { clientX: 50, clientY: 120 });
@@ -463,7 +524,7 @@ describe("ContextMenu keyboard navigation", () => {
     // 3. Pressing "删除" mid-press before dynamic insertion cancels stale click
     const view2 = render(<ContextMenu position={{ x: 20, y: 20 }} onClose={vi.fn()} items={baseItems} />);
     const delete2 = screen.getByRole("menuitem", { name: "删除" });
-    fireEvent.mouseEnter(delete2, { clientX: 50, clientY: 120 });
+    fireEvent.mouseMove(delete2, { clientX: 50, clientY: 120 });
     fireEvent.pointerDown(delete2, { clientX: 50, clientY: 120 });
     fireEvent.mouseDown(delete2, { clientX: 50, clientY: 120 });
     view2.rerender(<ContextMenu position={{ x: 20, y: 20 }} onClose={vi.fn()} items={expandedItems} />);
