@@ -175,9 +175,10 @@ async def _send_pending_provider_stream(writer, reader, frames, gate):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode,start_seconds,advance_seconds', [
-    pytest.param('completed', 0.0, 0.005, id='first-start-zero-retained-across-second-announcement'),
+    pytest.param('completed', 0.0, 0.005, id='committed-start-zero-retained'),
     pytest.param('cancel-completion-notify', 1_796_832_800.0, 0.0, id='duration-zero-durable-before-cancelled-notify'),
-    pytest.param('cancel-pending-provider', 1_796_832_800.0, 0.005, id='real-pending-cancel-finalizer-cold-restore'),
+    pytest.param('cancel-pending-provider', 1_796_832_800.0, 0.005, id='cancel-before-output-item-done'),
+    pytest.param('cancel-start-notify', 1_796_832_800.0, 0.005, id='real-pending-cancel-finalizer-cold-restore'),
 ])
 async def test_real_dynamic_timing_is_durable_before_started_completed_and_pending_cancel_notifications(
     tmp_path, monkeypatch, mode, start_seconds, advance_seconds,
@@ -192,6 +193,7 @@ async def test_real_dynamic_timing_is_durable_before_started_completed_and_pendi
     clock = SimpleNamespace(seconds=start_seconds)
     monkeypatch.setattr('backend.app_server.turn_bridge.time', SimpleNamespace(time=lambda: clock.seconds))
     started, release_started, start_returned = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    announcement_consumed = asyncio.Event()
     completed, release_completed, provider_gate = asyncio.Event(), asyncio.Event(), asyncio.Event()
     notifications, requests, frames_seen, dynamic_requests, sdk_events, writes = [], [], [], [], [], []
     receipt = {'mode': mode, 'remoteRequests': False, 'nativeRerun': False,
@@ -232,6 +234,7 @@ async def test_real_dynamic_timing_is_durable_before_started_completed_and_pendi
         async def send_request(self, method, params, **kwargs):
             dynamic_requests.append({'method': method, 'params': deepcopy(params), **kwargs})
             assert method == 'item/tool/call'
+            assert start_returned.is_set()
             return {'success': True, 'contentItems': [{'type': 'inputText', 'text': 'Owned local dynamic response'}]}
 
     query = SDKSession.query
@@ -241,6 +244,8 @@ async def test_real_dynamic_timing_is_durable_before_started_completed_and_pendi
             async for event in events:
                 sdk_events.append({'type': event.type, 'data': deepcopy(event.data)})
                 yield event
+                if event.type == 'tool_call' and event.data.get('streaming_announcement'):
+                    announcement_consumed.set()
 
     monkeypatch.setattr(SDKSession, 'query', observed_query)
     upsert = ConversationRepository.upsert_transcript_message
@@ -279,16 +284,21 @@ async def test_real_dynamic_timing_is_durable_before_started_completed_and_pendi
                 turn_id = (await service.handle_turn_start({'threadId': tid, 'input': [
                     {'type': 'text', 'text': 'Call registered audit_echo'}]}, rpc))['turn']['id']
                 task = service._active_turns[(tid, turn_id)].task
-                await asyncio.wait_for(started.wait(), 8)
-                clock.seconds += advance_seconds
-                release_started.set()
-                await asyncio.wait_for(start_returned.wait(), 8)
                 if mode == 'cancel-pending-provider':
+                    # Wait for the bridge to consume the pre-dispatch SDK event
+                    # while the HTTP fixture withholds response.output_item.done.
+                    release_started.set()
+                    await asyncio.wait_for(announcement_consumed.wait(), 8)
+                else:
+                    await asyncio.wait_for(started.wait(), 8)
+                clock.seconds += advance_seconds
+                if mode in {'cancel-pending-provider', 'cancel-start-notify'}:
                     release_completed.set()
                     receipt['interruptAck'] = await asyncio.wait_for(service.handle_turn_interrupt(
                         {'threadId': tid, 'turnId': turn_id}, ReadRPC()), 8)
-                    await asyncio.wait_for(completed.wait(), 8)
                 else:
+                    release_started.set()
+                    await asyncio.wait_for(start_returned.wait(), 8)
                     await asyncio.wait_for(completed.wait(), 8)
                     boundary = AppServerService(repository=ConversationRepository(base_dir=store), default_workspace=workspace,
                                                llm_factory=lambda *_a, **_k: adapter)
@@ -334,8 +344,18 @@ async def test_real_dynamic_timing_is_durable_before_started_completed_and_pendi
 
     starts = [n['params']['item'] for n in notifications if n['method'] == 'item/started' and n['params']['item']['type'] == 'dynamicToolCall']
     finishes = [n['params']['item'] for n in notifications if n['method'] == 'item/completed' and n['params']['item']['type'] == 'dynamicToolCall']
-    assert len(finishes) == 1
+    assert receipt['endpointClosed'] and receipt['fixtureErrors'] == []
+    if mode == 'cancel-pending-provider':
+        assert not starts and not finishes and not dynamic_requests and len(requests) == 1
+        assert not [e for e in sdk_events if e['type'] == 'tool_result']
+        assert not any(write['input'].get('tool_calls') for write in writes)
+        for temperature in ('warmHistory', 'coldHistory'):
+            assert not any(_dynamic_consumers(receipt[temperature]).values())
+        return
+    assert len(starts) == len(finishes) == 1 and completed.is_set()
     [expected] = finishes
+    assert starts[0]['arguments'] == expected['arguments'] == ARGUMENTS
+    assert all(call['args'] == ARGUMENTS for w in writes for call in w['input'].get('tool_calls', []))
     assert all(start['startedAtMs'] == expected['startedAtMs'] == int(start_seconds * 1000) for start in starts)
     assert expected['completedAtMs'] == int((start_seconds + advance_seconds) * 1000)
     assert expected['durationMs'] == int((start_seconds + advance_seconds) * 1000) - int(start_seconds * 1000)
@@ -343,14 +363,13 @@ async def test_real_dynamic_timing_is_durable_before_started_completed_and_pendi
         assert all(items == [expected] for items in _dynamic_consumers(receipt[temperature]).values())
         [entry] = [e for e in receipt[temperature]['items']['data'] if e['item']['type'] == 'dynamicToolCall']
         assert (entry['startedAtMs'], entry['completedAtMs']) == (expected['startedAtMs'], expected['completedAtMs'])
-    if mode == 'cancel-pending-provider':
+    if mode == 'cancel-start-notify':
         assert len(starts) == 1 and not dynamic_requests and len(requests) == 1
         assert not [e for e in sdk_events if e['type'] == 'tool_result']
         assert expected['status'] == 'failed' and expected['contentItems'] == []
         assert expected['aggregatedOutput'] == 'Tool call interrupted.'
     else:
-        assert len(starts) == 2 and len(dynamic_requests) == 1
+        assert len(dynamic_requests) == 1 and dynamic_requests[0]['params']['arguments'] == ARGUMENTS
         assert len([e for e in sdk_events if e['type'] == 'tool_result']) == 1
         assert len(requests) == (2 if mode == 'completed' else 1)
         assert expected['status'] == 'completed' and expected['success'] is True
-    assert receipt['endpointClosed'] and receipt['fixtureErrors'] == []

@@ -6630,7 +6630,15 @@ async def run_thread_turn(
                         event_data=data,
                         prior_entry=prior_entry,
                     )
-                    if is_dyn_tool and dyn_tool_name:
+                    tool_status = str(data.get("status") or "").strip().lower()
+                    dynamic_call_is_executable = (
+                        data.get("streaming_announcement") is False
+                        or (
+                            data.get("streaming_announcement") is not True
+                            and tool_status not in {"pending", "preview"}
+                        )
+                    )
+                    if is_dyn_tool and dyn_tool_name and dynamic_call_is_executable:
                         turn_dynamic_tool_calls[call_id] = {
                             "namespace": dyn_ns,
                             "tool": dyn_tool_name,
@@ -6649,10 +6657,26 @@ async def run_thread_turn(
                         "interaction_notified": interaction_already_sent,
                         "command_actions": cmd_actions,
                         "cwd": cmd_cwd,
+                        # Provider announcements/input previews are transcript-only.
+                        # A Dynamic item starts only when the complete executable call
+                        # reaches the bridge (the native Responses path dispatches from
+                        # OutputItemDone, not OutputItemAdded/argument deltas).
                         "started_at_ms": (
                             prior_entry["started_at_ms"]
-                            if is_dyn_tool and prior_entry.get("started_at_ms") is not None
-                            else prior_entry.get("started_at_ms") or int(time.time() * 1000)
+                            if prior_entry.get("started_at_ms") is not None
+                            else (
+                                int(time.time() * 1000)
+                                if map_tool_name_to_v2_item_type(tname) != "dynamicToolCall"
+                                or dynamic_call_is_executable
+                                else None
+                            )
+                        ),
+                        "dynamic_item_started": (
+                            bool(prior_entry.get("dynamic_item_started"))
+                            or (
+                                map_tool_name_to_v2_item_type(tname) == "dynamicToolCall"
+                                and dynamic_call_is_executable
+                            )
                         ),
                         "dynamic_namespace": dyn_ns,
                         "dynamic_tool": dyn_tool_name,
@@ -6664,7 +6688,17 @@ async def run_thread_turn(
                         continue
                     native_web_begin = tname.lower() not in {"web__run", "web.run"} or (
                         data.get("status") != "pending" and call_id not in item_started_at_ms)
-                    if not merged_command_id and not command_interaction and not tool_hidden and map_tool_name_to_v2_item_type(tname) != "imageView" and native_web_begin:
+                    dynamic_item_begin = (
+                        map_tool_name_to_v2_item_type(tname) == "dynamicToolCall"
+                        and dynamic_call_is_executable
+                        and call_id not in item_started_at_ms
+                    )
+                    should_emit_item_started = (
+                        dynamic_item_begin
+                        if map_tool_name_to_v2_item_type(tname) == "dynamicToolCall"
+                        else native_web_begin
+                    )
+                    if not merged_command_id and not command_interaction and not tool_hidden and map_tool_name_to_v2_item_type(tname) != "imageView" and should_emit_item_started:
                         in_progress_record: dict[str, Any] = {
                             "id": call_id,
                             "name": tname,
@@ -6687,7 +6721,7 @@ async def run_thread_turn(
                         if tool_private_only:
                             in_progress_record["private_model_only"] = True
                         prepared_dynamic_start = None
-                        if is_dyn_tool and map_tool_name_to_v2_item_type(tname) == "dynamicToolCall":
+                        if dynamic_item_begin:
                             prepared_dynamic_start = _prepare_dynamic_item_started(
                                 build_v2_tool_item(
                                     call_id, tname, targs, status="inProgress",
@@ -7008,7 +7042,7 @@ async def run_thread_turn(
                     if data.get("external_context") is True or data.get("externalContext") is True:
                         call_record["external_context"] = True
                     prepared_dynamic_completion = None
-                    if res_is_dyn and v2_item_type == "dynamicToolCall" and not tool_hidden:
+                    if v2_item_type == "dynamicToolCall" and not tool_hidden:
                         tool_started_ms = prior.get("started_at_ms")
                         if tool_started_ms is None:
                             tool_started_ms = item_started_at_ms.get(call_id)
@@ -7687,6 +7721,15 @@ async def run_thread_turn(
                         pending_name,
                         prior_entry=pending_entry,
                     )
+                    # A provider announcement/input preview is not an executable
+                    # Dynamic call. OutputItemDone is the native dispatch boundary;
+                    # cancellation before it must not manufacture item/completed or
+                    # a durable tool record.
+                    if (
+                        map_tool_name_to_v2_item_type(pending_name) == "dynamicToolCall"
+                        and not pending_entry.get("dynamic_item_started")
+                    ):
+                        continue
                     interrupted_record: dict[str, Any] = {
                         "id": pending_call_id,
                         "name": pending_name,

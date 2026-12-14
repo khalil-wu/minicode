@@ -31,8 +31,10 @@ Source locations:
 
 The Python port retains MiniCode's existing Dynamic wall-duration calculation
 and pending-cancellation fallback. It does not port handler Instant timing or
-change SDK duration, non-Dynamic emit behavior, tool registration, or started
-notification counts. Already optional API milliseconds are read by presence;
+change SDK duration, non-Dynamic emit behavior, or tool registration. Dynamic
+item lifecycle is emitted only for complete executable calls; provider
+announcements and input previews remain transcript-only. Already optional API
+milliseconds are read by presence;
 legacy/default-zero conversion remains separate from a valid duration zero.
 The existing public tool-record projector now retains canonical dynamicTool,
 dynamicNamespace (explicit null by presence) and contentItems (including []).
