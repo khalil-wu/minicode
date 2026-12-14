@@ -6788,6 +6788,14 @@ async def run_thread_turn(
                     call_id = str(data.get("id") or data.get("tool_call_id") or item_id)
                     prior = active_tool_items.pop(call_id, None) or {}
                     tname = str(prior.get("name") or data.get("tool_name") or data.get("name") or "run_command")
+                    # The SDK cancels abandoned previews for Chat. Until OutputItemDone
+                    # dispatches the call, the Rust dynamic handler has no item to finish.
+                    if (
+                        data.get("status") == "cancelled"
+                        and prior.get("dynamic_item_started") is False
+                        and map_tool_name_to_v2_item_type(tname) == "dynamicToolCall"
+                    ):
+                        continue
                     targs = dict(prior.get("args") if isinstance(prior.get("args"), dict) else (data.get("args") if isinstance(data.get("args"), dict) else {}))
                     merged_command_id = str(prior.get("merged_command_id") or "").strip()
                     if merged_command_id or prior.get("command_interaction"):
