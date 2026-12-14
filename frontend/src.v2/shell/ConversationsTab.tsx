@@ -467,7 +467,9 @@ export const ConversationsTab = memo(function ConversationsTab({
     label: locale === "en-US" ? "Undo" : "撤销",
     onClick: () => { dispatchQueuedMessageHistory("undo"); },
   }), [locale]);
-  const editSection = useCallback(async (section?: SidebarSection, threadId?: string) => {
+  const editSection = useCallback(async ({ section, threadId, beforeSectionId }: {
+    section?: SidebarSection; threadId?: string; beforeSectionId?: string;
+  } = {}) => {
     const rowSessionId = getWebSocket()?.sessionId;
     if (!rowSessionId) return;
     await showSidebarRenameDialog({
@@ -484,9 +486,15 @@ export const ConversationsTab = memo(function ConversationsTab({
         const resolvedName = name || formatMessage({ id: "sidebarElectron.customSections.defaultName" });
         if (section?.name === resolvedName) return true;
         const previousSectionId = threadId ? (sectionByThread.get(threadId) ?? null) : null;
-        const result = await mutateSections<{ section: SidebarSection }>(section ? `/sections/${section.id}` : "/sections",
-          { name: resolvedName, ...(!section && threadId ? { item_keys: [`thread:${threadId}`] } : {}), ...(!section && threadId && previousSectionId
-            ? { after_section_id: previousSectionId } : {}) }, section ? "PATCH" : "POST");
+        // pJ → CjgN.Cq → jFzS.Jn places a new section before the invoking heading.
+        const createPath = beforeSectionId ? `/sections?before_section_id=${encodeURIComponent(beforeSectionId)}` : "/sections";
+        const body = {
+          name: resolvedName,
+          ...(!section && threadId ? { item_keys: [`thread:${threadId}`] } : {}),
+          ...(!section && previousSectionId ? { after_section_id: previousSectionId } : {}),
+        };
+        const result = await mutateSections<{ section: SidebarSection }>(section ? `/sections/${section.id}` : createPath,
+          body, section ? "PATCH" : "POST");
         if (section) {
           const previousName = section.name;
           if (previousName !== resolvedName) {
@@ -502,7 +510,6 @@ export const ConversationsTab = memo(function ConversationsTab({
           }
         } else if (result?.section?.id) {
           let currentSectionId = result.section.id;
-          const afterSectionId = threadId && previousSectionId ? previousSectionId : undefined;
           recordAppUndo({
             ownerId: `section:create:${currentSectionId}`,
             expiresAfterMs: 60_000,
@@ -516,11 +523,7 @@ export const ConversationsTab = memo(function ConversationsTab({
               await mutateSections(`/sections/${currentSectionId}`, undefined, "DELETE");
             },
             redo: async () => {
-              const recreated = await mutateSections<{ section: SidebarSection }>("/sections", {
-                name: resolvedName,
-                ...(threadId ? { item_keys: [`thread:${threadId}`] } : {}),
-                ...(afterSectionId ? { after_section_id: afterSectionId } : {}),
-              }, "POST");
+              const recreated = await mutateSections<{ section: SidebarSection }>(createPath, body, "POST");
               currentSectionId = recreated.section.id;
             },
           });
@@ -642,7 +645,7 @@ export const ConversationsTab = memo(function ConversationsTab({
     });
     return true;
   }, [locale, mutateSections, sectionAction, sections]);
-  const createSectionForThread = useCallback((id: string) => { void editSection(undefined, id); }, [editSection]);
+  const createSectionForThread = useCallback((threadId: string) => { void editSection({ threadId }); }, [editSection]);
 
   const collapsedGroupsRef = useRef(collapsedGroups);
   const pendingUiStateRef = useRef<ConversationUiState>({
@@ -1866,7 +1869,7 @@ export const ConversationsTab = memo(function ConversationsTab({
         onScroll={handleConversationListScroll}
       >
         {!activityView && <SidebarSections sections={sections} collapsed={collapsedGroups} onToggle={toggleGroup}
-          onNew={() => { void editSection(); }} onEdit={section => { void editSection(section); }}
+          onNew={beforeSectionId => { void editSection({ beforeSectionId }); }} onEdit={section => { void editSection({ section }); }}
           onRemove={id => { void removeSection(id); }}
           onRead={section => { void sectionThreads(section).then(threads => {
             for (const thread of threads) if (canUpdateThreadReadState(thread)) setReadState(thread.id, false, thread.readState?.revision);

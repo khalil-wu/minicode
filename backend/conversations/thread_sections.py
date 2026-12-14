@@ -105,7 +105,9 @@ class ThreadSectionStore:
         with file_mutation_locks([self.path]):
             return self._read()
 
-    def create(self, name, *, appearance=None, after_section_id=None, item_keys=None):
+    def create(self, name, *, appearance=None, after_section_id=None, before_section_id=None, item_keys=None):
+        if before_section_id is not None and after_section_id is not None:
+            raise ValueError("Section placement cannot specify both before and after")
         name, validated_appearance = self._validate_name_and_appearance(name, appearance, validate_appearance=True)
         if item_keys is None:
             item_keys = []
@@ -139,7 +141,9 @@ class ThreadSectionStore:
             section = {"id": new_uuid7(), "name": name, "appearance": validated_appearance, "item_keys": keys}
             if keys:
                 section["item_entered_at"] = {key: int(time.time()) for key in keys}
-            position = next((index + 1 for index, item in enumerate(sections) if item["id"] == after_section_id), len(sections))
+            # jFzS.Jn → owEK.zy uses the current order and keeps O7's append if the anchor disappeared.
+            anchor_id, offset = (before_section_id, 0) if before_section_id is not None else (after_section_id, 1)
+            position = next((index + offset for index, item in enumerate(sections) if item["id"] == anchor_id), len(sections))
             moved = set(keys)
             next_sections = deepcopy(sections)
             for previous in next_sections:
