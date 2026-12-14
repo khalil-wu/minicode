@@ -6,7 +6,7 @@ import path from "node:path";
 // first completed HTTP response is held to inspect the renderer's pending state.
 export async function auditImportFlow({ page, profile, sourceHome, capture, checks, trace }) {
   assert.equal(process.env.CI, "true");
-  await page.getByRole("navigation", { name: "设置分类", exact: true }).getByRole("button", { name: "导入", exact: true }).click();
+  await page.getByRole("navigation", { name: "设置", exact: true }).getByRole("button", { name: "导入", exact: true }).click();
   const importButton = page.getByRole("button", { name: "从 Claude Code 导入", exact: true });
   await importButton.click();
   const providers = page.getByRole("dialog", { name: "从其他 AI 应用导入", exact: true });
@@ -133,7 +133,7 @@ export async function auditImportFlow({ page, profile, sourceHome, capture, chec
   await page.getByRole("menuitem", { name: /^设置/u }).click();
   const [detectionResponse] = await Promise.all([
     page.waitForResponse(response => new URL(response.url()).pathname === "/api/settings/import/detect" && response.request().method() === "POST"),
-    page.getByRole("navigation", { name: "设置分类", exact: true }).getByRole("button", { name: "导入", exact: true }).click(),
+    page.getByRole("navigation", { name: "设置", exact: true }).getByRole("button", { name: "导入", exact: true }).click(),
   ]);
   const detection = await detectionResponse.json();
   assert.equal(detection.items.length, 1, "The new command is the only newly detected import item");

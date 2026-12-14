@@ -142,6 +142,36 @@ function resolveSettingsTab(rawTab: string | null | undefined): { tab: Tab; norm
   return { tab: "general", normalized: key !== "general" };
 }
 
+// E0CP.e7 (610328.151e4d736b.js). Keep the selected row visible through
+// layout changes until the user starts navigating the sidebar themselves.
+function keepSettingsTabVisible(button: HTMLButtonElement) {
+  const list = button.closest<HTMLElement>("[data-settings-nav-scroll-container]");
+  const nav = list?.closest("nav");
+  if (!list || !nav) return;
+  const reveal = () => {
+    const bounds = list.getBoundingClientRect();
+    if (!list.offsetHeight || !bounds.height) return;
+    const scale = bounds.height / list.offsetHeight;
+    const row = button.getBoundingClientRect();
+    const top = (row.top - bounds.top) / scale - list.clientTop;
+    const bottom = (row.bottom - bounds.top) / scale - list.clientTop - list.clientHeight;
+    if (top < 0 && bottom < 0) list.scrollTop += Math.floor(Math.max(top, bottom));
+    else if (top > 0 && bottom > 0) list.scrollTop += Math.ceil(Math.min(top, bottom));
+  };
+  reveal();
+  if (typeof IntersectionObserver === "undefined") return;
+  const controller = new AbortController();
+  const observer = new IntersectionObserver(([entry]) => {
+    if (!controller.signal.aborted && entry.intersectionRatio < 1 && entry.rootBounds?.height !== 0) reveal();
+  }, { root: list, threshold: 1 });
+  const stop = () => { observer.disconnect(); controller.abort(); };
+  observer.observe(button);
+  for (const type of ["wheel", "pointerdown", "keydown"]) {
+    nav.addEventListener(type, stop, { passive: true, signal: controller.signal });
+  }
+  return stop;
+}
+
 export const SettingsCenter = memo(function SettingsCenter(props: { withGlobalRail?: boolean }) {
   const settingsOpen = useAppStore(state => state.settingsOpen);
   return <AppearanceWindowCapabilitiesProvider active={settingsOpen}><SettingsCenterContent {...props} /></AppearanceWindowCapabilitiesProvider>;
@@ -285,7 +315,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
   const { skills: skillCount, plugins: pluginCount, marketplaces: marketplaceCount } = inventoryCounts.owner === inventoryOwner ? inventoryCounts : {};
   const [settingsQuery, setSettingsQuery] = useState("");
   const settingsSearchRef = useRef<HTMLInputElement>(null);
-  const navigationRef = useRef<HTMLElement>(null);
+  const navigationRef = useRef<HTMLDivElement>(null);
   const searchResultsRef = useRef<HTMLDivElement>(null);
   const searchResultsId = useId();
   // E0CP.e6 -> v7NL.C preserves a user-selected item by key when the
@@ -568,18 +598,6 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
     }
   }, [settingsOpen, activeTab, conversationId, workingDirectory]);
 
-  useEffect(() => {
-    if (!settingsOpen) return;
-    const activeButton = activeTabButtonRef.current;
-    if (!activeButton || typeof activeButton.scrollIntoView !== "function") return;
-    const horizontalBar = typeof window.matchMedia === "function" && window.matchMedia("(max-width: 760px)").matches;
-    activeButton.scrollIntoView({
-      behavior: reducedMotion ? "auto" : "smooth",
-      block: "nearest",
-      ...(horizontalBar ? { inline: "center" as const } : {}),
-    });
-  }, [activeTab, settingsOpen, reducedMotion]);
-
   // Y6nA.G (11564.2aba765e87.js) supplies section titles to both the page and E0CP.e6.
   const tabs = useMemo(() => [
     { id: "general" as const, group: tr("settings.nav.group.app"), label: tr("常规"), description: formatMessage({ id: "settings.overview.general-settings" }), keywords: "permissions composer terminal updates", icon: <SettingsSourceIcon icon="general" /> },
@@ -702,6 +720,16 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
     && (!isRemoteSettingsHost || remoteSupportedTabs.has(tab.id)));
   const navigationTabs = availableTabs.filter(tab => !["skills", "connectors", "marketplace", "provider", "features", "scheduler"].includes(tab.id));
   const visibleTabs = normalizedSettingsQuery ? [] : navigationTabs;
+  const visibleSelection = !hasExtraSection && visibleTabs.some(tab => tab.id === navigationTab) ? navigationTab : null;
+  useLayoutEffect(() => {
+    const button = activeTabButtonRef.current;
+    if (!settingsOpen || !visibleSelection || !button) return;
+    if (window.matchMedia?.("(max-width: 760px)").matches) {
+      button.scrollIntoView?.({ behavior: reducedMotion ? "auto" : "smooth", block: "nearest", inline: "center" });
+      return;
+    }
+    return keepSettingsTabVisible(button);
+  }, [visibleSelection, settingsOpen, reducedMotion]);
 
   const availableTabIds = useMemo(() => new Set(availableTabs.map((tab) => tab.id)), [availableTabs]);
   const currentPlatform = isDesktop() ? desktop()?.platformInfo?.platform : undefined;
@@ -828,109 +856,113 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
       }}
     >
       <aside ref={sidebarRef} className="settings-workspace-sidebar">
-        <div className="settings-workspace-sidebar-content">
-        <div className="settings-navigation-heading">
-        <h2>{tr("设置")}</h2>
-        </div>
-        <div className="settings-search">
-          <Search size={16} aria-hidden="true" />
-          <input ref={settingsSearchRef} id="settings-search" role="searchbox" value={settingsQuery}
-            aria-controls={matchingOptions.length ? searchResultsId : undefined}
-            aria-activedescendant={highlightedSearchIndex >= 0 ? `${searchResultsId}-${highlightedSearchIndex}` : undefined}
-            onChange={event => changeSettingsSearch(event.target.value)} onKeyDown={navigateSearchResults}
-            placeholder={formatMessage({ id: "settings.search.placeholder", defaultMessage: locale === "zh-CN" ? "搜索" : "Search" })}
-            aria-label={formatMessage({ id: "settings.search.label" })} />
-          {settingsQuery.length > 0 && <button type="button" className="settings-search-clear"
-            aria-label={formatMessage({ id: "settings.search.clear", defaultMessage: locale === "zh-CN" ? "清除设置搜索" : "Clear settings search" })}
-            onClick={() => { settingsSearchRef.current?.focus(); changeSettingsSearch(""); }}><XmarkCircleFill size={16} aria-hidden="true" /></button>}
-        </div>
-        {showGlobalHostSelector && (
-          <div className="settings-global-host-selector" data-testid="settings-global-host-selector">
-            <SelectMenu
-              className="settings-select settings-global-host-select"
-              ariaLabel={locale === "en-US" ? "Settings host" : "选择设置主机"}
-              value={settingsHostId}
-              align="start"
-              menuWidth={228}
-              sideOffset={6}
-              menuTitle={locale === "en-US" ? "Host" : "主机"}
-              optionListMaxHeight={180}
-              onOpen={() => { void loadSettingsHosts(); }}
-              onValueChange={selectSettingsHost}
-              renderOptionIcon={value => {
-                const matched = settingsHosts.find(host => host.id === value);
-                return matched ? <SettingsHostIcon host={matched} /> : null;
-              }}
-            >
-              {settingsHosts.map(host => (
-                <option key={host.id} value={host.id}>
-                  {host.kind === "local"
-                    ? (locale === "en-US" ? "All settings" : "全部设置（本地）")
-                    : host.displayName}
-                </option>
-              ))}
-            </SelectMenu>
-          </div>
-        )}
-        <nav ref={navigationRef} className="settings-center-tabs" data-search-active={normalizedSettingsQuery ? "true" : undefined} aria-label={tr("设置分类")} onKeyDown={event => {
-          if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-          const current = (event.target as Element).closest<HTMLButtonElement>("button[data-settings-panel]");
-          if (!current) return;
-          event.preventDefault();
-          const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button[data-settings-panel]:not(:disabled)"));
-          const next = buttons[buttons.indexOf(current) + (event.key === "ArrowDown" ? 1 : -1)];
-          next?.focus(); next?.click();
-        }}>
-          {matchingOptions.length > 0 && <div ref={searchResultsRef} id={searchResultsId} className="settings-search-results" aria-label={tr("设置选项结果")}>
-            {matchingOptions.map((option, index) => <button key={searchResultKeys[index]} type="button"
-              id={`${searchResultsId}-${index}`} aria-current={navigationTab === option.panelTab ? "page" : undefined}
-              aria-label={option.label === option.panelLabel ? option.label : formatMessage({
-                id: "settings.search.result.ariaLabel", defaultMessage: locale === "zh-CN" ? "{destination}，{panel}" : "{destination}, {panel}",
-              }, { destination: option.label, panel: option.panelLabel })}
-              data-highlighted={highlightedSearchIndex === index || undefined}
-              className={`settings-center-tab settings-search-result${option.label !== option.panelLabel ? " settings-search-result-detailed" : ""}`}
-              onClick={() => selectSearchOption(option)}>
-              <span className="settings-center-tab-icon" aria-hidden="true">{tabs.find(tab => tab.id === option.panelTab)?.icon}</span>
-              <span className="settings-search-result-copy">
-                <span className="settings-center-tab-label">{option.label}</span>
-                {option.label !== option.panelLabel && <span className="settings-search-result-panel">{option.panelLabel}</span>}
-              </span>
-            </button>)}
-          </div>}
-          {[tr("settings.nav.group.app"), tr("settings.nav.group.dataPrivacy"), tr("集成"), tr("编码")].map((group) => {
-            const groupTabs = visibleTabs.filter((tab) => tab.group === group);
-            if (groupTabs.length === 0) return null;
-            return (
-              <div className="settings-nav-group" key={group}>
-                <div className="settings-nav-group-label" aria-hidden="true">{group}</div>
-                {groupTabs.map((tab) => (
-                  <button
-                    type="button"
-                    className="settings-center-tab"
-                    data-settings-panel={tab.id}
-                    key={tab.id}
-                    ref={navigationTab === tab.id ? activeTabButtonRef : undefined}
-                    aria-label={tab.label}
-                    aria-current={!hasExtraSection && navigationTab === tab.id ? "page" : undefined}
-                    onClick={() => {
-                      dismissModelsOverlayIfOpen();
-                      if (tab.id === "browser") useAppStore.getState().setBrowserSettingsSection("general");
-                      setExtraSection(null);
-                      setPendingReturnFocus(null);
-                      setSearchTarget(null);
-                      setActiveTab(tab.id);
-                    }}
-                  >
-                    <span className="settings-center-tab-icon" aria-hidden="true">{tab.icon}</span>
-                    <span className="settings-center-tab-label">{tab.label}</span>
-                  </button>
-                ))}
+        <nav className="settings-workspace-sidebar-content" aria-label={formatMessage({ id: "settings.nav.ariaLabel", defaultMessage: tr("设置") })}>
+          <div className="settings-navigation-header">
+            <div className="settings-navigation-heading">
+              <h1>{tr("设置")}</h1>
+            </div>
+            <div className="settings-search">
+              <Search size={16} aria-hidden="true" />
+              <input ref={settingsSearchRef} id="settings-search" role="searchbox" autoComplete="off" value={settingsQuery}
+                aria-controls={matchingOptions.length ? searchResultsId : undefined}
+                aria-activedescendant={highlightedSearchIndex >= 0 ? `${searchResultsId}-${highlightedSearchIndex}` : undefined}
+                onChange={event => changeSettingsSearch(event.target.value)} onKeyDown={navigateSearchResults}
+                placeholder={formatMessage({ id: "settings.search.placeholder", defaultMessage: locale === "zh-CN" ? "搜索" : "Search" })}
+                aria-label={formatMessage({ id: "settings.search.label" })} />
+              {settingsQuery.length > 0 && <button type="button" className="settings-search-clear"
+                aria-label={formatMessage({ id: "settings.search.clear", defaultMessage: locale === "zh-CN" ? "清除设置搜索" : "Clear settings search" })}
+                onClick={() => { settingsSearchRef.current?.focus(); changeSettingsSearch(""); }}><XmarkCircleFill size={16} aria-hidden="true" /></button>}
+            </div>
+            {showGlobalHostSelector && (
+              <div className="settings-global-host-selector" data-testid="settings-global-host-selector">
+                <SelectMenu
+                  className="settings-select settings-global-host-select"
+                  ariaLabel={locale === "en-US" ? "Settings host" : "选择设置主机"}
+                  value={settingsHostId}
+                  align="start"
+                  menuWidth={228}
+                  sideOffset={6}
+                  menuTitle={locale === "en-US" ? "Host" : "主机"}
+                  optionListMaxHeight={180}
+                  onOpen={() => { void loadSettingsHosts(); }}
+                  onValueChange={selectSettingsHost}
+                  renderOptionIcon={value => {
+                    const matched = settingsHosts.find(host => host.id === value);
+                    return matched ? <SettingsHostIcon host={matched} /> : null;
+                  }}
+                >
+                  {settingsHosts.map(host => (
+                    <option key={host.id} value={host.id}>
+                      {host.kind === "local"
+                        ? (locale === "en-US" ? "All settings" : "全部设置（本地）")
+                        : host.displayName}
+                    </option>
+                  ))}
+                </SelectMenu>
               </div>
-            );
-          })}
-          {visibleTabs.length === 0 && matchingOptions.length === 0 && <div className="settings-nav-empty">{formatMessage({ id: "settings.search.noResults", defaultMessage: locale === "zh-CN" ? "未找到结果" : "No results found" })}</div>}
+            )}
+          </div>
+          <div ref={navigationRef} className="settings-center-tabs" data-settings-nav-scroll-container data-search-active={normalizedSettingsQuery ? "true" : undefined} onKeyDown={event => {
+            if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+            const current = (event.target as Element).closest<HTMLButtonElement>("button[data-settings-panel]");
+            if (!current) return;
+            event.preventDefault();
+            const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button[data-settings-panel]:not(:disabled)"));
+            const next = buttons[buttons.indexOf(current) + (event.key === "ArrowDown" ? 1 : -1)];
+            next?.focus(); next?.click();
+          }}>
+            {matchingOptions.length > 0 && <div ref={searchResultsRef} id={searchResultsId} className="settings-search-results" aria-label={tr("设置选项结果")}>
+              {matchingOptions.map((option, index) => <button key={searchResultKeys[index]} type="button"
+                id={`${searchResultsId}-${index}`} aria-current={navigationTab === option.panelTab ? "page" : false}
+                aria-label={option.label === option.panelLabel ? option.label : formatMessage({
+                  id: "settings.search.result.ariaLabel", defaultMessage: locale === "zh-CN" ? "{destination}，{panel}" : "{destination}, {panel}",
+                }, { destination: option.label, panel: option.panelLabel })}
+                data-highlighted={highlightedSearchIndex === index || undefined}
+                className={`settings-center-tab settings-search-result${option.label !== option.panelLabel ? " settings-search-result-detailed" : ""}`}
+                onClick={() => selectSearchOption(option)}>
+                <span className="settings-center-tab-icon" aria-hidden="true">{tabs.find(tab => tab.id === option.panelTab)?.icon}</span>
+                <span className="settings-search-result-copy">
+                  <span className="settings-center-tab-label">{option.label}</span>
+                  {option.label !== option.panelLabel && <span className="settings-search-result-panel">{option.panelLabel}</span>}
+                </span>
+              </button>)}
+            </div>}
+            {[tr("settings.nav.group.app"), tr("settings.nav.group.dataPrivacy"), tr("集成"), tr("编码")].map((group) => {
+              const groupTabs = visibleTabs.filter((tab) => tab.group === group);
+              if (groupTabs.length === 0) return null;
+              return (
+                <div className="settings-nav-group" key={group}>
+                  <div className="settings-nav-group-label">{group}</div>
+                  <div className="settings-nav-group-items">
+                    {groupTabs.map((tab) => (
+                      <button
+                        type="button"
+                        className="settings-center-tab"
+                        data-settings-panel={tab.id}
+                        key={tab.id}
+                        ref={visibleSelection === tab.id ? activeTabButtonRef : undefined}
+                        aria-label={tab.label}
+                        aria-current={visibleSelection === tab.id ? "page" : undefined}
+                        onClick={() => {
+                          dismissModelsOverlayIfOpen();
+                          if (tab.id === "browser") useAppStore.getState().setBrowserSettingsSection("general");
+                          setExtraSection(null);
+                          setPendingReturnFocus(null);
+                          setSearchTarget(null);
+                          setActiveTab(tab.id);
+                        }}
+                      >
+                        <span className="settings-center-tab-icon" aria-hidden="true">{tab.icon}</span>
+                        <span className="settings-center-tab-label">{tab.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+            {visibleTabs.length === 0 && matchingOptions.length === 0 && <div className="settings-nav-empty">{formatMessage({ id: "settings.search.noResults", defaultMessage: locale === "zh-CN" ? "未找到结果" : "No results found" })}</div>}
+          </div>
         </nav>
-        </div>
         <LeftSidebarResizeHandle {...resizeHandleProps} />
       </aside>
 
