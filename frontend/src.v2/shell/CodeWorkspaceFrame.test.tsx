@@ -45,7 +45,7 @@ beforeEach(() => {
   chatInputOwner.mockClear();
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   const nativeRect = HTMLElement.prototype.getBoundingClientRect;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function () {
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
     if (this.matches('[data-source-workbench="vscode"]')) return rectangle(0, 40, 900, 760);
     if (this.matches('.mc-service-dialog-panel')) return rectangle(390, 117, 420, 509);
     return nativeRect.call(this);
@@ -121,7 +121,7 @@ describe("production Code entry", () => {
   });
 
   it("keeps the adjacent titlebar at the source physical height across independent parent zoom", async () => {
-    let receive: ((state: { zoomFactor: number; isFullScreen: boolean }) => void) | undefined;
+    let receive: ((state: desktopRuntime.DesktopWindowState) => void) | undefined;
     const api = desktopRuntime.desktop()!;
     vi.spyOn(api.windowControls!, "onStateChanged").mockImplementation(callback => {
       receive = callback;
@@ -130,10 +130,10 @@ describe("production Code entry", () => {
     const { container } = render(<WorkbenchShell />);
     act(() => sourceCallbacks.current.onChromeChange?.({ height: 35, titleBackground: "rgb(250, 250, 250)", panelBackground: "#fff", foreground: "#222", border: "#ddd" }));
     await act(async () => {});
-    act(() => receive?.({ zoomFactor: 1.25, isFullScreen: false }));
+    act(() => receive?.({ isMaximized: false, isFocused: true, zoomFactor: 1.25, isFullScreen: false }));
     const frame = container.querySelector<HTMLElement>('[data-source-chrome="integrated"]')!;
     expect(frame.style.getPropertyValue("--source-titlebar-height")).toBe("28px");
-    act(() => receive?.({ zoomFactor: 1, isFullScreen: false }));
+    act(() => receive?.({ isMaximized: false, isFocused: true, zoomFactor: 1, isFullScreen: false }));
     expect(frame.style.getPropertyValue("--source-titlebar-height")).toBe("35px");
   });
 
@@ -205,7 +205,7 @@ describe("production Code entry", () => {
     render(<WorkbenchShell />);
     fireEvent.click(screen.getByRole("button", { name: "切换工作模式" }));
     await waitFor(() => expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: false }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "MiniCode", exact: true }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^MiniCode$/ }));
     expect(useAppStore.getState().appMode).toBe("cowork");
     expect(screen.queryByRole("main", { name: "original source workbench" })).toBeNull();
     expect(screen.getByRole("main", { name: "MiniCode chat" })).toBeTruthy();

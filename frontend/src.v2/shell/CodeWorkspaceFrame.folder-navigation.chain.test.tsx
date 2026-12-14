@@ -44,7 +44,7 @@ const trust = vi.fn(async (path: string) => path);
 const finish = vi.fn(async () => true);
 const hide = vi.fn(async () => ({}));
 const resize = vi.fn(async () => ({}));
-const show = vi.fn(async () => ({ status: "ready", visible: true, workspaceRoot: "/workspace", serverPid: 42 }));
+const show = vi.fn<NonNullable<desktopRuntime.MiniCodeDesktop["vscodeWorkbench"]>["show"]>();
 const request: VSCodeWorkspaceFolderRequest = { requestId: "source-navigation", windowKey: "owned-window",
   sourceWorkspaceRoot: "/workspace", workspaceRoot: "/untrusted-target", serverPid: 42,
   requestOwner: { session_id: "owned-session", conversation_id: "owned-conversation" } };
@@ -57,7 +57,7 @@ beforeEach(async () => {
   listener = undefined;
   claimedRequest = request;
   claim.mockReset().mockImplementation(async () => claimedRequest);
-  show.mockImplementation(async ({ workspaceRoot }: { workspaceRoot: string }) => ({ status: "ready", visible: true, workspaceRoot, serverPid: 42 }));
+  show.mockImplementation(async ({ workspaceRoot }) => ({ status: "ready", visible: true, reused: false, workspaceRoot, serverPid: 42 }));
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { callback(0); return 1; });
   vi.stubGlobal("cancelAnimationFrame", () => {});
@@ -79,7 +79,7 @@ beforeEach(async () => {
   useAppStore.setState({ ...emptyComposerDraft(), appMode: "code", workingDirectory: "/workspace", conversationId: "owned-conversation",
     isConnected: true, activeConversationDraftId: null,
     conversationDrafts: {}, homeConversationDraftIds: {}, workspaceComposerDrafts: {}, conversationWorkbenchStates: {},
-    conversations: [{ id: "owned-conversation", title: "Existing project", workspaceRoot: "/workspace" }],
+    conversations: [{ id: "owned-conversation", title: "Existing project", updatedAt: "", workspaceRoot: "/workspace" }],
     messages: [{ id: "old-message", role: "user", content: "existing history", timestamp: 1, artifacts: [] }],
     conversationMessages: {}, conversationAgentStates: {},
     pendingConversationSwitchId: null, composerDraftsReady: true, editorTabs: [], editorOpenRequests: [],
@@ -112,7 +112,7 @@ describe("source workbench navigation through the production Frame and trust dia
   it("keeps the r6 fractional split's DIP owner through source chrome, collapse, restore and parent zoom", async () => {
     const rect = (x: number, y: number, width: number, height: number): DOMRect => ({ x, y, width, height,
       left: x, top: y, right: x + width, bottom: y + height, toJSON() {} });
-    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockImplementation(function () {
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockImplementation(function (this: HTMLElement) {
       if (this.matches(".mc-native-vscode-split")) return rect(0, 0, 1114, 750);
       if (this.matches('.mc-native-vscode-chat')) return this.hidden ? rect(0, 0, 0, 0) : rect(835.5, 0, 278.5, 750);
       if (this.matches('[data-source-workbench="vscode"]')) {
@@ -137,7 +137,7 @@ describe("source workbench navigation through the production Frame and trust dia
         windowListeners.add(listener); return () => { windowListeners.delete(listener); };
       },
     });
-    show.mockImplementation(async ({ workspaceRoot }: { workspaceRoot: string }) => ({ status: "ready", visible: true,
+    show.mockImplementation(async ({ workspaceRoot }) => ({ status: "ready", visible: true, reused: false,
       workspaceRoot, serverPid: 42, presentationId: "r6-geometry-owner", chrome: { height: 35, titleBackground: "#fafafa",
         panelBackground: "#fff", foreground: "#222", border: "#ddd" } }));
     render(<CodeWorkspaceFrame />);
@@ -189,7 +189,7 @@ describe("source workbench navigation through the production Frame and trust dia
     expect(selected).toMatchObject({ conversationId: null, workingDirectory: "", appMode: "code",
       draft: saved ? "existing projectless input" : "" });
     expect(selected.conversationDrafts[id!]).toMatchObject({ workspaceRoot: "", bindWorkspace: false, appMode: "code" });
-    expect(selected.conversations).toEqual([{ id: "owned-conversation", title: "Existing project", workspaceRoot: "/workspace" }]);
+    expect(selected.conversations).toEqual([{ id: "owned-conversation", title: "Existing project", updatedAt: "", workspaceRoot: "/workspace" }]);
     expect(selected.conversationWorkbenchStates["owned-conversation"].draft).toBe("preserved chat draft");
     expect(selected.conversationMessages["owned-conversation"]).toMatchObject([{ id: "old-message", content: "existing history" }]);
     expect(sendClientCommandAwaitResult).not.toHaveBeenCalled(); expect(trust).not.toHaveBeenCalled();
