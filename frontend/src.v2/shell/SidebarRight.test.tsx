@@ -417,7 +417,7 @@ describe("SidebarRight activity", () => {
       render(<SidebarRight />);
       const active = await screen.findByRole("tab", { name: "终端 2" });
       const requestClose = () => fireEvent(window, new CustomEvent("close-tab", { detail: { source: "keyboard" } }));
-      const confirm = () => fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "关闭" }));
+      const confirm = () => fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "关闭标签页" }));
       requestClose();
       expect(terminalCloseMock).not.toHaveBeenCalled();
       await act(async () => { confirm(); });
@@ -479,7 +479,7 @@ describe("SidebarRight activity", () => {
       expect(JSON.parse(localStorage.getItem(key)!)).toEqual(pinned);
       expect(second.getAttribute("aria-selected")).toBe("true");
       request();
-      await act(async () => { fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "关闭" })); });
+      await act(async () => { fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "关闭标签页" })); });
       expect(browserCloseMock).toHaveBeenCalledExactlyOnceWith(id);
       expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ A: [] });
       request();
@@ -520,7 +520,7 @@ describe("SidebarRight activity", () => {
 
   it("closes only confirmed browser tabs when closing other tabs", async () => {
     browserFixtureCount = 2;
-    browserCloseMock.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    browserCloseMock.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
     useAppStore.setState({ rightStackTab: "browser", appMode: "cowork", draft: "Keep close others draft" });
     render(<SidebarRight />);
     await screen.findByRole("tab", { name: "浏览器 2", exact: true });
@@ -529,10 +529,42 @@ describe("SidebarRight activity", () => {
     fireEvent.contextMenu(files, { clientX: 100, clientY: 80 });
     fireEvent.click(screen.getByRole("menuitem", { name: "关闭其他标签页" }));
     await waitFor(() => expect(browserCloseMock).toHaveBeenCalledTimes(2));
+    expect(browserCloseMock.mock.calls).toEqual([["fixture-browser-2"], ["fixture-browser-1"]]);
     await waitFor(() => expect(screen.queryByRole("tab", { name: "浏览器 2", exact: true })).toBeNull());
     expect(screen.getByRole("tab", { name: "浏览器", exact: true })).toBeTruthy();
     expect(files.getAttribute("aria-selected")).toBe("true");
     expect(useAppStore.getState()).toMatchObject({ rightStackTab: "files", rightPanelOpen: true, draft: "Keep close others draft" });
+  });
+
+  it.each(["关闭右侧标签页", "关闭其他标签页"])("skips pinned browser guests and keeps the anchor for %s", async action => {
+    const key = "minicode:right-pinned-tabs:v1";
+    const pins = { A: ["browser:fixture-browser-2"] };
+    localStorage.setItem(key, JSON.stringify(pins));
+    browserFixtureCount = 3;
+    useAppStore.setState({ conversationId: "A", appMode: "cowork", rightStackTab: "browser" });
+    try {
+      render(<SidebarRight />);
+      const first = await screen.findByRole("tab", { name: "浏览器", exact: true });
+      fireEvent.contextMenu(first, { clientX: 80, clientY: 45 });
+      fireEvent.click(screen.getByRole("menuitem", { name: action }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await waitFor(() => expect(browserCloseMock).toHaveBeenCalledExactlyOnceWith("fixture-browser-3"));
+      expect(screen.getByRole("tab", { name: "浏览器 2", exact: true })).toBeTruthy();
+      expect(first.getAttribute("aria-selected")).toBe("true");
+      expect(JSON.parse(localStorage.getItem(key)!)).toEqual(pins);
+    } finally { localStorage.removeItem(key); }
+  });
+
+  it("keeps the latest active native tab on the workspace close-others command", async () => {
+    browserFixtureCount = 2;
+    useAppStore.setState({ conversationId: "native-others", rightStackTab: "browser", appMode: "cowork" });
+    render(<SidebarRight />);
+    const second = await screen.findByRole("tab", { name: "浏览器 2", exact: true });
+    fireEvent.click(second);
+    expect(second.getAttribute("aria-selected")).toBe("true");
+    fireEvent(window, new Event("workspace:close-other-tabs"));
+    await waitFor(() => expect(browserCloseMock).toHaveBeenCalledExactlyOnceWith("fixture-browser-1"));
+    expect(second.getAttribute("aria-selected")).toBe("true");
   });
 
   it("keeps the chosen panel when a native close first selects another panel in the same close batch", async () => {
@@ -604,7 +636,7 @@ describe("SidebarRight activity", () => {
     act(() => useAppStore.setState({ conversationId: "close-owner-b", rightStackTab: "files", draft: "Keep new owner draft" }));
     const files = await screen.findByRole("tab", { name: "打开文件", exact: true });
     await act(async () => finish(false));
-    expect(browserCloseMock).toHaveBeenCalledExactlyOnceWith("fixture-browser-1");
+    expect(browserCloseMock).toHaveBeenCalledExactlyOnceWith("fixture-browser-2");
     expect(files.getAttribute("aria-selected")).toBe("true");
     expect(useAppStore.getState()).toMatchObject({ conversationId: "close-owner-b", rightStackTab: "files", rightPanelOpen: true, draft: "Keep new owner draft" });
   });

@@ -1,0 +1,20 @@
+/* 40556 vd6J → ygO2, secondary and danger actions. */
+.mc-sidebar-compact-button[data-variant="ghost"] {
+  border-color: transparent;
+  background: color-mix(in oklab, var(--text-primary) 5%, transparent);
+}
+.mc-sidebar-compact-button[data-variant="ghost"]:hover {
+  background: color-mix(in oklab, var(--text-primary) 10%, transparent);
+}
+.mc-sidebar-compact-button[data-variant="danger"] {
+  border-color: transparent;
+  background: var(--color-background-danger-soft-alpha);
+  color: var(--color-text-danger-soft-alpha);
+}
+.mc-sidebar-compact-button[data-variant="danger"]:hover {
+  background: var(--color-background-danger-soft-alpha-hover);
+}
+/* The compact action already paints the focus ring with a 2px shadow. */
+@media (forced-colors: none) {
+  .mc-sidebar-compact-button.mc-dialog-btn:focus-visible { outline: none; }
+}

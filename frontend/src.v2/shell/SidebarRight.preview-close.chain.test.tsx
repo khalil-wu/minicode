@@ -115,14 +115,16 @@ it("routes global close-tab from Mod+W and the menu through pinned preview confi
   const mod = navigator.platform.startsWith("Mac") ? { metaKey: true } : { ctrlKey: true };
   fireEvent.keyDown(tab("preview")!, { key: "w", code: "KeyW", ...mod });
   expect(state().previewArtifact?.name).toBe("A.txt");
-  const dialog = screen.getByRole("dialog", { name: /关闭已固定的标签页|Close pinned tab/ });
+  const dialog = screen.getByRole("dialog", { name: /要关闭已固定的标签页吗？|Close pinned tab\?/ });
+  expect(dialog.textContent).toContain("“预览”也将取消固定");
+  expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "取消" }));
   await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: /取消|Cancel/ })); });
   expect(tab("preview")?.getAttribute("aria-selected")).toBe("true");
   expect(state().previewArtifact?.name).toBe("A.txt");
   expect(JSON.parse(localStorage.getItem(pins)!)).toEqual({ A: ["preview"] });
 
   fireEvent(window, new CustomEvent("close-tab", { detail: { source: "button" } }));
-  const confirm = within(screen.getByRole("dialog")).getByRole("button", { name: /^(关闭|Close)$/ });
+  const confirm = within(screen.getByRole("dialog")).getByRole("button", { name: /^(关闭标签页|Close tab)$/ });
   await act(async () => { fireEvent.click(confirm); });
   expect(tab("preview")).toBeNull();
   expect(tab("tasks")?.getAttribute("aria-selected")).toBe("true");
@@ -187,4 +189,74 @@ it("can still confirm a pinned close when its pending read completes", async () 
   expect(tab("preview")).toBeNull();
   expect(state().conversationWorkbenchStates.A.previewArtifact).toBeNull();
   expect(JSON.parse(localStorage.getItem("minicode:right-pinned-tabs:v1")!)).toEqual({ A: [] });
+});
+
+const openTabMenu = (id: string) => fireEvent.contextMenu(tab(id)!, { clientX: 90, clientY: 60 });
+const menuAction = (name: string) => screen.getByRole("menuitem", { name, exact: true });
+
+it.each(["关闭其他标签页", "关闭右侧标签页", "workspace:close-other-tabs"])("protects pinned previews from %s", action => {
+  localStorage.setItem("minicode:right-pinned-tabs:v1", JSON.stringify({ A: ["preview"] }));
+  render(<SidebarRight />);
+  open("A");
+  fireEvent.click(tab("tasks")!);
+  if (action === "workspace:close-other-tabs") fireEvent(window, new Event(action));
+  else {
+    openTabMenu("tasks");
+    expect(menuAction(action).getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(menuAction(action));
+  }
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(tab("preview")).toBeTruthy();
+  expect(state().previewArtifact?.name).toBe("A.txt");
+});
+
+it("confirms close all even without pins and cancels without changing the preview", async () => {
+  render(<SidebarRight />);
+  openTabMenu("tasks");
+  expect(menuAction("关闭所有标签页").getAttribute("aria-disabled")).toBe("true");
+  fireEvent.keyDown(menuAction("关闭所有标签页"), { key: "Escape" });
+  open("A");
+  openTabMenu("tasks");
+  fireEvent.click(menuAction("关闭所有标签页"));
+  const dialog = screen.getByRole("dialog", { name: "是否关闭所有标签页？" });
+  expect(dialog.textContent).toContain("此窗格内未固定的标签页将全部关闭。");
+  await act(async () => { fireEvent.keyDown(dialog, { key: "Escape" }); });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(tab("preview")?.getAttribute("aria-selected")).toBe("true");
+  expect(state().previewArtifact?.name).toBe("A.txt");
+  openTabMenu("tasks");
+  fireEvent.click(menuAction("关闭所有标签页"));
+  await act(async () => { fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "关闭" })); });
+  expect(tab("preview")).toBeNull();
+  expect(tab("tasks")).toBeNull();
+  expect(state().rightPanelOpen).toBe(false);
+  expect(state().previewArtifact).toBeNull();
+});
+
+it("leaves the pinned tab selected with its content and storage entry after close all", async () => {
+  const key = "minicode:right-pinned-tabs:v1";
+  localStorage.setItem(key, JSON.stringify({ A: ["preview"] }));
+  render(<SidebarRight />);
+  open("A");
+  fireEvent.click(tab("tasks")!);
+  openTabMenu("tasks");
+  fireEvent.click(menuAction("关闭所有标签页"));
+  const dialog = screen.getByRole("dialog", { name: "是否关闭所有标签页？" });
+  expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "取消" }));
+  await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: "关闭" })); });
+  expect(tab("tasks")).toBeNull();
+  expect(tab("preview")?.getAttribute("aria-selected")).toBe("true");
+  expect(state().previewArtifact?.name).toBe("A.txt");
+  expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ A: ["preview"] });
+});
+
+it("disables every batch close when all tabs are pinned", () => {
+  localStorage.setItem("minicode:right-pinned-tabs:v1", JSON.stringify({ A: ["preview", "tasks"] }));
+  render(<SidebarRight />);
+  open("A");
+  openTabMenu("tasks");
+  for (const name of ["关闭其他标签页", "关闭右侧标签页", "关闭所有标签页"]) {
+    expect(menuAction(name).getAttribute("aria-disabled")).toBe("true");
+  }
+  expect(menuAction("关闭").getAttribute("aria-disabled")).not.toBe("true");
 });

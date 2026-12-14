@@ -1,0 +1,100 @@
+/* 40556: gbnW and vd6J → fUne compact dialog → mUDD sections → ygO2 buttons. */
+.mc-sidebar-compact-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-dialog);
+  background: var(--dialog-overlay);
+  font-family: var(--font-ui);
+  text-rendering: auto;
+}
+
+.mc-sidebar-compact-dialog {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
+  box-sizing: border-box;
+  width: 420px;
+  height: var(--dialog-content-height, auto);
+  max-width: 92vw;
+  overflow: hidden;
+  border-radius: var(--radius-3xl);
+  outline: none;
+  background: color-mix(in oklab, var(--codex-surface-elevated-secondary) 90%, transparent);
+  color: var(--text-primary);
+  box-shadow: 0 0 0 .5px var(--codex-border-default), 0 4px 8px -2px #0000001a;
+  backdrop-filter: blur(24px);
+  transition: none;
+}
+
+:root[data-reduced-motion="false"] .mc-sidebar-compact-dialog[data-dialog-height-ready] {
+  transition: height var(--transition-duration-relaxed, .3s) var(--ease-enter-snappy, cubic-bezier(.23, 1, .32, 1));
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduced-motion]) .mc-sidebar-compact-dialog[data-dialog-height-ready] {
+    transition: height var(--transition-duration-relaxed, .3s) var(--ease-enter-snappy, cubic-bezier(.23, 1, .32, 1));
+  }
+}
+
+.mc-sidebar-compact-form {
+  /* MR1J uses .45 + .10c for light tertiary, .42 + .13c for dark.
+     MiniCode's --text-muted carries the former alpha in both modes. */
+  --compact-tertiary: light-dark(var(--text-muted), rgb(from var(--text-muted) r g b / round(nearest, .42 + (alpha - .45) * 1.3, 1 / 255)));
+  --compact-description: color-mix(in oklab, var(--compact-tertiary), oklab(from var(--wallpaper-average-color, var(--compact-tertiary)) none a b / none) 6.25%);
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 0;
+  padding: 20px;
+  font-size: var(--text-base);
+  line-height: 1.5;
+  letter-spacing: normal;
+}
+
+.mc-sidebar-compact-section {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  padding-top: 12px;
+}
+
+.mc-sidebar-compact-section:first-child { padding-top: 0; }
+.mc-sidebar-compact-heading { min-width: 0; gap: 4px; }
+.mc-sidebar-compact-heading h2 {
+  min-width: 0;
+  margin: 0;
+  font-size: var(--text-heading-md);
+  font-weight: 600;
+  line-height: 28px;
+  letter-spacing: normal;
+}
+
+.mc-sidebar-compact-heading p { margin: 0; color: var(--color-text-tertiary, var(--compact-description)); }
+.mc-sidebar-compact-actions { display: flex; width: 100%; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; }
+.mc-sidebar-compact-button {
+  display: flex;
+  user-select: none;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px 16px;
+  border: 1px solid var(--codex-border-default);
+  border-radius: var(--radius-button-action, var(--radius-lg));
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-base);
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: var(--cursor-interaction);
+}
+
+
+.mc-sidebar-compact-button:disabled { opacity: .4; cursor: default; }
+.mc-sidebar-compact-button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--codex-ring-secondary);
+}
+@media (forced-colors: active) {
+  .mc-sidebar-compact-button:focus-visible { outline: 2px solid transparent; }
+}
+.mc-sidebar-compact-button { transition: none; }

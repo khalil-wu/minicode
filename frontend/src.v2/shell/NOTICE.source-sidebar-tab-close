@@ -1,0 +1,27 @@
+Right sidebar close actions and confirmation
+
+Installed Codex Desktop 26.1209.41427 (40556). The existing source notices
+and their attributions continue to apply. The references below use the
+installed webview.asar/webview/assets/async/ modules and UTF-16 offsets.
+
+819786.e2e59e1bfe.js, zwGh.C, 126310–127786
+  Context menu eligibility for other, right and all tabs, source validation
+  and close-all confirmation. A single-tab close calls the owning controller.
+448563.52dbe3f1e8.js, ZU27
+  L (2747717), eA (2758130), eO (2760017), ex (2762250), closeAllTabs
+  (2765364), closeOtherTabs (2765442), closeTabsToRight (2766531).
+  Batch operations skip pins in reverse order. A single pinned close passes
+  its display title and checks the instance before dispatching the close.
+626374.3e9b848ef2.js, vd6J.TabCloseConfirmationDialog
+  Compact form, cancel autofocus, secondary and danger actions, named tab
+  and all-unpinned text. The installed locales keys.b37e71ccc17e4b44 and
+  zh-CN.keys.b37e71ccc17e4b44.8e7a5dbe763daefe provide the Chinese messages.
+897228.632c8444fa.js, fUne and mUDD. 68172.a123182c33.js, ygO2.
+  The compact shell shares sizing and outside-press handling with the
+  section dialog. See NOTICE.source-sidebar-rename-dialog for that mapping.
+
+The desktop command originates in app.asar/.vite/build/
+early-bootstrap-916-d7f9461fabeceed4.js, eoa and closeFocusedVisibleBrowserTab
+(1979434 and 2521252). 187470.e79a9ba263.js dispatches the right-panel action.
+MiniCode retains its existing close-tab IPC, focus trap and per-panel close
+handlers. Scope and preview request guards protect replacement content.
