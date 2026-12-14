@@ -6350,7 +6350,8 @@ async def run_thread_turn(
 
                 if etype in {"approval_request", "request_user_input", "ask_user"}:
                     _record_approval_spec(etype, data, fallback_item_id=item_id)
-                elif etype in {"agent_message.started", "item.started", "item.completed"}:
+
+                if etype in {"agent_message.started", "item.started", "item.completed"}:
                     await _handle_runtime_item_event(etype, data)
                 elif etype == "context_compacted":
                     cid = str(data.get("compaction_item_id") or f"compact_{uuid.uuid4().hex[:8]}")
@@ -6452,10 +6453,16 @@ async def run_thread_turn(
                                 "delta": delta,
                                 "contentIndex": content_index,
                             })
-                elif etype == "tool_call":
+                elif etype == "tool_call" or (
+                    etype == "approval_request" and data.get("tool_name") == "apply_patch"
+                ):
+                    # Codex core/src/tools/handlers/apply_patch.rs:604 begins the prepared
+                    # patch before review. The approval event already has its frozen args.
                     await _close_active_reasoning()
                     call_id = str(data.get("id") or data.get("tool_call_id") or item_id)
                     tname = str(data.get("name") or data.get("tool_name") or "run_command")
+                    if etype == "approval_request" and active_tool_items.get(call_id, {}).get("hidden"):
+                        continue
                     targs = dict(data.get("args") if isinstance(data.get("args"), dict) else (data.get("arguments") or {}))
                     tool_visibility = str(data.get("visibility") or "").strip().lower()
                     tool_private_only = data.get("private_model_only") is True
@@ -6513,6 +6520,10 @@ async def run_thread_turn(
                         "dynamic_tool": dyn_tool_name,
                         "is_dynamic_tool": is_dyn_tool,
                     }
+                    # Pending announcements and input previews are not FileChange begins.
+                    # Streamed changes have their own item/fileChange/patchUpdated channel.
+                    if tname == "apply_patch" and data.get("status") == "pending":
+                        continue
                     native_web_begin = tname.lower() not in {"web__run", "web.run"} or (
                         data.get("status") != "pending" and call_id not in item_started_at_ms)
                     if not merged_command_id and not command_interaction and not tool_hidden and map_tool_name_to_v2_item_type(tname) != "imageView" and native_web_begin:
@@ -6550,7 +6561,7 @@ async def run_thread_turn(
                         await _persist_turn_progress("in_progress")
                         if prepared_dynamic_start is not None:
                             await _emit_item_started(prepared_dynamic_start, prepared_dynamic_timing=True)
-                        else:
+                        elif tname != "apply_patch" or call_id not in item_started_at_ms:
                             await _emit_item_started(
                                 build_v2_tool_item(
                                     call_id,
