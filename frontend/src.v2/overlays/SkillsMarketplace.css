@@ -152,7 +152,32 @@
 .skills-catalog-page-header .skills-page-heading { margin: 0; }
 .skills-catalog-actions { display: flex; align-items: center; gap: 8px; padding-top: 1px; }
 .skills-catalog-actions .skills-search { width: 288px; margin: 0 8px 0 0; box-shadow: none; }
-.skills-catalog-actions .skills-create-button { border-radius: 999px; }
+.skills-catalog-actions .skills-create-button {
+  height: 28px;
+  min-height: 28px;
+  border-radius: var(--radius-full);
+  border-color: var(--color-border);
+}
+
+.skills-catalog-actions .skills-create-button:is(:hover, [aria-expanded="true"]):not(:disabled) {
+  background: var(--codex-background-primary-solid-hover);
+}
+
+.context-menu-surface.skills-add-menu:not(.mc-editor-menu-surface) {
+  min-width: 120px;
+  background: var(--menu-background-color);
+  backdrop-filter: var(--menu-backdrop-filter);
+  border-radius: 16px;
+  corner-shape: round;
+  box-shadow:
+    0 0 0 0.5px light-dark(rgba(26, 28, 31, 0.08), rgba(255, 255, 255, 0.12)),
+    0 8px 16px -4px rgba(0, 0, 0, 0.12);
+}
+
+.context-menu-surface.skills-add-menu:not(.mc-editor-menu-surface) .mc-menu-item {
+  border-radius: 12px;
+  corner-shape: round;
+}
 @container (max-width: 680px) {
   .skills-catalog-page-header { flex-wrap: wrap; gap: 16px; }
   .skills-catalog-actions { width: 100%; }

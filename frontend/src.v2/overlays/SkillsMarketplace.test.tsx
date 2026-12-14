@@ -204,6 +204,66 @@ describe("Plugins and skills workspace", () => {
     expect(within(dialog).queryByRole("button", { name: "卸载", exact: true })).toBeNull();
     fireEvent.keyDown(dialog, { key: "Escape" });
   });
+  it("keeps Add open through the opening pointer click and toggles it on the next press", async () => {
+    render(<SkillsMarketplace />);
+    await screen.findAllByRole("button", { name: "查看技能详情 docs" });
+    const add = screen.getByRole("button", { name: "添加", exact: true });
+    fireEvent.pointerDown(add, { button: 2 });
+    fireEvent.pointerDown(add, { button: 0, ctrlKey: true });
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    // A real pointer sequence opens before click. A click-only test misses the window dismissal.
+    expect(fireEvent.pointerDown(add, { button: 0 })).toBe(false);
+    const menu = screen.getByRole("menu", { name: "添加" });
+    expect(document.activeElement).toBe(menu);
+    expect(add.getAttribute("aria-controls")).toBe(menu.id);
+    fireEvent.pointerUp(add);
+    fireEvent.click(add, { detail: 1 });
+    expect(add.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("menu")).toBe(menu);
+
+    fireEvent.pointerDown(add, { button: 0 });
+    fireEvent.pointerUp(add);
+    fireEvent.click(add, { detail: 1 });
+    expect(add.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(useAppStore.getState().skillsMarketplaceOpen).toBe(true);
+  });
+
+  it.each(["Enter", " ", "ArrowDown"])("opens Add with %j, skips disabled creation and restores focus on Escape", async key => {
+    render(<SkillsMarketplace />);
+    await screen.findAllByRole("button", { name: "查看技能详情 docs" });
+    const add = screen.getByRole("button", { name: "添加", exact: true });
+    add.focus();
+    fireEvent.keyDown(add, { key, isComposing: true });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(fireEvent.keyDown(add, { key })).toBe(false);
+    const first = screen.getByRole("menuitem", { name: "导入本地技能" });
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(first, { key: "End" });
+    const last = screen.getByRole("menuitem", { name: "浏览公开技能" });
+    expect(document.activeElement).toBe(last);
+    fireEvent.keyDown(last, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(add);
+    expect(useAppStore.getState().skillsMarketplaceOpen).toBe(true);
+  });
+
+  it("dismisses Add on an outside click and forgets the menu when switching away from Skills", async () => {
+    render(<SkillsMarketplace />);
+    await screen.findAllByRole("button", { name: "查看技能详情 docs" });
+    const add = screen.getByRole("button", { name: "添加", exact: true });
+    fireEvent.click(add);
+    fireEvent.click(screen.getByRole("textbox", { name: "搜索技能" }));
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.click(add);
+    expect(screen.getByRole("menu")).toBeTruthy();
+    act(() => useAppStore.setState({ skillsMarketplaceTab: "plugins" }));
+    expect(screen.queryByRole("menu")).toBeNull();
+    act(() => useAppStore.setState({ skillsMarketplaceTab: "skills" }));
+    expect(add.getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("supports the add menu and web-host local imports", async () => {
     render(<SkillsMarketplace />);
     fireEvent.click(screen.getByRole("button", { name: "添加", exact: true }));

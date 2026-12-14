@@ -1,5 +1,5 @@
-import { AlertTriangle, ArrowLeft, BookOpenText, Copy, ExternalLink, FolderOpen, Globe2, MoreHorizontal, RefreshCw, Search, Settings, Trash2, X } from "../lib/icons";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, ArrowLeft, BookOpenText, ChevronDown, Copy, ExternalLink, FolderOpen, Globe2, MoreHorizontal, RefreshCw, Search, Settings, Trash2, X } from "../lib/icons";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import type { MarketplaceSkill } from "../stores/types";
@@ -7,6 +7,8 @@ import { sendClientCommand } from "../protocol/ws-outbox";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout, LONG_HTTP_TIMEOUT_MS } from "../protocol/api";
 import { SkillIcon } from "../components/SkillIcon";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
+import { isImeComposingEvent } from "../hooks/useFocusTrap";
+import { userAttachmentFileIcon } from "../chat/components/user-attachment-icons";
 import { isDesktop, pickDirectory, revealRegisteredSkill } from "../desktop/runtime";
 import { openRegisteredSkillPreview } from "../chat/openAttachmentPreview";
 import { copyText } from "../lib/clipboard";
@@ -119,7 +121,8 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
   const loadAbortRef = useRef<AbortController | null>(null);
   const catalogActiveRef = useRef(false);
   catalogActiveRef.current = active;
-  const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null);
+  const addMenuId = useId();
+  const [addMenu, setAddMenu] = useState<{ anchor: HTMLButtonElement; focusFirst: boolean } | null>(null);
   const [rowMenu, setRowMenu] = useState<{ skill: SettingsSkill; anchor: HTMLElement } | null>(null);
   const [detail, setDetail] = useState<{ kind: "public"; skill: PublicSkill } | null>(null);
   const [installedDetailPath, setInstalledDetailPath] = useState<string | null>(null);
@@ -158,7 +161,7 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
     else setLoading(false);
     return () => loadAbortRef.current?.abort();
   }, [active, loadMarketplace]);
-  useEffect(() => { if (!active) { setMenuPosition(null); setRowMenu(null); } }, [active]);
+  useEffect(() => { if (!active) { setAddMenu(null); setRowMenu(null); } }, [active]);
 
   const mutate = async (kind: "install" | "import", name = "") => {
     if (pendingRef.current) return;
@@ -285,7 +288,7 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
     writeLS("minicode.skillCreatorPrefillShown", "true");
     selectSkillForComposer({ ...creator, default_prompt: first ? "help me create a skill" : "" }, { prefillDefaultPrompt: true });
   } : undefined;
-  const showSkillDetails = (skill: SettingsSkill) => { setInstalledDetailPath(skill.path); setMenuPosition(null); setRowMenu(null); };
+  const showSkillDetails = (skill: SettingsSkill) => { setInstalledDetailPath(skill.path); setAddMenu(null); setRowMenu(null); };
   const copySkillMarkdown = async (skill: SettingsSkill) => {
     const root = skill.catalog_scope?.workspace_root ?? workspaceRoot;
     try {
@@ -356,6 +359,7 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
   const menuItems: ContextMenuItem[] = [
     {
       label: t("创建技能"),
+      icon: userAttachmentFileIcon("SKILL.md", { size: 16 }),
       disabled: !creator,
       onClick: createSkill,
       tooltip: !creator ? creatorDisabledReason : undefined,
@@ -481,10 +485,26 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
         </label>
         <button type="button" className="skills-icon-button" disabled={loading || skillsLoading} onClick={() => refresh(true)} aria-label={t("刷新技能")} title={t("刷新技能")}><RefreshCw className={loading || skillsLoading ? "settings-spin" : undefined} /></button>
         <button type="button" className="skills-icon-button" onClick={() => openSettings("skills")} aria-label={t("技能设置")} title={t("技能设置")}><Settings /></button>
-        <button type="button" className="skills-create-button" disabled={Boolean(operation)} aria-haspopup="menu" aria-expanded={Boolean(menuPosition)} onClick={(event) => {
-          const rect = event.currentTarget.getBoundingClientRect();
-          setMenuPosition({ x: rect.right - 200, y: rect.bottom + 4 });
-        }}>{t("添加")}</button>
+        <button type="button" className="skills-create-button" disabled={Boolean(operation)} aria-label={t("添加")} aria-haspopup="menu"
+          data-state={addMenu ? "open" : "closed"}
+          aria-expanded={Boolean(addMenu)} aria-controls={addMenu ? addMenuId : undefined}
+          onPointerDown={event => {
+            // Codex 40556: emkC → m9CU → MrQ5. Open on primary press without stealing menu focus.
+            if (event.defaultPrevented || event.button !== 0 || event.ctrlKey) return;
+            if (!addMenu) event.preventDefault();
+            setAddMenu(addMenu ? null : { anchor: event.currentTarget, focusFirst: false });
+          }}
+          onKeyDown={event => {
+            if (event.defaultPrevented || isImeComposingEvent(event)) return;
+            if (event.key !== "Enter" && event.key !== " " && event.key !== "ArrowDown") return;
+            event.preventDefault();
+            setAddMenu(addMenu && event.key !== "ArrowDown" ? null : { anchor: event.currentTarget, focusFirst: true });
+          }}
+          onClick={event => {
+            // Assistive activation has no preceding pointer press.
+            if (event.detail === 0) setAddMenu(addMenu ? null : { anchor: event.currentTarget, focusFirst: true });
+          }}
+        >{t("添加")}<ChevronDown aria-hidden="true" /></button>
       </div>
     </header>
     {!q && <section className="skills-catalog-section skills-overview" aria-label={t("已安装技能")}><h2>{t("已安装")}</h2><div className="skills-catalog-grid">{allInstalled.slice(0, overviewExpanded ? undefined : 6).map(renderInstalled)}</div>
@@ -521,7 +541,9 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
           : !renderedLoadError && <EmptyState title={loading ? t("正在加载目录") : t("没有可显示的技能")} hint={t("目录状态不会影响已安装技能的使用。")} />}
       </section>
     </>}
-    {active && menuPosition && <ContextMenu items={menuItems} position={menuPosition} onClose={() => setMenuPosition(null)} />}
+    {active && addMenu && <ContextMenu id={addMenuId} ariaLabel={t("添加")} items={menuItems} position={{ x: 0, y: 0 }}
+      anchor={addMenu.anchor} focusFirst={addMenu.focusFirst} align="end" alignOffset={1}
+      className="skills-add-menu" style={{ padding: 6 }} onClose={() => setAddMenu(null)} />}
     {active && rowMenu && <ContextMenu items={buildRowMenuItems(rowMenu.skill)} position={{ x: 0, y: 0 }} anchor={rowMenu.anchor} onClose={() => setRowMenu(null)} />}
     </div>
   </div>;
