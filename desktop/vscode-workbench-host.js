@@ -432,7 +432,10 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
   }
 
   function physicalChrome(record) {
-    return { ...record.chrome, height: record.chrome.height * (record.contents.getZoomFactor?.() || 1) };
+    const zoom = record.contents.getZoomFactor?.() || 1;
+    const { sourceMinimumWidth, ...chrome } = record.chrome;
+    return { ...chrome, height: chrome.height * zoom,
+      ...(Number.isFinite(sourceMinimumWidth) && sourceMinimumWidth > 0 ? { sourceMinimumWidth: sourceMinimumWidth * zoom } : {}) };
   }
 
   function shellPresentation(owner, record) {

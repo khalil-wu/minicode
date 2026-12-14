@@ -1,10 +1,11 @@
 /* @vitest-environment jsdom */
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { VSCodeWorkbenchShellAction } from "../desktop/runtime";
+import type { VSCodeWorkbenchChrome, VSCodeWorkbenchShellAction } from "../desktop/runtime";
 
 vi.mock("./HeaderBar", () => ({ HeaderBar: () => <header /> }));
-vi.mock("./NativeVSCodeWorkbenchSash", () => ({ NativeVSCodeWorkbenchSash: () => null }));
+const sash = vi.hoisted(() => vi.fn((_props: { width: number; onResize: (width: number) => void }) => null));
+vi.mock("./NativeVSCodeWorkbenchSash", () => ({ NativeVSCodeWorkbenchSash: sash }));
 vi.mock("../chat/ChatPane", () => ({ ChatPane: () => <textarea aria-label="retained MiniCode chat" /> }));
 vi.mock("../stores/editor-drafts", async importOriginal => ({
   ...await importOriginal<typeof import("../stores/editor-drafts")>(),
@@ -39,7 +40,7 @@ const presentationId = "source-width-matrix";
 const chrome = { height: 35, titleBackground: "#fafafa", panelBackground: "#fff", foreground: "#222", border: "#ddd" };
 let stageWidth = 900;
 let shellActionListener: ((action: VSCodeWorkbenchShellAction) => void) | undefined;
-let chromeListener: ((update: { workspaceRoot: string; serverPid: number; presentationId: string; chrome: typeof chrome }) => void) | undefined;
+let chromeListener: ((update: { workspaceRoot: string; serverPid: number; presentationId: string; chrome: VSCodeWorkbenchChrome }) => void) | undefined;
 let zoomListener: ((state: { zoomFactor: number; isFullScreen: boolean }) => void) | undefined;
 let setWindowWidth: (width: number) => void = () => {};
 
@@ -137,6 +138,46 @@ afterEach(async () => {
 });
 
 describe("CodeWorkspaceFrame source chat toggle across the retired viewport fixtures", () => {
+  it("keeps the constrained width through sidebar changes, window growth and the next drag", async () => {
+    setWindowWidth(1440);
+    stageWidth = 1440;
+    render(<CodeWorkspaceFrame />);
+    await waitFor(() => expect(chromeListener).toBeTypeOf("function"));
+    const chat = document.getElementById("workbench-main-chat")!;
+    const split = chat.parentElement!;
+    chat.style.minWidth = "170px";
+    vi.spyOn(split, "clientWidth", "get").mockImplementation(() => stageWidth);
+    const currentSash = () => sash.mock.calls.at(-1)![0];
+    const publish = (sourceMinimumWidth: number) => act(() => chromeListener?.({ workspaceRoot, serverPid, presentationId,
+      chrome: { ...chrome, sourceMinimumWidth } }));
+    const resizeWindow = (width: number) => act(() => {
+      stageWidth = width;
+      setWindowWidth(width);
+      window.dispatchEvent(new Event("resize"));
+    });
+    publish(438);
+    act(() => currentSash().onResize(700));
+    expect(chat.style.width).toBe("700px");
+    resizeWindow(742);
+    expect(currentSash().width).toBe(304);
+    expect(resize).toHaveBeenLastCalledWith(expect.objectContaining({ width: 438 }));
+    publish(268);
+    act(() => currentSash().onResize(700));
+    expect(currentSash().width).toBe(474);
+    resizeWindow(480);
+    expect(currentSash().width).toBe(212);
+    publish(438);
+    expect(currentSash().width).toBe(170);
+    expect(resize).toHaveBeenLastCalledWith(expect.objectContaining({ width: 310 }));
+    resizeWindow(1440);
+    expect(currentSash().width).toBe(170);
+    act(() => currentSash().onResize(currentSash().width + 18));
+    expect(chat.style.width).toBe("188px");
+    expect(show).toHaveBeenCalledOnce();
+    expect(hide).not.toHaveBeenCalled();
+    expect(useAppStore.getState().draft).toBe("retain this chat draft");
+  });
+
   it.each(viewportFixtures)("uses explicit source actions at $label without replacing either owner", async ({ windowWidth, stageWidth: width }) => {
     setWindowWidth(windowWidth);
     stageWidth = width;

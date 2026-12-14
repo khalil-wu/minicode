@@ -858,13 +858,14 @@ test("live source chrome reaches the current presentation immediately, including
   f.runtime.chromeReady = true;
   await f.show();
   f.views[0].webContents.getZoomFactor = () => 1.25;
-  const dark = { height: 35, theme: { type: "dark", colors: { "--vscode-foreground": "#eee" } } };
+  const dark = { height: 35, sourceMinimumWidth: 438, theme: { type: "dark", colors: { "--vscode-foreground": "#eee" } } };
   pending.resolve({ epoch: presentation.epoch, chrome: dark });
   await delay(0);
   assert.deepEqual(f.owner.sent, [{ channel: "minicode:vscodeWorkbench:chromeChanged", payload: {
     workspaceRoot: f.workspaceA, serverPid: f.processes[0].pid, presentationId: presentation.epoch,
-    chrome: { ...dark, height: 43.75 },
+    chrome: { ...dark, height: 43.75, sourceMinimumWidth: 547.5 },
   } }]);
+  assert.equal(f.host.getState(f.owner).chrome.sourceMinimumWidth, 547.5);
   assert.equal(f.views[0].scripts.includes("window.__minicodeSourceChrome?.drain()"), false);
   f.host.resize(f.owner, { ...bounds, width: 0, height: 0 });
   assert.equal(f.host.getState(f.owner).visible, false);

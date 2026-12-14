@@ -140,8 +140,10 @@ export function CodeWorkspaceFrame() {
   const chatRegion = useRef<HTMLElement>(null);
   const split = useRef<HTMLDivElement>(null);
   const integrated = sourceChrome !== null;
+  const sourceMinimumWidth = sourceChrome?.sourceMinimumWidth;
   const layoutBounds = useCallback((zoomFactor: number) => split.current ? layoutNativeSourceSplit(split.current, zoomFactor,
-    { chatWidth, chatOpen, integrated }) : undefined, [chatWidth, chatOpen, integrated, sourceChrome?.height]);
+    { chatWidth, chatOpen, integrated, sourceMinimumWidth, onConstrainChat: setChatWidth }) : undefined,
+  [chatWidth, chatOpen, integrated, sourceMinimumWidth, sourceChrome?.height]);
   useLayoutEffect(() => { layoutBounds(parentWindow.zoomFactor); }, [layoutBounds, parentWindow.zoomFactor]);
   const occluded = useSourceWorkbenchOcclusion(split);
   const shellVisible = !headerMenuOpen && !overlayOpen && !spotlightOpen;
@@ -161,10 +163,11 @@ export function CodeWorkspaceFrame() {
   }, [chatOpen, chatVisible]);
   const markChatInput = () => { void desktop()?.vscodeWorkbench?.setInputSurface("chat").catch(() => {}); };
   const resizeChat = (width: number) => {
-    // Original AuxiliaryBarPart permits 170px; leave the source editor's
-    // original 220px minimum and the original 48px activity bar visible.
+    // Until the source chrome is available, keep the existing drag limits
+    // from DEFAULT_EDITOR_MIN_DIMENSIONS and ActivitybarPart.ACTIVITYBAR_WIDTH.
     const available = split.current?.clientWidth ?? window.innerWidth;
-    setChatWidth(Math.max(170, Math.min(width, Math.max(170, available - 268))));
+    const minimum = sourceMinimumWidth === undefined ? 220 + 48 : sourceMinimumWidth / parentWindow.zoomFactor;
+    setChatWidth(Math.max(170, Math.min(width, available - minimum)));
   };
   return <OrdinaryVisualizationProvider active={chatVisible}>
   <CodeSourceThemeContext.Provider value={sourceThemeStyle}>

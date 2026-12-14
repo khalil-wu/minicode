@@ -6,6 +6,7 @@ type Bounds = { x: number; y: number; width: number; height: number };
  * replacement for the original SplitView's sizing or pointer policies. */
 export function layoutNativeSourceSplit(split: HTMLElement, zoomFactor: number, input: {
   chatWidth: number; chatOpen: boolean; integrated: boolean;
+  sourceMinimumWidth?: number; onConstrainChat: (width: number) => void;
 }): Bounds | undefined {
   const source = split.querySelector<HTMLElement>(':scope > [data-source-workbench="vscode"]');
   const chat = split.querySelector<HTMLElement>(":scope > .mc-native-vscode-chat");
@@ -17,17 +18,25 @@ export function layoutNativeSourceSplit(split: HTMLElement, zoomFactor: number, 
   // layout. Its padding/gap/minimums and fallback sash retain their consumers.
   split.removeAttribute("data-native-split-layout");
   try {
-    const rawWidth = `${input.chatWidth}px`;
-    if (chat.style.width !== rawWidth) chat.style.width = rawWidth;
     const frame = split.getBoundingClientRect();
     if (!(frame.width > 0 && frame.height > 0)) return;
+    const zoom = Number.isFinite(zoomFactor) && zoomFactor > 0 ? zoomFactor : 1;
+    let width = input.chatWidth;
+    if (input.chatOpen && input.sourceMinimumWidth !== undefined) {
+      // SplitView retains the allocated width on growth and at the next
+      // Sash start. Apply it to this measurement before sending native bounds.
+      const chatMinimum = parseFloat(getComputedStyle(chat).minWidth) || 0;
+      width = Math.max(chatMinimum, Math.min(width, frame.width - input.sourceMinimumWidth / zoom));
+      if (width !== input.chatWidth) input.onConstrainChat(width);
+    }
+    const rawWidth = `${width}px`;
+    if (chat.style.width !== rawWidth) chat.style.width = rawWidth;
     const sourceRect = source.getBoundingClientRect();
     const chatRect = input.chatOpen ? chat.getBoundingClientRect() : undefined;
     const sashRect = input.chatOpen ? sash?.getBoundingClientRect() : undefined;
     const style = getComputedStyle(split);
     const originX = frame.left + (parseFloat(style.borderLeftWidth) || 0);
     const originY = frame.top + (parseFloat(style.borderTopWidth) || 0);
-    const zoom = Number.isFinite(zoomFactor) && zoomFactor > 0 ? zoomFactor : 1;
     const dip = (value: number) => Math.round(value * zoom);
     const left = dip(sourceRect.left), top = dip(sourceRect.top);
     // The integrated panes have one boundary. The fallback retains its actual
