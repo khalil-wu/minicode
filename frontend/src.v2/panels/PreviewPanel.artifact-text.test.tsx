@@ -47,6 +47,21 @@ describe("PreviewPanel text artifacts", () => {
     expect(rendered()).toContain("9007199254740993");
   });
 
+  it("uses a next-action label and keeps the same button and preview identity across both modes", () => {
+    show();
+    const artifact = useAppStore.getState().previewArtifact;
+    const button = screen.getByRole("button", { name: "查看源代码" });
+    expect(button.hasAttribute("aria-pressed")).toBe(false);
+    button.focus();
+    fireEvent.click(button);
+    expect(screen.getByRole("button", { name: "查看预览" })).toBe(button);
+    expect(document.activeElement).toBe(button);
+    fireEvent.click(button);
+    expect(screen.getByRole("button", { name: "查看源代码" })).toBe(button);
+    expect(useAppStore.getState().previewArtifact).toBe(artifact);
+    expect(fetchArtifactOriginal).not.toHaveBeenCalled();
+  });
+
   it("does not repeat the first lines of the artifact above the document or source", () => {
     const preview = "# 标题\n\n**要点**\n\n- 第一项\n... (6 lines total)";
     const content = "# 标题\n\n**要点**\n\n- 第一项\n- 第二项";

@@ -1,6 +1,7 @@
 import { useI18n, type Translate } from "../i18n";
 import { ClipboardCopy, Download, FileText, LoaderCircle, TriangleAlert } from "../lib/icons";
 import { lazy, Suspense, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { FileViewModeButton } from "./FileViewModeButton";
 import { MarkdownRenderer } from "../chat/messages/MarkdownRenderer";
 import { safeJsonParse } from "../lib/safe-parse";
 import { useAppStore } from "../stores";
@@ -84,8 +85,8 @@ const ArtifactView = () => {
   const previewArtifact = useAppStore((state) => selectPreviewSurface(state).previewArtifact);
   const isConnected = useAppStore((state) => state.isConnected);
   const workingDirectory = useAppStore((state) => state.workingDirectory);
-  const [sourceView, setSourceView] = useState(false);
-  useEffect(() => setSourceView(false), [conversationId, previewArtifact?.artifactId]);
+  const [viewMode, setViewMode] = useState<"preview" | "source">("preview");
+  useEffect(() => setViewMode("preview"), [conversationId, previewArtifact?.artifactId, previewArtifact?.source]);
 
   const sizeLabel = useMemo(() => formatArtifactSize(previewArtifact?.sizeBytes, previewArtifact?.content),
     [previewArtifact?.sizeBytes, previewArtifact?.content]);
@@ -167,7 +168,7 @@ const ArtifactView = () => {
     if (await copyText(rawContent, tr("文件内容"))) pushToast(tr("文件内容已复制。"), "success", 1600);
   };
   const header = <ArtifactHeader artifactId={name} sizeLabel={previewTypeLabel(tr, previewArtifact.mediaType, previewArtifact.kind, sizeLabel)} onCopy={canCopy ? () => void copy() : undefined} downloadTarget={downloadTarget}
-    sourceAction={isMarkdown && canCopy ? { active: sourceView, onToggle: () => setSourceView((value) => !value) } : undefined}
+    sourceAction={isMarkdown && canCopy ? <FileViewModeButton mode={viewMode} onModeChange={setViewMode} /> : undefined}
     openAction={previewArtifact.source === "workspace" && previewArtifact.sourcePath && previewArtifact.workspaceRoot ? {
       label: workspaceRootsEqual(previewArtifact.workspaceRoot, workingDirectory) ? tr("打开文件") : tr("在来源工作区打开"),
       onOpen: () => openWorkspaceSourceFile(previewArtifact.sourcePath!, previewArtifact.workspaceRoot),
@@ -185,7 +186,7 @@ const ArtifactView = () => {
       {warning && <ArtifactWarning message={warning} />}
       {shouldShowArtifactPreviewNotice(previewArtifact.preview, rawContent, normalizedMediaType) && <div style={artifactNoticeStyle}>{previewArtifact.preview}</div>}
       {previewArtifact.truncated && <div style={artifactNoticeStyle}>{tr("文件较大，仅显示前") + " "}{rawContent.length.toLocaleString()} {tr("个字符。")}</div>}
-      {richExtracted && !sourceView ? <div className="md-prose mc-preview-panel-markdown" style={artifactRichContentStyle}><MarkdownRenderer content={content} conversationId={conversationId} workspaceRoot={previewArtifact.source === "workspace" ? previewArtifact.workspaceRoot ?? "" : ""} /></div> : <pre style={textContentStyle}>{content}</pre>}
+      {richExtracted && viewMode === "preview" ? <div className="md-prose mc-preview-panel-markdown" style={artifactRichContentStyle}><MarkdownRenderer content={content} conversationId={conversationId} workspaceRoot={previewArtifact.source === "workspace" ? previewArtifact.workspaceRoot ?? "" : ""} /></div> : <pre style={textContentStyle}>{content}</pre>}
     </ArtifactFrame>
   );
 };
@@ -379,13 +380,13 @@ const ArtifactState = ({ icon, label, danger = false }: { icon: ReactNode; label
   <div style={{ ...stateStyle, color: danger ? "var(--state-danger)" : "var(--text-muted)" }}>{icon}<span>{label}</span></div>
 );
 
-const ArtifactHeader = ({ artifactId, sizeLabel, onCopy, downloadTarget, sourceAction, openAction }: { artifactId: string; sizeLabel: string; onCopy?: () => void; downloadTarget?: AttachmentDownloadTarget; sourceAction?: { active: boolean; onToggle: () => void }; openAction?: { label: string; onOpen: () => void } }) => {
+const ArtifactHeader = ({ artifactId, sizeLabel, onCopy, downloadTarget, sourceAction, openAction }: { artifactId: string; sizeLabel: string; onCopy?: () => void; downloadTarget?: AttachmentDownloadTarget; sourceAction?: ReactNode; openAction?: { label: string; onOpen: () => void } }) => {
   const { t: tr } = useI18n();
   return (
   <div style={headerStyle}>
     <span title={artifactId} style={headerNameStyle}>{artifactId}</span>
     <span style={{ color: "var(--text-muted)" }}>{sizeLabel}</span>
-    {sourceAction && <button type="button" aria-pressed={sourceAction.active} onClick={sourceAction.onToggle} style={sourceButtonStyle}>{sourceAction.active ? tr("查看预览") : tr("查看源代码")}</button>}
+    {sourceAction}
     {openAction && <button type="button" aria-label={openAction.label} title={openAction.label} onClick={openAction.onOpen} style={sourceButtonStyle}>{tr("打开")}</button>}
     {onCopy && <button type="button" title={tr("复制文件内容")} aria-label={tr("复制文件内容")} onClick={onCopy} style={copyButtonStyle}><ClipboardCopy size={14} /></button>}
     {downloadTarget && <AttachmentDownloadButton target={downloadTarget} />}

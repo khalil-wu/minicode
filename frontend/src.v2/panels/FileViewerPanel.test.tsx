@@ -1242,6 +1242,49 @@ it("W11UI-23 / W10FW7-04..06: supports Show/Hide changes stepper, Ctrl+G Go to L
   }
 });
 
+it("switches an HTML preview in its own tab without changing other previews or the saved rich-view preference", async () => {
+  const owner = { scopeId: "home:/proj", conversationId: null, executionCwd: "/proj", browserRoot: "/proj" };
+  mocks.preview.mockImplementation(async (_, path) => ({ path, file_name: path, content: `<h1>${path}</h1>`,
+    media_type: "text/html", kind: "text", truncated: false }));
+  const open = (name: string) => useAppStore.getState().openWorkspaceFileTab(owner, name, name, undefined, { isPreview: true });
+  const a = open("a.html"), b = open("b.htm");
+  const tabs = useAppStore.getState().workspaceFileTabs;
+  const viewA = render(<FileViewerPanel tabId={a} />);
+  const viewB = render(<FileViewerPanel tabId={b} />);
+  const button = (label: string) => within(viewA.container).getByRole("button", { name: label });
+  const frame = await within(viewB.container).findByTitle("HTML 预览");
+  await within(viewA.container).findByTitle("HTML 预览");
+  expect(viewA.container.querySelector(".mc-file-browser-header")?.getAttribute("data-viewer-density")).toBe("compact");
+  const toggle = button("查看源代码");
+  fireEvent.click(toggle);
+  expect(await findFileText("<h1>a.html</h1>", viewA.container)).toBeTruthy();
+  expect(button("查看预览")).toBe(toggle);
+  expect(within(viewA.container).queryByTitle("HTML 预览")).toBeNull();
+  expect(within(viewB.container).getByTitle("HTML 预览")).toBe(frame);
+  viewA.rerender(<FileViewerPanel tabId={a} active={false} />);
+  viewA.rerender(<FileViewerPanel tabId={a} />);
+  fireEvent.click(button("查看预览"));
+  const iframe = within(viewA.container).getByTitle("HTML 预览");
+  expect(iframe.getAttribute("sandbox")).toBe("");
+  expect(iframe.getAttribute("srcdoc")).toBe("<h1>a.html</h1>");
+  expect(localStorage.getItem("fileViewerRichPreview.1")).toBeNull();
+  expect(useAppStore.getState()).toMatchObject({ workspaceFileTabs: tabs, draft: "unsent" });
+  expect(mocks.preview).toHaveBeenCalledTimes(2);
+  expect(mocks.external).not.toHaveBeenCalled();
+});
+
+it("keeps a line reveal in HTML source mode and never renders the document in place of the target", async () => {
+  const owner = { scopeId: "home:/proj", conversationId: null, executionCwd: "/proj", browserRoot: "/proj" };
+  mocks.preview.mockResolvedValue({ path: "x.html", file_name: "x.html", content: "<p>top</p>\n<p>target</p>",
+    media_type: "text/html", kind: "text", truncated: false });
+  const id = useAppStore.getState().openWorkspaceFileTab(owner, "x.html", "x.html", 2, { isPreview: true });
+  render(<FileViewerPanel tabId={id} />);
+  await waitFor(() => expect(mocks.preview).toHaveBeenCalled());
+  expect(screen.queryByTitle("HTML 预览")).toBeNull();
+  expect(screen.queryByRole("button", { name: /查看源代码|查看预览/ })).toBeNull();
+  expect(await findFileText("<p>target</p>")).toBeTruthy();
+});
+
 it("FE8-07: supports sandboxed HTML preview, persisted rich-view preference, Git Blame annotations, and HexBinaryViewer reuse", async () => {
   const apiMod = await import("../protocol/api");
   const owner = { scopeId: "conversation:fe8-07", conversationId: "fe8-07", executionCwd: "/proj", browserRoot: "/proj" };
