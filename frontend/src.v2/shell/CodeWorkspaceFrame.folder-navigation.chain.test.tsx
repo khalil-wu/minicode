@@ -262,6 +262,25 @@ describe("source workbench navigation through the production Frame and trust dia
     expect(useAppStore.getState().draft).toBe("preserved chat draft");
   });
 
+  it("keeps the selected isolated-worktree path in MiniCode trust UI and the retry chain", async () => {
+    const workspacePath = "/Volumes/D/MiniCode-worktrees/parity-integrate-20261209/MiniCode/output/continuation-20261213/resume-code-renderer/run-01/workspace";
+    claimedRequest = { ...request, workspaceRoot: workspacePath };
+    await navigateToTrustDialog(claimedRequest);
+
+    expect(screen.getByRole("dialog").textContent).toContain(workspacePath);
+    expect(sendClientCommandAwaitResult).toHaveBeenNthCalledWith(1, {
+      type: "workspace.set", path: workspacePath, permission_mode: "confirm",
+    }, "workspace.set");
+
+    fireEvent.click(document.querySelector<HTMLButtonElement>('.mc-folder-trust-btn[data-primary="true"]')!);
+    await waitFor(() => expect(finish).toHaveBeenCalledWith(claimedRequest.requestId));
+    expect(trust).toHaveBeenCalledExactlyOnceWith(workspacePath);
+    expect(sendClientCommandAwaitResult).toHaveBeenNthCalledWith(2, {
+      type: "workspace.set", path: workspacePath, permission_mode: "confirm",
+    }, "workspace.set");
+    expect(sendClientCommandAwaitResult).toHaveBeenCalledTimes(2);
+  });
+
   it.each(["cancel", "restricted"] as const)("%s releases the original navigation without granting or retrying", async decision => {
     await navigateToTrustDialog();
     const buttons = document.querySelectorAll<HTMLButtonElement>(".mc-folder-trust-btn");

@@ -47,6 +47,32 @@ it("reads the chat-owned Files tab and previews the selected file without openin
   expect(emptyPath.closest("nav")?.getAttribute("aria-label")).toBe("文件路径");
 });
 
+it("preserves a case-distinct POSIX browser root in the real FilesPanel request owner", async () => {
+  useAppStore.setState({
+    conversationId: "A",
+    conversations: [{ id: "A", title: "A", updatedAt: "", executionCwd: "/workspace/A" }],
+    workingDirectory: "/workspace/A",
+    fileBrowserRoots: { "conversation:A": "/workspace/a" },
+  });
+  mocks.tree.mockImplementationOnce(async owner => page("case-distinct.ts", owner.browserRoot));
+
+  render(<FilesPanel />);
+
+  expect(await screen.findByText("case-distinct.ts")).toBeTruthy();
+  expect(mocks.tree).toHaveBeenCalledWith({
+    scopeId: "conversation:A",
+    conversationId: "A",
+    executionCwd: "/workspace/A",
+    browserRoot: "/workspace/a",
+  }, ".", expect.any(AbortSignal));
+  expect(useAppStore.getState()).toMatchObject({
+    conversationId: "A",
+    workingDirectory: "/workspace/A",
+    fileBrowserRoots: { "conversation:A": "/workspace/a" },
+    draft: "keep my draft",
+  });
+});
+
 it("reuses file watcher revisions and suspends hidden Files tabs", async () => {
   const view = render(<FilesPanel active={false} />);
   expect(mocks.tree).not.toHaveBeenCalled();

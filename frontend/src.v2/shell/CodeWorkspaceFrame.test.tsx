@@ -186,8 +186,9 @@ describe("production Code entry", () => {
 
   it("keeps the same chat consumer and draft mounted while collapsed, then restores it", async () => {
     render(<WorkbenchShell />);
-    const input = screen.getByRole("textbox", { name: "Same MiniCode conversation" });
+    const input = screen.getByRole("textbox", { name: "Same MiniCode conversation" }) as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: "draft edited in Code" } });
+    input.setSelectionRange(3, 8);
     fireEvent.focus(input);
     await waitFor(() => expect(chatInputOwner).toHaveBeenCalledWith("chat"));
     fireEvent.click(screen.getByRole("button", { name: "关闭右侧栏" }));
@@ -197,6 +198,7 @@ describe("production Code entry", () => {
     expect(useAppStore.getState().draft).toBe("draft edited in Code");
     fireEvent.click(screen.getByRole("button", { name: "打开右侧栏" }));
     expect(screen.getByRole("textbox", { name: "Same MiniCode conversation" })).toBe(input);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([3, 8]);
     expect(document.querySelector<HTMLElement>("#workbench-main-chat")?.inert).toBe(false);
     expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
   });
