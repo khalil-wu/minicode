@@ -4,7 +4,6 @@ import { createRequire } from "node:module";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { useRef } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1762,7 +1761,7 @@ it("W4FE2-03: renders malformed saved password origins without crashing and guar
 
 it("DESK-018: the source bookmark UI and legacy import/clear helpers persist through the production desktop store", async () => {
   localStorage.clear();
-  const desktopPath = fileURLToPath(new URL("../../../desktop/browser-bookmarks.js", import.meta.url));
+  const desktopPath = decodeURIComponent(new URL("../../../desktop/browser-bookmarks.js", import.meta.url).pathname.replace(/^\/@fs/, ""));
   const desktopRequire = createRequire(desktopPath);
   const nodeModule = desktopRequire("node:module") as { _load: (request: string, parent: unknown, isMain: boolean) => unknown };
   const nodeFs = desktopRequire("node:fs") as typeof import("node:fs");
