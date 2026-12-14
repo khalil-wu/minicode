@@ -1,3 +1,11 @@
+.settings-center-main[data-settings-panel="storage"] {
+  scrollbar-width: thin;
+}
+
+.settings-workspace:not(.models-accounts-workspace) > .settings-center-main[data-settings-panel="storage"] > .settings-page-header {
+  margin-bottom: 0;
+}
+
 .settings-storage-page {
   display: flex;
   flex-direction: column;
@@ -16,8 +24,18 @@
   gap: 40px;
 }
 
-.settings-storage-overview > .settings-section-heading {
-  margin-bottom: 12px;
+/* BSnr.X: the device heading includes the divider, with no extra row gap. */
+.settings-storage-heading {
+  display: grid;
+  gap: 2px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--codex-border-default);
+}
+
+.settings-storage-page .settings-storage-heading .settings-section-description {
+  font-weight: 400;
+  line-height: 18px;
+  text-wrap: balance;
 }
 
 .settings-storage-overview {
@@ -52,6 +70,47 @@
   gap: 8px;
 }
 
+.settings-storage-refresh-labels {
+  display: grid;
+  min-width: 0;
+  text-align: center;
+  white-space: normal;
+}
+
+.settings-storage-refresh-labels > span {
+  grid-area: 1 / 1;
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.settings-storage-refresh-labels > [aria-hidden] {
+  visibility: hidden;
+}
+
+.settings-storage-refresh-labels > [aria-hidden]::before {
+  content: "";
+  flex: 0 0 12px;
+  height: 12px;
+}
+
+.settings-storage-page .settings-action-button,
+.settings-storage-chart {
+  border-radius: var(--radius-lg);
+  corner-shape: var(--codex-corner-shape, round);
+}
+
+.settings-storage-total,
+.settings-storage-category,
+.settings-storage-details,
+.settings-storage-error,
+.settings-storage-folder-heading,
+.settings-storage-folder-size {
+  line-height: calc(1.25 / .875);
+}
+
 .settings-storage-total {
   margin: 0;
   color: var(--text-primary);
@@ -63,12 +122,11 @@
   display: flex;
   height: 24px;
   overflow: hidden;
-  border-radius: 8px;
-  background: var(--border-subtle);
+  background: color-mix(in oklab, var(--text-primary) 8%, transparent);
 }
 
 .settings-storage-chart-loading {
-  background: var(--surface-soft);
+  background: color-mix(in oklab, var(--text-primary) 10%, transparent);
 }
 
 .settings-storage-segment {
@@ -90,7 +148,7 @@
 }
 
 .settings-storage-breakdown [data-category="other"] {
-  --storage-category-color: var(--text-tertiary);
+  --storage-category-color: color-mix(in oklab, var(--text-primary) 50%, transparent);
 }
 
 .settings-storage-legend {
@@ -126,6 +184,7 @@
 }
 
 .settings-storage-category-bytes {
+  line-height: calc(1 / .75);
   font-size: var(--text-2xs);
   font-weight: var(--font-ui-weight);
   font-variant-numeric: tabular-nums;
@@ -174,7 +233,6 @@
   color: var(--text-primary);
   font-size: var(--text-chrome);
   font-weight: var(--fw-medium);
-  line-height: 18px;
 }
 
 .settings-storage-folder-control {
@@ -191,8 +249,29 @@
 }
 
 .settings-storage-path {
-  overflow-wrap: anywhere;
+  word-break: break-all;
   user-select: text;
+}
+
+/* jxU8.Y: hold the search target fill for the first 35% of 1400 ms. */
+@keyframes settings-storage-search {
+  0%, 35% { background-color: var(--color-background-attribution-highlight, var(--app-color-background-accent-active, light-dark(#e5f3ff, #00284d))); }
+}
+
+.settings-storage-page .settings-search-highlight {
+  outline: none;
+  border-radius: 0;
+  animation: settings-storage-search 1400ms cubic-bezier(.23, 1, .32, 1);
+}
+
+html[data-reduced-motion="true"] .settings-storage-page .settings-search-highlight {
+  animation-timing-function: step-end;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-reduced-motion="false"]) .settings-storage-page .settings-search-highlight {
+    animation-timing-function: step-end;
+  }
 }
 
 /* 736060.734847ecf3.js tysq.H → fUne.lG, mUDD.R4 and ZEx5.t. The portal

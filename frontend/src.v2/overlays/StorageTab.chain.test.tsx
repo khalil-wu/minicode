@@ -58,7 +58,7 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 const readyReview = async () => {
-  const button = screen.getByRole("button", { name: "查看" });
+  const button = screen.getByRole("button", { name: "清理旧聊天" });
   await waitFor(() => expect(button).toHaveProperty("disabled", false));
   button.focus(); fireEvent.click(button);
   return screen.findByRole("dialog", { name: "查看旧聊天" });
@@ -73,7 +73,7 @@ it("places management and cleanup before measured storage, keeping visualization
   const { container } = render(<StorageTab />);
   const label = await screen.findByText("可视化内容");
   const worktrees = screen.getByText("管理工作树");
-  const archived = screen.getByText("已归档的聊天");
+  const archived = screen.getByText("已归档的聊天", { selector: ".settings-row-title" });
   const cleanup = screen.getByText("清理旧聊天");
   const summary = screen.getByText(/MiniCode 占用/);
   expect(worktrees.compareDocumentPosition(archived) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -104,11 +104,12 @@ it("loads a complete inventory before opening, projects real tree bytes, and fil
     ? new Promise(resolve => { finishReview = resolve; })
     : new Promise(resolve => { finishUsage = resolve; }));
   render(<StorageTab />);
-  const open = screen.getByRole("button", { name: "查看" });
+  const open = screen.getByRole("button", { name: "清理旧聊天" });
   expect(open).toHaveProperty("disabled", true);
   await act(async () => finishUsage(Response.json(usage)));
   open.focus(); fireEvent.click(open);
   expect(open.getAttribute("aria-busy")).toBe("true");
+  expect(open.querySelector("[data-loading-indicator] svg")?.getAttribute("width")).toBe("12");
   expect(screen.queryByRole("dialog")).toBeNull();
   await act(async () => finishReview(Response.json(review())));
   const dialog = screen.getByRole("dialog", { name: "查看旧聊天" });
@@ -206,8 +207,8 @@ it("drops an inventory response after leaving the page and opens only the next a
   vi.mocked(fetch).mockImplementation((input, init) => new URL(String(input)).pathname.endsWith("/review")
     ? new Promise(resolve => { finish = resolve; signal = init!.signal as AbortSignal; }) : fetcher(input, init));
   const view = render(<StorageTab />);
-  await waitFor(() => expect(screen.getByRole("button", { name: "查看" })).toHaveProperty("disabled", false));
-  fireEvent.click(screen.getByRole("button", { name: "查看" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "清理旧聊天" })).toHaveProperty("disabled", false));
+  fireEvent.click(screen.getByRole("button", { name: "清理旧聊天" }));
   view.rerender(<StorageTab active={false} />);
   expect(signal.aborted).toBe(true);
   await act(async () => finish(Response.json(review())));
@@ -225,10 +226,12 @@ it("keeps a failed inventory closed and supports an actual retry and Close focus
     return fetcher(input, init);
   });
   render(<StorageTab />);
-  const open = screen.getByRole("button", { name: "查看" });
+  const open = screen.getByRole("button", { name: "清理旧聊天" });
   await waitFor(() => expect(open).toHaveProperty("disabled", false));
   fireEvent.click(open);
-  expect((await screen.findByRole("alert")).textContent).toContain("Original inventory read failure");
+  const alert = await screen.findByRole("alert");
+  expect(alert.title).toContain("Original inventory read failure");
+  expect(alert.textContent).toBe("无法加载所有聊天。请尝试重新查看。");
   expect(screen.queryByRole("dialog")).toBeNull();
   const dialog = await readyReview();
   const close = within(dialog).getByRole("button", { name: "关闭对话框" });
@@ -249,11 +252,11 @@ it("closes on confirmed deletion, keeps the real snapshot contract, and reports 
   fireEvent.click(within(confirmation).getByRole("button", { name: "删除" }));
   await waitFor(() => expect(command).toHaveBeenCalledTimes(1));
   expect(screen.queryByRole("dialog")).toBeNull();
-  expect(screen.getByRole("button", { name: "查看" })).toHaveProperty("disabled", true);
+  expect(screen.getByRole("button", { name: "清理旧聊天" })).toHaveProperty("disabled", true);
   expect(command.mock.calls[0][0]).toMatchObject({ type: "conversation.delete", conversation_id: "Archived parent", storage_review: { revision: 7 }, client_resource_cleanup: false });
   expect(toast.push).toHaveBeenCalledWith("正在删除聊天…", "info", 0, undefined, { loading: true, dismissible: false });
   await act(async () => finish({ type: "command.result", level: "warning", data: { deleted: false, reason: "storage_review_changed" } }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "查看" })).toHaveProperty("disabled", false));
+  await waitFor(() => expect(screen.getByRole("button", { name: "清理旧聊天" })).toHaveProperty("disabled", false));
   expect(toast.dismiss).not.toHaveBeenCalled();
   expect(toast.push).toHaveBeenCalledWith("已删除：0。已变化并跳过：1。未完成：0。", "success", undefined, undefined, { id: "storage-pending-toast" });
 });
@@ -334,7 +337,7 @@ it("renders workspace_root folder usage when reported, includes light accent blu
   fireEvent.click(within(dialog).getByRole("button", { name: "删除所选" }));
   fireEvent.click(within(screen.getByRole("dialog", { name: "删除选中的聊天？" })).getByRole("button", { name: "删除" }));
   await waitFor(() => expect(toast.push).toHaveBeenCalledWith(expect.stringContaining("已释放聊天存储空间"), "success", undefined, undefined, { id: "storage-pending-toast" }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "查看" })).toHaveProperty("disabled", false));
+  await waitFor(() => expect(screen.getByRole("button", { name: "清理旧聊天" })).toHaveProperty("disabled", false));
   expect(vi.mocked(fetch).mock.calls.filter(([input]) => new URL(String(input)).pathname === "/api/settings/storage")).toHaveLength(2);
 });
 
@@ -414,6 +417,50 @@ it("keeps review filter sections non-shrinking above the scrollable results regi
   expect(filtersSection?.classList.contains("settings-storage-review-section")).toBe(true);
 });
 
+it("requires an initial complete chat measurement and rechecks inventory after a failed refresh", async () => {
+  const unavailable = () => new Response("Measurement unavailable", { status: 503 });
+  vi.mocked(fetch).mockResolvedValueOnce(unavailable()).mockResolvedValueOnce(Response.json(usage)).mockResolvedValueOnce(unavailable());
+  render(<StorageTab />);
+  const open = screen.getByRole("button", { name: "清理旧聊天" });
+  expect((await screen.findByRole("alert")).title).toContain("Measurement unavailable");
+  expect(open).toHaveProperty("disabled", true);
+  expect(screen.queryByRole("img")).toBeNull();
+  fireEvent.click(open);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+  await waitFor(() => expect(open).toHaveProperty("disabled", false));
+  fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+  expect(open).toHaveProperty("disabled", true);
+  await screen.findByRole("alert");
+  expect(screen.getByRole("img", { name: /MiniCode 占用/ })).toBeTruthy();
+  const dialog = await readyReview();
+  expect(within(dialog).getByRole("checkbox", { name: "Archived parent" })).toBeTruthy();
+  expect(vi.mocked(fetch).mock.calls.filter(([input]) => String(input).includes("/review"))).toHaveLength(1);
+  expect(command).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["missing", usage.categories.filter(category => category.name !== "archived")],
+  ["partial", usage.categories.map(category => category.name === "subagents" ? { ...category, partial: true } : category)],
+  ["incomplete", usage.categories.map(category => category.name === "chats" ? { ...category, incomplete: true } : category)],
+] as const)("blocks review if a required chat category is %s", async (_, categories) => {
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ ...usage, categories }));
+  render(<StorageTab />);
+  await screen.findByRole("button", { name: "刷新" });
+  const open = screen.getByRole("button", { name: "清理旧聊天" });
+  expect(open).toHaveProperty("disabled", true);
+  fireEvent.click(open);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(command).not.toHaveBeenCalled();
+});
+
+it("blocks review while the service reports an incomplete top-level scan", async () => {
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ ...usage, incomplete: true }));
+  render(<StorageTab />);
+  await screen.findByRole("button", { name: "刷新" });
+  expect(screen.getByRole("button", { name: "清理旧聊天" })).toHaveProperty("disabled", true);
+});
+
 it("FE-STORAGE-MEASUREMENT-PENDING-INDICATOR: renders native loading indicator during initial measurement and refresh, preserves old stats on 503 failure, and supports explicit retry", async () => {
   let resolveUsage!: (value: Response) => void;
   const usageRequests: number[] = [];
@@ -427,19 +474,25 @@ it("FE-STORAGE-MEASUREMENT-PENDING-INDICATOR: renders native loading indicator d
   }));
 
   render(<StorageTab />);
-  const initialBtn = screen.getByRole("button", { name: "正在计算存储空间…" });
+  const initialBtn = screen.getByRole("button", { name: "正在更新…" });
   expect(initialBtn).toHaveProperty("disabled", true);
   expect(initialBtn.getAttribute("aria-busy")).toBe("true");
-  expect(initialBtn.querySelector("[data-loading-indicator] svg")).toBeTruthy();
+  expect(initialBtn.querySelector("[data-loading-indicator] svg")?.getAttribute("width")).toBe("12");
+  expect(screen.getByRole("progressbar", { name: "正在统计存储空间用量" })).toBeTruthy();
+  expect(screen.getByText("应用数据文件夹")).toBeTruthy();
+  const sizingLabels = () => Array.from(initialBtn.querySelectorAll(".settings-storage-refresh-labels > [aria-hidden=true]"), node => node.textContent);
+  expect(sizingLabels()).toEqual(["刷新", "正在更新…"]);
 
   await act(async () => resolveUsage(Response.json(usage)));
   const refreshBtn = await screen.findByRole("button", { name: "刷新" });
   expect(refreshBtn).toHaveProperty("disabled", false);
+  expect(refreshBtn).toBe(initialBtn);
+  expect(sizingLabels()).toEqual(["刷新", "正在更新…"]);
   expect(refreshBtn.querySelector("[data-loading-indicator]")).toBeNull();
   expect(screen.getByText(/MiniCode 占用/)).toBeTruthy();
 
   fireEvent.click(refreshBtn);
-  const refreshingBtn = screen.getByRole("button", { name: "正在计算存储空间…" });
+  const refreshingBtn = screen.getByRole("button", { name: "正在更新…" });
   expect(refreshingBtn).toHaveProperty("disabled", true);
   expect(refreshingBtn.getAttribute("aria-busy")).toBe("true");
   expect(refreshingBtn.querySelector("[data-loading-indicator] svg")).toBeTruthy();
@@ -451,11 +504,13 @@ it("FE-STORAGE-MEASUREMENT-PENDING-INDICATOR: renders native loading indicator d
   const afterFailureBtn = await screen.findByRole("button", { name: "刷新" });
   expect(afterFailureBtn).toHaveProperty("disabled", false);
   expect(afterFailureBtn.querySelector("[data-loading-indicator]")).toBeNull();
-  expect(screen.getByRole("alert").textContent).toContain("Storage backend unavailable");
+  expect(screen.getByRole("alert").title).toContain("Storage backend unavailable");
+  expect(screen.getByRole("alert").textContent).toBe("无法统计存储空间用量。请尝试刷新。");
+  expect(screen.getByRole("button", { name: "清理旧聊天" })).toHaveProperty("disabled", false);
   expect(screen.getByText(/MiniCode 占用/)).toBeTruthy();
 
   fireEvent.click(afterFailureBtn);
-  expect(screen.getByRole("button", { name: "正在计算存储空间…" }).querySelector("[data-loading-indicator] svg")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "正在更新…" }).querySelector("[data-loading-indicator] svg")).toBeTruthy();
   await act(async () => resolveUsage(Response.json({ ...usage, total_bytes: 12_288 })));
   await waitFor(() => expect(screen.getByRole("button", { name: "刷新" })).toHaveProperty("disabled", false));
   expect(screen.queryByRole("alert")).toBeNull();
@@ -486,13 +541,13 @@ it("FE-STORAGE-CLEANUP-PENDING-NOTICE: keeps non-dismissible loading toast alive
   await waitFor(() => {
     expect(toast.push).toHaveBeenCalledWith("正在删除聊天…", "info", 0, undefined, { loading: true, dismissible: false });
   });
-  expect(screen.getByRole("button", { name: "查看" })).toHaveProperty("disabled", true);
+  expect(screen.getByRole("button", { name: "清理旧聊天" })).toHaveProperty("disabled", true);
   expect(toast.dismiss).not.toHaveBeenCalled();
   expect(measureCount).toBe(1);
 
   view.rerender(<StorageTab active={false} />);
   view.rerender(<StorageTab active />);
-  expect(screen.getByRole("button", { name: "查看" })).toHaveProperty("disabled", true);
+  expect(screen.getByRole("button", { name: "清理旧聊天" })).toHaveProperty("disabled", true);
 
   await act(async () => resolveMeasure(Response.json({ bytes: 2048, agent_ids: ["run-1"] })));
   await waitFor(() => expect(command).toHaveBeenCalledTimes(1));
@@ -501,7 +556,7 @@ it("FE-STORAGE-CLEANUP-PENDING-NOTICE: keeps non-dismissible loading toast alive
   await waitFor(() => {
     expect(toast.push).toHaveBeenCalledWith("已删除：0。已变化并跳过：0。未完成：1。", "error", undefined, undefined, { id: "storage-pending-toast" });
   });
-  await waitFor(() => expect(screen.getByRole("button", { name: "查看" })).toHaveProperty("disabled", false));
+  await waitFor(() => expect(screen.getByRole("button", { name: "清理旧聊天" })).toHaveProperty("disabled", false));
   expect(useAppStore.getState().draft).toBe("Keep this unsent draft");
 });
 
@@ -552,7 +607,8 @@ it("FE-STORAGE-CLEANUP-SUCCESS-OMITS-COUNTS: includes real deleted, skipped, and
   // 2. 英文 locale：19882 -> 234（19.2 kB）同时保留 1/0/0 与释放空间
   vi.clearAllMocks();
   const enView = render(<LanguageProvider locale="en-US"><StorageTab /></LanguageProvider>);
-  const enViewBtn = screen.getByRole("button", { name: "View" });
+  const enViewBtn = screen.getByRole("button", { name: "Clean up old chats" });
+  expect(enViewBtn.textContent).toBe("Review");
   await waitFor(() => expect(enViewBtn).toHaveProperty("disabled", false));
   fireEvent.click(enViewBtn);
   dialog = await screen.findByRole("dialog", { name: "Review old chats" });
@@ -654,7 +710,7 @@ it("W10CHK-03 / W10FW12B-01: loads remote host storage via settingsRequest, disc
 
     // Window-local actions (Browse folder & Cleanup review) are disabled on mismatch; remote window button opens target host
     expect(screen.getByRole("button", { name: "浏览 /remote/minicode-data" })).toHaveProperty("disabled", true);
-    expect(screen.getByRole("button", { name: "查看" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "清理旧聊天" })).toHaveProperty("disabled", true);
     expect(fetchSpy).not.toHaveBeenCalled();
 
     const openButtons = screen.getAllByRole("button", { name: "打开 Storage Node 窗口" });

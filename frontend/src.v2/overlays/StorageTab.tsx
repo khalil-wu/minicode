@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
@@ -10,9 +10,9 @@ import { getWebSocket } from "../hooks/useWebSocket";
 import { SelectMenu } from "../components/SelectMenu";
 import { desktop, isDesktop, openManagedSettingsTarget } from "../desktop/runtime";
 import { useFocusTrap } from "../hooks/useFocusTrap";
-import { LoaderCircle } from "../lib/icons";
 import { ResourceRawCloseIcon } from "../lib/conversation-resource-icons";
 import { dismissToast, pushToast, ToastLoadingIndicator } from "./ToastContainer";
+import { STORAGE_SETTINGS, translateSettingsOptionDescription, translateSettingsOptionTitle } from "./settingsSearch";
 import "./StorageTab.css";
 
 type CategoryName = "chats" | "archived" | "subagents" | "unclassified" | "worktrees" | "visualizations" | "other";
@@ -75,8 +75,26 @@ async function measureCleanupBytes(
   }
 }
 
+// 736060.734847ecf3.js pO0d.GC → AWNZ.ic: the search entry receives focus,
+// while its control is labelled and described by the visible row copy.
+function StorageActionRow({ entry, description, control }: {
+  entry: (typeof STORAGE_SETTINGS)[keyof typeof STORAGE_SETTINGS];
+  description?: ReactNode;
+  control: (props: { "aria-labelledby": string; "aria-describedby": string }) => ReactNode;
+}) {
+  const language = useI18n();
+  const id = useId();
+  return <div className="settings-row" id={entry.settingId} data-settings-search-entry={entry.settingId} tabIndex={-1}>
+    <div className="settings-row-copy">
+      <div className="settings-row-title" id={`${id}-label`}>{translateSettingsOptionTitle(entry, language)}</div>
+      <div className="settings-row-description" id={`${id}-description`}>{description ?? translateSettingsOptionDescription(entry, language)}</div>
+    </div>
+    <div className="settings-row-control">{control({ "aria-labelledby": `${id}-label`, "aria-describedby": `${id}-description` })}</div>
+  </div>;
+}
+
 export function StorageTab({ active = true }: { active?: boolean }) {
-  const { t, locale } = useI18n();
+  const { t, locale, formatMessage } = useI18n();
   const { hostId, selectedHost, selectHost } = useSettingsHost(active);
   const windowHost = currentSettingsHost();
   const hostMismatch = hostId !== windowHost.id;
@@ -99,8 +117,21 @@ export function StorageTab({ active = true }: { active?: boolean }) {
   hostIdRef.current = hostId;
   const usageEpochRef = useRef(0);
   const totalLabelId = useId();
-  const categoryLabels = { chats: t("聊天"), archived: t("已归档聊天"), subagents: t("子智能体"), unclassified: t("未分类聊天"), worktrees: t("工作树"), visualizations: t("可视化内容"), other: t("其他") };
+  const categoryLabels = {
+    chats: t("聊天"), subagents: t("子智能体"), visualizations: t("可视化内容"), other: t("其他"),
+    archived: formatMessage({ id: "settings.storage.category.archived", defaultMessage: locale === "zh-CN" ? "已归档的聊天" : "Archived chats" }),
+    unclassified: formatMessage({ id: "settings.storage.category.unclassified", defaultMessage: locale === "zh-CN" ? "未分类的聊天记录文件" : "Unclassified transcripts" }),
+    worktrees: formatMessage({ id: "settings.storage.category.worktrees", defaultMessage: locale === "zh-CN" ? "工作树" : "Worktrees" }),
+  };
+  const refreshLabel = formatMessage({ id: "settings.storage.refresh", defaultMessage: locale === "zh-CN" ? "刷新" : "Refresh" });
+  const updatingLabel = formatMessage({ id: "settings.storage.updating", defaultMessage: locale === "zh-CN" ? "正在更新…" : "Updating…" });
   const usageCategories = Array.isArray(usage?.categories) ? usage.categories : [];
+  // tysq.el requires completed threads, subagents and archived categories. A
+  // failed refresh can still leave the last complete measurement available.
+  const chatUsageReady = Boolean(usage && !usage.incomplete && !usage.partial
+    && ["chats", "subagents", "archived"].every(name =>
+      usageCategories.some(category => category.name === name && !category.partial && !category.incomplete)));
+  const reviewDisabled = hostMismatch || !sessionId || !chatUsageReady || measuring || reviewLoading || busy;
   const chatCategories = usage ? usageCategories.filter(({ name }) => isChatCategory(name))
     .sort((left, right) => categoryOrder.indexOf(left.name) - categoryOrder.indexOf(right.name)) : undefined;
   const categories = usage && [
@@ -161,7 +192,7 @@ export function StorageTab({ active = true }: { active?: boolean }) {
     return () => reviewRequest.current?.abort();
   }, [active, sessionId]);
   const openReview = async () => {
-    if (hostMismatch || !sessionId) return;
+    if (reviewDisabled || remoteCleanupRequiresUpdate) return;
     const controller = new AbortController();
     reviewRequest.current = controller;
     setReviewLoading(true); setReviewError("");
@@ -268,40 +299,47 @@ export function StorageTab({ active = true }: { active?: boolean }) {
     )}
     {hostActionError && <p className="settings-storage-error" role="alert">{hostActionError}</p>}
     <section className="settings-group settings-storage-overview">
-      <div className="settings-section-heading">
+      <div className="settings-storage-heading">
         <h3 className="settings-group-title">{selectedHost.kind === "local" ? (locale === "en-US" ? "This device" : "此设备") : selectedHost.displayName}</h3>
         <p className="settings-section-description">{selectedHost.kind === "local" ? (locale === "en-US" ? "Manage chats and worktrees stored on this computer" : "管理存储在此电脑上的聊天和工作树") : (locale === "en-US" ? `Manage chats and worktrees stored on ${selectedHost.displayName}.` : `管理保存在 ${selectedHost.displayName} 上的聊天和工作树。`)}</p>
       </div>
       <div className="settings-storage-device-content">
         <div className="settings-card">
-          <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("管理工作树")}</div><div className="settings-row-description">{t("查看工作副本，并选择保留多少个旧工作树。")}</div></div><button type="button" className="settings-action-button" onClick={() => useAppStore.getState().setSettingsTab("worktrees")}>{t("管理")}</button></div>
-          <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("已归档的聊天")}</div><div className="settings-row-description">{t("恢复或删除单个已归档聊天。")}</div></div><button type="button" className="settings-action-button" onClick={() => useAppStore.getState().setSettingsTab("archived")}>{t("管理")}</button></div>
+          <StorageActionRow entry={STORAGE_SETTINGS.worktrees} control={props => (
+            <button {...props} type="button" className="settings-action-button" onClick={() => useAppStore.getState().setSettingsTab("worktrees")}>{t("管理")}</button>
+          )} />
+          <StorageActionRow entry={STORAGE_SETTINGS.archivedChats} control={props => (
+            <button {...props} type="button" className="settings-action-button" onClick={() => useAppStore.getState().setSettingsTab("archived")}>{t("管理")}</button>
+          )} />
         </div>
         <div className="settings-storage-measurement">
-          <div className="settings-storage-cleanup"><div className="settings-card">
-            <div className="settings-row">
-              <div className="settings-row-copy">
-                <div className="settings-row-title">{t("清理旧聊天")}</div>
-                <div className="settings-row-description">
-                  {remoteCleanupRequiresUpdate
-                    ? <span data-testid="storage-remote-cleanup-version-gate" role="status">{remoteCleanupUpdateHint}</span>
-                    : hostMismatch
-                      ? hostWindowOnlyHint
-                      : t("永久删除前，先查看聊天及其子智能体。")}
-                </div>
-              </div>
-              {hostMismatch && canOpenSelectedHostWindow && (
-                <button type="button" className="settings-action-button" disabled={openingHostWindow} onClick={() => void openSelectedHostWindow()}>
-                  {locale === "en-US" ? `Open ${selectedHost.displayName}` : `打开 ${selectedHost.displayName} 窗口`}
+          <div className="settings-card">
+            <StorageActionRow entry={STORAGE_SETTINGS.cleanup}
+              description={remoteCleanupRequiresUpdate
+                ? <span data-testid="storage-remote-cleanup-version-gate" role="status">{remoteCleanupUpdateHint}</span>
+                : hostMismatch ? hostWindowOnlyHint : undefined}
+              control={props => <>
+                {hostMismatch && canOpenSelectedHostWindow && (
+                  <button type="button" className="settings-action-button" disabled={openingHostWindow} onClick={() => void openSelectedHostWindow()}>
+                    {locale === "en-US" ? `Open ${selectedHost.displayName}` : `打开 ${selectedHost.displayName} 窗口`}
+                  </button>
+                )}
+                <button {...props} ref={reviewButtonRef} type="button" className="settings-action-button"
+                  disabled={reviewDisabled || remoteCleanupRequiresUpdate}
+                  title={remoteCleanupRequiresUpdate ? remoteCleanupUpdateHint : hostMismatch ? hostWindowOnlyHint : undefined}
+                  aria-busy={reviewLoading} onClick={() => void openReview()}>
+                  {reviewLoading && <ToastLoadingIndicator size={12} />}
+                  {formatMessage({ id: "settings.storage.cleanup.review", defaultMessage: locale === "zh-CN" ? "查看" : "Review" })}
                 </button>
-              )}
-              <button ref={reviewButtonRef} type="button" className="settings-action-button" disabled={hostMismatch || remoteCleanupRequiresUpdate || !sessionId || !usage || measuring || Boolean(error) || reviewLoading || busy} title={remoteCleanupRequiresUpdate ? remoteCleanupUpdateHint : hostMismatch ? hostWindowOnlyHint : undefined} aria-busy={reviewLoading} onClick={() => { void openReview(); }}>{reviewLoading && <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />}{t("查看")}</button>
-            </div>
-          </div>{reviewError && <p role="alert">{reviewError}</p>}</div>
+              </>} />
+          </div>
+          {reviewError && <p className="settings-storage-error" role="alert" title={reviewError}>
+            {formatMessage({ id: "settings.storage.cleanup.loadError", defaultMessage: locale === "zh-CN" ? "无法加载所有聊天。请尝试重新查看。" : "Couldn't load all chats. Try reviewing again." })}
+          </p>}
           <div className="settings-storage-breakdown">
             <div className="settings-storage-summary">
               <p id={totalLabelId} className="settings-storage-total">
-                {usage ? t("MiniCode 占用 {label}", { label: bytes(usage.total_bytes, locale) }) : t("MiniCode 存储空间")}
+                {usage ? t("MiniCode 占用 {label}", { label: bytes(usage.total_bytes, locale) }) : t("应用数据文件夹")}
                 {scanIncomplete && (
                   <span
                     data-testid="storage-incomplete-badge"
@@ -320,10 +358,20 @@ export function StorageTab({ active = true }: { active?: boolean }) {
                   </span>
                 )}
               </p>
-              <button type="button" className="settings-action-button" disabled={measuring} aria-busy={measuring} onClick={() => setRevision(value => value + 1)}>{measuring && <ToastLoadingIndicator size={14} />}{measuring ? t("正在计算存储空间…") : t("刷新")}</button>
+              <button type="button" className="settings-action-button" disabled={measuring} aria-busy={measuring} onClick={() => setRevision(value => value + 1)}>
+                {/* ygO2.$ sizingLabels: both translations share the same grid cell and reserve the indicator slot. */}
+                <span className="settings-storage-refresh-labels">
+                  <span aria-hidden="true">{refreshLabel}</span>
+                  <span aria-hidden="true">{updatingLabel}</span>
+                  <span>{measuring && <ToastLoadingIndicator size={12} />}{measuring ? updatingLabel : refreshLabel}</span>
+                </span>
+              </button>
             </div>
-            {!usage && measuring && <div className="settings-storage-chart settings-storage-chart-loading" role="progressbar" aria-label={t("正在计算存储空间…")} />}
-            {error && <p className="settings-storage-error" role="alert">{error}</p>}
+            {!usage && measuring && <div className="settings-storage-chart settings-storage-chart-loading" role="progressbar"
+              aria-label={formatMessage({ id: "settings.storage.measuring", defaultMessage: locale === "zh-CN" ? "正在统计存储空间用量" : "Measuring storage" })} />}
+            {error && <p className="settings-storage-error" role="alert" title={error}>
+              {formatMessage({ id: "settings.storage.loadError", defaultMessage: locale === "zh-CN" ? "无法统计存储空间用量。请尝试刷新。" : "Couldn't measure storage. Try refreshing." })}
+            </p>}
             {usage && categories && chatCategories && <>
               <div className="settings-storage-chart" role="img" aria-labelledby={totalLabelId}>{categories.map(category => <div key={category.name} className="settings-storage-segment" data-category={category.name} style={{ width: `${usage.total_bytes > 0 ? category.bytes / usage.total_bytes * 100 : 0}%` }} />)}</div>
               <ul className="settings-storage-legend">{categories.map(category => <li key={category.name}><span className="settings-storage-category"><span className="settings-storage-dot" data-category={category.name} aria-hidden="true" />{category.name === "chats" ? t("聊天存储空间") : categoryLabels[category.name]}{(category.incomplete || ("partial" in category && category.partial)) ? <small style={{ marginLeft: 5, color: "var(--state-warning)" }}>({locale === "en-US" ? "Incomplete" : "不完整"})</small> : null}</span><span className="settings-storage-category-bytes">{bytes(category.bytes, locale)}</span></li>)}</ul>
