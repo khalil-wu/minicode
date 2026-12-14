@@ -3,7 +3,7 @@ import type { AppStore, GitChangeFile, GitComparisonState, GitReviewSelection, W
 import type { GitReviewOptions } from "../chat/diff/git-review-options";
 import { normalizeWorkspacePath, workspaceRootsEqual } from "../lib/workspace-path";
 import { ApiError, apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "./api";
-import { workspaceRequestPath } from "./workspace-request-path";
+import { decodeWorkspaceUriPath, workspaceRequestPath } from "./workspace-request-path";
 import type { ConversationBrowserTree } from "./conversation-browser";
 import type { WorkspaceFilePreviewResponse, WorkspaceGitStatusResponse } from "./workspace";
 import type { WorkspaceRequestOwner } from "./workspace-owner";
@@ -40,7 +40,8 @@ export function workspaceFileAbsolutePath(owner: WorkspaceFileOwner, path: strin
 
 /** F5NH renders a static filesystem root for the Files tab's null path. */
 export function workspaceFileSystemRoot(root: string): string {
-  const path = root.startsWith("file:") ? decodeURIComponent(new URL(root).pathname) : normalizeWorkspacePath(root);
+  // Preserve the drive label even when a later URI segment contains literal % or non-UTF-8 bytes.
+  const path = root.startsWith("file:") ? decodeWorkspaceUriPath(new URL(root).pathname) : normalizeWorkspacePath(root);
   return path.match(/^\/?([a-z]:)(?:\/|$)/i)?.[1] ?? "/";
 }
 

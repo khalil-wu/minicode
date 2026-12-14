@@ -51,3 +51,19 @@ it("keeps Home's execution directory and drafts when browsing a remembered local
   expect(useAppStore.getState()).toMatchObject({ conversationId: null, workingDirectory: "/original",
     draft: "retained draft", attachments: [{ name: "keep.txt" }] });
 });
+
+it.each([
+  ["file:///outside/100%", "/"],
+  ["file:///outside/%FF", "/"],
+  ["file:///C%3A/outside/100%", "C:"],
+])("renders the filesystem root and opens a file without rewriting the executor URI %s", async (browserRoot, label) => {
+  const executionCwd = "file:///source/original";
+  useAppStore.setState({ appMode: "cowork", conversationId: "A", conversations: [{ id: "A", title: "A", updatedAt: "", executionCwd }],
+    workingDirectory: "/controller/editor", fileBrowserRoots: { "conversation:A": browserRoot } });
+  render(<FilesPanel />);
+  expect(screen.getByRole("navigation", { name: "文件路径" }).textContent).toBe(label);
+  fireEvent.click(await screen.findByText("a.ts"));
+  const owner = { scopeId: "conversation:A", conversationId: "A", executionCwd, browserRoot };
+  expect(mocks.tree).toHaveBeenCalledWith(owner, ".", expect.any(AbortSignal));
+  expect(useAppStore.getState().workspaceFileTabs[0]).toMatchObject({ owner, path: "a.ts", workspaceRoot: browserRoot });
+});

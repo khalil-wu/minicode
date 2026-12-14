@@ -1,5 +1,5 @@
-function safeDecodeUriRelativePath(relative: string): string {
-  return relative
+export function decodeWorkspaceUriPath(path: string): string {
+  return path
     .split("/")
     .map((segment) => {
       try {
@@ -23,7 +23,7 @@ export function workspaceRequestPath(path: string, root: string): string {
     const sep = base.endsWith("/") ? "" : "/";
     if (!value.startsWith(prefix + sep)) return path;
     const relative = normalized.slice(base.length + sep.length);
-    return safeDecodeUriRelativePath(relative);
+    return decodeWorkspaceUriPath(relative);
   }
   const normalized = path.replaceAll("\\", "/"), base = root.replaceAll("\\", "/").replace(/\/+$/, "");
   const windows = /^[A-Za-z]:/.test(base) || base.startsWith("//");
