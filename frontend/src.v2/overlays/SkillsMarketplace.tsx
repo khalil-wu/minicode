@@ -1,4 +1,6 @@
-import { AlertTriangle, ArrowLeft, BookOpenText, ChevronDown, Copy, ExternalLink, FolderOpen, Globe2, MoreHorizontal, RefreshCw, Search, Settings, Trash2, X } from "../lib/icons";
+import { AlertTriangle, ArrowLeft, BookOpenText, Copy, ExternalLink, FolderOpen, Globe2, MoreHorizontal, RefreshCw, Search, Settings, Trash2, X } from "../lib/icons";
+// Codex 40556 m9CU → bVeK.Aq_ → KoXI uses this exact 16px path (NOTICE.source-appearance-disclosure).
+import { AppearanceDisclosureDown as SkillsAddChevron } from "../lib/appearance-disclosure-source-icons";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
@@ -504,7 +506,7 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
             // Assistive activation has no preceding pointer press.
             if (event.detail === 0) setAddMenu(addMenu ? null : { anchor: event.currentTarget, focusFirst: true });
           }}
-        >{t("添加")}<ChevronDown aria-hidden="true" /></button>
+        >{t("添加")}<SkillsAddChevron size={16} aria-hidden="true" focusable="false" /></button>
       </div>
     </header>
     {!q && <section className="skills-catalog-section skills-overview" aria-label={t("已安装技能")}><h2>{t("已安装")}</h2><div className="skills-catalog-grid">{allInstalled.slice(0, overviewExpanded ? undefined : 6).map(renderInstalled)}</div>

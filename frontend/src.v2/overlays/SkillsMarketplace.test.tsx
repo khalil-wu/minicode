@@ -230,6 +230,24 @@ describe("Plugins and skills workspace", () => {
     expect(useAppStore.getState().skillsMarketplaceOpen).toBe(true);
   });
 
+  it("opens all three Skills actions from the compact Add disclosure icon", async () => {
+    render(<SkillsMarketplace />);
+    await screen.findAllByRole("button", { name: "查看技能详情 docs" });
+    const add = screen.getByRole("button", { name: "添加", exact: true });
+    const icon = add.querySelector("svg")!;
+    expect(icon.getAttribute("data-source-icon")).toBe("appearance-disclosure-down-16");
+    expect(icon.getAttribute("aria-hidden")).toBe("true");
+    fireEvent.pointerDown(icon, { button: 0 });
+    fireEvent.pointerUp(icon);
+    fireEvent.click(icon, { detail: 1 });
+    const menu = screen.getByRole("menu", { name: "添加" });
+    expect(within(menu).getAllByRole("menuitem").map(item => item.textContent)).toEqual([
+      "创建技能", "导入本地技能", "浏览公开技能",
+    ]);
+    fireEvent.keyDown(menu, { key: "Escape" });
+    expect(document.activeElement).toBe(add);
+  });
+
   it.each(["Enter", " ", "ArrowDown"])("opens Add with %j, skips disabled creation and restores focus on Escape", async key => {
     render(<SkillsMarketplace />);
     await screen.findAllByRole("button", { name: "查看技能详情 docs" });
