@@ -95,3 +95,32 @@ it("native projects Options uses the shared tooltip and Escape dismisses it", as
   expect(document.activeElement).toBe(trigger);
   expect(screen.queryByRole("menu")).toBeNull();
 });
+
+it("projects Options opens from the original keys, focuses the edge item, and dismisses one menu layer per Escape", async () => {
+  render(<SidebarSortMenu section="projects" mode="updated_at" onSelect={vi.fn()} organizeMode="project" onSelectOrganize={vi.fn()} />);
+  const trigger = screen.getByRole("button", { name: "项目侧边栏选项" });
+
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  await waitFor(() => expect(screen.getByRole("menu")).toBeTruthy());
+  expect(document.activeElement?.textContent).toContain("整理侧边栏");
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+  fireEvent.keyDown(trigger, { key: "ArrowUp" });
+  await waitFor(() => expect(screen.getByRole("menu")).toBeTruthy());
+  await waitFor(() => expect(document.activeElement?.textContent).toContain("聊天排序方式"));
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+  fireEvent.keyDown(trigger, { key: "Enter" });
+  await waitFor(() => expect(screen.getByRole("menu")).toBeTruthy());
+  expect(document.activeElement?.textContent).toContain("整理侧边栏");
+  fireEvent.click(screen.getByRole("menuitem", { name: "聊天排序方式" }));
+  expect(screen.getAllByRole("menu")).toHaveLength(2);
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  await waitFor(() => expect(screen.getAllByRole("menu")).toHaveLength(1));
+  expect(document.activeElement?.textContent).toContain("聊天排序方式");
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  expect(document.activeElement).toBe(trigger);
+});
