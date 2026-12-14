@@ -75,6 +75,15 @@ const FeatureFlagsTab = memo(FeatureFlagsTabComponent);
 const PluginsTab = memo(PluginsTabComponent);
 const ImportSettingsTab = memo(ImportSettingsTabComponent);
 
+// E0CP.e6 only substitutes the active glyph on the selected category. Search (tt) always uses iWKo.
+const settingsPetEgg = (
+  <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" data-source-icon="pet-egg-light-16">
+    <path d="M8.725 8.875v-0.9375c0-0.375 0.3125-0.6875 0.6875-0.6875 0.375 0 0.675 0.3125 0.675 0.6875v0.9375c0 0.375-0.3 0.6875-0.675 0.6875-0.375 0-0.6875-0.3125-0.6875-0.6875z" fill="currentColor" />
+    <path d="M5.9125 8.875v-0.9375c0-0.375 0.3-0.6875 0.675-0.6875 0.375 0 0.6875 0.3125 0.6875 0.6875v0.9375c0 0.375-0.3125 0.6875-0.6875 0.6875-0.375 0-0.675-0.3125-0.675-0.6875z" fill="currentColor" />
+    <path d="M12.475 9.2625c0-1.8625-0.6625-3.6625-1.5875-4.9875-0.4625-0.6625-0.9875-1.1875-1.4875-1.55-0.525-0.3625-1-0.5375-1.4-0.5375-0.4 0-0.875 0.175-1.4 0.5375-0.5 0.3625-1.025 0.8875-1.4875 1.55-0.925 1.325-1.5875 3.125-1.5875 4.9875 0 2.5 1.7375 4.55 4.475 4.55 2.7375 0 4.475-2.05 4.475-4.55zM13.525 9.2625c0 3.025-2.15 5.6-5.525 5.6-3.375 0-5.525-2.575-5.525-5.6 0-2.1 0.75-4.1 1.775-5.5875 0.525-0.7375 1.125-1.3625 1.75-1.8125 0.625-0.4375 1.3125-0.725 2-0.725 0.6875 0 1.375 0.2875 2 0.725 0.625 0.45 1.225 1.075 1.75 1.8125 1.025 1.4875 1.775 3.4875 1.775 5.5875z" fill="currentColor" />
+  </svg>
+);
+
 const VALID_SETTINGS_TABS = new Set<Tab>([
   "general",
   "appearance",
@@ -606,7 +615,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
     { id: "voice" as const, group: tr("settings.nav.group.app"), label: tr("语音"), description: formatMessage({ id: "settings.overview.voice", defaultMessage: locale === "zh-CN" ? "设置语音聊天和听写" : "Set up voice chat and dictation" }), keywords: tr("听写 录音 转录 麦克风 词汇"), icon: <SettingsSourceIcon icon="voice" /> },
     { id: "config" as const, group: tr("settings.nav.group.app"), label: formatMessage({ id: "settings.nav.agent", defaultMessage: locale === "zh-CN" ? "配置" : "Configuration" }), description: locale === "en-US" ? "Configure permissions, web access, and agent responses for new chats" : "配置新聊天的权限、网页访问和智能体回复", keywords: "config model permissions web search agent", icon: <SettingsSourceIcon icon="config" /> },
     { id: "personalization" as const, group: tr("settings.nav.group.app"), label: tr("个性化"), description: formatMessage({ id: "settings.overview.personalization", defaultMessage: locale === "zh-CN" ? "选择助手要记住的内容及其回复方式" : "Choose what the assistant remembers and how it responds" }), keywords: tr("INSTRUCTIONS.md AGENTS.md 摘要 偏好 规则"), icon: <SettingsSourceIcon icon="personalization" /> },
-    { id: "pets" as const, group: tr("settings.nav.group.app"), label: tr("Mini 与虚拟宠物"), description: tr("Mini 管理聊天并显示需要关注的事项"), keywords: "mini pets avatar sprite hatch companion 迷你界面 智能伙伴", icon: <SourcePetIcon active={activeTab === "pets"} size={16} /> },
+    { id: "pets" as const, group: tr("settings.nav.group.app"), label: tr("Mini 与虚拟宠物"), description: tr("Mini 管理聊天并显示需要关注的事项"), keywords: "mini pets avatar sprite hatch companion 迷你界面 智能伙伴", icon: settingsPetEgg },
     { id: "shortcuts" as const, group: tr("settings.nav.group.app"), label: tr("键盘快捷键"), description: formatMessage({ id: "settings.overview.keyboard-shortcuts", defaultMessage: locale === "zh-CN" ? "查看并更改键盘快捷键" : "Review and change keyboard shortcuts" }), keywords: tr("命令面板 终端 侧栏 发送 换行"), icon: <SettingsSourceIcon icon="shortcuts" /> },
     { id: "provider" as const, group: tr("settings.nav.group.app"), label: tr("模型与账号"), description: tr("配置提供商、接口、认证与默认模型。"), keywords: tr("API 密钥 Base URL 推理 供应商"), icon: <SettingsSourceIcon icon="provider" /> },
     { id: "import" as const, group: tr("settings.nav.group.dataPrivacy"), label: tr("导入"), description: tr("将其他 AI 应用的设置、项目和聊天导入 MiniCode"), keywords: "Claude Code Cursor", icon: <SettingsSourceIcon icon="import" /> },
@@ -631,7 +640,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
     { id: "features" as const, group: tr("编码"), label: tr("实验功能"), description: tr("启用或停用当前运行时支持的实验能力。"), keywords: tr("开关 运行时 SDK 预览"), icon: <SettingsSourceIcon icon="features" /> },
     { id: "advanced" as const, group: tr("编码"), label: formatMessage({ id: "settings.nav.local-environments", defaultMessage: locale === "zh-CN" ? "环境" : "Environments" }), description: locale === "en-US" ? "Local environments guide MiniCode on how to set up worktrees for your projects." : "本地环境用于指导 MiniCode 如何为项目设置工作树。", keywords: "environment setup cleanup actions worktree", icon: <SettingsSourceIcon icon="advanced" /> },
     { id: "worktrees" as const, group: tr("编码"), label: formatMessage({ id: "settings.nav.worktrees.v2", defaultMessage: "Worktrees" }), description: formatMessage({ id: "settings.overview.worktrees" }), keywords: "worktree root upstream cleanup", icon: <SettingsSourceIcon icon="worktrees" /> },
-  ], [tr, locale, formatMessage, activeTab === "pets"]);
+  ], [tr, locale, formatMessage]);
   useLayoutEffect(() => {
     if (!settingsOpen || !integrationOpen) return;
     const tabs = integrationTabsRef.current;
@@ -952,7 +961,9 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
                           setActiveTab(tab.id);
                         }}
                       >
-                        <span className="settings-center-tab-icon" aria-hidden="true">{tab.icon}</span>
+                        <span className="settings-center-tab-icon" aria-hidden="true">
+                          {tab.id === "pets" && visibleSelection === tab.id ? <SourcePetIcon active size={16} /> : tab.icon}
+                        </span>
                         <span className="settings-center-tab-label">{tab.label}</span>
                       </button>
                     ))}

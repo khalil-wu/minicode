@@ -1,0 +1,14 @@
+Settings navigation / Mini & Pets icon, inspected 2026-12-14
+Read-only source /Applications/ChatGPT.app/Contents/Resources/webview.asar
+Installed app 26.1209.41427, webview/assets/async/
+
+610328.151e4d736b.js, E0CP.e6 and tt
+  Only the selected pets category substitutes er for the registered icon.
+  Search results always pass the navigation asset to the sidebar row.
+545487.b340e25ff0.js, pIWF.y
+  pets maps its compact navigation asset to D.O (D = iWKo).
+526982.0decf4662a.js, iWKo.O, pet-egg-light-16
+  UTF-8 bytes [146365,147978), SHA-256
+  d08b642a4fe9d4a03f9033f83a13d8f51357e124ebbe211af4daf8628181bad7
+  SettingsCenter.tsx retains the original 16px viewBox, three path data
+  strings and currentColor fills. The selected category reuses SourcePetIcon.

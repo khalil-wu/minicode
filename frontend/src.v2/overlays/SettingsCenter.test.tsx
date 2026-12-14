@@ -3438,6 +3438,30 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
   });
 
+  it("keeps the compact Mini & Pets icon in search even when the page is selected", () => {
+    render(<SettingsCenter />);
+    const nav = within(screen.getByRole("navigation", { name: "设置" }));
+    const title = "迷你界面和智能伙伴";
+    const entry = () => nav.getByRole("button", { name: title });
+    const icon = () => entry().querySelector("svg")!;
+    expect(icon().getAttribute("data-source-icon")).toBe("pet-egg-light-16");
+    expect(icon().getAttribute("viewBox")).toBe("0 0 16 16");
+    fireEvent.click(entry());
+    expect(icon().getAttribute("data-source-icon")).toBe("pet-active");
+
+    const search = nav.getByRole("searchbox", { name: "搜索设置" });
+    search.focus();
+    fireEvent.change(search, { target: { value: title } });
+    expect(entry().getAttribute("aria-current")).toBe("page");
+    expect(icon().getAttribute("data-source-icon")).toBe("pet-egg-light-16");
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    expect(search.getAttribute("aria-activedescendant")).toBe(entry().id);
+    expect(icon().getAttribute("data-source-icon")).toBe("pet-egg-light-16");
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(document.activeElement).toBe(search);
+    expect(icon().getAttribute("data-source-icon")).toBe("pet-active");
+  });
+
   it("uses the installed English navigation titles for configuration, code review, and environments", () => {
     render(<LanguageProvider locale="en-US"><SettingsCenter /></LanguageProvider>);
     const navigation = screen.getByRole("navigation", { name: "Settings" });
