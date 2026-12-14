@@ -38,7 +38,7 @@ async function waitForClose(closed, timeoutMs = 5000) {
   }
 }
 
-function createSmokePage(port) {
+function createSmokePage(port, closeBeforeQuit) {
   return `<!doctype html>
 <html>
   <head><meta charset="utf-8"><title>MiniCode Electron Smoke</title></head>
@@ -120,7 +120,8 @@ function createSmokePage(port) {
           body: JSON.stringify(payload),
         });
         setTimeout(() => {
-          runtime.desktop.menu.execute("quit");
+          if (${closeBeforeQuit}) runtime.desktop.windowControls.close("button");
+          else runtime.desktop.menu.execute("quit");
         }, 0);
       })();
     </script>
@@ -128,7 +129,14 @@ function createSmokePage(port) {
 </html>`;
 }
 
-test("Electron app boots real BrowserWindow with preload runtime and guarded IPC", { timeout: 30000 }, async () => {
+test("Electron app boots real BrowserWindow with preload runtime and guarded IPC", { timeout: 30000 },
+  t => runSmoke(t, false));
+if (process.platform === "darwin") {
+  test("macOS hides the last primary window until explicit Quit releases its resources", { timeout: 30000 },
+    t => runSmoke(t, true));
+}
+
+async function runSmoke(t, closeBeforeQuit) {
   const peer = await externalPeerEnvironment();
   let resolveDone;
   let rejectDone;
@@ -149,7 +157,7 @@ test("Electron app boots real BrowserWindow with preload runtime and guarded IPC
     }
     if (req.url === "/" || req.url === "/index.html") {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-      res.end(createSmokePage(server.address().port));
+      res.end(createSmokePage(server.address().port, closeBeforeQuit));
       return;
     }
     if (req.url === "/embedded") {
@@ -198,19 +206,28 @@ test("Electron app boots real BrowserWindow with preload runtime and guarded IPC
   });
 
   const port = await listen(server);
+  t.after(() => closeServer(server));
   const baseUrl = `http://127.0.0.1:${port}`;
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-electron-e2e-"));
   const entry = path.join(userDataDir, "owned-close-entry.cjs");
   fs.writeFileSync(entry, `const { app, BrowserWindow } = require('electron');
 const assert = require('node:assert/strict');
 app.once('browser-window-created', (_, window) => {
+  window.once('hide', () => process.stdout.write('[smoke] native window hidden\\n'));
   window.once('closed', () => process.stdout.write('[smoke] native window closed\\n'));
 });
-app.once('will-quit', () => process.stdout.write('[smoke] normal Quit completed\\n'));
-if (process.platform === 'darwin') {
+app.once('will-quit', () => {
+  assert.equal(BrowserWindow.getAllWindows().length, 0);
+  process.stdout.write('[smoke] normal Quit completed\\n');
+});
+app.once('before-quit', () => process.stdout.write('[smoke] before-quit observed\\n'));
+if (${closeBeforeQuit}) {
   require('node:readline').createInterface({ input: process.stdin }).once('line', command => {
     assert.equal(command, 'quit');
-    assert.equal(BrowserWindow.getAllWindows().length, 0);
+    // Match the DESK-004 lifecycle in external-backend-electron.test.js.
+    const windows = BrowserWindow.getAllWindows();
+    assert.equal(windows.length, 1);
+    assert.equal(windows[0].isVisible(), false);
     process.stdout.write('[smoke] requested Quit after close\\n');
     app.quit();
   });
@@ -247,10 +264,13 @@ require(${JSON.stringify(path.join(__dirname, "main.js"))});
 
   let stdout = "";
   let stderr = "";
+  let resolveNativeHide;
+  const nativeHidden = new Promise((resolve) => { resolveNativeHide = resolve; });
   let resolveNativeClose;
   const nativeClosed = new Promise((resolve) => { resolveNativeClose = resolve; });
   child.stdout.on("data", (chunk) => {
     stdout += chunk.toString();
+    if (stdout.includes("[smoke] native window hidden")) resolveNativeHide({ nativeHidden: true });
     if (stdout.includes("[smoke] native window closed")) resolveNativeClose({ nativeClosed: true });
   });
   child.stderr.on("data", (chunk) => {
@@ -285,18 +305,24 @@ require(${JSON.stringify(path.join(__dirname, "main.js"))});
     );
     assert.equal(payload.error, "");
     assert.equal(requests.length, 1);
-    const windowClose = await waitForClose(nativeClosed, 3000);
-    assert.equal(windowClose.timedOut, false, "The renderer did not close its actual native window");
-    if (process.platform === "darwin") {
+    if (closeBeforeQuit) {
+      const hide = await waitForClose(nativeHidden, 3000);
+      assert.equal(hide.timedOut, false, "Closing the last macOS window must hide it");
       assert.equal(child.exitCode, null, "Closing the last macOS window must leave the app running until Quit");
+      assert.doesNotMatch(stdout, /before-quit observed|native window closed/);
+      assert.deepEqual(releasedWindows, []);
       child.stdin.end("quit\n");
     }
+    const windowClose = await waitForClose(nativeClosed, 3000);
+    assert.equal(windowClose.timedOut, false, "Quit did not close the actual native window");
     const exit = await waitForClose(childClosed, 3000);
     assert.equal(exit.timedOut, false, "Electron did not complete its normal desktop shutdown");
     assert.equal(exit.code, 0);
     assert.equal(exit.signal, null);
     assert.match(stdout, /\[smoke\] normal Quit completed/);
-    if (process.platform === "darwin") assert.match(stdout, /\[smoke\] requested Quit after close/);
+    if (closeBeforeQuit) {
+      assert.match(stdout, /native window hidden.*requested Quit after close.*before-quit observed.*native window closed.*normal Quit completed/s);
+    }
     assert.deepEqual(releasedWindows, [{
       body: { action: "release_window", window_owner_id: payload.windowOwnerId, window_instance_id: payload.windowInstanceId },
       runtimeToken: "e2e-runtime-token-1234567890",
@@ -313,11 +339,10 @@ require(${JSON.stringify(path.join(__dirname, "main.js"))});
       child.kill("SIGKILL");
       exit = await waitForClose(childClosed, 3000);
     }
-    await closeServer(server);
     assert.equal(exit.timedOut, false, "Owned Electron process and its stdio are still open; preserving its profile");
     if (exit.code === 0 && exit.signal === null) {
       assert.equal(path.dirname(path.resolve(userDataDir)), path.resolve(os.tmpdir()));
       fs.rmSync(userDataDir, { recursive: true, force: true });
     }
   }
-});
+}
