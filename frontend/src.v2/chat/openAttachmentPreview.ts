@@ -24,7 +24,7 @@ import { desktop, embeddedBrowserFileUrl, embeddedBrowserGetSettings, isDesktop,
 import { browserOwnerId } from "../stores/browser-workbench";
 import { openLocalFileInBrowser } from "./openWebInBrowser";
 import {
-  isNativePreviewMediaType,
+  isNativePreviewMediaType as supportsNativePreview,
   isTextMediaType,
   kindForMediaType,
   mediaTypeForPath,
@@ -101,8 +101,6 @@ export interface RegisteredSkillPreviewTarget {
 
 const normalizedMediaType = (value?: string): string =>
   String(value || "").split(";", 1)[0].trim().toLowerCase();
-
-const supportsNativePreview = isNativePreviewMediaType;
 
 const attachmentNativeUrl = (
   artifactId: string,
