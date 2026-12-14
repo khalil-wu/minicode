@@ -41,7 +41,8 @@ const chrome = { height: 35, titleBackground: "#fafafa", panelBackground: "#fff"
 let stageWidth = 900;
 let shellActionListener: ((action: VSCodeWorkbenchShellAction) => void) | undefined;
 let chromeListener: ((update: { workspaceRoot: string; serverPid: number; presentationId: string; chrome: VSCodeWorkbenchChrome }) => void) | undefined;
-let zoomListener: ((state: { zoomFactor: number; isFullScreen: boolean }) => void) | undefined;
+const zoomListeners = new Set<(state: { zoomFactor: number; isFullScreen: boolean }) => void>();
+let frameZoom = 1;
 let setWindowWidth: (width: number) => void = () => {};
 
 const show = vi.fn(async ({ workspaceRoot: root }: { workspaceRoot: string }) => ({
@@ -68,7 +69,8 @@ beforeEach(async () => {
   stageWidth = 900;
   shellActionListener = undefined;
   chromeListener = undefined;
-  zoomListener = undefined;
+  zoomListeners.clear();
+  frameZoom = 1;
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { callback(0); return 1; });
   vi.stubGlobal("cancelAnimationFrame", () => {});
@@ -93,7 +95,7 @@ beforeEach(async () => {
   vi.spyOn(desktopRuntime, "desktop").mockReturnValue({
     platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
     vscodeWorkbench: {
-      show, hide, resize,
+      show, hide, resize, getParentZoomFactor: () => frameZoom,
       getState: async () => ({ status: "ready", visible: true, workspaceRoot, serverPid, presentationId, chrome }),
       onShellAction: (listener: typeof shellActionListener) => {
         shellActionListener = listener;
@@ -108,9 +110,9 @@ beforeEach(async () => {
     },
     windowControls: {
       getState: async () => ({ zoomFactor: 1, isFullScreen: false }),
-      onStateChanged: (listener: typeof zoomListener) => {
-        zoomListener = listener;
-        return () => { if (zoomListener === listener) zoomListener = undefined; };
+      onStateChanged: (listener: (state: { zoomFactor: number; isFullScreen: boolean }) => void) => {
+        zoomListeners.add(listener);
+        return () => zoomListeners.delete(listener);
       },
     },
   } as unknown as desktopRuntime.MiniCodeDesktop);
@@ -173,6 +175,42 @@ describe("CodeWorkspaceFrame source chat toggle across the retired viewport fixt
     expect(currentSash().width).toBe(170);
     act(() => currentSash().onResize(currentSash().width + 18));
     expect(chat.style.width).toBe("188px");
+    expect(show).toHaveBeenCalledOnce();
+    expect(hide).not.toHaveBeenCalled();
+    expect(useAppStore.getState().draft).toBe("retain this chat draft");
+  });
+
+  it.each(["resize first", "window state first"])("retains the same DIP split across a parent-only zoom (%s)", async order => {
+    stageWidth = 1440;
+    setWindowWidth(stageWidth);
+    render(<CodeWorkspaceFrame />);
+    await waitFor(() => expect(chromeListener).toBeTypeOf("function"));
+    const chat = document.getElementById("workbench-main-chat")!;
+    chat.style.minWidth = "170px";
+    vi.spyOn(chat.parentElement!, "clientWidth", "get").mockImplementation(() => Math.round(stageWidth));
+    const currentSash = () => sash.mock.calls.at(-1)![0];
+    const resized = () => act(() => { window.dispatchEvent(new Event("resize")); });
+    const notify = () => act(() => {
+      for (const listener of zoomListeners) listener({ zoomFactor: frameZoom, isFullScreen: false });
+    });
+    act(() => chromeListener?.({ workspaceRoot, serverPid, presentationId, chrome: { ...chrome, sourceMinimumWidth: 438 } }));
+    act(() => currentSash().onResize(600));
+    stageWidth = 954;
+    resized();
+    expect(currentSash().width).toBe(516);
+
+    // The child stays at 100%. Electron has already changed the CSS viewport
+    // when either the renderer resize or the main window message arrives.
+    frameZoom = 1.1;
+    stageWidth = 954 / frameZoom;
+    if (order === "resize first") { resized(); notify(); }
+    else { notify(); resized(); }
+    expect(Math.round(currentSash().width * frameZoom)).toBe(516);
+    expect(resize).toHaveBeenLastCalledWith(expect.objectContaining({ width: 438 }));
+    stageWidth = 1356 / frameZoom;
+    resized();
+    expect(currentSash().width).toBeCloseTo(516 / frameZoom);
+    expect(resize).toHaveBeenLastCalledWith(expect.objectContaining({ width: 840 }));
     expect(show).toHaveBeenCalledOnce();
     expect(hide).not.toHaveBeenCalled();
     expect(useAppStore.getState().draft).toBe("retain this chat draft");

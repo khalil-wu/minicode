@@ -18,6 +18,13 @@ import { layoutNativeSourceSplit } from "./sourceWorkbenchGeometry";
 
 const noPanelToggle = () => {};
 
+// The CSS viewport can resize before the window-state IPC arrives. Read the
+// parent frame in the same turn as layout, before retaining a narrower chat.
+function parentZoomFactor(fallback: number): number {
+  const zoom = desktop()?.vscodeWorkbench?.getParentZoomFactor?.();
+  return zoom !== undefined && Number.isFinite(zoom) && zoom > 0 ? zoom : fallback;
+}
+
 // Reuse BrowserPanel's renderer-overlay geometry and observer lifecycle. A
 // WebContentsView sits above HTML z-index, including DialogService's body root.
 const rendererOverlays = '[role="menu"], [role="listbox"], [role="dialog"], .toast-container, .mc-browser-diagnostic-page, .mc-browser-zoom-banner, .mc-browser-download-peek, .mc-browser-cua-pip-popover';
@@ -141,9 +148,12 @@ export function CodeWorkspaceFrame() {
   const split = useRef<HTMLDivElement>(null);
   const integrated = sourceChrome !== null;
   const sourceMinimumWidth = sourceChrome?.sourceMinimumWidth;
-  const layoutBounds = useCallback((zoomFactor: number) => split.current ? layoutNativeSourceSplit(split.current, zoomFactor,
-    { chatWidth, chatOpen, integrated, sourceMinimumWidth, onConstrainChat: setChatWidth }) : undefined,
-  [chatWidth, chatOpen, integrated, sourceMinimumWidth, sourceChrome?.height]);
+  const layoutBounds = useCallback((zoomFactor: number) => {
+    if (!split.current) return;
+    return layoutNativeSourceSplit(split.current, parentZoomFactor(zoomFactor), {
+      chatWidth, chatOpen, integrated, sourceMinimumWidth, onConstrainChat: setChatWidth,
+    });
+  }, [chatWidth, chatOpen, integrated, sourceMinimumWidth, sourceChrome?.height]);
   useLayoutEffect(() => { layoutBounds(parentWindow.zoomFactor); }, [layoutBounds, parentWindow.zoomFactor]);
   const occluded = useSourceWorkbenchOcclusion(split);
   const shellVisible = !headerMenuOpen && !overlayOpen && !spotlightOpen;
@@ -166,7 +176,7 @@ export function CodeWorkspaceFrame() {
     // Until the source chrome is available, keep the existing drag limits
     // from DEFAULT_EDITOR_MIN_DIMENSIONS and ActivitybarPart.ACTIVITYBAR_WIDTH.
     const available = split.current?.clientWidth ?? window.innerWidth;
-    const minimum = sourceMinimumWidth === undefined ? 220 + 48 : sourceMinimumWidth / parentWindow.zoomFactor;
+    const minimum = sourceMinimumWidth === undefined ? 220 + 48 : sourceMinimumWidth / parentZoomFactor(parentWindow.zoomFactor);
     setChatWidth(Math.max(170, Math.min(width, available - minimum)));
   };
   return <OrdinaryVisualizationProvider active={chatVisible}>
