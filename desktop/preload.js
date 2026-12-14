@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer, webUtils } = require("electron");
+const { contextBridge, ipcRenderer, webFrame, webUtils } = require("electron");
 
 function safeGetPathForFile(file) {
   if (!file || typeof webUtils?.getPathForFile !== "function") return "";
@@ -857,6 +857,7 @@ const runtimeConfig = {
       type: (endpoint, targetId, selector, text) => ipcRenderer.invoke("minicode:browser:type", endpoint, targetId, selector, text),
     },
     vscodeWorkbench: {
+      getParentZoomFactor: () => webFrame.getZoomFactor(),
       show: payload => ipcRenderer.invoke("minicode:vscodeWorkbench:show", payload),
       openFile: payload => ipcRenderer.invoke("minicode:vscodeWorkbench:openFile", payload),
       updateMigrationScope: payload => ipcRenderer.invoke("minicode:vscodeWorkbench:updateMigrationScope", payload),

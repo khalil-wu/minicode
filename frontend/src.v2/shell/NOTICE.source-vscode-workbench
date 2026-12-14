@@ -209,3 +209,17 @@ the sizing and interaction consumers. Offscreen browser evidence and focused
 chain checks are in output/ui-code-split-dip-07; actual source Sash pointer,
 Electron zoom/resize/capture interaction and paired original pixels remain
 OPEN. Earlier build28/r8 artifacts do not contain this later geometry patch.
+
+Parent zoom during Code split layout (VS Code MIT source at the same pinned
+fd90a6deb021003d28f232fd2199a70348aa3d28 revision):
+- src/vs/platform/window/electron-browser/window.ts, applyZoom, changes the
+  target webFrame and records its per-window zoom factor synchronously.
+- src/vs/base/browser/ui/splitview/splitview.ts, SplitView.layout, resizes
+  the existing view items and distributes space according to their priority.
+
+MiniCode's parent chat and native workbench can have different zoom factors.
+The Code preload adapter exposes Electron webFrame.getZoomFactor() as a number
+for the parent renderer. CodeWorkspaceFrame reads it at split measurement and
+Sash resize so a viewport change preceding the window state event cannot
+persist a width constrained with the previous zoom. The host still projects
+child constraints to DIP, and older preloads retain the window state fallback.

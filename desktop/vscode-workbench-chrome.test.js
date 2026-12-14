@@ -181,6 +181,7 @@ test("unchanged theme events leave next pending while real registered source act
 
 test("the actual isolated preload delivers source chrome state and removes only the owned subscription", () => {
   const ipc = new EventEmitter(), exposed = new Map();
+  let parentZoom = 1.1;
   ipc.sendSync = () => undefined;
   const root = { dataset: {} };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "preload.js"), "utf8"), {
@@ -188,10 +189,13 @@ test("the actual isolated preload delivers source chrome state and removes only 
     window: { addEventListener() {} }, document: { documentElement: root },
     require(name) {
       assert.equal(name, "electron");
-      return { ipcRenderer: ipc, contextBridge: { exposeInMainWorld: (name, value) => exposed.set(name, value) } };
+      return { ipcRenderer: ipc, webFrame: { getZoomFactor: () => parentZoom }, contextBridge: { exposeInMainWorld: (name, value) => exposed.set(name, value) } };
     },
   });
   const api = exposed.get("__MINICODE_RUNTIME__").desktop.vscodeWorkbench;
+  assert.equal(api.getParentZoomFactor(), 1.1);
+  parentZoom = 1.2;
+  assert.equal(api.getParentZoomFactor(), 1.2);
   const received = [], retained = [];
   const unsubscribe = api.onChromeChange(value => received.push(value));
   const other = api.onChromeChange(value => retained.push(value));

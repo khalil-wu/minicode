@@ -1562,6 +1562,7 @@ export interface MiniCodeDesktop {
   getRuntimeConfig?(): RuntimeConfigSnapshot | null;
   onRuntimeUpdated?(callback: (snapshot: RuntimeConfigSnapshot) => void): (() => void) | void;
   vscodeWorkbench?: {
+    getParentZoomFactor?(): number;
     show(payload: { workspaceRoot: string; bounds: VSCodeWorkbenchBounds; migration?: VSCodeDraftMigrationAdmission }): Promise<VSCodeWorkbenchState>;
     openFile(payload: VSCodeWorkbenchFileIntent): Promise<VSCodeWorkbenchState>;
     updateMigrationScope(payload: { workspaceRoot: string; migration: VSCodeDraftMigrationAdmission }): Promise<VSCodeWorkbenchState>;
