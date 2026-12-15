@@ -1285,6 +1285,9 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   }, []);
   useLayoutEffect(() => { syncBounds(); }, [browserVisible, syncBounds]);
   useEffect(() => { syncBounds(); }, [viewport, floatingComposerVisible, syncBounds]);
+  // The popovers observe this callback in an effect. A new callback on address
+  // blur would queue redundant layout IPC as the owner window is being destroyed.
+  const schedulePopoverBounds = useCallback(() => { window.requestAnimationFrame(syncBounds); }, [syncBounds]);
   const setDeviceResizeActive = useCallback((active: boolean) => { if (active) setDeviceDimensionsRevision(revision => revision + 1); deviceResizeActive.current = active; syncBounds(); }, [syncBounds]);
 
   const reconcileNativeTab = useCallback(async (tabId: string): Promise<boolean> => {
@@ -2549,7 +2552,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
             <span>{t("从侧边栏选择一个会话，或创建新会话后打开浏览器。")}</span>
           </div>
           <div className="mc-browser-empty-services">
-            <PreviewServerManager onOpenChange={() => window.requestAnimationFrame(syncBounds)} />
+            <PreviewServerManager onOpenChange={schedulePopoverBounds} />
           </div>
         </div>
       </div>
@@ -2817,13 +2820,13 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
             <span>{locale === "en-US" ? "Move to sidebar" : "移回侧栏"}</span>
           </button>
         )}
-        <BrowserDownloadsControl onPopoverChange={() => window.requestAnimationFrame(syncBounds)} />
-        <BrowserCuaPipControl conversationId={conversationId} onPopoverChange={() => window.requestAnimationFrame(syncBounds)} />
+        <BrowserDownloadsControl onPopoverChange={schedulePopoverBounds} />
+        <BrowserCuaPipControl conversationId={conversationId} onPopoverChange={schedulePopoverBounds} />
         <button ref={moreMenuButtonRef} type="button" aria-label={t("更多浏览器操作")} title={t("更多浏览器操作")} aria-haspopup="menu" aria-expanded={moreMenuPosition != null} onClick={(event) => {
           const bounds = event.currentTarget.getBoundingClientRect();
           setMoreMenuPosition(moreMenuPosition ? null : { x: bounds.right - 190, y: bounds.bottom + 4 });
         }}><MoreHorizontal size={16} /></button>
-        <PreviewServerManager commandAnchor={moreMenuButtonRef} onOpenChange={() => window.requestAnimationFrame(syncBounds)} />
+        <PreviewServerManager commandAnchor={moreMenuButtonRef} onOpenChange={schedulePopoverBounds} />
       </div>
 
       {sitePermissionPrompt && sitePermissionPrompt.tabId === activeTab.id && (

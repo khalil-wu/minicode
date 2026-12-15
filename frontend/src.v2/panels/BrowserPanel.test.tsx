@@ -1030,6 +1030,35 @@ describe("BrowserPanel", () => {
     menu.unmount();
   });
 
+  it("does not queue guest bounds on address blur but still hides the guest for downloads and panel teardown", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(700, 150, 300, 600));
+    runtimeMocks.list.mockResolvedValueOnce([page("layout", "Page", "https://example.com/", true)]);
+    const view = render(<BrowserPanel />);
+    const frame = () => act(async () => { await new Promise(requestAnimationFrame); });
+    const visible = expect.objectContaining({ id: "layout", width: 300, height: 600 });
+    const hidden = expect.objectContaining({ id: "layout", width: 0, height: 0 });
+    await waitFor(() => expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(visible));
+    const address = screen.getByRole("textbox", { name: "搜索或输入网址" });
+    act(() => address.focus());
+    await frame();
+    runtimeMocks.setBounds.mockClear();
+    fireEvent.focusOut(address, { relatedTarget: null });
+    await frame();
+    expect(runtimeMocks.setBounds).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "下载" }));
+    await frame();
+    expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(hidden);
+    fireEvent.click(screen.getByRole("button", { name: "关闭下载列表" }));
+    await frame();
+    expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(visible);
+    runtimeMocks.setBounds.mockClear();
+    view.unmount();
+    await frame();
+    expect(runtimeMocks.setBounds).toHaveBeenCalledTimes(1);
+    expect(runtimeMocks.setBounds).toHaveBeenCalledWith(hidden);
+  });
+
   it("measures an overlay again when its entrance animation ends and ignores other animations", async () => {
     let menuBounds = new DOMRect(10, 90, 240, 300);
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
