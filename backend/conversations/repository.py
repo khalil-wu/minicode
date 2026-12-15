@@ -2101,9 +2101,6 @@ class ConversationRepository:
     def _apply_workspace_binding(self, record: ConversationRecord, *, workspace_root: str = "", git_branch: str = "",
                                  worktree_path: str = "", git_isolated: bool | None = None,
                                  execution_cwd: str | None = None, update_sidebar: bool = True) -> None:
-        from backend.conversations.sidebar_order import conversation_project_key
-
-        previous_project = conversation_project_key(record)
         previous_directory = record.worktree_path or record.workspace_root
         if record.worktree_path and record.worktree_path != worktree_path:
             from backend.conversations.thread_resources import worktree_identity_keys
@@ -2128,8 +2125,8 @@ class ConversationRepository:
         if git_isolated is not None:
             record.git_isolated = bool(git_isolated)
         record.workspace_binding_revision += 1
-        if update_sidebar and conversation_project_key(record) != previous_project:
-            self._prepend_sidebar_occurrence(record, recent=False)
+        if update_sidebar and record.project_id is None and previous_directory != (worktree_path or workspace_root):
+            self._prepend_sidebar_occurrence(record, recent=False, previous_root=previous_directory)
 
     def bind_execution_cwd(self, conversation_id: str, actual_cwd: str) -> ConversationRecord | None:
         """Fix an old unbound thread to the directory of its next real operation."""
@@ -2557,8 +2554,9 @@ class ConversationRepository:
             if ordered != current:
                 self._write_sidebar_order({**state, "project_order": ordered})
 
-    def _prepend_sidebar_occurrence(self, record: ConversationRecord, *, recent: bool = True) -> None:
-        from backend.conversations.sidebar_order import conversation_project_key
+    def _prepend_sidebar_occurrence(self, record: ConversationRecord, *, recent: bool = True,
+                                    previous_root: str | None = None) -> None:
+        from backend.conversations.sidebar_order import project_membership
 
         if record.conversation_type != "main":
             return
@@ -2570,7 +2568,11 @@ class ConversationRepository:
             state = self._read_sidebar_order()
             if state["sort_mode"] != "manual":
                 return
-            key = conversation_project_key(record)
+            membership = project_membership()
+            key = membership(record.project_id, record.worktree_path or record.workspace_root)
+            # Changing folders within one named project keeps the same slot.
+            if previous_root is not None and membership(None, previous_root) == key:
+                return
             if key:
                 identifiers = state["project_thread_orders"].get(key, [])
                 state = {**state, "project_thread_orders": {**state["project_thread_orders"],

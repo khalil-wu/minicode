@@ -16,6 +16,7 @@ from backend.conversations.models import ConversationSummary
 
 SORT_COLUMNS = {"created_at": "created_at", "updated_at": "updated_at", "recency_at": "recency_at",
     "section_position": "section_position", "sidebar_position": "sidebar_position"}
+_UNRANKED = 2**63 - 1
 logger = logging.getLogger(__name__)
 ATTACHED_PARENT = "coalesce(json_extract(payload, '$.attached_to_thread_id'),'')"
 NOT_EPHEMERAL = "coalesce(json_extract(payload, '$.ephemeral'), 0)=0"
@@ -450,9 +451,14 @@ class ConversationDirectory:
         try:
             values = json.loads(base64.b64decode(cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True))
             version, stored_instance, stored_key, stored_direction, value, identifier, backwards = values
+            # Only the manual sidebar has both saved slots and an unranked tail.
+            if sort_key == "sidebar_position":
+                valid_value = isinstance(value, str) or (type(value) is int and 0 <= value < _UNRANKED)
+            else:
+                valid_value = isinstance(value, int if sort_key.endswith("_position") else str)
             if (version != 1 or stored_instance != instance or stored_key != sort_key or stored_direction != direction
                     or not isinstance(identifier, str) or not isinstance(backwards, bool)
-                    or (not isinstance(value, int) if sort_key.endswith("_position") else not isinstance(value, str))):
+                    or not valid_value):
                 raise ValueError("cursor does not match this directory or ordering")
             return value, identifier, backwards
         except (ValueError, TypeError, UnicodeDecodeError) as error:
@@ -564,24 +570,50 @@ class ConversationDirectory:
                 params.append(query["section_id"])
             cursor = query.get("cursor")
             backwards = False
+            ascending = direction == "asc"
             if cursor:
                 value, identifier, backwards = self._read_cursor(cursor, state["instance_id"], sort_key, direction)
-                ascending = (direction == "asc") != backwards
-                clauses.append(f"({column},id) {'>' if ascending else '<'} (?,?)")
-                params.extend((value, identifier))
-            order = "ASC" if (direction == "asc") != backwards else "DESC"
-            rows = connection.execute("SELECT * FROM (SELECT threads.*,coalesce(positions.position,9223372036854775807) AS section_position,positions.section_id, "
-                "coalesce(sidebar_positions.position,9223372036854775807) AS sidebar_position, "
+                ascending = ascending != backwards
+                comparison = ">" if ascending else "<"
+                if sort_key == "sidebar_position" and isinstance(value, str):
+                    # Walking backwards past the tail also includes the saved slots.
+                    if ascending:
+                        clauses.append("sidebar_position=? AND (updated_at,id)<(?,?)")
+                    else:
+                        clauses.append("(sidebar_position<? OR (updated_at,id)>(?,?))")
+                    params.extend((_UNRANKED, value, identifier))
+                elif sort_key == "sidebar_position":
+                    # Saved positions are unique and independent of later activity.
+                    clauses.append(f"sidebar_position {comparison} ?")
+                    params.append(value)
+                else:
+                    clauses.append(f"({column},id) {comparison} (?,?)")
+                    params.extend((value, identifier))
+            order = "ASC" if ascending else "DESC"
+            ordering = f"{column} {order},id {order}"
+            if sort_key == "sidebar_position":
+                # Native 311292 seeds at most five chats per project. 785732.es
+                # retains the remaining input order, here thread_orders' base order.
+                tail = "DESC" if ascending else "ASC"
+                ordering = f"sidebar_position {order},updated_at {tail},id {tail}"
+            rows = connection.execute(f"SELECT * FROM (SELECT threads.*,coalesce(positions.position,{_UNRANKED}) AS section_position,positions.section_id, "
+                f"coalesce(sidebar_positions.position,{_UNRANKED}) AS sidebar_position, "
                 "coalesce(nullif(json_extract(threads.payload, '$.first_user_text'),''), thread_search_meta.first_user_text, '') AS first_user_text "
                 "FROM threads LEFT JOIN positions ON positions.thread_id=threads.id "
                 "LEFT JOIN sidebar_positions ON sidebar_positions.thread_id=threads.id "
                 "LEFT JOIN thread_search_meta ON thread_search_meta.thread_id=threads.id) WHERE " + " AND ".join(clauses).replace("positions.section_id", "section_id")
-                + f" ORDER BY {column} {order},id {order} LIMIT ?", [*params, limit + 1]).fetchall()
+                + f" ORDER BY {ordering} LIMIT ?", [*params, limit + 1]).fetchall()
             has_more = len(rows) > limit
             rows = rows[:limit]
             if backwards:
                 rows.reverse()
-            cursor_for = lambda row, back: self._cursor(state["instance_id"], sort_key, direction, row[column], row["id"], backwards=back)
+
+            def cursor_for(row, back):
+                value = row[column]
+                if sort_key == "sidebar_position" and value == _UNRANKED:
+                    value = row["updated_at"]
+                return self._cursor(state["instance_id"], sort_key, direction, value, row["id"], backwards=back)
+
             return {"data": [_decode_summary(row["payload"], first_user_text=str(row["first_user_text"] or "")) for row in rows],
                 "next_cursor": cursor_for(rows[-1], False) if rows and (has_more if not backwards else True) else None,
                 "backwards_cursor": cursor_for(rows[0], True) if rows else None,
