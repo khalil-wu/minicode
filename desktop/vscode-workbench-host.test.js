@@ -722,6 +722,9 @@ async function setup(t, options = {}) {
       this.visible = false;
       this.webContents = new EventEmitter();
       const contents = this.webContents;
+      this.zoomChanges = [];
+      contents.getZoomFactor = () => this.zoomChanges.at(-1) ?? config.webPreferences.zoomFactor ?? 1;
+      contents.setZoomFactor = factor => this.zoomChanges.push(factor);
       contents.session = { protocol: { handle() {}, unhandle() {} }, webRequest: { onBeforeRequest() {} } };
       this.webContents.destroyed = false;
       this.webContents.isDestroyed = () => contents.destroyed;
@@ -796,6 +799,64 @@ async function setup(t, options = {}) {
   };
   return { root, runtime, stateRoot, workspaceA, workspaceB, host, owner, views, processes, logs, show, newHost, newOwner, recordFor };
 }
+
+test("Code inherits the window zoom at creation and resynchronizes only the current view on resize and reuse", async t => {
+  let factor = 1.2;
+  const f = await setup(t, { afterLoad() { factor = 1.1; } });
+  f.owner.webContents.getZoomFactor = () => factor;
+  const first = await f.show();
+  const [view] = f.views;
+  assert.equal(view.config.webPreferences.zoomFactor, 1.2);
+  assert.deepEqual(view.zoomChanges, [1.1], "the window changed while the source was loading");
+  factor = 0.9;
+  f.host.resize(f.owner, { ...bounds, presentation: { id: "expired", epoch: 1 } });
+  assert.deepEqual(view.zoomChanges, [1.1]);
+  f.host.resize(f.owner, { ...bounds, presentation: { id: first.presentationId, epoch: 2 } });
+  f.host.resize(f.owner, bounds);
+  assert.deepEqual(view.zoomChanges, [1.1, 0.9]);
+  assert.deepEqual(view.bounds, bounds, "DIP bounds are already scaled by the parent");
+  await f.show(f.workspaceB);
+  factor = 1.2;
+  f.host.resize(f.owner, bounds);
+  assert.equal(f.views[1].webContents.getZoomFactor(), 1.2);
+  f.host.hide(f.owner);
+  factor = 1;
+  f.host.resize(f.owner, bounds);
+  assert.deepEqual(view.zoomChanges, [1.1, 0.9]);
+  assert.equal((await f.show()).serverPid, first.serverPid);
+  assert.deepEqual(view.zoomChanges, [1.1, 0.9, 1]);
+  assert.equal(f.views[1].webContents.getZoomFactor(), 1.2);
+});
+
+test("window zoom republishes unchanged source metrics once, regardless of shell and resize order", { skip: process.platform !== "darwin" }, async t => {
+  const chrome = { height: 35, sourceMinimumWidth: 438, sourceRevision: 1 };
+  const state = { chatOpen: true, labels: { mode: "Switch mode", chat: "Chat" } };
+  let factor = 1, presentation, titleHeight;
+  const f = await setup(t, {
+    host: { setTitlebarHeight(_win, height) { titleHeight = height; } },
+    chromeInstall: () => chrome,
+    chromeUpdate(_view, script) { return runInNewContext(script, { window: { __minicodeSourceChrome: { update(value) { presentation = value; return chrome; } } } }); },
+  });
+  f.runtime.chromeReady = true;
+  f.owner.webContents.getZoomFactor = () => factor;
+  const { serverPid, presentationId } = await f.show();
+  for (const next of [1.1, 1.2, 1]) {
+    factor = next;
+    const resizeFirst = next === 1.2;
+    if (resizeFirst) f.host.resize(f.owner, bounds);
+    else await f.host.setShellState(f.owner, state);
+    assert.equal(f.views[0].webContents.getZoomFactor(), next);
+    assert.equal(titleHeight, chrome.height * next);
+    if (resizeFirst) await f.host.setShellState(f.owner, state);
+    else f.host.resize(f.owner, bounds);
+    assert.equal(presentation.nativeInset, 82 / next);
+    assert.deepEqual(f.owner.sent.splice(0), [{ channel: "minicode:vscodeWorkbench:chromeChanged", payload: {
+      workspaceRoot: f.workspaceA, serverPid, presentationId,
+      chrome: { ...chrome, height: chrome.height * next, sourceMinimumWidth: chrome.sourceMinimumWidth * next },
+    } }]);
+  }
+  assert.deepEqual(f.views[0].zoomChanges, [1.1, 1.2, 1]);
+});
 
 test("source chrome retains startup presentation and drops actions from a hidden previous intent", { skip: process.platform !== "darwin" }, async t => {
   const chrome = { height: 35, titleBackground: "#f8f8fc", panelBackground: "#fff", foreground: "#222", border: "#ddd" };
