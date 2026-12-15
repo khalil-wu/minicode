@@ -806,9 +806,10 @@ it("FE-FILE-VIEWER-WRAP-PREFERENCE-SCOPE: shares and persists word wrap across f
 });
 
 it.each([
-  { label: "文件查看选项", initialLeft: 1144, widenedLeft: 1544 },
-  { label: "打开选项菜单", initialLeft: 1176, widenedLeft: 1576 },
-])("FE-FILE-VIEWER-MENU-ANCHOR-TOGGLE: anchors $label on resize, toggles closed on second pointer sequence, and returns focus", async ({ label, initialLeft, widenedLeft }) => {
+  { label: "文件查看选项", initialLeft: 1144, widenedLeft: 1544, width: 220,
+    minWidth: "min(var(--app-menu-min-width, 220px), calc(100vw - 16px))", padding: "var(--app-menu-gutter, 6px)" },
+  { label: "打开选项菜单", initialLeft: 1176, widenedLeft: 1576, width: 180, minWidth: "", padding: "4px" },
+])("FE-FILE-VIEWER-MENU-ANCHOR-TOGGLE: anchors $label on resize, toggles closed on second pointer sequence, and returns focus", async ({ label, initialLeft, widenedLeft, width, minWidth, padding }) => {
   const resizeTriggers = new Set<() => void>();
   class TrackingResizeObserver {
     private readonly callback: ResizeObserverCallback;
@@ -835,7 +836,7 @@ it.each([
   const originalInnerWidth = window.innerWidth;
   Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
   const offsetWidthSpy = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.getAttribute("role") === "menu" ? 180 : 0;
+    return this.getAttribute("role") === "menu" ? width : 0;
   });
   const offsetHeightSpy = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
     return this.getAttribute("role") === "menu" ? 140 : 0;
@@ -868,7 +869,9 @@ it.each([
     pointerClick(trigger);
     const menu = screen.getByRole("menu", { name: label });
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
-    expect(parseFloat(menu.style.left)).toBe(initialLeft + 28 - 180);
+    expect(menu.style.minWidth).toBe(minWidth);
+    expect(menu.style.padding).toBe(padding);
+    expect(parseFloat(menu.style.left)).toBe(initialLeft + 28 - width);
 
     // Let ContextMenu's micro-delayed window mousedown listener attach.
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
@@ -880,7 +883,7 @@ it.each([
       window.dispatchEvent(new Event("resize"));
       for (const triggerResize of resizeTriggers) triggerResize();
     });
-    expect(parseFloat(screen.getByRole("menu", { name: label }).style.left)).toBe(widenedLeft + 28 - 180);
+    expect(parseFloat(screen.getByRole("menu", { name: label }).style.left)).toBe(widenedLeft + 28 - width);
 
     // Real pointerdown -> mouseDown -> pointerUp -> mouseUp -> click on same button must toggle closed cleanly.
     pointerClick(trigger);

@@ -77,6 +77,12 @@ const LazyHexBinaryViewer = lazy(() =>
 const RICH_PREVIEW_STORAGE_KEY = "fileViewerRichPreview.1";
 const RICH_PREVIEW_EVENT = "minicode:file-viewer-rich-preview-change";
 
+// Codex 41015 Vo8S.A uses Lhpx.menu with the Electron menu gutter.
+const viewerMenuStyle = {
+  minWidth: "min(var(--app-menu-min-width, 220px), calc(100vw - 16px))",
+  padding: "var(--app-menu-gutter, 6px)",
+};
+
 function readStoredRichPreviewPreference(): boolean | null {
   try {
     const raw = localStorage.getItem(RICH_PREVIEW_STORAGE_KEY);
@@ -1346,6 +1352,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
         returnFocusTo={menu.anchor}
         side="bottom"
         align="end"
+        style={menu.kind === "viewer" ? viewerMenuStyle : undefined}
         onClose={() => setMenu(null)}
         ariaLabel={t(menu.kind === "open" ? "打开选项菜单" : "文件查看选项")}
         items={menu.kind === "open" ? openItems : viewerItems}
