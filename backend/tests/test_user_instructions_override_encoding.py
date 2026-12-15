@@ -9,24 +9,31 @@ from backend.api.models import PersonalizationUpdateRequest
 
 
 @pytest.mark.parametrize(
-    ("raw", "effective"),
+    ("raw", "desktop_warning", "cli_override"),
     [
-        pytest.param(b"", None, id="empty"),
-        pytest.param(" \n\t\u3000".encode(), None, id="whitespace"),
-        pytest.param(b"\xef\xbb\xbf", "\ufeff", id="bom-only"),
-        pytest.param(b"\xef\xbb\xbf \r\n", "\ufeff", id="bom-and-whitespace"),
-        pytest.param(b"\xef\xbb\xbfRules\r\n", "\ufeffRules", id="bom-and-text"),
-        pytest.param(b"\xff", "\ufffd", id="invalid-byte"),
-        pytest.param(b"\xe2\x82", "\ufffd", id="truncated-utf8"),
-        pytest.param(b" A\xffB\r\nC ", "A\ufffdB\r\nC", id="invalid-with-text"),
-        pytest.param(" 指令 \n".encode(), "指令", id="unicode-text"),
+        pytest.param(b"", False, None, id="empty"),
+        pytest.param(" \n\t\u3000".encode(), False, None, id="whitespace"),
+        pytest.param(b"\xef\xbb\xbf", False, "\ufeff", id="bom-only"),
+        pytest.param(b"\xef\xbb\xbf \r\n", False, "\ufeff", id="bom-and-whitespace"),
+        pytest.param(b"\xef\xbb\xbfRules\r\n", True, "\ufeffRules", id="bom-and-text"),
+        pytest.param(" \ufeff \n".encode(), False, "\ufeff", id="embedded-bom"),
+        pytest.param("\ufeff\ufeff".encode(), False, "\ufeff\ufeff", id="double-bom"),
+        pytest.param("\u0085".encode(), True, None, id="next-line"),
+        pytest.param("\ufeff\u0085".encode(), True, "\ufeff", id="bom-next-line"),
+        pytest.param(b"\xff", True, "\ufffd", id="invalid-byte"),
+        pytest.param(b"\xe2\x82", True, "\ufffd", id="truncated-utf8"),
+        pytest.param(b"\xef\xbb", True, "\ufffd", id="truncated-bom"),
+        pytest.param(b"\xef\xbb\xbf\xff", True, "\ufeff\ufffd", id="invalid-after-bom"),
+        pytest.param(b" A\xffB\r\nC ", True, "A\ufffdB\r\nC", id="invalid-with-text"),
+        pytest.param(" 指令 \n".encode(), True, "指令", id="unicode-text"),
     ],
 )
-def test_override_warning_matches_selected_home_instructions(
+def test_desktop_override_warning_and_cli_home_instructions(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     raw: bytes,
-    effective: str | None,
+    desktop_warning: bool,
+    cli_override: str | None,
 ) -> None:
     canonical = tmp_path / "AGENTS.md"
     override = tmp_path / "AGENTS.override.md"
@@ -41,9 +48,12 @@ def test_override_warning_matches_selected_home_instructions(
         bundle = instruction_discovery.load_project_guideline_bundle(None)
         assert bundle.warnings == ()
         assert [(block.path, block.content) for block in bundle.blocks] == [
-            (canonical, editable) if effective is None else (override, effective)
+            (canonical, editable) if cli_override is None else (override, cli_override)
         ]
-        assert payload["hasOverride"] is (bundle.blocks[0].path == override)
+        assert bundle.rendered_markdown == (
+            editable if cli_override is None else cli_override
+        )
+        assert payload["hasOverride"] is desktop_warning
         assert payload["has_override"] is payload["hasOverride"]
         assert payload["instructions"] == editable
         assert canonical.read_bytes() == editable.encode()
