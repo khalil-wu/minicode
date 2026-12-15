@@ -231,36 +231,49 @@ async def test_user_instructions_refresh_within_same_turn_on_update_clear_and_re
 
     routes_llm.update_personalization_settings_api(PersonalizationUpdateRequest(instructions="R8_PERSONAL_OLD"), Response())
     state = AgentState(user_message="Inspect task", workspace_root=workspace)
-    step1 = await builder.build("Inspect task", state)
-    assert len(project_calls) == 1
-    fragments1 = [m for m in step1 if m.role == "user" and "# AGENTS.md instructions" in str(m.content)]
-    assert len(fragments1) == 1
-    assert "R8_PERSONAL_OLD" in fragments1[0].content
-    assert "PROJECT_STATIC_GUIDANCE" in fragments1[0].content
+    # Codex 37103d7, core/src/context/world_state/agents_md.rs::render_diff and
+    # session/mod.rs::record_context_updates_and_set_reference_context_item:
+    # the initial prefix is frozen. Clearing only the user part still replaces
+    # the combined instructions because the project guidance remains active.
+    original = "R8_PERSONAL_OLD\n\n--- project-doc ---\n\nPROJECT_STATIC_GUIDANCE"
+    updated = "R8_PERSONAL_NEW\n\n--- project-doc ---\n\nPROJECT_STATIC_GUIDANCE"
+    project = "PROJECT_STATIC_GUIDANCE"
+    last_good = "R8_LAST_GOOD\n\n--- project-doc ---\n\nPROJECT_STATIC_GUIDANCE"
 
+    def check_instructions(messages, *versions):
+        fragments = [m for m in messages if m.role == "user" and "# AGENTS.md instructions" in str(m.content)]
+        assert len(fragments) == len(versions)
+        for i, (fragment, text) in enumerate(zip(fragments, versions, strict=True)):
+            notice = "These AGENTS.md instructions replace all previously provided AGENTS.md instructions.\n\n" if i else ""
+            assert fragment.content_kind == "agents_md.instructions"
+            assert fragment.content == f"# AGENTS.md instructions for {workspace}\n\n<INSTRUCTIONS>\n{notice}{text}\n</INSTRUCTIONS>"
+        saved = builder.export_snapshot()
+        assert saved["world_state"]["agents_md"] == {"directory": str(workspace), "text": versions[-1]}
+        assert saved["prefix_agents_md"] == {"directory": str(workspace), "text": original}
+        assert project_calls == [snapshot], "Same-turn snapshot must keep project docs cached"
+
+    step1 = await builder.build("Inspect task", state)
+    check_instructions(step1, original)
     builder._history_store.append(LLMMessage(role="assistant", content="Calling tool"))
     builder._history_store.append(LLMMessage(role="user", content="Tool output"))
 
     routes_llm.update_personalization_settings_api(PersonalizationUpdateRequest(instructions="R8_PERSONAL_NEW"), Response())
     step2 = await builder.build(state)
-    assert len(project_calls) == 1, "Same-turn snapshot must keep project docs cached"
-    fragments2 = [m for m in step2 if m.role == "user" and "# AGENTS.md instructions" in str(m.content)]
-    assert len(fragments2) == 1
-    assert "R8_PERSONAL_NEW" in fragments2[0].content
-    assert "R8_PERSONAL_OLD" not in fragments2[0].content
-    assert "PROJECT_STATIC_GUIDANCE" in fragments2[0].content
-    assert any(m.role == "user" and "Inspect task" in m.content for m in step2)
+    check_instructions(step2, original, updated)
+    assert step2[:len(step1)] == step1
+    assert [(m.role, m.content) for m in step2[len(step1):-1]] == [("assistant", "Calling tool"), ("user", "Tool output")]
+    assert step2[-1].content_kind == "agents_md.instructions"
+    assert sum(m.role == "user" and "Inspect task" in m.content for m in step2) == 1
 
     routes_llm.update_personalization_settings_api(PersonalizationUpdateRequest(instructions=""), Response())
     step3 = await builder.build(state)
-    fragments3 = [m for m in step3 if m.role == "user" and "# AGENTS.md instructions" in str(m.content)]
-    assert len(fragments3) == 1
-    assert "R8_PERSONAL_NEW" not in fragments3[0].content
-    assert "PROJECT_STATIC_GUIDANCE" in fragments3[0].content
+    check_instructions(step3, original, updated, project)
+    assert step3[:-1] == step2
 
     routes_llm.update_personalization_settings_api(PersonalizationUpdateRequest(instructions="R8_LAST_GOOD"), Response())
     step4 = await builder.build(state)
-    assert "R8_LAST_GOOD" in "\n".join(m.content for m in step4 if m.role == "user")
+    check_instructions(step4, original, updated, project, last_good)
+    assert step4[:-1] == step3
 
     # The native global provider retains its last successful value after a read error.
     try:
@@ -268,8 +281,8 @@ async def test_user_instructions_refresh_within_same_turn_on_update_clear_and_re
         instruction_discovery.clear_guideline_cache()
         with caplog.at_level(logging.WARNING):
             step4_unreadable = await builder.build(state)
-        fragments4u = [m for m in step4_unreadable if m.role == "user" and "# AGENTS.md instructions" in str(m.content)]
-        assert len(fragments4u) == 1 and "R8_LAST_GOOD" in fragments4u[0].content
+        check_instructions(step4_unreadable, original, updated, project, last_good)
+        assert step4_unreadable == step4
         assert any("Failed to read global AGENTS.md instructions" in record.message for record in caplog.records)
     finally:
         user_file.chmod(0o600)
@@ -277,7 +290,6 @@ async def test_user_instructions_refresh_within_same_turn_on_update_clear_and_re
     monkeypatch.setattr(instruction_discovery, "load_project_guidelines", lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("injected read failure")))
     with caplog.at_level(logging.WARNING):
         step5 = await builder.build(state)
-    fragments5 = [m for m in step5 if m.role == "user" and "# AGENTS.md instructions" in str(m.content)]
-    assert len(fragments5) == 1
-    assert "R8_LAST_GOOD" in fragments5[0].content
+    check_instructions(step5, original, updated, project, last_good)
+    assert step5 == step4
     assert any("Failed to load host user/managed instructions" in record.message for record in caplog.records)
