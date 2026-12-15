@@ -12,7 +12,11 @@ vi.hoisted(() => Object.defineProperty(globalThis, "matchMedia", { configurable:
 }));
 vi.mock("../protocol/ws-outbox", async load => ({ ...await load<typeof import("../protocol/ws-outbox")>(), sendClientCommandAwaitResult: mocks.send }));
 vi.mock("../protocol/api", async load => ({ ...await load<typeof import("../protocol/api")>(), apiBase: () => "http://project-owner", fetchWithTimeout: mocks.fetch, authHeaders: () => ({}) }));
-vi.mock("../desktop/runtime", () => ({ isDesktop: () => mocks.native, desktop: () => mocks.native ? { openPreferredPath: mocks.open } : null }));
+vi.mock("../desktop/runtime", () => ({
+  isDesktop: () => mocks.native,
+  desktop: () => mocks.native ? { openPreferredPath: mocks.open } : null,
+  runtime: () => undefined,
+}));
 vi.mock("../overlays/DialogService", () => ({ showConfirm: mocks.confirm, showPrompt: vi.fn() }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: mocks.toast }));
 
@@ -47,6 +51,12 @@ it.each(["全部标记为已读", "归档聊天"])("%s uses its caller's project
   await waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(2));
   expect(mocks.send.mock.calls.map(([command]) => command.conversation_id)).toEqual(["owned", "legacy"]);
   expect(mocks.send.mock.calls.every(([command]) => command.type === (label === "归档聊天" ? "conversation.archive" : "conversation.read_state.set"))).toBe(true);
+  if (label === "全部标记为已读") {
+    expect(mocks.send.mock.calls.map(([command]) => command)).toMatchObject([
+      { has_unread_turn: false, expected_revision: "initial:owned" },
+      { has_unread_turn: false, expected_revision: "initial:legacy" },
+    ]);
+  }
   expect(useAppStore.getState().conversations.find(chat => chat.id === "owned")!.hasUnreadTurn).toBe(true);
   expect(useAppStore.getState()).toMatchObject({ conversationId: "reader", workingDirectory: "C:/B", draft: "Keep this reader draft" });
 });
