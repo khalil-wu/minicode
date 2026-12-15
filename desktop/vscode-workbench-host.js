@@ -438,6 +438,31 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       ...(Number.isFinite(sourceMinimumWidth) && sourceMinimumWidth > 0 ? { sourceMinimumWidth: sourceMinimumWidth * zoom } : {}) };
   }
 
+  function publishChrome(owner, record) {
+    owner.win.webContents.send("minicode:vscodeWorkbench:chromeChanged", {
+      workspaceRoot: record.workspaceRoot, serverPid: record.child.pid, presentationId: record.presentationId,
+      chrome: physicalChrome(record),
+    });
+  }
+
+  function windowZoom(win) {
+    if (win.isDestroyed?.() || win.webContents?.isDestroyed?.()) return;
+    const zoom = win.webContents?.getZoomFactor?.();
+    if (Number.isFinite(zoom) && zoom > 0) return zoom;
+  }
+
+  // VS Code platform/window/electron-browser/window.ts (MIT): applyZoom sets
+  // the frame and the window's factor together. The two halves of this window
+  // have separate WebContents. Either shell state or resize can arrive first.
+  function syncWindowZoom(owner, record) {
+    const zoom = windowZoom(owner.win);
+    if (zoom === undefined || !ownsChrome(owner, record, record.contents, owner.intent)
+      || record.contents.getZoomFactor() === zoom) return;
+    record.contents.setZoomFactor(zoom);
+    // CSS metrics can be unchanged, so the source may emit no new revision.
+    if (record.chrome) publishChrome(owner, record);
+  }
+
   function shellPresentation(owner, record) {
     const zoom = record.contents.getZoomFactor?.() || 1;
     return { chatOpen: owner.shellState?.chatOpen ?? true,
@@ -486,10 +511,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
         // hide() retires that intent; old results must not recolor its successor.
         if (record.child?.pid === serverPid && result.epoch === intent?.chromeEpoch
           && acceptChrome(owner, record, contents, intent, result.chrome)) {
-          owner.win.webContents.send("minicode:vscodeWorkbench:chromeChanged", {
-            workspaceRoot: record.workspaceRoot, serverPid, presentationId: intent.chromeEpoch,
-            chrome: physicalChrome(record),
-          });
+          publishChrome(owner, record);
         }
         for (const action of shellActions(owner, record, contents, result)) {
           owner.win.webContents.send("minicode:vscodeWorkbench:shellAction", action);
@@ -527,6 +549,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     const intent = owner.intent, record = intent?.record;
     if (record?.chrome && record.status === "ready" && !record.contents.isDestroyed()) {
       const contents = record.contents;
+      syncWindowZoom(owner, record);
       const value = await executeOriginalContents(contents,
         `window.__minicodeSourceChrome?.update(${JSON.stringify(shellPresentation(owner, record))})`);
       acceptChrome(owner, record, contents, intent, value);
@@ -592,6 +615,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
   }
 
   function present(owner, record, bounds, restoreFocus = false) {
+    syncWindowZoom(owner, record);
     for (const other of owner.records.values()) {
       if (other !== record && other.view && !other.contents.isDestroyed()) other.view.setVisible(false);
       if (other !== record) other.visible = false;
@@ -773,6 +797,8 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       if (signal.aborted) throw abortError();
       record.view = new WebContentsView({ webPreferences: {
         nodeIntegration: false, contextIsolation: true, sandbox: true,
+        // VS Code platform/windows/electron-main/windows.ts seeds zoom before navigation.
+        zoomFactor: windowZoom(owner.win) ?? 1,
         backgroundThrottling: false,
         // Different loopback ports share cookies, so each workspace needs its
         // own native browser session as well as its own source server profile.
