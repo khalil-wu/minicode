@@ -19,6 +19,16 @@ from backend.api.models import PersonalizationUpdateRequest
         pytest.param(" \ufeff \n".encode(), False, "\ufeff", id="embedded-bom"),
         pytest.param("\ufeff\ufeff".encode(), False, "\ufeff\ufeff", id="double-bom"),
         pytest.param("\u0085".encode(), True, None, id="next-line"),
+        pytest.param("\u0085text\u0085".encode(), True, "text", id="next-line-edges"),
+        pytest.param(b"\x1c", True, "\x1c", id="file-separator"),
+        pytest.param(b"\x1d", True, "\x1d", id="group-separator"),
+        pytest.param(b"\x1e", True, "\x1e", id="record-separator"),
+        pytest.param(b"\x1f", True, "\x1f", id="unit-separator"),
+        pytest.param(b" \x1cText\x1f\n", True, "\x1cText\x1f", id="separator-edges"),
+        pytest.param("\u200b".encode(), True, "\u200b", id="zero-width-space"),
+        pytest.param(
+            "\u00a0\u2007\u2028\u2029\u202f".encode(), False, None, id="unicode-spaces"
+        ),
         pytest.param("\ufeff\u0085".encode(), True, "\ufeff", id="bom-next-line"),
         pytest.param(b"\xff", True, "\ufffd", id="invalid-byte"),
         pytest.param(b"\xe2\x82", True, "\ufffd", id="truncated-utf8"),
