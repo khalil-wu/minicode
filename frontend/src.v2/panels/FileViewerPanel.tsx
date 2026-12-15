@@ -275,7 +275,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     setFind(true);
     setFindFocusNonce(value => value + 1);
   };
-  const [menu, setMenu] = useState<{ kind: "viewer" | "open"; anchor: HTMLButtonElement } | null>(null);
+  const [menu, setMenu] = useState<{ kind: "viewer" | "open"; anchor: HTMLButtonElement; focusFirst: boolean } | null>(null);
   const [lineContextMenu, setLineContextMenu] = useState<{
     x: number;
     y: number;
@@ -885,12 +885,13 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     ...(media === "text/markdown" && !isHtmlFile ? [{ label: t(renderRich ? "禁用富文本视图" : "启用富文本视图"), icon: renderRich ? <DisableRichView size={16} /> : <EnableRichView size={16} />, onClick: () => setRenderRich(!renderRich) }] : []),
     ...(!previewingHtml && !nativeMedia && preview?.kind !== "binary" ? [{ label: t(wordWrap ? "禁用自动换行" : "启用自动换行"), icon: wordWrap ? <DisableWordWrap size={16} /> : <EnableWordWrap size={16} />, onClick: () => setWordWrap(!wordWrap) }] : []),
   ];
-  const toggleMenu = (kind: "viewer" | "open", button: HTMLButtonElement) => {
-    setMenu(value => (value?.kind === kind ? null : { kind, anchor: button }));
+  const toggleMenu = (kind: "viewer" | "open", button: HTMLButtonElement, focusFirst = false) => {
+    setMenu(value => (value?.kind === kind ? null : { kind, anchor: button, focusFirst }));
   };
   const viewerOptions = <Tip content={t("文件查看选项")}>
     <button type="button" aria-label={t("文件查看选项")} aria-haspopup="menu" aria-expanded={menu?.kind === "viewer"}
-      onClick={event => toggleMenu("viewer", event.currentTarget)}>
+      // Native Enter/Space button activation emits detail 0; pointer clicks do not.
+      onClick={event => toggleMenu("viewer", event.currentTarget, event.detail === 0)}>
       {showHtmlMode ? <FileViewOptionsIcon /> : <MoreHorizontal size={17} />}
     </button>
   </Tip>;
@@ -1352,6 +1353,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
         returnFocusTo={menu.anchor}
         side="bottom"
         align="end"
+        focusFirst={menu.kind === "viewer" && menu.focusFirst}
         style={menu.kind === "viewer" ? viewerMenuStyle : undefined}
         onClose={() => setMenu(null)}
         ariaLabel={t(menu.kind === "open" ? "打开选项菜单" : "文件查看选项")}
