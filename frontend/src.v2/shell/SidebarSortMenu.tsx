@@ -4,6 +4,7 @@ import { Tip } from "../components/Tooltip";
 import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import { useI18n } from "../i18n";
 import { SidebarSortSourceIcon } from "../lib/sidebar-sort-icons";
+import "./SidebarSortMenu.css";
 
 export type SidebarSortMode = "manual" | "updated_at";
 export type SidebarOrganizeMode = "project" | "connection" | "list";
@@ -20,17 +21,17 @@ type SidebarSortMenuProps = {
 export const SidebarSortMenu = ({ section, mode, onSelect, organizeMode, onSelectOrganize, onNewSection }: SidebarSortMenuProps) => {
   const { formatMessage } = useI18n();
   const trigger = useRef<HTMLButtonElement>(null);
-  const [openFocus, setOpenFocus] = useState<"first" | "last" | null>(null);
+  const [opening, setOpening] = useState<"pointer" | "first" | "last" | null>(null);
   const label = formatMessage({ id: section === "projects" ? "sidebarElectron.flatProjectSidebar.projectOptionsLabel" : "sidebarElectron.flatProjectSidebar.chatOptionsLabel" });
 
-  const button = <button ref={trigger} type="button" className="btn-ghost mc-icon-button" aria-label={label}
-    aria-haspopup="menu" aria-expanded={openFocus !== null}
+  const button = <button ref={trigger} type="button" className="btn-ghost mc-icon-button mc-sidebar-sort-trigger" aria-label={label}
+    aria-haspopup="menu" aria-expanded={opening !== null}
     onPointerDown={event => {
       if (event.button !== 0 || event.ctrlKey) return;
-      if (openFocus) setOpenFocus(null);
+      if (opening) setOpening(null);
       else {
         event.preventDefault();
-        setOpenFocus("first");
+        setOpening("pointer");
       }
     }}
     onKeyDown={event => {
@@ -38,22 +39,23 @@ export const SidebarSortMenu = ({ section, mode, onSelect, organizeMode, onSelec
       if (!["Enter", " ", "ArrowDown", "ArrowUp"].includes(event.key)) return;
       event.preventDefault();
       event.stopPropagation();
-      if (openFocus) {
-        if (event.key === "Enter" || event.key === " ") setOpenFocus(null);
-      } else setOpenFocus(event.key === "ArrowUp" ? "last" : "first");
+      if (opening) {
+        if (event.key === "Enter" || event.key === " ") setOpening(null);
+      } else setOpening(event.key === "ArrowUp" ? "last" : "first");
     }}
     onClick={event => {
       // Pointer activation is owned by pointerdown, as in the source menu.
       // A detail-less click remains the jsdom/programmatic keyboard fallback.
       if (event.detail !== 0) return;
-      if (openFocus) setOpenFocus(null);
-      else setOpenFocus("first");
+      if (opening) setOpening(null);
+      else setOpening("first");
     }}><SidebarSortSourceIcon kind="options" /></button>;
 
   return <>
     {section === "projects" ? <Tip content={formatMessage({ id: "sidebar.projects.optionsTooltip" })}>{button}</Tip> : button}
-    {openFocus && <ContextMenu position={{ x: 0, y: 0 }} anchor={trigger.current!} align="start" onClose={() => setOpenFocus(null)}
-      ariaLabel={label} initialFocus={openFocus} escapeBehavior="back"
+    {opening && <ContextMenu position={{ x: 0, y: 0 }} anchor={trigger.current!} align="start" onClose={() => setOpening(null)}
+      ariaLabel={label} initialFocus={opening === "last" ? "last" : "first"} escapeBehavior="back"
+      compactDropdown={opening === "pointer" ? "pointer" : "keyboard"} className="mc-sidebar-sort-menu"
       items={[
         ...(organizeMode && onSelectOrganize ? [{
           id: "organize-sidebar", label: formatMessage({ id: "sidebarElectron.groupByMenu.submenuTitle" }), icon: <SidebarSortSourceIcon kind="organize" />,

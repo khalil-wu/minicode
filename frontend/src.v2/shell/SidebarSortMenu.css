@@ -1,0 +1,48 @@
+/* ChatGPT 26.1212.21740, ZmyD → bkPj → TlQv. The transparent secondary
+   trigger keeps the primary ink while its dropdown is open. */
+#root .mc-sidebar-section-actions .mc-sidebar-sort-trigger {
+  background: transparent;
+  border: 0;
+}
+
+#root .mc-sidebar-section-actions .mc-sidebar-sort-trigger:is(:hover, [aria-expanded="true"]) {
+  color: var(--text-primary);
+}
+
+/* JJIm, df8e124ca650.css and d40717bad0d9.css. Both the overlay ring and
+   the first shadow layer draw a half-pixel line around the elevated surface. */
+.context-menu-surface.mc-sidebar-sort-menu:not(.mc-editor-menu-surface) {
+  --sort-menu-ring: 0 0 0 .5px color-mix(in oklab, var(--codex-base-ink) 8%, transparent);
+  --menu-shadow: var(--sort-menu-ring), var(--sort-menu-ring), 0 8px 16px -4px #0000001f;
+  --menu-background-color: color-mix(in oklab, var(--codex-base-surface) 90%, transparent);
+  --surface-hover: light-dark(color-mix(in oklab, var(--codex-base-ink) 5%, transparent), color-mix(in oklab, var(--codex-base-ink) 8%, transparent));
+  --border-subtle: color-mix(in oklab, var(--codex-base-ink) 8%, transparent);
+  font-size: var(--text-sm);
+  line-height: 1.4285714286;
+  border-radius: var(--radius-2xl);
+  corner-shape: var(--codex-corner-shape, round);
+  /* Keep the initial placement synchronous. Even the reduced-motion 0.01ms
+     transition can make the first click look like a displaced menu row. */
+  transition-property: none;
+
+  & .mc-menu-item {
+    border-radius: var(--radius-xl);
+    corner-shape: inherit;
+    /* m5dW highlights focus and open parents. A keyboard-opened flyout
+       can appear underneath a stationary pointer on a different row. */
+    &:not(:focus, [aria-expanded="true"]) { --surface-hover: transparent; }
+  }
+
+  & .mc-menu-leading-icon { opacity: 1; }
+  & .mc-menu-content > .truncate { flex: 0 1 auto; }
+  & [data-sidebar-source-icon="dropdown-chevron"] {
+    flex-shrink: 0;
+    color: color-mix(in oklab, var(--codex-base-ink) 50%, transparent);
+  }
+  & .mc-dropdown-check {
+    display: inline-flex;
+    flex: 0 0 16px;
+    height: 16px;
+    margin-inline-start: 6px;
+  }
+}
