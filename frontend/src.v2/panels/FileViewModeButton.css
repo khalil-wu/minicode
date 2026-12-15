@@ -1,5 +1,6 @@
 /* Codex Desktop 40556, Y3Vu.DW / Pyoj.button and controlSurface. See NOTICE.source-file-view-mode. */
-.mc-file-view-mode {
+.mc-file-view-mode,
+.mc-file-view-mode-group button {
   --viewer-control-bg: var(--color-background-viewer-control, light-dark(
     color-mix(in oklab, var(--codex-background-control), oklab(from var(--wallpaper-average-color, var(--codex-background-control)) none a b / none) 1.25%),
     color-mix(in oklab, var(--codex-surface-elevated-secondary), oklab(from var(--wallpaper-average-color, var(--codex-surface-elevated-secondary)) none a b / none) 2%)
@@ -24,12 +25,14 @@
   user-select: none;
   cursor: var(--cursor-interaction, pointer);
 }
-.mc-file-view-mode:not(:where([data-minicode-window-type="browser"] *)) { backdrop-filter: blur(24px); }
-[data-theme="dark"] .mc-file-view-mode {
+:is(.mc-file-view-mode, .mc-file-view-mode-group button):not(:where([data-minicode-window-type="browser"] *)) { backdrop-filter: blur(24px); }
+:where([data-theme="dark"]) .mc-file-view-mode {
   box-shadow: 0 0 0 .5px var(--codex-border-default), var(--codex-model-picker-overlay-shadow);
 }
-[data-viewer-density="compact"] .mc-file-view-mode { height: 32px; }
-.mc-file-view-mode::after {
+[data-viewer-density="compact"] :is(.mc-file-view-mode, .mc-file-view-mode-group) {
+  --viewer-control-height: 32px;
+}
+:is(.mc-file-view-mode, .mc-file-view-mode-group button)::after {
   content: "";
   pointer-events: none;
   position: absolute;
@@ -38,14 +41,56 @@
   border-radius: inherit;
   corner-shape: inherit;
 }
-.mc-file-view-mode:hover::after { background-color: var(--codex-background-secondary-ghost-hover); }
-.mc-file-view-mode:active::after {
+.mc-file-view-mode:not(:where(.mc-file-view-mode-group *)):hover::after { background-color: var(--codex-background-secondary-ghost-hover); }
+:where([data-minicode-window-type="browser"]) .mc-file-view-mode-group button:hover::after,
+.mc-file-view-mode-group button[aria-expanded="true"]::after {
+  background-color: light-dark(color-mix(in oklab, var(--codex-base-ink) 5%, transparent), color-mix(in oklab, var(--codex-base-ink) 8%, transparent));
+}
+:is(.mc-file-view-mode, .mc-file-view-mode-group button):active::after {
   background-color: light-dark(color-mix(in oklab, var(--text-primary) 12%, transparent), color-mix(in oklab, var(--text-primary) 16%, transparent));
 }
-#root .mc-file-view-mode:focus-visible {
+#root :is(.mc-file-view-mode, .mc-file-view-mode-group button):focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px var(--codex-ring-secondary);
 }
 @media (forced-colors: active) {
-  #root .mc-file-view-mode:focus-visible { outline: 2px solid transparent; }
+  #root :is(.mc-file-view-mode, .mc-file-view-mode-group button):focus-visible { outline: 2px solid transparent; }
+}
+
+/* Codex 41015, 7ea831912bdb.css: group-lJOwIE insets both buttons inside the capsule. */
+.mc-file-view-mode-group {
+  --viewer-group-button-height: calc(var(--viewer-control-height, 36px) - 4px);
+  -webkit-app-region: no-drag;
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  height: var(--viewer-control-height, 36px);
+  padding: 2px;
+  gap: 2px;
+  border-radius: var(--radius-full, 9999px);
+  color: var(--text-primary);
+}
+.mc-file-view-mode-group::before {
+  --viewer-control-bg: var(--color-background-viewer-control, light-dark(color-mix(in oklab, white 70%, transparent), var(--codex-surface-elevated-secondary)));
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  background: linear-gradient(var(--viewer-control-bg), var(--viewer-control-bg));
+  box-shadow: 0 0 0 1px light-dark(color-mix(in oklab, var(--codex-base-ink) 5%, transparent), color-mix(in oklab, var(--codex-base-ink) 4%, transparent)), var(--codex-shadow-card);
+}
+.mc-file-view-mode-group button {
+  height: var(--viewer-group-button-height);
+  box-shadow: none;
+  background: transparent;
+}
+.mc-file-view-mode-group button[aria-haspopup] {
+  aspect-ratio: 1;
+  flex-shrink: 0;
+  padding: 0;
+  justify-content: center;
 }
