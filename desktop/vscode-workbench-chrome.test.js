@@ -109,6 +109,53 @@ test("a pending source grid does not prevent titlebar and theme delivery", async
   assert.equal(next.chrome.sourceMinimumWidth, 268);
 });
 
+test("only the main editor sees the parent chat at its right edge, without resizing the grid", async t => {
+  const chat = "workbench.parts.chat", auxiliary = "workbench.parts.auxiliarybar";
+  const calls = [], targetWindow = {};
+  const editor = { layout(...box) {
+    const service = this.layoutService;
+    calls.push({ box, chat: service.isVisible(chat), side: service.getChatPartPosition(),
+      auxiliary: service.isVisible(auxiliary, targetWindow) });
+  } };
+  const leaf = { view: editor, box: { width: 792, height: 811, top: 61, left: 348 } };
+  const sibling = { view: { layout: () => assert.fail("unrelated leaf") }, box: leaf.box };
+  const f = await sourceFixture(t, {
+    isFloatingPanelsEnabled: () => true,
+    getChatPartPosition: () => 0,
+    isVisible(part, target) {
+      assert.equal(this, f.layoutService);
+      if (part === auxiliary) assert.equal(target, targetWindow);
+      return part === auxiliary;
+    },
+  });
+  const service = f.layoutService;
+  editor.layoutService = service;
+  service.editorPartView = editor;
+  service.workbenchGrid = { getViews: () => ({ children: [sibling, { children: [leaf] }] }) };
+  for (const layout of f.layouts) layout();
+  assert.deepEqual(calls, [{ box: [792, 811, 61, 348], chat: true, side: 1, auxiliary: true }]);
+  assert.equal(service.isVisible(chat), false);
+  assert.equal(service.getChatPartPosition(), 0);
+  await f.bridge.update({ ...f.state, nativeInset: 0 });
+  f.bridge.drain();
+  assert.equal(calls.length, 1, "polling and inset changes do not relayout the editor");
+  editor.layout(220, 811, 61, 218);
+  assert.deepEqual(calls.at(-1), { box: [220, 811, 61, 218], chat: true, side: 1, auxiliary: true });
+  leaf.box = { width: 220, height: 811, top: 61, left: 218 };
+  await f.bridge.update({ ...f.state, chatOpen: false });
+  assert.deepEqual(calls.at(-1), { box: [220, 811, 61, 218], chat: false, side: 0, auxiliary: true });
+  assert.equal(editor.layoutService, service);
+  leaf.cachedVisibleSize = 220;
+  await f.bridge.update(f.state);
+  assert.equal(calls.length, 3, "a hidden leaf waits for its next grid layout");
+  delete leaf.cachedVisibleSize;
+  editor.layout(220, 811, 61, 218);
+  assert.equal(calls.at(-1).chat, true);
+  f.bridge.dispose();
+  assert.equal(editor.layoutService, service);
+  assert.equal(calls.at(-1).chat, false);
+});
+
 test("source titlebar keeps one mode menu and a distinct chat toggle through locale and visibility changes", async t => {
   const f = await sourceFixture(t);
   const titlebarItems = () => f.menuItems.filter(entry => entry.menu === "titlebar").map(entry => entry.item);
