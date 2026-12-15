@@ -411,6 +411,12 @@ export function formatUnfocusedBrowserAddress(rawUrl: string): string {
   return trimmed;
 }
 
+// Codex 26.1212.21740, 519331 nC/nw: expose the beginning of the selected URL.
+const selectBrowserAddress = (input: HTMLInputElement) => {
+  input.setSelectionRange(0, input.value.length, "forward");
+  input.scrollLeft = 0;
+};
+
 const updateTabFromEvent = (tab: BrowserTab, event: EmbeddedBrowserState): BrowserTab => {
   if (event.type === "unresponsive") {
     return { ...tab, unresponsive: true };
@@ -620,19 +626,29 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const panelRef = useRef<HTMLDivElement>(null);
   const restoreFocusFrameRef = useRef<number | null>(null);
   const addressRef = useRef<HTMLInputElement>(null);
+  const focusAddress = useCallback(() => {
+    const input = addressRef.current;
+    if (!input || !browserVisibleRef.current) return;
+    input.focus();
+    selectBrowserAddress(input);
+  }, []);
+  const releaseAddressToGuest = useCallback(() => {
+    const input = addressRef.current;
+    if (!input || document.activeElement !== input) return;
+    // A WebContentsView can take document focus first. Blink then keeps this
+    // input active through focusout and emits no second focusout on blur().
+    const alreadyUnfocused = !document.hasFocus();
+    input.blur();
+    if (alreadyUnfocused) document.dispatchEvent(new FocusEvent("focusout"));
+  }, []);
   const siteInfoButtonRef = useRef<HTMLButtonElement>(null);
   const moreMenuButtonRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    const focusAddress = () => {
-      if (!browserVisible) return;
-      addressRef.current?.focus();
-      addressRef.current?.select();
-    };
     window.addEventListener("browser:focus-address", focusAddress);
     return () => {
       window.removeEventListener("browser:focus-address", focusAddress);
     };
-  }, [browserVisible]);
+  }, [focusAddress]);
   const annotationNoteRef = useRef<HTMLTextAreaElement>(null);
   const activeIdRef = useRef(activeId);
   const tabsRef = useRef(tabs);
@@ -654,6 +670,15 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     () => tabs.find((tab) => tab.id === activeId) ?? tabs[0],
     [activeId, tabs],
   );
+  // Codex 519331, wasCanceledByNavigation: compare the effective browser URL,
+  // including restored snapshots, rather than incidental URLs on native events.
+  const previousAddressTab = useRef(activeTab);
+  useLayoutEffect(() => {
+    const previous = previousAddressTab.current;
+    previousAddressTab.current = activeTab;
+    if (previous.id === activeTab.id && previous.url !== activeTab.url && !previous.pendingNavigationUrl
+      && (addressEdited || previous.draftUrl !== previous.url)) releaseAddressToGuest();
+  }, [activeTab, addressEdited, releaseAddressToGuest]);
   useEffect(() => {
     if (!isDesktop()) return;
     let cancelled = false;
@@ -1672,7 +1697,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         if (event.id === activeIdRef.current) {
           setMoreMenuPosition(null);
           setSettingsPage(null);
-          if (document.activeElement === addressRef.current) addressRef.current?.blur();
+          releaseAddressToGuest();
           document.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
         }
         return;
@@ -1710,7 +1735,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       }
     });
     return () => unsubscribe?.();
-  }, [openTab, removeClosedTab]);
+  }, [openTab, releaseAddressToGuest, removeClosedTab]);
 
   useEffect(() => () => {
     ownerGenerationRef.current += 1;
@@ -1865,8 +1890,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       if (request.kind === "focus-address") {
         window.requestAnimationFrame(() => {
           if (request.conversationId !== ownerRef.current) return;
-          addressRef.current?.focus();
-          addressRef.current?.select();
+          focusAddress();
         });
         return;
       }
@@ -1999,7 +2023,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         }
       }
     });
-  }, [browserHydrated, conversationId, openTab, performNativeNavigation, removeClosedTab, runNavigationAction, setTabs, syncBounds, browserVisible]);
+  }, [browserHydrated, conversationId, focusAddress, openTab, performNativeNavigation, removeClosedTab, runNavigationAction, setTabs, syncBounds, browserVisible]);
 
   const closeTab = async (tabId: string): Promise<boolean> => {
     const index = tabsRef.current.findIndex((tab) => tab.id === tabId);
@@ -2689,7 +2713,13 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
               setAutocompleteIdx(-1);
               setTabs((current) => current.map((tab) => tab.id === activeTab.id ? { ...tab, draftUrl: value, pendingNavigationUrl: undefined } : tab));
             }}
-            onFocus={(event) => { setAddressFocused(true); setAddressEdited(false); setAutocompleteIdx(-1); event.currentTarget.value = activeTab.draftUrl; event.currentTarget.select(); }}
+            onFocus={(event) => {
+              setAddressFocused(true);
+              setAddressEdited(false);
+              setAutocompleteIdx(-1);
+              event.currentTarget.value = activeTab.draftUrl;
+              selectBrowserAddress(event.currentTarget);
+            }}
             onBlur={() => { setAddressFocused(false); setAddressEdited(false); setAutocompleteIdx(-1); }}
             placeholder={t("搜索或输入网址")}
             aria-label={t("搜索或输入网址")}

@@ -1591,6 +1591,88 @@ for (const action of ["pick_element", "pick_region"]) test(`${action} gives Esca
   assert.equal(result.value, null);
 });
 
+test("native guest address shortcut returns keyboard focus to its owner before invoking the registered menu command", async () => {
+  for (const platform of ["darwin", "win32", "linux"]) {
+    const calls = [];
+    const item = { enabled: true, accelerator: "CommandOrControl+L", click: () => calls.push("command") };
+    const menu = { getMenuItemById: id => id === "minicode-shortcut-browserAddress" ? item : null };
+    const h = browserHarness({}, { platform, menu });
+    const target = { id: "address", conversation_id: "owner", window_instance_id: "fixture-window", url: "about:blank" };
+    await h.manager.create(target);
+    h.ownerWindow.webContents.focus = () => calls.push("owner");
+    const guest = h.views[0].webContents;
+    guest.isFocused = () => true;
+    const press = (change = {}) => guest.emit("before-input-event", { preventDefault: () => calls.push("prevent") }, {
+      type: "keyDown", key: "l", code: "KeyL", meta: platform === "darwin", control: platform !== "darwin", ...change,
+    });
+    press();
+    h.manager.setBounds({ ...target, x: 0, y: 0, width: 600, height: 400 });
+    h.manager.activate(target.id, target.conversation_id, target.window_instance_id);
+    press({ isComposing: true });
+    press({ type: "keyUp" });
+    press({ shift: true });
+    press({ key: "ArrowLeft", code: "ArrowLeft" });
+    item.enabled = false;
+    press();
+    item.enabled = true;
+    item.accelerator = "CommandOrControl+K";
+    press();
+    item.accelerator = "CommandOrControl+L";
+    guest.isFocused = () => false;
+    press();
+    assert.deepEqual(calls, []);
+    guest.isFocused = () => true;
+    press();
+    assert.deepEqual(calls, ["prevent", "owner", "command"]);
+    calls.length = 0;
+    item.accelerator = "CommandOrControl+Shift+K";
+    press();
+    press({ key: "K", code: "KeyK", shift: true, isAutoRepeat: true });
+    press({ key: "K", code: "KeyK", shift: true });
+    assert.deepEqual(calls, ["prevent", "prevent", "owner", "command"]);
+    calls.length = 0;
+    h.ownerWindow.isDestroyed = () => true;
+    press({ key: "K", code: "KeyK", shift: true });
+    assert.deepEqual(calls, []);
+  }
+});
+
+test("a shifted address binding leaves the old macOS chord with the guest without disabling the next menu accelerator", async () => {
+  const item = { enabled: true, accelerator: "CommandOrControl+Shift+L", click: () => assert.fail("unexpected address command") };
+  const other = { enabled: false, accelerator: "Command+L" };
+  const menu = {
+    items: [{ enabled: true, submenu: { items: [item, other] } }],
+    getMenuItemById: id => id === "minicode-shortcut-browserAddress" ? item : null,
+  };
+  const h = browserHarness({}, { platform: "darwin", menu });
+  const target = { id: "rebind", conversation_id: "owner", window_instance_id: "fixture-window", url: "about:blank" };
+  await h.manager.create(target);
+  h.manager.setBounds({ ...target, x: 0, y: 0, width: 600, height: 400 });
+  h.manager.activate(target.id, target.conversation_id, target.window_instance_id);
+  const guest = h.views[0].webContents;
+  guest.isFocused = () => true;
+  let ignoreMenu = false;
+  guest.setIgnoreMenuShortcuts = value => { ignoreMenu = value; };
+  const press = (key, code) => guest.emit("before-input-event", { preventDefault: () => assert.fail("guest key was consumed") }, {
+    type: "keyDown", key, code, meta: true, shift: false,
+  });
+  press("l", "KeyL");
+  assert.equal(ignoreMenu, true);
+  press("ArrowLeft", "ArrowLeft");
+  assert.equal(ignoreMenu, false);
+  other.enabled = true;
+  press("l", "KeyL");
+  assert.equal(ignoreMenu, false, "the unshifted command was reassigned");
+  other.enabled = false;
+  item.accelerator = "CommandOrControl+Shift+K";
+  press("l", "KeyL");
+  assert.equal(ignoreMenu, false);
+  press("k", "KeyK");
+  assert.equal(ignoreMenu, true);
+  guest.emit("blur");
+  assert.equal(ignoreMenu, false);
+});
+
 test("native guest navigation shortcuts use the saved primary target and the actual original owner on Windows", async () => {
   const h = browserHarness({}, { platform: "win32" });
   let primaryNumberShortcutTarget = "tabs";

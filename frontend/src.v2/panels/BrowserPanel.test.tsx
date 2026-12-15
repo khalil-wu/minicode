@@ -1310,6 +1310,78 @@ describe("BrowserPanel", () => {
     if (restoration === "blank") expect(runtimeMocks.navigate).toHaveBeenCalledWith("conv-browser", "existing", expect.any(String));
   });
 
+  it("reselects a long address from the start on repeated focus requests without overwriting edits", async () => {
+    const url = `https://example.com/${"section/".repeat(20)}`;
+    runtimeMocks.list.mockResolvedValueOnce([page("address", "Page", url, true)]);
+    render(<BrowserPanel />);
+    await screen.findByRole("tab", { name: "Page" });
+    const address = screen.getByRole<HTMLInputElement>("textbox", { name: "搜索或输入网址" });
+    act(() => address.focus());
+    const draft = `${url}draft`;
+    fireEvent.change(address, { target: { value: draft } });
+    address.setSelectionRange(17, 17);
+    address.scrollLeft = 80;
+    act(() => focusBrowserAddressBar());
+    await waitFor(() => expect(address.selectionEnd).toBe(draft.length));
+    expect(address.selectionStart).toBe(0);
+    expect(address.selectionDirection).toBe("forward");
+    expect(address.scrollLeft).toBe(0);
+    expect(address.value).toBe(draft);
+    expect(runtimeMocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it("preserves the address on window blur and releases the native menu when the active guest takes input", async () => {
+    runtimeMocks.list.mockResolvedValueOnce([page("address", "Page", "https://example.com/", true)]);
+    render(<BrowserPanel />);
+    await screen.findByRole("tab", { name: "Page" });
+    const address = screen.getByRole<HTMLInputElement>("textbox", { name: "搜索或输入网址" });
+    act(() => address.focus());
+    fireEvent.change(address, { target: { value: "unfinished address" } });
+    // Losing Blink document focus leaves the input active through focusout, before guest pointer-down IPC.
+    const focused = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    const resample = vi.fn();
+    try {
+      fireEvent.focusOut(address, { relatedTarget: null });
+      document.addEventListener("focusout", resample);
+      const pointer = { ...page("address", "Page", "https://example.com/", true), type: "pointer-down" as const };
+      act(() => emitNative({ ...pointer, id: "background" }));
+      expect(document.activeElement).toBe(address);
+      expect(resample).not.toHaveBeenCalled();
+      act(() => emitNative(pointer));
+      expect(document.activeElement).not.toBe(address);
+      expect(resample).toHaveBeenCalled();
+      expect(address.value).toBe("unfinished address");
+      expect(runtimeMocks.navigate).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener("focusout", resample);
+      focused.mockRestore();
+    }
+  });
+
+  it("only ends a focused address edit when the active page actually changes URL", async () => {
+    const initial = page("address", "Page", "https://example.com/first", true);
+    const other = page("other", "Other", "https://other.example/", false);
+    runtimeMocks.list.mockResolvedValueOnce([initial, other]);
+    render(<BrowserPanel />);
+    await screen.findByRole("tab", { name: "Page" });
+    const address = screen.getByRole<HTMLInputElement>("textbox", { name: "搜索或输入网址" });
+    act(() => address.focus());
+    fireEvent.change(address, { target: { value: "unfinished address" } });
+    act(() => emitNative({ ...other, url: "https://other.example/next" }));
+    act(() => emitNative({ ...initial, type: "loading", loading: true }));
+    act(() => emitNative({ ...initial, type: "unresponsive", url: "about:blank" }));
+    expect(document.activeElement).toBe(address);
+    expect(address.value).toBe("unfinished address");
+    const url = "https://next.example/";
+    act(() => emitNative({ ...initial, url: "", snapshot: {
+      ...initial, url, committedUrl: url, faviconUrl: null, isSuspended: false, navigation: { currentIndex: null, entries: [] },
+    } }));
+    expect(document.activeElement).not.toBe(address);
+    act(() => address.focus());
+    expect(address.value).toBe(url);
+    expect(runtimeMocks.navigate).not.toHaveBeenCalled();
+  });
+
   it("retains a native address-focus request until the existing page finishes hydration without adding a tab", async () => {
     const listing = pending<ReturnType<typeof page>[]>();
     runtimeMocks.list.mockReturnValueOnce(listing.promise);
