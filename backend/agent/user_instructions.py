@@ -4,6 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+# Codex desktop lQ.read calls Response.text() then ECMAScript trim().
+# Its WhiteSpace + LineTerminator set includes U+FEFF and excludes U+0085.
+_ECMASCRIPT_TRIM = (
+    "\t\n\v\f\r \xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
+    "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
+
 
 def canonical_user_instructions_path(config_home: Path) -> Path:
     return config_home / "AGENTS.md"
@@ -28,11 +35,12 @@ def read_global_instruction_text(path: Path) -> str:
 
 
 def has_active_user_instructions_override(config_home: Path) -> bool:
-    """Return True when global AGENTS.override.md exists, is readable, and is non-empty."""
+    """Return the desktop warning flag for the selected home's AGENTS.override.md."""
     override_path = override_user_instructions_path(config_home)
     if not override_path.is_file():
         return False
     try:
-        return bool(read_global_instruction_text(override_path))
+        text = override_path.read_bytes().decode("utf-8-sig", errors="replace")
+        return bool(text.strip(_ECMASCRIPT_TRIM))
     except OSError:
         return False
