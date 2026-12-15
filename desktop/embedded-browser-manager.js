@@ -4251,6 +4251,16 @@ function openContextLinkInNewTab(entry, linkURL) {
   return true;
 }
 
+function primaryMenuAccelerators(key) {
+  return [`CommandOrControl+${key}`, platform === "darwin" ? `Command+${key}` : `Control+${key}`,
+    platform === "darwin" ? `Cmd+${key}` : `Ctrl+${key}`];
+}
+
+function hasMenuAccelerator(menu, aliases) {
+  return menu?.items?.some(item => item.enabled &&
+    (aliases.includes(item.accelerator) || hasMenuAccelerator(item.submenu, aliases)));
+}
+
 function attachViewEvents(entry) {
   const webContents = entry.view.webContents;
   attachGuestAutofill(entry, () => browserPersonalData, {
@@ -4414,7 +4424,15 @@ function attachViewEvents(entry) {
       if (entry.presented) emit(entry, "pointer-down");
     }
   });
+  let ignoringAddressFallback = false;
+  const restoreMenuShortcuts = () => {
+    if (!ignoringAddressFallback) return;
+    ignoringAddressFallback = false;
+    if (!webContents.isDestroyed()) webContents.setIgnoreMenuShortcuts(false);
+  };
+  webContents.on("blur", restoreMenuShortcuts);
   webContents.on("before-input-event", (event, input) => {
+    restoreMenuShortcuts();
     if (input.type !== "keyDown" || input.isComposing) return;
     if (!["Shift", "Control", "Alt", "Meta"].includes(input.key)) {
       noteUserActivation(entry);
@@ -4422,14 +4440,34 @@ function attachViewEvents(entry) {
     const mac = platform === "darwin";
     const primary = mac ? input.meta && !input.control && !input.alt : input.control && !input.meta && !input.alt;
     const secondary = mac ? input.control && !input.meta && !input.alt : input.alt && !input.control && !input.meta;
-    if (entry.presented && /^[1-9]$/.test(input.key) && !input.shift && (primary || secondary)) {
-      const accelerator = `${primary ? "CommandOrControl" : mac ? "Control" : "Alt"}+${input.key}`;
-      const aliases = primary ? [accelerator, `${mac ? "Command" : "Control"}+${input.key}`, `${mac ? "Cmd" : "Ctrl"}+${input.key}`]
-        : mac ? [accelerator, `Ctrl+${input.key}`] : [accelerator];
-      const hasBinding = (menu) => menu.items.some(item => item.enabled &&
-        (aliases.includes(item.accelerator) || item.submenu && hasBinding(item.submenu)));
+    // Codex 26.1212.21740 (early-bootstrap-916, runCommandInOwner): the address
+    // command belongs to the shell. Focusing the window alone leaves the guest typing.
+    if (entry.presented && primary && /^[a-z]$/i.test(input.key) && webContents.isFocused?.()
+      && views.get(entry.key) === entry && !entry.window.isDestroyed() && !entry.window.webContents.isDestroyed?.()) {
       const menu = Menu.getApplicationMenu();
-      if (menu && hasBinding(menu)) return;
+      const item = menu?.getMenuItemById?.("minicode-shortcut-browserAddress");
+      const letter = input.key.toUpperCase();
+      const aliases = primaryMenuAccelerators(input.shift ? `Shift+${letter}` : letter);
+      if (item?.enabled && aliases.includes(item.accelerator)) {
+        event.preventDefault();
+        if (!input.isAutoRepeat) {
+          entry.window.webContents.focus();
+          item.click({ triggeredByAccelerator: true }, entry.window, entry.window.webContents);
+        }
+        return;
+      }
+      // AppKit can invoke a shifted letter's menu item after the guest has
+      // received the unshifted key. Preserve the page key and any exact binding.
+      if (mac && !input.shift && item?.enabled && primaryMenuAccelerators(`Shift+${letter}`).includes(item.accelerator)
+        && !hasMenuAccelerator(menu, aliases)) {
+        webContents.setIgnoreMenuShortcuts(true);
+        ignoringAddressFallback = true;
+      }
+    }
+    if (entry.presented && /^[1-9]$/.test(input.key) && !input.shift && (primary || secondary)) {
+      const aliases = primary ? primaryMenuAccelerators(input.key)
+        : mac ? [`Control+${input.key}`, `Ctrl+${input.key}`] : [`Alt+${input.key}`];
+      if (hasMenuAccelerator(Menu.getApplicationMenu(), aliases)) return;
       const primaryTarget = getShortcutPreferences().primaryNumberShortcutTarget;
       const target = primary ? primaryTarget : primaryTarget === "tabs" ? "sidebar" : "tabs";
       event.preventDefault();
