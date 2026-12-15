@@ -31,6 +31,7 @@ export function BrowserDownloadsControl({ onPopoverChange }: { onPopoverChange?:
   const peekHoveredRef = useRef(false);
   const peekTimerRef = useRef<number | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   const clearPeekTimer = useCallback(() => {
     if (peekTimerRef.current !== null) {
@@ -69,6 +70,11 @@ export function BrowserDownloadsControl({ onPopoverChange }: { onPopoverChange?:
     };
   }, [clearPeekTimer, schedulePeekDismiss]);
 
+  const closePopover = useCallback(() => {
+    setOpen(false);
+    triggerRef.current?.focus({ preventScroll: true });
+  }, []);
+
   useEffect(() => {
     onPopoverChange?.(open);
     if (!open) return;
@@ -78,7 +84,7 @@ export function BrowserDownloadsControl({ onPopoverChange }: { onPopoverChange?:
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key === "Escape") closePopover();
     };
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
@@ -86,7 +92,7 @@ export function BrowserDownloadsControl({ onPopoverChange }: { onPopoverChange?:
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [onPopoverChange, open]);
+  }, [closePopover, onPopoverChange, open]);
 
   const runAction = useCallback(async (action: BrowserDownloadAction, id?: string) => {
     const api = desktop()?.embeddedBrowser;
@@ -141,6 +147,7 @@ export function BrowserDownloadsControl({ onPopoverChange }: { onPopoverChange?:
   return (
     <div ref={rootRef} className="mc-browser-downloads-anchor" style={{ position: "relative", display: "inline-flex" }}>
       <button
+        ref={triggerRef}
         type="button"
         className="mc-browser-downloads-trigger"
         aria-label={isEn ? "Downloads" : "下载"}
@@ -232,7 +239,7 @@ export function BrowserDownloadsControl({ onPopoverChange }: { onPopoverChange?:
                   {isEn ? "Clear completed" : "清空已完成"}
                 </button>
               )}
-              <button type="button" aria-label={isEn ? "Close downloads" : "关闭下载列表"} onClick={() => setOpen(false)}>
+              <button type="button" aria-label={isEn ? "Close downloads" : "关闭下载列表"} onClick={closePopover}>
                 <X size={14} />
               </button>
             </div>

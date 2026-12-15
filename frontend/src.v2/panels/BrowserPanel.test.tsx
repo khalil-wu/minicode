@@ -11,6 +11,7 @@ import type { ServerEvent } from "../protocol/events";
 import { embeddedBrowserSettings } from "../../test/browser-settings";
 import type { EmbeddedBrowserState, EmbeddedBrowserSettingsSnapshot, EmbeddedBrowserSettingsPatch } from "../desktop/runtime";
 import { BrowserPanel, formatUnfocusedBrowserAddress, normalizeBrowserInput, type BrowserPanelHandle } from "./BrowserPanel";
+import { BrowserDownloadsControl } from "./BrowserDownloadsPopover";
 import { useDesktopEvents } from "../hooks/useDesktopEvents";
 import { ContextMenu } from "../components/ContextMenu";
 import { PanelVisibilityContext } from "../shell/panelVisibility";
@@ -240,6 +241,30 @@ const openBrowserAction = (name: string) => {
 };
 
 describe("BrowserPanel", () => {
+  it.each(["close button", "Escape"])("returns focus to the downloads trigger after %s dismissal", async dismissal => {
+    render(<BrowserDownloadsControl />);
+    const trigger = screen.getByRole("button", { name: "下载" });
+    fireEvent.click(trigger);
+    const close = await screen.findByRole("button", { name: "关闭下载列表" });
+    close.focus();
+    expect(document.activeElement).toBe(close);
+    if (dismissal === "Escape") fireEvent.keyDown(close, { key: "Escape" });
+    else fireEvent.click(close);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "浏览器下载" })).toBeNull());
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("keeps focus on an outside control when its pointer dismisses the downloads popover", async () => {
+    render(<><button type="button">Outside</button><BrowserDownloadsControl /></>);
+    fireEvent.click(screen.getByRole("button", { name: "下载" }));
+    await screen.findByRole("dialog", { name: "浏览器下载" });
+    const outside = screen.getByRole("button", { name: "Outside" });
+    outside.focus();
+    fireEvent.pointerDown(outside);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "浏览器下载" })).toBeNull());
+    expect(document.activeElement).toBe(outside);
+  });
+
   it("opens and resubmits a native local-file request without turning the file URL into a search", async () => {
     const url = "file:///Volumes/D/AI%E6%B5%8B%E8%AF%95/genghis-xiongnu.html";
     render(<BrowserPanel />);
