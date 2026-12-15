@@ -852,7 +852,7 @@ it.each([
       fireEvent.mouseDown(target, { button: 0 });
       fireEvent.pointerUp(target, { button: 0 });
       fireEvent.mouseUp(target, { button: 0 });
-      fireEvent.click(target, { button: 0 });
+      fireEvent.click(target, { button: 0, detail: 1 });
     };
 
     const panel = (visible: boolean) => (
@@ -913,6 +913,77 @@ it.each([
     offsetHeightSpy.mockRestore();
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalInnerWidth });
   }
+});
+
+it("FE-FILE-VIEWER-MENU-KEYBOARD: focuses and roves only keyboard-opened viewer options, then restores focus", async () => {
+  const owner = { scopeId: "home:/proj", conversationId: null, executionCwd: "/proj", browserRoot: "/proj" };
+  const path = "keyboard.html";
+  mocks.preview.mockResolvedValue({ path, file_name: path, content: "<p>keyboard preview</p>", media_type: "text/html", kind: "text", truncated: false });
+  const id = useAppStore.getState().openWorkspaceFileTab(owner, path);
+  const view = render(<FileViewerPanel tabId={id} />);
+  await screen.findByTitle("HTML 预览");
+  const options = () => within(screen.getByRole("group", { name: "预览控件" })).getByRole("button", { name: "文件查看选项" });
+  const items = () => within(screen.getByRole("menu", { name: "文件查看选项" })).getAllByRole("menuitem");
+  const key = (value: string) => fireEvent.keyDown(document.activeElement!, { key: value });
+  const openByKeyboard = async (button: HTMLElement) => {
+    button.focus();
+    fireEvent.click(button, { detail: 0 });
+  };
+  const expectFocused = async (element: HTMLElement) => waitFor(() => expect(document.activeElement).toBe(element));
+
+  await openByKeyboard(options());
+  await expectFocused(items()[0]);
+  key("ArrowDown");
+  await expectFocused(items()[1]);
+  key("ArrowUp");
+  await expectFocused(items()[0]);
+  key("ArrowUp");
+  await expectFocused(items()[0]);
+  key("End");
+  await expectFocused(items()[2]);
+  key("ArrowDown");
+  await expectFocused(items()[2]);
+  key("Home");
+  await expectFocused(items()[0]);
+  key("ArrowDown");
+  const relativePath = items()[1];
+  expect(relativePath.textContent).toContain("复制相对路径");
+  key("Enter");
+  fireEvent.click(relativePath, { detail: 0 });
+  await waitFor(() => expect(mocks.copy).toHaveBeenCalledOnce());
+  await expectFocused(options());
+  expect(screen.queryByRole("menu", { name: "文件查看选项" })).toBeNull();
+
+  await openByKeyboard(options());
+  await expectFocused(items()[0]);
+  fireEvent.keyDown(document, { key: "Escape" });
+  await expectFocused(options());
+  expect(screen.queryByRole("menu", { name: "文件查看选项" })).toBeNull();
+
+  fireEvent.click(options(), { detail: 1 });
+  expect(screen.getByRole("menu", { name: "文件查看选项" })).toBeTruthy();
+  expect(document.activeElement).not.toBe(items()[0]);
+  fireEvent.keyDown(document, { key: "Escape" });
+  await expectFocused(options());
+
+  fireEvent.click(within(view.container).getByRole("button", { name: "查看源代码" }));
+  const sourceOptions = options();
+  await openByKeyboard(sourceOptions);
+  await expectFocused(items()[0]);
+  key("ArrowDown");
+  await expectFocused(items()[1]);
+  fireEvent.keyDown(document, { key: "Escape" });
+  await expectFocused(sourceOptions);
+
+  const openOptions = within(view.container).getByRole("button", { name: "打开选项菜单" });
+  await openByKeyboard(openOptions);
+  const openMenu = screen.getByRole("menu", { name: "打开选项菜单" });
+  const firstOpenItem = within(openMenu).getByRole("menuitem", { name: "Cursor" });
+  expect(document.activeElement).not.toBe(firstOpenItem);
+  key("ArrowDown");
+  await expectFocused(firstOpenItem);
+  fireEvent.keyDown(document, { key: "Escape" });
+  await expectFocused(openOptions);
 });
 
 it("FE-FILE-VIEWER-FIND-OCCURRENCE-COUNT & FE-FILE-VIEWER-FIND-REFOCUS: counts every occurrence on a line, navigates offsets, and refocuses+selects on Cmd+F", async () => {
