@@ -1,16 +1,19 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
 import logging
 import os
 import stat
+from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import Lock
 from typing import Any
 
-from backend.managed_settings import default_minicode_managed_dir
 from backend.agent.markdown_scopes import get_minicode_config_home_dir
-from backend.workspace.path_filters import is_local_filename as _is_local_instruction_filename
+from backend.agent.user_instructions import read_global_instruction_text
+from backend.managed_settings import default_minicode_managed_dir
+from backend.workspace.path_filters import (
+    is_local_filename as _is_local_instruction_filename,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -283,7 +286,7 @@ def _load_user_instructions(warnings_out: list[str]) -> GuidelineBlock | None:
         try:
             if not stat.S_ISREG(path.stat().st_mode):
                 continue
-            content = path.read_bytes().decode("utf-8", errors="replace").strip()
+            content = read_global_instruction_text(path)
         except FileNotFoundError:
             continue
         except OSError as exc:
