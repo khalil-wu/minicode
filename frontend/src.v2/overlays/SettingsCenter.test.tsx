@@ -824,11 +824,13 @@ describe("SettingsCenter reasoning effort visibility", () => {
 
     fireEvent.change(editor, { target: { value: "复用现有结构\n统一运行测试" } });
     act(() => navigatePageHistory(-1));
-    const confirm = await screen.findByRole("dialog", { name: "放弃未保存的更改？" });
+    const confirm = await screen.findByRole("dialog", { name: "放弃更改？" });
+    expect(confirm.textContent).toContain("你有未保存的更改。如果现在退出，更改将会丢失。");
+    expect(within(confirm).getByRole("button", { name: "放弃更改" })).toBeTruthy();
     act(() => navigatePageHistory(-1));
-    expect(screen.getAllByRole("dialog", { name: "放弃未保存的更改？" })).toHaveLength(1);
+    expect(screen.getAllByRole("dialog", { name: "放弃更改？" })).toHaveLength(1);
     fireEvent.click(within(confirm).getByRole("button", { name: "继续编辑" }));
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "放弃未保存的更改？" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "放弃更改？" })).toBeNull());
     expect(editor.value).toBe("复用现有结构\n统一运行测试");
     expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, settingsTab: "personalization" });
     expect(fetchMock.mock.calls.some((call) => call[1]?.method === "PUT")).toBe(false);
