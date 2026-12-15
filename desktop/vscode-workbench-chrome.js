@@ -13,6 +13,7 @@ async function installSourceChrome(source, initial) {
   let waiting, chromeDirty = false;
   let chrome = null, chromeKey, sourceRevision = 0, context, enabled, chatVisible, themeService, themeListener, layoutService;
   let observedGrid, gridListener;
+  let chatEdge;
   let state = initial;
   const style = document.createElement("style");
   // Same container and native-controls reservation as titlebarpart.css. The
@@ -22,6 +23,7 @@ async function installSourceChrome(source, initial) {
   const dispose = () => {
     enabled?.reset(); chatVisible?.reset();
     themeListener?.dispose(); gridListener?.dispose();
+    chatEdge?.dispose();
     for (const registration of labelRegistrations) registration.dispose();
     for (const registration of registrations.reverse()) registration.dispose();
     style.remove(); document.documentElement.style.removeProperty("--minicode-native-controls-inset");
@@ -42,6 +44,47 @@ async function installSourceChrome(source, initial) {
       "editorHoverWidget-background", "editorHoverWidget-foreground", "editorHoverWidget-border",
       "editorWidget-background", "editorWidget-foreground", "editorWidget-border", "widget-shadow", "toolbar-hoverBackground", "toolbar-hoverOutline",
     ];
+    // Adapted from VS Code part.ts, relayoutWorkbenchParts (Microsoft, MIT).
+    // The grid skips unchanged leaves. Reuse the editor's entire allocation,
+    // never its already inset content dimensions, when the neighbour changes.
+    const relayoutEditor = (editor, node) => {
+      if (node.children) {
+        node.children.forEach(child => relayoutEditor(editor, child));
+      } else if (node.view === editor && node.cachedVisibleSize === undefined && node.box.width > 0 && node.box.height > 0) {
+        node.view.layout(node.box.width, node.box.height, node.box.top, node.box.left);
+      }
+    };
+    const syncChatEdge = () => {
+      const editor = layoutService?.editorPartView;
+      const adjacent = state.chatOpen && !layoutService?.chatPartView && layoutService?.isFloatingPanelsEnabled?.();
+      if (chatEdge && (!adjacent || editor !== chatEdge.editor)) chatEdge.dispose();
+      if (!adjacent || chatEdge || !editor || editor.layoutService !== layoutService || !layoutService.workbenchGrid?.getViews) return;
+
+      // EditorPart.layout asks getFloatingOuterEdgeOwners for Parts.CHAT_PART
+      // and its Position. The parent already allocated that pane to the right.
+      // Project it only to the main editor, leaving the real grid, visibility
+      // commands, auxiliary bar and getMaximumEditorDimensions on their owner.
+      const visible = (part, ...args) => part === "workbench.parts.chat" || layoutService.isVisible(part, ...args);
+      const right = () => 1; // Position.RIGHT (layoutService.ts)
+      const projection = new Proxy(layoutService, {
+        get(target, key) {
+          if (key === "isVisible") return visible;
+          if (key === "getChatPartPosition") return right;
+          const value = target[key];
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      editor.layoutService = projection;
+      chatEdge = { editor, dispose() {
+        chatEdge = undefined;
+        if (editor.layoutService !== projection) return;
+        editor.layoutService = layoutService;
+        if (editor === layoutService.editorPartView && layoutService.workbenchGrid) {
+          relayoutEditor(editor, layoutService.workbenchGrid.getViews());
+        }
+      } };
+      relayoutEditor(editor, layoutService.workbenchGrid.getViews());
+    };
     const readSourceMinimumWidth = () => {
       // Layout.applyPartsLayoutState replaces the grid, keeping the same
       // layout service and editor. Follow the live grid on the next layout.
@@ -68,6 +111,7 @@ async function installSourceChrome(source, initial) {
       const root = document.querySelector(".monaco-workbench");
       const titlebar = root?.querySelector(".part.titlebar");
       if (!root || !titlebar) return;
+      syncChatEdge();
       const colors = getComputedStyle(root);
       const titleStyle = getComputedStyle(titlebar);
       const height = titlebar.getBoundingClientRect().height;
