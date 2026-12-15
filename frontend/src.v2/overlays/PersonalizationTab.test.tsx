@@ -277,7 +277,7 @@ it("uses an explicit Edit button that keeps row copy non-interactive and restore
   const entry = screen.getByText("MiniCode 指令").closest<HTMLElement>(".personalization-instructions-entry")!;
   const learnMore = entry.querySelector<HTMLAnchorElement>("a.personalization-learn-more")!;
   expect(learnMore.textContent).toBe("了解更多");
-  expect(learnMore.getAttribute("href")).toBe("https://developers.openai.com/codex/guides/agents-md");
+  expect(learnMore.getAttribute("href")).toBe("https://developers.openai.com/codex/guides/agents-md/#create-global-guidance");
   fireEvent.click(learnMore);
   expect(screen.queryByRole("textbox", { name: "自定义指令" })).toBeNull();
 
@@ -353,7 +353,7 @@ it("FE-PERSONALIZATION-SAVE-ERROR-PRESENTATION hides raw IPC and path details fr
         : action === "update-instructions" ? instructions(payload.instructions) : {});
     fireEvent.click(screen.getByRole("button", { name: "保存", exact: true }));
     const editBtn = await screen.findByRole("button", { name: "编辑 MiniCode 自定义指令" });
-    expect(mocks.toast).toHaveBeenCalledWith("自定义指令已保存", "success");
+    expect(mocks.toast).toHaveBeenCalledWith("说明更新成功", "success");
     expect(document.activeElement).toBe(editBtn);
   } finally {
     errSpy.mockRestore();
@@ -382,7 +382,9 @@ it("FE-SETTINGS-PRIMARY-WHERE-DEFAULT-REGRESSION renders non-zero specificity pr
   expect(saveBtn.hasAttribute("disabled")).toBe(false);
 });
 
-it("SETTINGS-05: shows AGENTS.override.md warning banner on mount and switches between Source and Markdown Preview", async () => {
+// Wxn8.eY/eV: instructions=codex with localInstructionsOnly uses the local
+// textarea. Source/preview is a separate, gated instructions=agents-md editor.
+it("SETTINGS-05: reads only on Edit and shows the override next to the unmodified Markdown source", async () => {
   mocks.request.mockImplementation(async (_host, action) =>
     action === "read-memory"
       ? memory()
@@ -397,13 +399,68 @@ it("SETTINGS-05: shows AGENTS.override.md warning banner on mount and switches b
         : {},
   );
   render(<PersonalizationTab active />);
+  const edit = await screen.findByRole("button", { name: "编辑 MiniCode 自定义指令" });
+  const reads = () => mocks.request.mock.calls.filter(([, action]) => action === "read-instructions");
+  expect(reads()).toHaveLength(0);
+  expect(screen.queryByTestId("personalization-override-warning")).toBeNull();
+  fireEvent.click(edit);
   const banner = await screen.findByTestId("personalization-override-warning");
-  expect(banner.textContent).toContain("AGENTS.override.md");
+  expect(banner.textContent).toBe("这些说明已被 AGENTS.override.md 覆盖");
+  expect(banner.querySelector("svg")).toBeTruthy();
+  expect(banner.classList.contains("personalization-editor-error")).toBe(false);
+  const editor = screen.getByRole("textbox", { name: "自定义指令" }) as HTMLTextAreaElement;
+  expect(editor.value).toBe("# Coding Rules\n\n- Always run `vitest`");
+  expect(editor.rows).toBe(13);
+  expect(editor.closest(".personalization-editor-fields")?.firstElementChild).toBe(banner);
+  expect(screen.queryByRole("tab")).toBeNull();
+  expect(screen.queryByRole("button", { name: /查看源代码|查看预览/ })).toBeNull();
+  expect(screen.getByRole("link", { name: "了解更多" }).getAttribute("href"))
+    .toBe("https://developers.openai.com/codex/guides/agents-md/#create-global-guidance");
+  expect(screen.getByRole("button", { name: "保存" })).toHaveProperty("disabled", true);
+  fireEvent.click(screen.getByRole("button", { name: "返回" }));
+  await screen.findByRole("button", { name: "编辑 MiniCode 自定义指令" });
+  expect(mocks.confirm).not.toHaveBeenCalled();
+  expect(reads()).toHaveLength(1);
+  expect(screen.queryByTestId("personalization-override-warning")).toBeNull();
+});
 
+it("keeps the instruction text and disabled actions during a write without re-reading on success", async () => {
+  const saved = deferred<ReturnType<typeof instructions>>();
+  mocks.request.mockImplementation(async (_host, action) => action === "read-memory" ? memory()
+    : action === "update-instructions" ? saved.promise : instructions("before"));
+  render(<PersonalizationTab />);
+  fireEvent.click(await screen.findByRole("button", { name: "编辑 MiniCode 自定义指令" }));
+  const editor = await screen.findByRole("textbox", { name: "自定义指令" });
+  fireEvent.change(editor, { target: { value: "after" } });
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  const saving = screen.getByRole("button", { name: "保存中" });
+  expect(saving.textContent).toBe("保存");
+  expect(saving.hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "取消" })).toHaveProperty("disabled", true);
+  expect(editor).toHaveProperty("disabled", true);
+  expect(editor).toHaveProperty("value", "after");
+  await act(async () => saved.resolve(instructions("after")));
+  await screen.findByRole("button", { name: "编辑 MiniCode 自定义指令" });
+  expect(mocks.request.mock.calls.filter(([, action]) => action.endsWith("-instructions"))).toEqual([
+    ["local", "read-instructions"], ["local", "update-instructions", { instructions: "after" }],
+  ]);
+});
+
+it("offers a localized retry when the first read fails, without displaying host or path details", async () => {
+  let attempts = 0;
+  mocks.request.mockImplementation(async (_host, action) => {
+    if (action === "read-memory") return memory();
+    if (!attempts++) throw new Error("IPC failure: /private/profile/AGENTS.md");
+    return instructions("recovered");
+  });
+  render(<PersonalizationTab />);
   fireEvent.click(screen.getByRole("button", { name: "编辑 MiniCode 自定义指令" }));
-  expect(await screen.findByTestId("personalization-editor-tabs")).toBeTruthy();
-  fireEvent.click(screen.getByRole("tab", { name: /预览|Preview/ }));
-  const preview = await screen.findByTestId("personalization-instructions-preview");
-  expect(preview.textContent).toContain("Coding Rules");
-  expect(preview.textContent).toContain("Always run");
+  const error = await screen.findByRole("alert");
+  expect(error.textContent).toContain("说明加载失败");
+  expect(error.textContent).not.toMatch(/IPC failure|private|AGENTS\.md/);
+  expect(screen.getByRole("button", { name: "保存" })).toHaveProperty("disabled", true);
+  fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  expect(await screen.findByRole("textbox", { name: "自定义指令" })).toHaveProperty("value", "recovered");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(attempts).toBe(2);
 });

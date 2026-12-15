@@ -1,0 +1,24 @@
+Local custom instructions, inspected 2026-12-15
+Read-only /Applications/ChatGPT.app/Contents/Resources/webview.asar
+Installed app 26.1212.21740, webview/assets/async/ (UTF-8 byte offsets)
+
+751531.405da9ab0e.js  uMwG.G and FMyD.F, e
+  localInstructionsOnly selects local-custom-instructions. The separate
+  agents-md route and AgentsMdEditor require unifiedInstructions.
+998301.d176b41263.js  Wxn8.nL, eY, eV and eH, DwdX.L, qUPv.W
+  Local host-scoped query, 13-row detail textarea, shared description and
+  link, override notice, save state, keyboard handling and discard dialog.
+  SettingsSourceIcon retains the original viewBoxes, paths and paint from
+  tXt7.x arrow-left-md-light-16 [116828,117798), SHA-256
+  f68cff696ff3b8aa9cc9f3def414641433f0e03a72223ccc09c0b093a3f94500
+  mKBl.A [4702,5380), SHA-256
+  e2c0ea419ea9e9cc82c1dd481093273fc9b96a9c30a81b832342086df62b891c
+  The latter is shared with ConfigTab's project scope notice.
+276681.9a38b12394.js  XkFA.j/k and jxU8.P
+  agentInstructions.read/write, toolbar outside the scrolling settings body.
+377819.d18804ff34.js  MM0V.l
+  Warning surface, inner tint layer and 560px container breakpoint.
+
+The local adaptation uses the existing MiniCode settingsRequest, host draft
+state and DialogService. MiniCode retains its product name, accessible
+saving label, inline save retry feedback and confirmation on dirty Cancel.

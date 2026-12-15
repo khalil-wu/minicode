@@ -3,6 +3,18 @@ import { menuControlGlyphs } from "../lib/menu-control-source-icons";
 // Settings navigation and theme toolbar glyphs.
 const icons = {
   ...menuControlGlyphs,
+  instructionsBack: { // tXt7, arrow-left-md-light-16
+    sourceName: "arrow-left-md-light-16",
+    viewBox: "0 0 16 16",
+    paths: <path d="M6.9625 4.3c0.2-0.2125 0.5375-0.2125 0.7375 0 0.2125 0.2 0.2125 0.5375 0 0.7375l-2.4375 2.4375h6.7375c0.2875 0 0.525 0.2375 0.525 0.525 0 0.2875-0.2375 0.525-0.525 0.525h-6.7375l2.4375 2.4375c0.2125 0.2 0.2125 0.5375 0 0.7375-0.2 0.2125-0.5375 0.2125-0.7375 0l-2.975-2.975c-0.4-0.4-0.4-1.05 0-1.45l2.975-2.975z" fill="currentColor" />,
+  },
+  warning: { // mKBl
+    viewBox: "0 0 20 20",
+    paths: <>
+      <path fill="currentColor" d="M9.995 12.315c.489 0 .875.37.875.842 0 .473-.386.843-.875.843-.488 0-.875-.37-.875-.843 0-.472.387-.842.875-.842ZM10.001 6c.478 0 .778.295.778.79 0 .042 0 .107-.006.16l-.08 3.716c-.016.456-.252.725-.698.725-.445 0-.681-.269-.692-.725L9.217 6.95c0-.053-.006-.118-.006-.16 0-.495.307-.79.79-.79Z" />
+      <path fill="currentColor" fillRule="evenodd" clipRule="evenodd" d="M10 2.085a7.915 7.915 0 1 1 0 15.83 7.915 7.915 0 0 1 0-15.83Zm0 1.33a6.585 6.585 0 1 0 0 13.17 6.585 6.585 0 0 0 0-13.17Z" />
+    </>,
+  },
   spinner: { // used at icon-xxs by loading toolbar buttons
     viewBox: "0 0 24 24",
     paths: <>

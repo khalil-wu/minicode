@@ -1,6 +1,7 @@
 import { useI18n } from "../i18n";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { ArrowLeft, AlertTriangle, LoaderCircle } from "../lib/icons";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { LoaderCircle } from "../lib/icons";
+import { SettingsSourceIcon } from "./SettingsSourceIcon";
 import { SelectMenu } from "../components/SelectMenu";
 import { SettingsHostIcon } from "./SettingsHostIcon";
 import { pushToast } from "./ToastContainer";
@@ -12,82 +13,17 @@ import { useSettingsHost } from "../hooks/useSettingsHost";
 import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import "./PersonalizationTab.css";
 
-type InstructionsState = { payload?: PersonalizationPayload; draft?: string; loading?: boolean; saving?: boolean; loadError?: string; saveError?: string };
+type InstructionsState = { payload?: PersonalizationPayload; draft?: string; loading?: boolean; saving?: boolean; loadError?: boolean; saveError?: string };
 type MemoryState = { payload?: MemorySettingsPayload; loading?: boolean; pending?: boolean; loadError?: string; error?: string; resetting?: boolean };
 const errorMessage = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
-function renderInstructionsPreview(markdown: string, emptyText: string) {
-  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
-  if (!markdown.trim()) {
-    return <p style={{ color: "var(--text-muted)", margin: 0 }}>{emptyText}</p>;
-  }
-  const nodes: React.ReactNode[] = [];
-  let inCode = false;
-  let codeLines: string[] = [];
-  let listItems: string[] = [];
-  const flushList = (key: string) => {
-    if (listItems.length === 0) return;
-    nodes.push(
-      <ul key={key} style={{ margin: "6px 0", paddingLeft: 20 }}>
-        {listItems.map((item, idx) => <li key={idx}>{item}</li>)}
-      </ul>,
-    );
-    listItems = [];
-  };
-  lines.forEach((rawLine, index) => {
-    const trimmed = rawLine.trim();
-    if (trimmed.startsWith("```")) {
-      flushList(`list-before-code-${index}`);
-      if (inCode) {
-        nodes.push(
-          <pre key={`code-${index}`} style={{ padding: "8px 10px", borderRadius: 6, background: "var(--surface-soft)", overflowX: "auto", fontSize: 12 }}>
-            <code>{codeLines.join("\n")}</code>
-          </pre>,
-        );
-        codeLines = [];
-        inCode = false;
-      } else {
-        inCode = true;
-      }
-      return;
-    }
-    if (inCode) {
-      codeLines.push(rawLine);
-      return;
-    }
-    if (!trimmed) {
-      flushList(`list-blank-${index}`);
-      return;
-    }
-    const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
-    if (headingMatch) {
-      flushList(`list-heading-${index}`);
-      const level = headingMatch[1].length;
-      const fontSize = level === 1 ? 18 : level === 2 ? 15 : 13;
-      nodes.push(<div key={`h-${index}`} style={{ fontWeight: 600, fontSize, margin: "8px 0 4px" }}>{headingMatch[2]}</div>);
-      return;
-    }
-    const listMatch = trimmed.match(/^[-*+]\s+(.+)$/);
-    if (listMatch) {
-      listItems.push(listMatch[1]);
-      return;
-    }
-    flushList(`list-para-${index}`);
-    nodes.push(<p key={`p-${index}`} style={{ margin: "4px 0", lineHeight: 1.55 }}>{rawLine}</p>);
-  });
-  flushList("list-end");
-  if (inCode && codeLines.length > 0) {
-    nodes.push(
-      <pre key="code-unclosed" style={{ padding: "8px 10px", borderRadius: 6, background: "var(--surface-soft)", overflowX: "auto", fontSize: 12 }}>
-        <code>{codeLines.join("\n")}</code>
-      </pre>,
-    );
-  }
-  return nodes;
-}
+// Keep the source ICU message and its rich link intact, adapting only the product name.
+const instructionsCopy = (value: ReactNode): ReactNode =>
+  typeof value === "string" ? value.replaceAll("Codex", "MiniCode")
+    : Array.isArray(value) ? value.map(instructionsCopy) : value;
 
 export const PersonalizationTab = ({ active = true }: { active?: boolean }) => {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, formatMessage, formatRichMessage } = useI18n();
   const { selectedHost, hostId, hosts, error: hostError, selectHost, loadHosts } = useSettingsHost(active);
   const currentHost = useRef(hostId);
   currentHost.current = hostId;
@@ -95,8 +31,8 @@ export const PersonalizationTab = ({ active = true }: { active?: boolean }) => {
   const memoryEpoch = useRef<Record<string, number>>({});
   const [instructions, setInstructions] = useState<Record<string, InstructionsState>>({});
   const instructionEpoch = useRef<Record<string, number>>({});
+  const pendingWrites = useRef(new Set<string>());
   const [editingInstructions, setEditingInstructions] = useState(false);
-  const [editorMode, setEditorMode] = useState<"source" | "preview">("source");
   const editButtonRef = useRef<HTMLButtonElement | null>(null);
   const restoreEditFocusRef = useRef(false);
   useLayoutEffect(() => {
@@ -129,46 +65,68 @@ export const PersonalizationTab = ({ active = true }: { active?: boolean }) => {
   const loadInstructions = useCallback(async (id: string) => {
     const epoch = (instructionEpoch.current[id] ?? 0) + 1;
     instructionEpoch.current[id] = epoch;
-    patchInstructions(id, { loading: true, loadError: "" });
+    patchInstructions(id, { loading: true, loadError: false });
     try {
       const payload = await settingsRequest<PersonalizationPayload>(id, "read-instructions");
       if (instructionEpoch.current[id] === epoch) patchInstructions(id, { payload });
-    } catch (error) {
-      if (instructionEpoch.current[id] === epoch) patchInstructions(id, { loadError: errorMessage(error) });
+    } catch {
+      if (instructionEpoch.current[id] === epoch) patchInstructions(id, { loadError: true });
     } finally {
       if (instructionEpoch.current[id] === epoch) patchInstructions(id, { loading: false });
     }
   }, []);
-  useEffect(() => { if (active && !editor.saving) void loadInstructions(hostId); }, [active, editingInstructions, hostId, editor.saving, loadInstructions]);
+  // The local query belongs to the editor, not to the personalization overview.
+  useEffect(() => {
+    if (active && editingInstructions && !pendingWrites.current.has(hostId)) void loadInstructions(hostId);
+  }, [active, editingInstructions, hostId, loadInstructions]);
   const closeInstructions = () => {
-    patchInstructions(hostId, { draft: undefined, saveError: "" });
-    setEditorMode("source");
+    instructionEpoch.current[hostId] = (instructionEpoch.current[hostId] ?? 0) + 1;
+    patchInstructions(hostId, { payload: undefined, draft: undefined, saveError: "", loadError: false, loading: false });
     restoreEditFocusRef.current = true;
     setEditingInstructions(false);
   };
   const backToPersonalization = async () => {
     if (editor.saving) return;
-    if (dirty && !await showConfirm({ title: tr("放弃未保存的更改？"), message: tr("返回后将放弃对自定义指令的更改。"), confirmLabel: tr("放弃更改"), cancelLabel: tr("继续编辑") })) return;
+    if (dirty) {
+      const title = formatMessage({ id: "settings.unsavedChanges.discardTitle" });
+      const discard = await showConfirm({
+        title,
+        titleContent: <span className="personalization-discard-dialog-title">{title}</span>,
+        message: formatMessage({ id: "settings.unsavedChanges.discardDescription" }),
+        confirmLabel: formatMessage({ id: "settings.unsavedChanges.discard" }),
+        cancelLabel: formatMessage({ id: "settings.unsavedChanges.keepEditing" }),
+        danger: true,
+      });
+      if (!discard || currentHost.current !== hostId) return;
+    }
     closeInstructions();
   };
   const save = async () => {
-    if (!dirty || editor.saving) return;
+    if (!dirty || pendingWrites.current.has(hostId)) return;
     const owner = hostId, submitted = contents;
+    pendingWrites.current.add(owner);
     instructionEpoch.current[owner] = (instructionEpoch.current[owner] ?? 0) + 1;
     patchInstructions(owner, { loading: false, saving: true, saveError: "" });
     try {
-      const payload = await settingsRequest<PersonalizationPayload>(owner, "update-instructions", { instructions: submitted });
-      patchInstructions(owner, { payload, draft: undefined });
-      if (currentHost.current === owner) { restoreEditFocusRef.current = true; setEditingInstructions(false); pushToast(tr("自定义指令已保存"), "success"); }
+      await settingsRequest<PersonalizationPayload>(owner, "update-instructions", { instructions: submitted });
+      if (currentHost.current === owner) {
+        closeInstructions();
+        pushToast(formatMessage({ id: "settings.personalization.instructions.save.success" }), "success");
+      } else {
+        patchInstructions(owner, { payload: undefined, draft: undefined });
+      }
     } catch (error) {
       console.error("[personalization] instructions_save_failed", { hostId: owner, error });
       const localizedError = tr("无法保存自定义指令");
       patchInstructions(owner, { saveError: localizedError });
       if (currentHost.current === owner) pushToast(localizedError, "error");
-    } finally { patchInstructions(owner, { saving: false }); }
+    } finally {
+      pendingWrites.current.delete(owner);
+      patchInstructions(owner, { saving: false });
+    }
   };
   const onEditorKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (!active || isImeComposingEvent(event) || !(event.metaKey || event.ctrlKey) || !["s", "Enter"].includes(event.key)) return;
+    if (!active || !dirty || editor.saving || isImeComposingEvent(event) || !(event.metaKey || event.ctrlKey) || !["s", "Enter"].includes(event.key)) return;
     event.preventDefault(); event.stopPropagation(); void save();
   };
   const updateMemory = async (updates: MemorySettingsUpdate) => {
@@ -209,86 +167,53 @@ export const PersonalizationTab = ({ active = true }: { active?: boolean }) => {
     });
   };
 
-  const isEn = locale === "en-US";
-  const overrideActive = Boolean(editor.payload?.hasOverride || editor.payload?.has_override || editor.payload?.override_active);
-  const overridePath = editor.payload?.overridePath || editor.payload?.override_path || "";
-  const overrideWarningBanner = overrideActive ? (
-    <div
-      className="personalization-editor-error"
-      role="alert"
-      data-testid="personalization-override-warning"
-      style={{
-        display: "flex",
-        alignItems: "flex-start",
-        gap: 8,
-        padding: "8px 12px",
-        borderRadius: "var(--radius-md, 8px)",
-        background: "color-mix(in oklch, var(--state-warning, #f59e0b) 12%, var(--surface-elevated))",
-        border: "1px solid color-mix(in oklch, var(--state-warning, #f59e0b) 35%, var(--border-subtle))",
-        marginBottom: 10,
-        fontSize: 12,
-      }}
-    >
-      <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 1 }} aria-hidden="true" />
-      <span>
-        {isEn
-          ? `AGENTS.override.md is active (${overridePath || "$HOME/AGENTS.override.md"}) and takes precedence over AGENTS.md. Edits to AGENTS.md will not apply until the override file is removed.`
-          : `检测到用户覆盖文件 ${overridePath || "$HOME/AGENTS.override.md"} 正在生效并优先于 AGENTS.md。移除覆盖文件前，对 AGENTS.md 的更改不会覆盖它。`}
-      </span>
-    </div>
-  ) : null;
+  const description = instructionsCopy(formatRichMessage({ id: "settings.personalization.agents.fileDescription" }, {
+    a: chunks => <a className="personalization-learn-more" href="https://developers.openai.com/codex/guides/agents-md/#create-global-guidance" target="_blank" rel="noreferrer">{chunks}</a>,
+  }));
+  const overrideActive = editor.payload?.hasOverride || editor.payload?.has_override || editor.payload?.override_active;
 
+  // Wxn8.eY selects local-custom-instructions here. The separate unified
+  // agents-md route owns AgentsMdEditor and its source/preview action.
   if (editingInstructions) return <section className="personalization-instructions-page" aria-labelledby="personalization-instructions-title" onKeyDown={onEditorKeyDown}>
-    <header className="settings-page-heading personalization-editor-heading">
-      <button type="button" className="personalization-back" onClick={() => void backToPersonalization()} disabled={editor.saving}><ArrowLeft aria-hidden="true" />{tr("返回")}</button>
+    <header className="personalization-instructions-toolbar">
+      <button type="button" className="personalization-back" onClick={() => void backToPersonalization()} disabled={editor.saving}>
+        <SettingsSourceIcon icon="instructionsBack" />{tr("返回")}
+      </button>
       <div className="personalization-editor-actions">
         <button type="button" className="settings-action-button" onClick={() => void backToPersonalization()} disabled={editor.saving}>{tr("取消")}</button>
-        <button type="button" className="settings-action-button" data-primary="true" onClick={() => void save()} disabled={!dirty || editor.saving}>{editor.saving && <LoaderCircle className="settings-spin" aria-hidden="true" />}{editor.saving ? tr("保存中") : tr("保存")}</button>
+        <button type="button" className="settings-action-button" data-primary="true" onClick={() => void save()}
+          aria-label={editor.saving ? tr("保存中") : undefined} aria-busy={editor.saving || undefined} disabled={!dirty || editor.saving}>
+          {editor.saving && <span className="settings-spin" data-loading-indicator=""><SettingsSourceIcon icon="spinner" size={12} /></span>}{tr("保存")}
+        </button>
       </div>
-      <h2 id="personalization-instructions-title">{tr("自定义指令")}</h2>
-      <p>{editor.payload ? tr("编辑 {v0} 上的 {v1}。项目指令也可能适用。", { v0: selectedHost.displayName, v1: editor.payload.path.split(/[\\/]/).pop()! }) : tr("编辑所选电脑上的自定义指令，项目指令也可能适用。")}</p>
     </header>
-    {overrideWarningBanner}
-    {editor.loadError && <div className="personalization-editor-error" role="alert"><span>{tr("自定义指令暂时不可用")}：{editor.loadError}</span><button type="button" className="settings-action-button" onClick={() => void loadInstructions(hostId)} disabled={editor.loading || editor.saving}>{tr("重试")}</button></div>}
-    {editor.loading && !editor.payload ? <div className="personalization-loading" role="status"><LoaderCircle className="settings-spin" aria-hidden="true" />{tr("正在读取指令…")}</div>
-      : editor.payload && <>
-        <div role="tablist" aria-label={isEn ? "Instructions view mode" : "自定义指令视图模式"} data-testid="personalization-editor-tabs" style={{ display: "inline-flex", gap: 4, marginBottom: 8 }}>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={editorMode === "source"}
-            className="settings-action-button"
-            data-primary={editorMode === "source" ? "true" : undefined}
-            onClick={() => setEditorMode("source")}
-          >
-            {isEn ? "Source" : "源码"}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={editorMode === "preview"}
-            className="settings-action-button"
-            data-primary={editorMode === "preview" ? "true" : undefined}
-            onClick={() => setEditorMode("preview")}
-          >
-            {isEn ? "Preview" : "预览"}
-          </button>
+    <div className="personalization-instructions-scroll">
+      <div className="personalization-instructions-content">
+        <header className="personalization-editor-heading">
+          <h1 id="personalization-instructions-title">{tr("MiniCode 指令")}</h1>
+          <p>{description}</p>
+        </header>
+        <div className="personalization-editor-fields">
+          {overrideActive && <aside className="personalization-override-warning" role="alert" data-testid="personalization-override-warning">
+            <div>
+              <SettingsSourceIcon icon="warning" size={18} />
+              <span>{formatMessage({ id: "settings.personalization.agents.overrideNotice" })}</span>
+            </div>
+          </aside>}
+          {editor.loadError && !editor.payload && <div className="personalization-load-error" role="alert">
+            <span>{formatMessage({ id: "settings.personalization.instructions.loadError" })}</span>
+            <button type="button" className="settings-action-button" onClick={() => void loadInstructions(hostId)} disabled={editor.loading || editor.saving}>{tr("重试")}</button>
+          </div>}
+          {editor.loading && !editor.payload && <div className="personalization-loading" role="status">
+            <LoaderCircle className="settings-spin" aria-hidden="true" />{formatMessage({ id: "settings.personalization.instructions.loading" })}
+          </div>}
+          {editor.payload && <textarea id="local-custom-instructions" className="personalization-instructions-input" aria-label={tr("自定义指令")}
+            value={contents} onChange={event => patchInstructions(hostId, { draft: event.target.value, saveError: "" })}
+            rows={13} disabled={editor.saving} placeholder={tr("添加自定义指令…")} autoFocus />}
+          {editor.saveError && <p className="personalization-inline-error" role="alert">{editor.saveError}</p>}
         </div>
-        {editorMode === "source" ? (
-          <textarea className="personalization-instructions-input" aria-label={tr("自定义指令")} value={contents} onChange={event => patchInstructions(hostId, { draft: event.target.value, saveError: "" })} rows={13} spellCheck={false} disabled={editor.saving} placeholder={tr("添加自定义指令…")} autoFocus />
-        ) : (
-          <div
-            role="region"
-            aria-label={isEn ? "Markdown preview" : "Markdown 预览"}
-            data-testid="personalization-instructions-preview"
-            className="personalization-instructions-input"
-            style={{ minHeight: 220, overflowY: "auto", padding: "12px 14px", whiteSpace: "normal" }}
-          >
-            {renderInstructionsPreview(contents, isEn ? "No custom instructions yet." : "暂无自定义指令内容。")}
-          </div>
-        )}
-      </>}
-    {editor.saveError && <p className="personalization-inline-error" role="alert">{editor.saveError}</p>}
+      </div>
+    </div>
   </section>;
 
   const payload = memory.payload;
@@ -323,11 +248,8 @@ export const PersonalizationTab = ({ active = true }: { active?: boolean }) => {
       </div>}
     </section>
     <Section title={tr("自定义指令")}>
-      {overrideWarningBanner}
       <div className="personalization-instructions-entry">
-      <span className="settings-row-copy"><span className="settings-row-title">{tr("MiniCode 指令")}</span><span className="settings-row-description">
-        {(locale === "en-US" ? "Edit AGENTS.md on the selected computer. Project instructions may also apply." : "编辑所选电脑上的 AGENTS.md 文件。项目指令也可能适用。")}{" "}<a className="personalization-learn-more" href="https://developers.openai.com/codex/guides/agents-md" target="_blank" rel="noreferrer">{tr("了解更多")}</a>
-      </span></span>
+      <span className="settings-row-copy"><span className="settings-row-title">{tr("MiniCode 指令")}</span><span className="settings-row-description">{description}</span></span>
       <div className="settings-row-control">
         <button ref={editButtonRef} type="button" className="settings-action-button" aria-label={tr("编辑 MiniCode 自定义指令")} onClick={() => { setEditingInstructions(true); patchInstructions(hostId, { saveError: "" }); }}>{tr("编辑")}</button>
       </div>
