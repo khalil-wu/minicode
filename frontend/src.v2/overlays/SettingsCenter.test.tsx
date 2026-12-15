@@ -783,6 +783,66 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(useAppStore.getState().settingsOpen).toBe(false);
   });
 
+  it.each([
+    ["zh-CN", "搜索设置", "MiniCode 指令，个性化"],
+    ["en-US", "Search settings", "MiniCode instructions, Personalization"],
+  ] as const)("locates the %s local instruction entry without opening the editor", async (locale, searchLabel, resultLabel) => {
+    render(<LanguageProvider locale={locale}><SettingsCenter /></LanguageProvider>);
+    const search = screen.getByRole("searchbox", { name: searchLabel });
+    fireEvent.change(search, { target: { value: "AGENTS.md" } });
+    const result = screen.getByRole("button", { name: resultLabel, exact: true });
+    if (locale === "zh-CN") fireEvent.click(result);
+    else {
+      fireEvent.keyDown(search, { key: "ArrowDown" });
+      expect(result.getAttribute("data-highlighted")).toBe("true");
+      fireEvent.keyDown(search, { key: "Enter" });
+    }
+    await waitFor(() => expect(document.activeElement?.id).toBe("personalization-codex-local-instructions"));
+    const row = document.activeElement!;
+    expect(row.getAttribute("data-settings-search-entry")).toBe(row.id);
+    expect(row.classList.contains("settings-search-highlight")).toBe(true);
+    expect(row.closest("section")?.classList.contains("settings-search-highlight")).toBe(false);
+    expect(row.querySelector("button")).toBeTruthy();
+    expect(document.getElementById("local-custom-instructions")).toBeNull();
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith("/api/settings/personalization"))).toBe(false);
+  });
+
+  it("locates personalization hashes without invoking controls and consumes each local instructions link once", async () => {
+    const request = vi.fn(async (_host: string, action: string) => {
+      if (action === "read-memory") return { feature_enabled: true, memories: { generate_memories: true, use_memories: true } };
+      if (action === "read-instructions") return { instructions: "# Original", path: "/fixture/AGENTS.md", exists: true };
+      throw new Error(`Unexpected setting mutation: ${action}`);
+    });
+    settingsNativeOverride.api = { listHosts: async () => [{ id: "local", displayName: "Local", kind: "local" }], request };
+    useAppStore.setState({ settingsTab: "personalization" });
+    try {
+      publishSettingsDeepLink({ section: "personalization", hash: "#personalization-codex-local-instructions" });
+      render(<SettingsCenter />);
+      await waitFor(() => expect(document.activeElement?.id).toBe("personalization-codex-local-instructions"));
+      for (const id of ["personalization-enable-codex-memories", "personalization-tool-assisted-codex-memories", "personalization-reset-codex-memories"]) {
+        act(() => publishSettingsDeepLink({ section: "personalization", hash: id }));
+        await waitFor(() => expect(document.activeElement?.id).toBe(id));
+        expect(document.activeElement?.classList.contains("settings-search-highlight")).toBe(true);
+        expect(document.activeElement?.getAttribute("tabindex")).toBe("-1");
+      }
+      act(() => publishSettingsDeepLink({ section: "personalization", params: { instructions: "agents-md" } }));
+      expect(request.mock.calls.map(([, action]) => action)).toEqual(["read-memory"]);
+      const open = () => publishSettingsDeepLink({ section: "personalization", params: { instructions: "codex" } });
+      act(open);
+      const editor = await screen.findByRole("textbox", { name: "自定义指令" });
+      expect(editor).toHaveProperty("value", "# Original");
+      fireEvent.change(editor, { target: { value: "# Draft" } });
+      act(open);
+      expect(editor).toHaveProperty("value", "# Draft");
+      fireEvent.change(editor, { target: { value: "# Original" } });
+      fireEvent.click(document.querySelector(".personalization-back")!);
+      expect(await screen.findByRole("button", { name: "编辑 MiniCode 自定义指令" })).toBe(document.activeElement);
+      act(open);
+      expect(await screen.findByRole("textbox", { name: "自定义指令" })).toHaveProperty("value", "# Original");
+      expect(request.mock.calls.map(([, action]) => action)).toEqual(["read-memory", "read-instructions", "read-instructions"]);
+    } finally { settingsNativeOverride.api = null; }
+  });
+
   it("opens the local instructions page and returns only after the actual save completes", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;

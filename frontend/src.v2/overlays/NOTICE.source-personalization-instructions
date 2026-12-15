@@ -22,3 +22,11 @@ Installed app 26.1212.21740, webview/assets/async/ (UTF-8 byte offsets)
 The local adaptation uses the existing MiniCode settingsRequest, host draft
 state and DialogService. MiniCode retains its product name, accessible
 saving label, inline save retry feedback and confirmation on dirty Cancel.
+
+Local settings navigation, inspected 2026-12-15 in the same webview.asar
+751531.405da9ab0e.js FMyD.e and EYQD.$ supply the instruction and memory row IDs.
+905476.b183859eda.js IgyW.eN constructs the host-specific search catalog.
+998301.d176b41263.js Wxn8.nL selects instructions=codex for the local-only
+  editor. Wxn8.eF / eB pass the entry and Edit action separately.
+276681.9a38b12394.js jxU8.Y focuses registered rows without activating
+  their controls. The same 1400ms fill as Storage is shared in SettingsCenter.css.

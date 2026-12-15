@@ -34,6 +34,15 @@ export const TURN_COMPLETION_NOTIFICATION_SETTING_ID = "notifications-turn-compl
 // Source ID from iV9M.cp.dot, shared by the catalog and its real ZjnI row.
 export const DOT_NOTIFICATION_SETTING_ID = "notifications-dot-notifications";
 
+// 26.1212.21740, 751531.405da9ab0e.js FMyD.e and EYQD.$. IgyW.eN
+// registers the local-only row separately from the account and AGENTS.md rows.
+export const PERSONALIZATION_SETTING_IDS = {
+  enable: "personalization-enable-codex-memories",
+  toolAssisted: "personalization-tool-assisted-codex-memories",
+  reset: "personalization-reset-codex-memories",
+  localInstructions: "personalization-codex-local-instructions",
+} as const;
+
 // Codex 26.1209.41427, 736060.734847ecf3.js: wX1B.wY / Yf. The search
 // catalog and pO0d.GC rows use the same IDs, titles and descriptions.
 export const STORAGE_SETTINGS = {
@@ -141,10 +150,10 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["始终允许的应用", "管理 MiniCode 如何使用电脑上的其他应用。", "computer use apps approvals always allow 电脑 应用 授权 始终允许"],
   ]),
   ...options("personalization", [
-    ["启用 MiniCode 记忆功能", "根据聊天创建记忆，并使用这些记忆为今后的聊天提供个性化体验。", "记忆 长期记忆 个性化 长期记忆生成"],
-    ["允许从使用工具的聊天中生成记忆", "从使用过 MCP 工具或网页搜索的聊天生成记忆", "记忆 工具 MCP 搜索 长期记忆生成"],
-    ["删除 MiniCode 记忆", "删除所选主机上的全部 MiniCode 记忆", "清除 重置 记忆 清除长期记忆"],
-    ["MiniCode 指令", "编辑所选电脑上的 AGENTS.md 文件。项目指令也可能适用。", "自定义指令 AGENTS.md INSTRUCTIONS.md 当前指令来源 用户 偏好 prompt 规则"],
+    ["启用 MiniCode 记忆功能", "根据聊天创建记忆，并使用这些记忆为今后的聊天提供个性化体验。", "记忆 长期记忆 个性化 长期记忆生成", { settingId: PERSONALIZATION_SETTING_IDS.enable }],
+    ["允许从使用工具的聊天中生成记忆", "从使用过 MCP 工具或网页搜索的聊天生成记忆", "记忆 工具 MCP 搜索 长期记忆生成", { settingId: PERSONALIZATION_SETTING_IDS.toolAssisted }],
+    ["删除 MiniCode 记忆", "删除所选主机上的全部 MiniCode 记忆", "清除 重置 记忆 清除长期记忆", { settingId: PERSONALIZATION_SETTING_IDS.reset }],
+    ["MiniCode 指令", "编辑所选电脑上的 AGENTS.md 文件。项目指令也可能适用。", "自定义指令 AGENTS.md INSTRUCTIONS.md 当前指令来源 用户 偏好 prompt 规则", { settingId: PERSONALIZATION_SETTING_IDS.localInstructions }],
   ]),
   ...options("provider", [
     ["听写模型", "配置服务商提供的音频转录模型。", "语音 转录 transcription dictation provider"],

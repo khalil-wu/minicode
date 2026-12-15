@@ -6,6 +6,7 @@ import { SelectMenu } from "../components/SelectMenu";
 import { SettingsHostIcon } from "./SettingsHostIcon";
 import { pushToast } from "./ToastContainer";
 import { Section } from "./settingsShared";
+import { PERSONALIZATION_SETTING_IDS } from "./settingsSearch";
 import { showConfirm } from "./DialogService";
 import { type MemorySettingsPayload, type MemorySettingsUpdate, type PersonalizationPayload } from "../protocol/memory-settings";
 import { settingsRequest } from "../protocol/settings-host";
@@ -22,7 +23,12 @@ const instructionsCopy = (value: ReactNode): ReactNode =>
   typeof value === "string" ? value.replaceAll("Codex", "MiniCode")
     : Array.isArray(value) ? value.map(instructionsCopy) : value;
 
-export const PersonalizationTab = ({ active = true }: { active?: boolean }) => {
+function searchEntry(key: keyof typeof PERSONALIZATION_SETTING_IDS) {
+  const id = PERSONALIZATION_SETTING_IDS[key];
+  return { id, "data-settings-search-entry": id, tabIndex: -1 };
+}
+
+export const PersonalizationTab = ({ active = true, instructionsRequest = 0 }: { active?: boolean; instructionsRequest?: number }) => {
   const { t: tr, formatMessage, formatRichMessage } = useI18n();
   const { selectedHost, hostId, hosts, error: hostError, selectHost, loadHosts } = useSettingsHost(active);
   const currentHost = useRef(hostId);
@@ -33,6 +39,12 @@ export const PersonalizationTab = ({ active = true }: { active?: boolean }) => {
   const instructionEpoch = useRef<Record<string, number>>({});
   const pendingWrites = useRef(new Set<string>());
   const [editingInstructions, setEditingInstructions] = useState(false);
+  const handledInstructionsRequest = useRef(0);
+  useEffect(() => {
+    if (!active || !instructionsRequest || handledInstructionsRequest.current === instructionsRequest) return;
+    handledInstructionsRequest.current = instructionsRequest;
+    setEditingInstructions(true);
+  }, [active, instructionsRequest]);
   const editButtonRef = useRef<HTMLButtonElement | null>(null);
   const restoreEditFocusRef = useRef(false);
   useLayoutEffect(() => {
@@ -240,15 +252,15 @@ export const PersonalizationTab = ({ active = true }: { active?: boolean }) => {
       {memory.loadError && <div className="personalization-editor-error" role="alert"><span>{memory.loadError}</span><button type="button" className="settings-action-button" onClick={() => void loadMemory(hostId)} disabled={busy}>{tr("重试")}</button></div>}
       {memory.error && <p className="personalization-inline-error" role="alert">{memory.error}</p>}
       {payload && memoriesConfig && !memory.loadError && <div className="personalization-memory-card">
-        <div className="personalization-memory-row"><div className="settings-row-copy"><div className="settings-row-title">{tr("启用 MiniCode 记忆功能")}</div><div className="settings-row-description">{tr("根据 {v0} 上的聊天创建记忆，并使用这些记忆为今后在 {v0} 上的聊天提供个性化体验。", { v0: selectedHost.displayName })}</div></div>
+        <div className="personalization-memory-row" {...searchEntry("enable")}><div className="settings-row-copy"><div className="settings-row-title">{tr("启用 MiniCode 记忆功能")}</div><div className="settings-row-description">{tr("根据 {v0} 上的聊天创建记忆，并使用这些记忆为今后在 {v0} 上的聊天提供个性化体验。", { v0: selectedHost.displayName })}</div></div>
           <button type="button" className="settings-toggle" role="switch" aria-label={tr("启用 MiniCode 记忆")} aria-checked={enabled} data-active={enabled} disabled={busy || payload.feature_locked || lockedFields.some(field => field === "generate_memories" || field === "use_memories")} onClick={() => void updateMemory({ enabled: !enabled })}><span /></button></div>
-        <div className="personalization-memory-row"><div className="settings-row-copy"><div className="settings-row-title">{tr("允许从使用工具的聊天中生成记忆")}</div><div className="settings-row-description">{tr("从使用过 MCP 工具或网页搜索的聊天生成记忆")}</div></div>
+        <div className="personalization-memory-row" {...searchEntry("toolAssisted")}><div className="settings-row-copy"><div className="settings-row-title">{tr("允许从使用工具的聊天中生成记忆")}</div><div className="settings-row-description">{tr("从使用过 MCP 工具或网页搜索的聊天生成记忆")}</div></div>
           <button type="button" className="settings-toggle" role="switch" aria-label={tr("允许从使用工具的聊天中生成记忆")} aria-checked={!memoriesConfig.disable_on_external_context} data-active={!memoriesConfig.disable_on_external_context} disabled={busy || !payload.feature_enabled || lockedFields.includes("disable_on_external_context")} onClick={() => void updateMemory({ disable_on_external_context: !memoriesConfig.disable_on_external_context })}><span /></button></div>
-        <div className="personalization-memory-row"><div className="settings-row-copy"><div className="settings-row-title">{tr("删除 MiniCode 记忆")}</div><div className="settings-row-description">{tr("删除 {v0} 上的全部 MiniCode 记忆", { v0: selectedHost.displayName })}</div></div><button type="button" className="settings-action-button" data-danger="true" disabled={busy} onClick={() => void resetMemory()}>{memory.resetting && <LoaderCircle className="settings-spin" aria-hidden="true" />}{tr("删除")}</button></div>
+        <div className="personalization-memory-row" {...searchEntry("reset")}><div className="settings-row-copy"><div className="settings-row-title">{tr("删除 MiniCode 记忆")}</div><div className="settings-row-description">{tr("删除 {v0} 上的全部 MiniCode 记忆", { v0: selectedHost.displayName })}</div></div><button type="button" className="settings-action-button" data-danger="true" disabled={busy} onClick={() => void resetMemory()}>{memory.resetting && <LoaderCircle className="settings-spin" aria-hidden="true" />}{tr("删除")}</button></div>
       </div>}
     </section>
     <Section title={tr("自定义指令")}>
-      <div className="personalization-instructions-entry">
+      <div className="personalization-instructions-entry" {...searchEntry("localInstructions")}>
       <span className="settings-row-copy"><span className="settings-row-title">{tr("MiniCode 指令")}</span><span className="settings-row-description">{description}</span></span>
       <div className="settings-row-control">
         <button ref={editButtonRef} type="button" className="settings-action-button" aria-label={tr("编辑 MiniCode 自定义指令")} onClick={() => { setEditingInstructions(true); patchInstructions(hostId, { saveError: "" }); }}>{tr("编辑")}</button>

@@ -433,6 +433,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
   }, [licensesOpen]);
   const [connectionsDeepLink, setConnectionsDeepLink] = useState<SettingsDeepLinkIntent | null>(null);
   const [environmentsDeepLink, setEnvironmentsDeepLink] = useState<SettingsDeepLinkIntent | null>(null);
+  const [instructionsRequest, setInstructionsRequest] = useState(0);
   const [browserBookmarksDeepLinkSeq, setBrowserBookmarksDeepLinkSeq] = useState(0);
   const [computerUseSubpath, setComputerUseSubpath] = useState<string | null>(null);
   const { hosts: settingsHosts = [], selectedHost, hostId: settingsHostId, selectHost: selectSettingsHost, loadHosts: loadSettingsHosts } = useSettingsHost(settingsOpen);
@@ -457,6 +458,13 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
           server: decodeURIComponent(pluginExtMatch[1]),
           toolName: decodeURIComponent(pluginExtMatch[2]),
         });
+      } else if (intent.section === "personalization" && intent.params?.instructions === "codex") {
+        // Wxn8.nL: this host implements the local-only Codex editor. The
+        // unified agents-md route must never fall through to the plain editor.
+        setExtraSection(null);
+        setSearchTarget(null);
+        setInstructionsRequest(seq => seq + 1);
+        return;
       } else if (intent.section === "browser" && subpath === "bookmarks") {
         setExtraSection(null);
         setBrowserBookmarksDeepLinkSeq((seq) => seq + 1);
@@ -567,7 +575,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
       for (let disclosure = target.closest("details"); disclosure; disclosure = disclosure.parentElement?.closest("details") ?? null) {
         disclosure.open = true;
       }
-      highlighted = target.closest(".settings-row, .settings-shortcut-row, .feature-flag-row, section") || target;
+      highlighted = target.closest("[data-settings-search-entry], .settings-row, .settings-shortcut-row, .feature-flag-row, section") || target;
       highlighted.classList.add("settings-search-highlight");
       highlighted.scrollIntoView?.({ block: "center", behavior: "auto" });
       const control = searchTarget.settingId ? target
@@ -1104,7 +1112,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
               {tab === "hooks" && <HooksTab active={settingsOpen && tab === activeTab} toolbarHost={toolbarHost} />}
               {tab === "storage" && <StorageTab active={settingsOpen && tab === activeTab} />}
               {tab === "worktrees" && <WorktreesTab active={settingsOpen && tab === activeTab} />}
-              {tab === "personalization" && <PersonalizationTab active={settingsOpen && tab === activeTab} />}
+              {tab === "personalization" && <PersonalizationTab active={settingsOpen && tab === activeTab} instructionsRequest={instructionsRequest} />}
               {tab === "shortcuts" && <ShortcutsTab active={settingsOpen && tab === activeTab} toolbarHost={toolbarHost} searchTarget={searchTarget?.tab === "shortcuts" ? searchTarget.title : undefined} />}
               {tab === "general" && (
                 <><div hidden={licensesOpen}><GeneralTab active={settingsOpen && tab === activeTab && !licensesOpen}

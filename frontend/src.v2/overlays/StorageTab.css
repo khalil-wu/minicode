@@ -253,27 +253,6 @@
   user-select: text;
 }
 
-/* jxU8.Y: hold the search target fill for the first 35% of 1400 ms. */
-@keyframes settings-storage-search {
-  0%, 35% { background-color: var(--color-background-attribution-highlight, var(--app-color-background-accent-active, light-dark(#e5f3ff, #00284d))); }
-}
-
-.settings-storage-page .settings-search-highlight {
-  outline: none;
-  border-radius: 0;
-  animation: settings-storage-search 1400ms cubic-bezier(.23, 1, .32, 1);
-}
-
-html[data-reduced-motion="true"] .settings-storage-page .settings-search-highlight {
-  animation-timing-function: step-end;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  html:not([data-reduced-motion="false"]) .settings-storage-page .settings-search-highlight {
-    animation-timing-function: step-end;
-  }
-}
-
 /* 736060.734847ecf3.js tysq.H → fUne.lG, mUDD.R4 and ZEx5.t. The portal
    uses compact, outlined cards outside the flat settings page. */
 .settings-storage-review-backdrop {
