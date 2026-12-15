@@ -144,3 +144,35 @@ it("closes confirmation dialog on cancel without sending a reset request", async
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(mocks.request.mock.calls.some(([, action]) => action === "reset-memory")).toBe(false);
 });
+
+it("keeps text through Escape and Keep editing, then discards only the confirmed instruction draft", async () => {
+  mocks.request.mockImplementation(async (_host, action) => action === "read-memory" ? memory()
+    : { instructions: "original", path: "/fixture/AGENTS.md", exists: true });
+  useAppStore.setState({ draft: "unsent chat" });
+  render(<PersonalizationTab />);
+  const edit = () => screen.getByRole("button", { name: "编辑 MiniCode 自定义指令" });
+  fireEvent.click(edit());
+  const editor = await screen.findByRole("textbox", { name: "自定义指令" });
+  fireEvent.change(editor, { target: { value: "work in progress" } });
+  const back = screen.getByRole("button", { name: "返回" });
+  for (const action of ["Escape", "继续编辑", "放弃更改"]) {
+    back.focus();
+    fireEvent.click(back);
+    const dialog = await screen.findByRole("dialog", { name: "放弃更改？" });
+    expect(dialog.textContent).toContain("你有未保存的更改。如果现在退出，更改将会丢失。");
+    const keep = within(dialog).getByRole("button", { name: "继续编辑" });
+    expect(document.activeElement).toBe(keep);
+    if (action === "Escape") fireEvent.keyDown(keep, { key: "Escape" });
+    else fireEvent.click(within(dialog).getByRole("button", { name: action }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    if (action !== "放弃更改") {
+      expect(editor).toHaveProperty("value", "work in progress");
+      expect(document.activeElement).toBe(back);
+    }
+  }
+  await waitFor(() => expect(document.activeElement).toBe(edit()));
+  fireEvent.click(edit());
+  expect(await screen.findByRole("textbox", { name: "自定义指令" })).toHaveProperty("value", "original");
+  expect(mocks.request.mock.calls.some(([, action]) => action === "update-instructions")).toBe(false);
+  expect(useAppStore.getState().draft).toBe("unsent chat");
+});
