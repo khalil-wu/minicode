@@ -1100,7 +1100,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace.set
 .settings-center-main :where(
   .settings-card,
   .settings-section,
-  .settings-source-list,
   .settings-mcp-editor,
   .settings-env-card,
   .provider-card,
@@ -1122,7 +1121,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace.set
 }
 
 .settings-center-main :where(
-  .settings-source-row,
   .provider-card,
   .skills-catalog-row
 ):hover {
@@ -1130,7 +1128,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace.set
 }
 
 .settings-center-main :where(
-  .settings-source-copy > strong,
   .settings-skill-copy strong,
   .provider-card-title,
   .provider-settings-heading h3
@@ -1140,8 +1137,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace.set
 
 .settings-center-main :where(
   .settings-page-note,
-  .settings-personalization-note,
-  .settings-source-copy > code,
   .settings-skill-copy p,
   .provider-settings-heading p
 ) {
