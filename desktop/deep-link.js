@@ -787,6 +787,11 @@ function normalizeDeepLinkTarget(target, { allowedHosts = null } = {}) {
       };
     }
     if (host === "settings") {
+      // Codex 26.1212.21740 routes external personalization links to generic Settings.
+      // Keep MiniCode's own protocol and internal settings objects section-aware.
+      if (parsed.protocol.toLowerCase() === "codex:" && segments[0]?.toLowerCase() === "personalization") {
+        return { kind: "settings" };
+      }
       return parseSettingsRoute(segments, sp, parsed.hash);
     }
     if (host === "plugins") {

@@ -922,6 +922,40 @@ test("DESKTOP-02: minicode:fs:startDrag enforces trusted paths, blocks remote wi
   assert.equal(startedDrags.length, 1);
 });
 
+test("Codex personalization URLs fall back to settings without forwarding editor or row targets", () => {
+  const { normalizeDeepLinkTarget } = require("./deep-link");
+  for (const suffix of [
+    "",
+    "?instructions=codex",
+    "?instructions=agents-md",
+    "#personalization-codex-local-instructions",
+    "#personalization-agents-md",
+    "?instructions=codex#personalization-codex-instructions",
+    "?instructions=agents-md#personalization-agents-md",
+    "/editor?instructions=codex",
+  ]) {
+    const url = `codex://settings/personalization${suffix}`;
+    assert.deepEqual(normalizeDeepLinkTarget(url), { kind: "settings" }, url);
+  }
+  assert.deepEqual(normalizeDeepLinkTarget("codex://settings/personalization?instructions=codex&instructions=agents-md"), { kind: "settings" });
+});
+
+test("MiniCode personalization URLs and internal settings targets retain their destination", () => {
+  const { normalizeDeepLinkTarget } = require("./deep-link");
+  const target = {
+    kind: "settings",
+    section: "personalization",
+    params: { instructions: "agents-md" },
+    hash: "personalization-agents-md",
+  };
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://settings/personalization?instructions=agents-md#personalization-agents-md"), target);
+  assert.deepEqual(normalizeDeepLinkTarget(target), target);
+  assert.deepEqual(normalizeDeepLinkTarget("codex://settings/account#age"), { kind: "settings", section: "account", hash: "age" });
+  assert.deepEqual(normalizeDeepLinkTarget("codex://settings/keyboard-shortcuts?category=dots"), {
+    kind: "settings", section: "keyboard-shortcuts", params: { category: "dots" },
+  });
+});
+
 test("W11DESK-06: deep-link.js parses all 6 Codex local protocol route families and strictly rejects invalid or duplicate query parameters", () => {
   const { normalizeDeepLinkTarget, isConnectorOAuthCallbackUrl } = require("./deep-link");
 
