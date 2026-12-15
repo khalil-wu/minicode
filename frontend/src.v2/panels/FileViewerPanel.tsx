@@ -55,7 +55,7 @@ import { ConversationFilesTree } from "../shell/tabs/ConversationFilesTree";
 import { fileViewerRows, type FileViewerRow } from "./file-viewer-rows";
 import { FileViewerRenderScope } from "./FileViewerRenderScope";
 import { FileViewerBreadcrumbs } from "./FileViewerBreadcrumbs";
-import { FileViewModeButton } from "./FileViewModeButton";
+import { FileViewModeButton, FileViewOptionsIcon } from "./FileViewModeButton";
 import { FileBrowserFrame } from "./FileBrowserFrame";
 import { useFileBrowserShell } from "./file-browser-state";
 import { PanelVisibilityContext, usePanelVisible } from "../shell/panelVisibility";
@@ -397,10 +397,9 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   const mediaUrl = mediaSource?.key === refreshKey ? mediaSource.url : "";
   const [mediaLoading, setMediaLoading] = useState(false);
   const [renderRich, setRenderRichState] = useState<boolean>(() => readStoredRichPreviewPreference() ?? Boolean(tab.isPreview));
-  // td.htmlSourcePath belongs to the current tab, unlike the shared rich-view preference.
-  const [htmlMode, setHtmlMode] = useState<{ file: string; mode: "preview" | "source" }>();
+  // Codex xKfU.ReviewFileSourceItem keeps only the path explicitly switched to source in this tab.
+  const [htmlSourceFile, setHtmlSourceFile] = useState<string | null>(null);
   const setRenderRich = (next: boolean) => {
-    setHtmlMode(undefined);
     setRenderRichState(next);
     writeStoredRichPreviewPreference(next);
   };
@@ -511,12 +510,11 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   }, [fileKey, active, connected, media, nativeMedia, version, previewCurrent]);
 
   const isHtmlFile = media === "text/html" || /\.html?$/i.test(tab.path);
-  const supportsRichView = media === "text/markdown" || isHtmlFile;
   const findActive = find || externalFindActive;
   const previewingMarkdown = renderRich && media === "text/markdown" && !findActive;
   const canToggleHtml = isHtmlFile && preview !== null && !nativeMedia && preview.kind !== "binary"
     && tab.line == null && tab.column == null && tab.endLine == null;
-  const renderHtml = htmlMode?.file === fileKey ? htmlMode.mode === "preview" : renderRich;
+  const renderHtml = htmlSourceFile !== fileKey;
   const previewingHtml = canToggleHtml && renderHtml && !findActive;
   const previewingCsv = Boolean(delimitedType) && renderCsvTable && !findActive && !goToLineOpen && !nativeMedia && preview?.kind !== "binary";
   const rows = useMemo(() => {
@@ -695,6 +693,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     const match = /^\s*(\d+)/.exec(goToLineInput);
     if (!match) return;
     const requested = Math.max(1, Math.min(Number(match[1]), rows.length));
+    if (canToggleHtml) setHtmlSourceFile(fileKey);
     setJumpLine(requested);
     setGoToLineOpen(false);
   };
@@ -869,20 +868,26 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   const isNavActionExplicitlyUnsupported = (capKey: string) =>
     lspMode === "unsupported"
     || (activeServerCapabilities !== null && Object.prototype.hasOwnProperty.call(activeServerCapabilities, capKey) && !activeServerCapabilities[capKey]);
-  const richViewEnabled = isHtmlFile ? renderHtml : renderRich;
+  const showHtmlMode = canToggleHtml && !findActive && !error;
   const viewerItems: ContextMenuItem[] = [
     { label: t("复制路径"), icon: <ClipboardCopy size={16} />, onClick: () => { void copyPath(); } },
     { label: t("复制相对路径"), icon: <ClipboardCopy size={16} />, onClick: () => { void copyPath(true); } },
     ...(isGitRepo ? [{ label: isEn ? "Open on GitHub" : "在 GitHub 上打开", icon: <Github size={16} />, onClick: () => { void openOnGitHub(); } }] : []),
-    ...(isGitRepo && !nativeMedia && preview?.kind !== "binary" ? [{ label: t(showGitBlame ? "隐藏 Git Blame" : "显示 Git Blame"), icon: <GitBranch size={16} />, onClick: () => setShowGitBlame(value => !value) }] : []),
+    ...(isGitRepo && !previewingHtml && !nativeMedia && preview?.kind !== "binary" ? [{ label: t(showGitBlame ? "隐藏 Git Blame" : "显示 Git Blame"), icon: <GitBranch size={16} />, onClick: () => setShowGitBlame(value => !value) }] : []),
     ...(!nativeMedia && preview?.kind !== "binary" ? [{ label: t("复制文件内容"), icon: <ClipboardCopy size={16} />, onClick: () => { void copy(); } }] : []),
     ...(delimitedType ? [{ label: renderCsvTable ? (isEn ? "View raw text" : "查看源码原文") : (isEn ? "View structured table" : "启用表格预览"), icon: <Table2 size={16} />, onClick: () => setRenderCsvTable(value => !value) }] : []),
-    ...(supportsRichView && (!isHtmlFile || canToggleHtml) ? [{ label: t(richViewEnabled ? "禁用富文本视图" : "启用富文本视图"), icon: richViewEnabled ? <DisableRichView size={16} /> : <EnableRichView size={16} />, onClick: () => setRenderRich(!richViewEnabled) }] : []),
-    ...(!nativeMedia && preview?.kind !== "binary" ? [{ label: t(wordWrap ? "禁用自动换行" : "启用自动换行"), icon: wordWrap ? <DisableWordWrap size={16} /> : <EnableWordWrap size={16} />, onClick: () => setWordWrap(!wordWrap) }] : []),
+    ...(media === "text/markdown" && !isHtmlFile ? [{ label: t(renderRich ? "禁用富文本视图" : "启用富文本视图"), icon: renderRich ? <DisableRichView size={16} /> : <EnableRichView size={16} />, onClick: () => setRenderRich(!renderRich) }] : []),
+    ...(!previewingHtml && !nativeMedia && preview?.kind !== "binary" ? [{ label: t(wordWrap ? "禁用自动换行" : "启用自动换行"), icon: wordWrap ? <DisableWordWrap size={16} /> : <EnableWordWrap size={16} />, onClick: () => setWordWrap(!wordWrap) }] : []),
   ];
   const toggleMenu = (kind: "viewer" | "open", button: HTMLButtonElement) => {
     setMenu(value => (value?.kind === kind ? null : { kind, anchor: button }));
   };
+  const viewerOptions = <Tip content={t("文件查看选项")}>
+    <button type="button" aria-label={t("文件查看选项")} aria-haspopup="menu" aria-expanded={menu?.kind === "viewer"}
+      onClick={event => toggleMenu("viewer", event.currentTarget)}>
+      {showHtmlMode ? <FileViewOptionsIcon /> : <MoreHorizontal size={17} />}
+    </button>
+  </Tip>;
   const action = (label: string, icon: ReactNode, onClick: () => void, pressed?: boolean) => <Tip content={label}><button type="button" aria-label={label} aria-pressed={pressed} onClick={onClick}>{icon}</button></Tip>;
   const compactMarkdown = Boolean(tab.isPreview) && media === "text/markdown" && !treeVisible;
 
@@ -901,8 +906,6 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
       renderFrame={tree => <FileBrowserFrame density="compact" tree={tree}
         navigation={<FileViewerBreadcrumbs owner={tab.owner} path={tab.path} connected={active && connected} version={treeVersion} />}
         actions={<div className="mc-file-viewer-toolbar">
-      {canToggleHtml && !findActive && !error && <FileViewModeButton mode={renderHtml ? "preview" : "source"}
-        onModeChange={mode => setHtmlMode({ file: fileKey, mode })} />}
       {showSource && language !== "plaintext" && (
         <span
           className="mc-file-viewer-lsp-status"
@@ -941,7 +944,11 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
       )}
       {!nativeMedia && preview?.kind !== "binary" && action(isEn ? "Go to line (Ctrl+G)" : "转到行 (Ctrl+G)", <Code2 size={15} />, () => setGoToLineOpen(value => !value), goToLineOpen)}
       {action(t("复制路径"), <ClipboardCopy size={16} />, () => { void copyPath(); })}
-      <Tip content={t("文件查看选项")}><button type="button" aria-label={t("文件查看选项")} aria-haspopup="menu" aria-expanded={menu?.kind === "viewer"} onClick={event => toggleMenu("viewer", event.currentTarget)}><MoreHorizontal size={17} /></button></Tip>
+      {showHtmlMode ? <div className="mc-file-view-mode-group" role="group" aria-label={isEn ? "Preview controls" : "预览控件"}>
+        <FileViewModeButton mode={renderHtml ? "preview" : "source"}
+          onModeChange={mode => setHtmlSourceFile(mode === "source" ? fileKey : null)} />
+        {viewerOptions}
+      </div> : viewerOptions}
       <div className="mc-file-viewer-open">
         {primary && <Tip content={t("在 {v0} 中打开", { v0: primary.label })}><button type="button" aria-label={t("在 {v0} 中打开", { v0: primary.label })} onClick={() => { void external(primary.id); }}><FileOpenTargetIcon target={primary} />{t("打开")}</button></Tip>}
         <Tip content={t("打开选项菜单")}><button type="button" aria-label={t("打开选项菜单")} aria-haspopup="menu" aria-expanded={menu?.kind === "open"} onClick={event => toggleMenu("open", event.currentTarget)}>{!primary && t("打开")}<ChevronDown size={14} /></button></Tip>

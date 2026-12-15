@@ -1273,6 +1273,72 @@ it("switches an HTML preview in its own tab without changing other previews or t
   expect(mocks.external).not.toHaveBeenCalled();
 });
 
+it("opens and reopens ordinary HTML tabs rendered even with rich Markdown disabled, and copies the file in either mode", async () => {
+  const owner = { scopeId: "home:/proj", conversationId: null, executionCwd: "/proj", browserRoot: "/proj" };
+  const path = "panel-source.html", contents = "<h1>Title</h1>\r\n<p>原文</p>\r\n";
+  localStorage.setItem("fileViewerRichPreview.1", "false");
+  mocks.branches.mockResolvedValue(gitBranches());
+  mocks.preview.mockResolvedValue({ path, file_name: path, content: contents, media_type: "text/html", kind: "text", truncated: false });
+  mocks.original.mockResolvedValue({ text: async () => contents });
+  const open = () => useAppStore.getState().openWorkspaceFileTab(owner, path);
+  const id = open();
+  const view = render(<FileViewerPanel tabId={id} />);
+  const copy = async (mode: "preview" | "source") => {
+    const group = within(screen.getByRole("group", { name: "预览控件" }));
+    const toggle = group.getByRole("button", { name: mode === "preview" ? "查看源代码" : "查看预览" });
+    const options = group.getByRole("button", { name: "文件查看选项" });
+    expect(group.getAllByRole("button")).toEqual([toggle, options]);
+    fireEvent.click(options);
+    expect(options.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.queryByRole("menuitem", { name: /富文本视图/ })).toBeNull();
+    expect(screen.queryAllByRole("menuitem", { name: /自动换行|Git Blame/ })).toHaveLength(mode === "preview" ? 0 : 2);
+    fireEvent.click(screen.getByRole("menuitem", { name: "复制文件内容" }));
+    expect(options.getAttribute("aria-expanded")).toBe("false");
+    await waitFor(() => expect(mocks.copy).toHaveBeenCalledTimes(mode === "preview" ? 1 : 2));
+    expect(mocks.copy).toHaveBeenLastCalledWith(contents, "文件内容", "文件内容已复制。");
+    expect(mocks.original).toHaveBeenLastCalledWith(owner, path, undefined);
+  };
+  const frame = await screen.findByTitle("HTML 预览");
+  expect(frame.getAttribute("srcdoc")).toBe(contents);
+  await copy("preview");
+  expect(screen.getByTitle("HTML 预览")).toBe(frame);
+  fireEvent.click(screen.getByRole("button", { name: "查看源代码" }));
+  await findFileText("<p>原文</p>");
+  await copy("source");
+  expect(screen.getByRole("button", { name: "查看预览" })).toBeTruthy();
+  act(() => useAppStore.getState().closeWorkspaceFileTab(id));
+  expect(view.container.querySelector(".mc-file-viewer")).toBeNull();
+  const next = open();
+  expect(next).not.toBe(id);
+  view.rerender(<FileViewerPanel tabId={next} />);
+  expect((await screen.findByTitle("HTML 预览")).getAttribute("sandbox")).toBe("");
+  expect(localStorage.getItem("fileViewerRichPreview.1")).toBe("false");
+  expect(useAppStore.getState().draft).toBe("unsent");
+});
+
+it("keeps HTML rendered on cancelled navigation and reveals the selected source line on submit", async () => {
+  const owner = { scopeId: "home:/proj", conversationId: null, executionCwd: "/proj", browserRoot: "/proj" };
+  mocks.preview.mockResolvedValue({ path: "x.html", file_name: "x.html", content: "<p>top</p>\n<p>target</p>",
+    media_type: "text/html", kind: "text", truncated: false });
+  const id = useAppStore.getState().openWorkspaceFileTab(owner, "x.html", undefined, undefined, { isPreview: true });
+  render(<FileViewerPanel tabId={id} />);
+  const frame = await screen.findByTitle("HTML 预览");
+  const goToLine = screen.getByRole("button", { name: "转到行 (Ctrl+G)" });
+  fireEvent.click(goToLine);
+  fireEvent.click(screen.getByRole("button", { name: "跳转" }));
+  expect(screen.getByTitle("HTML 预览")).toBe(frame);
+  fireEvent.keyDown(screen.getByRole("textbox", { name: "行号" }), { key: "Escape" });
+  expect(screen.getByTitle("HTML 预览")).toBe(frame);
+  fireEvent.click(goToLine);
+  fireEvent.change(screen.getByRole("textbox", { name: "行号" }), { target: { value: "2" } });
+  fireEvent.click(screen.getByRole("button", { name: "跳转" }));
+  expect(screen.queryByTitle("HTML 预览")).toBeNull();
+  expect(fileBody().querySelector('[data-jump-target="true"]')?.getAttribute("data-line-number")).toBe("2");
+  fireEvent.click(screen.getByRole("button", { name: "查看预览" }));
+  expect(screen.getByTitle("HTML 预览").getAttribute("sandbox")).toBe("");
+  expect(localStorage.getItem("fileViewerRichPreview.1")).toBeNull();
+});
+
 it("keeps a line reveal in HTML source mode and never renders the document in place of the target", async () => {
   const owner = { scopeId: "home:/proj", conversationId: null, executionCwd: "/proj", browserRoot: "/proj" };
   mocks.preview.mockResolvedValue({ path: "x.html", file_name: "x.html", content: "<p>top</p>\n<p>target</p>",
@@ -1290,7 +1356,7 @@ it("FE8-07: supports sandboxed HTML preview, persisted rich-view preference, Git
   const owner = { scopeId: "conversation:fe8-07", conversationId: "fe8-07", executionCwd: "/proj", browserRoot: "/proj" };
   useAppStore.setState({ conversationId: "fe8-07", draft: "" });
 
-  // 1. HTML sandboxed preview + persisted rich view preference across tabs/remounts
+  // 1. HTML uses its tab control. Markdown keeps the rich view preference across remounts.
   mocks.preview.mockResolvedValue({
     path: "preview.html",
     file_name: "preview.html",
@@ -1301,21 +1367,32 @@ it("FE8-07: supports sandboxed HTML preview, persisted rich-view preference, Git
   });
   const htmlTab = useAppStore.getState().openWorkspaceFileTab(owner, "preview.html");
   const htmlView = render(<FileViewerPanel tabId={htmlTab} />);
+  fireEvent.click(await screen.findByRole("button", { name: "查看源代码" }));
   await findFileText("<h1>Hello Sandbox</h1><script>window.__xss=1</script>", htmlView.container);
-  toggleRichView(true);
+  fireEvent.click(screen.getByRole("button", { name: "查看预览" }));
   const iframe = await screen.findByTestId("file-viewer-html-preview") as HTMLIFrameElement;
   expect(iframe.getAttribute("sandbox")).toBe("");
   expect(iframe.getAttribute("srcdoc")).toContain("Hello Sandbox");
-  expect(localStorage.getItem("fileViewerRichPreview.1")).toBe("true");
+  expect(localStorage.getItem("fileViewerRichPreview.1")).toBeNull();
   htmlView.unmount();
 
-  // Remount inherits persisted rich preview preference automatically
   const htmlTab2 = useAppStore.getState().openWorkspaceFileTab(owner, "preview2.html");
   const htmlView2 = render(<FileViewerPanel tabId={htmlTab2} />);
   expect(await screen.findByTestId("file-viewer-html-preview")).toBeTruthy();
+  htmlView2.unmount();
+
+  mocks.preview.mockImplementation(async (_, path) => ({ path, file_name: path, content: "# Persisted",
+    media_type: "text/markdown", kind: "document", truncated: false }));
+  const markdown = render(<FileViewerPanel tabId={useAppStore.getState().openWorkspaceFileTab(owner, "one.md")} />);
+  await findFileText("# Persisted");
+  toggleRichView(true);
+  expect(localStorage.getItem("fileViewerRichPreview.1")).toBe("true");
+  markdown.unmount();
+  const nextMarkdown = render(<FileViewerPanel tabId={useAppStore.getState().openWorkspaceFileTab(owner, "two.md")} />);
+  await screen.findByRole("heading", { name: "Persisted" });
   toggleRichView(false);
   expect(localStorage.getItem("fileViewerRichPreview.1")).toBe("false");
-  htmlView2.unmount();
+  nextMarkdown.unmount();
 
   // 2. Git Blame view toggle fetches /api/workspace/git/blame and renders line gutter annotations
   mocks.branches.mockResolvedValue(gitBranches("main"));
