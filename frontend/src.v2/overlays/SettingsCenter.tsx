@@ -555,6 +555,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
     if (!pane || pane.hidden) return;
     let highlighted: Element | undefined;
     let clearHighlight: number;
+    let highlightAnimation: Animation | undefined;
     // jxU8.P (11564.2aba765e87.js) re-centers registered rows after layout
     // changes until the user takes over. Never focus a hidden or stale pane.
     const resize = searchTarget.settingId ? new ResizeObserver(() => {
@@ -581,6 +582,19 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
       const control = searchTarget.settingId ? target
         : target.matches("input, textarea, select, button") ? target : highlighted.querySelector<HTMLElement>("input, textarea, select, button") || target;
       control.focus({ preventScroll: true });
+      if (searchTarget.settingId) {
+        // jxU8.P uses a discrete fill under reduced motion, not a shortened animation.
+        const preference = target.ownerDocument.documentElement.dataset.reducedMotion;
+        const reduced = preference === undefined
+          ? target.ownerDocument.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+          : preference === "true";
+        const backgroundColor = "var(--color-background-attribution-highlight, var(--app-color-background-accent-active, light-dark(#e5f3ff, #00284d)))";
+        highlightAnimation = target.animate?.([
+          { backgroundColor },
+          { backgroundColor, offset: .35, easing: reduced ? "step-end" : "cubic-bezier(.23, 1, .32, 1)" },
+          {},
+        ], 1400);
+      }
       clearHighlight = window.setTimeout(() => highlighted?.classList.remove("settings-search-highlight"), searchTarget.settingId ? 1400 : 2200);
       observer.disconnect();
     };
@@ -596,7 +610,12 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
     }
     observer.observe(pane, { childList: true, subtree: true });
     locate();
-    return () => { stopTracking(); window.clearTimeout(clearHighlight); highlighted?.classList.remove("settings-search-highlight"); };
+    return () => {
+      stopTracking();
+      highlightAnimation?.cancel();
+      window.clearTimeout(clearHighlight);
+      highlighted?.classList.remove("settings-search-highlight");
+    };
   }, [activeTab, licensesOpen, searchTarget, settingsOpen, isRemoteSettingsHost]);
 
   useEffect(() => {
@@ -982,7 +1001,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
             {!(activeTab === "general" && licensesOpen) && <div className="settings-page-header"><header className="settings-page-heading">
               <div className="settings-page-heading-copy">
               <div className="settings-page-heading-title-row">
-                <h1 id="settings-page-title">
+                <h1 id="settings-page-title" aria-describedby={!hasExtraSection && activeTab === "personalization" ? "personalization-overview" : undefined}>
                   {mcpExtensionOpen
                     ? (locale === "en-US" ? `Extension settings · ${mcpExtensionOpen.toolName}` : `扩展设置 · ${mcpExtensionOpen.toolName}`)
                     : integrationOpen
@@ -1020,7 +1039,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
               {!hasExtraSection && activeTab === "appearance" && <p>{activeTabMeta?.description}</p>}
               {!hasExtraSection && activeTab === "notifications" && <p>{activeTabMeta?.description}</p>}
               {!hasExtraSection && activeTab === "voice" && <p>{activeTabMeta?.description}</p>}
-              {!hasExtraSection && activeTab === "personalization" && <p>{activeTabMeta?.description}</p>}
+              {!hasExtraSection && activeTab === "personalization" && <p id="personalization-overview" hidden>{activeTabMeta?.description}</p>}
               {!hasExtraSection && activeTab === "shortcuts" && <p>{activeTabMeta?.description}</p>}
               {!hasExtraSection && activeTab === "archived" && <p>{activeTabMeta?.description}</p>}
               {!hasExtraSection && activeTab === "storage" && <p>{activeTabMeta?.description}</p>}

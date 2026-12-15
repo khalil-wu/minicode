@@ -807,6 +807,35 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith("/api/settings/personalization"))).toBe(false);
   });
 
+  it.each([["true", "step-end"], ["false", "cubic-bezier(.23, 1, .32, 1)"]] as const)(
+    "retains the 1400 ms row fill with reduced motion %s and cancels it on navigation",
+    async (preference, easing) => {
+      const previous = document.documentElement.dataset.reducedMotion;
+      const cancel = vi.fn();
+      const animate = vi.fn(() => ({ cancel }));
+      const view = render(<SettingsCenter />);
+      try {
+        act(() => openSettings("personalization"));
+        const edit = await screen.findByRole("button", { name: "编辑 MiniCode 自定义指令" });
+        const row = edit.closest<HTMLElement>("[data-settings-search-entry]")!;
+        Object.defineProperty(row, "animate", { configurable: true, value: animate });
+        document.documentElement.dataset.reducedMotion = preference;
+        act(() => publishSettingsDeepLink({ section: "personalization", hash: row.id }));
+        await waitFor(() => expect(document.activeElement).toBe(row));
+        const backgroundColor = expect.stringContaining("--color-background-attribution-highlight");
+        expect(animate).toHaveBeenCalledWith([{ backgroundColor }, { backgroundColor, offset: .35, easing }, {}], 1400);
+        expect(cancel).not.toHaveBeenCalled();
+        act(() => openSettings("general"));
+        await waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+        expect(row.classList.contains("settings-search-highlight")).toBe(false);
+      } finally {
+        view.unmount();
+        if (previous === undefined) delete document.documentElement.dataset.reducedMotion;
+        else document.documentElement.dataset.reducedMotion = previous;
+      }
+    },
+  );
+
   it("locates personalization hashes without invoking controls and consumes each local instructions link once", async () => {
     const request = vi.fn(async (_host: string, action: string) => {
       if (action === "read-memory") return { feature_enabled: true, memories: { generate_memories: true, use_memories: true } };
@@ -4048,6 +4077,8 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       act(() => openSettings("personalization"));
       await waitFor(() => expect(screen.getByRole("button", { name: "编辑 MiniCode 自定义指令" })).toBeTruthy());
       expect(headingCopy().querySelector("p")?.textContent).toBe("选择助手要记住的内容及其回复方式");
+      expect(headingCopy().querySelector("p")?.hidden).toBe(true);
+      expect(screen.getByRole("heading", { name: "个性化", level: 1, description: "选择助手要记住的内容及其回复方式" })).toBeTruthy();
       const personalizationPane = document.querySelector<HTMLElement>('.settings-tab-pane[data-settings-tab="personalization"]')!;
       const memoryHeader = personalizationPane.querySelector<HTMLElement>(".personalization-memory-heading")!;
       const customInstructionsHeader = personalizationPane.querySelector<HTMLElement>(".settings-section > .settings-section-heading")!;

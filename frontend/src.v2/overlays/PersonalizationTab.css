@@ -20,50 +20,36 @@
 }
 
 .personalization-tab > .personalization-memory-section { gap: 0; }
-.personalization-memory-heading { gap: 16px; padding-bottom: 12px; }
+.personalization-memory-heading { gap: 16px; padding-bottom: 12px; border-bottom: 1px solid var(--codex-border-default); }
 .personalization-memory-heading-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 2px; }
 .personalization-memory-heading-copy > .settings-section-description { color: var(--text-secondary); font-size: var(--text-chrome); font-weight: 400; line-height: 18px; text-wrap: balance; }
 .personalization-memory-learn-more { display: inline-flex; color: var(--codex-link-primary-text); font: inherit; text-decoration: none; }
 .personalization-memory-learn-more:hover { color: var(--codex-link-primary-text-hover, var(--codex-link-primary-text)); text-decoration: underline; }
 .personalization-host-selector { width: max-content; max-width: 100%; flex: 0 0 auto; }
+.personalization-tab .personalization-host-selector .mc-select-trigger {
+  font-weight: var(--font-ui-weight);
+  background: light-dark(color-mix(in oklab, var(--codex-base-ink) 2%, transparent), color-mix(in oklab, var(--codex-base-ink) 3%, transparent));
+}
+.personalization-tab .personalization-host-selector .mc-select-trigger > svg { color: color-mix(in oklab, var(--codex-base-ink) 50%, transparent); }
+.personalization-tab .personalization-host-selector .mc-select-trigger:hover:not(:disabled),
+.personalization-tab .personalization-host-selector[data-open="true"] .mc-select-trigger {
+  background: light-dark(color-mix(in oklab, var(--codex-base-ink) 5%, transparent), color-mix(in oklab, var(--codex-base-ink) 8%, transparent));
+}
+#root .personalization-host-selector .mc-select-trigger:focus-visible {
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--codex-ring-secondary);
+}
 .settings-host-icon { flex-shrink: 0; width: 16px; height: 16px; }
 .mc-select-popover .mc-select-option-content:has(.settings-host-icon) { gap: 8px; }
 .personalization-tab .settings-row-description { color: var(--text-secondary); }
 
-.personalization-memory-card,
-.personalization-instructions-entry {
-  overflow: hidden;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--mc-card-radius);
-  background: transparent;
-}
-
-.personalization-memory-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 24px;
-  margin: 0 16px;
-  padding: 12px 0;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.personalization-memory-row:last-child { border-bottom: 0; }
+.personalization-tab .settings-section-title { font-size: var(--text-base); }
 .personalization-memory-row .settings-action-button[data-danger="true"] { border-color: transparent; background: var(--color-background-danger-soft-alpha); color: var(--color-text-danger-soft-alpha); }
 .personalization-memory-row .settings-action-button[data-danger="true"]:hover:not(:disabled) { border-color: transparent; background: var(--color-background-danger-soft-alpha-hover); }
 
-.personalization-instructions-entry {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 24px;
-  width: 100%;
-  padding: 12px 16px;
-  color: var(--text-primary);
-  text-align: left;
-  font: inherit;
-}
+/* Wxn8.eB passes controlSizing="content" to the instructions row. */
+.personalization-instructions-entry > .settings-row-control { min-width: auto; }
 
 .personalization-learn-more { position: relative; z-index: 1; display: inline-flex; color: var(--codex-link-primary-text); font: inherit; text-decoration: none; }
 .personalization-learn-more:hover { color: var(--codex-link-primary-text-hover, var(--codex-link-primary-text)); text-decoration: underline; }
@@ -97,7 +83,7 @@
 .personalization-editor-actions { display: flex; align-items: center; gap: 8px; }
 .personalization-instructions-toolbar button { -webkit-app-region: no-drag; }
 .personalization-instructions-toolbar .settings-action-button,
-.personalization-instructions-entry .settings-action-button,
+.personalization-tab .settings-action-button,
 .personalization-load-error .settings-action-button {
   border-radius: var(--radius-lg);
   corner-shape: round;
@@ -230,29 +216,33 @@
   background: color-mix(in oklab, var(--text-primary) 10%, transparent);
 }
 
-.settings-center-main[data-settings-panel="personalization"] .personalization-memory-card,
-.settings-center-main[data-settings-panel="personalization"] .personalization-instructions-entry {
+/* jxU8.P pads the scroll area outside the 48rem body. Wxn8.nL's
+   local overview has a toolbar spacer and a title without a subtitle. */
+.settings-workspace > .settings-center-main[data-settings-panel="personalization"]:has(.settings-tab-pane:not([hidden]) > .personalization-tab) {
+  padding-inline: var(--padding-panel);
+  scrollbar-width: thin;
+  scroll-padding-block: 4px;
+}
+.settings-workspace > .settings-center-main[data-settings-panel="personalization"] > .settings-page-header {
+  padding-top: calc(46px + var(--padding-panel));
   border: 0;
-  border-radius: 0;
-  background: transparent;
+  margin-bottom: 32px;
 }
-
-.settings-center-main[data-settings-panel="personalization"] .personalization-memory-heading {
-  border-bottom: 1px solid var(--codex-border-default);
+.settings-workspace > .settings-center-main[data-settings-panel="personalization"] > .settings-page-header > .settings-page-heading {
+  padding-inline: 0;
 }
-
-.settings-center-main[data-settings-panel="personalization"] .personalization-memory-row {
-  margin: 0;
-  padding: 12px 0;
+.settings-center-main[data-settings-panel="personalization"] .settings-page-heading-copy {
+  min-height: 0;
+  padding: 0;
 }
-
-.settings-center-main[data-settings-panel="personalization"] .personalization-instructions-entry {
-  padding: 12px 0;
+.settings-workspace > .settings-center-main[data-settings-panel="personalization"] > .settings-page-header > .settings-page-heading h1 {
+  font-size: var(--text-heading-lg);
+  font-weight: 400;
+}
+.settings-workspace > .settings-center-main[data-settings-panel="personalization"] > .settings-center-content {
+  padding: 0 0 var(--padding-panel);
 }
 
 @media (max-width: 760px) {
-  .personalization-tab { gap: 28px; }
-  .personalization-memory-row { gap: 12px; margin: 0 12px; }
-  .personalization-instructions-entry { gap: 12px; padding: 12px; }
   .personalization-editor-error { align-items: start; }
 }

@@ -1500,7 +1500,7 @@ html[data-reduced-motion="true"]::view-transition-new(*) {
   }
 
   #root :where(.settings-center-main, .mc-sidebar-right, .panel-content-wrapper)
-    :where(button, input, select, textarea):not(:where(.plugins-settings *, .plugin-marketplace-settings *, .settings-skills-inventory *, .skills-workspace *, .skill-details-dialog *, .plugin-marketplace-dialog *, .personalization-instructions-page *, .voice-dictionary-entry *, .voice-shortcut-capture-input)) {
+    :where(button, input, select, textarea):not(:where(.plugins-settings *, .plugin-marketplace-settings *, .settings-skills-inventory *, .skills-workspace *, .skill-details-dialog *, .plugin-marketplace-dialog *, .personalization-tab *, .personalization-instructions-page *, .voice-dictionary-entry *, .voice-shortcut-capture-input)) {
     font-size: var(--mc-font-body);
   }
 }

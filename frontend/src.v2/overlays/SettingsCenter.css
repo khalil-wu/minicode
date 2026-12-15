@@ -58,25 +58,11 @@
 .settings-search-result-detailed .settings-center-tab-icon { height: 24px; align-self: flex-start; }
 .settings-search-result-panel { overflow: hidden; color: var(--settings-nav-tertiary); font-size: var(--text-xs); line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
 .settings-search-highlight { outline: 2px solid color-mix(in oklch, var(--accent-primary) 55%, transparent); outline-offset: 5px; border-radius: var(--radius-sm); }
-/* jxU8.Y: hold the search target fill for the first 35% of 1400 ms. */
-@keyframes settings-entry-search {
-  0%, 35% { background-color: var(--color-background-attribution-highlight, var(--app-color-background-accent-active, light-dark(#e5f3ff, #00284d))); }
-}
-
-:is(.settings-storage-page, .personalization-tab) .settings-search-highlight {
-  outline: none;
+/* jxU8.P highlights registered entries without replacing native keyboard focus. */
+.settings-center-main [data-settings-search-entry] {
+  outline: revert;
+  outline-offset: revert;
   border-radius: 0;
-  animation: settings-entry-search 1400ms cubic-bezier(.23, 1, .32, 1);
-}
-
-html[data-reduced-motion="true"] :is(.settings-storage-page, .personalization-tab) .settings-search-highlight {
-  animation-timing-function: step-end;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  html:not([data-reduced-motion="false"]) :is(.settings-storage-page, .personalization-tab) .settings-search-highlight {
-    animation-timing-function: step-end;
-  }
 }
 
 .scheduler-task-title { border: 0; padding: 0; background: transparent; color: var(--text-primary); font-weight: var(--fw-medium); font-size: var(--mc-font-body); text-align: left; }

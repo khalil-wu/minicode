@@ -29,4 +29,15 @@ Local settings navigation, inspected 2026-12-15 in the same webview.asar
 998301.d176b41263.js Wxn8.nL selects instructions=codex for the local-only
   editor. Wxn8.eF / eB pass the entry and Edit action separately.
 276681.9a38b12394.js jxU8.Y focuses registered rows without activating
-  their controls. The same 1400ms fill as Storage is shared in SettingsCenter.css.
+  their controls. jxU8.P applies a 1400ms Web Animation with offset .35.
+
+Local overview, inspected 2026-12-15 in the same webview.asar
+998301.d176b41263.js Wxn8.nL (local, no ChatGPT profile) passes only title
+  to jxU8.P. The account profile branch passes overview too. MiniCode keeps
+  the localized overview as the accessible description of the local title.
+  Wxn8.er / eB use the default minimum and content control widths respectively.
+276681.9a38b12394.js jxU8.P and GK7D.z put the panel padding outside the
+  48rem content, with a settings heading, pb-8 and default section gap.
+130719.c399d716d5.js AWNZ and ZEx5 supply common rows and surfaces.
+  Use the shared MiniCode settings card, control and row separators. The
+  host selector uses the same toolbar treatment as Settings > General.
