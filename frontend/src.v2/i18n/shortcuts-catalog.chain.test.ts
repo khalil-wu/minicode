@@ -10,7 +10,7 @@ describe("settings search and shortcut dynamic translations", () => {
   it.each(["en-US", "zh-CN"] as const)("resolves every dynamic shortcut and settings-search key through the actual %s dictionary", locale => {
     const keys = new Set<TranslationKey>([
       ...SHORTCUT_DEFINITIONS.flatMap(shortcut => [shortcut.label, shortcut.description]),
-      ...SETTINGS_OPTIONS.flatMap(option => [option.title, option.description]),
+      ...SETTINGS_OPTIONS.flatMap(option => [option.title, option.description, ...(option.keywordsId ? [option.keywordsId] : [])]),
       ...(Object.keys(shortcutsEn) as TranslationKey[]),
     ]);
     for (const key of keys) {

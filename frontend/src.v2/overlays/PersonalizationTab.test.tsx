@@ -58,6 +58,25 @@ it("keeps host-menu Escape inside settings and restores the actual trigger and c
   expect(closeSettings).toHaveBeenCalledOnce();
 });
 
+it("loads selected-host memory search availability while its settings page is hidden", async () => {
+  const onMemorySearchAvailability = vi.fn();
+  render(<PersonalizationTab active={false} searchAvailabilityEnabled onMemorySearchAvailability={onMemorySearchAvailability} />);
+  await waitFor(() => expect(mocks.request).toHaveBeenCalledWith("local", "read-memory"));
+  await waitFor(() => expect(onMemorySearchAvailability).toHaveBeenLastCalledWith("local", true));
+});
+
+it("registers memory settings for search only after the selected-host read succeeds", async () => {
+  const pending = deferred<ReturnType<typeof memory>>();
+  mocks.request.mockImplementation(async (_host, action) => action === "read-memory" ? pending.promise : instructions("original instruction"));
+  const onMemorySearchAvailability = vi.fn();
+  render(<PersonalizationTab onMemorySearchAvailability={onMemorySearchAvailability} />);
+  await waitFor(() => expect(onMemorySearchAvailability).toHaveBeenLastCalledWith("local", false));
+  expect(screen.queryByRole("switch", { name: "启用 MiniCode 记忆" })).toBeNull();
+  await act(async () => { pending.resolve(memory()); await pending.promise; });
+  await screen.findByRole("switch", { name: "启用 MiniCode 记忆" });
+  await waitFor(() => expect(onMemorySearchAvailability).toHaveBeenLastCalledWith("local", true));
+});
+
 it("refreshes actual connected hosts and releases the subscription while hidden", async () => {
   const unsubscribe = vi.fn();
   mocks.onChanged.mockReturnValue(unsubscribe);

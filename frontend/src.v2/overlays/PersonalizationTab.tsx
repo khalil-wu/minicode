@@ -28,7 +28,7 @@ function searchEntry(key: keyof typeof PERSONALIZATION_SETTING_IDS) {
   return { id, "data-settings-search-entry": id, tabIndex: -1 };
 }
 
-export const PersonalizationTab = ({ active = true, instructionsRequest = 0 }: { active?: boolean; instructionsRequest?: number }) => {
+export const PersonalizationTab = ({ active = true, searchAvailabilityEnabled = false, instructionsRequest = 0, onMemorySearchAvailability }: { active?: boolean; searchAvailabilityEnabled?: boolean; instructionsRequest?: number; onMemorySearchAvailability?: (hostId: string, available: boolean) => void }) => {
   const { t: tr, formatMessage, formatRichMessage } = useI18n();
   const { selectedHost, hostId, hosts, error: hostError, selectHost, loadHosts } = useSettingsHost(active);
   const currentHost = useRef(hostId);
@@ -54,6 +54,9 @@ export const PersonalizationTab = ({ active = true, instructionsRequest = 0 }: {
   }, [active, editingInstructions]);
   const memory = memories[hostId] ?? {};
   const editor = instructions[hostId] ?? {};
+  useEffect(() => {
+    onMemorySearchAvailability?.(hostId, !memory.loading && !memory.loadError && Boolean(memory.payload?.memories));
+  }, [hostId, memory.loading, memory.loadError, memory.payload, onMemorySearchAvailability]);
   const contents = editor.draft ?? editor.payload?.instructions ?? "";
   const dirty = editor.payload !== undefined && editor.draft !== undefined && editor.draft !== editor.payload.instructions;
   const patchMemory = (id: string, patch: Partial<MemoryState>) => setMemories(current => ({ ...current, [id]: { ...current[id], ...patch } }));
@@ -72,7 +75,7 @@ export const PersonalizationTab = ({ active = true, instructionsRequest = 0 }: {
       if (memoryEpoch.current[id] === epoch) patchMemory(id, { loading: false });
     }
   }, []);
-  useEffect(() => { if (active) void loadMemory(hostId); }, [active, hostId, loadMemory]);
+  useEffect(() => { if (active || searchAvailabilityEnabled) void loadMemory(hostId); }, [active, hostId, loadMemory, searchAvailabilityEnabled]);
 
   const loadInstructions = useCallback(async (id: string) => {
     const epoch = (instructionEpoch.current[id] ?? 0) + 1;

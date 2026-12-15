@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AVAILABLE_REASONING_SETTING_ID, SETTINGS_OPTIONS, rankSettingsSearchResults, type SearchableSettingsOption, type SettingsSearchPanel } from "./settingsSearch";
+import { AVAILABLE_REASONING_SETTING_ID, PERSONALIZATION_SETTING_IDS, SETTINGS_OPTIONS, isPersonalizationMemorySetting, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, type SearchableSettingsOption, type SettingsSearchPanel } from "./settingsSearch";
 
 const catalog = SETTINGS_OPTIONS.map(option => ({ ...option, sourceTitle: option.title }));
 const panels: SettingsSearchPanel[] = [
@@ -67,6 +67,17 @@ describe("Native Settings search destinations", () => {
     });
   });
 
+  it("marks only registered memory controls as dependent on the selected host memory state", () => {
+    expect(isPersonalizationMemorySetting(PERSONALIZATION_SETTING_IDS.enable)).toBe(true);
+    expect(isPersonalizationMemorySetting(PERSONALIZATION_SETTING_IDS.toolAssisted)).toBe(true);
+    expect(isPersonalizationMemorySetting(PERSONALIZATION_SETTING_IDS.reset)).toBe(true);
+    expect(isPersonalizationMemorySetting(PERSONALIZATION_SETTING_IDS.localInstructions)).toBe(false);
+    expect(isPersonalizationMemorySetting(undefined)).toBe(false);
+    expect(isPersonalizationMemorySearchSettingAvailable(PERSONALIZATION_SETTING_IDS.enable, false)).toBe(false);
+    expect(isPersonalizationMemorySearchSettingAvailable(PERSONALIZATION_SETTING_IDS.enable, true)).toBe(true);
+    expect(isPersonalizationMemorySearchSettingAvailable(PERSONALIZATION_SETTING_IDS.localInstructions, false)).toBe(true);
+  });
+
   it("keeps personalization search terms on the native descriptions", () => {
     const personalization = [{ tab: "personalization" as const, label: "个性化" }];
     const result = (query: string) => rankSettingsSearchResults(personalization, SETTINGS_OPTIONS.map(option => ({ ...option, sourceTitle: option.title })), query);
@@ -75,9 +86,11 @@ describe("Native Settings search destinations", () => {
     for (const query of ["自定义指令", "INSTRUCTIONS.md", "prompt", "规则", "重置"]) expect(result(query)).toEqual([]);
     expect(result("MCP").map(item => item.target?.sourceTitle)).toEqual(["允许从使用工具的聊天中生成记忆"]);
     expect(result("删除").map(item => item.target?.sourceTitle)).toEqual(["删除 MiniCode 记忆"]);
+    expect(result("所选主机")).toEqual([]);
     expect(result("记忆").map(item => item.target?.sourceTitle)).toEqual([
       "删除 MiniCode 记忆", "允许从使用工具的聊天中生成记忆", "启用 MiniCode 记忆功能",
     ]);
+    expect(SETTINGS_OPTIONS.find(option => option.settingId === PERSONALIZATION_SETTING_IDS.enable)?.keywordsId).toBe("MiniCode memory");
   });
 
   it("matches a whole description query without combining unrelated entries", () => {

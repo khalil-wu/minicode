@@ -13,6 +13,7 @@ export type SettingsOptionMeta = {
   enDescription?: string;
   titleId?: string;
   descriptionId?: string;
+  keywordsId?: TranslationKey;
 };
 type SettingsOption = {
   tab: Tab;
@@ -42,6 +43,16 @@ export const PERSONALIZATION_SETTING_IDS = {
   reset: "personalization-reset-codex-memories",
   localInstructions: "personalization-codex-local-instructions",
 } as const;
+
+export function isPersonalizationMemorySetting(settingId?: string): boolean {
+  return settingId === PERSONALIZATION_SETTING_IDS.enable
+    || settingId === PERSONALIZATION_SETTING_IDS.toolAssisted
+    || settingId === PERSONALIZATION_SETTING_IDS.reset;
+}
+
+export function isPersonalizationMemorySearchSettingAvailable(settingId: string | undefined, hostMemoryReady: boolean): boolean {
+  return !isPersonalizationMemorySetting(settingId) || hostMemoryReady;
+}
 
 // Codex 26.1209.41427, 736060.734847ecf3.js: wX1B.wY / Yf. The search
 // catalog and pO0d.GC rows use the same IDs, titles and descriptions.
@@ -76,6 +87,10 @@ export function translateSettingsOptionTitle(option: SettingsOption, { t, locale
 export function translateSettingsOptionDescription(option: SettingsOption, { t, locale, formatMessage }: SettingsLanguage) {
   if (option.descriptionId) return formatMessage({ id: option.descriptionId, defaultMessage: locale === "zh-CN" ? option.description : option.enDescription });
   return option.enDescription !== undefined ? (locale === "en-US" ? option.enDescription : option.description) : t(option.description as TranslationKey);
+}
+
+export function translateSettingsOptionKeywords(option: SettingsOption, { t }: SettingsLanguage) {
+  return option.keywordsId ? t(option.keywordsId) : option.keywords;
 }
 
 export const SETTINGS_OPTIONS: SettingsOption[] = [
@@ -153,9 +168,9 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     // FMyD.e / EYQD.$: memory rows expose their localized title and
     // description only. Do not add aliases that the native catalog does not
     // register (for example "重置" or "INSTRUCTIONS.md").
-    ["启用 MiniCode 记忆功能", "根据聊天创建记忆，并使用这些记忆为今后的聊天提供个性化体验。", "", { settingId: PERSONALIZATION_SETTING_IDS.enable }],
+    ["启用 MiniCode 记忆功能", "根据 {v0} 上的聊天创建记忆，并使用这些记忆为今后在 {v0} 上的聊天提供个性化体验。", "", { settingId: PERSONALIZATION_SETTING_IDS.enable, keywordsId: "MiniCode memory" }],
     ["允许从使用工具的聊天中生成记忆", "从使用过 MCP 工具或网页搜索的聊天生成记忆", "", { settingId: PERSONALIZATION_SETTING_IDS.toolAssisted }],
-    ["删除 MiniCode 记忆", "删除所选主机上的全部 MiniCode 记忆", "", { settingId: PERSONALIZATION_SETTING_IDS.reset }],
+    ["删除 MiniCode 记忆", "删除 {v0} 上的全部 MiniCode 记忆", "", { settingId: PERSONALIZATION_SETTING_IDS.reset }],
     // 26.1212.21740, settings.personalization.agents.fileDescription.
     // Keep the MiniCode product name while retaining the source description's
     // searchable "所选计算机" and AGENTS.md text.

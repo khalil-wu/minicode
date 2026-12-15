@@ -26,7 +26,7 @@ import {
 import { GeneralTab as GeneralTabComponent } from "./GeneralTab";
 import { FeatureFlagsTab as FeatureFlagsTabComponent } from "./FeatureFlagsTab";
 import { PluginsTab as PluginsTabComponent, PluginSettingsToolbar } from "./PluginsTab";
-import { AVAILABLE_REASONING_SETTING_ID, SETTINGS_OPTIONS, STORAGE_SETTINGS, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionTitle } from "./settingsSearch";
+import { AVAILABLE_REASONING_SETTING_ID, SETTINGS_OPTIONS, STORAGE_SETTINGS, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionKeywords, translateSettingsOptionTitle } from "./settingsSearch";
 import { orderReasoningEfforts } from "../lib/reasoning-effort-label";
 import { formatShortcut, isCodeShortcut, isDesktopOnlyShortcut, SHORTCUT_DEFINITIONS, translateShortcutLabel } from "../lib/keyboard-shortcuts";
 import { ImportSettingsTab as ImportSettingsTabComponent } from "./ImportSettingsTab";
@@ -331,6 +331,10 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
   // host, capabilities or catalog change underneath the current query.
   const [highlightedSearchKey, setHighlightedSearchKey] = useState<string | null>(null);
   const [searchTarget, setSearchTarget] = useState<{ tab: Tab; title: string; sourceTitle: string; settingId?: string } | null>(null);
+  const [personalizationMemorySearchReady, setPersonalizationMemorySearchReady] = useState<Record<string, boolean>>({});
+  const reportPersonalizationMemorySearchReady = useCallback((hostId: string, ready: boolean) => {
+    setPersonalizationMemorySearchReady(current => current[hostId] === ready ? current : { ...current, [hostId]: ready });
+  }, []);
   const changeSettingsSearch = useCallback((query: string) => {
     setHighlightedSearchKey(null);
     if (query.trim() && navigationRef.current) navigationRef.current.scrollTop = 0;
@@ -541,8 +545,17 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
     return () => window.removeEventListener("settings:set-search-query", onQuery);
   }, [settingsOpen, tr, focusSettingsSearch, changeSettingsSearch]);
   useEffect(() => {
-    if (settingsOpen) setVisitedTabs((tabs) => tabs.includes(activeTab) ? tabs : [...tabs, activeTab]);
-  }, [activeTab, settingsOpen]);
+    if (!settingsOpen) return;
+    // The native settings catalog resolves selected-host personalization
+    // availability independently of which page body is currently visible.
+    // Mount the existing data consumer when search needs catalog entries.
+    setVisitedTabs(current => {
+      const next = new Set(current);
+      next.add(activeTab);
+      if (settingsQuery.trim()) next.add("personalization");
+      return next.size === current.length ? current : [...next];
+    });
+  }, [activeTab, settingsOpen, settingsQuery]);
 
   useLayoutEffect(() => {
     if (!settingsOpen || !searchTarget || searchTarget.tab !== activeTab) return;
@@ -766,6 +779,8 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
   const searchableOptions = useMemo(() => [...SETTINGS_OPTIONS
     .filter(option => {
       if (!availableTabIds.has(settingsPanelTab(option.tab))) return false;
+      if (option.tab === "personalization"
+        && !isPersonalizationMemorySearchSettingAvailable(option.settingId, personalizationMemorySearchReady[settingsHostId] === true)) return false;
       if (isRemoteSettingsHost && option.settingId === STORAGE_SETTINGS.cleanup.settingId) return false;
       if (option.settingId === AVAILABLE_REASONING_SETTING_ID
         && !orderReasoningEfforts(availableModelOptions.flatMap(model => model.reasoningEffortLevels)).some(level => level !== "persistent")) return false;
@@ -781,11 +796,12 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
       sourceTitle: option.title,
       title: translateSettingsOptionTitle(option, language),
       description: translateSettingsOptionDescription(option, language),
+      keywords: translateSettingsOptionKeywords(option, language),
     })),
     ...(availableTabIds.has("shortcuts")
       ? SHORTCUT_DEFINITIONS.filter(shortcut => (appMode === "code" || !isCodeShortcut(shortcut.id)) && (isDesktop() || !isDesktopOnlyShortcut(shortcut.id))).map((shortcut) => ({ tab: "shortcuts" as const, sourceTitle: shortcut.label, title: translateShortcutLabel(shortcut, tr, locale), description: tr("快捷键绑定：{binding}", { binding: formatShortcut(shortcutBindings[shortcut.id]) || tr("未绑定") }), keywords: `${shortcut.action} ${formatShortcut(shortcutBindings[shortcut.id])}` }))
       : []),
-  ], [availableTabIds, language, tr, locale, isRemoteSettingsHost, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible, supportsTranslucency, availableModelOptions]);
+  ], [availableTabIds, language, tr, locale, isRemoteSettingsHost, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible, supportsTranslucency, availableModelOptions, personalizationMemorySearchReady, settingsHostId]);
   const matchingOptions = rankSettingsSearchResults(
     availableTabs.map(tab => ({ tab: tab.id, label: tab.label })), searchableOptions, settingsQuery, locale,
   );
@@ -1131,7 +1147,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
               {tab === "hooks" && <HooksTab active={settingsOpen && tab === activeTab} toolbarHost={toolbarHost} />}
               {tab === "storage" && <StorageTab active={settingsOpen && tab === activeTab} />}
               {tab === "worktrees" && <WorktreesTab active={settingsOpen && tab === activeTab} />}
-              {tab === "personalization" && <PersonalizationTab active={settingsOpen && tab === activeTab} instructionsRequest={instructionsRequest} />}
+              {tab === "personalization" && <PersonalizationTab active={settingsOpen && tab === activeTab} searchAvailabilityEnabled={settingsOpen && Boolean(settingsQuery.trim())} instructionsRequest={instructionsRequest} onMemorySearchAvailability={reportPersonalizationMemorySearchReady} />}
               {tab === "shortcuts" && <ShortcutsTab active={settingsOpen && tab === activeTab} toolbarHost={toolbarHost} searchTarget={searchTarget?.tab === "shortcuts" ? searchTarget.title : undefined} />}
               {tab === "general" && (
                 <><div hidden={licensesOpen}><GeneralTab active={settingsOpen && tab === activeTab && !licensesOpen}
