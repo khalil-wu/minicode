@@ -37,11 +37,11 @@ it.each(["conversation", "sort"])("anchors the %s menu to its real trigger as th
     width: 236, height: 24, x: 80, y: top, toJSON: () => ({}) }));
   fireEvent.click(trigger);
   const menu = screen.getByRole("menu", { name: kind === "conversation" ? "会话操作" : "聊天侧边栏选项" });
-  expect(menu.style.top).toBe("190px");
+  expect(menu.style.top).toBe(kind === "sort" ? "189px" : "190px");
   const focused = document.activeElement;
   top = 60; fireEvent.scroll(window);
-  expect(menu.style.top).toBe("90px");
-  expect(menu.style.left).toBe("80px");
+  expect(menu.style.top).toBe(kind === "sort" ? "89px" : "90px");
+  expect(menu.style.left).toBe(kind === "sort" ? "81px" : "80px");
   expect(document.activeElement).toBe(focused);
   fireEvent.keyDown(menu, { key: "Escape" });
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
@@ -82,6 +82,127 @@ it.each(["projects", "chats"] as const)("the actual %s menu uses native sorting 
     fireEvent.click(screen.getByRole("menuitem", { name: "新建分区", exact: true }));
     expect(onNewSection).toHaveBeenCalledOnce();
   } else expect(onNewSection).not.toHaveBeenCalled();
+});
+
+it.each(["projects", "chats"] as const)("%s pointer opens on the parent, keyboard enters its existing dropdown", section => {
+  vi.useFakeTimers();
+  const onSelect = vi.fn();
+  render(<SidebarSortMenu section={section} mode="manual" onSelect={onSelect} organizeMode="project" onSelectOrganize={vi.fn()} />);
+  const trigger = screen.getByRole("button", { name: section === "projects" ? "项目侧边栏选项" : "聊天侧边栏选项" });
+  fireEvent.click(trigger);
+  expect(screen.queryByRole("separator")).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: "新建分区" })).toBeNull();
+  const sort = screen.getByRole("menuitem", { name: section === "projects" ? "聊天排序方式" : "排序方式" });
+  const organize = screen.getByRole("menuitem", { name: "整理侧边栏" });
+  for (const parent of [sort, organize]) {
+    for (const key of ["ArrowRight", "Enter", " "]) {
+      fireEvent.mouseMove(parent);
+      act(() => vi.advanceTimersByTime(99));
+      expect(screen.getAllByRole("menu")).toHaveLength(1);
+      if (key === "Enter") act(() => vi.advanceTimersByTime(1));
+      else fireEvent.click(parent, { detail: 1 });
+      const child = screen.getAllByRole("menu")[1];
+      expect(child).toBeTruthy();
+      expect(document.activeElement).toBe(parent);
+      fireEvent.click(parent, { detail: 1 });
+      expect(document.activeElement).toBe(parent);
+      expect(fireEvent.keyDown(parent, { key })).toBe(false);
+      expect(screen.getAllByRole("menu")[1]).toBe(child);
+      expect(document.activeElement).toBe(screen.getAllByRole("menuitemradio")[0]);
+      fireEvent.keyDown(document.activeElement!, { key: "ArrowLeft" });
+      expect(document.activeElement).toBe(parent);
+    }
+  }
+  fireEvent.keyDown(organize, { key: "Escape" });
+  expect(document.activeElement).toBe(trigger);
+  expect(onSelect).not.toHaveBeenCalled();
+});
+
+it.each(["projects", "chats"] as const)("%s only restores focus on selection if a keyboard was used", section => {
+  const onSelect = vi.fn();
+  render(<SidebarSortMenu section={section} mode="updated_at" onSelect={onSelect} organizeMode="project" onSelectOrganize={vi.fn()} />);
+  const trigger = screen.getByRole("button", { name: section === "projects" ? "项目侧边栏选项" : "聊天侧边栏选项" });
+  for (const keyboard of [false, true]) {
+    fireEvent.pointerDown(trigger, { button: 0 });
+    const parent = screen.getByRole("menuitem", { name: section === "projects" ? "聊天排序方式" : "排序方式" });
+    fireEvent.click(parent, { detail: 1 });
+    if (keyboard) fireEvent.keyDown(parent, { key: "ArrowRight" });
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "手动排序" }), { detail: 1 });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(keyboard ? trigger : document.body);
+  }
+  expect(onSelect.mock.calls).toEqual([["manual"], ["manual"]]);
+});
+
+it.each(["Enter", " "])("confirms a pointer-opened sort option once on %j keydown", key => {
+  const onSelect = vi.fn();
+  render(<SidebarSortMenu section="chats" mode="updated_at" onSelect={onSelect} />);
+  const trigger = screen.getByRole("button", { name: "聊天侧边栏选项" });
+  fireEvent.pointerDown(trigger, { button: 0 });
+  fireEvent.click(screen.getByRole("menuitem", { name: "排序方式" }), { detail: 1 });
+  const manual = screen.getByRole("menuitemradio", { name: "手动排序" });
+  fireEvent.mouseMove(manual);
+  fireEvent.keyDown(manual, { key, isComposing: true });
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(fireEvent.keyDown(manual, { key })).toBe(false);
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+  fireEvent.keyUp(trigger, { key });
+  expect(onSelect).toHaveBeenCalledExactlyOnceWith("manual");
+});
+
+it("returns to the current option when re-entering the same flyout, then resets on close", () => {
+  render(<SidebarSortMenu section="projects" mode="updated_at" onSelect={vi.fn()} />);
+  fireEvent.pointerDown(screen.getByRole("button", { name: "项目侧边栏选项" }), { button: 0 });
+  const sort = screen.getByRole("menuitem", { name: "聊天排序方式" });
+  fireEvent.click(sort, { detail: 1 });
+  fireEvent.keyDown(sort, { key: "ArrowRight" });
+  fireEvent.keyDown(document.activeElement!, { key: "End" });
+  const manual = screen.getByRole("menuitemradio", { name: "手动排序" });
+  expect(document.activeElement).toBe(manual);
+  fireEvent.click(sort, { detail: 1 });
+  expect(document.activeElement).toBe(sort);
+  fireEvent.keyDown(sort, { key: "ArrowRight" });
+  expect(document.activeElement).toBe(manual);
+  expect(manual.tabIndex).toBe(0);
+  expect(screen.getByRole("menuitemradio", { name: "最近更新" }).tabIndex).toBe(-1);
+  fireEvent.keyDown(manual, { key: "ArrowLeft" });
+  fireEvent.keyDown(sort, { key: "ArrowRight" });
+  expect(document.activeElement).toBe(screen.getByRole("menuitemradio", { name: "最近更新" }));
+});
+
+it.each([
+  { ratio: 1, x: 164, y: 117, root: [165, 146, "bottom"], child: [342, 175, "right"] },
+  { ratio: 2, x: 166.25, y: 202.5, root: [167.5, 231.5, "bottom"], child: [344.5, 260, "right"] },
+  { ratio: 1, x: 1282, y: 891, root: [1173, 817, "top"], child: [996, 846, "left"] },
+  { ratio: 1, x: 50, y: 923, root: [51, 849, "top"], child: [228, 860, "right"] },
+])("places both dropdowns at ($x,$y) on a $ratio× screen", ({ ratio, x, y, root, child }) => {
+  vi.stubGlobal("innerWidth", 1360);
+  vi.stubGlobal("innerHeight", 960);
+  vi.stubGlobal("devicePixelRatio", ratio);
+  try {
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(180);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(69);
+    render(<SidebarSortMenu section="projects" mode="updated_at" onSelect={vi.fn()} organizeMode="project" onSelectOrganize={vi.fn()} />);
+    const trigger = screen.getByRole("button", { name: "项目侧边栏选项" });
+    vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(new DOMRect(x, y, 24, 24));
+    fireEvent.keyDown(trigger, { key: "ArrowUp" });
+    const menu = screen.getByRole("menu");
+    const geometry = (el: HTMLElement) => [parseFloat(el.style.left), parseFloat(el.style.top), el.dataset.side];
+    expect(geometry(menu)).toEqual(root);
+    const sort = screen.getByRole("menuitem", { name: "聊天排序方式" });
+    vi.spyOn(sort, "getBoundingClientRect").mockReturnValue(new DOMRect(Number(root[0]) + 6, Number(root[1]) + 34.5625, 168, 28.5625));
+    fireEvent.keyDown(sort, { key: "ArrowRight" });
+    const flyout = screen.getAllByRole("menu")[1];
+    expect(geometry(flyout)).toEqual(child);
+    expect(menu.style.padding).toBe("6px");
+    expect(flyout.style.padding).toBe("6px");
+    expect(sort.querySelector('svg[viewBox="0 0 24 24"]')).toBeTruthy();
+    expect(screen.getByRole("menuitemradio", { name: "最近更新" }).querySelector('svg[viewBox="0 0 24 24"]')).toBeTruthy();
+    expect(screen.getByRole("menuitemradio", { name: "手动排序" }).querySelector('svg[viewBox="0 0 24 24"]')).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it("native projects Options uses the shared tooltip and Escape dismisses it", async () => {

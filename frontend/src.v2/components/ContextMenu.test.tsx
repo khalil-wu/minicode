@@ -25,6 +25,18 @@ describe("ContextMenu keyboard navigation", () => {
     expect(escape).toHaveBeenCalledOnce();
   });
 
+  it("retains click-to-enter and legacy icons for regular context menus", () => {
+    render(<ContextMenu position={{ x: 40, y: 30 }} onClose={vi.fn()} focusFirst
+      items={[{ label: "More", submenu: [{ label: "Checked", checkType: "radio", checked: true }] }]} />);
+    const parent = screen.getByRole("menuitem", { name: "More" });
+    fireEvent.click(parent, { detail: 1 });
+    const child = screen.getByRole("menuitemradio");
+    expect(document.activeElement).toBe(child);
+    expect(parent.querySelector('[data-menu-source-icon="submenu"]')).toBeTruthy();
+    expect(child.querySelector('[data-sidebar-source-icon="sort-check"]')).toBeTruthy();
+    for (const menu of screen.getAllByRole("menu")) expect(menu.style.padding).toBe("4px");
+  });
+
   it("backs out of the topmost flyout after a rerender, even with focus still on its parent", () => {
     vi.useFakeTimers();
     const close = vi.fn(), escape = vi.fn();

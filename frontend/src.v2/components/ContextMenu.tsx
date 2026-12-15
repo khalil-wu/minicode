@@ -52,16 +52,19 @@ interface ContextMenuProps {
   focusFirst?: boolean;
   initialFocus?: "first" | "last";
   escapeBehavior?: "dismiss" | "back";
+  /** TlQv anchored dropdown. Its opening gesture controls focus restoration. */
+  compactDropdown?: "pointer" | "keyboard";
   loopTab?: boolean;
 }
 
 type MenuSurfaces = Map<HTMLElement, (() => void) | undefined>;
 
-export const ContextMenu = ({ items, position, onClose, onEscape, id, ariaLabel, className, style, itemFontSize, returnFocusTo, anchor, side = "bottom", align = "end", alignOffset = 0, focusFirst = false, initialFocus = focusFirst ? "first" : undefined, escapeBehavior = "dismiss", loopTab = false }: ContextMenuProps) => {
+export const ContextMenu = ({ items, position, onClose, onEscape, id, ariaLabel, className, style, itemFontSize, returnFocusTo, anchor, side = "bottom", align = "end", alignOffset = 0, focusFirst = false, initialFocus = focusFirst ? "first" : undefined, escapeBehavior = "dismiss", compactDropdown, loopTab = false }: ContextMenuProps) => {
   const visible = usePanelVisible();
   const surfaces = useRef<MenuSurfaces>(new Map());
   const surfaceRef = useRef<HTMLDivElement>(null);
   const closing = useRef(false);
+  const restoreOnSelect = useRef(compactDropdown !== "pointer");
   const triggerRef = useRef(returnFocusTo ?? anchor ?? document.activeElement as HTMLElement);
   const focusListenerRef = useRef<(event: FocusEvent) => void>();
   const closeMenu = () => {
@@ -98,7 +101,9 @@ export const ContextMenu = ({ items, position, onClose, onEscape, id, ariaLabel,
     const handleFocus = (event: FocusEvent) => {
       if (!containsEvent(event)) closeMenu();
     };
-    const handleDocumentEscape = (event: globalThis.KeyboardEvent) => {
+    const handleDocumentKeyDown = (event: globalThis.KeyboardEvent) => {
+      // TlQv switches to key navigation on the first key in either surface.
+      if (!restoreOnSelect.current && containsEvent(event)) restoreOnSelect.current = true;
       if (event.key !== "Escape" || isImeComposingEvent(event)) return;
       // If a higher modal dialog opened above this menu holds focus (without containing this menu), let it handle Escape first.
       const activeEl = document.activeElement;
@@ -127,7 +132,7 @@ export const ContextMenu = ({ items, position, onClose, onEscape, id, ariaLabel,
     // Dismiss immediately on outside click (runs after the opening event has
     // already finished bubbling); defer mousedown/focusin by one tick so the
     // opening gesture cannot immediately dismiss the menu.
-    document.addEventListener("keydown", handleDocumentEscape, true);
+    document.addEventListener("keydown", handleDocumentKeyDown, true);
     window.addEventListener("click", handleClick);
     const timer = window.setTimeout(() => {
       window.addEventListener("mousedown", handleMouseDown);
@@ -136,7 +141,7 @@ export const ContextMenu = ({ items, position, onClose, onEscape, id, ariaLabel,
     return () => {
       window.clearTimeout(timer);
       mutationObserver?.disconnect();
-      document.removeEventListener("keydown", handleDocumentEscape, true);
+      document.removeEventListener("keydown", handleDocumentKeyDown, true);
       window.removeEventListener("click", handleClick);
       window.removeEventListener("mousedown", handleMouseDown);
       window.removeEventListener("focusin", handleFocus);
@@ -144,9 +149,11 @@ export const ContextMenu = ({ items, position, onClose, onEscape, id, ariaLabel,
   }, [onClose, onEscape, escapeBehavior, anchor, visible]);
   useEffect(() => { if (!visible) closeMenu(); }, [visible]);
 
-  const select = (item: ContextMenuItem, event?: ReactMouseEvent<HTMLButtonElement>) => { if (dismiss()) item.onClick?.(event); };
+  const select = (item: ContextMenuItem, event?: ReactMouseEvent<HTMLButtonElement>) => {
+    if (restoreOnSelect.current ? dismiss() : closeMenu()) item.onClick?.(event);
+  };
   return visible ? createPortal(<MenuSurface items={items} position={position} surfaces={surfaces.current} onDismiss={escapeMenu} onSelect={select}
-    id={id} ariaLabel={ariaLabel} className={className} style={style} itemFontSize={itemFontSize} trigger={anchor} side={side} align={align} alignOffset={alignOffset} initialFocus={initialFocus} loopTab={loopTab} surfaceRef={surfaceRef} />, document.body) : null;
+    id={id} ariaLabel={ariaLabel} className={className} style={style} itemFontSize={itemFontSize} trigger={anchor} side={side} align={align} alignOffset={alignOffset} initialFocus={initialFocus} compactDropdown={!!compactDropdown} loopTab={loopTab} surfaceRef={surfaceRef} />, document.body) : null;
 };
 
 const surfaceStyle: CSSProperties = {
@@ -175,11 +182,36 @@ const containsPoint = (point: Point, polygon: Point[]) => {
   return inside;
 };
 
-function MenuSurface({ items, position, anchor, trigger, side, align = "end", alignOffset = 0, initialFocus, loopTab = false, surfaces, onDismiss, onSelect, onBack, id, ariaLabel, className, style, itemFontSize, maxHeight, alignToParentBottom, surfaceRef }: {
+// ChatGPT 26.1212.21740, TlQv → JJIm → C44c / Yln5. Popper snaps its wrapper
+// to device pixels before MenuList's 1px margin or auto submenu margins apply.
+function placeCompactDropdown(rect: DOMRect, width: number, height: number, flyout: boolean) {
+  const ratio = window.devicePixelRatio || 1;
+  const snap = (value: number) => Math.round(value * ratio) / ratio;
+  if (flyout) {
+    // The wrapper includes 3px on each side and -6px / 1px vertically.
+    const wrapperWidth = width + 6, wrapperHeight = height - 5;
+    const right = window.innerWidth - rect.right - 12;
+    const left = rect.left - 12;
+    const flip = right < wrapperWidth && left > right;
+    const x = flip ? rect.left - wrapperWidth : rect.right;
+    const y = Math.max(30, Math.min(rect.top, window.innerHeight - 30 - wrapperHeight));
+    return { x: snap(x) + 3, y: snap(y) - 6, side: flip ? "left" as const : "right" as const };
+  }
+  const wrapperWidth = width + 2, wrapperHeight = height + 2;
+  const bottom = window.innerHeight - rect.bottom - 6;
+  const top = rect.top - 6;
+  const flip = bottom < wrapperHeight + 4 && top > bottom;
+  const x = Math.max(6, Math.min(rect.left, window.innerWidth - 6 - wrapperWidth));
+  const y = flip ? rect.top - 4 - wrapperHeight : rect.bottom + 4;
+  return { x: snap(x) + 1, y: snap(y) + 1, side: flip ? "top" as const : "bottom" as const };
+}
+
+function MenuSurface({ items, position, anchor, trigger, compactDropdown, side, align = "end", alignOffset = 0, initialFocus, loopTab = false, surfaces, onDismiss, onSelect, onBack, id, ariaLabel, className, style, itemFontSize, maxHeight, alignToParentBottom, surfaceRef }: {
   items: ContextMenuItem[];
   position: { x: number; y: number };
   anchor?: HTMLButtonElement;
   trigger?: HTMLElement;
+  compactDropdown?: boolean;
   side?: "top" | "bottom" | "left" | "right";
   align?: "start" | "end";
   alignOffset?: number;
@@ -202,8 +234,9 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
   const ownRef = useRef<HTMLDivElement>(null);
   const ref = surfaceRef ?? ownRef;
   const submenuRef = useRef<HTMLDivElement>(null);
-  const [adjusted, setAdjusted] = useState({ ...position, side: "right" as "right" | "left" });
+  const [adjusted, setAdjusted] = useState<Point & { side: NonNullable<ContextMenuProps["side"]> }>({ ...position, side: "right" });
   const [submenu, setSubmenu] = useState<{ key: string; anchor: HTMLButtonElement; focusFirst: boolean } | null>(null);
+  const [tabStop, setTabStop] = useState<string | null>(null);
   const typeahead = useRef({ value: "", time: 0 });
   const hover = useRef<{ key: string; timer: number } | null>(null);
   const grace = useRef<{ side: "left" | "right"; area: Point[]; timer: number } | null>(null);
@@ -264,6 +297,16 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
   const openSubmenu = (key: string, button: HTMLButtonElement, focusFirst: boolean) => {
     if (ref.current!.inert) return;
     clearHover(); clearGrace();
+    if (compactDropdown && submenu?.key === key && submenuRef.current) {
+      // m5dW keeps a roving tab stop for the lifetime of the mounted flyout.
+      if (focusFirst) {
+        const surface = submenuRef.current;
+        const buttons = interactiveButtons(surface);
+        surface.focus({ preventScroll: true });
+        (buttons.find(item => item.tabIndex === 0) ?? buttons[0])?.focus({ preventScroll: true });
+      }
+      return;
+    }
     setSubmenu({ key, anchor: button, focusFirst });
   };
   const enterItem = (event: ReactMouseEvent<HTMLButtonElement>, item: ContextMenuItem, itemKey: string, focusOnMove = false) => {
@@ -289,13 +332,17 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
     hover.current = { key: itemKey, timer: window.setTimeout(() => {
       openSubmenu(itemKey, button, false);
       button.focus({ preventScroll: true });
-    }, 200) };
+    }, compactDropdown ? 100 : 200) };
   };
   const leaveItem = (event: ReactMouseEvent<HTMLButtonElement>, itemKey: string) => {
     if (hoveredKeyRef.current === itemKey) hoveredKeyRef.current = null;
     clearHover();
     if (submenu?.key !== itemKey || !submenuRef.current) {
-      if (!headingToSubmenu(event)) { setSubmenu(null); ref.current!.focus({ preventScroll: true }); }
+      if (!headingToSubmenu(event)) {
+        if (compactDropdown) setTabStop(null);
+        setSubmenu(null);
+        ref.current!.focus({ preventScroll: true });
+      }
       return;
     }
     clearGrace();
@@ -310,7 +357,12 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
     grace.current = { side, area: [{ x: event.clientX + (side === "right" ? -5 : 5), y: event.clientY },
       { x: near, y: rect.top }, { x: far, y: rect.top }, { x: far, y: rect.bottom }, { x: near, y: rect.bottom }],
       timer: window.setTimeout(() => { grace.current = null; }, 300) };
-    if (!headingToSubmenu(event)) { clearGrace(); setSubmenu(null); ref.current!.focus({ preventScroll: true }); }
+    if (!headingToSubmenu(event)) {
+      clearGrace();
+      if (compactDropdown) setTabStop(null);
+      setSubmenu(null);
+      ref.current!.focus({ preventScroll: true });
+    }
   };
   useEffect(() => {
     const cancelHover = () => { clearHover(); clearGrace(); };
@@ -376,7 +428,24 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Enter" || event.key === " ") {
-      if (event.target instanceof HTMLElement) keyboardActivatingRef.current = event.target;
+      const target = event.target;
+      if (compactDropdown && target instanceof HTMLButtonElement && target.dataset.menuIndex !== undefined) {
+        if (isImeComposingEvent(event)) return;
+        const searching = typeahead.current.value && Date.now() - typeahead.current.time < 1000;
+        if (event.key !== " " || !searching) {
+          event.preventDefault();
+          event.stopPropagation();
+          const entry = entries[Number(target.dataset.menuIndex)];
+          if (!entry || entry.item.disabled) return;
+          if (entry.item.submenu) openSubmenu(entry.key, target, true);
+          else {
+            // m5dW.MenuItem activates on keydown, including Space, via its click handler.
+            keyboardActivatingRef.current = target;
+            target.click();
+          }
+          return;
+        }
+      } else if (target instanceof HTMLElement) keyboardActivatingRef.current = target;
     }
     if (event.key === "Tab") {
       event.preventDefault(); event.stopPropagation();
@@ -467,6 +536,11 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
       const width = el.offsetWidth, height = el.offsetHeight;
       const parent = anchor?.getBoundingClientRect();
       const triggerRect = trigger?.getBoundingClientRect();
+      const reference = parent ?? triggerRect;
+      if (compactDropdown && reference) {
+        setAdjusted(placeCompactDropdown(reference, width, height, !!parent));
+        return;
+      }
       const parentMenu = anchor?.closest('[role="menu"]')!.getBoundingClientRect();
       const offset = parent && parentMenu ? 4 + (alignToParentBottom ? 0 : Math.max(parent.left - parentMenu.left, parentMenu.right - parent.right, 0)) : 0;
       const opensLeft = parent != null && parent.right + offset + width + 8 > window.innerWidth;
@@ -496,7 +570,7 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
     window.addEventListener("resize", place);
     window.addEventListener("scroll", followScroll, true);
     return () => { observer.disconnect(); window.removeEventListener("resize", place); window.removeEventListener("scroll", followScroll, true); };
-  }, [position, anchor, trigger, side, align, alignOffset, alignToParentBottom]);
+  }, [position, anchor, trigger, side, align, alignOffset, alignToParentBottom, compactDropdown]);
 
   // Focus the menu so keyboard events work
   const initialFocusApplied = useRef(false);
@@ -508,6 +582,7 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
       if (target) {
         initialFocusApplied.current = true;
         if (document.activeElement === surface || !surface.contains(document.activeElement)) {
+          if (compactDropdown && anchor) surface.focus({ preventScroll: true });
           target.focus({ preventScroll: true });
         }
       } else if (document.activeElement === surface || !surface.contains(document.activeElement)) {
@@ -516,7 +591,7 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
     } else if (!anchor) {
       surface.focus({ preventScroll: true });
     }
-  }, [anchor, initialFocus, loopTab, initialFocus ? items : null]);
+  }, [anchor, compactDropdown, initialFocus, loopTab, initialFocus ? items : null]);
 
   useLayoutEffect(() => {
     const surface = ref.current;
@@ -536,7 +611,7 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
       tabIndex={-1}
       role="menu"
       data-source-code-theme={sourceThemeStyle ? "true" : undefined}
-      data-side={anchor ? adjusted.side : side}
+      data-side={anchor || compactDropdown ? adjusted.side : side}
       onFocusCapture={() => { hadFocusInsideRef.current = true; }}
       onBlurCapture={event => {
         if (event.relatedTarget instanceof Node && !ref.current?.contains(event.relatedTarget)) {
@@ -554,6 +629,7 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
       style={{ ...sourceThemeStyle, ...surfaceStyle, "--mc-menu-origin": anchor ? adjusted.side === "left" ? "top right" : "top left"
         : side === "top" ? "bottom center" : side === "right" ? `${align === "end" ? "bottom" : "top"} left`
           : side === "left" ? `${align === "end" ? "bottom" : "top"} right` : "top center",
+        ...(compactDropdown && { padding: 6, maxWidth: "min(320px, calc(100vw - 16px))", maxHeight: "min(350px, calc(100dvh - 16px))" }),
         ...style, ...(maxHeight === undefined ? {} : { maxHeight: `min(${maxHeight}px, calc(100dvh - 16px))` }), left: adjusted.x, top: adjusted.y } as CSSProperties}
     >
       {entries.map(({ item, key: itemKey }, i) =>
@@ -593,7 +669,7 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
             }}
             key={itemKey}
             type="button"
-            tabIndex={-1}
+            tabIndex={compactDropdown && tabStop === itemKey ? 0 : -1}
             role={item.checked === undefined ? "menuitem" : item.checkType === "checkbox" ? "menuitemcheckbox" : "menuitemradio"}
             aria-checked={item.checked}
             data-menu-index={i}
@@ -603,6 +679,7 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
             title={item.tooltip}
             className="mc-menu-item"
             disabled={item.disabled && !item.focusableWhenDisabled}
+            onMouseEnter={item.disabled && item.focusableWhenDisabled ? event => enterItem(event, item, itemKey) : undefined}
             onMouseMove={event => enterItem(event, item, itemKey, true)}
             onMouseLeave={event => leaveItem(event, itemKey)}
             onPointerDown={event => {
@@ -629,7 +706,10 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
               rejectedClickRef.current = null;
               pressedRef.current = { key: itemKey, element: event.currentTarget };
             }}
-            onFocus={() => { if (submenu?.key !== itemKey) setSubmenu(null); }}
+            onFocus={() => {
+              if (compactDropdown) setTabStop(itemKey);
+              if (submenu?.key !== itemKey) setSubmenu(null);
+            }}
             onClick={event => {
               const fromKeyboard = keyboardActivatingRef.current === event.currentTarget;
               keyboardActivatingRef.current = null;
@@ -649,8 +729,11 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
               pressedRef.current = null;
               rejectedClickRef.current = null;
               if (blockedByShift || stalePress) return;
-              if (item.submenu) openSubmenu(itemKey, event.currentTarget, true);
-              else onSelect(item, event);
+              if (item.submenu) {
+                // m5dW.MenuSubTrigger keeps pointer focus here, even on a second click.
+                if (compactDropdown) event.currentTarget.focus({ preventScroll: true });
+                openSubmenu(itemKey, event.currentTarget, !compactDropdown);
+              } else onSelect(item, event);
             }}
             style={{
               display: "flex",
@@ -662,7 +745,7 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
               background: "transparent",
               border: 0,
               color: item.danger ? "var(--state-danger)" : "var(--text-primary)",
-              cursor: item.disabled ? "default" : "pointer",
+              cursor: item.disabled || compactDropdown ? "default" : "pointer",
               padding: "var(--mc-menu-item-padding, 5px 8px)",
               height: "var(--mc-menu-item-height, auto)",
               fontSize: itemFontSize ?? "var(--mc-menu-item-font-size, var(--text-chrome))",
@@ -694,21 +777,23 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
                 {item.shortcut}
               </span>
             )}
-            {(item.checkType === "radio" || item.checked) && <span className="shrink-0" style={{ display: "inline-flex", visibility: item.checked ? "visible" : "hidden" }}><SidebarSortSourceIcon kind="sort-check" /></span>}
+            {(item.checkType === "radio" || item.checked) && (compactDropdown
+              ? <span className="mc-dropdown-check" aria-hidden="true">{item.checked && <SidebarSortSourceIcon kind="dropdown-check" />}</span>
+              : <span className="shrink-0" style={{ display: "inline-flex", visibility: item.checked ? "visible" : "hidden" }}><SidebarSortSourceIcon kind="sort-check" /></span>)}
             {item.rightIcon && (item.rightIconTooltip
               ? <Tip content={item.rightIconTooltip}><span className="shrink-0" aria-hidden="true">{item.rightIcon}</span></Tip>
               : <span className="shrink-0" aria-hidden="true">{item.rightIcon}</span>)}
-            {item.submenu && <MenuSourceIcon kind="submenu" />}
+            {item.submenu && (compactDropdown ? <SidebarSortSourceIcon kind="dropdown-chevron" /> : <MenuSourceIcon kind="submenu" />)}
           </button>
         ),
       )}
     </div>
     {submenu && submenuEntry && !submenuEntry.item.disabled && submenuEntry.item.submenu && createPortal(<MenuSurface items={submenuEntry.item.submenu} position={{ x: 0, y: 0 }} anchor={submenu.anchor}
-      className={[className?.split(/\s+/).includes("mc-editor-menu-surface") ? "mc-editor-menu-surface" : "", submenuEntry.item.submenuClassName].filter(Boolean).join(" ") || undefined}
+      className={[compactDropdown ? className : className?.split(/\s+/).includes("mc-editor-menu-surface") ? "mc-editor-menu-surface" : "", submenuEntry.item.submenuClassName].filter(Boolean).join(" ") || undefined}
       ariaLabel={typeof submenuEntry.item.label === "string" ? submenuEntry.item.label : undefined}
       initialFocus={submenu.focusFirst ? "first" : undefined} surfaces={surfaces} onDismiss={onDismiss} onSelect={onSelect}
       itemFontSize={itemFontSize}
-      surfaceRef={submenuRef}
+      compactDropdown={compactDropdown} surfaceRef={submenuRef}
       alignToParentBottom={submenuEntry.item.alignToParentBottom}
       maxHeight={submenuEntry.item.submenuMaxHeight}
       onBack={() => { const button = submenu.anchor; setSubmenu(null); button.focus({ preventScroll: true }); }} />, document.body)}
