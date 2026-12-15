@@ -59,7 +59,7 @@
 .settings-search-result-panel { overflow: hidden; color: var(--settings-nav-tertiary); font-size: var(--text-xs); line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
 .settings-search-highlight { outline: 2px solid color-mix(in oklch, var(--accent-primary) 55%, transparent); outline-offset: 5px; border-radius: var(--radius-sm); }
 /* jxU8.P highlights registered entries without replacing native keyboard focus. */
-.settings-center-main [data-settings-search-entry] {
+.settings-center-main[data-settings-panel="personalization"] [data-settings-search-entry] {
   outline: revert;
   outline-offset: revert;
   border-radius: 0;

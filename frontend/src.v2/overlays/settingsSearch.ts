@@ -150,10 +150,16 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["始终允许的应用", "管理 MiniCode 如何使用电脑上的其他应用。", "computer use apps approvals always allow 电脑 应用 授权 始终允许"],
   ]),
   ...options("personalization", [
-    ["启用 MiniCode 记忆功能", "根据聊天创建记忆，并使用这些记忆为今后的聊天提供个性化体验。", "记忆 长期记忆 个性化 长期记忆生成", { settingId: PERSONALIZATION_SETTING_IDS.enable }],
-    ["允许从使用工具的聊天中生成记忆", "从使用过 MCP 工具或网页搜索的聊天生成记忆", "记忆 工具 MCP 搜索 长期记忆生成", { settingId: PERSONALIZATION_SETTING_IDS.toolAssisted }],
-    ["删除 MiniCode 记忆", "删除所选主机上的全部 MiniCode 记忆", "清除 重置 记忆 清除长期记忆", { settingId: PERSONALIZATION_SETTING_IDS.reset }],
-    ["MiniCode 指令", "编辑所选电脑上的 AGENTS.md 文件。项目指令也可能适用。", "自定义指令 AGENTS.md INSTRUCTIONS.md 当前指令来源 用户 偏好 prompt 规则", { settingId: PERSONALIZATION_SETTING_IDS.localInstructions }],
+    // FMyD.e / EYQD.$: memory rows expose their localized title and
+    // description only. Do not add aliases that the native catalog does not
+    // register (for example "重置" or "INSTRUCTIONS.md").
+    ["启用 MiniCode 记忆功能", "根据聊天创建记忆，并使用这些记忆为今后的聊天提供个性化体验。", "", { settingId: PERSONALIZATION_SETTING_IDS.enable }],
+    ["允许从使用工具的聊天中生成记忆", "从使用过 MCP 工具或网页搜索的聊天生成记忆", "", { settingId: PERSONALIZATION_SETTING_IDS.toolAssisted }],
+    ["删除 MiniCode 记忆", "删除所选主机上的全部 MiniCode 记忆", "", { settingId: PERSONALIZATION_SETTING_IDS.reset }],
+    // 26.1212.21740, settings.personalization.agents.fileDescription.
+    // Keep the MiniCode product name while retaining the source description's
+    // searchable "所选计算机" and AGENTS.md text.
+    ["MiniCode 指令", "适用于所选计算机。编辑其 AGENTS.md 文件，为 MiniCode 设置指令。代码仓库的指令也可能适用。了解更多", "", { settingId: PERSONALIZATION_SETTING_IDS.localInstructions, enTitle: "MiniCode instructions", enDescription: "Applies on the selected computer. Edit its AGENTS.md file to set instructions for MiniCode. Repository instructions may also apply. Learn more" }],
   ]),
   ...options("provider", [
     ["听写模型", "配置服务商提供的音频转录模型。", "语音 转录 transcription dictation provider"],

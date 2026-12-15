@@ -67,6 +67,19 @@ describe("Native Settings search destinations", () => {
     });
   });
 
+  it("keeps personalization search terms on the native descriptions", () => {
+    const personalization = [{ tab: "personalization" as const, label: "个性化" }];
+    const result = (query: string) => rankSettingsSearchResults(personalization, SETTINGS_OPTIONS.map(option => ({ ...option, sourceTitle: option.title })), query);
+    expect(result("所选计算机").map(item => item.target?.sourceTitle)).toEqual(["MiniCode 指令"]);
+    expect(result("AGENTS.md").map(item => item.target?.sourceTitle)).toEqual(["MiniCode 指令"]);
+    for (const query of ["自定义指令", "INSTRUCTIONS.md", "prompt", "规则", "重置"]) expect(result(query)).toEqual([]);
+    expect(result("MCP").map(item => item.target?.sourceTitle)).toEqual(["允许从使用工具的聊天中生成记忆"]);
+    expect(result("删除").map(item => item.target?.sourceTitle)).toEqual(["删除 MiniCode 记忆"]);
+    expect(result("记忆").map(item => item.target?.sourceTitle)).toEqual([
+      "删除 MiniCode 记忆", "允许从使用工具的聊天中生成记忆", "启用 MiniCode 记忆功能",
+    ]);
+  });
+
   it("matches a whole description query without combining unrelated entries", () => {
     const groups = [option("general", "Alpha", "Beta gamma"), option("general", "Delta", "Epsilon")];
     expect(rankSettingsSearchResults([{ tab: "general", label: "General" }], groups, "beta gamma"))
