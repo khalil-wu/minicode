@@ -1,6 +1,8 @@
 """Source sidebar occurrence order; independent from pins and execution cwd."""
 from __future__ import annotations
 
+from collections.abc import Callable
+from functools import cache
 from typing import Any
 
 from backend.atomic_io import canonical_file_path_key
@@ -23,9 +25,27 @@ def project_key(project_id: str) -> str:
     return canonical_file_path_key(project_id).replace("\\", "/").rstrip("/") if project_id else ""
 
 
-def conversation_project_key(conversation: Any) -> str:
-    membership = conversation.project_id
-    return project_key(membership if membership is not None else conversation.worktree_path or conversation.workspace_root)
+def project_membership() -> Callable[[str | None, str], str]:
+    """Resolve explicit IDs and legacy roots against one sidebar snapshot."""
+    normalize = cache(project_key)
+
+    @cache
+    def named_roots() -> dict[str, str]:
+        from backend.workspace.recent_projects import RecentProjectStore
+
+        return {normalize(root): normalize(project.path)
+                for project in RecentProjectStore().list() if project.named
+                for root in project.workspace_roots}
+
+    def resolve(project_id: str | None, root: str) -> str:
+        # As in the directory's project query, only NULL means inferred.
+        # An explicit assignment (including "" for a removed chat) wins.
+        if project_id is not None:
+            return normalize(project_id)
+        root = normalize(root)
+        return named_roots().get(root, root) if root else ""
+
+    return resolve
 
 
 def ordered_members(saved: list[str], current: list[str]) -> list[str]:
@@ -52,12 +72,9 @@ def thread_orders(conversations: list[Any], saved: dict[str, Any]) -> tuple[list
     threads = sorted((item for item in conversations if item.conversation_type == "main"),
                      key=lambda item: (item.updated_at, item.id), reverse=True)
     projects: dict[str, list[str]] = {}
-    project_keys: dict[str, str] = {}
+    membership = project_membership()
     for item in threads:
-        membership = item.project_id if item.project_id is not None else item.worktree_path or item.workspace_root
-        if membership not in project_keys:
-            project_keys[membership] = project_key(membership)
-        key = project_keys[membership]
+        key = membership(item.project_id, item.worktree_path or item.workspace_root)
         if key:
             projects.setdefault(key, []).append(item.id)
     return (ordered_members(saved["recent_thread_ids"], [item.id for item in threads]),

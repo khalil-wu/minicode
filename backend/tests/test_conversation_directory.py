@@ -382,3 +382,63 @@ async def test_real_ws_inventory_keeps_active_owner_and_sends_only_a_page(tmp_pa
         assert event["directory_page"]["next_cursor"]
     finally:
         await session.session_lifecycle.shutdown(reason="directory-test")
+
+
+@pytest.mark.parametrize("seed_count", [0, 5])
+def test_manual_project_pages_keep_unseeded_chats_in_their_base_order_across_cursors(directory_case, tmp_path, seed_count):
+    repo, _ = directory_case
+    project = str(tmp_path / "a")
+    key = project_key(project)
+    repo.directory.ensure_current()
+    initial = ids(repo.directory.sidebar_page(project_key=key, limit=100))
+    # Both sidebar menus send at most the first five visible ids for each project.
+    seed = initial[:seed_count][::-1]
+    repo.set_sidebar_sort_mode("manual", {project: seed} if seed else {})
+    cold = ConversationRepository(repo.storage_root)
+    cold.directory.ensure_current()
+    expected = seed + initial[seed_count:]
+    assert cold.get_sidebar_order(cold.list_conversations())["sidebar_order"]["project_thread_orders"][key] == expected
+    first = cold.directory.sidebar_page(project_key=key, limit=7)
+    second = cold.directory.sidebar_page(project_key=key, cursor=first["next_cursor"], limit=100)
+    assert ids(first) + ids(second) == expected
+    assert ids(cold.directory.sidebar_page(project_key=key, cursor=second["backwards_cursor"], limit=7)) == ids(first)
+
+
+def test_manual_cursor_does_not_revisit_a_saved_slot_after_its_chat_is_updated(directory_case, tmp_path):
+    repo, _ = directory_case
+    project = str(tmp_path / "a")
+    key = project_key(project)
+    repo.directory.ensure_current()
+    seed = ids(repo.directory.sidebar_page(project_key=key, limit=5))
+    repo.set_sidebar_sort_mode("manual", {project: seed})
+    first = repo.directory.sidebar_page(project_key=key, limit=2)
+    second = repo.directory.sidebar_page(project_key=key, limit=2, cursor=first["next_cursor"])
+    repo.rename_conversation(seed[2], "More recent activity")
+    previous = repo.directory.sidebar_page(project_key=key, limit=2, cursor=second["backwards_cursor"])
+    assert ids(previous) == seed[:2]
+
+
+def test_manual_tail_cursor_breaks_ties_by_id_even_after_its_chat_is_deleted(tmp_path, monkeypatch):
+    repo = ConversationRepository(tmp_path / "conversations")
+    project = str(tmp_path / "project")
+    key = project_key(project)
+    monkeypatch.setattr("backend.conversations.repository.utc_now_iso", lambda: "2026-01-01T00:00:00Z")
+    chats = [repo.create_conversation(conversation_id=f"conv_tied_{i:03}", workspace_root=project) for i in range(5)]
+    for chat in chats:
+        repo.rename_conversation(chat.id, chat.id)
+    alpha, bravo, charlie, delta, echo = [chat.id for chat in chats]
+    repo.set_sidebar_sort_mode("manual", {project: [alpha]})
+    repo.directory.ensure_current()
+    first = repo.directory.sidebar_page(project_key=key, limit=3)
+    assert ids(first) == [alpha, echo, delta]
+    assert len({item["updated_at"] for item in first["data"]}) == 1
+    # Pre-fix cursors only carried the unranked sentinel, not the update time.
+    stale = repo.directory._cursor(first["inventory_instance_id"], "sidebar_position", "asc", 2**63 - 1, delta)
+    with pytest.raises(ValueError, match="Invalid conversation directory cursor"):
+        repo.directory.sidebar_page(project_key=key, cursor=stale)
+    repo.delete_conversation(delta)
+    second = repo.directory.sidebar_page(project_key=key, cursor=first["next_cursor"])
+    assert ids(second) == [charlie, bravo]
+    assert second["next_cursor"] is None
+    previous = repo.directory.sidebar_page(project_key=key, cursor=second["backwards_cursor"])
+    assert ids(previous) == [alpha, echo]

@@ -315,3 +315,90 @@ def test_new_workspace_binding_uses_the_manual_project_occurrence_without_retimi
     repository.update_workspace_binding(unbound.id, workspace_root=str(project))
     assert order(repository)["project_thread_orders"][project_key(str(project))] == [unbound.id, alpha]
     assert repository.get_conversation(alpha).to_dict() == before
+
+
+def test_ws_sort_named_project_uses_the_same_legacy_source_folders_as_its_directory(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from backend.main import app
+    from tests.test_conversations import _receive_until_event
+
+    monkeypatch.chdir(tmp_path)
+    repository = ConversationRepository(tmp_path / "conversations")
+    first, second = tmp_path / "First", tmp_path / "Second"
+    first.mkdir()
+    second.mkdir()
+    alpha = seed(repository, first, ["alpha"])[0]
+    bravo, cleared, other = seed(repository, second, ["bravo", "cleared", "other"])
+    repository.set_conversation_project(cleared, "")
+    repository.set_conversation_project(other, str(tmp_path / "Other"))
+    project = RecentProjectStore().create("Both folders", [str(first), str(second)])
+    key = project_key(project.path)
+    before = {item.id: item.to_dict() for item in repository.list_conversations()}
+    url = "/ws?session_id=sidebar-multiple-folders"
+    with TestClient(app) as client:
+        def page_ids(scope="project"):
+            response = client.post("/api/conversations/list?session_id=sidebar-multiple-folders",
+                                   json={"sidebar_scope": scope, "sidebar_project": key if scope == "project" else None})
+            assert response.status_code == 200
+            return [item["id"] for item in response.json()["data"]]
+
+        with client.websocket_connect(url) as ws:
+            _receive_until_event(ws, "llm.model.updated")
+            visible = page_ids()
+            assert set(visible) == {alpha, bravo}
+            ws.send_json({"type": "sidebar.sort.set", "mode": "manual", "project_thread_seeds": {project.path: visible},
+                          "client_command_id": "cmd_sort_both_folders"})
+            listing = _receive_until_event(ws, "conversation.list")
+            assert listing["sidebar_order"]["project_thread_orders"] == {key: visible}
+            result = _receive_until_event(ws, "command.result", command="sidebar.sort.set")
+            assert result["level"] == "success" and result["data"]["client_command_id"] == "cmd_sort_both_folders"
+            ws.send_json({"type": "sidebar.project.thread.reorder", "project_id": project.path,
+                          "visible_conversation_ids": visible, "moved_conversation_id": visible[1],
+                          "before_conversation_id": visible[0]})
+            moved = _receive_until_event(ws, "conversation.list")["sidebar_order"]
+            assert moved["project_thread_orders"] == {key: visible[::-1]}
+            assert moved["recent_thread_ids"] == listing["sidebar_order"]["recent_thread_ids"]
+            assert _receive_until_event(ws, "command.result", command="sidebar.project.thread.reorder")["level"] == "success"
+            recent = [identifier for identifier in page_ids("recent") if identifier not in visible]
+            assert set(recent) == {cleared, other}
+            ws.send_json({"type": "sidebar.recent.reorder", "visible_conversation_ids": recent,
+                          "moved_conversation_id": recent[1], "before_conversation_id": recent[0]})
+            final = _receive_until_event(ws, "conversation.list")["sidebar_order"]
+            assert _receive_until_event(ws, "command.result", command="sidebar.recent.reorder")["level"] == "success"
+            assert final["project_thread_orders"] == moved["project_thread_orders"]
+            assert [identifier for identifier in final["recent_thread_ids"] if identifier in recent] == recent[::-1]
+        with client.websocket_connect(url) as ws:
+            ws.send_json({"type": "conversation.list"})
+            assert _receive_until_event(ws, "conversation.list")["sidebar_order"] == final
+            assert page_ids() == visible[::-1]
+            assert page_ids("recent") == final["recent_thread_ids"]
+    cold = ConversationRepository(repository.storage_root)
+    assert cold._read_sidebar_order() == final
+    assert order(cold)["project_thread_orders"] == {key: visible[::-1], project_key(str(tmp_path / "Other")): [other]}
+    assert {item.id: item.to_dict() for item in cold.list_conversations()} == before
+
+
+def test_manual_binding_to_another_source_of_the_same_project_keeps_its_slot(tmp_path):
+    repo = ConversationRepository(tmp_path / "conversations")
+    first, second = tmp_path / "First", tmp_path / "Second"
+    alpha, bravo = seed(repo, first, ["alpha", "bravo"])
+    unbound = repo.create_conversation(conversation_id="conv-sort-late-binding")
+    project = RecentProjectStore().create("Both folders", [str(first), str(second)])
+    repo.set_sidebar_sort_mode("manual", {project.path: [alpha, bravo]})
+    before = repo._sidebar_order_path.read_bytes()
+    repo.update_workspace_binding(bravo, workspace_root=str(second))
+    assert repo._sidebar_order_path.read_bytes() == before
+    repo.update_workspace_binding(unbound.id, workspace_root=str(second))
+    expected = {project_key(project.path): [unbound.id, alpha, bravo]}
+    assert repo._read_sidebar_order()["project_thread_orders"] == expected
+    assert order(repo)["project_thread_orders"] == expected
+
+
+def test_binding_in_updated_mode_does_not_require_a_project_snapshot(tmp_path, monkeypatch):
+    repo = ConversationRepository(tmp_path / "conversations")
+    chat = repo.create_conversation()
+    monkeypatch.setattr(RecentProjectStore, "list", lambda self: pytest.fail("Not updating manual slots"))
+    root = str(tmp_path / "Bound")
+    assert repo.update_workspace_binding(chat.id, workspace_root=root).workspace_root == root
+    assert not repo._sidebar_order_path.exists()
