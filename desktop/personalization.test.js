@@ -279,3 +279,45 @@ test("W10FW12B-01: settingsRequest proxies worktrees, storage, and code-navigati
   assert.equal(receipts[6].search.workspace_root, "/remote/ws");
   await assert.rejects(remote.settingsRequest("offline-node", "read-storage", undefined, localRuntime), /disconnected/);
 });
+
+test("cold start holds local settings reads for the existing launch without delaying connected hosts", async () => {
+  const handlers = new Map(), moduleBox = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "ipc-handlers.js"), "utf8"), {
+    module: moduleBox, process, console,
+    require: name => name === "electron"
+      ? { ipcMain: { on() {}, handle: (channel, handler) => handlers.set(channel, handler) } }
+      : require(name),
+  });
+  const contents = { id: 37, mainFrame: {} };
+  const event = { sender: contents, senderFrame: contents.mainFrame };
+  const window = { webContents: contents, isDestroyed: () => false };
+  const requests = [];
+  let ready, revision = 1;
+  let pending = new Promise(resolve => { ready = resolve; });
+  moduleBox.exports.init({
+    getWindowForSender: sender => sender === contents ? window : null,
+    getWindowRecord: () => ({ windowInstanceId: "settings-owner" }),
+    getPendingBackendLaunch: () => pending,
+    getBackendRuntimeConfig: () => ({ revision }),
+    getRemoteDesktop: () => ({ settingsRequest(host, action, _payload, runtime) {
+      requests.push([host, action, runtime.revision]);
+      return action;
+    } }),
+  });
+  moduleBox.exports.registerIpcHandlers();
+  const request = handlers.get("minicode:settings:request");
+  const memory = request(event, "local", "read-memory");
+  const instructions = request(event, "local", "read-instructions");
+  assert.equal(await request(event, "ssh-lab", "read-instructions"), "read-instructions");
+  assert.deepEqual(requests, [["ssh-lab", "read-instructions", 1]]);
+  revision = 2;
+  ready();
+  assert.deepEqual(await Promise.all([memory, instructions]), ["read-memory", "read-instructions"]);
+  assert.deepEqual(requests.slice(1), [["local", "read-memory", 2], ["local", "read-instructions", 2]]);
+  pending = Promise.reject(new Error("startup failed"));
+  await assert.rejects(request(event, "local", "read-instructions"), /startup failed/);
+  assert.equal(requests.length, 3);
+  pending = null;
+  assert.equal(await request(event, "local", "read-instructions"), "read-instructions");
+  assert.equal(requests.length, 4);
+});

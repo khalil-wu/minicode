@@ -563,6 +563,10 @@ async function launchBackendSidecar({ resolveRuntime, getRuntime, timeoutMs = 30
 // Accessors
 // ---------------------------------------------------------------------------
 
+function getPendingBackendLaunch() {
+  return backendLaunchPromise;
+}
+
 function getBackendProcess() {
   return backendProcess;
 }
@@ -597,6 +601,7 @@ module.exports = {
   requestBackendStop,
   waitForBackendReady,
   launchBackendSidecar,
+  getPendingBackendLaunch,
   getBackendProcess,
   isBackendManagedByApp,
   getBackendRestartAttempt,

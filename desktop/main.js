@@ -2487,6 +2487,7 @@ ipcHandlers.init({
   dictationHotkeys,
   dictationSetup,
   getBackendRuntimeConfig,
+  getPendingBackendLaunch: backendSidecar.getPendingBackendLaunch,
   browserPersonalData,
   getMcpAppSandbox: () => mcpAppSandbox,
   getVisualizationSandbox: () => sandboxServices.visualizations,

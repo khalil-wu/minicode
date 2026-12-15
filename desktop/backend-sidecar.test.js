@@ -239,6 +239,8 @@ test("concurrent managed launches resolve runtime and spawn only once", async ()
     });
 
     assert.equal(runtimeCalls, 1);
+    const pending = backendSidecar.getPendingBackendLaunch();
+    assert.ok(pending instanceof Promise);
     releaseRuntime(runtime);
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(spawnCalls, 1);
@@ -247,6 +249,8 @@ test("concurrent managed launches resolve runtime and spawn only once", async ()
     const [firstResult, secondResult] = await Promise.all([firstLaunch, secondLaunch]);
     assert.equal(firstResult, runtime);
     assert.equal(secondResult, runtime);
+    assert.equal(await pending, runtime);
+    assert.equal(backendSidecar.getPendingBackendLaunch(), null);
   } finally {
     global.fetch = originalFetch;
     releaseChild(child);
@@ -291,6 +295,7 @@ test("readiness failure retires the child that failed startup", async () => {
       /readiness check timed out/,
     );
     assert.equal(backendSpawnCalls, 1);
+    assert.equal(backendSidecar.getPendingBackendLaunch(), null);
     assert.equal(backendSidecar.getBackendProcess(), null);
     assert.equal(taskkillCalls + child.killCalls.length, 1);
   } finally {

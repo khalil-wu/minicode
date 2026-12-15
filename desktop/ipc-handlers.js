@@ -746,8 +746,15 @@ function registerIpcHandlers() {
 
   ipcMain.handle("minicode:settings:listHosts", withMainSender("minicode:settings:listHosts", () =>
     ctx.getRemoteDesktop().settingsHosts()));
-  ipcMain.handle("minicode:settings:request", withMainSender("minicode:settings:request", (_event, hostId, action, payload) =>
-    ctx.getRemoteDesktop().settingsRequest(hostId, action, payload, ctx.getBackendRuntimeConfig())));
+  ipcMain.handle("minicode:settings:request", withMainSender("minicode:settings:request", async (_event, hostId, action, payload) => {
+    // The renderer warms up alongside the sidecar. Join its existing readiness
+    // check before reading local settings, without queuing edits or remote calls.
+    if (hostId === "local" && typeof action === "string" && action.startsWith("read-")) {
+      const launch = ctx.getPendingBackendLaunch();
+      if (launch) await launch;
+    }
+    return ctx.getRemoteDesktop().settingsRequest(hostId, action, payload, ctx.getBackendRuntimeConfig());
+  }));
   for (const method of ["getInstalledBrowserFamilies", "getExtensionStatus", "openExtensionSettings", "openUrl"]) {
     const channel = `minicode:chromiumBrowser:${method}`;
     ipcMain.handle(channel, withMainSender(channel, (_event, request) => ctx.chromiumBrowserService[method](request)));
