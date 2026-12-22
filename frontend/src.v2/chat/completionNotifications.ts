@@ -15,6 +15,9 @@ export const setDotNotificationsEnabled = (enabled: boolean): void => {
 export const isDotNotificationsEnabled = (): boolean => dotNotificationsEnabled;
 
 export interface DesktopDotNotificationEvent {
+  type?: "delivered" | "cleared";
+  unreadDotCount?: number;
+  // Older hosts used status/activeCount. Preload forwards the event unchanged.
   status?: "delivered" | "cleared" | string;
   dotId?: string | null;
   conversationId?: string | null;
@@ -93,7 +96,7 @@ export const applyDesktopDotNotificationEvent = (
   options?: { isWindowFocused?: boolean },
 ): void => {
   if (!payload || typeof payload !== "object") return;
-  const status = typeof payload.status === "string" ? payload.status.trim().toLowerCase() : "";
+  const status = payload.type ?? (typeof payload.status === "string" ? payload.status.trim().toLowerCase() : "");
   const dotId = typeof payload.dotId === "string" && payload.dotId.trim() ? payload.dotId.trim() : "";
   const cid = typeof payload.conversationId === "string" && payload.conversationId.trim()
     ? payload.conversationId.trim()
@@ -121,7 +124,7 @@ export const applyDesktopDotNotificationEvent = (
         }
       }
     }
-    if (!dotId && !cid && payload.activeCount === 0 && activeDotsById.size > 0) {
+    if (!dotId && !cid && (payload.unreadDotCount ?? payload.activeCount) === 0 && activeDotsById.size > 0) {
       activeDotsById.clear();
       changed = true;
     }
