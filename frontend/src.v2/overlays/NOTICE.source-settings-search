@@ -202,3 +202,14 @@ ZjnI uses isLoading for the initial gate and refetches after opening settings.
 MiniCode keeps the cached result during refresh and ignores stale responses
 from overlapping focus and settings returns. The existing preload methods
 getNotificationPermissionStatus and openNotificationSettings remain in use.
+
+ZjnI and Wxn8.nL share the jxU8.P panel layout. The toolbar takes 46px,
+with the panel inset outside a 48rem column. The notification heading uses
+heading-lg at regular weight, 6px above its subtitle. The first permission
+row uses normal weight and an outlined toolbar button. Comparisons used the
+installed component and production MiniCode renderer in a 1360x960 light
+window at 1x, with the same content frame and sRGB output. Measurements
+also retain a separate comparison without the host's 1px frame. These
+captures cover the local desktop group, not remote accounts or the full
+settings shell. See output/swarm-20261222/notifications in the integration
+worktree for the inputs, raw images, geometry and pixel differences.
