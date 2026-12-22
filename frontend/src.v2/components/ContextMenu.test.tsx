@@ -139,6 +139,8 @@ describe("ContextMenu keyboard navigation", () => {
     expect(document.activeElement).toBe(child);
     fireEvent.keyDown(child, { key: "End" });
     expect(document.activeElement).toBe(last);
+    fireEvent.mouseEnter(child);
+    expect(document.activeElement).toBe(last);
     fireEvent.mouseMove(child);
     expect(document.activeElement).toBe(child);
   });
@@ -304,6 +306,10 @@ describe("ContextMenu keyboard navigation", () => {
       { label: "Help", submenu: [{ label: "Guide" }] },
     ]} />);
     const help = screen.getByRole("menuitem", { name: "Help" });
+    fireEvent.mouseEnter(help);
+    act(() => vi.advanceTimersByTime(250));
+    expect(screen.queryByRole("menuitem", { name: "Guide" })).toBeNull();
+    expect(document.activeElement).not.toBe(help);
     fireEvent.mouseMove(help);
     expect(document.activeElement).toBe(help);
     act(() => vi.advanceTimersByTime(199));

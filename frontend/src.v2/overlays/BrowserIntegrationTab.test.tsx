@@ -278,7 +278,9 @@ it("opens the real global download-history consumer from More while preserving t
 it.each([["密码管理器", "passwords"], ["联系信息", "contacts"]] as const)("routes the nested %s menu to its existing native data consumer", async (title, section) => {
   useAppStore.setState({ browserSettingsSection: "downloads", settingsOpen: false, draft: "keep unsent text" });
   render(<><BrowserIntegrationTab /><BrowserPageActions conversationId="A" tabId="page" url="https://example.com/" position={{ x: 10, y: 10 }} onClose={vi.fn()} viewportEnabled={false} onViewportChange={vi.fn()} /></>);
-  fireEvent.mouseEnter(screen.getByRole("menuitem", { name: "密码和自动填充" }));
+  const trigger = screen.getByRole("menuitem", { name: "密码和自动填充" });
+  fireEvent.mouseEnter(trigger);
+  fireEvent.mouseMove(trigger);
   fireEvent.click(await screen.findByRole("menuitem", { name: title, exact: true }));
   await screen.findByRole("heading", { name: title, exact: true });
   await waitFor(() => expect(personalData.listPasswords).toHaveBeenCalledOnce());

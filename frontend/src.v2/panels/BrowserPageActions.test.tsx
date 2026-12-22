@@ -80,13 +80,17 @@ describe("observed Codex browser menu", () => {
   });
   it("persists the observed new-tab device preference independently of the current tab", async () => {
     menu();
-    fireEvent.mouseEnter(screen.getByRole("menuitem", { name: "设备工具栏" }));
+    const trigger = screen.getByRole("menuitem", { name: "设备工具栏" });
+    fireEvent.mouseEnter(trigger);
+    fireEvent.mouseMove(trigger);
     fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "始终在新标签页中显示" }));
     await waitFor(() => expect(native.setSettings).toHaveBeenCalledWith({ deviceToolbarAlwaysOnNewTabs: true }));
   });
   it("disables the current-page device action on a blank tab while keeping the new-tab preference usable", async () => {
     render(<BrowserPageActions conversationId="owner" tabId="blank-page" url="" position={{ x: 30, y: 30 }} viewportEnabled={false} onViewportChange={vi.fn()} onClose={vi.fn()} />);
-    fireEvent.mouseEnter(screen.getByRole("menuitem", { name: "设备工具栏" }));
+    const trigger = screen.getByRole("menuitem", { name: "设备工具栏" });
+    fireEvent.mouseEnter(trigger);
+    fireEvent.mouseMove(trigger);
     expect((await screen.findByRole("menuitem", { name: "显示设备工具栏" })).getAttribute("aria-disabled")).toBe("true");
     expect(screen.getByRole("menuitemcheckbox", { name: "始终在新标签页中显示" }).getAttribute("aria-disabled")).not.toBe("true");
   });
