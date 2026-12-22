@@ -108,7 +108,7 @@ export const isTextMediaType = (mediaType: string, name = ""): boolean => {
   }
   return normalized.startsWith("text/")
     || /(?:json|xml|yaml|toml|javascript|typescript|sql)/i.test(normalized)
-    || /\.(?:txt|md|mdx|json|csv|ya?ml|toml|xml|html?|css|scss|less|jsx?|mjs|cjs|tsx?|mts|cts|vue|astro|svelte|php|py|java|kt|swift|rb|go|rs|c|cc|cpp|cs|h|hpp|sh|bash|ps1|sql)$/i.test(name);
+    || /\.(?:txt|md|mdx|rst|log|conf|ini|json|jsonl|ndjson|csv|tsv|ya?ml|toml|xml|html?|css|scss|less|jsx?|mjs|cjs|tsx?|mts|cts|vue|astro|svelte|php|py|java|kt|swift|rb|go|rs|c|cc|cpp|cs|h|hpp|sh|bash|ps1|sql)$/i.test(name);
 };
 
 export const kindForMediaType = (mediaType: string): "image" | "document" | "binary" => {
