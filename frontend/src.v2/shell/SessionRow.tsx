@@ -583,7 +583,12 @@ const SessionRowComponent = ({
             if (canOpenThreadWindow(c) && threadWindowModifier(event)) {
               event.preventDefault(); event.stopPropagation();
               void openThreadWindow(c.id);
-            } else onSwitch(c.id, presentationId);
+              return;
+            }
+            // The second click reaches this button before the title's dblclick.
+            // Keep the pending switch and let an independent click retry it.
+            if (event.detail > 1 && useAppStore.getState().pendingConversationSwitchId === c.id) return;
+            onSwitch(c.id, presentationId);
           }}
           style={sessionMainButtonStyle}
         >
