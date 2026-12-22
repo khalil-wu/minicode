@@ -22,8 +22,9 @@ if TYPE_CHECKING:
 
 from backend.agent.message import MESSAGE_PHASES
 from backend.agent.turn_input import TurnInput, TurnInputQueue
-from backend.agent.turn_state import complete_agent_message_block, content_from_blocks
+from backend.agent.turn_state import complete_agent_message_block, content_from_blocks, record_user_input_block
 from backend.async_cleanup import to_thread_cancel_safe
+from backend.ids import new_uuid7
 from .protocol import JsonRpcSession
 
 logger = logging.getLogger(__name__)
@@ -581,6 +582,32 @@ def set_message_wire_defaults(item: dict[str, Any]) -> None:
         for part in item.get("content", []):
             if isinstance(part, dict) and part.get("type") == "text":
                 part.setdefault("text_elements", [])
+
+
+def build_v2_user_item(msg: Mapping[str, Any], msg_id: str) -> dict[str, Any]:
+    """Render the same UserMessageItem for turn events and replayed history."""
+    parts: list[dict[str, Any]] = []
+    content = msg.get("content")
+    if isinstance(content, list):
+        for part in content:
+            if isinstance(part, dict):
+                parts.append(copy.deepcopy(part))
+            elif isinstance(part, str) and part:
+                parts.append({"type": "text", "text": part})
+    elif content is not None and str(content):
+        parts.append({"type": "text", "text": str(content)})
+    parts.extend(dict(a) for a in msg.get("attachments") or ()
+                 if isinstance(a, dict) and a.get("type") in {"image", "localImage"})
+    for skill in msg.get("skills") or ():
+        if isinstance(skill, dict) and (path := str(skill.get("path") or "").strip()):
+            parts.append({"type": "skill", "name": str(skill.get("name") or "").strip(), "path": path})
+    item = {"id": msg_id, "type": "userMessage", "content": parts or [{"type": "text", "text": ""}]}
+    if msg.get("client_user_message_id"):
+        item["clientId"] = msg["client_user_message_id"]
+    if msg.get("completed_at") is not None:
+        item.update(startedAtMs=msg.get("timestamp"), completedAtMs=msg["completed_at"])
+        set_message_wire_defaults(item)
+    return item
 
 
 def _turn_summary_items(status: str, completed: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -3739,6 +3766,8 @@ class ProposedPlanStreamParser:
 
 
 def _turn_block_id(block: Mapping[str, Any]) -> str:
+    if block.get("type") == "user_input":
+        return str(block.get("userMessageId") or "")
     if block.get("type") == "thread_item":
         return str(block.get("item", {}).get("id") or "")
     if block.get("type") == "tool_call":
@@ -4149,7 +4178,7 @@ async def run_thread_turn(
             flags.append("waitingOnUserInput")
         return flags
 
-    def _prepare_dynamic_item_started(item_payload: dict[str, Any]) -> dict[str, Any]:
+    def _prepare_item_started(item_payload: dict[str, Any]) -> dict[str, Any]:
         # Source: core/session/mod.rs prepare_item_started and turn_timing.rs.
         # Prepare once so durable history and the notification share the first start.
         now_ms = int(time.time() * 1000)
@@ -4160,7 +4189,7 @@ async def run_thread_turn(
         enriched["completedAtMs"] = None
         return enriched
 
-    def _prepare_dynamic_item_completed(item_payload: dict[str, Any]) -> dict[str, Any]:
+    def _prepare_item_completed(item_payload: dict[str, Any]) -> dict[str, Any]:
         # Source: canonical ItemCompleted is prepared before persistence/delivery.
         now_ms = int(time.time() * 1000)
         iid = str(item_payload.get("id") or "")
@@ -4168,32 +4197,23 @@ async def run_thread_turn(
         enriched = dict(item_payload)
         enriched["startedAtMs"] = started_ms
         enriched["completedAtMs"] = now_ms
-        if started_ms is not None and enriched.get("durationMs") is None:
+        if (
+            started_ms is not None
+            and enriched.get("type") in {"commandExecution", "mcpToolCall", "dynamicToolCall"}
+            and enriched.get("durationMs") is None
+        ):
             enriched["durationMs"] = max(0, now_ms - started_ms)
         return enriched
 
     async def _emit_item_started(
-        item_payload: dict[str, Any], *, safe: bool = False, prepared_dynamic_timing: bool = False,
+        item_payload: dict[str, Any], *, safe: bool = False, prepared_timing: bool = False,
     ) -> None:
-        if prepared_dynamic_timing and item_payload.get("type") == "dynamicToolCall":
-            enriched = dict(item_payload)
-            started_ms = enriched["startedAtMs"]
-        else:
-            now_ms = int(time.time() * 1000)
-            iid = str(item_payload.get("id") or "")
-            if iid:
-                item_started_at_ms.setdefault(iid, now_ms)
-                started_ms = item_started_at_ms[iid]
-            else:
-                started_ms = now_ms
-            enriched = dict(item_payload)
-            enriched["startedAtMs"] = started_ms
-            enriched.setdefault("completedAtMs", None)
+        enriched = dict(item_payload) if prepared_timing else _prepare_item_started(item_payload)
         set_message_wire_defaults(enriched)
         payload = {
             "threadId": thread_id,
             "turnId": turn_id,
-            "startedAtMs": started_ms,
+            "startedAtMs": enriched["startedAtMs"],
             "item": enriched,
         }
         if safe or is_review_task:
@@ -4207,32 +4227,19 @@ async def run_thread_turn(
             await session.notify("item/started", outgoing)
 
     async def _emit_item_completed(
-        item_payload: dict[str, Any], *, safe: bool = False, prepared_dynamic_timing: bool = False,
+        item_payload: dict[str, Any], *, safe: bool = False, prepared_timing: bool = False,
     ) -> None:
-        if prepared_dynamic_timing and item_payload.get("type") == "dynamicToolCall":
-            enriched = dict(item_payload)
-            now_ms = enriched["completedAtMs"]
-        else:
-            now_ms = int(time.time() * 1000)
-            iid = str(item_payload.get("id") or "")
-            started_ms = item_started_at_ms.get(iid) if iid else None
-            enriched = dict(item_payload)
-            enriched["startedAtMs"] = started_ms
-            enriched["completedAtMs"] = now_ms
-            if (
-                started_ms is not None
-                and enriched.get("type") in {"commandExecution", "mcpToolCall", "dynamicToolCall"}
-                and enriched.get("durationMs") is None
-            ):
-                enriched["durationMs"] = max(0, now_ms - started_ms)
+        enriched = dict(item_payload) if prepared_timing else _prepare_item_completed(item_payload)
         set_message_wire_defaults(enriched)
         turn_completed_items.append(copy.deepcopy(enriched))
         payload = {
             "threadId": thread_id,
             "turnId": turn_id,
-            "completedAtMs": now_ms,
+            "completedAtMs": enriched["completedAtMs"],
             "item": enriched,
         }
+        if enriched.get("type") == "userMessage":
+            payload["contentTokenCount"] = None
         if safe or is_review_task:
             await _safe_notify("item/completed", payload)
         else:
@@ -4242,6 +4249,22 @@ async def run_thread_turn(
                 else payload
             )
             await session.notify("item/completed", outgoing)
+
+    async def _record_user_item(entry: dict[str, Any]) -> dict[str, Any]:
+        # Codex 37103d7f core/src/session/mod.rs:5938-5961 and
+        # protocol/src/items.rs:551-553,567-574. The server ID is independent
+        # of the client's correlation ID and survives a cold history read.
+        item = build_v2_user_item(entry, entry["id"])
+        set_message_wire_defaults(item)
+        opened = _prepare_item_started(item)
+        closed = _prepare_item_completed(opened)
+        entry.update(timestamp=closed["startedAtMs"], completed_at=closed["completedAtMs"])
+        await to_thread_cancel_safe(repo.append_transcript_message, thread_id, entry)
+        return closed
+
+    async def _publish_user_item(closed: dict[str, Any]) -> None:
+        await _emit_item_started({**closed, "completedAtMs": None}, safe=True, prepared_timing=True)
+        await _emit_item_completed(closed, safe=True, prepared_timing=True)
 
     async def _close_active_reasoning(*, safe: bool = False) -> None:
         nonlocal active_reasoning_item_id, active_reasoning_chunks, active_reasoning_summaries
@@ -5233,6 +5256,7 @@ async def run_thread_turn(
         turn_started_at_ms = int(time.time() * 1000)
         turn_started_at_sec = turn_started_at_ms // 1000
         review_user_item = None
+        initial_user_item = None
         if not is_goal_continuation and tool_output_spec is None and not active_turn.initial_input_state.get("transcript_recorded"):
             has_existing_user_for_turn = is_recovery_turn and any(
                 isinstance(msg, Mapping)
@@ -5242,7 +5266,7 @@ async def run_thread_turn(
             )
             if not has_existing_user_for_turn and (prompt or attachments or selected_skills or not is_recovery_turn):
                 user_transcript_entry: dict[str, Any] = {
-                    "id": raw_client_msg_id or f"usr_{uuid.uuid4().hex}",
+                    "id": new_uuid7(),
                     "role": "user",
                     "content": copy.deepcopy(retained_text_input) if retained_text_input is not None else prompt,
                     "attachments": attachments,
@@ -5266,11 +5290,10 @@ async def run_thread_turn(
                     user_transcript_entry["responsesapi_client_metadata"] = copy.deepcopy(clean_responses_meta)
                 if selected_skills:
                     user_transcript_entry["skills"] = [dict(item) for item in selected_skills]
-                await to_thread_cancel_safe(
-                    repo.append_transcript_message,
-                    thread_id,
-                    user_transcript_entry,
-                )
+                if is_review_task:
+                    await to_thread_cancel_safe(repo.append_transcript_message, thread_id, user_transcript_entry)
+                else:
+                    initial_user_item = await _record_user_item(user_transcript_entry)
             active_turn.initial_input_state["transcript_recorded"] = True
 
         if active_turn.cancel_event.is_set():
@@ -5300,6 +5323,8 @@ async def run_thread_turn(
         if review_user_item is not None:
             await _emit_item_started(review_user_item)
             await _emit_item_completed(review_user_item)
+        elif initial_user_item is not None:
+            await _publish_user_item(initial_user_item)
 
         pending_approvals: dict[str, asyncio.Future[dict[str, Any]]] = {}
         approval_specs: dict[str, tuple[str, dict[str, Any]]] = {}
@@ -5488,7 +5513,6 @@ async def run_thread_turn(
         async def _persist_steered_user(
             steer_content: str,
             steer_attachments: tuple[dict[str, Any], ...] | list[dict[str, Any]],
-            user_msg_id: str,
             steer_skills: tuple[dict[str, str], ...] | list[dict[str, str]] = (),
             steer_client_msg_id: str = "",
             steer_responses_meta: Mapping[str, Any] | None = None,
@@ -5497,12 +5521,13 @@ async def run_thread_turn(
             _pop_steer_mirror(active_turn.steer_queue, steer_content)
             retained_steer_input = _retained_text_input(steer_input)
             steer_entry: dict[str, Any] = {
-                "id": steer_client_msg_id or user_msg_id or f"usr_{uuid.uuid4().hex}",
+                "id": new_uuid7(),
                 "role": "user",
                 "content": retained_steer_input if retained_steer_input is not None else steer_content,
                 "attachments": [dict(a) for a in steer_attachments],
                 "turn_id": turn_id,
                 "steered": True,
+                "steer_target_message_id": assistant_msg_id,
             }
             if retained_steer_input is not None:
                 steer_entry["display_content"] = steer_content
@@ -5514,11 +5539,10 @@ async def run_thread_turn(
                 }
             if steer_skills:
                 steer_entry["skills"] = [dict(s) for s in steer_skills]
-            await to_thread_cancel_safe(
-                repo.append_transcript_message,
-                thread_id,
-                steer_entry,
-            )
+            async with active_turn.turn_settings_lock:
+                closed = await _record_user_item(steer_entry)
+            record_user_input_block(agent_message_blocks, closed["id"])
+            await _publish_user_item(closed)
 
         async def _on_steer_consumed(item: TurnInput) -> None:
             if isinstance(item.content, str) and item.content:
@@ -5528,7 +5552,6 @@ async def run_thread_turn(
             await _persist_steered_user(
                 item.content,
                 item.attachments,
-                item.user_message_id,
                 item.selected_skills,
                 steer_client_msg_id=str(cmd_map.get("client_user_message_id") or "").strip(),
                 steer_responses_meta=cmd_map.get("responsesapi_client_metadata") if isinstance(cmd_map.get("responsesapi_client_metadata"), Mapping) else None,
@@ -6974,7 +6997,7 @@ async def run_thread_turn(
                             in_progress_record["private_model_only"] = True
                         prepared_dynamic_start = None
                         if dynamic_item_begin:
-                            prepared_dynamic_start = _prepare_dynamic_item_started(
+                            prepared_dynamic_start = _prepare_item_started(
                                 build_v2_tool_item(
                                     call_id, tname, targs, status="inProgress",
                                     dynamic_namespace=dyn_ns, dynamic_tool_name=dyn_tool_name,
@@ -6984,7 +7007,7 @@ async def run_thread_turn(
                         _record_turn_tool_call(in_progress_record)
                         await _persist_turn_progress("in_progress")
                         if prepared_dynamic_start is not None:
-                            await _emit_item_started(prepared_dynamic_start, prepared_dynamic_timing=True)
+                            await _emit_item_started(prepared_dynamic_start, prepared_timing=True)
                         elif tname != "apply_patch" or call_id not in item_started_at_ms:
                             await _emit_item_started(
                                 build_v2_tool_item(
@@ -7313,7 +7336,7 @@ async def run_thread_turn(
                             if isinstance(tool_started_ms, (int, float))
                             else None
                         )
-                        prepared_dynamic_completion = _prepare_dynamic_item_completed(
+                        prepared_dynamic_completion = _prepare_item_completed(
                             build_v2_tool_item(
                                 call_id, tname, targs, status=item_status, output=output_text,
                                 is_error=is_error, duration_ms=tool_duration_ms,
@@ -7329,7 +7352,7 @@ async def run_thread_turn(
                         await _persist_memory_pollution(immediate_pollution)
                     await _persist_turn_progress("in_progress")
                     if prepared_dynamic_completion is not None:
-                        await _emit_item_completed(prepared_dynamic_completion, prepared_dynamic_timing=True)
+                        await _emit_item_completed(prepared_dynamic_completion, prepared_timing=True)
                     elif not tool_hidden:
                         tool_started_ms = prior.get("started_at_ms") or item_started_at_ms.get(call_id)
                         tool_duration_ms = (
@@ -7630,7 +7653,6 @@ async def run_thread_turn(
             await _persist_steered_user(
                 next_steer.content,
                 next_steer.attachments,
-                next_steer.user_message_id,
                 next_steer.selected_skills,
                 steer_client_msg_id=str(next_cmd_map.get("client_user_message_id") or "").strip(),
                 steer_responses_meta=next_resp_meta if isinstance(next_resp_meta, Mapping) else None,
@@ -8034,7 +8056,7 @@ async def run_thread_turn(
                         and map_tool_name_to_v2_item_type(pending_name) == "dynamicToolCall"
                     ):
                         # Pending cancellation keeps its existing first-start wall fallback.
-                        prepared_pending_dynamic = _prepare_dynamic_item_completed(
+                        prepared_pending_dynamic = _prepare_item_completed(
                             build_v2_tool_item(
                                 pending_call_id, pending_name, pending_args, status="failed",
                                 output=pending_output, is_error=True, dynamic_content_items=[],
@@ -8049,7 +8071,7 @@ async def run_thread_turn(
                     if prepared_pending_dynamic is not None:
                         await _persist_turn_progress("in_progress")
                         await _emit_item_completed(
-                            prepared_pending_dynamic, safe=True, prepared_dynamic_timing=True,
+                            prepared_pending_dynamic, safe=True, prepared_timing=True,
                         )
                     elif not pending_hidden:
                         await _emit_item_completed(

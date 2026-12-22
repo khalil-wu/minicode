@@ -491,10 +491,16 @@ def test_app_server_tool_projection_and_turn_history_follow_v2_schema(tmp_path) 
         assert reasoning_events[0]["params"]["item"]["id"] == "reason-1"
         assert reasoning_events[1]["params"]["item"]["content"] == ["THINKING_SUMMARY_STEP"]
 
+        user_events = [e for e in rpc_session.events if e["method"] in {"item/started", "item/completed"}
+                       and e["params"]["item"]["type"] == "userMessage"]
+        assert [e["method"] for e in user_events] == ["item/started", "item/completed"]
+        user = user_events[1]["params"]["item"]
+        assert user_events[0]["params"]["item"] == {**user, "completedAtMs": None}
+        assert user["startedAtMs"] <= user["completedAtMs"]
         tool_events = [
             e for e in rpc_session.events
             if e["method"] in {"item/started", "item/completed"}
-            and e["params"]["item"]["type"] not in {"agentMessage", "reasoning"}
+            and e["params"]["item"]["type"] not in {"userMessage", "agentMessage", "reasoning"}
         ]
         started_by_id = {e["params"]["item"]["id"]: e["params"]["item"] for e in tool_events if e["method"] == "item/started"}
         completed_by_id = {e["params"]["item"]["id"]: e["params"]["item"] for e in tool_events if e["method"] == "item/completed"}
@@ -528,7 +534,9 @@ def test_app_server_tool_projection_and_turn_history_follow_v2_schema(tmp_path) 
         for turns in (read_res["thread"]["turns"], resume_res["thread"]["turns"], turns_asc_clean):
             assert [t["id"] for t in turns] == ["turn-proj-1", "turn-proj-2"]
             t1_items = turns[0]["items"]
-            assert t1_items[0] == {"id": "u_0" if False else t1_items[0]["id"], "type": "userMessage", "content": [{"type": "text", "text": "Run two tools"}]}
+            assert t1_items[0] == user == {"id": user["id"], "type": "userMessage", "clientId": None,
+                "content": [{"type": "text", "text": "Run two tools", "text_elements": []}],
+                "startedAtMs": user["startedAtMs"], "completedAtMs": user["completedAtMs"]}
             assert "text" not in t1_items[0]
             types_seq = [item["type"] for item in t1_items]
             assert types_seq == ["userMessage", "reasoning", "commandExecution", "dynamicToolCall", "agentMessage"]

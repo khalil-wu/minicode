@@ -25,6 +25,59 @@ def test_interrupted_history_marker_follows_agent_config(tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(os.name != "posix", reason="POSIX shell commands and process groups")
+async def test_steer_after_shell_matches_the_live_item_order_on_cold_restart(tmp_path, monkeypatch):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = tmp_path / "store"
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    async def respond(request, reader, writer):
+        if request.index == 1:
+            waiting.set()
+        await send_sse(writer, _responses([(f"answer-{request.index}", "final_answer", "Final answer.")]),
+                       gate=release if request.index == 1 else None, reader=reader)
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture",
+                             approvalPolicy="never"))["thread"]["id"]
+            turn = await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "First"}],
+                             clientUserMessageId="same-client")
+            async with asyncio.timeout(12):
+                try:
+                    await waiting.wait()
+                    await rpc("thread/shellCommand", threadId=tid, command="printf before_steer")
+                    while not any(event.get("method") == "item/completed" and
+                                  event["params"]["item"]["type"] == "commandExecution" for event in events):
+                        await receive()
+                    assert await rpc("turn/steer", threadId=tid, expectedTurnId=turn["turn"]["id"],
+                                     input=[{"type": "text", "text": "Second"}], clientUserMessageId="same-client"
+                                     ) == {"turnId": turn["turn"]["id"]}
+                finally:
+                    release.set()
+                while not any(e.get("method") == "turn/completed" for e in events):
+                    await receive()
+            assert len(endpoint.requests) == 2
+            live = [e["params"]["item"] for e in events if e.get("method") == "item/completed"]
+            assert [i["type"] for i in live] == ["userMessage", "commandExecution", "userMessage", "agentMessage"]
+            assert live[0]["clientId"] == live[2]["clientId"] == "same-client" and live[0]["id"] != live[2]["id"]
+            assert live[1]["aggregatedOutput"] == "before_steer"
+            [warm] = (await rpc("thread/read", threadId=tid, includeTurns=True))["thread"]["turns"]
+            assert warm["items"][:3] == live[:3]
+            assert [item["id"] for item in warm["items"]] == [item["id"] for item in live]
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            [cold] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
+            assert cold == warm
+            items = (await rpc("thread/items/list", threadId=tid))["data"]
+            timeline = (await rpc("thread/timeline/list", threadId=tid))["data"]
+            for rows in (items, timeline):
+                assert [x["item"]["id"] for x in rows if "item" in x] == [i["id"] for i in live]
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.name != "posix", reason="POSIX shell commands and process groups")
 async def test_shell_results_extend_active_sampling_without_an_extra_user_turn(tmp_path, monkeypatch):
     settings = _isolate_settings_env(monkeypatch, tmp_path)
     workspace = tmp_path / "workspace"

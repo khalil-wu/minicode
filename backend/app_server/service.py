@@ -109,6 +109,7 @@ from .turn_bridge import (
     _parse_turn_input,
     _retained_text_input,
     build_restored_context_builder,
+    build_v2_user_item,
     build_v2_tool_item,
     map_tool_name_to_v2_item_type,
     normalize_collaboration_mode,
@@ -1354,6 +1355,14 @@ def _extract_transcript_turns(
     current_turn_idx: int = -1
     entries: list[dict[str, Any]] = []
     active_set = {str(tid) for tid in active_turn_ids if str(tid).strip()}
+    # The physical assistant row is written ahead of its first item. Resolve
+    # accepted steers at their user_input blocks, in item creation order.
+    steers = {
+        (msg["turn_id"], msg["id"]): msg for msg in transcript or ()
+        if isinstance(msg, dict) and msg.get("role") == "user" and msg.get("steered")
+        and msg.get("turn_id") and msg.get("id")
+    }
+    emitted_steers: set[tuple[str, str]] = set()
 
     def _get_or_create_turn(explicit_tid: str, *, start_new: bool) -> dict[str, Any]:
         nonlocal current_turn_idx
@@ -1425,36 +1434,17 @@ def _extract_transcript_turns(
             msg_completed_ms = msg_started_ms
 
         if role == "user":
-            content_parts: list[dict[str, Any]] = []
-            raw_content = msg.get("content")
-            if isinstance(raw_content, list):
-                for part in raw_content:
-                    if isinstance(part, dict):
-                        content_parts.append(dict(part))
-                    elif isinstance(part, str) and part:
-                        content_parts.append({"type": "text", "text": part})
-            elif raw_content is not None and str(raw_content):
-                content_parts.append({"type": "text", "text": str(raw_content)})
-            for attachment in msg.get("attachments") or ():
-                if isinstance(attachment, dict):
-                    kind = str(attachment.get("type") or "")
-                    if kind in {"image", "localImage"}:
-                        content_parts.append(dict(attachment))
-            for skill in msg.get("skills") or ():
-                if isinstance(skill, dict):
-                    spath = str(skill.get("path") or "").strip()
-                    sname = str(skill.get("name") or "").strip()
-                    if spath:
-                        content_parts.append({"type": "skill", "name": sname, "path": spath})
-            if not content_parts:
-                content_parts.append({"type": "text", "text": ""})
+            if (explicit_tid, msg_id) in emitted_steers:
+                continue
+            if msg.get("steered"):
+                emitted_steers.add((explicit_tid, msg_id))
             if (
                 turn["id"] not in active_set
                 and str(msg.get("turn_status") or "").strip().lower() in {"in_progress", "inprogress", "running"}
             ):
                 turn["status"] = "interrupted"
                 turn["error"] = None
-            user_item = {"id": msg_id, "type": "userMessage", "content": content_parts}
+            user_item = build_v2_user_item(msg, msg_id)
             # The forwarded delegate turn starts under the review root, whose
             # completion closes it without a separate child TurnComplete.
             if root_turn_id and root_turn_id != explicit_tid and msg.get("excludeFromContext") is True:
@@ -1744,7 +1734,18 @@ def _extract_transcript_turns(
                 if not isinstance(block, dict):
                     continue
                 previous_item_count = len(turn["items"])
-                if block.get("type") == "text" and block.get("delivery") == "async":
+                if block.get("type") == "user_input":
+                    key = (explicit_tid, str(block.get("userMessageId") or ""))
+                    steer = steers.get(key)
+                    if steer is not None and key not in emitted_steers:
+                        emitted_steers.add(key)
+                        _append_item(
+                            turn,
+                            build_v2_user_item(steer, key[1]),
+                            started_at_ms=_normalize_timestamp_ms(steer.get("timestamp")),
+                            completed_at_ms=_normalize_timestamp_ms(steer.get("completed_at")),
+                        )
+                elif block.get("type") == "text" and block.get("delivery") == "async":
                     aid = str(block.get("itemId") or block.get("item_id") or block.get("id") or f"{msg_id}_async_{b_idx}")
                     if aid not in {str(existing.get("id") or "") for existing in turn["items"]}:
                         async_item: dict[str, Any] = {
@@ -2041,6 +2042,8 @@ def _extract_transcript_turns(
     for turn, messages in zip(ordered_turns, turn_messages, strict=True):
         first = messages[0] if messages else {}
         last = messages[-1] if messages else {}
+        if last.get("steered"):
+            last = next((msg for msg in reversed(messages) if msg.get("terminal_status")), last)
         started = _normalize_timestamp_ms(first.get("startedAtMs") or first.get("timestamp"))
         completed = duration = None
         if turn["status"] != "inProgress":
@@ -9962,6 +9965,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     "attachments": prompt_attachments,
                     "user_message_id": client_msg_id or f"usr_{uuid.uuid4().hex}",
                 }
+                retained = _retained_text_input(params.get("input"))
+                if retained is not None:
+                    cmd_data["input"] = retained
                 if client_msg_id:
                     cmd_data["client_user_message_id"] = client_msg_id
                 if prompt_skills:
@@ -9979,7 +9985,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     existing_active.steer_queue.append(prompt_text)
                     # session/turn_input.rs:224-232 changes future settings
                     # only after the active turn accepted the steer.
-                    await self._apply_turn_start_settings(params, session, steered=True)
+                    async with existing_active.turn_settings_lock:
+                        await self._apply_turn_start_settings(params, session, steered=True)
                     return _turn_start_response(existing_active.turn_id)
             active_kind = str(getattr(existing_active, "task_kind", "") or "").strip().lower()
             if active_kind == "compact":

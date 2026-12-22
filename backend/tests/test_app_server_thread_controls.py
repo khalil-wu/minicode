@@ -289,6 +289,8 @@ def test_turn_start_publishes_changed_settings_before_ack_and_preserves_input(tm
 
 
 def test_turn_start_steer_applies_future_settings_without_reconfiguring_the_active_step(tmp_path, monkeypatch):
+    from uuid import UUID
+
     from backend.tests.test_app_server_prompt_and_shell_lifecycle import _isolate_settings_env
     from backend.tests.test_app_server_wave43_parity import _ScriptedLLM
 
@@ -316,15 +318,18 @@ def test_turn_start_steer_applies_future_settings_without_reconfiguring_the_acti
             thread = await rpc.rpc(2, "thread/start", {"cwd": str(tmp_path), "model": model.model,
                 "approvalPolicy": "on-request", "sandbox": "read-only"})
             tid = thread["thread"]["id"]
-            turn = await rpc.rpc(3, "turn/start", {"threadId": tid, "input": "start"})
+            begin = len(rpc.transport.all_messages)
+            turn = await rpc.rpc(3, "turn/start", {"threadId": tid, "input": "start", "clientUserMessageId": "first"})
             await asyncio.wait_for(received.wait(), 5)
             active = service._active_turns[tid, turn["turn"]["id"]]
             initial = active.run_context.model_execution
             mark = len(rpc.transport.all_messages)
             mode = {"mode": "plan", "settings": {"model": model.model, "reasoning_effort": "high",
                                                 "developer_instructions": "STEER_PLAN"}}
-            steered = await rpc.rpc(4, "turn/start", {"threadId": tid, "input": "steer", "approvalPolicy": "never",
-                                                       "collaborationMode": mode})
+            extra = [{"type": "text", "text": "steer", "text_elements": [
+                {"byteRange": {"start": 0, "end": 5}, "placeholder": "extra"}]}]
+            steered = await rpc.rpc(4, "turn/start", {"threadId": tid, "input": extra, "approvalPolicy": "never",
+                                                       "clientUserMessageId": "second", "collaborationMode": mode})
             assert steered == turn
             notice = await rpc.wait_for_notification("thread/settings/updated", after_index=mark)
             events = rpc.transport.all_messages[mark:]
@@ -332,7 +337,32 @@ def test_turn_start_steer_applies_future_settings_without_reconfiguring_the_acti
             assert notice["params"]["threadSettings"]["collaborationMode"] == mode
             assert active.run_context.model_execution is initial and not active.pending_settings_updates
             release.set()
-            await rpc.wait_for_notification("turn/completed", after_index=mark)
+            terminal = await rpc.wait_for_notification("turn/completed", after_index=mark)
+            events = rpc.transport.all_messages[begin:]
+            lifecycle = [e for e in events if e.get("method") in {"item/started", "item/completed"}
+                         and e["params"]["item"]["type"] == "userMessage"]
+            assert [e["method"] for e in lifecycle] == ["item/started", "item/completed"] * 2
+            assert events.index(lifecycle[1]) < events.index(notice) < events.index(lifecycle[2])
+            accepted = []
+            for offset, client, parts in [(0, "first", [{"type": "text", "text": "start", "text_elements": []}]),
+                                           (2, "second", extra)]:
+                opened, closed = [e["params"] for e in lifecycle[offset:offset + 2]]
+                assert opened["threadId"] == closed["threadId"] == tid
+                assert opened["turnId"] == closed["turnId"] == turn["turn"]["id"]
+                item = closed["item"]
+                assert UUID(item["id"]).version == 7 and item["clientId"] == client
+                assert item["content"] == parts and closed["contentTokenCount"] is None
+                assert opened["item"] == {**item, "completedAtMs": None}
+                assert opened["startedAtMs"] == item["startedAtMs"] <= item["completedAtMs"] == closed["completedAtMs"]
+                accepted.append(item)
+            assert len({x["id"] for x in accepted}) == 2
+            read = await service.handle_thread_read({"threadId": tid, "includeTurns": True}, rpc)
+            history = read["thread"]["turns"][0]
+            assert history["items"][:2] == accepted
+            assert history["items"][-1]["type"] == "agentMessage"
+            for key in ("startedAt", "completedAt", "durationMs"):
+                assert history[key] == terminal["params"]["turn"][key]
+            assert all(item["type"] != "userMessage" for item in terminal["params"]["turn"]["items"])
             mark = len(rpc.transport.all_messages)
             await rpc.rpc(5, "turn/start", {"threadId": tid, "input": "next"})
             await rpc.wait_for_notification("turn/completed", after_index=mark)
