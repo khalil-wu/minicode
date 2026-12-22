@@ -240,3 +240,10 @@ outline to native focus-visible behavior. MiniCode limits the legacy
 outline to unregistered text matches. The integrated notifications audit
 captures the installed page and the desktop row at 100 ms after pointer
 and keyboard navigation with reduced motion enabled.
+
+The mounted ZjnI desktop group places relative positioning only on
+non-final rows for the absolute divider. The last row and the selector
+are static. Reproducing that paint order prevents the final row's native
+keyboard outline from overlapping the divider or the trigger border.
+See stacking-original.json and the paired Electron focus captures in the
+same audit. SelectMenu positions the popup through the existing portal.
