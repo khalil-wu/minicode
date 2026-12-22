@@ -1,6 +1,6 @@
 import { useI18n } from "../i18n";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties, Ref } from "react";
+import type { CSSProperties, Ref, SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import type { DraggableAttributes } from "@dnd-kit/core";
 import { CircleAlert, Folder, GitBranch, Globe, Laptop, Mic, RotateCcw } from "../lib/icons";
@@ -78,6 +78,10 @@ const HOVER_CARD_OPEN_DELAY_MS = 350;
 const HOVER_CARD_CLOSE_DELAY_MS = 150;
 const HOVER_CARD_WIDTH = 320;
 const HOVER_CARD_MARGIN = 8;
+
+// Let the action tooltip see clicks and pointer presses before stopping them
+// at the rail, so the sortable row never takes ownership of those presses.
+const stopActionEvent = (event: SyntheticEvent) => event.stopPropagation();
 
 // cSic.y reserves min-w-[36px], min-w-14 or min-w-20 for trailing actions.
 function sessionActionStyle(count: number) {
@@ -169,7 +173,7 @@ const SessionRowComponent = ({
   treeDepth = 0,
   dragActivatorRef, dragAttributes,
 }: SessionRowProps) => {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const c = conversation;
   const resolvedWaitingKind: SessionRowWaitingKind = waitingKind
@@ -229,6 +233,10 @@ const SessionRowComponent = ({
     setCardRenaming(false);
     setCardRenameBusy(false);
   }, [clearHoverTimers]);
+
+  const enterActions = () => {
+    if (!cardRenamingRef.current) closeHoverCardImmediately();
+  };
 
   const computeHoverCardPosition = useCallback((
     measuredWidth?: number,
@@ -664,10 +672,14 @@ const SessionRowComponent = ({
           aria-label={tr("未读")}
         />
       )}
-      {previewActionCount > 0 && <span className="mc-session-action-rail">
+      {previewActionCount > 0 && <span className="mc-session-action-rail"
+        onClick={stopActionEvent} onPointerDown={stopActionEvent}
+        onFocus={enterActions} onPointerEnter={enterActions} onMouseEnter={enterActions}
+        onPointerLeave={event => {
+          if (event.relatedTarget instanceof Node && rowRef.current?.contains(event.relatedTarget)) scheduleHoverOpen();
+        }}>
         {showPinAction && <span className="session-row-pin">
-          <IconAction hasPopup={false} label={pinLabel} onClick={event => {
-            event.stopPropagation();
+          <IconAction hasPopup={false} label={pinLabel} tooltipLabel={!onRemoveFromSection && c.pinned ? tr("取消置顶") : undefined} onClick={() => {
             if (onRemoveFromSection) onRemoveFromSection();
             else onPin?.(c.id, !c.pinned);
           }}>
@@ -678,7 +690,8 @@ const SessionRowComponent = ({
           <IconAction
             hasPopup={false}
             label={tr(c.archived ? "取消归档" : "归档")}
-            onClick={event => { event.stopPropagation(); onArchive(c.id, !c.archived); }}
+            tooltipLabel={c.archived ? undefined : formatMessage({ id: "chatgptConversations.sidebar.archive", defaultMessage: "Archive chat" })}
+            onClick={() => onArchive(c.id, !c.archived)}
           >
             {c.archived ? <RotateCcw size={14} /> : <SessionArchiveIcon />}
           </IconAction>
@@ -853,7 +866,8 @@ export function ArchivedSessionRow({ conversation, active, restoring, onOpen, on
       aria-current={active ? "page" : undefined} onClick={() => onOpen(conversation)}>
       <SidebarMarqueeText data-thread-title="true" style={sessionTitleStyle}>{title}</SidebarMarqueeText>
     </button>
-    {onRestore && <span className="mc-session-action-rail" style={restoring ? { opacity: 1 } : undefined}>
+    {onRestore && <span className="mc-session-action-rail" style={restoring ? { opacity: 1 } : undefined}
+      onClick={stopActionEvent} onPointerDown={stopActionEvent}>
       <span className="session-row-archive">
         <IconAction hasPopup={false} disabled={restoring} label={formatMessage({ id: "sidebarElectron.archivedTasks.unarchiveLabel" }, { title })}
           onClick={() => onRestore(conversation.id)}>
