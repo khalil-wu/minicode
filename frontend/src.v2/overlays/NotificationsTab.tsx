@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n";
 import { SelectMenu } from "../components/SelectMenu";
-import { desktop, isDesktop, MACOS_SYSTEM_NOTIFICATION_SOUNDS, type NotificationSound } from "../desktop/runtime";
+import { desktop, isDesktop, MACOS_SYSTEM_NOTIFICATION_SOUNDS, type DesktopPreferencesPatch, type NotificationSound } from "../desktop/runtime";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { decodeNotificationSound, previewNotificationAudio } from "./notificationSoundImport";
 import { pushToast } from "./ToastContainer";
@@ -11,11 +11,10 @@ type NotificationPermissionState = "enabled" | "disabled" | "not-determined" | n
 
 export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
   const language = useI18n();
-  const { t, locale, formatMessage } = language;
+  const { t, formatMessage } = language;
   const { turnMode, permissions, questions, dot, sound } = NOTIFICATION_SETTINGS;
   const turnLabel = translateSettingsOptionTitle(turnMode, language);
   const soundLabel = translateSettingsOptionTitle(sound, language);
-  const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
   const desktopRuntime = isDesktop();
   const api = desktop();
   const hostPlatform = api?.platformInfo?.platform
@@ -136,17 +135,19 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
     }
   };
 
+  const saveNotificationPreference = async (patch: DesktopPreferencesPatch) => {
+    const saved = await update(patch, { silent: true });
+    if (saved === false) {
+      pushToast(formatMessage({ id: "notifications.preference.saveError" }), "error");
+    }
+  };
+
   const observeSoundPreview = (preview: Promise<boolean | void>, controller: AbortController) => {
-    Promise.resolve(preview).then(
-      (played) => {
-        if (played === false && !controller.signal.aborted) pushToast(pick("无法播放声音预览", "Couldn't play the sound preview"), "error");
-      },
-      (reason) => {
-        if (!controller.signal.aborted) {
-          pushToast(reason instanceof Error ? reason.message : String(reason), "error");
-        }
-      },
-    );
+    void preview.catch(() => false).then(played => {
+      if (played === false && !controller.signal.aborted) {
+        pushToast(formatMessage({ id: "notifications.sound.previewError" }), "error");
+      }
+    });
   };
 
   const startSoundPreview = (sound: NotificationSound, controller: AbortController) => {
@@ -162,6 +163,10 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
     previewControllerRef.current?.abort();
     const controller = new AbortController();
     previewControllerRef.current = controller;
+    const reportSaveError = () => {
+      controller.abort();
+      pushToast(formatMessage({ id: "notifications.sound.saveError" }), "error");
+    };
     soundSavingRef.current = true;
     setSoundSaving(true);
     try {
@@ -183,20 +188,17 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
           }
         } catch {
           controller.abort();
-          pushToast(pick("无法导入此声音。请选择小于 30 秒和 10 MB 的 MP3、WAV、FLAC 或 Ogg 文件。", "Couldn't import this sound. Choose an MP3, WAV, FLAC, or Ogg file under 30 seconds and 10 MB"), "error");
+          pushToast(formatMessage({ id: "notifications.sound.importError" }), "error");
           return;
         }
       } else {
         sound = value === "custom" ? sound : value as NotificationSound;
         startSoundPreview(sound, controller);
       }
-      const saved = await update({ notificationSound: sound });
-      if ((saved as unknown) === false) {
-        controller.abort();
-      }
+      const saved = await update({ notificationSound: sound }, { silent: true });
+      if (saved === false) reportSaveError();
     } catch {
-      controller.abort();
-      pushToast(pick("无法更改通知声音，请重试。", "Couldn't change the notification sound. Try again"), "error");
+      reportSaveError();
     } finally {
       soundSavingRef.current = false;
       setSoundSaving(false);
@@ -269,7 +271,7 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
                 value={preferences.turnCompletionNotifications}
                 onValueChange={(value) => {
                   if (controlsDisabled) return;
-                  void update({ turnCompletionNotifications: value as typeof preferences.turnCompletionNotifications });
+                  void saveNotificationPreference({ turnCompletionNotifications: value as typeof preferences.turnCompletionNotifications });
                 }}
               >
                 <option value="never">{t("从不")}</option>
@@ -305,7 +307,7 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
                     disabled={controlsDisabled}
                     onClick={() => {
                       if (controlsDisabled) return;
-                      void update({ [key]: !checked });
+                      void saveNotificationPreference({ [key]: !checked });
                     }}
                   >
                     <span />

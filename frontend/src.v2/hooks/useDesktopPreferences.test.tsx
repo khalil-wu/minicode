@@ -393,7 +393,9 @@ it("FE-NOTIFICATIONS-OPTIMISTIC-PREFERENCE: updates notification controls optimi
   });
   expect(qSwitch().getAttribute("aria-checked")).toBe("true");
   expect(turnBtn().textContent).toBe("始终");
-  expect(pushToast).toHaveBeenCalledWith("Question write failed", "error");
+  expect(pushToast).toHaveBeenCalledTimes(2);
+  expect(pushToast).toHaveBeenNthCalledWith(1, "无法保存通知偏好设置", "error");
+  expect(pushToast).toHaveBeenNthCalledWith(2, "无法保存通知偏好设置", "error");
 
   fireEvent.click(qSwitch());
   expect(qSwitch().getAttribute("aria-checked")).toBe("false");
@@ -564,7 +566,7 @@ it("FE-NOTIFICATION-SOUND-PENDING-CONTROL & FE-NOTIFICATION-SOUND-PREVIEW-BLOCKS
   await act(async () => {
     defaultPreview.d.reject(new Error("Audio device error"));
   });
-  expect(pushToast).toHaveBeenCalledWith("Audio device error", "error");
+  expect(pushToast).toHaveBeenCalledExactlyOnceWith("无法试听提示音", "error");
   expect(soundBtn().textContent).toBe("默认");
   expect(soundBtn().disabled).toBe(false);
   expect(useAppStore.getState().draft).toBe("Preserve sound draft");

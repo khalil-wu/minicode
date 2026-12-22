@@ -3503,7 +3503,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     expect(screen.getByRole("button", { name: "通知提示音，当前：默认" })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("switch", { name: "启用权限通知" }));
-    expect(desktopPreferences.update).toHaveBeenCalledExactlyOnceWith({ permissionNotifications: false });
+    expect(desktopPreferences.update).toHaveBeenCalledExactlyOnceWith({ permissionNotifications: false }, { silent: true });
 
     // Forward/back navigation restores notifications tab
     act(() => navigatePageHistory(-1));
@@ -3703,7 +3703,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       fireEvent.click(trigger);
       const menu = await screen.findByRole("listbox", { name: title });
       fireEvent.click(within(menu).getByRole("option", { name: always, exact: true }));
-      expect(desktopPreferences.update).toHaveBeenCalledExactlyOnceWith({ turnCompletionNotifications: "always" });
+      expect(desktopPreferences.update).toHaveBeenCalledExactlyOnceWith({ turnCompletionNotifications: "always" }, { silent: true });
       expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
     } finally {
       view.rerender(<LanguageProvider locale="zh-CN">{null}</LanguageProvider>);
@@ -3739,7 +3739,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
         expect(notificationPermissionFixture.query).toHaveBeenCalled();
         expect(desktopPreferences.update).not.toHaveBeenCalled();
         expect(toggle).toHaveProperty("disabled", true);
-      } else expect(desktopPreferences.update).toHaveBeenCalledExactlyOnceWith({ dotNotifications: false });
+      } else expect(desktopPreferences.update).toHaveBeenCalledExactlyOnceWith({ dotNotifications: false }, { silent: true });
       expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
     } finally {
       notificationPermissionFixture.status = null;
@@ -3776,7 +3776,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
         expect(notificationPermissionFixture.query).toHaveBeenCalled();
         expect(desktopPreferences.update).not.toHaveBeenCalled();
       } else {
-        expect(desktopPreferences.update).toHaveBeenCalledExactlyOnceWith({ [key]: false });
+        expect(desktopPreferences.update).toHaveBeenCalledExactlyOnceWith({ [key]: false }, { silent: true });
       }
       expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
     } finally {
@@ -3818,7 +3818,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       fireEvent.click(trigger);
       const reopenedMenu = await screen.findByRole("listbox");
       fireEvent.click(within(reopenedMenu).getByRole("option", { name: choice, exact: true }));
-      await waitFor(() => expect(desktopPreferences.update).toHaveBeenCalledExactlyOnceWith({ notificationSound: "classic" }));
+      await waitFor(() => expect(desktopPreferences.update).toHaveBeenCalledExactlyOnceWith({ notificationSound: "classic" }, { silent: true }));
       expect(notificationSoundPreview).toHaveBeenCalledWith("classic");
       expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
     } finally {
