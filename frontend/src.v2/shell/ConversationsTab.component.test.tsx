@@ -187,6 +187,34 @@ describe('ConversationsTab project navigation', () => {
     expect(container.querySelectorAll('[data-session-row][data-active="true"]')).toHaveLength(1)
   })
 
+  it('opens a pending thread once on title double-click while keeping rename, retries and other targets available', () => {
+    useAppStore.setState({
+      draft: 'Unsent input',
+      conversations: [...useAppStore.getState().conversations,
+        { id: 'first', title: 'First thread', updatedAt: '2026-10-14' },
+        { id: 'second', title: 'Second thread', updatedAt: '2026-10-15' },
+      ],
+    })
+    render(<ConversationsTab conversationId="conv-represented" onSetConfirmDialog={vi.fn()} />)
+    const recent = within(screen.getByRole('region', { name: '最近' }))
+    const title = recent.getByText('First thread')
+    fireEvent.click(title, { detail: 1 })
+    fireEvent.click(title, { detail: 2 })
+    fireEvent.doubleClick(title, { detail: 2 })
+    const input = recent.getByRole('textbox', { name: '重命名 First thread' })
+    expect(sendClientCommandMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      type: 'conversation.switch', conversation_id: 'first',
+    }))
+    fireEvent.change(input, { target: { value: 'Cancelled' } })
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(sendClientCommandAwaitResult).not.toHaveBeenCalled()
+    fireEvent.click(recent.getByText('First thread'), { detail: 1 })
+    expect(sendClientCommandMock).toHaveBeenCalledTimes(2)
+    fireEvent.click(recent.getByText('Second thread'), { detail: 2 })
+    expect(useAppStore.getState().pendingConversationSwitchId).toBe('second')
+    expect(useAppStore.getState().draft).toBe('Unsent input')
+  })
+
   const prepareOtherWorktree = () => {
     const worktreePath = 'C:\\Represented\\.minicode\\worktrees\\conv-other'
     const messages = [{ id: 'current-user', role: 'user' as const, content: 'Current saved input', timestamp: 1, artifacts: [] }]

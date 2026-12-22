@@ -67,3 +67,17 @@ default hover and current-page fill is 5% foreground in light and 8% white
 in dark. cSic.y reserves 3px plus 36px, 56px or 80px when actions are shown.
 MiniCode retains its existing reference action and accounts for that space
 in the title mask. Button availability and native preview gates remain open.
+
+Title double-click, Codex Desktop 26.1209.32027
+
+/webview/assets/async/30084.4465d3da80.js, qK2L
+/webview/assets/async/510451.b4b4995802.js, oprL and GnPs
+/webview/assets/async/897228.632c8444fa.js, E8Sp.xk
+/webview/assets/async/448563.33b4b6548c.js, A88u.P and YH6k.CS
+
+Ordinary sidebar pointer navigation can defer dispatch to the next task.
+The router cancels an earlier queued navigation. Title double-click still
+enters rename. MiniCode sends conversation.switch immediately. A repeated
+click in one gesture reuses the same pending switch until the server replies.
+New clicks, keyboard activation and different targets can still navigate.
+The source router timing and MiniCode's pending command lifetime differ.
