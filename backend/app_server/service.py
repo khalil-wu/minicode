@@ -63,6 +63,7 @@ from backend.config import (
     load_config_layer_stack,
 )
 from backend.terminal.manager import BackgroundCommandManager
+from backend.conversations.models import ConversationSummary
 from backend.conversations.public_projection import _nonnegative_int
 from backend.conversations.read_state import initial_read_state
 from backend.conversations.repository import ConversationRepository
@@ -956,8 +957,18 @@ def _serialize_thread(
     preview = preview_override if preview_override is not None else _extract_thread_preview(summary_or_record)
     updated_sec = _to_unix_sec(getattr(summary_or_record, "updated_at", None))
     recency_raw = getattr(summary_or_record, "content_updated_at", None) or getattr(summary_or_record, "updated_at", None)
+    parent = str(getattr(summary_or_record, "parent_conversation_id", "") or "").strip() or None
+    is_fork = getattr(summary_or_record, "branch_kind", "") == "fork"
+    spawned = parent and not is_fork and _thread_source_matches_kinds(summary_or_record, {"subAgentThreadSpawn"})
     payload: dict[str, Any] = {
         "id": str(summary_or_record.id),
+        "sessionId": str(summary_or_record.id),
+        # Local list summaries omit the fork source. A stored thread exposes its immediate source.
+        "forkedFromId": parent if is_fork and not isinstance(summary_or_record, ConversationSummary) else None,
+        "attachedToThreadId": str(getattr(summary_or_record, "attached_to_thread_id", "") or "").strip() or None,
+        "parentThreadId": parent if spawned else None,
+        "ephemeral": bool(getattr(summary_or_record, "ephemeral", False)),
+        "turns": [],
         "name": name,
         "preview": preview,
         "cwd": str(getattr(summary_or_record, "execution_cwd", "") or getattr(summary_or_record, "workspace_root", "") or ""),
@@ -980,8 +991,6 @@ def _serialize_thread(
     payload["gitInfo"] = _serialize_git_info(summary_or_record)
     if isinstance(snapshot, dict) and "daybreak_enabled" in snapshot:
         payload["daybreakEnabled"] = snapshot["daybreak_enabled"]
-    if bool(getattr(summary_or_record, "ephemeral", False)):
-        payload["ephemeral"] = True
     if isinstance(section, Mapping):
         raw_app = section.get("appearance")
         serialized_app: dict[str, str | None] | None = None
@@ -1002,9 +1011,6 @@ def _serialize_thread(
         if isinstance(section_entered_at, (int, float)) and not isinstance(section_entered_at, bool)
         else None
     )
-    attached_parent = str(getattr(summary_or_record, "attached_to_thread_id", "") or "").strip()
-    if attached_parent:
-        payload["attachedToThreadId"] = attached_parent
     if include_turns and hasattr(summary_or_record, "transcript"):
         turns, _ = _transcript_to_turns_with_entries(
             getattr(summary_or_record, "transcript", []),
@@ -5039,6 +5045,18 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if targets:
             await asyncio.gather(*(_send_one(sess) for sess in targets), return_exceptions=True)
 
+    async def _notify_thread_started(self, thread: dict[str, Any], session: JsonRpcSession) -> None:
+        # Codex thread_summary.rs::thread_started_notification clears restored turns.
+        payload = {"thread": {**thread, "turns": []}}
+
+        async def emit() -> None:
+            await self._broadcast_notification("thread/started", payload, trigger_session=session)
+
+        if hasattr(session, "after_response"):
+            session.after_response(emit)
+        else:
+            await emit()
+
     def _resolve_thread_section(
         self,
         summary_or_record: Any,
@@ -6727,7 +6745,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         response = _build_thread_lifecycle_response(
             thread, config=cfg, record=record, instruction_sources=instruction_sources,
         )
-        await self._broadcast_notification("thread/started", {"thread": thread}, trigger_session=session)
+        await self._notify_thread_started(thread, session)
         return response
 
     async def _load_thread_for_resume(
@@ -7091,6 +7109,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             cloned = await to_thread_cancel_safe(
                 self.repository.clone_conversation,
                 tid,
+                title=source.title or "New thread",
                 branch_kind="fork",
                 attach_to_source=attach_to_source,
                 ephemeral=ephemeral,
@@ -7152,7 +7171,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             items_backwards_cursor=items_cursor,
             include_cursors=True,
         )
-        await self._broadcast_notification("thread/started", {"thread": thread}, trigger_session=session)
+        if not attach_to_source:
+            await self._notify_thread_started(thread, session)
         return response
 
     async def _close_and_drop_thread_runtime(self, tid: str) -> None:
