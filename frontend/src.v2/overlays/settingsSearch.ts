@@ -1,6 +1,7 @@
 import type { Tab } from "./settingsShared";
 import type { TranslationKey, useI18n } from "../i18n";
 import { createNativeTextMatcher } from "../lib/native-text-matcher";
+import { notificationSoundOptions } from "../desktop/notification-sounds";
 
 export type SettingsSearchPlatform = "darwin" | "win32" | "linux";
 export type SettingsOptionMeta = {
@@ -14,6 +15,7 @@ export type SettingsOptionMeta = {
   titleId?: string;
   descriptionId?: string;
   keywordsId?: TranslationKey;
+  choices?: (platform?: string) => readonly { value: string; labelId: string }[];
 };
 type SettingsOption = {
   tab: Tab;
@@ -35,6 +37,11 @@ export const NOTIFICATION_SETTINGS = {
   turnMode: {
     tab: "notifications", settingId: "notifications-turn-completion-notifications",
     titleId: "notifications.turnMode.label", title: "轮次完成通知", enTitle: "Turn completion notifications",
+    choices: () => [
+      { value: "never", labelId: "notifications.turnMode.off" },
+      { value: "onlyWhenUnfocused", labelId: "notifications.turnMode.unfocused" },
+      { value: "always", labelId: "notifications.turnMode.always" },
+    ],
     description: "设置 MiniCode 完成后何时提醒你", keywords: "notifications turn completion finish alert 轮次 完成 通知 提醒",
   },
   permissions: {
@@ -58,6 +65,7 @@ export const NOTIFICATION_SETTINGS = {
   sound: {
     tab: "notifications", settingId: "notifications-notification-sound",
     titleId: "notifications.sound.label", title: "通知提示音", enTitle: "Notification sound",
+    choices: notificationSoundOptions,
     descriptionId: "notifications.sound.description", description: "任务完成、请求权限和提问时的提示音",
     enDescription: "Sound for task completion, permission requests, and questions", keywords: "notifications sound audio custom wav chime 通知 提示音 声音",
   },
@@ -300,6 +308,7 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
 
 export type SearchableSettingsOption = {
   tab: Tab; title: string; sourceTitle: string; description: string; keywords: string; settingId?: string;
+  optionLabels?: readonly string[];
 };
 export type SettingsSearchPanel = { tab: Tab; label: string; terms?: readonly string[] };
 export type SettingsSearchResult = {
@@ -335,7 +344,8 @@ export function rankSettingsSearchResults(panels: readonly SettingsSearchPanel[]
     const score = queryScore(option.title);
     const descriptionMatches = option.description.toLocaleLowerCase(locale).includes(normalized);
     const keywordMatches = option.keywords.split(/\s+/).some(keyword => queryScore(keyword) > 0);
-    if (score === 0 && !descriptionMatches && !keywordMatches) return [];
+    // DDOY.s9 matches each localized choice in full and ranks by title only.
+    if (score === 0 && !descriptionMatches && !keywordMatches && !option.optionLabels?.some(label => queryScore(label) > 0)) return [];
     const identity = JSON.stringify([option.tab, option.sourceTitle, option.settingId]);
     if (seenEntries.has(identity)) return [];
     seenEntries.add(identity);

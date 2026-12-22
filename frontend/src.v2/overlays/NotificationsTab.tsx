@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n";
 import { SelectMenu } from "../components/SelectMenu";
-import { desktop, isDesktop, MACOS_SYSTEM_NOTIFICATION_SOUNDS, type DesktopPreferencesPatch, type NotificationSound } from "../desktop/runtime";
+import { desktop, isDesktop, type DesktopPreferencesPatch, type NotificationSound } from "../desktop/runtime";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { decodeNotificationSound, previewNotificationAudio } from "./notificationSoundImport";
 import { pushToast } from "./ToastContainer";
@@ -274,9 +274,9 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
                   void saveNotificationPreference({ turnCompletionNotifications: value as typeof preferences.turnCompletionNotifications });
                 }}
               >
-                <option value="never">{t("从不")}</option>
-                <option value="onlyWhenUnfocused">{t("仅在应用未聚焦时")}</option>
-                <option value="always">{t("始终")}</option>
+                {turnMode.choices().map(({ value, labelId }) => (
+                  <option key={value} value={value}>{formatMessage({ id: labelId })}</option>
+                ))}
               </SelectMenu>
             </div>
           </div>
@@ -333,16 +333,13 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
                 value={typeof preferences.notificationSound === "object" ? "custom" : preferences.notificationSound}
                 onValueChange={(value) => void setNotificationSound(value)}
               >
-                <option value="default">{t("默认")}</option>
-                <option value="classic">{t("经典")}</option>
-                <option value="none">{t("无")}</option>
-                {hostPlatform === "darwin" && MACOS_SYSTEM_NOTIFICATION_SOUNDS.map((soundName) => (
-                  <option key={soundName} value={soundName}>{soundName}</option>
+                {sound.choices(hostPlatform).map(({ value, labelId }) => (
+                  <option key={value} value={value}>{formatMessage({ id: labelId })}</option>
                 ))}
                 {typeof preferences.notificationSound === "object" && (
                   <option value="custom">{preferences.notificationSound.name}</option>
                 )}
-                <option value="choose-custom">{t("选择自定义声音…")}</option>
+                <option value="choose-custom">{formatMessage({ id: "notifications.sound.choose" })}</option>
               </SelectMenu>
             </div>
           </div>

@@ -508,7 +508,7 @@ it("FE-NOTIFICATION-SOUND-PENDING-CONTROL & FE-NOTIFICATION-SOUND-PREVIEW-BLOCKS
   // 2. Native custom import previews its selected file, then the shared save owner
   // keeps the spinner locked until persistence commits (not until playback ends).
   fireEvent.click(soundBtn());
-  fireEvent.click(screen.getByRole("option", { name: "选择自定义声音…" }));
+  fireEvent.click(screen.getByRole("option", { name: "选择自定义提示音…" }));
   expect(soundBtn().disabled).toBe(true);
   expect(soundBtn().querySelector("[data-loading-indicator] svg")).toBeTruthy();
   // Starting custom picker while classic preview was pending stops active preview cleanly.

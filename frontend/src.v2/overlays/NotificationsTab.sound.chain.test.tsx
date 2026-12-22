@@ -59,7 +59,7 @@ async function chooseCustom() {
   const trigger = screen.getByRole("button", { name: /^通知提示音，当前：/ });
   await waitFor(() => expect(trigger).toHaveProperty("disabled", false));
   fireEvent.click(trigger);
-  fireEvent.click(screen.getByRole("option", { name: "选择自定义声音…" }));
+  fireEvent.click(screen.getByRole("option", { name: "选择自定义提示音…" }));
   return trigger;
 }
 

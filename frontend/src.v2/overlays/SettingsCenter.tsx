@@ -797,6 +797,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
       title: translateSettingsOptionTitle(option, language),
       description: translateSettingsOptionDescription(option, language),
       keywords: translateSettingsOptionKeywords(option, language),
+      optionLabels: option.choices?.(currentPlatform).map(({ labelId }) => language.formatMessage({ id: labelId })),
     })),
     ...(availableTabIds.has("shortcuts")
       ? SHORTCUT_DEFINITIONS.filter(shortcut => (appMode === "code" || !isCodeShortcut(shortcut.id)) && (isDesktop() || !isDesktopOnlyShortcut(shortcut.id))).map((shortcut) => ({ tab: "shortcuts" as const, sourceTitle: shortcut.label, title: translateShortcutLabel(shortcut, tr, locale), description: tr("快捷键绑定：{binding}", { binding: formatShortcut(shortcutBindings[shortcut.id]) || tr("未绑定") }), keywords: `${shortcut.action} ${formatShortcut(shortcutBindings[shortcut.id])}` }))
