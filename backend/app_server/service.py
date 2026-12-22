@@ -2772,9 +2772,14 @@ class _AppServerThreadCoordinator:
             self._active_turns[(store_id, thread_id, active.turn_id)] = active
             return None
 
-    def unregister_turn(self, store_id: str, thread_id: str, turn_id: str) -> None:
+    def unregister_turn(
+        self, store_id: str, thread_id: str, turn_id: str, *, owner: ActiveTurn | None = None,
+    ) -> bool:
+        key = (store_id, thread_id, turn_id)
         with self._lock:
-            self._active_turns.pop((store_id, thread_id, turn_id), None)
+            if owner is not None and self._active_turns.get(key) is not owner:
+                return False
+            return self._active_turns.pop(key, None) is not None
 
     def active_turns_for(self, store_id: str, thread_id: str) -> list[ActiveTurn]:
         with self._lock:
@@ -6622,6 +6627,20 @@ class AppServerService(AppServerExtendedHandlersMixin):
         shared_ids = set(_THREAD_COORDINATOR.active_turn_ids_for(self._store_id(), thread_id))
         return tuple(sorted(local_ids | shared_ids))
 
+    def _release_registered_turn(self, active: ActiveTurn) -> None:
+        """Release the finished owner before a client can act on turn/completed."""
+        key = (active.thread_id, active.turn_id)
+        if self._active_turns.get(key) is not active:
+            return
+        # Standalone bridge callers own their turns outside the coordinator.
+        if not _THREAD_COORDINATOR.unregister_turn(self._store_id(), *key, owner=active):
+            return
+        self._active_turns.pop(key)
+        # Keep the runner owned during delivery without blocking the next turn.
+        if active.task is not None:
+            self._spawned_tasks.add(active.task)
+            active.task.add_done_callback(self._spawned_tasks.discard)
+
     async def _start_thread_instructions(self, record: Any, cfg: Any, cwd: Path) -> list[str]:
         """Codex session/session.rs refreshes the applied snapshot before reporting sources."""
         from backend.agent.environment_prompt import ThreadInstructionCache, project_instruction_settings
@@ -9324,6 +9343,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         claim = guards.try_start(tid, owner_id=f"app-server:compact:{uuid.uuid4().hex}")
         if claim is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread is busy: {tid}")
+        terminal_payload: dict[str, Any] | None = None
         try:
             record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
             if record is None:
@@ -9496,7 +9516,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 if pre_compact_hook is not None and pre_compact_hook.prevent_continuation:
                     stop_ms = int(time.time() * 1000)
                     stop_msg = str(pre_compact_hook.stop_reason or "PreCompact hook prevented compaction")
-                    await _notify_compact("turn/completed", {
+                    terminal_payload = {
                         "threadId": tid,
                         "turn": {
                             "id": compact_turn_id,
@@ -9509,7 +9529,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                             "completedAt": stop_ms // 1000,
                             "durationMs": max(0, stop_ms - started_ms),
                         },
-                    })
+                    }
                     await self._notify_thread_status_changed(tid, {"type": "idle"}, trigger_session=session)
                     raise JsonRpcError(INVALID_REQUEST, stop_msg)
                 await _notify_compact("item/started", {
@@ -9546,7 +9566,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                             "completedAtMs": fail_ms,
                             "item": closed_item,
                         })
-                    await _notify_compact("turn/completed", {
+                    terminal_payload = {
                         "threadId": tid,
                         "turn": {
                             "id": compact_turn_id,
@@ -9559,7 +9579,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                             "completedAt": fail_ms // 1000,
                             "durationMs": max(0, fail_ms - started_ms),
                         },
-                    })
+                    }
                     await self._notify_thread_status_changed(tid, {"type": "idle"}, trigger_session=session)
                     raise JsonRpcError(INVALID_PARAMS, str(exc) or "Nothing to compact") from exc
                 except JsonRpcError as exc:
@@ -9580,7 +9600,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                                 "completedAtMs": fail_ms,
                                 "item": closed_item,
                             })
-                        await _notify_compact("turn/completed", {
+                        terminal_payload = {
                             "threadId": tid,
                             "turn": {
                                 "id": compact_turn_id,
@@ -9593,7 +9613,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                                 "completedAt": fail_ms // 1000,
                                 "durationMs": max(0, fail_ms - started_ms),
                             },
-                        })
+                        }
                         await self._notify_thread_status_changed(tid, {"type": "systemError"}, trigger_session=session)
                     raise
                 except Exception as exc:
@@ -9614,7 +9634,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                                 "completedAtMs": fail_ms,
                                 "item": closed_item,
                             })
-                        await _notify_compact("turn/completed", {
+                        terminal_payload = {
                             "threadId": tid,
                             "turn": {
                                 "id": compact_turn_id,
@@ -9627,7 +9647,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                                 "completedAt": fail_ms // 1000,
                                 "durationMs": max(0, fail_ms - started_ms),
                             },
-                        })
+                        }
                         await self._notify_thread_status_changed(tid, {"type": "systemError"}, trigger_session=session)
                     raise JsonRpcError(INTERNAL_ERROR, f"Context compaction failed: {exc}") from exc
 
@@ -9679,7 +9699,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                                 "completedAtMs": fail_ms,
                                 "item": closed_item,
                             })
-                        await _notify_compact("turn/completed", {
+                        terminal_payload = {
                             "threadId": tid,
                             "turn": {
                                 "id": compact_turn_id,
@@ -9692,7 +9712,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                                 "completedAt": fail_ms // 1000,
                                 "durationMs": max(0, fail_ms - started_ms),
                             },
-                        })
+                        }
                         await self._notify_thread_status_changed(tid, {"type": "systemError"}, trigger_session=session)
                     raise
                 except Exception as exc:
@@ -9713,7 +9733,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                                 "completedAtMs": fail_ms,
                                 "item": closed_item,
                             })
-                        await _notify_compact("turn/completed", {
+                        terminal_payload = {
                             "threadId": tid,
                             "turn": {
                                 "id": compact_turn_id,
@@ -9726,7 +9746,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                                 "completedAt": fail_ms // 1000,
                                 "durationMs": max(0, fail_ms - started_ms),
                             },
-                        })
+                        }
                         await self._notify_thread_status_changed(tid, {"type": "systemError"}, trigger_session=session)
                     raise JsonRpcError(INTERNAL_ERROR, f"Context compaction commit failed: {exc}") from exc
                 completed_v2_item = {
@@ -9743,7 +9763,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 })
                 await _notify_compact("thread/compacted", {"threadId": tid, "turnId": compact_turn_id})
                 await run_context_compaction_hook(context_builder, HookEvent.POST_COMPACT, trigger="manual")
-                await _notify_compact("turn/completed", {
+                terminal_payload = {
                     "threadId": tid,
                     "turn": {
                         "id": compact_turn_id,
@@ -9756,7 +9776,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                         "completedAt": now_ms // 1000,
                         "durationMs": max(0, now_ms - started_ms),
                     },
-                })
+                }
                 await self._notify_thread_status_changed(tid, {"type": "idle"}, trigger_session=session)
                 return {"turnId": compact_turn_id, "summary": summary_text}
             finally:
@@ -9774,6 +9794,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                             pass
         finally:
             guards.end(claim)
+            if terminal_payload is not None:
+                await self._notify_thread_subscribers(tid, "turn/completed", terminal_payload, trigger_session=session)
 
     @staticmethod
     def _validate_turn_input_size(raw_input: Any, parsed_text: str) -> None:
@@ -9943,8 +9965,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 )
             finally:
                 active.completed_event.set()
-                self._active_turns.pop(key, None)
-                _THREAD_COORDINATOR.unregister_turn(store_id, tid, turn_id)
+                self._release_registered_turn(active)
                 if (
                     active.termination_reason not in {"deleted", "archived", "cancelled", "suspended", "replaced"}
                     and not active.cancel_event.is_set()
@@ -10655,8 +10676,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 )
             finally:
                 active.completed_event.set()
-                self._active_turns.pop(key, None)
-                _THREAD_COORDINATOR.unregister_turn(store_id, tid, turn_id)
+                self._release_registered_turn(active)
                 if (
                     active.termination_reason not in {"deleted", "archived", "cancelled", "suspended"}
                     and not active.cancel_event.is_set()
@@ -13243,6 +13263,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 })
                 if standalone:
                     turn_status = "interrupted" if aborted else "completed"
+                    await self._notify_thread_status_changed(tid, {"type": "idle"}, trigger_session=session)
+                    if active is not None:
+                        active.finalizing = True
+                        self._release_registered_turn(active)
                     await _notify_all("turn/completed", {
                         "threadId": tid,
                         "turn": {
@@ -13257,16 +13281,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
                             "durationMs": duration_ms,
                         },
                     })
-                    await self._notify_thread_status_changed(
-                        tid,
-                        {"type": "idle"},
-                        trigger_session=session,
-                    )
             finally:
                 if standalone and active is not None:
                     active.finalizing = True
-                    self._active_turns.pop((tid, turn_id), None)
-                    _THREAD_COORDINATOR.unregister_turn(store_id, tid, turn_id)
+                    self._release_registered_turn(active)
                     active.completed_event.set()
 
         shell_task = asyncio.create_task(_run_user_shell())

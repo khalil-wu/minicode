@@ -8294,11 +8294,13 @@ async def run_thread_turn(
                     # bespoke_event_handling.rs::emit_turn_completed_with_status
                     turn_obj["items"] = [item for item in turn_obj["items"] if item.get("id") == assistant_msg_id]
                     turn_obj["itemsView"] = "summary" if turn_obj["items"] else "notLoaded"
-                await _safe_notify("turn/completed", {"threadId": thread_id, "turn": turn_obj})
                 if active_turn.termination_reason != "deleted":
                     await _notify_thread_status(
                         {"type": "systemError"} if status == "failed" else {"type": "idle"}
                     )
+                if active_turn.task is not None:
+                    service._release_registered_turn(active_turn)
+                await _safe_notify("turn/completed", {"threadId": thread_id, "turn": turn_obj})
                 if (
                     status == "completed"
                     and active_turn.termination_reason != "deleted"
