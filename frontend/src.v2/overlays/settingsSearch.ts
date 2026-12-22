@@ -30,6 +30,19 @@ type OptionEntry =
 const options = (tab: Tab, entries: OptionEntry[]): SettingsOption[] =>
   entries.map(([title, description, keywords, meta]) => ({ tab, title, description, keywords, ...meta }));
 
+// 323384.df36200833.js, GocZ.GI and GocZ.k8. Search includes every choice,
+// while the filter in fwVb only matches the currently selected shortcut.
+export const EXTERNAL_BROWSER_SHORTCUT_SETTING = {
+  tab: "shortcuts", settingId: "keyboard-shortcut-external-browser-link",
+  titleId: "settings.keyboardShortcuts.externalBrowserLinkShortcut.title",
+  descriptionId: "settings.keyboardShortcuts.externalBrowserLinkShortcut.description",
+  title: "在默认浏览器中打开网页链接", description: "按住指定按键并点击网页链接，即可在系统默认浏览器中打开该链接",
+  keywords: "external browser link modifier click Ctrl Alt Shift 修饰键 单击",
+  choices: () => (["unassigned", "primary", "alt", "primaryShift"] as const).map(value => ({
+    value, labelId: "settings.keyboardShortcuts.externalBrowserLinkShortcut." + value,
+  })),
+} as const satisfies SettingsOption;
+
 // Source ID from SN7i.b -> pO0d.GC -> AWNZ.ic; never derive this from a title.
 export const AVAILABLE_REASONING_SETTING_ID = "general-available-reasoning-efforts";
 // iV9M.cp and iV9M.dT identify the rows rendered by ZjnI via pO0d.GC.
@@ -256,8 +269,8 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
   ...options("skills", [["技能", "查看技能来源、可调用性和当前选择。", "SKILL.md 工作流 技能 安装 目录"]]),
   ...options("shortcuts", [
     ["数字快捷键", "选择数字快捷键优先切换聊天或标签页。", "number shortcuts Ctrl Alt Command tabs chats 数字 标签 聊天"],
-    ["在默认浏览器中打开网页链接", "按住指定按键并点击网页链接，即可在系统默认浏览器中打开。", "external browser link modifier click Ctrl Alt Shift 修饰键 单击"],
   ]),
+  EXTERNAL_BROWSER_SHORTCUT_SETTING,
   ...options("plugins", [
     ["已安装插件", "查看能力包并管理启用状态。", "插件 安装 卸载"],
     ["插件来源", "添加或移除插件市场来源。", "github git 来源"],

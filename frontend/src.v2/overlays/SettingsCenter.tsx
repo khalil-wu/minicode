@@ -26,9 +26,10 @@ import {
 import { GeneralTab as GeneralTabComponent } from "./GeneralTab";
 import { FeatureFlagsTab as FeatureFlagsTabComponent } from "./FeatureFlagsTab";
 import { PluginsTab as PluginsTabComponent, PluginSettingsToolbar } from "./PluginsTab";
-import { AVAILABLE_REASONING_SETTING_ID, SETTINGS_OPTIONS, STORAGE_SETTINGS, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionKeywords, translateSettingsOptionTitle } from "./settingsSearch";
+import { AVAILABLE_REASONING_SETTING_ID, EXTERNAL_BROWSER_SHORTCUT_SETTING, SETTINGS_OPTIONS, STORAGE_SETTINGS, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionKeywords, translateSettingsOptionTitle } from "./settingsSearch";
 import { orderReasoningEfforts } from "../lib/reasoning-effort-label";
-import { formatShortcut, isCodeShortcut, isDesktopOnlyShortcut, SHORTCUT_DEFINITIONS, translateShortcutLabel } from "../lib/keyboard-shortcuts";
+import { SETTINGS_SHORTCUT_DEFINITIONS } from "../lib/shortcut-sections";
+import { formatShortcut, isCodeShortcut, isDesktopOnlyShortcut, translateShortcutDescription, translateShortcutLabel } from "../lib/keyboard-shortcuts";
 import { ImportSettingsTab as ImportSettingsTabComponent } from "./ImportSettingsTab";
 import { createPetChat } from "../pets/createPetChat";
 import { SourcePetIcon } from "../pets/SourcePetIcon";
@@ -330,6 +331,9 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
   // E0CP.e6 -> v7NL.C preserves a user-selected item by key when the
   // host, capabilities or catalog change underneath the current query.
   const [highlightedSearchKey, setHighlightedSearchKey] = useState<string | null>(null);
+  // fwVb.ep keys the shortcuts pane on navigation. Repeating a destination
+  // also clears stale section filters, unlike simply switching tabs.
+  const [shortcutNavigationKey, setShortcutNavigationKey] = useState(0);
   const [searchTarget, setSearchTarget] = useState<{ tab: Tab; title: string; sourceTitle: string; settingId?: string } | null>(null);
   const [personalizationMemorySearchReady, setPersonalizationMemorySearchReady] = useState<Record<string, boolean>>({});
   const reportPersonalizationMemorySearchReady = useCallback((hostId: string, ready: boolean) => {
@@ -495,9 +499,18 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
       if (anchor) {
         // The desktop route can arrive before a lazy page has mounted. Give
         // registered hashes the same row lookup as a sidebar search selection.
+        if (intent.hash && intent.section === "shortcuts") {
+          const command = SETTINGS_SHORTCUT_DEFINITIONS.find(item => item.settingId === anchor);
+          if (command) {
+            setShortcutNavigationKey(key => key + 1);
+            setSearchTarget({ tab: "shortcuts", title: command.label, sourceTitle: command.label, settingId: anchor });
+            return;
+          }
+        }
         const entry = intent.hash && SETTINGS_OPTIONS.find(option => option.tab === intent.section && option.settingId === anchor);
         if (entry) {
           if (!isRemoteSettingsHost || anchor !== STORAGE_SETTINGS.cleanup.settingId) {
+            if (entry.tab === "shortcuts") setShortcutNavigationKey(key => key + 1);
             setSearchTarget({ tab: entry.tab, title: entry.title, sourceTitle: entry.title, settingId: anchor });
           }
           return;
@@ -776,9 +789,11 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
   const availableTabIds = useMemo(() => new Set(availableTabs.map((tab) => tab.id)), [availableTabs]);
   const currentPlatform = isDesktop() ? desktop()?.platformInfo?.platform : undefined;
   const bottomPanelVisible = desktopPreferences?.showBottomPanel;
+  const hasExternalShortcut = isDesktop() && desktopPreferences?.externalBrowserLinkShortcut != null;
   const searchableOptions = useMemo(() => [...SETTINGS_OPTIONS
     .filter(option => {
       if (!availableTabIds.has(settingsPanelTab(option.tab))) return false;
+      if (option.settingId === EXTERNAL_BROWSER_SHORTCUT_SETTING.settingId && !hasExternalShortcut) return false;
       if (option.tab === "personalization"
         && !isPersonalizationMemorySearchSettingAvailable(option.settingId, personalizationMemorySearchReady[settingsHostId] === true)) return false;
       if (isRemoteSettingsHost && option.settingId === STORAGE_SETTINGS.cleanup.settingId) return false;
@@ -797,12 +812,22 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
       title: translateSettingsOptionTitle(option, language),
       description: translateSettingsOptionDescription(option, language),
       keywords: translateSettingsOptionKeywords(option, language),
-      optionLabels: option.choices?.(currentPlatform).map(({ labelId }) => language.formatMessage({ id: labelId })),
+      optionLabels: option.choices?.(currentPlatform).map(({ labelId }) => language.formatMessage({ id: labelId },
+        { platform: currentPlatform === "darwin" ? "macOS" : "other" })),
     })),
     ...(availableTabIds.has("shortcuts")
-      ? SHORTCUT_DEFINITIONS.filter(shortcut => (appMode === "code" || !isCodeShortcut(shortcut.id)) && (isDesktop() || !isDesktopOnlyShortcut(shortcut.id))).map((shortcut) => ({ tab: "shortcuts" as const, sourceTitle: shortcut.label, title: translateShortcutLabel(shortcut, tr, locale), description: tr("快捷键绑定：{binding}", { binding: formatShortcut(shortcutBindings[shortcut.id]) || tr("未绑定") }), keywords: `${shortcut.action} ${formatShortcut(shortcutBindings[shortcut.id])}` }))
+      ? SETTINGS_SHORTCUT_DEFINITIONS
+        .filter(shortcut => (appMode === "code" || !isCodeShortcut(shortcut.id)) && (isDesktop() || !isDesktopOnlyShortcut(shortcut.id)))
+        .map(shortcut => ({
+          tab: "shortcuts" as const, settingId: shortcut.settingId, sourceTitle: shortcut.label,
+          title: shortcut.id === "composerSubmit"
+            ? language.formatMessage({ id: "settings.keyboardShortcuts.send.customTitle", defaultMessage: locale === "zh-CN" ? "发送消息（自定义）" : "Send message (custom)" })
+            : translateShortcutLabel(shortcut, tr, locale),
+          description: translateShortcutDescription(shortcut, tr, locale),
+          keywords: shortcut.action + " " + formatShortcut(shortcutBindings[shortcut.id]),
+        }))
       : []),
-  ], [availableTabIds, language, tr, locale, isRemoteSettingsHost, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible, supportsTranslucency, availableModelOptions, personalizationMemorySearchReady, settingsHostId]);
+  ], [availableTabIds, language, tr, locale, isRemoteSettingsHost, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible, hasExternalShortcut, supportsTranslucency, availableModelOptions, personalizationMemorySearchReady, settingsHostId]);
   const matchingOptions = rankSettingsSearchResults(
     availableTabs.map(tab => ({ tab: tab.id, label: tab.label })), searchableOptions, settingsQuery, locale,
   );
@@ -830,6 +855,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
     if (option.tab === "general") setLicensesOpen(false);
     setPendingReturnFocus(null);
     setActiveTab(option.tab);
+    if (option.tab === "shortcuts" && option.target) setShortcutNavigationKey(key => key + 1);
     setSearchTarget(option.target ? { tab: option.tab, ...option.target } : null);
   };
   const navigateSearchResults = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -1150,7 +1176,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
               {tab === "storage" && <StorageTab active={settingsOpen && tab === activeTab} />}
               {tab === "worktrees" && <WorktreesTab active={settingsOpen && tab === activeTab} />}
               {tab === "personalization" && <PersonalizationTab active={settingsOpen && tab === activeTab} searchAvailabilityEnabled={settingsOpen && Boolean(settingsQuery.trim())} instructionsRequest={instructionsRequest} onMemorySearchAvailability={reportPersonalizationMemorySearchReady} />}
-              {tab === "shortcuts" && <ShortcutsTab active={settingsOpen && tab === activeTab} toolbarHost={toolbarHost} searchTarget={searchTarget?.tab === "shortcuts" ? searchTarget.title : undefined} />}
+              {tab === "shortcuts" && <ShortcutsTab key={shortcutNavigationKey} active={settingsOpen && tab === activeTab} toolbarHost={toolbarHost} searchTarget={searchTarget?.tab === "shortcuts" && !searchTarget.settingId ? searchTarget.title : undefined} />}
               {tab === "general" && (
                 <><div hidden={licensesOpen}><GeneralTab active={settingsOpen && tab === activeTab && !licensesOpen}
                   onOpenLicenses={openLicenses}
