@@ -5030,93 +5030,13 @@ async def run_thread_turn(
                 )
                 model_execution = replace(model_execution, config=config)
 
-        settings_persisted_dirty = False
-        updated_settings = copy.deepcopy(dict(stored_settings_early))
-        if params.get("cwd") and str(cwd) != record.execution_cwd:
-            record.execution_cwd = str(cwd)
-            settings_persisted_dirty = True
-        if select_defaults and "environments" in updated_settings:
-            updated_settings.pop("environments")
-            settings_persisted_dirty = True
-        # turn_processor.rs:928-973 and session/thread_settings.rs:122-142
-        # persist a sparse approval change independently of the sandbox.
-        sandbox_changed = params.get("sandboxPolicy") is not None
-        if sandbox_changed or params.get("approvalPolicy") not in (None, ""):
-            resolved_mode, resolved_approval, resolved_sandbox = resolve_thread_policy(
-                params,
-                existing_record=record,
-            )
-            if not isinstance(record.context_snapshot, dict):
-                record.context_snapshot = {}
-            existing_app_policy = (
-                dict(record.context_snapshot.get("app_server_policy") or {})
-                if isinstance(record.context_snapshot.get("app_server_policy"), Mapping)
-                else {}
-            )
-            existing_app_policy["approval_policy"] = resolved_approval
-            if sandbox_changed:
-                existing_app_policy["sandbox_mode"] = resolved_sandbox
-                resolved_sandbox_policy = resolve_thread_sandbox_policy(params, existing_record=record)
-                if resolved_sandbox_policy is not None:
-                    existing_app_policy["sandbox_policy"] = copy.deepcopy(resolved_sandbox_policy)
-                if isinstance(params["sandboxPolicy"], Mapping):
-                    updated_settings["sandbox_policy"] = copy.deepcopy(dict(params["sandboxPolicy"]))
-                updated_settings.pop("active_permission_profile", None)
-            record.context_snapshot["app_server_policy"] = existing_app_policy
-            record.permission_mode = resolved_mode
-            settings_persisted_dirty = True
-        if permissions_override is not None:
-            updated_settings["active_permission_profile"] = copy.deepcopy(permissions_override)
-            settings_persisted_dirty = True
-        if environments_override is not None:
-            updated_settings["environments"] = copy.deepcopy(environments_override)
-            settings_persisted_dirty = True
-        if runtime_ws_roots_override is not None:
-            updated_settings["runtime_workspace_roots"] = list(runtime_ws_roots_override)
-            settings_persisted_dirty = True
-        if "summary" in validated_settings:
-            updated_settings["summary"] = validated_settings["summary"]
-            settings_persisted_dirty = True
-        if validated_settings.get("has_service_tier"):
-            updated_settings["service_tier"] = validated_settings["service_tier"]
-            settings_persisted_dirty = True
-        if "approvals_reviewer" in validated_settings:
-            updated_settings["approvals_reviewer"] = validated_settings["approvals_reviewer"]
-            settings_persisted_dirty = True
-        if "personality" in validated_settings:
-            updated_settings["personality"] = validated_settings["personality"]
-            settings_persisted_dirty = True
-        if "disabled_plugin_ids" in validated_settings:
-            updated_settings["disabled_plugin_ids"] = list(validated_settings["disabled_plugin_ids"])
-            settings_persisted_dirty = True
-        if model_overrides:
-            record.model_selection = {**dict(getattr(record, "model_selection", None) or {}), **model_overrides}
-            settings_persisted_dirty = True
-
-        raw_collab = params.get("collaborationMode")
-        stored_snapshot = getattr(record, "context_snapshot", None)
-        stored_settings = updated_settings
-        stored_collab = (
-            stored_settings.get("collaboration_mode")
-            if isinstance(stored_settings.get("collaboration_mode"), dict)
-            else None
-        )
+        # The accepted turn has already applied persistent settings through
+        # the thread owner. Never save a stale full record after model capture.
+        stored_snapshot = stored_snapshot_early
+        raw_collab = params.get("collaborationMode") or stored_settings_early.get("collaboration_mode")
         if isinstance(raw_collab, dict):
             normalized_collab = normalize_collaboration_mode(
-                raw_collab,
-                selected_model=selected_model,
-                selected_effort=selected_effort or None,
-            )
-            collab_mode = normalized_collab["mode"]
-            collab_dev_inst = normalized_collab["settings"]["developer_instructions"]
-            updated_settings["collaboration_mode"] = normalized_collab
-            record.agent_mode = "plan" if collab_mode == "plan" else "build"
-            settings_persisted_dirty = True
-        elif stored_collab is not None:
-            normalized_collab = normalize_collaboration_mode(
-                stored_collab,
-                selected_model=selected_model,
-                selected_effort=selected_effort or None,
+                raw_collab, selected_model=selected_model, selected_effort=selected_effort or None,
             )
             collab_mode = normalized_collab["mode"]
             collab_dev_inst = normalized_collab["settings"]["developer_instructions"]
@@ -5130,11 +5050,6 @@ async def run_thread_turn(
                 else "default"
             )
             collab_dev_inst = None
-        if settings_persisted_dirty:
-            if not isinstance(record.context_snapshot, dict):
-                record.context_snapshot = {}
-            record.context_snapshot["app_server_settings"] = updated_settings
-            await to_thread_cancel_safe(repo.save_conversation, record)
         if is_review_task:
             # ReviewTask disables collaboration in its child configuration.
             collab_mode, collab_dev_inst = "default", None
@@ -5156,7 +5071,7 @@ async def run_thread_turn(
             else None
         )
         cwd_uri = cwd.expanduser().resolve().as_uri()
-        raw_stored_envs = updated_settings.get("environments")
+        raw_stored_envs = stored_settings_early.get("environments")
         turn_environment_requests: tuple[TurnEnvironmentRequest, ...] | None = None
         if isinstance(raw_stored_envs, list):
             turn_environment_requests = parse_turn_environment_requests(
