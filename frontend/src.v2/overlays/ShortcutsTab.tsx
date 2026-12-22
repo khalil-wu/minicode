@@ -1,7 +1,7 @@
 import { useI18n } from "../i18n";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { Plus, Search, X } from "../lib/icons";
+import { Plus } from "../lib/icons";
 import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
 import "./ShortcutsTab.css";
 import { DEFAULT_SHORTCUT_BINDINGS, SETTINGS_SHORTCUT_DEFINITIONS, allowsShortcutSequences, canShortcutsCoexist, findShortcutConflicts, formatShortcutForDisplay, hasNumberShortcutConflicts, isCodeShortcut, isDesktopOnlyShortcut, shortcutFromEvent, shortcutsEqual, toElectronAccelerator, translateShortcutDescription, translateShortcutLabel, type ShortcutActionId } from "../lib/keyboard-shortcuts";
@@ -209,7 +209,8 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
       ?? [...pencilRefs.current].find(([key]) => key.startsWith(`${action}:`))?.[1];
     button?.focus();
   }, [recording, bindings, focusRequest, active]);
-  const normalizedQuery = query.trim().toLowerCase();
+  const trimmedQuery = query.trim();
+  const normalizedQuery = trimmedQuery.toLowerCase();
   const showPreference = (text: string) => isDesktop() && preferences !== null && !byKeystrokes
     && (!normalizedQuery || text.toLowerCase().includes(normalizedQuery));
   const showReset = customized.length > 0
@@ -225,6 +226,11 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
   const matchesLabel = (label: string, search: string) => label === search || label.startsWith(`${search} `);
   const availableGroups = new Set(availableShortcuts.map(shortcut => (("group" in shortcut ? shortcut.group : undefined) ?? "app")));
   const effectiveGroupFilter = groupFilter === "all" || availableGroups.has(groupFilter) ? groupFilter : "all";
+  // fwVb passes the selected section and trimmed query to jxU8.P's scrollResetKey.
+  useLayoutEffect(() => {
+    const panel = searchRef.current?.closest<HTMLElement>(".settings-center-main");
+    if (panel && !searchRef.current?.closest("[hidden]")) panel.scrollTop = 0;
+  }, [effectiveGroupFilter, trimmedQuery]);
   const sendCommand = availableShortcuts.find(shortcut => shortcut.id === "composerSubmit");
   const showSendPreference = sendCommand && (effectiveGroupFilter === "all" || effectiveGroupFilter === "thread")
     && (!normalizedQuery || (byKeystrokes
@@ -527,12 +533,15 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
   return <>
     {toolbarHost && active && showReset && createPortal(resetAction, toolbarHost)}
     <section className="settings-group settings-shortcuts">
-      <div className="settings-section-heading settings-section-heading-row" style={{ gap: 8, flexWrap: "wrap" }}>
-        <label className="settings-shortcut-search" data-shortcut-recording={active && byKeystrokes ? "true" : undefined}>
-          <Search aria-hidden="true" />
-          <input ref={searchRef} value={query} readOnly={byKeystrokes}
-            onChange={event => setQuery(event.currentTarget.value)} placeholder={tr(byKeystrokes ? "请按快捷键搜索" : "搜索快捷键")}
-            aria-label={tr(byKeystrokes ? "请按快捷键搜索" : "搜索快捷键")}
+      <div className="settings-shortcut-controls">
+        <div className="settings-shortcut-search" data-shortcut-recording={active && byKeystrokes ? "true" : undefined}>
+          <SettingsHotkeySourceIcon icon="search" size={18} />
+          <input ref={searchRef} type="text" autoComplete="off" value={query} readOnly={byKeystrokes}
+            onChange={event => setQuery(event.currentTarget.value)}
+            placeholder={formatMessage({ id: byKeystrokes ? "settings.keyboardShortcuts.keystrokeSearch.placeholder" : "settings.keyboardShortcuts.search.placeholder" })}
+            aria-label={byKeystrokes
+              ? formatMessage({ id: "settings.keyboardShortcuts.keystrokeSearch.ariaLabel", defaultMessage: locale === "zh-CN" ? "捕获搜索快捷键" : "Keystroke search capture" })
+              : formatMessage({ id: "settings.keyboardShortcuts.search.ariaLabel", defaultMessage: locale === "zh-CN" ? "搜索键盘快捷键" : "Search keyboard shortcuts" })}
             onKeyDown={event => {
               if (!byKeystrokes) {
                 if (event.key === "Escape" && query && !isImeComposingEvent(event)) {
@@ -550,11 +559,13 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
               const label = formatShortcutForDisplay(chord), candidate = query ? `${query} ${label}` : label;
               setQuery(query && availableShortcuts.some(shortcut => visibleBindings(shortcut.id).some(binding => matchesLabel(formatShortcutForDisplay(binding), candidate))) ? candidate : label);
             }} />
-          {query && !byKeystrokes && <button type="button" className="settings-shortcut-search-action" aria-label={tr("清除搜索")} onClick={() => { setQuery(""); searchRef.current!.focus(); }}><X size={14} /></button>}
+          {query && !byKeystrokes && <button type="button" className="settings-shortcut-clear"
+            aria-label={formatMessage({ id: "skills.pageSearchInput.clear", defaultMessage: locale === "zh-CN" ? "清空搜索" : "Clear search" })}
+            onClick={() => { setQuery(""); searchRef.current!.focus(); }}><SettingsHotkeySourceIcon icon="clear" /></button>}
           <button type="button" className="settings-shortcut-search-action" aria-label={tr("按键搜索")} title={tr("按键搜索")}
             aria-pressed={byKeystrokes} onMouseDown={event => event.preventDefault()}
-            onClick={() => { cancelCapture(); setQuery(""); setByKeystrokes(!byKeystrokes); searchRef.current!.focus(); }}><SettingsHotkeySourceIcon icon="record" size={16} /></button>
-        </label>
+            onClick={() => { cancelCapture(); setQuery(""); setByKeystrokes(!byKeystrokes); searchRef.current!.focus(); }}><SettingsHotkeySourceIcon icon="record" size={18} /></button>
+        </div>
         <div role="group" aria-label={locale === "en-US" ? "Shortcut sections" : "快捷键分类"} className="settings-shortcut-category-pills">
           {groupTabs.filter(tab => tab.id === "all" || availableGroups.has(tab.id)).map(tab => (
             <button

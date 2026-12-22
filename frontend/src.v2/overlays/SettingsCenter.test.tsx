@@ -1036,12 +1036,39 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(useAppStore.getState()).toMatchObject({ remoteImagePolicy: "block", allowedRemoteImageDomains: ["images.example.com"] });
   });
 
+  it("resets the shortcuts scroller only when the section or trimmed query changes", async () => {
+    useAppStore.setState({ settingsTab: "shortcuts" });
+    const { container } = render(<SettingsCenter withGlobalRail />);
+    const panel = container.querySelector<HTMLElement>(".settings-center-main")!;
+    const search = await screen.findByPlaceholderText("搜索快捷键");
+    const section = screen.getByTestId("shortcuts-group-tab-navigation");
+    panel.scrollTop = 320;
+    fireEvent.click(section);
+    expect(panel.scrollTop).toBe(0);
+    panel.scrollTop = 140;
+    fireEvent.click(section);
+    expect(panel.scrollTop).toBe(140);
+    fireEvent.change(search, { target: { value: "导航" } });
+    expect(panel.scrollTop).toBe(0);
+    panel.scrollTop = 40;
+    fireEvent.change(search, { target: { value: " 导航 " } });
+    expect(panel.scrollTop).toBe(40);
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(panel.scrollTop).toBe(0);
+    expect(section.getAttribute("aria-pressed")).toBe("true");
+    expect(useAppStore.getState().settingsOpen).toBe(true);
+    fireEvent.change(search, { target: { value: "tabs" } });
+    fireEvent.click(screen.getByRole("button", { name: "清空搜索" }));
+    expect(document.activeElement).toBe(search);
+    expect(search).toHaveProperty("value", "");
+  });
+
   it("filters the existing shortcut list", async () => {
     useAppStore.setState({ appMode: "code" });
     render(<SettingsCenter />);
 
     fireEvent.click(screen.getByRole("button", { name: "键盘快捷键" }));
-    const search = await screen.findByRole("textbox", { name: "搜索快捷键" });
+    const search = await screen.findByRole("textbox", { name: "搜索键盘快捷键" });
     fireEvent.change(search, { target: { value: "terminal" } });
 
     expect(screen.getByText("打开终端")).toBeTruthy();

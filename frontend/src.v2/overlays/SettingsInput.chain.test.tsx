@@ -167,13 +167,13 @@ it("captures a search chord without starting a chat, and edits or cancels each b
   render(<><ShortcutsTab /><RuntimeShortcuts /></>);
   expect(screen.queryByRole("button", { name: "恢复默认" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "按键搜索" }));
-  const search = screen.getByRole("textbox", { name: "请按快捷键搜索" });
+  const search = screen.getByRole("textbox", { name: "捕获搜索快捷键" });
   fireEvent.keyDown(search, { key: "n", code: "KeyN", ctrlKey: true });
   expect(search).toHaveProperty("value", "Ctrl+N");
   expect(screen.queryByText("命令面板")).toBeNull();
   expect(useAppStore.getState()).toMatchObject({ conversationId: "preserved-owner", draft: "preserved draft" });
   fireEvent.click(screen.getByRole("button", { name: "按键搜索" }));
-  expect(screen.getByRole("textbox", { name: "搜索快捷键" })).toHaveProperty("value", "");
+  expect(screen.getByRole("textbox", { name: "搜索键盘快捷键" })).toHaveProperty("value", "");
   fireEvent.click(screen.getAllByRole("button", { name: "编辑 新聊天" })[1]);
   fireEvent.click(screen.getByRole("button", { name: "取消" }));
   expect(useAppStore.getState().shortcutBindings.newConversation).toEqual(["Mod+N", "Mod+Shift+O"]);

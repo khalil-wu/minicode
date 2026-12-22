@@ -106,7 +106,7 @@ describe("platform shortcut routing through actual menu and recorder inputs", ()
     useAppStore.setState({ settingsTab: "shortcuts" });
     render(<><ShortcutsTab /><ShortcutHarness /></>);
     fireEvent.click(screen.getByRole("button", { name: "按键搜索" }));
-    const input = screen.getByRole("textbox", { name: "请按快捷键搜索" });
+    const input = screen.getByRole("textbox", { name: "捕获搜索快捷键" });
     input.focus();
     fireEvent.keyDown(input, { key: "`", code: "Backquote", ctrlKey: true });
     expect(screen.getByRole("button", { name: "编辑 打开终端" })).toBeTruthy();
@@ -149,7 +149,7 @@ describe("platform shortcut routing through actual menu and recorder inputs", ()
     vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
     useAppStore.setState({ settingsTab: "shortcuts" });
     render(<><ShortcutsTab /><ShortcutHarness /></>);
-    const search = screen.getByRole("textbox", { name: "搜索快捷键" });
+    const search = screen.getByRole("textbox", { name: "搜索键盘快捷键" });
     fireEvent.change(search, { target: { value: "设置" } });
     const pencil = screen.getByRole("button", { name: "编辑 设置" });
     fireEvent.mouseEnter(pencil, { shiftKey: true });
@@ -230,7 +230,7 @@ describe("platform shortcut routing through actual menu and recorder inputs", ()
     useAppStore.getState().setShortcutBinding("newProjectlessTask", "A Mod+Comma");
     render(<><ShortcutsTab /><ShortcutHarness /></>);
     fireEvent.click(screen.getByRole("button", { name: "按键搜索" }));
-    const search = screen.getByRole("textbox", { name: "请按快捷键搜索" });
+    const search = screen.getByRole("textbox", { name: "捕获搜索快捷键" });
     expect(document.activeElement).toBe(search);
     fireEvent.keyDown(search, { key: "a", code: "KeyA" });
     expect(screen.getByRole("button", { name: "编辑 新建独立聊天" })).toBeTruthy();
@@ -238,7 +238,7 @@ describe("platform shortcut routing through actual menu and recorder inputs", ()
     expect(search.getAttribute("value")).toBe("A Ctrl+,");
     expect(document.querySelectorAll(".settings-shortcut-row")).toHaveLength(1);
     fireEvent.keyDown(search, { key: "Escape", code: "Escape" });
-    expect(screen.getByRole("textbox", { name: "搜索快捷键" }).getAttribute("value")).toBe("");
+    expect(screen.getByRole("textbox", { name: "搜索键盘快捷键" }).getAttribute("value")).toBe("");
     expect(screen.getByRole("button", { name: "按键搜索" }).getAttribute("aria-pressed")).toBe("false");
   });
 });

@@ -67,3 +67,16 @@ Earlier replay attempts are retained and explicitly marked: attempt01 had
 shared baseline/current CSS contamination; attempt02-theme-insufficient
 had a dark attribute with stale light inline tokens. They are not accepted
 as baseline or dark-theme pixel evidence for this batch.
+
+Keyboard shortcut search and sections, 26.1209.32027, inspected 2026-12-23
+in the installed webview.asar above. 323384.df36200833.js fwVb.em renders
+TP69.d with okCa.s and the section filters as jxU8.P stickyControls. The
+selected section and trimmed query form the scrollResetKey. 11564.2aba765e87.js
+jxU8.P resets the scroll area in a layout effect and uses PkPj.J1 (DiyT.J1)
+for the top inset, bottom padding and 32px fade. The magnifier and clear
+paths in SettingsHotkeySourceIcon follow wUG1 in 897228.632c8444fa.js and
+xmark-circle-fill-regular-16 in 108492.1de610ec30.js. Both paths were
+checked against the mounted okCa.s. No declarations were present on those
+glyphs. The original command controls and search were exercised with a
+fixture command catalog and fixed-height result rows. See the keys captures
+under output/parity-1223/panels in the integration worktree.
