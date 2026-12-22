@@ -54,8 +54,9 @@ describe("native website hover preview", () => {
     expect(preview.querySelector('svg[data-source-icon="open-link-light-16"][width="16"]')).not.toBeNull();
     expect(preview.querySelector('h3,p,[role="status"]')).toBeNull();
     expect(preview.parentElement).toBe(document.body);
-    expect(preview.style.left).toBe("200px");
-    expect(preview.style.top).toBe("244px");
+    expect(preview.style.left).toBe("0px");
+    expect(preview.style.top).toBe("0px");
+    expect(preview.style.transform).toBe("translate(200px, 244px)");
   });
 
   it("crosses the four-pixel gap and opens from the card with the original conversation and click modifiers", () => {
@@ -117,7 +118,10 @@ describe("native website hover preview", () => {
   it("places the card above a link when the lower viewport is under 384px and the upper space is larger", () => {
     anchorTop = 550;
     render(<WebsiteLink href={href}>结算校验 #497</WebsiteLink>);
-    expect(hover().style.top).toBe("500px");
+    const preview = hover();
+    expect(preview.style.left).toBe("0px");
+    expect(preview.style.top).toBe("0px");
+    expect(preview.style.transform).toBe("translate(200px, 500px)");
   });
 
   it("cancels pending hover on press and ignores touch or a pointer dragging with buttons down", () => {
