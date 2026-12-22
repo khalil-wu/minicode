@@ -316,7 +316,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-center-main {
 
 .settings-workspace:not(.models-accounts-workspace) > .settings-center-main > .settings-page-header {
   padding-top: 16px;
-  margin-bottom: 8px;
+  margin-bottom: 0;
 }
 
 html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-page-header {
@@ -396,38 +396,46 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   font-weight: var(--font-ui-weight);
 }
 
-/* jxU8.P puts the panel padding outside the 48rem column and reserves
-   the desktop toolbar above both ZjnI and the Wxn8.nL overview. */
-.settings-workspace > .settings-center-main[data-settings-panel="notifications"],
-.settings-workspace > .settings-center-main[data-settings-panel="personalization"]:has(.settings-tab-pane:not([hidden]) > .personalization-tab) {
-  padding-inline: var(--padding-panel);
+/* E0CP supplies jxU8.P with one layout for the whole settings workspace.
+   In slate, both the page title and content include the panel inset. */
+.settings-center > .settings-center-main {
   scrollbar-width: thin;
   scroll-padding-block: 4px;
 }
-.settings-workspace > .settings-center-main:is([data-settings-panel="personalization"], [data-settings-panel="notifications"]) > .settings-page-header {
+.settings-center > .settings-center-main > .settings-page-header .settings-page-heading-copy > p {
+  text-wrap: balance;
+}
+.settings-center > .settings-center-main > .settings-page-header h1 {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+/* The classic toolbar precedes the heading and the inset is outside the
+   column. The full-width instructions editor provides its own toolbar. */
+.settings-center[data-settings-layout="classic"] > .settings-center-main:not(:has(.settings-tab-pane:not([hidden]) > .personalization-instructions-page)) {
+  padding-inline: var(--padding-panel);
+}
+.settings-center[data-settings-layout="classic"] > .settings-center-main > .settings-page-header {
   padding-top: calc(46px + var(--padding-panel));
   border: 0;
   margin-bottom: 32px;
 }
-.settings-workspace > .settings-center-main:is([data-settings-panel="personalization"], [data-settings-panel="notifications"]) > .settings-page-header > .settings-page-heading {
+.settings-center[data-settings-layout="classic"] > .settings-center-main > .settings-page-header > .settings-page-heading {
   padding-inline: 0;
 }
-.settings-center-main:is([data-settings-panel="personalization"], [data-settings-panel="notifications"]) .settings-page-heading-copy {
+.settings-center[data-settings-layout="classic"] > .settings-center-main > .settings-page-header .settings-page-heading-copy {
+  flex: 1 1 16rem;
   min-height: 0;
   padding: 0;
+  gap: 6px;
 }
-.settings-workspace > .settings-center-main:is([data-settings-panel="personalization"], [data-settings-panel="notifications"]) > .settings-page-header > .settings-page-heading h1 {
+.settings-center[data-settings-layout="classic"] > .settings-center-main > .settings-page-header > .settings-page-heading h1 {
   font-size: var(--text-heading-lg);
   font-weight: 400;
 }
-.settings-workspace > .settings-center-main:is([data-settings-panel="personalization"], [data-settings-panel="notifications"]) > .settings-center-content {
+.settings-center[data-settings-layout="classic"] > .settings-center-main > .settings-center-content {
   padding: 0 0 var(--padding-panel);
 }
-
-.settings-center-main[data-settings-panel="notifications"] .settings-page-heading-copy {
-  gap: 6px;
-}
-.settings-center-main[data-settings-panel="notifications"] .settings-page-heading p {
+.settings-center[data-settings-layout="classic"] > .settings-center-main > .settings-page-header .settings-page-heading p {
   line-height: 1.5;
 }
 /* The native card only positions rows that own a divider. Leave the last
