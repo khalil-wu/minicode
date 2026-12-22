@@ -13,3 +13,11 @@ projection follows codex-rs/thread-store/src/local/helpers.rs.
 
 MiniCode uses the repository's existing branch and attachment metadata,
 and the JSON-RPC session's post-response callback for announcements.
+
+Attached history follows read_history_page_bounds and for_history_page in
+codex-rs/thread-store/src/local/rollout_lineage.rs. The latest attached
+segment bounds the named turn and page views. The full history remains
+available to the model. MiniCode carries the boundary forward for ordinary
+descendants whose transcript is materialized when they are cloned.
+ThreadForkResponse and ThreadResumeResponse in protocol/v2/thread.rs
+distinguish the fork reply from the paginated resume cursors.

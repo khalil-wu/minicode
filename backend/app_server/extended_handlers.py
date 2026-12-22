@@ -361,11 +361,8 @@ class AppServerExtendedHandlersMixin:
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
-        turns, entries = _svc._transcript_to_turns_with_entries(
-            record.transcript,
-            active_turn_ids=self._active_turn_ids_for(tid),
-        )
-        if turn_id not in {t["id"] for t in turns}:
+        turns, entries = _svc._thread_history_page(record, active_turn_ids=self._active_turn_ids_for(tid))
+        if not _svc._thread_history_start(record) and turn_id not in {t["id"] for t in turns}:
             raise JsonRpcError(INVALID_PARAMS, f"Turn not found: {turn_id}")
 
         items = [
@@ -390,10 +387,7 @@ class AppServerExtendedHandlersMixin:
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
-        _, entries = _svc._transcript_to_turns_with_entries(
-            record.transcript,
-            active_turn_ids=self._active_turn_ids_for(tid),
-        )
+        _, entries = _svc._thread_history_page(record, active_turn_ids=self._active_turn_ids_for(tid))
         timeline = [
             {
                 "id": str(entry["item"].get("id") or ""),

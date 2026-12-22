@@ -1012,11 +1012,7 @@ def _serialize_thread(
         else None
     )
     if include_turns and hasattr(summary_or_record, "transcript"):
-        turns, _ = _transcript_to_turns_with_entries(
-            getattr(summary_or_record, "transcript", []),
-            active_turn_ids=active_turn_ids,
-            dynamic_tool_identities=_dynamic_tool_identity_map_from_record(summary_or_record),
-        )
+        turns, _ = _thread_history_page(summary_or_record, active_turn_ids=active_turn_ids)
         payload["turns"] = turns
     return payload
 
@@ -2007,13 +2003,48 @@ def _transcript_to_turns(transcript: list[dict[str, Any]]) -> list[dict[str, Any
     return turns
 
 
-def _build_turn_slices(
-    transcript: list[dict[str, Any]],
+def _thread_history_start(record: Any) -> int:
+    """First visible transcript message, following RolloutLineage::for_history_page."""
+    if getattr(record, "attached_to_thread_id", None):
+        index = getattr(record, "parent_message_index", None)
+        if index is not None:
+            return max(0, index + 1)
+    base = getattr(record, "history_base", None)
+    if isinstance(base, Mapping) and base.get("hides_parent"):
+        return _nonnegative_int(base.get("end_ordinal_exclusive")) or 0
+    snapshot = getattr(record, "context_snapshot", None)
+    meta = snapshot.get("app_server_meta") if isinstance(snapshot, Mapping) else None
+    return (_nonnegative_int(meta.get("history_page_start")) or 0) if isinstance(meta, Mapping) else 0
+
+
+def _thread_history_page(
+    record: Any,
     *,
     active_turn_ids: tuple[str, ...] | set[str] = (),
-) -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]]]:
-    turns, _, turn_messages = _extract_transcript_turns(transcript, active_turn_ids=active_turn_ids)
-    return turns, turn_messages
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    start = _thread_history_start(record)
+    return _transcript_to_turns_with_entries(
+        record.transcript[start:] if start else record.transcript,
+        active_turn_ids=active_turn_ids,
+        dynamic_tool_identities=_dynamic_tool_identity_map_from_record(record),
+    )
+
+
+def _build_turn_slices(
+    record: Any,
+    *,
+    active_turn_ids: tuple[str, ...] | set[str] = (),
+) -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]], int]:
+    # Cuts address visible turns only. Retain the inherited prefix in the model snapshot.
+    start = _thread_history_start(record)
+    transcript = record.transcript
+    turns, _, messages = _extract_transcript_turns(
+        transcript[start:] if start else transcript, active_turn_ids=active_turn_ids,
+    )
+    if not start:
+        return turns, messages, 0
+    inherited, _, prefix = _extract_transcript_turns(transcript[:start])
+    return inherited + turns, prefix + messages, len(inherited)
 
 
 def _is_compaction_transcript_message(msg: dict[str, Any]) -> bool:
@@ -6921,11 +6952,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if recovery_result.get("status") == "started":
                 recovered_turn_payload = copy.deepcopy(recovery_result.get("turn"))
         active_ids = self._active_turn_ids_for(record.id)
-        turns, entries = _transcript_to_turns_with_entries(
-            record.transcript,
-            active_turn_ids=active_ids,
-            dynamic_tool_identities=_dynamic_tool_identity_map_from_record(record),
-        )
+        turns, entries = _thread_history_page(record, active_turn_ids=active_ids)
         turns_cursor, items_cursor = _thread_pagination_cursors(record.id, turns, entries)
         initial_turns_page: dict[str, Any] | None = None
         if initial_page_opts is not None:
@@ -6942,11 +6969,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 page_size=initial_page_opts["page_size"],
                 cursor_anchor=cursor_anchor,
             )
-        thread = self._serialize_thread_for_service(
-            record,
-            include_turns=not exclude_turns,
-            active_turn_ids=active_ids,
-        )
+        thread = self._serialize_thread_for_service(record)
+        if not exclude_turns:
+            thread["turns"] = turns
         response = _build_thread_lifecycle_response(
             thread,
             config=cfg,
@@ -6978,8 +7003,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if not isinstance(raw_ephemeral, bool):
             raise JsonRpcError(INVALID_PARAMS, "ephemeral must be a boolean")
         ephemeral = raw_ephemeral
-        if attach_to_source and ephemeral:
-            raise JsonRpcError(INVALID_PARAMS, "Cannot specify both attachToSource and ephemeral")
+        defer_goal = _parse_optional_bool(params, "deferGoalContinuation", default=False)
+        if attach_to_source and (ephemeral or defer_goal):
+            raise JsonRpcError(INVALID_REQUEST, "attachToSource cannot be combined with ephemeral or deferGoalContinuation")
         raw_shallow = params.get("shallow")
         raw_cow_camel = params.get("copyOnWrite")
         raw_cow_snake = params.get("copy_on_write")
@@ -7065,16 +7091,15 @@ class AppServerService(AppServerExtendedHandlersMixin):
         snapshot_override: dict[str, Any] | None = None
         clear_compaction = False
         if last_turn_id or before_turn_id:
-            slices, slice_messages = _build_turn_slices(
-                source.transcript,
-                active_turn_ids=active_turn_ids,
-            )
+            slices, slice_messages, visible_start = _build_turn_slices(source, active_turn_ids=active_turn_ids)
             target_id = last_turn_id or before_turn_id
             target_idx = next(
-                (i for i, turn in enumerate(slices) if turn["id"] == target_id),
+                (i for i in range(visible_start, len(slices)) if slices[i]["id"] == target_id),
                 None,
             )
             if target_idx is None:
+                if visible_start:
+                    raise JsonRpcError(INVALID_REQUEST, f"turn not found: {target_id}")
                 raise JsonRpcError(INVALID_PARAMS, f"Turn not found: {target_id}")
             if target_id in active_turn_ids or slices[target_idx].get("status") == "inProgress":
                 raise JsonRpcError(INVALID_PARAMS, f"Cannot fork at in-progress turn: {target_id}")
@@ -7091,6 +7116,15 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 cwd=effective_cwd,
             )
 
+        # An ordinary fork of an attached thread retains the last hidden boundary even
+        # when the repository materializes its history and replaces parent_message_index.
+        history_start = _thread_history_start(source)
+        if history_start and not attach_to_source:
+            if snapshot_override is None:
+                snapshot_override = dict(source.context_snapshot or {})
+            snapshot_override["app_server_meta"] = {
+                **(snapshot_override.get("app_server_meta") or {}), "history_page_start": history_start,
+            }
         merged_selection = (
             {**(dict(source.model_selection or {})), **model_updates}
             if model_updates
@@ -7133,12 +7167,6 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._loaded_threads.add(cloned.id)
         self._session_end_fired.discard(cloned.id)
         self._subscribe_thread(cloned.id, session)
-        turns, entries = _transcript_to_turns_with_entries(
-            cloned.transcript,
-            active_turn_ids=(),
-            dynamic_tool_identities=_dynamic_tool_identity_map_from_record(cloned),
-        )
-        turns_cursor, items_cursor = _thread_pagination_cursors(cloned.id, turns, entries)
         thread = self._serialize_thread_for_service(cloned, include_turns=not exclude_turns)
         if isinstance(cloned.history_base, dict):
             hb = cloned.history_base
@@ -7167,9 +7195,6 @@ class AppServerService(AppServerExtendedHandlersMixin):
             config=cfg,
             record=cloned,
             instruction_sources=instruction_sources,
-            turns_backwards_cursor=turns_cursor,
-            items_backwards_cursor=items_cursor,
-            include_cursors=True,
         )
         if not attach_to_source:
             await self._notify_thread_started(thread, session)
@@ -7339,14 +7364,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 data={"codexErrorInfo": "threadRollbackFailed"},
             )
 
-        slices, slice_messages = _build_turn_slices(
-            record.transcript,
-            active_turn_ids=(),
-        )
-        if raw_num > len(slices):
+        slices, slice_messages, visible_start = _build_turn_slices(record)
+        available = len(slices) - visible_start
+        if raw_num > available:
             raise JsonRpcError(
                 INVALID_PARAMS,
-                f"Cannot rollback {raw_num} turn(s); thread only has {len(slices)} turn(s)",
+                f"Cannot rollback {raw_num} turn(s); thread only has {available} turn(s)",
                 data={"codexErrorInfo": "threadRollbackFailed"},
             )
         if any(turn.get("status") == "inProgress" for turn in slices[len(slices) - raw_num :]):
@@ -7387,9 +7410,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if self._active_turn_ids_for(tid):
             raise JsonRpcError(INVALID_REQUEST, f"Cannot revert thread while a turn is active: {tid}")
 
-        slices, slice_messages = _build_turn_slices(record.transcript, active_turn_ids=())
-        cut_idx = next((i for i, turn in enumerate(slices) if turn.get("id") == before_turn_id), None)
+        slices, slice_messages, visible_start = _build_turn_slices(record)
+        cut_idx = next((i for i in range(visible_start, len(slices)) if slices[i]["id"] == before_turn_id), None)
         if cut_idx is None:
+            if visible_start:
+                raise JsonRpcError(INVALID_REQUEST, f"turn not found: {before_turn_id}")
             raise JsonRpcError(INVALID_PARAMS, f"Turn not found in thread: {before_turn_id}")
         if any(turn.get("status") == "inProgress" for turn in slices[cut_idx:]):
             raise JsonRpcError(INVALID_REQUEST, "Cannot revert an in-progress turn")
@@ -7401,11 +7426,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             slice_messages=slice_messages,
             cut_idx=cut_idx,
         )
-        turns, entries = _transcript_to_turns_with_entries(
-            saved.transcript,
-            active_turn_ids=(),
-            dynamic_tool_identities=_dynamic_tool_identity_map_from_record(saved),
-        )
+        turns, entries = _thread_history_page(saved)
         turns_backwards_cursor, items_backwards_cursor = _thread_pagination_cursors(tid, turns, entries)
         await self._broadcast_notification("thread/reverted", {"threadId": tid}, trigger_session=session)
         thread_payload = self._serialize_thread_for_service(saved, include_turns=False, active_turn_ids=())
@@ -7953,11 +7974,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
-        turns, _ = _transcript_to_turns_with_entries(
-            record.transcript,
-            active_turn_ids=self._active_turn_ids_for(tid),
-            dynamic_tool_identities=_dynamic_tool_identity_map_from_record(record),
-        )
+        turns, _ = _thread_history_page(record, active_turn_ids=self._active_turn_ids_for(tid))
         return _paginate_thread_turns(
             tid,
             turns,
@@ -8002,11 +8019,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
-        turns, _ = _transcript_to_turns_with_entries(
-            record.transcript,
-            active_turn_ids=self._active_turn_ids_for(tid),
-            dynamic_tool_identities=_dynamic_tool_identity_map_from_record(record),
-        )
+        turns, _ = _thread_history_page(record, active_turn_ids=self._active_turn_ids_for(tid))
 
         def _turn_cursor(turn_id: str) -> str:
             return _encode_pagination_cursor({
@@ -8715,12 +8728,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
-        turns, entries = _transcript_to_turns_with_entries(
-            record.transcript,
-            active_turn_ids=self._active_turn_ids_for(tid),
-            dynamic_tool_identities=_dynamic_tool_identity_map_from_record(record),
-        )
-        if turn_id_filter is not None and turn_id_filter not in {t["id"] for t in turns}:
+        turns, entries = _thread_history_page(record, active_turn_ids=self._active_turn_ids_for(tid))
+        if (
+            turn_id_filter is not None
+            and not _thread_history_start(record)
+            and turn_id_filter not in {t["id"] for t in turns}
+        ):
             raise JsonRpcError(INVALID_PARAMS, f"Turn not found: {turn_id_filter}")
 
         scoped_entries = [
