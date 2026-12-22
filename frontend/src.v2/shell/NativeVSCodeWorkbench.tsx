@@ -156,6 +156,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
   const mounted = useRef(true);
   const [queueRevision, setQueueRevision] = useState(0);
   const folderRequest = useRef<string | null>(null);
+  const failureVisible = presentation === "failed";
   const occludedRef = useRef(occluded);
   const occlusionEpoch = useRef(0);
   const resizeSource = useRef<{ schedule: () => void; apply: () => Promise<VSCodeWorkbenchState | undefined> } | null>(null);
@@ -168,11 +169,14 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
   // task or pending folder request. The existing zero-area geometry consumer
   // hides that view while retaining its original session and admission scope.
   useLayoutEffect(() => {
-    occludedRef.current = occluded;
+    // A live WebContentsView would also cover the renderer's own Retry
+    // button and mode switcher. Yield bounds without abandoning the source.
+    occludedRef.current = occluded || failureVisible;
     occlusionEpoch.current += 1;
     setOcclusionSnapshot(undefined);
+    if (failureVisible) shellCallbacks.current.onChromeChange?.(null);
     resizeSource.current?.schedule();
-  }, [occluded]);
+  }, [occluded, failureVisible]);
   // Width/chrome changes resize the retained presentation. They must not
   // restart show(), its draft admission, or its original extension host.
   useLayoutEffect(() => { resizeSource.current?.schedule(); }, [layoutBounds]);
@@ -312,7 +316,6 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
       if (errorOrigin.current === "other" && origin !== "other") return;
       errorOrigin.current = origin;
       setOcclusionSnapshot(undefined);
-      shellCallbacks.current.onChromeChange?.(null);
       setPresentation("failed");
       setError(cause instanceof Error ? cause.message : String(cause));
     };
@@ -322,7 +325,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
       const epoch = occlusionEpoch.current, source = sourcePresentation.current;
       const occlusionId = `${source?.id ?? ""}:${epoch}`;
       const result = await api.resize({ ...bounds(), ...(source ? { presentation: { id: source.id, epoch } } : {}),
-        ...(occludedRef.current && source ? { occlusion: {
+        ...(occludedRef.current && source && !errorOrigin.current ? { occlusion: {
           workspaceRoot, serverPid: source.serverPid, presentationId: source.id, occlusionId, epoch,
         } } : {}) });
       const snapshot = result?.occlusionSnapshot;
@@ -451,11 +454,9 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
             // A live theme event can arrive while this fallback read or draft
             // commit is pending. That older read must not repaint newer UI.
             const source = sourcePresentation.current;
-            if (observedChromeEpoch === chromeEventEpoch.current && current.workspaceRoot === workspaceRoot
+            const chromeCurrent = observedChromeEpoch === chromeEventEpoch.current && current.workspaceRoot === workspaceRoot
               && (current.status !== "ready" || source && current.presentationId === source.id
-                && current.serverPid === source.serverPid)) {
-              shellCallbacks.current.onChromeChange?.(current.chrome ?? null);
-            }
+                && current.serverPid === source.serverPid);
             const deliverShellActions = (state: VSCodeWorkbenchState) => {
               const source = sourcePresentation.current;
               if (state.status !== "ready" || !state.visible || state.workspaceRoot !== workspaceRoot
@@ -489,6 +490,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
               errorOrigin.current = null;
               setPresentation("ready");
             }
+            if (chromeCurrent && !errorOrigin.current) shellCallbacks.current.onChromeChange?.(current.chrome ?? null);
             if (ready) { sourcePid = current.serverPid; setServerPid(current.serverPid); }
           })().finally(() => { polling = false; });
         }, 2000);

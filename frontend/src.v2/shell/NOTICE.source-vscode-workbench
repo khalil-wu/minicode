@@ -86,6 +86,14 @@ workspace/session/conversation guards keep foreign and late results from being
 consumed under a different source owner. Old editor drafts remain preserved in
 their original store until safe source working-copy migration is accepted.
 
+A failed presentation renders the existing Retry button in the parent
+renderer. NativeVSCodeWorkbench sends zero-area bounds to the same desktop
+resize IPC while that error owns the region. The resize and present handlers
+in desktop/vscode-workbench-host.js hide the child WebContentsView without
+discarding the source, its working copies or its undo history. A state poll
+cannot paint the retained titlebar over the error. Retry and lifecycle
+recovery return the original geometry consumer to the visible bounds.
+
 FolderReferenceChip, GitPanel and code-files-navigation use the existing
 fileTreeRevealRequests queue. NativeVSCodeWorkbench serializes these reveals
 with editor opens through the same desktop openFile IPC. The admitted reveal
