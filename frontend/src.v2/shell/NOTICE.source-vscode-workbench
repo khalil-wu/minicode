@@ -86,6 +86,17 @@ workspace/session/conversation guards keep foreign and late results from being
 consumed under a different source owner. Old editor drafts remain preserved in
 their original store until safe source working-copy migration is accepted.
 
+For chat references see vendor/vscode/src/vs/workbench/contrib/chat/browser/
+widget/chatContentParts/chatInlineAnchorWidget.ts, lines 316–350. The source
+click handler passes the resource URI and its full range to IOpenerService.
+MiniCode's AssistantMarkdownCell supplies side-panel links, but the source
+Code frame mounts the original workbench and chat without SidebarRight.
+After the saved viewer lookup, chat/openAttachmentPreview.ts sends text files
+from the active local conversation and workspace through openEditorFile above,
+including HTML source. This uses editorCommands.ts lines 460–503 with the
+original selection and preview options. Other owners keep their file route.
+The adapter does not provide chat.editorAssociations overrides.
+
 A failed presentation renders the existing Retry button in the parent
 renderer. NativeVSCodeWorkbench sends zero-area bounds to the same desktop
 resize IPC while that error owns the region. The resize and present handlers

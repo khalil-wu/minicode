@@ -118,6 +118,18 @@ describe("SIDEBAR-VIEWER-01: real Markdown file click to viewer request and pane
     expect(bridge.embeddedBrowser.fileUrl).not.toHaveBeenCalled();
   });
 
+  it("honors a saved HTML viewer before opening a Code workspace resource", async () => {
+    const { bridge, openViewer } = installDesktop();
+    window.__MINICODE_RUNTIME__!.vscodeWorkbench = { available: true };
+    Object.assign(bridge, { vscodeWorkbench: { openFile: vi.fn() } });
+    useAppStore.setState({ appMode: "code", editorOpenRequests: [] });
+    fireEvent.click(fileChip("page.html", { ...OWNER, browserRoot: OWNER.executionCwd }));
+    await waitFor(() => expect(useMcpAppSurfaces.getState().entries).toHaveLength(1));
+    expect(openViewer).toHaveBeenCalledTimes(1);
+    expect(bridge.embeddedBrowser.fileUrl).not.toHaveBeenCalled();
+    expect(useAppStore.getState()).toMatchObject({ editorOpenRequests: [], workspaceFileTabs: [], draft: "保留草稿" });
+  });
+
   it.each(["Enter", " "])("activates the same production file route with %j", async key => {
     const { openViewer } = installDesktop();
     const chip = fileChip();

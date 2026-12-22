@@ -5,7 +5,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { useAppStore } from "../../stores";
+import * as workspaceOwner from "../../protocol/workspace-owner";
 import { workspaceFileAbsolutePath } from "../../protocol/file-workspace";
+import { openWorkspaceFilePreview } from "../openAttachmentPreview";
 import { __resetOpenWebInBrowserForTests, subscribeBrowserRequests } from "../openWebInBrowser";
 
 const mocks = vi.hoisted(() => ({
@@ -40,7 +42,7 @@ beforeEach(() => {
   mocks.fileUrl.mockImplementation(async (path: string) => pathToFileURL(path).href);
   mocks.settings.mockResolvedValue({ browserEnabled: true });
   mocks.preferred.mockImplementation(async (path: string) => ({ path, openInEditor: true }));
-  useAppStore.setState({ conversationId: owner, activeConversationDraftId: null, pendingConversationSwitchId: null,
+  useAppStore.setState({ appMode: "cowork", conversationId: owner, activeConversationDraftId: null, pendingConversationSwitchId: null,
     workingDirectory: root, conversations: [{ id: owner, title: "HTML", updatedAt: "", executionCwd: root }],
     draft: "保留未发送草稿", attachments: [], workspaceFileTabs: [],
     conversationWorkbenchStates: {}, editorTabs: [], editorOpenRequests: [], rightPanelOpen: false, rightStackTab: "tasks", rightStackTabLocked: false });
@@ -268,4 +270,84 @@ it("retains a real native open error without inventing a successful browser page
   fireEvent.click(screen.getByRole("button", { name: "打开文件" }));
   await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith("Actual native file conversion error", "error"));
   expect(requests).toEqual([]); expect(useAppStore.getState().workspaceFileTabs).toEqual([]);
+});
+
+function enableSourceWorkbench() {
+  const runtime = window.__MINICODE_RUNTIME__!;
+  runtime.vscodeWorkbench = { available: true };
+  Object.assign(runtime.desktop!, { vscodeWorkbench: { openFile: vi.fn() } });
+  vi.spyOn(workspaceOwner, "workspaceRequestOwner").mockReturnValue({ session_id: "native-file-owner", conversation_id: owner });
+  useAppStore.setState({ appMode: "code" });
+}
+
+it.each(["comparison/compare.ts", "page.html", "组件.svelte"])("opens %s in the active Code workbench after saved viewer resolution", async path => {
+  enableSourceWorkbench();
+  link(pathToFileURL(root + "/" + path).href);
+  fireEvent.click(screen.getByRole("button", { name: "打开文件" }));
+  await waitFor(() => expect(useAppStore.getState().editorOpenRequests).toMatchObject([{
+    path, preview: true, exact: true, workspaceOwner: { session_id: "native-file-owner", conversation_id: owner },
+  }]));
+  expect(mocks.preferences).toHaveBeenCalledTimes(1);
+  expect(mocks.fileUrl).not.toHaveBeenCalled();
+  expect(mocks.preferred).not.toHaveBeenCalled();
+  expect(useAppStore.getState()).toMatchObject({ workingDirectory: root, conversationId: owner, draft: "保留未发送草稿",
+    workspaceFileTabs: [], rightPanelOpen: false, rightStackTab: "tasks" });
+});
+
+it.each(["calculator.py", "page.html"])("passes the complete %s selection through the Code editor queue", path => {
+  enableSourceWorkbench();
+  link(path + "#L7C2-L10C8");
+  fireEvent.click(screen.getByRole("button", { name: "打开文件" }));
+  expect(useAppStore.getState().editorOpenRequests).toMatchObject([{
+    path, line: 7, column: 2, endLine: 10, endColumn: 8, preview: true,
+    workspaceOwner: { session_id: "native-file-owner", conversation_id: owner },
+  }]);
+  expect(useAppStore.getState().workspaceFileTabs).toEqual([]);
+  expect(mocks.fileUrl).not.toHaveBeenCalled();
+  expect(mocks.preferences).not.toHaveBeenCalled();
+});
+
+it("keeps a modified HTML source link pinned in Code", () => {
+  enableSourceWorkbench();
+  link("page.html");
+  fireEvent.click(screen.getByRole("button", { name: "打开文件" }), { metaKey: true });
+  expect(useAppStore.getState().editorOpenRequests).toMatchObject([{ path: "page.html", preview: false }]);
+  expect(useAppStore.getState().workspaceFileTabs).toEqual([]);
+  expect(mocks.fileUrl).not.toHaveBeenCalled();
+});
+
+it.each(["remote", "executor", "other-root", "other-conversation", "unavailable", "binary"])(
+  "keeps references out of the current native editor for %s", async boundary => {
+    enableSourceWorkbench();
+    const runtime = window.__MINICODE_RUNTIME__!;
+    const cwd = boundary === "other-root" ? "/other" : root;
+    const conversationId = boundary === "other-conversation" ? "historical" : owner;
+    if (boundary === "unavailable") runtime.vscodeWorkbench!.available = false;
+    if (boundary === "remote") runtime.remoteHost = { id: "remote", displayName: "Remote", kind: "ssh",
+      platform: "linux", home: "/home", generation: "1" };
+    const fileOwner = { scopeId: "conversation:" + conversationId, conversationId, executionCwd: cwd, browserRoot: cwd,
+      environmentId: boundary === "executor" ? "worker" : undefined };
+    const path = cwd + (boundary === "binary" ? "/report.pdf" : "/source.ts");
+    const tab = vi.fn();
+    const previous = useAppStore.getState().openWorkspaceFileTab;
+    useAppStore.setState({ openWorkspaceFileTab: tab });
+    try {
+      render(<MarkdownRenderer content={"[查看](<" + pathToFileURL(path).href + ">)"} fileOwner={fileOwner}
+        workspaceRoot={cwd} conversationId={conversationId} openFileLinksInSidePanel />);
+      fireEvent.click(screen.getByRole("button", { name: "查看", exact: true }));
+      await waitFor(() => expect(tab).toHaveBeenCalledExactlyOnceWith(fileOwner, path, expect.any(String), undefined,
+        expect.objectContaining({ isPreview: true })));
+      expect(useAppStore.getState()).toMatchObject({ conversationId: owner, workingDirectory: root, editorOpenRequests: [], draft: "保留未发送草稿" });
+    } finally {
+      useAppStore.setState({ openWorkspaceFileTab: previous });
+    }
+  },
+);
+
+it("does not open a similarly prefixed sibling path in the active Code editor", () => {
+  enableSourceWorkbench();
+  const path = root + "-other/source.ts";
+  openWorkspaceFilePreview({ path, workspaceRoot: root, conversationId: owner });
+  expect(useAppStore.getState().editorOpenRequests).toEqual([]);
+  expect(useAppStore.getState().workspaceFileTabs).toMatchObject([{ path, owner: { conversationId: owner, executionCwd: root } }]);
 });
