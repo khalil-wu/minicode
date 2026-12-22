@@ -106,6 +106,7 @@ async def test_rejoin_preserves_live_owner_and_rejects_cold_provider_change(tmp_
             "approvalPolicy": "never", "sandbox": "danger-full-access",
         })
         tid = original["thread"]["id"]
+        assert original["sandbox"] == {"type": "dangerFullAccess"}
         before = service.repository.get_conversation(tid)
         route = {"modelProvider": "anthropic"} if typed else {"config": {"model_provider": "anthropic"}}
         params = {
@@ -133,8 +134,10 @@ async def test_rejoin_preserves_live_owner_and_rejects_cold_provider_change(tmp_
         assert service.repository.get_conversation(tid).revision == before.revision
         assert tid not in (await other.rpc(6, "thread/loaded/list", {}))["data"]
         restored = await other.rpc(7, "thread/resume", {**params, "modelProvider": "openai"})
-        for field in ("cwd", "model", "approvalPolicy", "sandbox", "serviceTier", "approvalsReviewer"):
+        for field in ("cwd", "model", "approvalPolicy", "serviceTier", "approvalsReviewer"):
             assert restored[field] == params[field]
+        assert restored["sandbox"] == {"type": "readOnly", "networkAccess": False}
+        assert service.repository.get_conversation(tid).context_snapshot["app_server_policy"]["sandbox_mode"] == params["sandbox"]
         assert str(second / "AGENTS.md") in restored["instructionSources"]
         assert restored["modelProvider"] == "openai"
     finally:
@@ -165,7 +168,12 @@ async def test_simultaneous_resumes_share_one_restored_session(tmp_path, monkeyp
         saved = repo.get_conversation(tid)
         selected = (saved.model_selection["model"], saved.context_snapshot["app_server_policy"]["sandbox_mode"])
         assert selected in options
-        assert [(result["model"], result["sandbox"]) for result in results] == [selected, selected]
+        sandbox = {
+            "read-only": {"type": "readOnly", "networkAccess": False},
+            "workspace-write": {"type": "workspaceWrite", "writableRoots": [], "networkAccess": False,
+                                "excludeTmpdirEnvVar": False, "excludeSlashTmp": False},
+        }[selected[1]]
+        assert [(result["model"], result["sandbox"]) for result in results] == [(selected[0], sandbox)] * 2
     finally:
         await first.close()
         await second.close()

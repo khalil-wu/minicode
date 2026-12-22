@@ -215,7 +215,10 @@ def test_thread_settings_updated_notification_shape_and_broadcast(tmp_path: Path
         assert settings["effort"] == "high"
         assert settings["approvalsReviewer"] == "user"
         assert settings["multiAgentMode"] == "explicitRequestOnly"
-        assert isinstance(settings["sandboxPolicy"], dict) and "type" in settings["sandboxPolicy"]
+        assert settings["sandboxPolicy"] == started["sandbox"] == {
+            "type": "workspaceWrite", "writableRoots": [], "networkAccess": False,
+            "excludeTmpdirEnvVar": False, "excludeSlashTmp": False,
+        }
         collab = settings["collaborationMode"]
         assert collab["mode"] in {"default", "plan"}
         assert collab["settings"]["model"] == "gpt-5.4"
@@ -226,6 +229,70 @@ def test_thread_settings_updated_notification_shape_and_broadcast(tmp_path: Path
         await svc.shutdown()
 
     asyncio.run(_run())
+
+
+def test_sandbox_policy_wire_tracks_thread_settings_without_rewriting_permissions(tmp_path, monkeypatch):
+    """Codex 37103d7f v2/permissions.rs:541–566, thread_summary.rs:175–196."""
+    from backend.tests.test_app_server_prompt_and_shell_lifecycle import _isolate_settings_env
+
+    _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, extra, codex_home = (tmp_path / name for name in ("workspace", "extra", "codex-home"))
+    for directory in (workspace, extra, codex_home):
+        directory.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    (codex_home / "config.toml").write_text(
+        '[sandbox_workspace_write]\nnetwork_access = true\nexclude_slash_tmp = true\n'
+        f'exclude_tmpdir_env_var = true\nwritable_roots = [{json.dumps(str(extra))}]\n'
+    )
+    configured = {"type": "workspaceWrite", "writableRoots": [str(extra)], "networkAccess": True,
+                  "excludeTmpdirEnvVar": True, "excludeSlashTmp": True}
+    defaults = {"type": "workspaceWrite", "writableRoots": [str(extra)], "networkAccess": False,
+                "excludeTmpdirEnvVar": False, "excludeSlashTmp": False}
+    child = str(workspace / "child")
+    cases = [
+        ({"type": "workspaceWrite", "writableRoots": [child, str(workspace), child, str(extra)],
+          "excludeSlashTmp": True, "readOnlyAccess": {"type": "fullAccess"}},
+         {**defaults, "writableRoots": [str(extra), child], "excludeSlashTmp": True}),
+        ({"type": "workspaceWrite"}, defaults),
+        ({"type": "readOnly", "networkAccess": True}, {"type": "readOnly", "networkAccess": True}),
+        ({"type": "readOnly"}, {"type": "readOnly", "networkAccess": False}),
+        ({"type": "externalSandbox"}, {"type": "externalSandbox", "networkAccess": "restricted"}),
+        ({"type": "externalSandbox", "networkAccess": "enabled"}, {"type": "externalSandbox", "networkAccess": "enabled"}),
+        ({"type": "dangerFullAccess"}, {"type": "dangerFullAccess"}),
+    ]
+
+    async def run():
+        repo = ConversationRepository(tmp_path / "store")
+        service = AppServerService(repository=repo, default_workspace=workspace)
+        rpc = _RpcHarness(service)
+        try:
+            await rpc.init()
+            started = await rpc.rpc(2, "thread/start", {"cwd": str(workspace), "sandbox": "workspace-write"})
+            tid = started["thread"]["id"]
+            assert started["sandbox"] == configured
+            assert "sandbox" not in started["thread"]
+            for index, (requested, expected) in enumerate(cases):
+                mark = len(rpc.transport.all_messages)
+                assert await rpc.rpc(3 + 2 * index, "thread/settings/update", {
+                    "threadId": tid, "sandboxPolicy": requested}) == {}
+                notification = await rpc.wait_for_notification("thread/settings/updated", after_index=mark)
+                assert notification["params"]["threadSettings"]["sandboxPolicy"] == expected
+                before = repo.get_conversation(tid)
+                assert before.context_snapshot["app_server_settings"]["sandbox_policy"] == requested
+                resumed = await rpc.rpc(4 + 2 * index, "thread/resume", {"threadId": tid, "sandbox": "read-only"})
+                assert resumed["sandbox"] == expected
+                assert "sandbox" not in resumed["thread"]
+                after = repo.get_conversation(tid)
+                assert after.revision == before.revision
+                assert after.context_snapshot["app_server_policy"] == before.context_snapshot["app_server_policy"]
+            forked = await rpc.rpc(20, "thread/fork", {"threadId": tid, "sandbox": "workspace-write"})
+            assert forked["sandbox"] == configured
+            assert "sandbox" not in forked["thread"]
+        finally:
+            await rpc.close()
+            await service.shutdown()
+
+    asyncio.run(run())
 
 
 def test_disabled_plugin_ids_replace_preserve_fork_and_clear(tmp_path: Path) -> None:

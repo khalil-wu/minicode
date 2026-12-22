@@ -1,0 +1,19 @@
+Thread sandbox policy serialization follows OpenAI Codex source revision
+37103d7f01e82162472c6fba7b4088d5a1303321.
+Copyright OpenAI. Licensed under the Apache License, Version 2.0.
+See ../agent/codex_prompt_resources/LICENSE.txt.
+
+In codex-rs/app-server-protocol/src/protocol/v2, permissions.rs defines the
+tagged SandboxPolicy variants. thread.rs distinguishes the input mode from
+the policy in start, resume and fork responses and in thread settings.
+The nested Thread in thread_data.rs has no sandbox field.
+
+In codex-rs/app-server/src/request_processors, thread_processor.rs,
+thread_lifecycle.rs and thread_summary.rs project the session configuration
+into lifecycle responses and settings notifications. Workspace roots and
+defaults follow codex-rs/core/src/config/mod.rs and the policy projection
+in codex-rs/protocol/src/permissions.rs.
+
+MiniCode serializes the existing accepted thread policy and configuration
+layers for these replies. Persistence and execution retain their existing
+inputs and permission checks.

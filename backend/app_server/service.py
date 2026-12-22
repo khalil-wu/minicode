@@ -732,6 +732,40 @@ def _sandbox_mode_to_policy_wire(sandbox_mode: str) -> dict[str, Any]:
     return {"type": "workspaceWrite"}
 
 
+def _thread_sandbox_policy_wire(record: Any, *, config: Any, cwd: str) -> dict[str, Any]:
+    """Project the thread's accepted policy for v2 clients without changing its execution inputs."""
+    _, _, mode = resolve_thread_policy(existing_record=record)
+    policy = _sandbox_mode_to_policy_wire(mode)
+    override = resolve_thread_sandbox_policy(existing_record=record) or {}
+    if override.get("mode") != mode:
+        override = {}
+    if mode == "read-only":
+        policy["networkAccess"] = override.get("network_access") is True
+    elif mode == "external-sandbox":
+        policy["networkAccess"] = "enabled" if override.get("network_access") == "enabled" else "restricted"
+    elif mode == "workspace-write":
+        # Codex 37103d7f core/config/mod.rs:3846 and protocol/permissions.rs:1921.
+        # Configured roots precede explicit ones. The cwd is implicit. An
+        # explicit v2 policy supplies its own defaults for omitted booleans.
+        stack = getattr(config, "config_layer_stack", None)
+        workspace = stack.effective_config().get("sandbox_workspace_write") if stack is not None else None
+        workspace = workspace if isinstance(workspace, Mapping) else {}
+        roots: dict[str, None] = {}
+        for source in (workspace, override):
+            entries = source.get("writable_roots")
+            if isinstance(entries, (list, tuple)):
+                for root in entries:
+                    if isinstance(root, str) and root.strip():
+                        path = os.path.normpath(os.path.join(cwd, root.strip()))
+                        if path != cwd:
+                            roots[path] = None
+        flags = override or workspace
+        policy.update(writableRoots=list(roots), networkAccess=flags.get("network_access") is True,
+                      excludeTmpdirEnvVar=flags.get("exclude_tmpdir_env_var") is True,
+                      excludeSlashTmp=flags.get("exclude_slash_tmp") is True)
+    return policy
+
+
 def _carry_app_server_snapshot_keys(
     source_snapshot: Any,
     target_snapshot: dict[str, Any],
@@ -854,13 +888,7 @@ def _build_thread_settings_snapshot(
     if approval_policy is None or approval_policy == "":
         perm_mode = str(getattr(record, "permission_mode", "confirm") or "confirm").strip().lower()
         approval_policy = "never" if perm_mode == "full" else "on-request"
-    sandbox_mode = str(policy.get("sandbox_mode") or "workspace-write").strip() or "workspace-write"
-    stored_sandbox_policy = stored_settings.get("sandbox_policy")
-    sandbox_policy = (
-        copy.deepcopy(dict(stored_sandbox_policy))
-        if isinstance(stored_sandbox_policy, Mapping) and stored_sandbox_policy.get("type")
-        else _sandbox_mode_to_policy_wire(sandbox_mode)
-    )
+    sandbox_policy = _thread_sandbox_policy_wire(record, config=config, cwd=cwd)
     stored_collab = stored_settings.get("collaboration_mode")
     if isinstance(stored_collab, Mapping):
         collab_mode_kind = str(stored_collab.get("mode") or "default").strip() or "default"
@@ -949,8 +977,6 @@ def _serialize_thread(
     if isinstance(policy, dict):
         if policy.get("approval_policy") is not None:
             payload["approvalPolicy"] = policy["approval_policy"]
-        if policy.get("sandbox_mode"):
-            payload["sandbox"] = policy["sandbox_mode"]
     payload["gitInfo"] = _serialize_git_info(summary_or_record)
     if isinstance(snapshot, dict) and "daybreak_enabled" in snapshot:
         payload["daybreakEnabled"] = snapshot["daybreak_enabled"]
@@ -1201,8 +1227,8 @@ def _build_thread_lifecycle_response(
         resp["cwd"] = thread["cwd"]
     if "approvalPolicy" in thread:
         resp["approvalPolicy"] = thread["approvalPolicy"]
-    if "sandbox" in thread:
-        resp["sandbox"] = thread["sandbox"]
+    if "sandboxPolicy" in settings_snap:
+        resp["sandbox"] = settings_snap["sandboxPolicy"]
     if include_cursors:
         resp["turnsBackwardsCursor"] = turns_backwards_cursor
         resp["itemsBackwardsCursor"] = items_backwards_cursor

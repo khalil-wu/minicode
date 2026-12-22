@@ -1059,7 +1059,8 @@ def test_app_server_resume_and_fork_apply_cwd_and_sandbox_overrides_on_real_exec
             )
             fork_id = fork_ro["thread"]["id"]
             assert fork_ro["cwd"] == str(ws_new.resolve())
-            assert fork_ro["sandbox"] == "read-only"
+            assert fork_ro["sandbox"] == {"type": "readOnly", "networkAccess": False}
+            assert repo.get_conversation(fork_id).context_snapshot["app_server_policy"]["sandbox_mode"] == "read-only"
             assert fork_ro["approvalPolicy"] == "never"
             assert fork_ro["model"] == "forked-ro-model"
             assert fork_ro["thread"]["permissionMode"] == "plan"
@@ -1076,7 +1077,8 @@ def test_app_server_resume_and_fork_apply_cwd_and_sandbox_overrides_on_real_exec
                 rpc,
             )
             assert resumed_ro["cwd"] == str(ws_new.resolve())
-            assert resumed_ro["sandbox"] == "read-only"
+            assert resumed_ro["sandbox"] == {"type": "readOnly", "networkAccess": False}
+            assert repo.get_conversation(fork_full["thread"]["id"]).context_snapshot["app_server_policy"]["sandbox_mode"] == "read-only"
             assert resumed_ro["thread"]["permissionMode"] == "plan"
 
             # Execute real turn on fork_ro (using real permissions/tool_registry, NO approval requests).
