@@ -487,6 +487,59 @@ describe("complete source workbench presentation", () => {
     fixture.getState.mockResolvedValue({ workspaceRoot: "", status: "ready", visible: true, serverPid: 42 });
   }
 
+  it("refreshes the restored empty workbench after the same draft connects and can open its first folder", async () => {
+    prepareEmptyDraft();
+    fixture.state.isConnected = false;
+    const view = render(<NativeVSCodeWorkbench workspaceRoot="" />);
+    await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
+    expect(fixture.show).toHaveBeenCalledOnce();
+    act(() => fixture.folderRequestListener!(draftFolderRequest("offline")));
+    await waitFor(() => expect(fixture.finishFolderRequest).toHaveBeenCalledWith("offline"));
+    expect(fixture.claimFolderRequest).not.toHaveBeenCalled();
+
+    fixture.state.isConnected = true;
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="" />);
+    await waitFor(() => expect(fixture.show).toHaveBeenCalledTimes(2));
+    expect(fixture.show).toHaveBeenLastCalledWith(expect.objectContaining({ workspaceRoot: "" }));
+    await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
+    const request = draftFolderRequest("restored");
+    fixture.claimFolderRequest.mockResolvedValueOnce(request);
+    act(() => fixture.folderRequestListener!(request));
+    await waitFor(() => expect(fixture.finishFolderRequest).toHaveBeenCalledWith("restored"));
+    expect(fixture.activateFolder).toHaveBeenCalledExactlyOnceWith("/target", "code", undefined, false, expect.any(Function));
+    expect(fixture.activateFolder.mock.calls[0][4]()).toBe(true);
+  });
+
+  it("rejects a pending empty-window claim across a disconnect and reconnect with unchanged draft and session IDs", async () => {
+    prepareEmptyDraft();
+    let resolveClaim!: (request: VSCodeWorkspaceFolderRequest) => void;
+    fixture.claimFolderRequest.mockImplementationOnce(() => new Promise(resolve => { resolveClaim = resolve; }));
+    const request = draftFolderRequest("prior-connection");
+    const view = render(<NativeVSCodeWorkbench workspaceRoot="" />);
+    await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
+    act(() => fixture.folderRequestListener!(request));
+    await waitFor(() => expect(resolveClaim).toBeTypeOf("function"));
+    for (const connected of [false, true]) {
+      fixture.state.isConnected = connected;
+      view.rerender(<NativeVSCodeWorkbench workspaceRoot="" />);
+      await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
+    }
+    await act(async () => resolveClaim(request));
+    await waitFor(() => expect(fixture.finishFolderRequest).toHaveBeenCalledWith(request.requestId));
+    expect(fixture.activateFolder).not.toHaveBeenCalled();
+  });
+
+  it("keeps a folder workbench presented when the conversation reconnects with the same owner", async () => {
+    const view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
+    for (const connected of [false, true]) {
+      fixture.state.isConnected = connected;
+      view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    }
+    expect(fixture.show).toHaveBeenCalledOnce();
+    expect(fixture.hide).not.toHaveBeenCalled();
+  });
+
   it("admits the first source folder through the current composer draft and existing workspace activation", async () => {
     prepareEmptyDraft();
     const request = draftFolderRequest("first-folder"); fixture.claimFolderRequest.mockResolvedValueOnce(request);

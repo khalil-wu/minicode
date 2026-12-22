@@ -186,9 +186,15 @@ draft. The normal setAppMode consumer restores Code mode on a reused draft.
 This sends no empty workspace.set, creates no backend conversation and does not
 change the old conversation root. The existing host retains both original source
 sessions and their working copies. Saved workspace-file descriptors are separate
-from empty windows. The original beforeunload prompt/Cancel UI, native close-folder
-interaction, recovery and pixel evidence remain OPEN; the source veto preflight
-alone does not establish those behaviors.
+from empty windows. Original beforeunload prompt/Cancel UI and full pixel
+parity remain OPEN.
+
+After restoring an empty window, hooks/useDesktopEvents.ts publishes the draft
+owner to the window menu when its connection becomes ready. The earlier
+presentation can have the same draft and session IDs but no navigation owner.
+NativeVSCodeWorkbench reuses the original show call to refresh that scope in
+desktop/ipc-handlers.js sourceFolderNavigation and retires outstanding claims
+on disconnect. Folder windows retain their presentation across this change.
 
 The first supported body subset is exact UTF-8/LF text. All other complete old
 snapshots and recovery consumers remain intact and require their own actual
