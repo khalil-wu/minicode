@@ -97,6 +97,12 @@ including HTML source. This uses editorCommands.ts lines 460–503 with the
 original selection and preview options. Other owners keep their file route.
 The adapter does not provide chat.editorAssociations overrides.
 
+The same text-file route applies to MarkdownRenderer's generic references
+for .ini, .conf, .log, .jsonl, .ndjson and .rst. The pinned Code OSS language
+registrations are in extensions/{ini,log,json,restructuredtext}/package.json.
+The source workbench opens .tsv as plain text. These are filename checks in
+lib/media-types.ts. Explicit media and PDF types retain their original route.
+
 A failed presentation renders the existing Retry button in the parent
 renderer. NativeVSCodeWorkbench sends zero-area bounds to the same desktop
 resize IPC while that error owns the region. The resize and present handlers

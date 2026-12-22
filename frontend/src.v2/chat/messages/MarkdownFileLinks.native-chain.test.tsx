@@ -280,7 +280,10 @@ function enableSourceWorkbench() {
   useAppStore.setState({ appMode: "code" });
 }
 
-it.each(["comparison/compare.ts", "page.html", "组件.svelte"])("opens %s in the active Code workbench after saved viewer resolution", async path => {
+it.each([
+  "comparison/compare.ts", "page.html", "组件.svelte", "settings.ini", "runtime.conf", "debug.log",
+  "data.jsonl", "records.ndjson", "intro.rst", "table.tsv",
+])("opens %s in the active Code workbench after saved viewer resolution", async path => {
   enableSourceWorkbench();
   link(pathToFileURL(root + "/" + path).href);
   fireEvent.click(screen.getByRole("button", { name: "打开文件" }));
