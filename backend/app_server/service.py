@@ -329,6 +329,23 @@ def _defer_item_output(item: dict[str, Any], options: Mapping[str, bool]) -> boo
     return False
 
 
+def _shell_timeout_error(stdout: str, stderr: str, combined: str, elapsed_ns: int) -> str:
+    # core/src/exec.rs returns SandboxErr::Timeout with the captured output.
+    # tasks/user_shell.rs then includes its Debug representation in the item.
+    def stream(text: str) -> str:
+        return "StreamOutput { text: " + json.dumps(text, ensure_ascii=False) + ", truncated_after_lines: None }"
+
+    for scale, unit in ((10**9, "s"), (10**6, "ms"), (10**3, "µs"), (1, "ns")):
+        if elapsed_ns >= scale or scale == 1:
+            elapsed = f"{elapsed_ns / scale:.9f}".rstrip("0").rstrip(".") + unit
+            break
+    return (
+        "execution error: Sandbox(Timeout { output: ExecToolCallOutput { exit_code: 124, "
+        f"stdout: {stream(stdout)}, stderr: {stream(stderr)}, aggregated_output: {stream(combined)}, "
+        f"duration: {elapsed}, timed_out: true" + " } })"
+    )
+
+
 def _turn_start_response(turn_id: str) -> dict[str, Any]:
     # turn_processor.rs::start_or_steer_turn returns the same shape for both outcomes.
     return {"turn": {
@@ -1557,9 +1574,13 @@ def _extract_transcript_turns(
                     or call.get("command_id")
                     or ""
                 ).strip() or None
-                is_dynamic_item = map_tool_name_to_v2_item_type(tool_name) == "dynamicToolCall"
+                projected_type = map_tool_name_to_v2_item_type(tool_name)
+                timed_item = (
+                    projected_type == "dynamicToolCall"
+                    or (projected_type == "commandExecution" and call.get("commandSource") == "userShell")
+                )
                 tool_duration_ms = None
-                if is_dynamic_item:
+                if timed_item:
                     # Source: ThreadItem's optional lifecycle envelope and the stored
                     # item's exact Ms columns. Unknown times stay unknown; zero is valid.
                     tool_started_ms = _nonnegative_int(
@@ -1686,7 +1707,7 @@ def _extract_transcript_turns(
                     dynamic_namespace=dyn_ns,
                     dynamic_tool_name=dyn_tool,
                 )
-                if is_dynamic_item:
+                if timed_item:
                     tool_item["startedAtMs"] = tool_started_ms
                     tool_item["completedAtMs"] = tool_completed_ms
                 _append_item(
@@ -12858,6 +12879,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
           (and live `ContextBuilder` when active) so subsequent model turns observe it.
         - Returns `{}` immediately per `ThreadShellCommandResponse`.
         """
+        from backend.agent.command_actions import display_shell_command, parse_command_actions
+        from backend.runtime_env import default_user_shell, shell_subprocess_env
+        from backend.tools.command_support import command_shell_argv
+
         tid = str(params.get("threadId") or "").strip()
         if not tid:
             raise JsonRpcError(INVALID_PARAMS, "threadId is required")
@@ -12872,6 +12897,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             command = shlex.join(raw_cmd)
         else:
             command = ""
+        if isinstance(raw_cmd, str) and not command:
+            raise JsonRpcError(INVALID_REQUEST, "command must not be empty")
         if not command:
             raise JsonRpcError(INVALID_PARAMS, "command must be a non-empty string or string array")
 
@@ -12898,6 +12925,17 @@ class AppServerService(AppServerExtendedHandlersMixin):
             )
         else:
             timeout_ms = raw_timeout
+
+        # core/src/tasks/user_shell.rs uses the host environment's login shell.
+        # Its display string is never used to execute the command.
+        shell = default_user_shell(native_process=True)
+        argv = command_shell_argv(command, shell=shell["path"], login=True, wrap_powershell=False)
+        argv[0] = shell["path"]
+        command_args = {"command": display_shell_command(argv), "cwd": str(run_cwd)}
+        actions = parse_command_actions(command, str(run_cwd), powershell=shell["name"] == "powershell")
+        stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=run_cwd)
+        child_env = shell_subprocess_env(stack.effective_config().get("shell_environment_policy"))
+        child_env.pop("CODEX_PROXY_ACTIVE", None)
 
         store_id = self._store_id()
         existing_turns = self._all_active_turns_for(tid)
@@ -12934,9 +12972,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             turn_id = auxiliary_parent.turn_id
             cancel_event = auxiliary_parent.cancel_event
 
-        user_item_id = f"user-{uuid.uuid4().hex[:12]}"
         cmd_item_id = f"cmd-{uuid.uuid4().hex[:12]}"
-        max_output_bytes = 256 * 1024
+        max_output_bytes = 1024 * 1024  # codex-rs/utils/pty/src/lib.rs::DEFAULT_OUTPUT_BYTES_CAP
 
         async def _notify_all(method: str, payload: dict[str, Any]) -> None:
             await self._notify_thread_subscribers(tid, method, payload, trigger_session=session)
@@ -12994,9 +13031,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 started_cmd_item = build_v2_tool_item(
                     cmd_item_id,
                     "run_command",
-                    {"command": command, "cwd": str(run_cwd)},
+                    command_args,
                     status="inProgress",
                     command_source="userShell",
+                    command_actions=actions,
                 )
                 started_cmd_item["startedAtMs"] = started_ms
                 started_cmd_item["completedAtMs"] = None
@@ -13007,24 +13045,27 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     "item": started_cmd_item,
                 })
 
+                exec_started_ns = time.monotonic_ns()
                 if cancel_event.is_set():
                     aborted = True
                     exit_code = -1
                 elif timeout_ms == 0:
                     timed_out = True
-                    exit_code = 124
+                    exit_code = -1
                 else:
-                    child_env = dict(os.environ)
-                    child_env.pop("CODEX_PROXY_ACTIVE", None)
-                    proc = await asyncio.create_subprocess_shell(
-                        command,
-                        cwd=str(run_cwd),
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.PIPE,
-                        env=child_env,
-                        start_new_session=(os.name == "posix"),
-                    )
-
+                    try:
+                        proc = await asyncio.create_subprocess_exec(
+                            *argv,
+                            cwd=str(run_cwd),
+                            stdout=asyncio.subprocess.PIPE,
+                            stderr=asyncio.subprocess.PIPE,
+                            env=child_env,
+                            start_new_session=(os.name == "posix"),
+                        )
+                    except (OSError, ValueError) as exc:
+                        exit_code = -1
+                        stderr_chunks.append(f"execution error: {exc}".encode("utf-8", errors="replace"))
+                if proc is not None:
                     async def _pump_stream(
                         stream: asyncio.StreamReader | None,
                         sink: list[bytes],
@@ -13074,7 +13115,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                             _kill_proc()
                         elif timeout_task in done and wait_proc not in done:
                             timed_out = True
-                            exit_code = 124
+                            exit_code = -1
                             _kill_proc()
                         else:
                             exit_code = proc.returncode if proc.returncode is not None else 0
@@ -13099,38 +13140,36 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
                 completed_ms = int(time.time() * 1000)
                 duration_ms = max(0, completed_ms - started_ms)
-                duration_seconds = duration_ms / 1000.0
+                elapsed_ns = time.monotonic_ns() - exec_started_ns
+                item_ns = 0 if aborted or timed_out or proc is None else elapsed_ns
 
-                def _decode_chunks(chunks: list[bytes], total_seen: int) -> str:
-                    raw = b"".join(chunks)
-                    if not raw:
-                        return ""
-                    text = raw.decode("utf-8", errors="replace")
-                    if total_seen > max_output_bytes:
-                        return text + "\n...[output truncated]"
-                    return text
-
-                stdout_text = _decode_chunks(stdout_chunks, stdout_bytes_total)
-                stderr_text = _decode_chunks(stderr_chunks, stderr_bytes_total)
-                output_parts = [part for part in (stdout_text, stderr_text) if part]
-                if aborted and not output_parts:
-                    output_parts.append("command aborted by user")
-                if timed_out:
-                    output_parts.append(f"[timed out after {timeout_ms}ms]")
-                aggregated_output = "\n".join(output_parts)
+                # core/src/exec.rs::aggregate_output appends stderr directly.
+                # Reserve a third for stdout, then give back unused stderr space.
+                stdout = b"".join(stdout_chunks)
+                stderr = b"".join(stderr_chunks)
+                stderr_take = min(len(stderr), max_output_bytes - min(len(stdout), max_output_bytes // 3))
+                combined = stdout[:max_output_bytes - stderr_take] + stderr[:stderr_take]
+                aggregated_output = combined.decode("utf-8", errors="replace")
+                if aborted:
+                    aggregated_output = "command aborted by user"
+                elif timed_out:
+                    aggregated_output = _shell_timeout_error(
+                        stdout.decode("utf-8", errors="replace"), stderr.decode("utf-8", errors="replace"),
+                        aggregated_output, elapsed_ns,
+                    )
 
                 is_error = aborted or timed_out or exit_code != 0
-                item_status = "declined" if aborted else ("failed" if is_error else "completed")
                 completed_item = build_v2_tool_item(
                     cmd_item_id,
                     "run_command",
-                    {"command": command, "cwd": str(run_cwd)},
+                    command_args,
                     status="failed" if is_error else "completed",
                     output=aggregated_output,
                     is_error=is_error,
                     exit_code=exit_code,
                     command_source="userShell",
-                    duration_ms=duration_ms,
+                    command_actions=actions,
+                    duration_ms=item_ns // 1_000_000,
                 )
                 completed_item["startedAtMs"] = started_ms
                 completed_item["completedAtMs"] = completed_ms
@@ -13138,7 +13177,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 shell_context_text = self._format_user_shell_command_context(
                     command,
                     exit_code=exit_code,
-                    duration_seconds=duration_seconds,
+                    duration_seconds=item_ns / 1_000_000_000,
                     output=aggregated_output,
                 )
                 shell_history_entry: dict[str, Any] = {
@@ -13172,15 +13211,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     if latest is not None:
                         updated = copy.deepcopy(latest)
                         transcript = list(getattr(updated, "transcript", None) or [])
-                        transcript.append({
-                            "id": user_item_id,
-                            "role": "user",
-                            "content": f"!{command}",
-                            "turn_id": turn_id,
-                            "timestamp": started_ms,
-                            "startedAtMs": started_ms,
-                            "completedAtMs": started_ms,
-                        })
+                        # The command is the visible item. The separate user
+                        # fragment belongs only to the model context below.
                         transcript.append({
                             "id": f"msg-{uuid.uuid4().hex[:12]}",
                             "role": "assistant",
@@ -13189,12 +13221,17 @@ class AppServerService(AppServerExtendedHandlersMixin):
                             "timestamp": completed_ms,
                             "startedAtMs": started_ms,
                             "completedAtMs": completed_ms,
+                            **({"terminal_status": "interrupted" if aborted else "completed",
+                                "completed_at": completed_ms, "duration_ms": duration_ms} if standalone else {}),
                             "tool_calls": [{
                                 "id": cmd_item_id,
                                 "name": "run_command",
-                                "args": {"command": command, "cwd": str(run_cwd)},
-                                "status": "failed" if is_error else "completed",
-                                "output": aggregated_output,
+                                "args": command_args,
+                                "status": completed_item["status"],
+                                "commandSource": completed_item["source"],
+                                "commandActions": completed_item["commandActions"],
+                                "durationMs": completed_item["durationMs"],
+                                "summary": aggregated_output,
                                 "isError": is_error,
                                 "exitCode": exit_code,
                                 "startedAtMs": started_ms,

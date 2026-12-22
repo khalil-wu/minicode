@@ -1250,6 +1250,9 @@ def build_v2_tool_item(
         }
         item["aggregatedOutput"] = output if is_terminal or output else None
         item["exitCode"] = int(exit_code) if is_terminal and exit_code is not None else None
+        if resolved_source == "userShell":
+            item["pluginId"] = None
+            item["scriptPath"] = None
         return item
 
     if item_type == "fileChange":

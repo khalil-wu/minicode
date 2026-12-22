@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from backend.agent.command_actions import command_actions_for_tool, parse_command_actions
+from backend.agent.command_actions import command_actions_for_tool, display_shell_command, parse_command_actions
 from backend.agent.context import ContextBuilder
 from backend.agent.execution_journal import ExecutionJournal
 from backend.agent.state import AgentState
@@ -31,6 +31,13 @@ from backend.tools.command_tool import RunCommandTool
 from backend.tools.read_file import ReadFileTool
 from backend.tools.registry import ToolRegistry
 from backend.ws.stream_state import apply_stream_event, create_stream_state, get_stream_content_blocks
+
+
+def test_user_shell_presentation_uses_source_argument_quoting():
+    assert display_shell_command(["/bin/zsh", "-lc", "printf word"]) == "/bin/zsh -lc 'printf word'"
+    assert display_shell_command(["printf 'next line\n'"]) == "\"printf 'next line\n'\""
+    assert display_shell_command(["'',", "", "文", "a^b", "prefix!'"]) == "\"'',\" '' '文' a'^b' 'prefix!'\"'\""
+    assert display_shell_command(["pwd", "bad\0value"]) == "<command included NUL byte>"
 
 
 @pytest.mark.parametrize("script,path", [

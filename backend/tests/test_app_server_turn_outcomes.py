@@ -1,6 +1,7 @@
 """SDK terminal events retain their meaning through RPC and persisted history."""
 from copy import deepcopy
 import asyncio
+import os
 
 import pytest
 
@@ -50,6 +51,71 @@ async def test_standalone_shell_emits_command_separately_from_unloaded_turn(tmp_
         command = done["item"]
         assert (command["type"], command["source"], command["exitCode"]) == ("commandExecution", "userShell", 0)
         assert command["aggregatedOutput"].strip() == "shell_result"
+        assert command["commandActions"] == [{"type": "unknown", "command": "echo shell_result"}]
+        assert command["command"] == start["item"]["command"]
+        assert command["pluginId"] is command["scriptPath"] is None
+        [turn] = (await rpc.rpc(4, "thread/read", {"threadId": tid, "includeTurns": True}))["thread"]["turns"]
+        assert turn["items"] == [command]
+        assert turn["id"] == end["id"] and turn["durationMs"] == end["durationMs"]
+        stored = ConversationRepository(tmp_path / "store").get_conversation(tid)
+        [entry] = stored.context_snapshot["history"]
+        assert (entry["role"], entry["content_kind"]) == ("user", "shell.user_command")
+        assert "<command>\necho shell_result\n</command>" in entry["content"] and "Output:\nshell_result" in entry["content"]
+    async with _server(tmp_path) as rpc:
+        [turn] = (await rpc.rpc(2, "thread/resume", {"threadId": tid}))["thread"]["turns"]
+        assert turn["items"] == [command]
+        [turn] = (await rpc.rpc(3, "thread/turns/list", {"threadId": tid, "itemsView": "full"}))["data"]
+        assert turn["items"] == [command]
+        [entry] = (await rpc.rpc(4, "thread/items/list", {"threadId": tid}))["data"]
+        assert entry["item"] == command
+        [entry] = (await rpc.rpc(5, "thread/items/read", {
+            "threadId": tid, "turnId": end["id"], "itemIds": [command["id"]],
+        }))["data"]
+        assert entry["item"] == command
+        timeline = (await rpc.rpc(6, "thread/timeline/list", {"threadId": tid}))["data"]
+        assert [row["type"] for row in timeline] == ["turnStarted", "item", "turnCompleted"]
+        assert timeline[1]["item"] == command
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process group and shell syntax")
+@pytest.mark.parametrize("action", ["timeout-zero", "timeout-output", "interrupt", "exit-nonzero"])
+async def test_user_shell_partial_output_and_terminal_history(tmp_path, monkeypatch, action):
+    from backend.tests.test_app_server_fork_lineage import _server
+    from backend.tests.test_app_server_prompt_and_shell_lifecycle import _isolate_settings_env
+
+    _isolate_settings_env(monkeypatch, tmp_path)
+    async with _server(tmp_path) as rpc:
+        tid = (await rpc.rpc(2, "thread/start", {"cwd": str(tmp_path)}))["thread"]["id"]
+        invalid = await rpc.rpc_raw(3, "thread/shellCommand", {"threadId": tid, "command": "  "})
+        assert invalid["error"] == {"code": -32600, "message": "command must not be empty"}
+        script = "printf started; exec sleep 4" if action != "exit-nonzero" else "printf out; printf err >&2; exit 7"
+        params = {"threadId": tid, "command": script}
+        if action.startswith("timeout-"):
+            params["timeoutMs"] = 0 if action == "timeout-zero" else 450
+        assert await rpc.rpc(4, "thread/shellCommand", params) == {}
+        if action == "interrupt":
+            delta = (await rpc.wait_for_notification("item/commandExecution/outputDelta"))["params"]
+            assert delta["delta"] == "started"
+            assert await rpc.rpc(5, "turn/interrupt", {"threadId": tid, "turnId": delta["turnId"]}) == {}
+        turn = (await rpc.wait_for_notification("turn/completed"))["params"]["turn"]
+        assert turn["status"] == ("interrupted" if action == "interrupt" else "completed")
+        assert not turn["items"] and turn["itemsView"] == "notLoaded"
+        command = (await rpc.wait_for_notification("item/completed"))["params"]["item"]
+        assert command["status"] == "failed" and command["source"] == "userShell"
+        if action == "exit-nonzero":
+            assert command["exitCode"] == 7 and command["aggregatedOutput"] == "outerr"
+        else:
+            assert command["exitCode"] == -1 and command["durationMs"] == 0
+            if action == "interrupt":
+                assert command["aggregatedOutput"] == "command aborted by user"
+            else:
+                assert "Sandbox(Timeout" in command["aggregatedOutput"]
+                assert ("started" in command["aggregatedOutput"]) == (action == "timeout-output")
+    async with _server(tmp_path) as rpc:
+        [recovered] = (await rpc.rpc(2, "thread/resume", {"threadId": tid}))["thread"]["turns"]
+        assert recovered["status"] == turn["status"] and recovered["items"] == [command]
+        assert recovered["durationMs"] == turn["durationMs"]
 
 
 @pytest.mark.asyncio
