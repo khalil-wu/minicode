@@ -1095,45 +1095,51 @@ function hideDesktopNotifications(selector = {}, owner) {
   if (selector?.onlyIfFocused && !owner?.isFocused?.()) return 0;
   const hasConvKey = Boolean(selector && Object.prototype.hasOwnProperty.call(selector, "conversationId") && selector.conversationId !== undefined);
   const selectorConv = normalizeNotificationMatchId(selector?.conversationId);
-  const selectorTaskId = normalizeNotificationMatchId(selector?.taskId);
   const selectorDotId = normalizeNotificationMatchId(selector?.dotId);
-  const hasTask = selectorTaskId !== "";
+  const hasTask = normalizeNotificationMatchId(selector?.taskId) !== "";
   const hasDotId = selectorDotId !== "";
   let hidden = 0;
-  let dotCleared = false;
+  const hasIdentity = selector?.requestId != null || selector?.turnId != null || selector?.messageId != null;
+  const matchesIdentity = receipt => (selector?.requestId == null || receipt.requestId === selector.requestId)
+    && ["turnId", "messageId", "taskId"].every(key => selector?.[key] == null
+      || normalizeNotificationMatchId(receipt[key]) === normalizeNotificationMatchId(selector[key]));
   const clearedDotKeys = new Set();
   for (const [notification, receipt] of desktopNotifications) {
+    if (selector?.clearAllDots === true && receipt.kind !== "dot") continue;
     if (hasConvKey) {
       if (normalizeNotificationMatchId(receipt.conversationId) !== selectorConv) continue;
-    } else if (!hasTask && !hasDotId && selector?.requestId == null && selector?.turnId == null && selector?.messageId == null) {
+    } else if (!hasTask && !hasDotId && !hasIdentity && selector?.clearAllDots !== true) {
       if (receipt.conversationId !== selector?.conversationId) continue;
     }
-    if (selector?.requestId != null && receipt.requestId !== selector.requestId) continue;
-    if (["turnId", "messageId", "taskId"].some((key) => selector?.[key] != null && normalizeNotificationMatchId(receipt[key]) !== normalizeNotificationMatchId(selector[key]))) continue;
+    if (!matchesIdentity(receipt)) continue;
     if (hasDotId && normalizeNotificationMatchId(receipt.dotId) !== selectorDotId && receipt.dotKey !== selectorDotId) continue;
     notification.close();
     desktopNotifications.delete(notification);
     if (receipt.kind === "dot" && receipt.dotKey) {
       if (activeDotNotifications.delete(receipt.dotKey)) {
-        dotCleared = true;
         clearedDotKeys.add(receipt.dotKey);
       }
     }
     hidden += 1;
   }
-  const hasDotFilter = (hasConvKey && selectorConv !== "") || hasTask || hasDotId || selector?.clearAllDots === true;
+  const hasDotFilter = (hasConvKey && selectorConv !== "") || hasTask || hasDotId || hasIdentity || selector?.clearAllDots === true;
   if (hasDotFilter) {
     for (const [dotKey, entry] of activeDotNotifications) {
-      if (clearedDotKeys.has(dotKey)) continue;
       if (hasConvKey && normalizeNotificationMatchId(entry.conversationId) !== selectorConv) continue;
-      if (hasTask && normalizeNotificationMatchId(entry.taskId) !== selectorTaskId) continue;
+      if (!matchesIdentity(entry)) continue;
       if (hasDotId && dotKey !== selectorDotId && normalizeNotificationMatchId(entry.dotId) !== selectorDotId) continue;
       activeDotNotifications.delete(dotKey);
-      dotCleared = true;
+      clearedDotKeys.add(dotKey);
       hidden += 1;
     }
   }
-  if (dotCleared) {
+  // An individual receipt can disappear while its conversation still owns
+  // other unread dots. Only a conversation-wide hide clears them together.
+  if (hasTask || hasDotId || hasIdentity) {
+    for (const dotId of clearedDotKeys) {
+      syncDotBadgeAndBroadcast("cleared", { dotId, conversationId: selectorConv || null });
+    }
+  } else if (clearedDotKeys.size > 0) {
     syncDotBadgeAndBroadcast("cleared", { conversationId: selectorConv || null });
   }
   return hidden;
@@ -1182,13 +1188,17 @@ function showDesktopNotification(payload, owner) {
     if (duplicateInOs || duplicateInActive) return false;
   }
 
+  const dotReceipt = dotKey && {
+    conversationId: threadId || null,
+    taskId: payload.taskId ?? null,
+    requestId: payload.requestId,
+    turnId: payload.turnId,
+    messageId: payload.messageId,
+    dotId: normalizedDotId,
+  };
   if (!Notification.isSupported()) {
     if (payload.kind === "dot" && dotKey) {
-      activeDotNotifications.set(dotKey, {
-        conversationId: threadId || null,
-        taskId: payload.taskId ?? null,
-        dotId: normalizedDotId,
-      });
+      activeDotNotifications.set(dotKey, dotReceipt);
       syncDotBadgeAndBroadcast("delivered", {
         dotId: dotKey,
         conversationId: threadId || null,
@@ -1262,11 +1272,7 @@ function showDesktopNotification(payload, owner) {
         .catch(error => appendDesktopLog(`[notifications] sound failed: ${error.message}`));
     }
     if (payload.kind === "dot" && dotKey) {
-      activeDotNotifications.set(dotKey, {
-        conversationId: threadId || null,
-        taskId: payload.taskId ?? null,
-        dotId: normalizedDotId,
-      });
+      activeDotNotifications.set(dotKey, dotReceipt);
       syncDotBadgeAndBroadcast("delivered", { dotId: dotKey, conversationId: threadId || null, title, body });
     }
     return true;

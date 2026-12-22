@@ -1726,6 +1726,23 @@ describe("useDesktopEvents open actions", () => {
       act(() => emitDot?.({ status: "cleared", dotId: "dot-1", conversationId: "conv-target" }));
       expect(hasDotUnreadForConversation("conv-target")).toBe(false);
 
+      // preload forwards the main process event unchanged. A scoped clear
+      // must keep another active dot, even on the same conversation.
+      for (const [dotId, conversationId, unreadDotCount] of [
+        ["dot-a", "conv-target", 1], ["dot-b", "conv-target", 2], ["dot-c", "conv-other", 3],
+      ] as const) {
+        act(() => emitDot?.({ type: "delivered", dotId, conversationId, unreadDotCount }));
+      }
+      expect(hasDotUnreadForConversation("conv-target")).toBe(true);
+      expect(hasDotUnreadForConversation("conv-other")).toBe(true);
+      act(() => emitDot?.({ type: "cleared", dotId: "dot-a", conversationId: "conv-target", unreadDotCount: 2 }));
+      expect(hasDotUnreadForConversation("conv-target")).toBe(true);
+      act(() => emitDot?.({ type: "cleared", dotId: "dot-b", conversationId: null, unreadDotCount: 1 }));
+      expect(hasDotUnreadForConversation("conv-target")).toBe(false);
+      expect(hasDotUnreadForConversation("conv-other")).toBe(true);
+      act(() => emitDot?.({ type: "cleared", conversationId: null, unreadDotCount: 0 }));
+      expect(hasDotUnreadForConversation("conv-other")).toBe(false);
+
       // Re-deliver dot, then verify notification deep-link dismisses modals, switches chat, clears dot, and focuses card
       act(() => emitDot?.({ status: "delivered", dotId: "dot-2", conversationId: "conv-target" }));
       expect(hasDotUnreadForConversation("conv-target")).toBe(true);

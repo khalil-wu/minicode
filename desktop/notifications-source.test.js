@@ -52,6 +52,20 @@ const request = (kind = "permission", conversationId = "conversation-A", request
   kind, title: "Actual request", body: "Original evidence", target: { kind: "conversation", conversationId }, requestId, turnId,
 });
 
+test("clearing all unread dots closes their banners without hiding unrelated notifications", () => {
+  const fixture = service({ focused: false });
+  try {
+    const { api, owner } = fixture;
+    assert.equal(api.showDesktopNotification({ kind: "completion", title: "Background job" }, owner), true);
+    assert.equal(api.showDesktopNotification({ kind: "dot", dotId: "one", conversationId: "first" }, owner), true);
+    assert.equal(api.showDesktopNotification({ kind: "dot", dotId: "two", conversationId: "second" }, owner), true);
+    assert.equal(api.hideDesktopNotifications({ clearAllDots: true }, owner), 2);
+    assert.equal(api.hideDesktopNotifications({ clearAllDots: true }, owner), 0);
+    assert.equal(api.hideDesktopNotifications({ conversationId: "first" }, owner), 0);
+    assert.equal(api.hideDesktopNotifications({}, owner), 1);
+  } finally { fixture.close(); }
+});
+
 test("real completion identity deduplicates another renderer without consuming the next turn", () => {
   const fixture = service({ focused: false });
   try {
@@ -481,6 +495,25 @@ test("W10DW7-05 & W10DW7-06: dot notifications stop flashFrame on clear/focus, p
   assert.equal(context.api.hideDesktopNotifications({ conversationId: null }, owner), 0, "null conversationId alone must not clear conversationless dot");
   assert.equal(context.api.hideDesktopNotifications({ taskId: "bg-task-42" }, owner), 1, "taskId selector must clear conversationless dot");
   assert.equal(flashCalls.at(-1), false);
+
+  for (supported of [true, false]) {
+    const conversationId = "multi-dot";
+    for (const id of ["one", "two", "three"]) {
+      assert.equal(context.api.showDesktopNotification({
+        kind: "dot", dotId: id, conversationId, taskId: "task-" + id, turnId: "turn-" + id,
+      }, owner), true);
+    }
+    assert.equal(context.api.hideDesktopNotifications({ conversationId, requestId: "unrelated" }, owner), 0);
+    assert.equal(context.api.hideDesktopNotifications({ conversationId, turnId: "turn-one" }, owner), 1);
+    assert.equal(dotEvents.at(-1).dotId, "one");
+    assert.equal(dotEvents.at(-1).unreadDotCount, 2);
+    assert.equal(context.api.hideDesktopNotifications({ taskId: "task-two" }, owner), 1);
+    assert.equal(dotEvents.at(-1).dotId, "two");
+    assert.equal(dotEvents.at(-1).unreadDotCount, 1);
+    assert.equal(context.api.hideDesktopNotifications({ conversationId }, owner), 1);
+    assert.equal(dotEvents.at(-1).conversationId, conversationId);
+    assert.equal(dotEvents.at(-1).unreadDotCount, 0);
+  }
 
   // 4) W10DW7-06: Startup bidirectional merge sync between preferences.mutedThreadIds and petManager.mutedConversationIds
   preferences.setPreferences({ mutedThreadIds: ["from-prefs-1"] });
