@@ -5,11 +5,66 @@ import asyncio
 import pytest
 
 from backend.agent.message import AgentEvent
+from backend.agent.conversation_query_guard import conversation_query_guards
 from backend.app_server.service import AppServerService
 from backend.app_server.turn_bridge import ActiveTurn, run_thread_turn
 from backend.config import AppConfig, LLMSettings
 from backend.conversations.repository import ConversationRepository
 from backend.tools.registry import ToolRegistry
+
+
+@pytest.mark.asyncio
+async def test_completion_allows_immediate_compaction_and_next_turn_while_delivery_is_pending(tmp_path, monkeypatch):
+    from backend.tests.test_app_server_prompt_and_shell_lifecycle import _isolate_settings_env
+    from backend.tests.test_app_server_wave43_parity import _make_service, _ScriptedLLM, _Step
+
+    _isolate_settings_env(monkeypatch, tmp_path)
+    service, session = _make_service(tmp_path, _ScriptedLLM([
+        _Step(content="First answer"), _Step(content="Compressed answer"), _Step(content="Next answer"),
+    ]))
+    delivered = asyncio.Queue()
+    resume_delivery = asyncio.Event()
+    notify = session.notify
+
+    async def pause_terminal(method, params):
+        await notify(method, params)
+        if method == "turn/completed":
+            await delivered.put(params["turn"])
+            await resume_delivery.wait()
+
+    monkeypatch.setattr(session, "notify", pause_terminal)
+    compact = None
+    try:
+        tid = (await service.handle_thread_start({"cwd": str(tmp_path)}, session))["thread"]["id"]
+        request = {"threadId": tid, "input": [{"type": "text", "text": "First question"}]}
+        first = (await service.handle_turn_start(request, session))["turn"]
+        owner = service._active_turns[tid, first["id"]]
+        async with asyncio.timeout(15):
+            assert (await delivered.get())["id"] == first["id"]
+            assert not owner.completed_event.is_set()
+            assert not service._active_turn_ids_for(tid)
+            assert conversation_query_guards().active_claim(tid) is None
+            compact = asyncio.create_task(service.handle_thread_compact_start({"threadId": tid}, session))
+            summary = await delivered.get()
+            assert summary["status"] == "completed"
+            assert conversation_query_guards().active_claim(tid) is None
+            next_turn = (await service.handle_turn_start({**request, "input": "Follow-up"}, session))["turn"]
+            assert next_turn["id"] != first["id"]
+            assert (await delivered.get())["id"] == next_turn["id"]
+            assert not service._active_turn_ids_for(tid)
+            assert [
+                params["status"]["type"] if method == "thread/status/changed" else method
+                for method, params in session.notifications
+                if method in {"thread/status/changed", "turn/started", "turn/completed"}
+            ] == ["active", "turn/started", "idle", "turn/completed"] * 3
+            resume_delivery.set()
+            assert (await compact)["turnId"] == summary["id"]
+            await owner.completed_event.wait()
+    finally:
+        resume_delivery.set()
+        if compact is not None:
+            await asyncio.gather(compact, return_exceptions=True)
+        await service.shutdown()
 
 
 @pytest.mark.asyncio
