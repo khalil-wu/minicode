@@ -887,6 +887,7 @@ def _build_thread_settings_snapshot(
     *,
     config: Any | None = None,
     default_workspace: Path | None = None,
+    environment_manager: Any | None = None,
 ) -> dict[str, Any]:
     selection = dict(getattr(record, "model_selection", None) or {})
     snapshot = getattr(record, "context_snapshot", None)
@@ -942,9 +943,27 @@ def _build_thread_settings_snapshot(
     if personality is None:
         personality = stored_settings.get("personality")
 
+    environments = {}
+    if environment_manager is not None:
+        from backend.agent.environment_selection import default_thread_environment_requests
+        from backend.app_server.turn_bridge import parse_turn_environment_requests
+        from backend.workspace.executor_paths import ExecutorPath
+
+        uri = Path(cwd).expanduser().resolve().as_uri()
+        entries = stored_settings.get("environments")
+        roots = tuple(Path(p).expanduser().resolve().as_uri() for p in stored_settings.get("runtime_workspace_roots", ()))
+        selections = (parse_turn_environment_requests(entries, default_cwd_uri=uri) if isinstance(entries, list)
+            else default_thread_environment_requests(environment_manager, uri, roots or (uri,)))
+        # The desktop protocol exposes configured executor paths as native strings.
+        environments["environments"] = [{
+            "environmentId": item.environment_id,
+            "cwd": ExecutorPath.parse(item.cwd).native,
+            "runtimeWorkspaceRoots": [ExecutorPath.parse(p).native for p in item.workspace_roots],
+        } for item in selections]
     return {
         "disabledPluginIds": _extract_disabled_plugin_ids(record),
         "cwd": cwd,
+        **environments,
         "approvalPolicy": approval_policy,
         "approvalsReviewer": str(stored_settings.get("approvals_reviewer") or "user"),
         "sandboxPolicy": sandbox_policy,
@@ -9899,7 +9918,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             )
             validate_and_normalize_environments(params.get("environments"))
             validate_and_normalize_runtime_workspace_roots(params.get("runtimeWorkspaceRoots"))
-            validated_turn_settings = validate_turn_settings_fields(params)
+            validate_turn_settings_fields(params)
             if isinstance(params.get("collaborationMode"), Mapping):
                 normalize_collaboration_mode(params["collaborationMode"])
             resolve_thread_policy(params, existing_record=record)
@@ -9958,8 +9977,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 )
                 if enqueued is not None:
                     existing_active.steer_queue.append(prompt_text)
-                    if validated_turn_settings:
-                        existing_active.pending_settings_updates.append(dict(validated_turn_settings))
+                    # session/turn_input.rs:224-232 changes future settings
+                    # only after the active turn accepted the steer.
+                    await self._apply_turn_start_settings(params, session, steered=True)
                     return _turn_start_response(existing_active.turn_id)
             active_kind = str(getattr(existing_active, "task_kind", "") or "").strip().lower()
             if active_kind == "compact":
@@ -9997,13 +10017,18 @@ class AppServerService(AppServerExtendedHandlersMixin):
         conflict = _THREAD_COORDINATOR.try_register_turn(store_id, tid, active)
         if conflict is not None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread cannot accept turn ({conflict}): {tid}")
-        refreshed = await to_thread_cancel_safe(self.repository.get_conversation_summary, tid)
-        if refreshed is None or getattr(refreshed, "archived", False):
+        try:
+            refreshed = await to_thread_cancel_safe(self.repository.get_conversation_summary, tid)
+            if refreshed is None or getattr(refreshed, "archived", False):
+                raise JsonRpcError(
+                    INVALID_PARAMS,
+                    f"Thread is archived: {tid}" if refreshed is not None else f"Thread not found: {tid}",
+                )
+            if review_request is None:
+                await self._apply_turn_start_settings(params, session)
+        except BaseException:
             _THREAD_COORDINATOR.unregister_turn(store_id, tid, turn_id)
-            raise JsonRpcError(
-                INVALID_PARAMS,
-                f"Thread is archived: {tid}" if refreshed is not None else f"Thread not found: {tid}",
-            )
+            raise
         key = (tid, turn_id)
         self._active_turns[key] = active
         if review_request is not None:
@@ -10699,6 +10724,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
         conflict = _THREAD_COORDINATOR.try_register_turn(store_id, tid, active)
         if conflict is not None:
             return {"status": "notSubmitted", "reason": str(conflict)}
+
+        try:
+            await self._apply_turn_start_settings(merged_params, session)
+        except BaseException:
+            _THREAD_COORDINATOR.unregister_turn(store_id, tid, turn_id)
+            raise
 
         key = (tid, turn_id)
         self._active_turns[key] = active
@@ -12440,6 +12471,25 @@ class AppServerService(AppServerExtendedHandlersMixin):
         params: dict[str, Any],
         session: JsonRpcSession,
     ) -> dict[str, Any]:
+        return await self._apply_thread_settings(params, session, source="update")
+
+    async def _apply_turn_start_settings(self, params: dict[str, Any], session: JsonRpcSession | None,
+                                         *, steered: bool = False) -> None:
+        # Codex 37103d7f turn_processor.rs:666-686,873-884 and
+        # session/turn_input.rs:143-205. Exclude start-only options such
+        # as serviceTierForTurn, input, outputSchema and response metadata.
+        changes = {k: params[k] for k in (
+            "disabledPluginIds", "cwd", "runtimeWorkspaceRoots", "environments", "approvalPolicy",
+            "approvalsReviewer", "sandboxPolicy", "permissions", "model", "serviceTier", "effort",
+            "summary", "collaborationMode", "personality", "modelProvider", "provider", "reasoningEffort",
+        ) if k in params and (params[k] is not None or k == "serviceTier")}
+        if changes:
+            await self._apply_thread_settings({"threadId": params["threadId"], **changes}, session,
+                                              source="steer" if steered else "start")
+
+    async def _apply_thread_settings(
+        self, params: dict[str, Any], session: JsonRpcSession | None, *, source: str,
+    ) -> dict[str, Any]:
         tid = str(params.get("threadId") or "").strip()
         if not tid:
             raise JsonRpcError(INVALID_PARAMS, "threadId is required")
@@ -12527,6 +12577,15 @@ class AppServerService(AppServerExtendedHandlersMixin):
             existing_settings["active_permission_profile"] = copy.deepcopy(permissions_override)
         if environments_override is not None:
             existing_settings["environments"] = copy.deepcopy(environments_override)
+        elif source != "update" and params.get("cwd"):
+            # A cwd override selects the default environments unless the
+            # request supplied its own selections, including an empty list.
+            existing_settings.pop("environments", None)
+            previous = record.execution_cwd or record.workspace_root or self.default_workspace
+            if runtime_ws_roots_override is None and isinstance(existing_settings.get("runtime_workspace_roots"), list):
+                runtime_ws_roots_override = list(dict.fromkeys(
+                    params["cwd"] if root == str(previous) else root
+                    for root in existing_settings["runtime_workspace_roots"]))
         if runtime_ws_roots_override is not None:
             existing_settings["runtime_workspace_roots"] = list(runtime_ws_roots_override)
 
@@ -12601,16 +12660,22 @@ class AppServerService(AppServerExtendedHandlersMixin):
             cfg=cfg,
             effective_cwd=effective_cwd,
         )
-        thread_settings = _build_thread_settings_snapshot(
-            saved,
-            config=cfg,
-            default_workspace=self.default_workspace,
-        )
-        await self._broadcast_notification(
-            "thread/settings/updated",
-            {"threadId": tid, "threadSettings": thread_settings},
-            trigger_session=session,
-        )
+        # bespoke_event_handling.rs:1301-1320 delivers only an effective
+        # settings change to the thread's listeners. Both desktop binaries
+        # acknowledge explicit updates and accepted steers before notifying.
+        options = dict(config=cfg, default_workspace=self.default_workspace, environment_manager=self.environment_manager())
+        thread_settings = _build_thread_settings_snapshot(saved, **options)
+        if _build_thread_settings_snapshot(record, **options) == thread_settings:
+            return {}
+
+        async def emit() -> None:
+            await self._notify_thread_subscribers(tid, "thread/settings/updated",
+                {"threadId": tid, "threadSettings": thread_settings}, trigger_session=session)
+
+        if source != "start" and hasattr(session, "after_response"):
+            session.after_response(emit)
+        else:
+            await emit()
         return {}
 
     async def _publish_thread_configured_environments(

@@ -223,6 +223,130 @@ def test_turn_approval_policy_alone_is_retained_without_changing_sandbox(tmp_pat
     assert permissions[1][0] != permissions[1][1]
 
 
+def test_turn_start_publishes_changed_settings_before_ack_and_preserves_input(tmp_path, monkeypatch):
+    from backend.agent.codex_prompts import _COLLABORATION_MODES
+    from backend.tests.test_app_server_prompt_and_shell_lifecycle import _isolate_settings_env
+    from backend.tests.test_app_server_wave43_parity import _ScriptedLLM, _Step
+
+    _isolate_settings_env(monkeypatch, tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    model = _ScriptedLLM([_Step(content=f"answer {i}") for i in range(7)])
+    mode = {"mode": "plan", "settings": {"model": "gpt-5.4", "reasoning_effort": "medium",
+                                        "developer_instructions": None}}
+
+    async def run():
+        repo = ConversationRepository(tmp_path / "store")
+        service = AppServerService(repository=repo, default_workspace=workspace, llm_factory=lambda _: model)
+        rpc, other = _RpcHarness(service), _RpcHarness(service)
+        try:
+            await rpc.init()
+            await other.init()
+            started = await rpc.rpc(2, "thread/start", {"cwd": str(workspace), "model": "gpt-5.4",
+                "approvalPolicy": "on-request", "sandbox": "read-only"})
+            tid = started["thread"]["id"]
+            observed = []
+            for i, (overrides, changed) in enumerate([
+                ({}, False), ({"approvalPolicy": "on-request"}, False),
+                ({"collaborationMode": mode}, True), ({"collaborationMode": mode}, False),
+                ({"approvalPolicy": "never", "effort": "high"}, True),
+                ({"serviceTierForTurn": "default"}, False), ({}, False),
+            ], 3):
+                mark = len(rpc.transport.all_messages)
+                await rpc.rpc(i, "turn/start", {"threadId": tid, "input": [{"type": "text", "text": f"turn {i}"}],
+                                                **overrides})
+                terminal = await rpc.wait_for_notification("turn/completed", after_index=mark)
+                assert terminal["params"]["turn"]["status"] == "completed"
+                events = rpc.transport.all_messages[mark:]
+                notices = [e for e in events if e.get("method") == "thread/settings/updated"]
+                assert len(notices) == int(changed)
+                if changed:
+                    reply = next(e for e in events if e.get("id") == i)
+                    begun = next(e for e in events if e.get("method") == "turn/started")
+                    assert events.index(notices[0]) < events.index(reply) < events.index(begun)
+                    assert notices[0]["params"]["threadId"] == tid
+                    observed.append(notices[0]["params"]["threadSettings"])
+            assert not any(e.get("method") == "thread/settings/updated" for e in other.transport.all_messages)
+            for settings, effort, approval in zip(observed, ["medium", "high"], ["on-request", "never"], strict=True):
+                assert settings["approvalPolicy"] == approval
+                assert settings["sandboxPolicy"] == started["sandbox"]
+                assert settings["effort"] == effort
+                assert settings["collaborationMode"] == {"mode": "plan", "settings": {
+                    "model": "gpt-5.4", "reasoning_effort": effort, "developer_instructions": _COLLABORATION_MODES["plan"]}}
+                assert settings["environments"] == [{"environmentId": "local", "cwd": str(workspace),
+                                                     "runtimeWorkspaceRoots": [str(workspace)]}]
+            assert len(model.calls) == 7
+            expected = [f"turn {i}" for i in range(3, 10)]
+            assert [m.content.splitlines()[-1] for m in model.calls[-1] if m.is_user_input] == expected
+            transcript = repo.get_conversation(tid).transcript
+            assert [m["content"] for m in transcript if m["role"] == "user"] == expected
+        finally:
+            await other.close()
+            await rpc.close()
+            await service.shutdown()
+
+    asyncio.run(run())
+
+
+def test_turn_start_steer_applies_future_settings_without_reconfiguring_the_active_step(tmp_path, monkeypatch):
+    from backend.tests.test_app_server_prompt_and_shell_lifecycle import _isolate_settings_env
+    from backend.tests.test_app_server_wave43_parity import _ScriptedLLM
+
+    _isolate_settings_env(monkeypatch, tmp_path)
+
+    async def run():
+        received, release = asyncio.Event(), asyncio.Event()
+        issued = []
+
+        class Paused(_ScriptedLLM):
+            async def stream_chat(self, messages, **kwargs):
+                # The first request is cancelled when the steer arrives.
+                issued.append(list(messages))
+                received.set()
+                await release.wait()
+                async for event in super().stream_chat(messages, **kwargs):
+                    yield event
+
+        model = Paused([])
+        repo = ConversationRepository(tmp_path / "store")
+        service = AppServerService(repository=repo, default_workspace=tmp_path, llm_factory=lambda _: model)
+        rpc = _RpcHarness(service)
+        try:
+            await rpc.init()
+            thread = await rpc.rpc(2, "thread/start", {"cwd": str(tmp_path), "model": model.model,
+                "approvalPolicy": "on-request", "sandbox": "read-only"})
+            tid = thread["thread"]["id"]
+            turn = await rpc.rpc(3, "turn/start", {"threadId": tid, "input": "start"})
+            await asyncio.wait_for(received.wait(), 5)
+            active = service._active_turns[tid, turn["turn"]["id"]]
+            initial = active.run_context.model_execution
+            mark = len(rpc.transport.all_messages)
+            mode = {"mode": "plan", "settings": {"model": model.model, "reasoning_effort": "high",
+                                                "developer_instructions": "STEER_PLAN"}}
+            steered = await rpc.rpc(4, "turn/start", {"threadId": tid, "input": "steer", "approvalPolicy": "never",
+                                                       "collaborationMode": mode})
+            assert steered == turn
+            notice = await rpc.wait_for_notification("thread/settings/updated", after_index=mark)
+            events = rpc.transport.all_messages[mark:]
+            assert events.index(next(e for e in events if e.get("id") == 4)) < events.index(notice)
+            assert notice["params"]["threadSettings"]["collaborationMode"] == mode
+            assert active.run_context.model_execution is initial and not active.pending_settings_updates
+            release.set()
+            await rpc.wait_for_notification("turn/completed", after_index=mark)
+            mark = len(rpc.transport.all_messages)
+            await rpc.rpc(5, "turn/start", {"threadId": tid, "input": "next"})
+            await rpc.wait_for_notification("turn/completed", after_index=mark)
+            assert [any("STEER_PLAN" in m.content for m in call) for call in issued] == [False, False, True]
+            assert [m.content.splitlines()[-1] for m in issued[1] if m.is_user_input] == ["start", "steer"]
+            assert repo.get_conversation(tid).model_selection["reasoning_effort"] == "high"
+        finally:
+            release.set()
+            await rpc.close()
+            await service.shutdown()
+
+    asyncio.run(run())
+
+
 def test_thread_settings_updated_notification_shape_and_broadcast(tmp_path: Path) -> None:
     store_dir = tmp_path / "store"
     ws_a = tmp_path / "ws_a"
@@ -276,6 +400,12 @@ def test_thread_settings_updated_notification_shape_and_broadcast(tmp_path: Path
         assert collab["mode"] in {"default", "plan"}
         assert collab["settings"]["model"] == "gpt-5.4"
         assert collab["settings"]["reasoning_effort"] == "high"
+
+        mark = len(h_owner.transport.all_messages)
+        await h_owner.rpc(4, "thread/settings/update", {"threadId": tid, "effort": "low"})
+        notice = await h_owner.wait_for_notification("thread/settings/updated", after_index=mark)
+        events = h_owner.transport.all_messages[mark:]
+        assert events.index(next(e for e in events if e.get("id") == 4)) < events.index(notice)
 
         await h_owner.close()
         await h_ext.close()
