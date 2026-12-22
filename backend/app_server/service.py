@@ -83,6 +83,7 @@ from backend.skills.loader import SkillDiscoveryCache, SkillLoader
 from backend.skills.manager import SkillManager
 from backend.skills.runtime_roots import RuntimeSkillRoots
 from backend.workspace.executor_fs_native import remove_file
+from .fs_watch import FsWatchManager
 from .outgoing import OutgoingMessageQueue
 from .request_serialization import RequestSerializationQueues
 from .remote_control import normalize_params as normalize_remote_control_params
@@ -3561,7 +3562,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._session_end_fired: set[str] = set()
         self._extra_skill_roots: list[str] = []
         self._owns_skill_roots = False
-        self._fs_watches: dict[tuple[int, str], tuple[Any, Path, Path | None, bool]] = {}
+        self._fs_watches = FsWatchManager()
         self._fuzzy_sessions: dict[tuple[int, str], dict[str, Any]] = {}
         self._exec_processes: dict[tuple[int, str], dict[str, Any]] = {}
         self._spawned_processes: dict[str, dict[str, Any]] = {}
@@ -4840,13 +4841,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if entry is not None:
                 self._terminate_exec_entry(entry)
                 self._close_exec_entry_fds(entry)
-        for watch_key in [k for k in self._fs_watches if k[0] == session_key]:
-            watch_entry = self._fs_watches.pop(watch_key, None)
-            if watch_entry is not None:
-                try:
-                    watch_entry[0].stop()
-                except Exception:
-                    logger.debug("Ignoring error stopping fs watcher on unbind %s", watch_key, exc_info=True)
+        self._fs_watches.close(session)
         for fuzzy_key in [k for k in self._fuzzy_sessions if k[0] == session_key]:
             fuzzy_entry = self._fuzzy_sessions.pop(fuzzy_key, None)
             if isinstance(fuzzy_entry, dict):
@@ -5228,12 +5223,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             self._environment_manager = None
         if self._owns_skill_roots and self.runtime_skill_roots is not None:
             await self.runtime_skill_roots.aclose()
-        for watch_entry in list(self._fs_watches.values()):
-            try:
-                watch_entry[0].stop()
-            except Exception:
-                logger.debug("Ignoring error stopping fs watcher during shutdown", exc_info=True)
-        self._fs_watches.clear()
+        self._fs_watches.close()
         for fuzzy_entry in list(self._fuzzy_sessions.values()):
             if isinstance(fuzzy_entry, dict):
                 for evt_key in ("cancel", "query_cancel"):
@@ -11911,92 +11901,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
         return {}
 
     async def handle_fs_watch(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
-        from backend.workspace.file_watcher import WorkspaceFileWatcher
-
-        target = _resolve_fs_path(params.get("path"), self.default_workspace)
-        raw_watch_id = params.get("watchId")
-        if raw_watch_id is not None and not isinstance(raw_watch_id, str):
-            raise JsonRpcError(INVALID_PARAMS, "watchId must be a string")
-        watch_id = (raw_watch_id or "").strip() or f"watch_{uuid.uuid4().hex[:12]}"
-        watch_key = (id(session), watch_id)
-
-        previous = self._fs_watches.pop(watch_key, None)
-        if previous is not None:
-            try:
-                previous[0].stop()
-            except Exception:
-                logger.debug("Ignoring error stopping replaced fs watcher %s", watch_id, exc_info=True)
-
-        target_resolved = target.expanduser().resolve(strict=False)
-        if target_resolved.exists():
-            if target_resolved.is_dir():
-                watch_root = target_resolved
-                exact_target: Path | None = None
-                recursive = True
-                ancestor_fallback = False
-            else:
-                watch_root = target_resolved.parent
-                exact_target = target_resolved
-                recursive = False
-                ancestor_fallback = False
-        else:
-            # Codex file-watcher parity: watch the nearest existing ancestor when target
-            # does not exist yet (e.g. pending config/plan file creation).
-            ancestor = target_resolved.parent
-            while not ancestor.exists() and ancestor != ancestor.parent:
-                ancestor = ancestor.parent
-            if not ancestor.exists() or not ancestor.is_dir():
-                raise _map_fs_os_error(FileNotFoundError(errno.ENOENT, "No such file or directory", str(target)))
-            watch_root = ancestor
-            exact_target = target_resolved
-            recursive = ancestor != target_resolved.parent
-            ancestor_fallback = True
-
-        async def _on_change(changed_path: Path, _event_type: str) -> None:
-            if watch_key not in self._fs_watches:
-                return
-            changed_resolved = changed_path.expanduser().resolve(strict=False)
-            if exact_target is not None:
-                matches_exact = (
-                    changed_resolved == exact_target
-                    or changed_resolved.is_relative_to(exact_target)
-                    or (ancestor_fallback and exact_target.is_relative_to(changed_resolved))
-                )
-                if not matches_exact:
-                    return
-            try:
-                await session.notify(
-                    "fs/changed",
-                    {
-                        "watchId": watch_id,
-                        "changedPaths": [str(changed_path)],
-                    },
-                )
-            except Exception:
-                logger.debug("Failed to deliver fs/changed notification for %s", watch_id, exc_info=True)
-
-        watcher = WorkspaceFileWatcher(
-            workspace_root=watch_root,
-            on_change=_on_change,
-            stability_threshold=0.2,
-            recursive=recursive,
-            use_default_ignores=False,
-            invalidate_workspace_caches=False,
-        )
-        watcher.start()
-        self._fs_watches[watch_key] = (watcher, watch_root, exact_target, ancestor_fallback)
-        return {"watchId": watch_id, "path": str(target)}
+        try:
+            return self._fs_watches.watch(params, session)
+        except OSError as exc:
+            raise _map_fs_os_error(exc) from exc
 
     async def handle_fs_unwatch(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
-        watch_id = str(params.get("watchId") or "").strip()
-        if not watch_id:
-            raise JsonRpcError(INVALID_PARAMS, "watchId is required")
-        entry = self._fs_watches.pop((id(session), watch_id), None)
-        if entry is not None:
-            try:
-                entry[0].stop()
-            except Exception:
-                logger.debug("Ignoring error stopping fs watcher %s", watch_id, exc_info=True)
+        await self._fs_watches.unwatch(params, session)
         return {}
 
     def _resolve_fuzzy_roots(self, raw_roots: Any) -> list[Path]:
