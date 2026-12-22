@@ -5,12 +5,14 @@ import { desktop, isDesktop, MACOS_SYSTEM_NOTIFICATION_SOUNDS, type Notification
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { decodeNotificationSound, previewNotificationAudio } from "./notificationSoundImport";
 import { pushToast } from "./ToastContainer";
-import { DOT_NOTIFICATION_SETTING_ID, TURN_COMPLETION_NOTIFICATION_SETTING_ID } from "./settingsSearch";
+import { NOTIFICATION_SETTING_IDS, NOTIFICATION_SOUND_SETTING, translateSettingsOptionTitle } from "./settingsSearch";
 
 type NotificationPermissionState = "enabled" | "disabled" | "not-determined" | null;
 
 export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
-  const { t, locale } = useI18n();
+  const language = useI18n();
+  const { t, locale } = language;
+  const soundLabel = translateSettingsOptionTitle(NOTIFICATION_SOUND_SETTING, language);
   const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
   const desktopRuntime = isDesktop();
   const api = desktop();
@@ -242,7 +244,7 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
       <section className="settings-group">
         <h3 className="settings-group-title">{t("桌面通知")}</h3>
         <div className="settings-card">
-          <div id={TURN_COMPLETION_NOTIFICATION_SETTING_ID} data-settings-search-entry={TURN_COMPLETION_NOTIFICATION_SETTING_ID}
+          <div id={NOTIFICATION_SETTING_IDS.turnMode} data-settings-search-entry={NOTIFICATION_SETTING_IDS.turnMode}
             tabIndex={-1} className="settings-row settings-row-compact">
             <div className="settings-row-copy">
               <div className="settings-row-title">{t("轮次完成通知")}</div>
@@ -269,67 +271,48 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
             </div>
           </div>
           {([
-            ["permissionNotifications", t("启用权限通知"), t("当对话中需要你批准时显示提醒")],
-            ["questionNotifications", t("启用问题通知"), t("当对话中有人提问时显示提醒")],
-          ] as const).map(([key, label, description]) => (
-            <div className="settings-row settings-row-compact" key={key}>
-              <div className="settings-row-copy">
-                <div className="settings-row-title">{label}</div>
-                <div className="settings-row-description">{description}</div>
+            ["permissionNotifications", NOTIFICATION_SETTING_IDS.permissions, t("启用权限通知"), t("当对话中需要你批准时显示提醒")],
+            ["questionNotifications", NOTIFICATION_SETTING_IDS.questions, t("启用问题通知"), t("当对话中有人提问时显示提醒")],
+            ["dotNotifications", NOTIFICATION_SETTING_IDS.dot, pick("启用 dot 通知", "Enable dot notifications"),
+              pick("当 dot 向你发送消息或需要你提供意见时显示提醒", "Show alerts when a dot messages you or needs your input")],
+          ] as const).map(([key, settingId, label, description]) => {
+            const checked = preferences[key] ?? true;
+            return (
+              <div className="settings-row settings-row-compact" key={key} id={settingId}
+                data-settings-search-entry={settingId} tabIndex={-1}>
+                <div className="settings-row-copy">
+                  <div className="settings-row-title">{label}</div>
+                  <div className="settings-row-description">{description}</div>
+                </div>
+                <div className="settings-row-control">
+                  <button
+                    type="button"
+                    className="settings-toggle"
+                    role="switch"
+                    aria-label={label}
+                    aria-checked={checked}
+                    data-active={checked}
+                    disabled={controlsDisabled}
+                    onClick={() => {
+                      if (controlsDisabled) return;
+                      void update({ [key]: !checked });
+                    }}
+                  >
+                    <span />
+                  </button>
+                </div>
               </div>
-              <div className="settings-row-control">
-                <button
-                  type="button"
-                  className="settings-toggle"
-                  role="switch"
-                  aria-label={label}
-                  aria-checked={preferences[key]}
-                  data-active={preferences[key]}
-                  disabled={controlsDisabled}
-                  onClick={() => {
-                    if (controlsDisabled) return;
-                    void update({ [key]: !preferences[key] });
-                  }}
-                >
-                  <span />
-                </button>
-              </div>
-            </div>
-          ))}
-          <div className="settings-row settings-row-compact" id={DOT_NOTIFICATION_SETTING_ID}
-            data-settings-search-entry={DOT_NOTIFICATION_SETTING_ID} tabIndex={-1}>
+            );
+          })}
+          <div className="settings-row settings-row-compact" id={NOTIFICATION_SOUND_SETTING.settingId}
+            data-settings-search-entry={NOTIFICATION_SOUND_SETTING.settingId} tabIndex={-1}>
             <div className="settings-row-copy">
-              <div className="settings-row-title">{pick("启用 dot 通知", "Enable dot notifications")}</div>
-              <div className="settings-row-description">
-                {pick("当 dot 向你发送消息或需要你提供意见时显示提醒", "Show alerts when a dot messages you or needs your input")}
-              </div>
-            </div>
-            <div className="settings-row-control">
-              <button
-                type="button"
-                className="settings-toggle"
-                role="switch"
-                aria-label={pick("启用 dot 通知", "Enable dot notifications")}
-                aria-checked={preferences.dotNotifications ?? true}
-                data-active={preferences.dotNotifications ?? true}
-                disabled={controlsDisabled}
-                onClick={() => {
-                  if (controlsDisabled) return;
-                  void update({ dotNotifications: !(preferences.dotNotifications ?? true) });
-                }}
-              >
-                <span />
-              </button>
-            </div>
-          </div>
-          <div className="settings-row settings-row-compact">
-            <div className="settings-row-copy">
-              <div className="settings-row-title">{t("通知提示音")}</div>
+              <div className="settings-row-title">{soundLabel}</div>
               <div className="settings-row-description">{t("任务完成、请求权限和提问时的提示音")}</div>
             </div>
             <div className="settings-row-control">
               <SelectMenu
-                ariaLabel={t("通知提示音")}
+                ariaLabel={soundLabel}
                 className="settings-select settings-select-regular"
                 align="end"
                 menuWidth={240}
