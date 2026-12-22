@@ -303,6 +303,7 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
       if (state.previewOwnerConversationId === id) {
         state.restorePreviewState(state.conversationId || undefined);
       }
+      markSideChatRead(id);
       removeSideChat(id);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -45,7 +45,7 @@ vi.mock("../composer/RichComposerEditor", async () => ({ RichComposerEditor: (aw
 
 import { flushComposerDrafts, loadComposerDrafts, resetComposerDraftStorageForTests } from "../stores/composer-drafts";
 import { SideChatPanel } from "./SideChatPanel";
-import { openNewSideChat, setSideChatModelSelection, useSideChatMetaStore } from "../chat/openSideChat";
+import { markSideChatUnread, openNewSideChat, setSideChatModelSelection, useSideChatMetaStore } from "../chat/openSideChat";
 
 const successfulCreate = {
   type: "command.result",
@@ -290,6 +290,21 @@ describe("SideChatPanel server lifecycle", () => {
 
     await act(async () => resolveCreate({ ...successfulCreate, data: { conversation_id: mocks.awaitResult.mock.calls[0][0].conversation_id } }));
     await waitFor(() => expect((screen.getByRole("button", { name: "发送" }) as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  it("clears an empty side-chat unread registration when its local thread is removed", () => {
+    useSideChatMetaStore.setState({ unreadIds: {} });
+    const view = render(<SideChatPanel />);
+    const id = useAppStore.getState().activeSideChatId!;
+    act(() => {
+      useAppStore.setState({ rightPanelOpen: false });
+      markSideChatUnread(id);
+    });
+    expect(useSideChatMetaStore.getState().unreadIds[id]).toBe(true);
+
+    view.unmount();
+    expect(useAppStore.getState().sideChats[id]).toBeUndefined();
+    expect(useSideChatMetaStore.getState().unreadIds[id]).toBeUndefined();
   });
 
   it("never sends or deletes a conversation when creation fails", async () => {
