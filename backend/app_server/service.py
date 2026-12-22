@@ -119,6 +119,7 @@ from .turn_bridge import (
     resolve_thread_policy,
     resolve_thread_sandbox_policy,
     run_thread_turn,
+    thread_collaboration_prompt,
     validate_and_normalize_additional_context,
     validate_and_normalize_environments,
     validate_and_normalize_output_schema,
@@ -327,6 +328,31 @@ def _defer_item_output(item: dict[str, Any], options: Mapping[str, bool]) -> boo
                 item["aggregatedOutput"] = None
             return True
     return False
+
+
+def _shell_timeout_error(stdout: str, stderr: str, combined: str, elapsed_ns: int) -> str:
+    # core/src/exec.rs returns SandboxErr::Timeout with the captured output.
+    # tasks/user_shell.rs then includes its Debug representation in the item.
+    def stream(text: str) -> str:
+        return "StreamOutput { text: " + json.dumps(text, ensure_ascii=False) + ", truncated_after_lines: None }"
+
+    for scale, unit in ((10**9, "s"), (10**6, "ms"), (10**3, "µs"), (1, "ns")):
+        if elapsed_ns >= scale or scale == 1:
+            elapsed = f"{elapsed_ns / scale:.9f}".rstrip("0").rstrip(".") + unit
+            break
+    return (
+        "execution error: Sandbox(Timeout { output: ExecToolCallOutput { exit_code: 124, "
+        f"stdout: {stream(stdout)}, stderr: {stream(stderr)}, aggregated_output: {stream(combined)}, "
+        f"duration: {elapsed}, timed_out: true" + " } })"
+    )
+
+
+def _turn_start_response(turn_id: str) -> dict[str, Any]:
+    # turn_processor.rs::start_or_steer_turn returns the same shape for both outcomes.
+    return {"turn": {
+        "id": turn_id, "rootTurnId": turn_id, "items": [], "itemsView": "notLoaded",
+        "status": "inProgress", "error": None, "startedAt": None, "completedAt": None, "durationMs": None,
+    }}
 
 
 def _parse_items_view(raw: Any) -> str:
@@ -1301,6 +1327,7 @@ def _extract_transcript_turns(
     *,
     active_turn_ids: tuple[str, ...] | set[str] = (),
     dynamic_tool_identities: Mapping[str, tuple[str | None, str]] | None = None,
+    item_indices: list[int] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[list[dict[str, Any]]]]:
     ordered_turns: list[dict[str, Any]] = []
     turn_messages: list[list[dict[str, Any]]] = []
@@ -1344,6 +1371,8 @@ def _extract_transcript_turns(
         completed_at_ms: int | None,
     ) -> None:
         turn["items"].append(item)
+        if item_indices is not None:
+            item_indices.append(index)
         entries.append({
             "turnId": turn["id"],
             "item": copy.deepcopy(item),
@@ -1420,11 +1449,9 @@ def _extract_transcript_turns(
             )
             continue
 
-        if role == "assistant":
-            message_item_offset = len(turn["items"])
-            message_entry_offset = len(entries)
-            block_item_ids: dict[int, str] = {}
-            projected_answer_texts: set[str] = set()
+        # An interrupted or failed standalone compaction has a terminal turn
+        # without an assistant message or a completed contextCompaction item.
+        if role == "assistant" or (role == "system" and msg.get("terminal_status")):
             terminal = str(msg.get("terminal_status") or "").strip().lower()
             if turn["id"] not in active_set:
                 if terminal in {"interrupted", "cancelled", "in_progress", "partial", "running"}:
@@ -1441,6 +1468,11 @@ def _extract_transcript_turns(
                     turn["status"] = "completed"
                     turn["error"] = None
 
+        if role == "assistant":
+            message_item_offset = len(turn["items"])
+            message_entry_offset = len(entries)
+            block_item_ids: dict[int, str] = {}
+            projected_answer_texts: set[str] = set()
             blocks = msg.get("blocks")
             tool_block_positions: dict[str, int] = {}
             for b_idx, block in enumerate(blocks if isinstance(blocks, list) else ()):
@@ -1543,9 +1575,13 @@ def _extract_transcript_turns(
                     or call.get("command_id")
                     or ""
                 ).strip() or None
-                is_dynamic_item = map_tool_name_to_v2_item_type(tool_name) == "dynamicToolCall"
+                projected_type = map_tool_name_to_v2_item_type(tool_name)
+                timed_item = (
+                    projected_type == "dynamicToolCall"
+                    or (projected_type == "commandExecution" and call.get("commandSource") == "userShell")
+                )
                 tool_duration_ms = None
-                if is_dynamic_item:
+                if timed_item:
                     # Source: ThreadItem's optional lifecycle envelope and the stored
                     # item's exact Ms columns. Unknown times stay unknown; zero is valid.
                     tool_started_ms = _nonnegative_int(
@@ -1672,7 +1708,7 @@ def _extract_transcript_turns(
                     dynamic_namespace=dyn_ns,
                     dynamic_tool_name=dyn_tool,
                 )
-                if is_dynamic_item:
+                if timed_item:
                     tool_item["startedAtMs"] = tool_started_ms
                     tool_item["completedAtMs"] = tool_completed_ms
                 _append_item(
@@ -1907,8 +1943,8 @@ def _extract_transcript_turns(
                         "id": cid,
                         "type": "contextCompaction",
                     },
-                    started_at_ms=msg_started_ms,
-                    completed_at_ms=msg_completed_ms or msg_started_ms,
+                    started_at_ms=_normalize_timestamp_ms(compaction_block.get("startedAt")) or msg_started_ms,
+                    completed_at_ms=_normalize_timestamp_ms(compaction_block.get("finishedAt")) or msg_completed_ms,
                 )
             if isinstance(blocks, list):
                 for b_idx, block in enumerate(blocks):
@@ -1981,6 +2017,24 @@ def _extract_transcript_turns(
             ordered_turns.append(turn)
             turn_messages.append([])
 
+    # Both thread/turns/list and timeline boundaries consume the same durable
+    # times. Older transcripts may only have the original message timestamp.
+    for turn, messages in zip(ordered_turns, turn_messages, strict=True):
+        first = messages[0] if messages else {}
+        last = messages[-1] if messages else {}
+        started = _normalize_timestamp_ms(first.get("startedAtMs") or first.get("timestamp"))
+        completed = duration = None
+        if turn["status"] != "inProgress":
+            completed = _normalize_timestamp_ms(last.get("completed_at") or last.get("completedAtMs") or last.get("timestamp"))
+            duration = _nonnegative_int(last.get("duration_ms"))
+            if completed is not None and duration is not None:
+                started = completed - duration
+            elif completed is not None and started is not None:
+                duration = max(0, completed - started)
+        turn.setdefault("rootTurnId", turn["id"])
+        turn["startedAt"] = started // 1000 if started is not None else None
+        turn["completedAt"] = completed // 1000 if completed is not None else None
+        turn["durationMs"] = duration
     return ordered_turns, entries, turn_messages
 
 
@@ -4803,7 +4857,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             "thread/delete": self.handle_thread_delete,
             "thread/unsubscribe": self.handle_thread_unsubscribe,
             "thread/loaded/list": self.handle_thread_loaded_list,
-            "thread/compact/start": self.handle_thread_compact_start,
+            "thread/compact/start": self._submit_thread_compact_start,
             "turn/start": self.handle_turn_start,
             "turn/steer": self.handle_turn_steer,
             "turn/interrupt": self.handle_turn_interrupt,
@@ -6637,7 +6691,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             return
         self._active_turns.pop(key)
         # Keep the runner owned during delivery without blocking the next turn.
-        if active.task is not None:
+        if active.task is not None and active.task not in self._spawned_tasks:
             self._spawned_tasks.add(active.task)
             active.task.add_done_callback(self._spawned_tasks.discard)
 
@@ -9327,8 +9381,122 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
         return {"data": page, "nextCursor": next_cursor}
 
-    async def handle_thread_compact_start(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+    async def _submit_thread_compact_start(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        """Codex thread_compact_start_inner acknowledges Op::Compact before the model responds."""
+        self._ensure_not_draining()
+        tid = _ensure_valid_relation_thread_id_format(str(params.get("threadId") or "").strip(), label="thread id")
+        # A valid wire UUID may still be unknown to the local store.
+        from backend.conversations.models import CONVERSATION_ID_PATTERN
+
+        record = (await to_thread_cancel_safe(self.repository.get_conversation_summary, tid)
+                  if CONVERSATION_ID_PATTERN.fullmatch(tid) else None)
+        if record is None or getattr(record, "archived", False):
+            raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
+        if _THREAD_COORDINATOR.closing_operation(self._store_id(), tid) is not None:
+            raise JsonRpcError(INVALID_REQUEST, f"Thread is closing: {tid}")
+        cwd = Path(params.get("cwd") or record.execution_cwd or record.workspace_root or self.default_workspace)
+        try:
+            resolve_model_override_params(params, cwd=cwd)
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+
+        async def _run() -> None:
+            active = ActiveTurn(
+                thread_id=tid, turn_id=f"compact_{uuid.uuid4().hex[:12]}", cancel_event=asyncio.Event(),
+                task_kind="compact", accepting_steer=False, cwd=cwd, task=asyncio.current_task(),
+            )
+            try:
+                # session/handlers.rs::compact replaces the previous task before
+                # capturing the next turn's context, including another CompactTask.
+                previous = self._all_active_turns_for(tid)
+                if previous:
+                    await self._interrupt_active_turns(previous, reason="replaced")
+                self._ensure_not_draining()
+                await self.handle_thread_compact_start(params, session, active_turn=active)
+            except JsonRpcError as exc:
+                # Execution errors already have a terminal notification. A race
+                # before admission still needs to reach the client after the ack.
+                if not active.completed_event.is_set():
+                    await self._notify_thread_subscribers(tid, "error", {
+                        "threadId": tid, "turnId": active.turn_id,
+                        "error": {"message": exc.message}, "willRetry": False,
+                    }, trigger_session=session)
+            finally:
+                active.completed_event.set()
+                self._release_registered_turn(active)
+
+        def _launch() -> None:
+            if self._draining:
+                return
+            task = asyncio.create_task(_run())
+            self._spawned_tasks.add(task)
+            task.add_done_callback(self._spawned_tasks.discard)
+
+        # No guard is acquired until the response has been written successfully.
+        session.after_response(_launch)
+        return {}
+
+    async def _capture_local_compaction_step(self, record, cwd: Path, permission, run, turn_id: str,
+            *, registry, artifact_store):
+        """Capture the receiving thread's step before starting a local summary."""
+        from backend.agent.environment_runtime import default_thread_environment_requests, refresh_run_environment_capabilities
+        from backend.agent.loop_bootstrap import execution_policy_load
+        from backend.agent.state import AgentState
+        from backend.app_server.turn_bridge import parse_turn_environment_requests, prepare_thread_skills
+
+        execution = run.model_execution
+        config = execution.config
+        stack = config.config_layer_stack
+        if stack is None:
+            stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=cwd)
+            config = replace(config, config_layer_stack=stack)
+        runtime = run.environment_thread_runtime
+        stored = (record.context_snapshot or {}).get("app_server_settings") or {}
+        uri = cwd.expanduser().resolve().as_uri()
+        manager = run.environment_manager = self.environment_manager()
+        if isinstance(stored.get("environments"), list):
+            run.environment_requests = parse_turn_environment_requests(stored["environments"], default_cwd_uri=uri)
+        elif stored.get("runtime_workspace_roots") and runtime.thread_environments is None:
+            roots = tuple(Path(p).expanduser().resolve().as_uri() for p in stored["runtime_workspace_roots"])
+            run.environment_requests = default_thread_environment_requests(manager, uri, roots)
+        run.context_builder.bind_context_window_model(execution, startup=True)
+        run.context_builder.configure_project_instructions(stack.project_instruction_config())
+        owner = runtime.exec_policy_owner
+        if (load_policy := execution_policy_load(owner, stack)) is not None:
+            owner = await load_policy
+            runtime.exec_policy_owner = owner
+        run.exec_policy_owner = owner
+        # session/mod.rs:4293-4375,4460-4469 captures the selected model,
+        # executor, host catalog and MCP sources for the receiving step.
+        run.disabled_plugin_ids = tuple(stored.get("disabled_plugin_ids") or ())
+        run.environment_host_mcp_manager = self.mcp_manager
+        run.mcp_app_runtime = runtime.mcp_app_runtime
+        run.environment_host_skill_manager = await prepare_thread_skills(
+            self, thread_runtime=runtime, thread_id=record.id, turn_id=turn_id, cwd=cwd,
+            config=config, env_manager=manager, turn_environment_requests=run.environment_requests,
+        )
+        prepared = await refresh_run_environment_capabilities(run, permission_context=permission,
+            config_stack=stack, feature_flags=config.feature_flags, registry=registry, artifact_store=artifact_store,
+            workspace_root=cwd, conversation_id=record.id, turn_id=turn_id,
+            mcp_optional_startup_grace_ms=config.mcp_optional_startup_grace_ms)
+        run.context_builder.bind_skill_manager(prepared.skill_manager, cwd, config_stack=stack)
+        state = AgentState(user_message="", conversation_id=record.id, workspace_root=cwd)
+        if isinstance(stored.get("collaboration_mode"), dict):
+            mode = normalize_collaboration_mode(stored["collaboration_mode"], selected_model=execution.model,
+                selected_effort=execution.thinking_level)
+            kind, instructions = mode["mode"], mode["settings"]["developer_instructions"]
+        else:
+            kind, instructions = ("plan" if record.agent_mode == "plan" else "default"), None
+        state.prompt_context.update(thread_collaboration_prompt(config, record.context_snapshot, kind, instructions))
+        return state
+
+    async def handle_thread_compact_start(
+        self, params: dict[str, Any], session: JsonRpcSession, *, active_turn: ActiveTurn | None = None,
+    ) -> dict[str, Any]:
+        """Execute manual compaction. In-process callers await the committed summary."""
         from backend.agent.context import CompactionNoopError
+        from backend.app_server.turn_bridge import ThreadModelResources
+        from backend.conversations.public_projection import build_structured_turn_error
 
         tid = str(params.get("threadId") or "").strip()
         if not tid:
@@ -9339,12 +9507,60 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raise JsonRpcError(INVALID_PARAMS, f"Thread is closing ({closing}): {tid}")
         if self._active_turn_ids_for(tid):
             raise JsonRpcError(INVALID_PARAMS, f"Thread has an active turn: {tid}")
+        compact_turn_id = active_turn.turn_id if active_turn else f"compact_{uuid.uuid4().hex[:12]}"
+        item_id = f"compact_item_{uuid.uuid4().hex[:12]}"
+        started_ms = int(time.time() * 1000)
+        turn_started = False
+        item_started_ms: int | None = None
+        item_completed = False
+        status = "completed"
+        error = None
+        thread_status = "idle"
+        failure_stage = "Context compaction failed"
+
+        async def _notify_compact(method: str, payload: dict[str, Any]) -> None:
+            await self._notify_thread_subscribers(tid, method, payload, trigger_session=session)
+
+        async def _notify_turn(method: str, turn_status: str, completed_ms: int | None = None) -> None:
+            await _notify_compact(method, {
+                "threadId": tid,
+                "turn": {
+                    "id": compact_turn_id, "rootTurnId": compact_turn_id,
+                    "items": [], "itemsView": "notLoaded", "status": turn_status, "error": error,
+                    "startedAt": started_ms // 1000,
+                    "completedAt": completed_ms // 1000 if completed_ms is not None else None,
+                    "durationMs": max(0, completed_ms - started_ms) if completed_ms is not None else None,
+                },
+            })
+
+        async def _start_turn() -> None:
+            nonlocal turn_started
+            turn_started = True
+            await self._notify_thread_status_changed(tid, {"type": "active", "activeFlags": []}, trigger_session=session)
+            await _notify_turn("turn/started", "inProgress")
+
+        async def _notify_item(completed_ms: int | None = None) -> None:
+            completed = completed_ms is not None
+            await _notify_compact("item/completed" if completed else "item/started", {
+                "threadId": tid, "turnId": compact_turn_id,
+                "completedAtMs" if completed else "startedAtMs": completed_ms if completed else item_started_ms,
+                "item": {
+                    "id": item_id, "type": "contextCompaction",
+                    "startedAtMs": item_started_ms, "completedAtMs": completed_ms,
+                },
+            })
+
         guards = conversation_query_guards()
-        claim = guards.try_start(tid, owner_id=f"app-server:compact:{uuid.uuid4().hex}")
+        claim = guards.try_start(tid, owner_id=f"app-server:compact:{compact_turn_id}")
         if claim is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread is busy: {tid}")
-        terminal_payload: dict[str, Any] | None = None
         try:
+            if active_turn is not None:
+                conflict = _THREAD_COORDINATOR.try_register_turn(store_id, tid, active_turn)
+                if conflict is not None:
+                    raise JsonRpcError(INVALID_REQUEST, f"Thread cannot compact ({conflict}): {tid}")
+                self._active_turns[tid, compact_turn_id] = active_turn
+                await _start_turn()
             record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
             if record is None:
                 raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
@@ -9369,13 +9585,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 if selected_effort:
                     llm_updates["reasoning_effort"] = selected_effort
                 config = replace(config, llm=replace(config.llm, **llm_updates))
-            llm_adapter = self.llm_factory(config) if callable(self.llm_factory) else None
-            owns_llm_adapter = False
-            if llm_adapter is None:
-                llm_adapter = await to_thread_cancel_safe(create_session_llm, config)
-                owns_llm_adapter = True
+            model_resources = ThreadModelResources()
             compact_artifact_store = None
+            compact_run = None
             try:
+                execution = await model_resources.capture(self, config, cwd)
+                llm_adapter = execution.llm
                 compact_memory_manager = None
                 thread_rt_for_compact = self.thread_runtime(store_id, tid)
                 compact_mem_settings = thread_rt_for_compact.capture_memory_settings(config.memories)
@@ -9395,13 +9610,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     config=config,
                     memory_manager=compact_memory_manager,
                 )
-                if context_builder.history_length == 0:
+                if active_turn is None and context_builder.history_length == 0:
                     raise JsonRpcError(INVALID_PARAMS, f"Thread has no history to compact: {tid}")
                 pre_compact_snapshot = _strip_app_server_snapshot_keys(context_builder.export_snapshot())
                 focus = str(params.get("focus") or "").strip()
-                compact_turn_id = f"compact_{uuid.uuid4().hex[:8]}"
-                started_ms = int(time.time() * 1000)
-                started_sec = started_ms // 1000
 
                 from backend.agent.context_compaction_hooks import run_context_compaction_hook
                 from backend.agent.provider_protocol import build_llm_request_metadata
@@ -9409,12 +9621,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 from backend.app_server.turn_bridge import build_thread_permission_context
                 from backend.artifact.store import ArtifactStore
                 from backend.hooks.manager import HookEvent, load_hook_manager_for_workspace
+                from backend.llm.capabilities import capabilities_for_adapter
                 from backend.permissions.checker import PermissionChecker
                 from backend.permissions.context import ToolExecutionContext
                 from backend.services.tool_registry_factory import build_tool_registry
-
-                async def _notify_compact(method: str, payload: dict[str, Any]) -> None:
-                    await self._notify_thread_subscribers(tid, method, payload, trigger_session=session)
 
                 async def _emit_compact_hook_event(event_type: str, event_data: dict[str, Any]) -> None:
                     if event_type in {"hook.started", "hook.completed"} and isinstance(event_data.get("run"), Mapping):
@@ -9447,10 +9657,6 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     llm_provider=llm_adapter,
                     mcp_manager=self.mcp_manager,
                 )
-                compact_tool_schemas = compact_tool_registry.get_schemas(
-                    permission_checker=perm_checker,
-                    permission_context=perm_ctx,
-                )
                 hook_metadata = {
                     "hook_session_id": tid,
                     "conversation_id": tid,
@@ -9467,6 +9673,19 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     run_id=compact_turn_id,
                     conversation_id=tid,
                 )
+                compact_run = RunContext(context_builder=context_builder, hook_manager=hook_manager,
+                    environment_thread_runtime=thread_rt_for_compact, turn_kind="compact")
+                compact_state = None
+                if not capabilities_for_adapter(llm_adapter).native_compaction:
+                    compact_run.model_execution = compact_run.active_model_execution = execution
+                    compact_state = await self._capture_local_compaction_step(
+                        record, cwd, perm_ctx, compact_run, compact_turn_id,
+                        registry=compact_tool_registry, artifact_store=compact_artifact_store,
+                    )
+                compact_tool_schemas = compact_tool_registry.get_schemas(
+                    permission_checker=perm_checker,
+                    permission_context=perm_ctx,
+                )
                 hook_context = ToolExecutionContext(
                     permission=perm_ctx,
                     permission_checker=perm_checker,
@@ -9477,7 +9696,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     turn_id=compact_turn_id,
                     llm=llm_adapter,
                     emit_event=_emit_compact_hook_event,
-                    run_context=RunContext(context_builder=context_builder, hook_manager=hook_manager),
+                    run_context=compact_run,
                     metadata=hook_metadata,
                 )
                 hook_manager.bind_runtime(
@@ -9486,316 +9705,150 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     tool_context=hook_context,
                 )
                 context_builder.bind_hook_manager(hook_manager)
-                context_builder._tool_execution_context = hook_context
+                context_builder.bind_tool_context(hook_context)
 
-                turn_started_emitted = False
-                item_started_emitted = False
-                await self._notify_thread_status_changed(
-                    tid,
-                    {"type": "active", "activeFlags": []},
-                    trigger_session=session,
-                )
-                await _notify_compact("turn/started", {
-                    "threadId": tid,
-                    "turn": {
-                        "id": compact_turn_id,
-                        "rootTurnId": compact_turn_id,
-                        "items": [],
-                        "itemsView": "full",
-                        "status": "inProgress",
-                        "error": None,
-                        "startedAt": started_sec,
-                        "completedAt": None,
-                        "durationMs": None,
-                    },
-                })
-                turn_started_emitted = True
+                if not turn_started:
+                    await _start_turn()
                 pre_compact_hook = await run_context_compaction_hook(
                     context_builder, HookEvent.PRE_COMPACT, trigger="manual"
                 )
                 if pre_compact_hook is not None and pre_compact_hook.prevent_continuation:
-                    stop_ms = int(time.time() * 1000)
-                    stop_msg = str(pre_compact_hook.stop_reason or "PreCompact hook prevented compaction")
-                    terminal_payload = {
-                        "threadId": tid,
-                        "turn": {
-                            "id": compact_turn_id,
-                            "rootTurnId": compact_turn_id,
-                            "items": [],
-                            "itemsView": "full",
-                            "status": "failed",
-                            "error": {"message": stop_msg},
-                            "startedAt": started_sec,
-                            "completedAt": stop_ms // 1000,
-                            "durationMs": max(0, stop_ms - started_ms),
-                        },
-                    }
-                    await self._notify_thread_status_changed(tid, {"type": "idle"}, trigger_session=session)
-                    raise JsonRpcError(INVALID_REQUEST, stop_msg)
-                await _notify_compact("item/started", {
-                    "threadId": tid,
-                    "turnId": compact_turn_id,
-                    "startedAtMs": started_ms,
-                    "item": {
-                        "id": compact_turn_id,
-                        "type": "contextCompaction",
-                        "startedAtMs": started_ms,
-                        "completedAtMs": None,
-                    },
-                })
-                item_started_emitted = True
-                try:
-                    summary = await context_builder.compact(
-                        focus=focus,
-                        manual=True,
-                        tool_schemas=compact_tool_schemas,
-                        request_metadata=compact_request_metadata,
+                    raise JsonRpcError(
+                        INVALID_REQUEST, str(pre_compact_hook.stop_reason or "PreCompact hook prevented compaction"),
                     )
-                except CompactionNoopError as exc:
-                    fail_ms = int(time.time() * 1000)
-                    closed_item = {
-                        "id": compact_turn_id,
-                        "type": "contextCompaction",
-                        "startedAtMs": started_ms,
-                        "completedAtMs": fail_ms,
-                    }
-                    if item_started_emitted:
-                        await _notify_compact("item/completed", {
-                            "threadId": tid,
-                            "turnId": compact_turn_id,
-                            "completedAtMs": fail_ms,
-                            "item": closed_item,
-                        })
-                    terminal_payload = {
-                        "threadId": tid,
-                        "turn": {
-                            "id": compact_turn_id,
-                            "rootTurnId": compact_turn_id,
-                            "items": [closed_item],
-                            "itemsView": "full",
-                            "status": "failed",
-                            "error": {"message": str(exc) or "Nothing to compact"},
-                            "startedAt": started_sec,
-                            "completedAt": fail_ms // 1000,
-                            "durationMs": max(0, fail_ms - started_ms),
-                        },
-                    }
-                    await self._notify_thread_status_changed(tid, {"type": "idle"}, trigger_session=session)
-                    raise JsonRpcError(INVALID_PARAMS, str(exc) or "Nothing to compact") from exc
-                except JsonRpcError as exc:
-                    if turn_started_emitted:
-                        fail_ms = int(time.time() * 1000)
-                        closed_items: list[dict[str, Any]] = []
-                        if item_started_emitted:
-                            closed_item = {
-                                "id": compact_turn_id,
-                                "type": "contextCompaction",
-                                "startedAtMs": started_ms,
-                                "completedAtMs": fail_ms,
-                            }
-                            closed_items.append(closed_item)
-                            await _notify_compact("item/completed", {
-                                "threadId": tid,
-                                "turnId": compact_turn_id,
-                                "completedAtMs": fail_ms,
-                                "item": closed_item,
-                            })
-                        terminal_payload = {
-                            "threadId": tid,
-                            "turn": {
-                                "id": compact_turn_id,
-                                "rootTurnId": compact_turn_id,
-                                "items": closed_items,
-                                "itemsView": "full",
-                                "status": "failed",
-                                "error": {"message": exc.message},
-                                "startedAt": started_sec,
-                                "completedAt": fail_ms // 1000,
-                                "durationMs": max(0, fail_ms - started_ms),
-                            },
-                        }
-                        await self._notify_thread_status_changed(tid, {"type": "systemError"}, trigger_session=session)
-                    raise
-                except Exception as exc:
-                    if turn_started_emitted:
-                        fail_ms = int(time.time() * 1000)
-                        closed_items = []
-                        if item_started_emitted:
-                            closed_item = {
-                                "id": compact_turn_id,
-                                "type": "contextCompaction",
-                                "startedAtMs": started_ms,
-                                "completedAtMs": fail_ms,
-                            }
-                            closed_items.append(closed_item)
-                            await _notify_compact("item/completed", {
-                                "threadId": tid,
-                                "turnId": compact_turn_id,
-                                "completedAtMs": fail_ms,
-                                "item": closed_item,
-                            })
-                        terminal_payload = {
-                            "threadId": tid,
-                            "turn": {
-                                "id": compact_turn_id,
-                                "rootTurnId": compact_turn_id,
-                                "items": closed_items,
-                                "itemsView": "full",
-                                "status": "failed",
-                                "error": {"message": f"Context compaction failed: {exc}"},
-                                "startedAt": started_sec,
-                                "completedAt": fail_ms // 1000,
-                                "durationMs": max(0, fail_ms - started_ms),
-                            },
-                        }
-                        await self._notify_thread_status_changed(tid, {"type": "systemError"}, trigger_session=session)
-                    raise JsonRpcError(INTERNAL_ERROR, f"Context compaction failed: {exc}") from exc
-
-                try:
-                    saved_snapshot = context_builder.export_snapshot()
-                    _carry_app_server_snapshot_keys(getattr(record, "context_snapshot", None), saved_snapshot)
-                    summary_text = str(summary or "").strip()
-                    _append_compaction_checkpoint(
-                        saved_snapshot,
-                        compaction_id=compact_turn_id,
-                        turn_id=compact_turn_id,
-                        snapshot=pre_compact_snapshot,
-                    )
-                    now_ms = int(time.time() * 1000)
-                    compaction_item = {
-                        "id": compact_turn_id,
-                        "source": "manual",
-                        "status": "completed",
-                        "started_at": started_ms,
-                        "finished_at": now_ms,
-                    }
-                    committed = await to_thread_cancel_safe(
-                        self.repository.commit_compaction,
-                        tid,
-                        context_snapshot=saved_snapshot,
-                        state="compacted",
-                        summary=summary_text,
-                        expected_revision=record.revision,
-                        compaction_item=compaction_item,
-                        operation_turn_id=compact_turn_id,
-                    )
-                    if committed is None:
-                        raise JsonRpcError(INVALID_PARAMS, f"Thread disappeared during compaction: {tid}")
-                except JsonRpcError as exc:
-                    if turn_started_emitted:
-                        fail_ms = int(time.time() * 1000)
-                        closed_items: list[dict[str, Any]] = []
-                        if item_started_emitted:
-                            closed_item = {
-                                "id": compact_turn_id,
-                                "type": "contextCompaction",
-                                "startedAtMs": started_ms,
-                                "completedAtMs": fail_ms,
-                            }
-                            closed_items.append(closed_item)
-                            await _notify_compact("item/completed", {
-                                "threadId": tid,
-                                "turnId": compact_turn_id,
-                                "completedAtMs": fail_ms,
-                                "item": closed_item,
-                            })
-                        terminal_payload = {
-                            "threadId": tid,
-                            "turn": {
-                                "id": compact_turn_id,
-                                "rootTurnId": compact_turn_id,
-                                "items": closed_items,
-                                "itemsView": "full",
-                                "status": "failed",
-                                "error": {"message": exc.message},
-                                "startedAt": started_sec,
-                                "completedAt": fail_ms // 1000,
-                                "durationMs": max(0, fail_ms - started_ms),
-                            },
-                        }
-                        await self._notify_thread_status_changed(tid, {"type": "systemError"}, trigger_session=session)
-                    raise
-                except Exception as exc:
-                    if turn_started_emitted:
-                        fail_ms = int(time.time() * 1000)
-                        closed_items = []
-                        if item_started_emitted:
-                            closed_item = {
-                                "id": compact_turn_id,
-                                "type": "contextCompaction",
-                                "startedAtMs": started_ms,
-                                "completedAtMs": fail_ms,
-                            }
-                            closed_items.append(closed_item)
-                            await _notify_compact("item/completed", {
-                                "threadId": tid,
-                                "turnId": compact_turn_id,
-                                "completedAtMs": fail_ms,
-                                "item": closed_item,
-                            })
-                        terminal_payload = {
-                            "threadId": tid,
-                            "turn": {
-                                "id": compact_turn_id,
-                                "rootTurnId": compact_turn_id,
-                                "items": closed_items,
-                                "itemsView": "full",
-                                "status": "failed",
-                                "error": {"message": f"Context compaction commit failed: {exc}"},
-                                "startedAt": started_sec,
-                                "completedAt": fail_ms // 1000,
-                                "durationMs": max(0, fail_ms - started_ms),
-                            },
-                        }
-                        await self._notify_thread_status_changed(tid, {"type": "systemError"}, trigger_session=session)
-                    raise JsonRpcError(INTERNAL_ERROR, f"Context compaction commit failed: {exc}") from exc
-                completed_v2_item = {
-                    "id": compact_turn_id,
-                    "type": "contextCompaction",
-                    "startedAtMs": started_ms,
-                    "completedAtMs": now_ms,
+                item_started_ms = int(time.time() * 1000)
+                await _notify_item()
+                summary = await context_builder.compact(
+                    focus=focus,
+                    restore_state=compact_state,
+                    manual=True,
+                    tool_schemas=compact_tool_schemas,
+                    request_metadata=compact_request_metadata,
+                )
+                # A provider can finish after a replacement request. Never commit
+                # its stale result. Once the durable write begins, drain it first.
+                if active_turn is not None:
+                    if active_turn.cancel_event.is_set():
+                        raise asyncio.CancelledError
+                    active_turn.finalizing = True
+                failure_stage = "Context compaction commit failed"
+                saved_snapshot = context_builder.export_snapshot()
+                _carry_app_server_snapshot_keys(getattr(record, "context_snapshot", None), saved_snapshot)
+                summary_text = str(summary or "").strip()
+                # Rollback checkpoints are keyed by the operation, independently
+                # of the item ID used for the live and persisted history entry.
+                _append_compaction_checkpoint(
+                    saved_snapshot,
+                    compaction_id=compact_turn_id,
+                    turn_id=compact_turn_id,
+                    snapshot=pre_compact_snapshot,
+                )
+                now_ms = int(time.time() * 1000)
+                compaction_item = {
+                    "id": item_id,
+                    "source": "manual",
+                    "status": "completed",
+                    "turn_started_at": started_ms,
+                    "started_at": item_started_ms,
+                    "finished_at": now_ms,
                 }
-                await _notify_compact("item/completed", {
-                    "threadId": tid,
-                    "turnId": compact_turn_id,
-                    "completedAtMs": now_ms,
-                    "item": completed_v2_item,
-                })
+                committed = await to_thread_cancel_safe(
+                    self.repository.commit_compaction,
+                    tid,
+                    context_snapshot=saved_snapshot,
+                    state="compacted",
+                    summary=summary_text,
+                    expected_revision=record.revision,
+                    compaction_item=compaction_item,
+                    operation_turn_id=compact_turn_id,
+                )
+                if committed is None:
+                    raise JsonRpcError(INVALID_PARAMS, f"Thread disappeared during compaction: {tid}")
+                await _notify_item(now_ms)
+                item_completed = True
                 await _notify_compact("thread/compacted", {"threadId": tid, "turnId": compact_turn_id})
                 await run_context_compaction_hook(context_builder, HookEvent.POST_COMPACT, trigger="manual")
-                terminal_payload = {
-                    "threadId": tid,
-                    "turn": {
-                        "id": compact_turn_id,
-                        "rootTurnId": compact_turn_id,
-                        "items": [completed_v2_item],
-                        "itemsView": "full",
-                        "status": "completed",
-                        "error": None,
-                        "startedAt": started_sec,
-                        "completedAt": now_ms // 1000,
-                        "durationMs": max(0, now_ms - started_ms),
-                    },
-                }
-                await self._notify_thread_status_changed(tid, {"type": "idle"}, trigger_session=session)
                 return {"turnId": compact_turn_id, "summary": summary_text}
             finally:
-                if compact_artifact_store is not None:
-                    try:
-                        compact_artifact_store.shutdown()
-                    except Exception:
-                        pass
-                if owns_llm_adapter and llm_adapter is not None:
-                    close_fn = getattr(llm_adapter, "aclose", None)
+                async def release_compact_resources():
+                    if compact_run is not None and compact_run.turn_environments is not None:
+                        try:
+                            await compact_run.close_environment_snapshots()
+                        except Exception:
+                            logger.warning("Could not close compaction environments", exc_info=True)
+                    if compact_artifact_store is not None:
+                        try:
+                            compact_artifact_store.shutdown()
+                        except Exception:
+                            logger.warning("Could not close compaction artifacts", exc_info=True)
+                    close_fn = model_resources.release()
                     if callable(close_fn):
                         try:
                             await close_fn()
                         except Exception:
-                            pass
+                            logger.warning("Could not close compaction adapter", exc_info=True)
+
+                close_task = asyncio.create_task(release_compact_resources())
+                try:
+                    while not close_task.done():
+                        try:
+                            await asyncio.shield(close_task)
+                        except asyncio.CancelledError:
+                            continue
+                    close_task.result()
+                finally:
+                    if compact_run is not None:
+                        compact_run.environment_thread_runtime.release_turn(asyncio.current_task())
+        except asyncio.CancelledError:
+            status = "interrupted"
+            raise
+        except CompactionNoopError as exc:
+            status = "failed"
+            error = build_structured_turn_error(str(exc) or "Nothing to compact")
+            raise JsonRpcError(INVALID_PARAMS, error["message"]) from exc
+        except JsonRpcError as exc:
+            status = "failed"
+            error = build_structured_turn_error(exc.message)
+            if item_started_ms is not None:
+                thread_status = "systemError"
+            raise
+        except Exception as exc:
+            status = "failed"
+            error = build_structured_turn_error(f"{failure_stage}: {exc}")
+            thread_status = "systemError"
+            raise JsonRpcError(INTERNAL_ERROR, error["message"]) from exc
         finally:
-            guards.end(claim)
-            if terminal_payload is not None:
-                await self._notify_thread_subscribers(tid, "turn/completed", terminal_payload, trigger_session=session)
+            if active_turn is not None:
+                active_turn.finalizing = True
+            completed_ms = now_ms if item_completed else int(time.time() * 1000)
+            try:
+                if turn_started:
+                    if active_turn is not None and status != "completed" and not item_completed:
+                        # Keep the outcome in the rollout without appending a
+                        # summary, changing the model window or closing the item.
+                        try:
+                            await to_thread_cancel_safe(self.repository.upsert_transcript_message, tid, {
+                                "id": compact_turn_id, "turn_id": compact_turn_id, "root_turn_id": compact_turn_id,
+                                "role": "system", "content": "", "excludeFromContext": True,
+                                "timestamp": started_ms, "completed_at": completed_ms,
+                                "duration_ms": max(0, completed_ms - started_ms),
+                                "terminal_status": status, "turn_error": error,
+                            })
+                        except Exception:
+                            logger.exception("Failed to persist compact turn outcome for %s", tid)
+                    await self._notify_thread_status_changed(tid, {"type": thread_status}, trigger_session=session)
+                    if error and active_turn is not None:
+                        await _notify_compact("error", {
+                            "threadId": tid, "turnId": compact_turn_id, "error": error, "willRetry": False,
+                        })
+            finally:
+                guards.end(claim)
+                if active_turn is not None:
+                    self._release_registered_turn(active_turn)
+            if turn_started:
+                await _notify_turn("turn/completed", status, completed_ms)
+                if active_turn is not None:
+                    active_turn.completed_event.set()
 
     @staticmethod
     def _validate_turn_input_size(raw_input: Any, parsed_text: str) -> None:
@@ -9907,11 +9960,16 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     existing_active.steer_queue.append(prompt_text)
                     if validated_turn_settings:
                         existing_active.pending_settings_updates.append(dict(validated_turn_settings))
-                    return {"turn": {"id": existing_active.turn_id, "status": "inProgress", "items": []}}
+                    return _turn_start_response(existing_active.turn_id)
             active_kind = str(getattr(existing_active, "task_kind", "") or "").strip().lower()
+            if active_kind == "compact":
+                # turn_processor.rs maps NotSubmittedReason to an internal error.
+                raise JsonRpcError(
+                    INTERNAL_ERROR, "failed to submit turn input: ActiveTurnNotSteerable { turn_kind: Compact }",
+                )
             err_data = (
                 {"codexErrorInfo": {"activeTurnNotSteerable": {"turnKind": active_kind}}}
-                if active_kind in {"review", "compact"}
+                if active_kind == "review"
                 else None
             )
             raise JsonRpcError(INVALID_REQUEST, f"Thread already has an active turn: {tid}", data=err_data)
@@ -9974,7 +10032,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     self._schedule_post_turn_dispatch(tid, session=session)
 
         active.task = asyncio.create_task(_runner())
-        return {"turn": {"id": turn_id, "status": "inProgress", "items": []}}
+        return _turn_start_response(turn_id)
 
     async def handle_turn_steer(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         self._ensure_not_draining()
@@ -12904,6 +12962,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
           (and live `ContextBuilder` when active) so subsequent model turns observe it.
         - Returns `{}` immediately per `ThreadShellCommandResponse`.
         """
+        from backend.agent.command_actions import display_shell_command, parse_command_actions
+        from backend.runtime_env import default_user_shell, shell_subprocess_env
+        from backend.tools.command_support import command_shell_argv
+
         tid = str(params.get("threadId") or "").strip()
         if not tid:
             raise JsonRpcError(INVALID_PARAMS, "threadId is required")
@@ -12918,6 +12980,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             command = shlex.join(raw_cmd)
         else:
             command = ""
+        if isinstance(raw_cmd, str) and not command:
+            raise JsonRpcError(INVALID_REQUEST, "command must not be empty")
         if not command:
             raise JsonRpcError(INVALID_PARAMS, "command must be a non-empty string or string array")
 
@@ -12944,6 +13008,17 @@ class AppServerService(AppServerExtendedHandlersMixin):
             )
         else:
             timeout_ms = raw_timeout
+
+        # core/src/tasks/user_shell.rs uses the host environment's login shell.
+        # Its display string is never used to execute the command.
+        shell = default_user_shell(native_process=True)
+        argv = command_shell_argv(command, shell=shell["path"], login=True, wrap_powershell=False)
+        argv[0] = shell["path"]
+        command_args = {"command": display_shell_command(argv), "cwd": str(run_cwd)}
+        actions = parse_command_actions(command, str(run_cwd), powershell=shell["name"] == "powershell")
+        stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=run_cwd)
+        child_env = shell_subprocess_env(stack.effective_config().get("shell_environment_policy"))
+        child_env.pop("CODEX_PROXY_ACTIVE", None)
 
         store_id = self._store_id()
         existing_turns = self._all_active_turns_for(tid)
@@ -12980,9 +13055,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             turn_id = auxiliary_parent.turn_id
             cancel_event = auxiliary_parent.cancel_event
 
-        user_item_id = f"user-{uuid.uuid4().hex[:12]}"
         cmd_item_id = f"cmd-{uuid.uuid4().hex[:12]}"
-        max_output_bytes = 256 * 1024
+        max_output_bytes = 1024 * 1024  # codex-rs/utils/pty/src/lib.rs::DEFAULT_OUTPUT_BYTES_CAP
 
         async def _notify_all(method: str, payload: dict[str, Any]) -> None:
             await self._notify_thread_subscribers(tid, method, payload, trigger_session=session)
@@ -13028,7 +13102,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                             "id": turn_id,
                             "rootTurnId": turn_id,
                             "items": [],
-                            "itemsView": "full",
+                            "itemsView": "notLoaded",
                             "status": "inProgress",
                             "error": None,
                             "startedAt": started_sec,
@@ -13040,12 +13114,15 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 started_cmd_item = build_v2_tool_item(
                     cmd_item_id,
                     "run_command",
-                    {"command": command, "cwd": str(run_cwd)},
+                    command_args,
                     status="inProgress",
                     command_source="userShell",
+                    command_actions=actions,
                 )
                 started_cmd_item["startedAtMs"] = started_ms
                 started_cmd_item["completedAtMs"] = None
+                if auxiliary_parent is not None:
+                    auxiliary_parent.item_started_at_ms.setdefault(cmd_item_id, started_ms)
                 await _notify_all("item/started", {
                     "threadId": tid,
                     "turnId": turn_id,
@@ -13053,24 +13130,27 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     "item": started_cmd_item,
                 })
 
+                exec_started_ns = time.monotonic_ns()
                 if cancel_event.is_set():
                     aborted = True
                     exit_code = -1
                 elif timeout_ms == 0:
                     timed_out = True
-                    exit_code = 124
+                    exit_code = -1
                 else:
-                    child_env = dict(os.environ)
-                    child_env.pop("CODEX_PROXY_ACTIVE", None)
-                    proc = await asyncio.create_subprocess_shell(
-                        command,
-                        cwd=str(run_cwd),
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.PIPE,
-                        env=child_env,
-                        start_new_session=(os.name == "posix"),
-                    )
-
+                    try:
+                        proc = await asyncio.create_subprocess_exec(
+                            *argv,
+                            cwd=str(run_cwd),
+                            stdout=asyncio.subprocess.PIPE,
+                            stderr=asyncio.subprocess.PIPE,
+                            env=child_env,
+                            start_new_session=(os.name == "posix"),
+                        )
+                    except (OSError, ValueError) as exc:
+                        exit_code = -1
+                        stderr_chunks.append(f"execution error: {exc}".encode("utf-8", errors="replace"))
+                if proc is not None:
                     async def _pump_stream(
                         stream: asyncio.StreamReader | None,
                         sink: list[bytes],
@@ -13120,7 +13200,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                             _kill_proc()
                         elif timeout_task in done and wait_proc not in done:
                             timed_out = True
-                            exit_code = 124
+                            exit_code = -1
                             _kill_proc()
                         else:
                             exit_code = proc.returncode if proc.returncode is not None else 0
@@ -13145,38 +13225,36 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
                 completed_ms = int(time.time() * 1000)
                 duration_ms = max(0, completed_ms - started_ms)
-                duration_seconds = duration_ms / 1000.0
+                elapsed_ns = time.monotonic_ns() - exec_started_ns
+                item_ns = 0 if aborted or timed_out or proc is None else elapsed_ns
 
-                def _decode_chunks(chunks: list[bytes], total_seen: int) -> str:
-                    raw = b"".join(chunks)
-                    if not raw:
-                        return ""
-                    text = raw.decode("utf-8", errors="replace")
-                    if total_seen > max_output_bytes:
-                        return text + "\n...[output truncated]"
-                    return text
-
-                stdout_text = _decode_chunks(stdout_chunks, stdout_bytes_total)
-                stderr_text = _decode_chunks(stderr_chunks, stderr_bytes_total)
-                output_parts = [part for part in (stdout_text, stderr_text) if part]
-                if aborted and not output_parts:
-                    output_parts.append("command aborted by user")
-                if timed_out:
-                    output_parts.append(f"[timed out after {timeout_ms}ms]")
-                aggregated_output = "\n".join(output_parts)
+                # core/src/exec.rs::aggregate_output appends stderr directly.
+                # Reserve a third for stdout, then give back unused stderr space.
+                stdout = b"".join(stdout_chunks)
+                stderr = b"".join(stderr_chunks)
+                stderr_take = min(len(stderr), max_output_bytes - min(len(stdout), max_output_bytes // 3))
+                combined = stdout[:max_output_bytes - stderr_take] + stderr[:stderr_take]
+                aggregated_output = combined.decode("utf-8", errors="replace")
+                if aborted:
+                    aggregated_output = "command aborted by user"
+                elif timed_out:
+                    aggregated_output = _shell_timeout_error(
+                        stdout.decode("utf-8", errors="replace"), stderr.decode("utf-8", errors="replace"),
+                        aggregated_output, elapsed_ns,
+                    )
 
                 is_error = aborted or timed_out or exit_code != 0
-                item_status = "declined" if aborted else ("failed" if is_error else "completed")
                 completed_item = build_v2_tool_item(
                     cmd_item_id,
                     "run_command",
-                    {"command": command, "cwd": str(run_cwd)},
+                    command_args,
                     status="failed" if is_error else "completed",
                     output=aggregated_output,
                     is_error=is_error,
                     exit_code=exit_code,
                     command_source="userShell",
-                    duration_ms=duration_ms,
+                    command_actions=actions,
+                    duration_ms=item_ns // 1_000_000,
                 )
                 completed_item["startedAtMs"] = started_ms
                 completed_item["completedAtMs"] = completed_ms
@@ -13184,7 +13262,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 shell_context_text = self._format_user_shell_command_context(
                     command,
                     exit_code=exit_code,
-                    duration_seconds=duration_seconds,
+                    duration_seconds=item_ns / 1_000_000_000,
                     output=aggregated_output,
                 )
                 shell_history_entry: dict[str, Any] = {
@@ -13194,66 +13272,86 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     "timestamp_ms": completed_ms,
                 }
 
-                # Inject into live ContextBuilder if an active turn owns one.
-                live_owner = auxiliary_parent if not standalone else active
-                live_run_ctx = getattr(live_owner, "run_context", None) if live_owner is not None else None
-                live_cb = getattr(live_run_ctx, "context_builder", None) if live_run_ctx is not None else None
-                if live_cb is not None:
-                    try:
-                        from backend.llm.base import LLMMessage
+                record = {
+                    "id": cmd_item_id,
+                    "name": "run_command",
+                    "args": command_args,
+                    "status": completed_item["status"],
+                    "commandSource": completed_item["source"],
+                    "commandActions": completed_item["commandActions"],
+                    "durationMs": completed_item["durationMs"],
+                    "summary": aggregated_output,
+                    "isError": is_error,
+                    "exitCode": exit_code,
+                    "startedAtMs": started_ms,
+                    "completedAtMs": completed_ms,
+                }
+                # inject_no_new_turn delivers a response item to the current
+                # owner. No new UserInput or user-message lifecycle is created.
+                parent = auxiliary_parent
+                if (
+                    parent is not None and parent.flush_persistence is not None
+                    and parent.cancel_event.is_set() and not parent.completed_event.is_set()
+                ):
+                    parent.tool_calls.append(record)
+                    parent.aborted_shell_items.append(shell_history_entry)
+                elif (
+                    parent is not None and parent.flush_persistence is not None
+                    and not parent.finalizing and not parent.cancel_event.is_set()
+                    and parent.turn_input_queue.inject_response_item(
+                        shell_history_entry, expected_turn_id=parent.run_id or turn_id,
+                    )
+                ):
+                    parent.tool_calls.append(record)
+                    if parent.context_builder is not None:
+                        await parent.flush_persistence()
+                else:
+                    if parent is not None and parent.finalizing and parent.task is not None:
+                        # A result arriving after admission closed is independent
+                        # of the final checkpoint. Do not wait on each other.
+                        parent.auxiliary_shell_tasks.discard(asyncio.current_task())
+                        await parent.completed_event.wait()
+                    async with self._thread_persistence_lock(tid):
+                        latest = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+                        if latest is not None:
+                            updated = copy.deepcopy(latest)
+                            transcript = list(getattr(updated, "transcript", None) or [])
+                            # The command is the visible item. The separate user
+                            # fragment belongs only to the model context below.
+                            owner = next((m for m in reversed(transcript) if isinstance(m, dict)
+                                and m.get("role") == "assistant" and m.get("turn_id") == turn_id), None)
+                            if not standalone and owner is not None:
+                                # A late command has no terminal status of its own.
+                                # Keep the parent's failure or interruption intact.
+                                owner["tool_calls"] = [*_transcript_tool_calls(owner), record]
+                                owner["blocks"] = [*(owner.get("blocks") or []), {"type": "tool_call", "record": record}]
+                            else:
+                                transcript.append({
+                                    "id": f"msg-{uuid.uuid4().hex[:12]}",
+                                    "role": "assistant",
+                                    "content": "",
+                                    "turn_id": turn_id,
+                                    "timestamp": completed_ms,
+                                    "startedAtMs": started_ms,
+                                    "completedAtMs": completed_ms,
+                                    **({"terminal_status": "interrupted" if aborted else "completed",
+                                        "completed_at": completed_ms, "duration_ms": duration_ms} if standalone else {}),
+                                    "tool_calls": [record],
+                                })
+                            updated.transcript = transcript
+                            snapshot = copy.deepcopy(dict(getattr(updated, "context_snapshot", None) or {}))
+                            history_list = list(snapshot.get("history") or [])
+                            history_list.append(shell_history_entry)
+                            if standalone and aborted and active.termination_reason != "replaced":
+                                from backend.agent.turn_markers import interrupted_turn_history_marker
 
-                        live_cb._history.append(
-                            LLMMessage(
-                                role="user",
-                                content=shell_context_text,
-                                content_kind="shell.user_command",
-                                timestamp_ms=completed_ms,
-                            )
-                        )
-                    except Exception:
-                        pass
-
-                async with self._thread_persistence_lock(tid):
-                    latest = await to_thread_cancel_safe(self.repository.get_conversation, tid)
-                    if latest is not None:
-                        updated = copy.deepcopy(latest)
-                        transcript = list(getattr(updated, "transcript", None) or [])
-                        transcript.append({
-                            "id": user_item_id,
-                            "role": "user",
-                            "content": f"!{command}",
-                            "turn_id": turn_id,
-                            "timestamp": started_ms,
-                            "startedAtMs": started_ms,
-                            "completedAtMs": started_ms,
-                        })
-                        transcript.append({
-                            "id": f"msg-{uuid.uuid4().hex[:12]}",
-                            "role": "assistant",
-                            "content": "",
-                            "turn_id": turn_id,
-                            "timestamp": completed_ms,
-                            "startedAtMs": started_ms,
-                            "completedAtMs": completed_ms,
-                            "tool_calls": [{
-                                "id": cmd_item_id,
-                                "name": "run_command",
-                                "args": {"command": command, "cwd": str(run_cwd)},
-                                "status": "failed" if is_error else "completed",
-                                "output": aggregated_output,
-                                "isError": is_error,
-                                "exitCode": exit_code,
-                                "startedAtMs": started_ms,
-                                "completedAtMs": completed_ms,
-                            }],
-                        })
-                        updated.transcript = transcript
-                        snapshot = copy.deepcopy(dict(getattr(updated, "context_snapshot", None) or {}))
-                        history_list = list(snapshot.get("history") or [])
-                        history_list.append(shell_history_entry)
-                        snapshot["history"] = history_list
-                        updated.context_snapshot = snapshot
-                        await to_thread_cancel_safe(self.repository.save_conversation, updated)
+                                config = await to_thread_cancel_safe(load_config, cwd=run_cwd, resolve_credentials=False)
+                                marker = interrupted_turn_history_marker(config)
+                                if marker is not None:
+                                    history_list.append({**marker, "timestamp_ms": completed_ms})
+                            snapshot["history"] = history_list
+                            updated.context_snapshot = snapshot
+                            await to_thread_cancel_safe(self.repository.save_conversation, updated)
 
                 await _notify_all("item/completed", {
                     "threadId": tid,
@@ -13272,8 +13370,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                         "turn": {
                             "id": turn_id,
                             "rootTurnId": turn_id,
-                            "items": [completed_item],
-                            "itemsView": "full",
+                            "items": [],
+                            "itemsView": "notLoaded",
                             "status": turn_status,
                             "error": None,
                             "startedAt": started_sec,
@@ -13291,12 +13389,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if standalone and active is not None:
             active.task = shell_task
         else:
-            bg_tasks = getattr(self, "_aux_shell_tasks", None)
-            if bg_tasks is None:
-                bg_tasks = set()
-                self._aux_shell_tasks = bg_tasks
-            bg_tasks.add(shell_task)
-            shell_task.add_done_callback(bg_tasks.discard)
+            auxiliary_parent.auxiliary_shell_tasks.add(shell_task)
+            shell_task.add_done_callback(auxiliary_parent.auxiliary_shell_tasks.discard)
+            self._spawned_tasks.add(shell_task)
+            shell_task.add_done_callback(self._spawned_tasks.discard)
 
         return {}
 

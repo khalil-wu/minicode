@@ -12,7 +12,7 @@ import re
 import time
 from contextlib import aclosing
 from copy import copy, deepcopy
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -93,6 +93,8 @@ from backend.agent.codex_prompts import (
 from backend.llm.reasoning_effort import reasoning_effort_wire_map
 
 if TYPE_CHECKING:
+    from backend.agent.agents_md_world_state import AgentsMdState
+    from backend.agent.permissions_world_state import CompactPermissionsState, PermissionsState
     from backend.permissions.context import ToolExecutionContext
 
 logger = logging.getLogger(__name__)
@@ -157,6 +159,7 @@ MODEL_CONTEXT_SNAPSHOT_KEYS = frozenset({
     "previous_turn_settings", "prefix_model_slug", "last_announced_model_slug",
     "prefix_collaboration_mode", "last_emitted_collaboration_mode",
     "prefix_permissions_instructions", "last_emitted_permissions_instructions", "prefix_agents_md",
+    "prefix_skill_instructions",
     "last_emitted_environment_state", "last_emitted_non_env_runtime",
     "needs_post_compaction_environment_context",
     "inherited_user_instructions",
@@ -227,6 +230,11 @@ class CompactionNoopError(RuntimeError):
 
     def __init__(self, message: str = "Nothing to compact") -> None:
         super().__init__(message)
+
+
+def _manual_compaction_request(metadata: dict[str, Any] | None) -> bool:
+    source = (metadata or {}).get("_source_responses_metadata") or {}
+    return (source.get("compaction") or {}).get("trigger") == "manual"
 
 
 def local_timezone_name(now: datetime | None = None) -> str:
@@ -837,6 +845,17 @@ def format_command_session_delta(
     return f"{header}{body}{footer}"
 
 
+@dataclass(frozen=True, slots=True)
+class _LocalCompactionContext:
+    """The candidate receiving window, retained across the summary request."""
+    parts: PromptParts
+    project: AgentsMdState
+    permissions: PermissionsState | CompactPermissionsState
+    collaboration: str | None
+    environment_message: LLMMessage | None
+    environment_state: dict[str, Any] | None
+
+
 class ContextBuilder:
     """Builds the active prompt context while keeping history compact."""
 
@@ -1008,6 +1027,7 @@ class ContextBuilder:
         self._last_emitted_collaboration_mode: str | None = None
         self._prefix_permissions_instructions: str | None = None
         self._prefix_agents_md: dict[str, str] | None = None
+        self._prefix_skill_instructions: str | None = None
         self._last_emitted_permissions_instructions: str | None = None
         self._last_emitted_environment_state: dict[str, Any] | None = None
         self._last_emitted_non_env_runtime: str | None = None
@@ -1946,21 +1966,16 @@ class ContextBuilder:
             message_metadata={"turn_id": turn_id} if turn_id else {},
         )
 
-    def _has_ordinary_developer_context(self) -> bool:
-        for message in self._history:
-            if message.role != "developer":
-                continue
-            if message.annotated_content is not None:
-                if any(part.kind == "generic.developer_instructions" and part.metadata == {
-                    "provenance": {"type": "developer_instructions", "from_additional_requirements": False},
-                } for part in message.annotated_content):
-                    return True
-            elif (message.content_kind == "generic.developer_instructions"
-                and message.content_metadata.get("provenance") == {
-                    "type": "developer_instructions", "from_additional_requirements": False,
-                }):
-                return True
-        return False
+    @staticmethod
+    def _is_ordinary_developer_context(message: LLMMessage) -> bool:
+        if message.role != "developer":
+            return False
+        provenance = {"type": "developer_instructions", "from_additional_requirements": False}
+        if message.annotated_content is not None:
+            return any(part.kind == "generic.developer_instructions" and part.metadata == {"provenance": provenance}
+                for part in message.annotated_content)
+        return (message.content_kind == "generic.developer_instructions"
+            and message.content_metadata.get("provenance") == provenance)
 
     def _needs_initial_developer_context(self) -> bool:
         # Source session/mod.rs:5509+ records full initial context only when
@@ -1968,7 +1983,7 @@ class ContextBuilder:
         # An opaque native replacement retains its existing separate owner.
         return (self._reference_context_item is None
             and not any(native_compaction_windows(message) for message in self._history)
-            and not self._has_ordinary_developer_context())
+            and not any(self._is_ordinary_developer_context(message) for message in self._history))
 
     def _record_initial_developer_context(self) -> None:
         if not self._needs_initial_developer_context():
@@ -1980,9 +1995,20 @@ class ContextBuilder:
             message.message_metadata["create_time"] = time.time()
             self._history_store.append(message, raw_content=message.content)
 
+    def _record_input_context(self, state: AgentState, parts: PromptParts, workspace_root: Path | None) -> None:
+        # Codex session/turn.rs:341-397 records changed instructions before
+        # admitting the next input. build() also checks later sampling steps.
+        self._record_initial_developer_context()
+        if self._history_frozen_count > 0:
+            self._sync_model_switch_world_state(state)
+            self._sync_agents_md_world_state(parts, workspace_root)
+            self._sync_world_state_deltas(state)
+
     async def start_turn(self, user_message: str, state: AgentState, *, input_role: str = "user") -> LLMMessage | None:
         """Render and store one model-visible user turn."""
         user_message = str(user_message or "")
+        if self._history_frozen_count > 0:
+            await self._ensure_environment_project_instructions()
         await self._ensure_worktree_preference_context(self._workspace_root_for_state(state))
         self._sync_realtime_world_state()
         self._sync_model_catalog(state)
@@ -1990,7 +2016,7 @@ class ContextBuilder:
         if agent_inputs:
             workspace_root = self._workspace_root_for_state(state)
             prompt_parts = await self._build_prompt_parts_async(state, workspace_root)
-            self._record_initial_developer_context()
+            self._record_input_context(state, prompt_parts, workspace_root)
             admitted_message = self.append_agent_input_messages(agent_inputs)
             self._record_reference_context_item(state)
             state.prompt_context.pop("agent_input_messages")
@@ -2043,7 +2069,7 @@ class ContextBuilder:
         if not has_user_body and not skill_injections:
             return
 
-        self._record_initial_developer_context()
+        self._record_input_context(state, prompt_parts, workspace_root)
         self._withheld_media_timestamps.clear()
         self._compact_old_user_runtime_context_for_cache()
         last_skill_message: LLMMessage | None = None
@@ -2177,7 +2203,7 @@ class ContextBuilder:
         self._sync_usage_instruction_world_state(active_state)
         self._sync_model_catalog(active_state)
         messages = self._render_prompt_messages(active_state, workspace_root, prompt_parts)
-        self._commit_emitted_world_state_baselines()
+        self._commit_emitted_world_state_baselines(prompt_parts, active_state)
         self._record_reference_context_item(active_state)
         # Freeze the transcript used by this request; subsequent runtime updates append.
         self._history_frozen_count = max(self._history_frozen_count, len(self._history))
@@ -2350,6 +2376,20 @@ class ContextBuilder:
         if fragment is not None:
             self._history_store.append(fragment, raw_content=fragment.content)
 
+    def _collaboration_snapshot(self, state: AgentState, block: str) -> dict[str, str]:
+        # context/world_state/collaboration_mode.rs:68-76,113-149. Empty
+        # instructions have a real snapshot even when no fragment was sent.
+        from backend.agent.permissions_world_state import fragment_hash
+
+        execution = getattr(self._tool_execution_context, "model_execution", None)
+        model = execution.model if execution is not None else (
+            self._llm.model_id() if isinstance(self._llm, LLMAdapter) else "")
+        return {
+            "mode": "plan" if self._prompt_context(state).get("collaboration_mode") == "plan" else "default",
+            "model": model,
+            "instructions": fragment_hash("developer", block or "<collaboration_mode></collaboration_mode>"),
+        }
+
     def _reference_collaboration_mode_block(self, ref: dict[str, Any]) -> str | None:
         raw_collab = ref.get("collaboration_mode")
         if not isinstance(raw_collab, dict):
@@ -2445,16 +2485,26 @@ class ContextBuilder:
                 if self._last_emitted_collaboration_mode is not None
                 else self._prefix_collaboration_mode
             )
-            if prev_collab is not None and current_collab != prev_collab:
+            snapshot = self._collaboration_snapshot(state, current_collab)
+            previous = self._usage_instruction_world_state.get("collaboration_mode")
+            self._usage_instruction_world_state["collaboration_mode"] = snapshot
+            empty = "<collaboration_mode></collaboration_mode>"
+            if isinstance(previous, dict):
+                changed = previous != snapshot and not (current_collab in ("", empty)
+                    and previous.get("instructions") == snapshot["instructions"])
+            else:
+                changed = prev_collab is not None and current_collab != prev_collab
+            if changed:
+                rendered = current_collab or empty
                 self._history_store.append(
                     LLMMessage(
                         role="developer",
-                        content=current_collab,
+                        content=rendered,
                         content_kind="collaboration_mode.instructions",
                         content_metadata={"provenance": {"type": "harness", "hook": False}},
                         private_model_only=True,
                     ),
-                    raw_content=current_collab,
+                    raw_content=rendered,
                 )
                 self._last_emitted_collaboration_mode = current_collab
 
@@ -2520,7 +2570,11 @@ class ContextBuilder:
             self._history_store.append(message, raw_content=message.content)
         self._usage_instruction_world_state = current
 
-    def _commit_emitted_world_state_baselines(self) -> None:
+    def _commit_emitted_world_state_baselines(self, prompt_parts: PromptParts, state: AgentState) -> None:
+        # A restored local compactor has no live skill catalog. Keep only the
+        # rendered instructions that were actually in the previous request.
+        self._prefix_skill_instructions = (prompt_parts.render_skill_instructions() or None
+            if self._include_skill_instructions else None)
         if self._pending_prefix_permissions_snapshot is not None:
             self._usage_instruction_world_state["permissions"] = self._pending_prefix_permissions_snapshot
             self._pending_prefix_permissions_snapshot = None
@@ -2535,6 +2589,8 @@ class ContextBuilder:
                 self._prefix_collaboration_mode = self._pending_prefix_collaboration_mode
             if self._last_emitted_collaboration_mode is None:
                 self._last_emitted_collaboration_mode = self._pending_prefix_collaboration_mode
+                self._usage_instruction_world_state["collaboration_mode"] = self._collaboration_snapshot(
+                    state, self._pending_prefix_collaboration_mode)
             self._pending_prefix_collaboration_mode = None
         if self._pending_environment_state is not None:
             self._last_emitted_environment_state = deepcopy(self._pending_environment_state)
@@ -2747,6 +2803,53 @@ class ContextBuilder:
             memory_context=self._prompt_memory_context if self._memory_manager else "")
         return self._render_prompt_messages(state, workspace_root, parts)
 
+    @staticmethod
+    def _initial_developer_fragments(skills: str | None, permissions: str | None,
+        collaboration_mode: str | None) -> list[LLMMessage]:
+        # Codex 37103d7f session/world_state.rs:262-314,399-418 and
+        # context/world_state/mod.rs:596-609 register host_skills just
+        # before PermissionsState when present, otherwise at the end.
+        fragments = []
+        for kind, content in (("permissions.instructions", permissions),
+                ("collaboration_mode.instructions", collaboration_mode)):
+            if content:
+                fragments.append(LLMMessage(role="developer", content=content, content_kind=kind,
+                    content_metadata={"provenance": {"type": "harness", "hook": False}}, private_model_only=True))
+        if skills:
+            fragments.insert(0 if permissions else len(fragments), LLMMessage(role="developer", content=skills))
+        return fragments
+
+    def _initial_context_position(self, history: list[LLMMessage]) -> int:
+        for index, message in enumerate(history):
+            if self._is_ordinary_developer_context(message):
+                return index + 1
+            if (message.role == "user" and not message.is_user_input
+                    and message.content_kind == "environments.environment_context"
+                    and message.content_metadata.get("provenance") == {"type": "harness", "hook": False}):
+                return index
+            # Both developer instructions and environment XML are optional.
+            # Never use the latest user of a subsequent turn as the anchor.
+            if (self._compaction_count and message.role == "user" and not message.is_user_input
+                    and message.input_origin != "agent" and _extract_compaction_summary(message.content) is not None):
+                return self._initial_context_insertion_index(history[:index + 1])
+        return 0
+
+    def _local_compaction_input(self, history: list[LLMMessage]) -> list[LLMMessage]:
+        # compact.rs:277-307 clones the previously admitted model history.
+        # MiniCode stores its initial world state beside the history. Merge
+        # those exact fragments here, leaving recorded diffs in place.
+        from backend.agent.agents_md_world_state import AgentsMdState
+
+        fragments = self._initial_developer_fragments(self._prefix_skill_instructions,
+            self._prefix_permissions_instructions, self._prefix_collaboration_mode)
+        agents_state = AgentsMdState.from_snapshot(self._prefix_agents_md)
+        if agents_state is not None and (agents := agents_state.fragment()) is not None:
+            fragments.append(agents)
+        if not fragments:
+            return history
+        at = self._initial_context_position(history)
+        return [*history[:at], *fragments, *history[at:]]
+
     def _render_prompt_messages(
         self, state: AgentState, workspace_root: Path | None,
         prompt_parts: PromptParts | None = None,
@@ -2766,6 +2869,12 @@ class ContextBuilder:
         # explicit tool results instead of an implicit per-turn injection.
 
         messages.append(LLMMessage(role="system", content=system_content))
+        if self._needs_initial_developer_context():
+            # session/mod.rs:5106-5111,5140-5171. Preview the same first
+            # fragment that admission records, without mutating history.
+            initial_developer = self._ordinary_developer_context()
+            if initial_developer is not None:
+                messages.append(initial_developer)
         if prompt_parts.context:
             messages.append(LLMMessage(role="developer", content=prompt_parts.context))
         if prompt_parts.memory_context:
@@ -2794,20 +2903,11 @@ class ContextBuilder:
                     "type": "developer_instructions", "from_additional_requirements": False,
                 }},
             ))
-        elif self._needs_initial_developer_context():
-            # Budget/preview projections stay read-only. Actual build/admission
-            # records this same producer in canonical history before rendering.
-            initial_developer = self._ordinary_developer_context()
-            if initial_developer is not None:
-                messages.append(initial_developer)
         projectless = state.prompt_context.get("projectless_context")
         if isinstance(projectless, dict) and projectless.get("output_directory") and projectless.get("browser_root"):
             from backend.services.projectless_directory_service import projectless_developer_instructions
 
             messages.append(LLMMessage(role="developer", content=projectless_developer_instructions(projectless)))
-        skill_instructions = prompt_parts.render_skill_instructions()
-        if skill_instructions and self._include_skill_instructions:
-            messages.append(LLMMessage(role="developer", content=skill_instructions))
         if self.token_budget_enabled and self._context_window_config.limits(self._llm, self._context_window_model_info)[1] is not None:
             context = self._tool_execution_context
             agent_path = context.metadata.get("agent_path") if context is not None else None
@@ -2831,22 +2931,16 @@ class ContextBuilder:
             agents_state = AgentsMdState()
         else:
             agents_state = self._agents_md_state(prompt_parts, workspace_root)
-        agents_fragment = agents_state.fragment() if agents_state is not None else None
-        if agents_fragment is not None:
-            messages.append(agents_fragment)
-        if prompt_parts.permissions_instructions:
-            messages.append(LLMMessage(role="developer", content=prompt_parts.permissions_instructions,
-                content_kind="permissions.instructions", content_metadata={"provenance": {"type": "harness", "hook": False}},
-                private_model_only=True))
+        collab_block = None
         if self._prompt_config_flag("include_collaboration_mode_instructions", state, default=True):
             if self._history_frozen_count > 0 and self._prefix_collaboration_mode is not None:
                 collab_block = self._prefix_collaboration_mode
             else:
                 collab_block = self._build_collaboration_mode_block(state)
                 self._pending_prefix_collaboration_mode = collab_block
-            messages.append(LLMMessage(role="developer", content=collab_block,
-                content_kind="collaboration_mode.instructions", content_metadata={"provenance": {"type": "harness", "hook": False}},
-                private_model_only=True))
+        messages.extend(self._initial_developer_fragments(
+            prompt_parts.render_skill_instructions() if self._include_skill_instructions else None,
+            prompt_parts.permissions_instructions, collab_block))
         context = self._tool_execution_context
         policy = context.metadata.get("_toolset_policy") if context is not None else None
         coordination = policy.coordination_options if policy is not None else None
@@ -2871,6 +2965,10 @@ class ContextBuilder:
         if app_runtime is not None:
             messages.extend(app_runtime.model_context_messages(
                 tool_context.metadata["conversation_store_id"], tool_context.conversation_id, llm=self._llm))
+        # session/mod.rs:5245-5319 separates contextual user instructions
+        # from the preceding developer sections before appending real input.
+        if agents_state is not None and (agents := agents_state.fragment()) is not None:
+            messages.append(agents)
         supports_images = capabilities_for_adapter(self._llm).vision is not False
         supports_pdf = supports_native_pdf_input(self._llm)
         # Retain historical bytes on disk, but retire only the typed blocks
@@ -2942,6 +3040,13 @@ class ContextBuilder:
             0, self._budget.total - self._budget.reserved_response_tokens
             - sum(self._estimate_history_message(message) for message in messages + history + side_emit_messages),
         ) if not supports_pdf and any(message.documents for message in history) else 0
+        # compact.rs:655-714 inserts the entire initial context at the
+        # retained input boundary. Only the base precedes earlier users.
+        # Keep the admitted message itself in the original history order.
+        initial_context_position = 0 if has_native_context else self._initial_context_position(history)
+        initial_fragments = []
+        if initial_context_position:
+            messages, initial_fragments = messages[:1], messages[1:]
         side_fragments_inserted = False
         for idx, message in enumerate(history):
             if side_emit_messages and not side_fragments_inserted and idx == side_split_pos:
@@ -3059,6 +3164,8 @@ class ContextBuilder:
                 ] or [unsupported_image_hint("Image")]) if message.images else []
                 message = message.without_image_inputs(image_hints=hints)
             messages.append(message)
+            if idx + 1 == initial_context_position:
+                messages.extend(initial_fragments)
         if side_emit_messages and not side_fragments_inserted:
             messages.extend(side_emit_messages)
         messages.extend(self._usage_instruction_state_and_updates(state)[1])
@@ -3855,6 +3962,7 @@ class ContextBuilder:
                 message.role != "user"
                 or message.tool_call_id
                 or message.tool_calls
+                or message.content_kind in {"shell.user_command", "generic.turn_aborted", "environments.environment_context"}
                 or self._is_durable_runtime_update(message)
             ):
                 continue
@@ -4468,12 +4576,10 @@ class ContextBuilder:
             or prompt_context.get("turn_aborted")
         ):
             return ""
-        return (
-            "<turn_aborted>\n"
-            "The previous turn was interrupted by the user. Tools or shell commands from that turn may have "
-            "partially executed; inspect current state before assuming prior work completed.\n"
-            "</turn_aborted>"
-        )
+        from backend.agent.turn_markers import interrupted_turn_history_marker
+
+        marker = interrupted_turn_history_marker()
+        return marker["content"] if marker is not None else ""
 
     def _has_thread_coordination_tools(self, state: AgentState) -> bool:
         """Desktop rJ's threadToolsEnabled gate, using the admitted host tools.
@@ -4547,6 +4653,11 @@ class ContextBuilder:
         self._record_model_output_boundary(message)
         if answer_source in {"model_final", "model_commentary", "retained"}:
             self._record_guardian_assistant(content, phase=phase, provider_items=provider_items)
+
+    def append_injected_response(self, item: dict[str, Any]) -> None:
+        """Record a contextual input while preserving its role and content kind."""
+        message = LLMMessage(**item)
+        self._history_store.append(message, raw_content=message.content)
 
     def append_message_board_notification(self, content: str) -> None:
         self._history_store.append(LLMMessage(role="assistant", content=content,
@@ -5031,6 +5142,7 @@ class ContextBuilder:
             if stripped == content:
                 if (
                     not message.is_user_input
+                    and message.content_kind != "generic.turn_aborted"
                     and not str(message.runtime_context or "").strip()
                     and self._is_standalone_legacy_runtime_update(content)
                 ):
@@ -5940,10 +6052,56 @@ class ContextBuilder:
             if any(call.id not in completed for call in message.tool_calls or ())), len(self._history))
 
 
+    def _capture_local_compaction_context(self, state: AgentState) -> _LocalCompactionContext | None:
+        # tasks/compact.rs:44-52 captures the replacement step before the
+        # summary request. Its instructions must never enter the old window.
+        from backend.agent.permissions_world_state import CompactPermissionsState, PermissionsState
+
+        context = self._tool_execution_context
+        run = getattr(context, "run_context", None)
+        if (context is None or run is None or run.turn_kind != "compact"
+                or run.turn_environments is None or run.exec_policy_owner is None):
+            return None
+        parts = PromptParts(stable="", skill_context=self._build_skill_catalog())
+        policy = (PermissionsState if self._prompt_config_flag("include_permissions_instructions", state)
+            else CompactPermissionsState)
+        environment: list[dict[str, Any]] = []
+        xml = self._build_environment_context_xml(state, capture_state_out=environment)
+        # context/world_state/environment.rs:209-227,251-268.
+        message = LLMMessage(role="user", content=xml, private_model_only=True,
+            content_kind="environments.environment_context",
+            content_metadata={"provenance": {"type": "harness", "hook": False}}) if xml else None
+        return _LocalCompactionContext(
+            parts=parts, project=self._agents_md_state(parts, self._workspace_root),
+            permissions=policy.from_context(context),
+            collaboration=(self._build_collaboration_mode_block(state)
+                if self._prompt_config_flag("include_collaboration_mode_instructions", state) else None),
+            environment_message=message, environment_state=environment[-1] if environment else None,
+        )
+
+    def _commit_local_compaction_context(self, replacement: _LocalCompactionContext,
+            state: AgentState, recent_count: int) -> None:
+        # compact.rs:431-442 installs the new baseline immediately, even
+        # if a second compact operation precedes the next ordinary turn.
+        from backend.agent.agents_md_world_state import AGENTS_MD_SECTION
+        from backend.agent.permissions_world_state import COMPACT_PERMISSIONS_SECTION, PermissionsState
+
+        self._prefix_agents_md = replacement.project.snapshot()
+        self._usage_instruction_world_state[AGENTS_MD_SECTION] = replacement.project.snapshot()
+        if isinstance(replacement.permissions, PermissionsState):
+            self._pending_prefix_permissions_instructions = replacement.permissions.instructions
+            self._pending_prefix_permissions_snapshot = replacement.permissions.comparison.snapshot()
+        else:
+            self._usage_instruction_world_state[COMPACT_PERMISSIONS_SECTION] = replacement.permissions.snapshot()
+        self._pending_prefix_collaboration_mode = replacement.collaboration
+        self._pending_environment_state = replacement.environment_state
+        self._needs_post_compaction_environment_context = False
+        self._commit_emitted_world_state_baselines(replacement.parts, state)
+        self._record_reference_context_item(state)
+        self._history_frozen_count = len(self._history) - recent_count
+
     @staticmethod
-    def _insert_initial_context_before_last_real_user_or_summary(
-        history: list[LLMMessage], initial_context: list[LLMMessage],
-    ) -> list[LLMMessage]:
+    def _initial_context_insertion_index(history: list[LLMMessage]) -> int:
         """Port Codex 37103d7f compact.rs:655-714 replacement placement."""
         from backend.llm.compaction_v2 import _is_retained_client_tool_output_item
 
@@ -5969,7 +6127,7 @@ class ContextBuilder:
         if insertion_index is None:
             insertion_index = next((index for index in range(len(history) - 1, -1, -1)
                 if native_compaction_windows(history[index])), len(history))
-        return [*history[:insertion_index], *initial_context, *history[insertion_index:]]
+        return insertion_index
 
     async def compact(
         self, focus: str = "", restore_state: AgentState | None = None,
@@ -6070,7 +6228,9 @@ class ContextBuilder:
         # the replacement boundary.
         recent_start = self._compaction_inflight_start()
 
-        if recent_start <= pinned_end:
+        # CompactTask supplies its own input even before the first user turn.
+        # Never rewrite an opaque provider prefix or an unsettled tool call.
+        if recent_start <= pinned_end and (self._history or not manual):
             raise CompactionNoopError()
 
         # Capture this step's producer before the provider await. Source
@@ -6080,6 +6240,11 @@ class ContextBuilder:
         # retain their existing native owner.
         initial_developer = self._ordinary_developer_context() if not pinned_end else None
         initial_context = [initial_developer] if initial_developer is not None else []
+        replacement = None
+        if manual and not pinned_end and restore_state is not None:
+            replacement = self._capture_local_compaction_context(restore_state)
+            if replacement is not None and replacement.environment_message is not None:
+                initial_context.append(replacement.environment_message)
         pinned = self._history[:pinned_end]
         early_messages = self._history[pinned_end:recent_start]
         recent = self._history[recent_start:]
@@ -6100,7 +6265,7 @@ class ContextBuilder:
         # inside a turn. User constraints also survive as admitted source text.
         try:
             compressed_summary = await self._summarize_early(
-                early_messages, focus=focus,
+                early_messages if pinned_end else self._local_compaction_input(early_messages), focus=focus,
                 request_metadata=request_metadata,
                 summarized_input=summarized_input,
             )
@@ -6233,9 +6398,8 @@ class ContextBuilder:
         compacted_prefix = [
             *retained_prefix[:summary_index], summary_message, *retained_prefix[summary_index:],
         ]
-        compacted_prefix = self._insert_initial_context_before_last_real_user_or_summary(
-            compacted_prefix, initial_context,
-        )
+        at = self._initial_context_insertion_index(compacted_prefix)
+        compacted_prefix[at:at] = initial_context
         self.bind_budget(budget)
         self._install_compacted_history(
             # Retained requests are historical input. Put the checkpoint after
@@ -6243,6 +6407,8 @@ class ContextBuilder:
             pinned + compacted_prefix + recent,
             removed_prefix=recent_start, recent_count=len(recent), restore_state=restore_state,
         )
+        if replacement is not None and restore_state is not None:
+            self._commit_local_compaction_context(replacement, restore_state, len(recent))
         await self._restore_executor_files_after_compaction(restore_state)
         return compressed_summary
 
@@ -6365,7 +6531,9 @@ class ContextBuilder:
         self._last_emitted_collaboration_mode = None
         self._prefix_permissions_instructions = None
         self._prefix_agents_md = None
+        self._prefix_skill_instructions = None
         self._usage_instruction_world_state.pop("agents_md", None)
+        self._usage_instruction_world_state.pop("collaboration_mode", None)
         self._usage_instruction_world_state.pop("permissions", None)
         self._usage_instruction_world_state.pop("approved_command_prefixes", None)
         self._last_emitted_permissions_instructions = None
@@ -6419,7 +6587,7 @@ class ContextBuilder:
                     if not self.needs_compaction(state, tool_schemas=tool_schemas):
                         return "Provider-native context compaction completed."
         recent_start = self._compaction_inflight_start()
-        if recent_start == 0:
+        if recent_start == 0 and (self._history or not _manual_compaction_request(request_metadata)):
             raise CompactionNoopError()
         compact_builder = self
         if recent_start < len(self._history):
@@ -6523,7 +6691,9 @@ class ContextBuilder:
         self._last_emitted_collaboration_mode = None
         self._prefix_permissions_instructions = None
         self._prefix_agents_md = None
+        self._prefix_skill_instructions = None
         self._usage_instruction_world_state.pop("agents_md", None)
+        self._usage_instruction_world_state.pop("collaboration_mode", None)
         self._usage_instruction_world_state.pop("permissions", None)
         self._usage_instruction_world_state.pop("approved_command_prefixes", None)
         self._last_emitted_permissions_instructions = None
@@ -6787,7 +6957,7 @@ class ContextBuilder:
         summarized_input: list[LLMMessage] | None = None) -> str:
         from backend.agent.error_withholding import is_context_overflow_error
 
-        if not early:
+        if not early and not _manual_compaction_request(request_metadata):
             raise CompactionNoopError()
         if self._llm is None:
             raise RuntimeError("No LLM is bound to this context for compaction")
@@ -6955,7 +7125,9 @@ class ContextBuilder:
         self._last_emitted_collaboration_mode = None
         self._prefix_permissions_instructions = None
         self._prefix_agents_md = None
+        self._prefix_skill_instructions = None
         self._usage_instruction_world_state.pop("agents_md", None)
+        self._usage_instruction_world_state.pop("collaboration_mode", None)
         self._usage_instruction_world_state.pop("permissions", None)
         self._usage_instruction_world_state.pop("approved_command_prefixes", None)
         self._last_emitted_permissions_instructions = None
@@ -7199,6 +7371,7 @@ class ContextBuilder:
             "reference_context_item": deepcopy(self._reference_context_item),
             **({"world_state": deepcopy(self._usage_instruction_world_state)} if self._usage_instruction_world_state else {}),
             **({"prefix_agents_md": deepcopy(self._prefix_agents_md)} if self._prefix_agents_md is not None else {}),
+            **({"prefix_skill_instructions": self._prefix_skill_instructions} if self._prefix_skill_instructions else {}),
             "turn_context_items": turn_context_items,
             **({"previous_turn_settings": deepcopy(self._previous_turn_settings)} if self._previous_turn_settings is not None else {}),
             **({"prefix_model_slug": self._prefix_model_slug} if self._prefix_model_slug is not None else {}),
@@ -7638,6 +7811,8 @@ class ContextBuilder:
 
         prefix_agents = AgentsMdState.from_snapshot(raw_prefix_agents)
         self._prefix_agents_md = prefix_agents.snapshot() if prefix_agents is not None else None
+        raw_prefix_skills = snapshot.get("prefix_skill_instructions")
+        self._prefix_skill_instructions = raw_prefix_skills if isinstance(raw_prefix_skills, str) else None
         self._turn_context_items = deepcopy(snapshot.get("turn_context_items", []))
         raw_prev_turn = snapshot.get("previous_turn_settings")
         self._previous_turn_settings = deepcopy(raw_prev_turn) if isinstance(raw_prev_turn, dict) else None

@@ -130,11 +130,13 @@ async def test_initial_agents_permissions_and_collaboration_keep_native_roles_an
             assert len(permissions) == int(permissions_enabled)
             [(collab_index, collab_item)] = [(i, item) for i, item in enumerate(wire) if kind(item) == ['collaboration_mode.instructions']]
             [(user_index, user_item)] = [(i, item) for i, item in enumerate(wire) if item.get('id') == user.accepted_input['model_item_id']]
-            assert agents_index < collab_index < user_index
+            # Codex 37103d7f session/mod.rs:5245-5319 emits the developer
+            # bundle before contextual user fragments, including AGENTS.md.
+            assert 0 < collab_index < agents_index < user_index
             assert collab_item['role'] == 'developer' and user_item['content'][0]['text'] == state.user_message
             if permissions_enabled:
                 [(permission_index, permission_item)] = permissions
-                assert agents_index < permission_index < collab_index
+                assert 0 < permission_index < collab_index < agents_index
                 assert permission_item['role'] == 'developer'
                 assert permission_item['content'][0]['text'] == permission_instructions(context)
             for item, provenance in [(agents_item, {'type': 'agents_md'}),

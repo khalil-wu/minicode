@@ -206,8 +206,10 @@ async def test_turn_start_collaboration_mode_prompt_and_custom_developer_instruc
         thread_id = started["thread"]["id"]
 
         user_prompt = "Same user prompt across all collaboration mode turns."
-        turns: list[tuple[dict[str, Any] | None, str]] = [
-            (None, codex_collaboration_mode("default")),
+        # Both desktop app-server binaries omit the built-in Default body
+        # before the first Plan turn, even if settings carry the full preset.
+        turns: list[tuple[dict[str, Any] | None, str | None]] = [
+            (None, None),
             (
                 {
                     "mode": "default",
@@ -217,7 +219,7 @@ async def test_turn_start_collaboration_mode_prompt_and_custom_developer_instruc
                         "developer_instructions": None,
                     },
                 },
-                codex_collaboration_mode("default"),
+                None,
             ),
             (
                 {
@@ -228,7 +230,7 @@ async def test_turn_start_collaboration_mode_prompt_and_custom_developer_instruc
                         "developer_instructions": None,
                     },
                 },
-                codex_collaboration_mode("plan"),
+                codex_collaboration_mode("plan", update_plan_enabled=False),
             ),
             (
                 {
@@ -265,6 +267,7 @@ async def test_turn_start_collaboration_mode_prompt_and_custom_developer_instruc
             ),
         ]
 
+        expected_blocks = []
         for idx, (collab_param, expected_block) in enumerate(turns):
             req: dict[str, Any] = {
                 "threadId": thread_id,
@@ -278,9 +281,65 @@ async def test_turn_start_collaboration_mode_prompt_and_custom_developer_instruc
 
             captured = llm.captured_requests[idx]
             collab_blocks = _extract_collaboration_blocks(captured)
-            assert collab_blocks, f"Turn {idx + 1} missing collaboration block"
-            assert collab_blocks[0] == codex_collaboration_mode("default"), "Leading cached collaboration prefix mutated"
-            assert collab_blocks[-1] == expected_block, f"Turn {idx + 1} active collaboration block mismatch"
+            if expected_block is not None:
+                expected_blocks.append(expected_block)
+                assert captured[-2].content == expected_block
+            assert collab_blocks == expected_blocks, f"Turn {idx + 1} changed the cached blocks or active mode"
             assert user_prompt in _extract_last_user_text(captured)
+            item = repo.get_execution_context(thread_id).context_snapshot["reference_context_item"]
+            if idx < 2:
+                assert "collaboration_mode" not in item
+            else:
+                assert item["collaboration_mode"]["mode"] == collab_param["mode"]
+    finally:
+        await rpc.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_mode", ["default", "plan"])
+async def test_collaboration_changes_precede_their_input_and_clear_once_on_resume(tmp_path, first_mode):
+    llm = _CapturingLLM()
+    repo = ConversationRepository(tmp_path / "conversations")
+    rpc = _RpcHarness(AppServerService(repository=repo, default_workspace=tmp_path, llm_factory=lambda _: llm))
+    await rpc.init()
+    thread_id = (await rpc.rpc("thread/start", {"cwd": str(tmp_path)}))["thread"]["id"]
+    cached = []
+
+    async def send(mode, instructions, emitted):
+        text = f"Question {len(llm.captured_requests)}"
+        params = {"threadId": thread_id, "input": [{"type": "text", "text": text}]}
+        if mode:
+            params["collaborationMode"] = {"mode": mode, "settings": {
+                "model": "gpt-5", "reasoning_effort": "medium", "developer_instructions": instructions}}
+        turn_id = (await rpc.rpc("turn/start", params))["turn"]["id"]
+        assert (await rpc.wait_for_turn_completed(turn_id))["turn"]["status"] == "completed"
+        messages = llm.captured_requests[-1]
+        if emitted is not None:
+            cached.append(f"<collaboration_mode>{emitted}</collaboration_mode>")
+            if len(llm.captured_requests) > 1:
+                assert messages[-2].content == cached[-1]
+        assert messages[-1].role == "user" and messages[-1].content.endswith(text)
+        assert _extract_collaboration_blocks(messages) == cached
+
+    try:
+        await send(first_mode, "CUSTOM", "CUSTOM")
+        await send(first_mode, "CUSTOM", None)
+        await send("plan" if first_mode == "default" else "default", "CUSTOM", "CUSTOM")
+        await send("default", "  ", "  ")
+        await send("default", "", "")
+        snapshot = repo.get_execution_context(thread_id).context_snapshot
+        assert snapshot["app_server_settings"]["collaboration_mode"]["settings"]["developer_instructions"] == ""
+        assert snapshot["world_state"]["collaboration_mode"] == {
+            "mode": "default", "model": "gpt-5", "instructions": "dfd53114f5f6f9f5fd7816370d0bf2847806246d"}
+        await rpc.close()
+        rpc = _RpcHarness(AppServerService(repository=ConversationRepository(tmp_path / "conversations"),
+            default_workspace=tmp_path, llm_factory=lambda _: llm))
+        await rpc.init()
+        resumed = await rpc.rpc("thread/resume", {"threadId": thread_id})
+        assert len(resumed["thread"]["turns"]) == 5
+        await send(None, None, None)
+        await send("plan", "", None)
+        await send("default", "", None)
+        await send("plan", "AFTER", "AFTER")
     finally:
         await rpc.close()

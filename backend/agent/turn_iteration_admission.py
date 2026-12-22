@@ -197,6 +197,9 @@ class TurnIterationAdmission:
         active_budget = snapshot.config.token_budget if snapshot is not None else getattr(owner, "token_budget", None)
         if active_budget is not None:
             self.token_budget = active_budget
+        # core/src/session/turn.rs defers pending input until after the first
+        # sampling step when a turn starts with an explicit prompt.
+        drain_pending = not initial_turn_pending
         initial_turn_pending = False
         tool_schema_state = iteration_preparation.tool_schema_state
         tool_schemas = iteration_preparation.tool_schemas
@@ -227,7 +230,11 @@ class TurnIterationAdmission:
 
         if self.runtime is not None:
             self.tool_context.metadata["_agent_wait_cursor"] = self.runtime.agent_activity_cursor()
-        for notice in self.tool_context.run_context.turn_input_queue.take_message_board_notifications():
+        input_queue = self.tool_context.run_context.turn_input_queue
+        if drain_pending:
+            for item in input_queue.take_response_items():
+                self.context.append_injected_response(item)
+        for notice in input_queue.take_message_board_notifications():
             self.context.append_message_board_notification(notice)
         self._maybe_inject_rollout_budget_reminder()
         await inject_subagent_mailbox_updates(

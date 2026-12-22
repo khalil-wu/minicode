@@ -97,7 +97,7 @@ def host_case(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["completed", "cancelled", "suspended", "host_failed"])
+@pytest.mark.parametrize("outcome", ["completed", "response_item", "cancelled", "suspended", "host_failed"])
 async def test_host_retains_running_task_until_admission_closes(host_case, monkeypatch, record_property, outcome):
     case = host_case
     service, rpc = case.service, case.rpc
@@ -135,6 +135,10 @@ async def test_host_retains_running_task_until_admission_closes(host_case, monke
             if outcome == "completed":
                 assert await service.handle_turn_steer({"threadId": tid, "expectedTurnId": turn,
                     "input": [{"type": "text", "text": "accepted after sampling"}]}, rpc) == {"turnId": turn}
+            elif outcome == "response_item":
+                assert active.turn_input_queue.inject_response_item({
+                    "role": "user", "content": "result after sampling", "content_kind": "shell.user_command",
+                }, expected_turn_id=turn)
             elif outcome == "cancelled":
                 active.cancel_event.set()
             elif outcome == "suspended":
@@ -173,7 +177,14 @@ async def test_host_retains_running_task_until_admission_closes(host_case, monke
             assert persisted.context_snapshot["app_server_suspended_turn"]["turn_id"] == turn
             assert case.runtime.get_run(turn).status == "interrupted"
         else:
-            expected = {"completed": "completed", "cancelled": "interrupted", "host_failed": "failed"}[outcome]
+            if outcome == "response_item":
+                assert queries == ["initial input", ""] and len(case.provider.requests) == 2
+                assert [m.content for m in case.provider.requests[-1] if m.content_kind == "shell.user_command"] == [
+                    "result after sampling",
+                ]
+                persisted = case.repository.get_conversation(tid)
+                assert [m["content"] for m in persisted.transcript if m["role"] == "user"] == ["initial input"]
+            expected = {"completed": "completed", "response_item": "completed", "cancelled": "interrupted", "host_failed": "failed"}[outcome]
             assert len(commits) == 1 and commits[0][2:] == (False, True)
             assert len([row for row in metrics if row["event"] == "run_completed"]) == 1
             assert len([event for event in journal if event.event_type == "terminal"]) == 1

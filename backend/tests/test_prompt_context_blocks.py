@@ -798,19 +798,36 @@ def test_developer_instructions_flows_from_config_through_context_reuse_compacti
     msgs_post_compact = builder._render_prompt_messages(AgentState(user_message="USER_TURN_3"), ws_a)
     assert [m.content for m in msgs_post_compact if m.role == "developer"].count("DEV_MARKER_V1") == 1
 
-    # Updating and then resetting to whitespace must update / clear reused builder and load_config.
+    # session/mod.rs:5515-5556 retains previously admitted instructions on
+    # ordinary turns. compact.rs:431-442 installs the replacement's settings.
     settings_path.write_text(json.dumps({"developer_instructions": "DEV_MARKER_V2"}), encoding="utf-8")
     cfg_a2 = load_config(cwd=ws_a)
     assert cfg_a2.developer_instructions == "DEV_MARKER_V2"
     builder._developer_instructions = cfg_a2.developer_instructions
+    steady = builder._render_prompt_messages(AgentState(user_message="USER_TURN_3"), ws_a)
+    assert [m.content for m in steady if m.role == "developer"].count("DEV_MARKER_V1") == 1
+    assert not any("DEV_MARKER_V2" in str(m.content) for m in steady)
+    asyncio.run(builder.compact(manual=True))
     msgs_v2 = builder._render_prompt_messages(AgentState(user_message="USER_TURN_3"), ws_a)
     assert [m.content for m in msgs_v2 if m.role == "developer"].count("DEV_MARKER_V2") == 1
     assert "DEV_MARKER_V1" not in "\n".join(str(m.content) for m in msgs_v2 if m.role == "developer")
 
     settings_path.write_text(json.dumps({"developer_instructions": "   \n\t  "}), encoding="utf-8")
+    # config/mod.rs:4310 and session/mod.rs:5106-5111 preserve nonempty
+    # whitespace. Removing the setting clears the slot on replacement.
+    cfg_spaces = load_config(cwd=ws_a)
+    assert cfg_spaces.developer_instructions == "   \n\t  "
+    builder._developer_instructions = cfg_spaces.developer_instructions
+    asyncio.run(builder.compact(manual=True))
+    spaces = builder._render_prompt_messages(AgentState(user_message="USER_TURN_4"), ws_a)
+    assert [m.content for m in spaces if m.role == "developer"].count("   \n\t  ") == 1
+    assert not any("DEV_MARKER" in str(m.content) for m in spaces)
+
+    settings_path.write_text("{}", encoding="utf-8")
     cfg_blank = load_config(cwd=ws_a)
     assert cfg_blank.developer_instructions is None
     builder._developer_instructions = cfg_blank.developer_instructions
+    asyncio.run(builder.compact(manual=True))
     msgs_blank = builder._render_prompt_messages(AgentState(user_message="USER_TURN_4"), ws_a)
     assert not any("DEV_MARKER" in str(m.content) or not str(m.content).strip() for m in msgs_blank if m.role == "developer")
 

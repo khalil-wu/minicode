@@ -170,6 +170,59 @@ def test_thread_settings_effort_persists_across_restart_and_drives_turn(tmp_path
     asyncio.run(_run())
 
 
+def test_turn_approval_policy_alone_is_retained_without_changing_sandbox(tmp_path, monkeypatch):
+    from backend.tests.test_app_server_prompt_and_shell_lifecycle import _isolate_settings_env
+    from backend.tests.test_app_server_wave43_parity import _ScriptedLLM, _Step
+
+    _isolate_settings_env(monkeypatch, tmp_path)
+    model = _ScriptedLLM([_Step(content=f"answer {i}") for i in range(6)])
+
+    async def run():
+        thread_id = None
+        for cold in [False, True]:
+            repo = ConversationRepository(tmp_path / "store")
+            service = AppServerService(repository=repo, default_workspace=tmp_path, llm_factory=lambda _: model)
+            rpc = _RpcHarness(service)
+            try:
+                await rpc.init()
+                if cold:
+                    resumed = await rpc.rpc(2, "thread/resume", {"threadId": thread_id})
+                    assert resumed["approvalPolicy"] == "never" and resumed["sandbox"] == sandbox
+                    assert len(resumed["thread"]["turns"]) == 3
+                else:
+                    started = await rpc.rpc(2, "thread/start", {"cwd": str(tmp_path),
+                        "approvalPolicy": "on-request", "sandbox": "read-only"})
+                    thread_id = started["thread"]["id"]
+                    sandbox = started["sandbox"]
+                    assert sandbox == {"type": "readOnly", "networkAccess": False}
+                before = repo.get_conversation(thread_id)
+                original = before.context_snapshot["app_server_policy"]
+                for i, override in enumerate([None, "on-request" if cold else "never", None], 3):
+                    mark = len(rpc.transport.all_messages)
+                    params = {"threadId": thread_id, "input": [{"type": "text", "text": f"question {i}"}]}
+                    if override:
+                        params["approvalPolicy"] = override
+                    await rpc.rpc(i, "turn/start", params)
+                    terminal = await rpc.wait_for_notification("turn/completed", after_index=mark)
+                    assert terminal["params"]["turn"]["status"] == "completed"
+                    current = repo.get_conversation(thread_id)
+                    active = ("never" if cold else "on-request") if i == 3 else ("on-request" if cold else "never")
+                    assert current.permission_mode == before.permission_mode
+                    assert current.context_snapshot["app_server_policy"] == {**original, "approval_policy": active}
+                    assert current.context_snapshot["reference_context_item"]["approval_policy"] == active
+            finally:
+                await rpc.close()
+                await service.shutdown()
+
+    asyncio.run(run())
+    permissions = [[msg.content for msg in call if msg.content.startswith("<permissions instructions>")]
+                   for call in model.calls]
+    assert [len(parts) for parts in permissions] == [1, 2, 2, 2, 3, 3]
+    assert permissions[1] == permissions[2] == permissions[3]
+    assert permissions[4] == permissions[5] == permissions[1] + permissions[0]
+    assert permissions[1][0] != permissions[1][1]
+
+
 def test_thread_settings_updated_notification_shape_and_broadcast(tmp_path: Path) -> None:
     store_dir = tmp_path / "store"
     ws_a = tmp_path / "ws_a"

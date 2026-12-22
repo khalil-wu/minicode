@@ -104,6 +104,7 @@ def _write_phase_settings(settings, workspace, endpoint):
     ("commentary", "final_answer"),
     ("partial_answer", "final_answer"),
     ("commentary", None),
+    ("final_answer", "final_answer"),
 ])
 async def test_responses_message_phase_through_socket_and_cold_history(tmp_path, monkeypatch, progress_phase, answer_phase):
     settings = _isolate_settings_env(monkeypatch, tmp_path)
@@ -128,6 +129,17 @@ async def test_responses_message_phase_through_socket_and_cold_history(tmp_path,
                     await receive()
             turn = next(e["params"]["turn"] for e in events if e.get("method") == "turn/completed")
             assert turn["id"] == turn_id and turn["status"] == "completed", turn
+            assert started["turn"] == {
+                "id": turn_id, "rootTurnId": turn_id, "status": "inProgress", "items": [],
+                "itemsView": "notLoaded", "error": None, "startedAt": None, "completedAt": None, "durationMs": None,
+            }
+            [begin] = [e["params"]["turn"] for e in events if e.get("method") == "turn/started"]
+            assert begin["startedAt"] == turn["startedAt"] > 0
+            assert begin == {**started["turn"], "startedAt": turn["startedAt"]}
+            assert turn["itemsView"] == "summary"
+            assert _messages(turn["items"]) == messages[-1:]
+            assert turn["items"] == [e["params"]["item"] for e in events if e.get("method") == "item/completed"
+                                     and e["params"]["item"]["id"] == "msg_final"]
             live = {method: _messages(e["params"]["item"] for e in events if e.get("method") == method)
                     for method in ("item/started", "item/completed")}
             deltas = [(e["params"]["itemId"], e["params"]["delta"]) for e in events
@@ -142,7 +154,7 @@ async def test_responses_message_phase_through_socket_and_cold_history(tmp_path,
                                    itemIds=["msg_progress", "msg_final"])
         assert len(endpoint.requests) == 1
         assert endpoint.requests[0].body["model"] == "gpt-5.4"
-        history = {"turn/completed": _messages(turn["items"]),
+        history = {"item/completed": live["item/completed"],
                    "thread/read": _messages(warm["thread"]["turns"][0]["items"]),
                    "thread/resume": _messages(resumed["thread"]["turns"][0]["items"]),
                    "thread/items/list": _messages(row["item"] for row in items["data"]),
@@ -168,12 +180,16 @@ async def test_message_phase_compaction_cold_resume_and_followup_request(tmp_pat
     first_messages = [("compact_progress", "commentary", "Before compaction."),
                       ("compact_final", "final_answer", "Answer before compaction.")]
     followup_messages = [("compact_followup", "final_answer", "Answer after compaction.")]
+    compact_request = asyncio.Event()
+    release_compact = asyncio.Event()
 
     async def respond(request, reader, writer):
         assert (request.method, request.path) == ("POST", "/v1/responses")
         body = request.body or {}
         if any(isinstance(item, dict) and item.get("type") == "compaction_trigger"
                for item in body.get("input", [])):
+            compact_request.set()
+            await asyncio.wait_for(release_compact.wait(), timeout=10)
             await send_sse(writer, _compaction_response())
             return
         if "fixture-window" in json.dumps(body.get("input", []), ensure_ascii=False):
@@ -213,7 +229,26 @@ async def test_message_phase_compaction_cold_resume_and_followup_request(tmp_pat
                 before_compact = await rpc("thread/read", threadId=tid, includeTurns=True)
                 exact_before_compact = await rpc("thread/items/read", threadId=tid, turnId=first_turn_id,
                                                  itemIds=["compact_progress", "compact_final"])
-                compacted = await rpc("thread/compact/start", threadId=tid, cwd=str(workspace))
+                before = len(events)
+                pending = asyncio.create_task(rpc("thread/compact/start", threadId=tid, cwd=str(workspace)))
+                try:
+                    async with asyncio.timeout(8):
+                        await compact_request.wait()
+                        compacted = await pending
+                    assert compacted == {}
+                    assert events[before]["result"] == {}
+                    assert not any(e.get("method") == "turn/completed" for e in events[before:])
+                finally:
+                    release_compact.set()
+                    await asyncio.gather(pending, return_exceptions=True)
+                async with asyncio.timeout(20):
+                    while not any(e.get("method") == "turn/completed" for e in events[before:]):
+                        await receive()
+                compact_turns = [e["params"]["turn"] for e in events[before:]
+                                 if e.get("method") in {"turn/started", "turn/completed"}]
+                assert [t["status"] for t in compact_turns] == ["inProgress", "completed"]
+                assert all(t["itemsView"] == "notLoaded" and t["items"] == [] for t in compact_turns)
+                assert compact_turns[0]["id"] == compact_turns[1]["id"]
                 compact_events = [
                     {
                         "method": event.get("method"),
@@ -319,6 +354,9 @@ async def test_message_phase_compaction_cold_resume_and_followup_request(tmp_pat
         assert [event["method"] for event in compact_events] == [
             "item/started", "item/completed", "thread/compacted", "turn/completed",
         ]
+        assert compact_events[0]["itemId"] == compact_events[1]["itemId"]
+        assert compact_events[0]["itemId"] != compact_turns[0]["id"]
+        assert {e["turnId"] for e in compact_events} == {compact_turns[0]["id"]}
         assert any(event["method"] == "item/started" and event["type"] == "contextCompaction"
                    for event in compact_events), compact_events
         assert any(event["method"] == "item/completed" and event["type"] == "contextCompaction"
@@ -526,7 +564,10 @@ async def test_empty_final_fails_without_losing_the_completed_provider_item(tmp_
                         await receive()
                 assert completed[0]["status"] == ("failed" if first else "completed")
                 if first:
-                    assert _messages(completed[0]["items"]) == empty_final
+                    assert completed[0]["itemsView"] == "notLoaded" and completed[0]["items"] == []
+                    assert _messages(e["params"]["item"] for e in events if e.get("method") == "item/completed") == empty_final
+                    warm = await rpc("thread/read", threadId=thread_id, includeTurns=True)
+                    assert _messages(warm["thread"]["turns"][0]["items"]) == empty_final
                     assert not any(event.get("method") == "item/agentMessage/delta" for event in events)
                     assert ConversationRepository(store).get_conversation(thread_id).transcript[-1]["content"] == ""
         assert len(endpoint.requests) == 2

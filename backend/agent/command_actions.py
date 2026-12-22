@@ -28,6 +28,46 @@ _WRAPPED_SHELLS = frozenset({"bash", "zsh", "sh"})
 _HEAD_TAIL_VALUE_FLAGS = ("-n", "-c", "--lines", "--bytes")
 
 
+def _quote_display_argument(word: str) -> str:
+    # Port of shlex 1.3.0 bytes.rs::Quoter::quote and quoting_strategy.
+    # Copyright 2015 Nicholas Allegra (comex). See NOTICE.source-user-shell.
+    if not word:
+        return "''"
+    parts = []
+    start = 0
+    while start < len(word):
+        end = start
+        unquoted = single = double = True
+        if word[start] == "^":
+            unquoted = double = False
+            end += 1
+        while end < len(word):
+            char = word[end]
+            next_single = single and char not in "'^\\"
+            next_double = double and char not in "`$!^"
+            if not (next_single or next_double):
+                break
+            unquoted = unquoted and char.isascii() and (char.isalnum() or char in "+-./:@]_")
+            single, double = next_single, next_double
+            end += 1
+        chunk = word[start:end]
+        if unquoted:
+            parts.append(chunk)
+        elif single:
+            parts.append("'" + chunk + "'")
+        else:
+            parts.append('"' + chunk.replace("\\", "\\\\").replace('"', '\\"') + '"')
+        start = end
+    return "".join(parts)
+
+
+def display_shell_command(argv: list[str]) -> str:
+    """Client-facing CommandExecutionPresentation. Never pass the result to the shell."""
+    if any("\x00" in word for word in argv):
+        return "<command included NUL byte>"
+    return redact_secrets(" ".join(_quote_display_argument(word) for word in argv))
+
+
 def _bash_parser() -> tree_sitter.Parser:
     parser = getattr(_BASH_PARSER_LOCAL, "parser", None)
     if parser is None:

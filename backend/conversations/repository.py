@@ -2901,9 +2901,12 @@ class ConversationRepository:
                 from backend.agent.turn_state import project_context_compaction_item
                 blocks: list[dict[str, Any]] = []
                 project_context_compaction_item(blocks, compaction_item)
-                record.transcript.append({"id": compaction_item["id"], "role": "system", "content": "",
-                    "timestamp": compaction_item["started_at"], "turn_id": operation_turn_id,
-                    "blocks": blocks})
+                message = {"id": compaction_item["id"], "role": "system", "content": "",
+                    "timestamp": compaction_item["started_at"], "turn_id": operation_turn_id, "blocks": blocks}
+                if "turn_started_at" in compaction_item and "finished_at" in compaction_item:
+                    message["completed_at"] = compaction_item["finished_at"]
+                    message["duration_ms"] = max(0, compaction_item["finished_at"] - compaction_item["turn_started_at"])
+                record.transcript.append(message)
             if clean_command_id:
                 receipt: dict[str, Any] = {
                     "summary": str(summary),

@@ -16,7 +16,7 @@ import asyncio
 from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 import json
 from threading import RLock
@@ -122,6 +122,7 @@ class TurnInput:
     original_command: Any
     queued_at_ms: int
     input_origin: Literal["user", "heartbeat"] = "user"
+    preceding_response_items: tuple[dict[str, Any], ...] = ()
 
     @classmethod
     def from_command(
@@ -203,7 +204,9 @@ class TurnInputQueue:
     """
 
     def __init__(self) -> None:
-        self._steering: deque[TurnInput] = deque()
+        # session/input_queue.rs stores UserInput and ResponseItem in one FIFO.
+        # Only UserInput interrupts a provider stream or becomes a follow-up.
+        self._steering: deque[TurnInput | dict[str, Any]] = deque()
         self._message_board_notifications: deque[str] = deque()
         self._phase = MailboxDeliveryPhase.CURRENT_TURN
         self._turn_id = ""
@@ -275,7 +278,7 @@ class TurnInputQueue:
         waiter = (loop, event)
         with self._lock:
             if self._phase is MailboxDeliveryPhase.CURRENT_TURN and any(
-                queued.input_origin != "heartbeat" for queued in self._steering
+                isinstance(queued, TurnInput) and queued.input_origin != "heartbeat" for queued in self._steering
             ):
                 event.set()
             self._steer_waiters.add(waiter)
@@ -321,6 +324,7 @@ class TurnInputQueue:
                 and self._phase is not MailboxDeliveryPhase.SEALED
             )
             if not same_run:
+                self._steering = deque(self.snapshot())
                 self._turn_epoch += 1
                 self._turn_id = normalized
             # Reopening belongs here rather than in a separate entry point: a
@@ -367,6 +371,33 @@ class TurnInputQueue:
                 and (not normalized or not self._turn_id or normalized == self._turn_id)
             )
 
+    def inject_response_item(self, item: dict[str, Any], *, expected_turn_id: str) -> bool:
+        """Queue a host-created ResponseItem without admitting another user prompt."""
+        with self._lock:
+            if not expected_turn_id or self._phase is MailboxDeliveryPhase.SEALED or self._turn_id != expected_turn_id:
+                return False
+            self._steering.append(dict(item))
+            self._phase = MailboxDeliveryPhase.CURRENT_TURN
+            self._activity_seq += 1
+            waiters = tuple(self._activity_waiters)
+        self._notify_activity_waiters(waiters)
+        return True
+
+    def pending_response_items(self) -> tuple[dict[str, Any], ...]:
+        """Include pending items in checkpoints even when a turn is interrupted."""
+        with self._lock:
+            return tuple(dict(item) for item in self._steering if isinstance(item, dict))
+
+    def take_response_items(self) -> tuple[dict[str, Any], ...]:
+        """Consume only the contiguous response items up to the next user input."""
+        with self._lock:
+            if self._phase is not MailboxDeliveryPhase.CURRENT_TURN:
+                return ()
+            items = []
+            while self._steering and isinstance(self._steering[0], dict):
+                items.append(self._steering.popleft())
+            return tuple(items)
+
     def deliver_message_board_notification(self, content: str, *, expected_turn_id: str) -> bool:
         """Source contextual fragment: never reopen a phase or queue for a later turn."""
         with self._lock:
@@ -396,7 +427,7 @@ class TurnInputQueue:
                 "turn_id": self._turn_id,
                 "turn_epoch": self._turn_epoch,
                 "mailbox_phase": self._phase.value,
-                "pending_steer_count": len(self._steering),
+                "pending_steer_count": len(self.snapshot()),
             }
 
     def enqueue_command(
@@ -444,7 +475,14 @@ class TurnInputQueue:
         with self._lock:
             if self._phase is not MailboxDeliveryPhase.CURRENT_TURN or not self._steering:
                 return None
-            return self._steering.popleft()
+            # Shell output alone must leave a running provider request intact.
+            # If a real steer follows, admit the earlier items before its text.
+            if not any(isinstance(item, TurnInput) for item in self._steering):
+                return None
+            preceding = self.take_response_items()
+            item = self._steering.popleft()
+            assert isinstance(item, TurnInput)
+            return replace(item, preceding_response_items=preceding) if preceding else item
 
     def try_begin_interrupt_if_no_pending(
         self,
@@ -483,13 +521,13 @@ class TurnInputQueue:
         consumption boundary.
         """
         with self._lock:
-            return tuple(self._steering)
+            return tuple(item for item in self._steering if isinstance(item, TurnInput))
 
     def seal_and_drain_commands(self) -> list[Any]:
         """Close the epoch and return unconsumed commands in FIFO order."""
         with self._lock:
             self._phase = MailboxDeliveryPhase.SEALED
             self._message_board_notifications.clear()
-            commands = [item.original_command for item in self._steering]
-            self._steering.clear()
+            commands = [item.original_command for item in self.snapshot()]
+            self._steering = deque(self.pending_response_items())
             return commands

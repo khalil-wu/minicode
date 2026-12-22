@@ -14,7 +14,11 @@ from typing import TYPE_CHECKING, Any, Callable
 import uuid
 
 if TYPE_CHECKING:
+    from backend.agent.model_execution import ModelExecutionSnapshot
     from backend.agent.review_task import ReviewRequest
+    from backend.config import AppConfig
+    from backend.llm.base import LLMAdapter
+    from backend.llm.model_runtime import ModelRuntime
 
 from backend.agent.message import MESSAGE_PHASES
 from backend.agent.turn_input import TurnInput, TurnInputQueue
@@ -121,6 +125,10 @@ class ActiveTurn:
     pending_elicitations: dict[str, tuple[str, asyncio.Future[dict[str, Any]], asyncio.Task[Any] | None]] = field(default_factory=dict)
     resolved_rpc_request_ids: set[str] = field(default_factory=set)
     initial_input_state: dict[str, Any] = field(default_factory=dict)
+    item_started_at_ms: dict[str, int] = field(default_factory=dict)
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    auxiliary_shell_tasks: set[asyncio.Task[None]] = field(default_factory=set)
+    aborted_shell_items: list[dict[str, Any]] = field(default_factory=list)
 
 
 _HIDDEN_VISIBILITIES = frozenset({"debug", "hidden", "internal", "redacted"})
@@ -561,6 +569,29 @@ def _extract_image_view_path(
         if display_summary and display_summary.lower() not in {"view image", "view_image"}:
             return display_summary
     return ""
+
+
+def set_message_wire_defaults(item: dict[str, Any]) -> None:
+    """Codex v2 serializes missing optional fields on live and timeline messages."""
+    if item.get("type") == "agentMessage":
+        for field in ("moderation", "phase", "memoryCitation", "delivery", "questions"):
+            item.setdefault(field, None)
+    elif item.get("type") == "userMessage":
+        item.setdefault("clientId", None)
+        for part in item.get("content", []):
+            if isinstance(part, dict) and part.get("type") == "text":
+                part.setdefault("text_elements", [])
+
+
+def _turn_summary_items(status: str, completed: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    # thread_state.rs::track_current_turn_event starts with an empty summary,
+    # including after recovery. Earlier items remain in the persisted history.
+    if status == "completed":
+        for item in reversed(completed):
+            if (item.get("type") == "agentMessage" and item.get("phase") in (None, "final_answer")
+                    and isinstance(item.get("text"), str) and item["text"].strip()):
+                return [copy.deepcopy(item)]
+    return []
 
 
 def _agent_message_phase(raw_item: Mapping[str, Any] | None) -> str:
@@ -1227,6 +1258,9 @@ def build_v2_tool_item(
         }
         item["aggregatedOutput"] = output if is_terminal or output else None
         item["exitCode"] = int(exit_code) if is_terminal and exit_code is not None else None
+        if resolved_source == "userShell":
+            item["pluginId"] = None
+            item["scriptPath"] = None
         return item
 
     if item_type == "fileChange":
@@ -1881,7 +1915,7 @@ def normalize_collaboration_mode(
         raw_dev_inst = settings_map.get("developerInstructions")
     if raw_dev_inst is not None and not isinstance(raw_dev_inst, str):
         raise ValueError("collaborationMode.settings.developer_instructions must be a string or null")
-    if raw_dev_inst is None or raw_dev_inst == "":
+    if raw_dev_inst is None:
         dev_inst = _COLLABORATION_MODES[raw_mode]
     else:
         dev_inst = raw_dev_inst
@@ -1905,6 +1939,26 @@ def normalize_collaboration_mode(
             "reasoning_effort": effort,
             "developer_instructions": dev_inst,
         },
+    }
+
+
+def thread_collaboration_prompt(config, snapshot, mode: str, instructions: str | None) -> dict[str, Any]:
+    """Select the receiving turn's collaboration text without changing thread settings."""
+    from backend.agent.codex_prompts import _COLLABORATION_MODES
+    from backend.tools.source_tool_gates import source_utility_tool_gates
+
+    # Both desktop CLI rollouts keep collaboration_mode out of TurnContext
+    # until Plan is used. The settings event still carries the selected preset.
+    # A custom Default body is visible even before that first Plan turn.
+    previous = (snapshot or {}).get("reference_context_item") or {}
+    record_mode = mode == "plan" or previous.get("collaboration_mode") is not None
+    if not record_mode and instructions == _COLLABORATION_MODES["default"]:
+        instructions = None
+    return {
+        "collaboration_mode": mode,
+        "collaboration_mode_developer_instructions": instructions or "",
+        "record_collaboration_mode": record_mode,
+        "update_plan_enabled": source_utility_tool_gates(config)["update_plan"],
     }
 
 
@@ -3715,6 +3769,178 @@ def _extend_recovered_history(
     return result
 
 
+@dataclass(slots=True)
+class ThreadModelResources:
+    """Capture the same provider contract for regular turns and compaction.
+
+    The service can supply a borrowed adapter and/or runtime. Only release
+    resources built for this turn, even if a factory finishes after cancellation.
+    """
+    runtime: ModelRuntime | None = None
+    owned_runtime: ModelRuntime | None = None
+    owned_adapter: LLMAdapter | None = None
+
+    async def capture(self, service: Any, config: AppConfig, cwd: Path) -> ModelExecutionSnapshot:
+        from backend.agent.model_execution import ModelExecutionSnapshot
+        from backend.async_cleanup import to_thread_cancel_safe_settled
+        from backend.llm.model_registry import create_session_llm
+        from backend.llm.model_runtime import ModelRuntime
+        from backend.llm.provider_contracts import ProviderRegistrationError
+
+        self.runtime = getattr(service, "model_runtime", None)
+        llm_adapter = service.llm_factory(config) if callable(service.llm_factory) else None
+        if llm_adapter is None:
+            if self.runtime is None:
+                settings_snapshot = (
+                    config.config_layer_stack.effective_config()
+                    if config.config_layer_stack is not None
+                    else None
+                )
+                network_policy = (
+                    config.application_network_policy
+                    if getattr(config, "application_network_policy", None) is not None
+                    and getattr(config.application_network_policy, "managed", False)
+                    else None
+                )
+                cancelled, self.owned_runtime = await to_thread_cancel_safe_settled(
+                    lambda: ModelRuntime(
+                        settings_snapshot=settings_snapshot,
+                        cwd=cwd,
+                        network_policy=network_policy,
+                    )
+                )
+                if cancelled:
+                    raise asyncio.CancelledError
+                if self.owned_runtime.get_model(config.llm.provider, config.llm.model) is not None:
+                    self.runtime = self.owned_runtime
+                else:
+                    self.owned_runtime.retire()
+                    self.owned_runtime = None
+            if (
+                self.runtime is not None
+                and self.runtime.get_model(config.llm.provider, config.llm.model) is not None
+            ):
+                try:
+                    refresh_oauth = getattr(self.runtime, "refresh_oauth_credentials", None)
+                    if callable(refresh_oauth):
+                        await refresh_oauth(config.llm.provider)
+                    refresh_auth = getattr(self.runtime, "refresh_provider_auth", None)
+                    if callable(refresh_auth):
+                        await refresh_auth(config.llm.provider, publish_snapshot=False)
+                    cancelled, self.owned_adapter = await to_thread_cancel_safe_settled(
+                        create_session_llm,
+                        config,
+                        provider_override=config.llm.provider,
+                        model_override=config.llm.model,
+                        model_runtime=self.runtime,
+                    )
+                except (ProviderRegistrationError, ValueError):
+                    cancelled, self.owned_adapter = await to_thread_cancel_safe_settled(create_session_llm, config)
+            else:
+                cancelled, self.owned_adapter = await to_thread_cancel_safe_settled(create_session_llm, config)
+            if cancelled:
+                raise asyncio.CancelledError
+            llm_adapter = self.owned_adapter
+
+        apply_policy_fn = getattr(llm_adapter, "apply_model_request_policy", None)
+        if callable(apply_policy_fn) and config.model_request_policy is not None:
+            try:
+                apply_policy_fn(config.model_request_policy)
+            except Exception:
+                pass
+
+        model_execution = ModelExecutionSnapshot.capture(config, llm_adapter)
+        if model_execution.model_runtime is None and self.runtime is not None:
+            resolved_info = model_execution.model_info or self.runtime.get_model(
+                model_execution.provider,
+                model_execution.model,
+            )
+            model_execution = replace(
+                model_execution,
+                model_runtime=self.runtime,
+                model_info=resolved_info,
+            )
+        return model_execution
+
+    def release(self) -> Callable[[], Awaitable[None]] | None:
+        runtime, self.owned_runtime = self.owned_runtime, None
+        adapter, self.owned_adapter = self.owned_adapter, None
+        if runtime is not None:
+            try:
+                runtime.retire()
+            except Exception:
+                logger.warning("Could not retire the turn model runtime", exc_info=True)
+        return getattr(adapter, "aclose", None)
+
+
+async def prepare_thread_skills(service: Any, *, thread_runtime: Any, thread_id: str, turn_id: str,
+    cwd: Path, config: Any, env_manager: Any, turn_environment_requests: Any) -> Any:
+    """Resolve one skill catalog for the selected thread and captured step."""
+    from backend.agent.environment_runtime import default_thread_environment_requests
+    from backend.skills.loader import SkillLoader
+    from backend.skills.manager import SkillManager
+
+    skill_loader = SkillLoader(cwd)
+    skill_loader._config_stack = config.config_layer_stack
+    runtime_skill_roots = getattr(service, "runtime_skill_roots", None)
+    if runtime_skill_roots is not None:
+        turn_skill_manager = SkillManager(skill_loader, runtime_roots=runtime_skill_roots)
+    else:
+        extra_skill_roots = getattr(service, "_extra_skill_roots", None) or ()
+        if extra_skill_roots:
+            skill_loader.set_extra_roots(tuple(Path(p) for p in extra_skill_roots))
+        turn_skill_manager = SkillManager(skill_loader)
+
+    get_cloud_state = getattr(service, "get_or_create_thread_cloud_skill_state", None)
+    if callable(get_cloud_state) and getattr(service, "cloud_skill_provider", None) is not None:
+        existing_thread_envs = getattr(thread_runtime, "thread_environments", None)
+        if existing_thread_envs is not None:
+            has_local_env = any(
+                selection.environment_id == "local"
+                for selection in existing_thread_envs.selections()
+            )
+        elif turn_environment_requests is not None:
+            has_local_env = any(req.environment_id == "local" for req in turn_environment_requests)
+        elif env_manager is not None:
+            cwd_uri = cwd.expanduser().resolve().as_uri()
+            default_reqs = default_thread_environment_requests(env_manager, cwd_uri, (cwd_uri,))
+            has_local_env = any(req.environment_id == "local" for req in default_reqs)
+        else:
+            has_local_env = False
+        cloud_state, thread_aliases = get_cloud_state(
+            thread_id,
+            cloud_skill_enabled=turn_skill_manager.cloud_skills_enabled,
+            has_local_environment=has_local_env,
+        )
+        if cloud_state is not None:
+            from backend.skills.cloud_catalog import SelectedPluginSnapshot
+
+            turn_skill_manager.attach_cloud_skill_state(cloud_state)
+            selected_plugins_getter = getattr(service, "get_selected_plugin_snapshot", None)
+            if callable(selected_plugins_getter):
+                try:
+                    selected_plugins = await to_thread_cancel_safe(
+                        selected_plugins_getter,
+                        thread_id,
+                        workspace_root=cwd,
+                        config_stack=config.config_layer_stack,
+                    )
+                except TypeError:
+                    selected_plugins = await to_thread_cancel_safe(
+                        selected_plugins_getter,
+                        thread_id,
+                    )
+            else:
+                selected_plugins = SelectedPluginSnapshot()
+            await turn_skill_manager.prepare_step_skill_catalog(
+                turn_id=turn_id,
+                discovery_v2=bool(config.feature_flags.enabled("skill_discovery_v2", False)),
+                selected_plugins=selected_plugins,
+                aliases=thread_aliases,
+            )
+    return turn_skill_manager
+
+
 async def run_thread_turn(
     *,
     session: JsonRpcSession,
@@ -3733,8 +3959,6 @@ async def run_thread_turn(
     from backend.artifact.store import ArtifactStore
     from backend.config import load_config
     from backend.llm.model_registry import create_session_llm
-    from backend.llm.model_runtime import ModelRuntime
-    from backend.llm.provider_contracts import ProviderRegistrationError
     from backend.permissions.checker import PermissionChecker
     from backend.sdk import create_session
     from backend.services.tool_registry_factory import build_tool_registry
@@ -3752,8 +3976,7 @@ async def run_thread_turn(
     sdk_query_iterator: Any | None = None
     artifact_store: ArtifactStore | None = None
     context_builder: Any | None = None
-    owned_model_runtime: ModelRuntime | None = None
-    owned_llm_adapter: Any | None = None
+    model_resources = ThreadModelResources()
     extra_owned_adapters: list[Any] = []
     captured_default_factory_started = False
     llm_lease_count = 1
@@ -3785,31 +4008,25 @@ async def run_thread_turn(
         if llm_lease_count > 0 or llm_resources_released:
             return None
         llm_resources_released = True
-        if owned_model_runtime is not None:
+        close_fn = model_resources.release()
+        if callable(close_fn):
+            if not schedule_close:
+                return close_fn
             try:
-                owned_model_runtime.retire()
+                close_task = asyncio.get_running_loop().create_task(close_fn())
+                _PENDING_TURN_CLOSE_TASKS.add(close_task)
+
+                def _finish_close_task(done_task: asyncio.Task[Any]) -> None:
+                    _PENDING_TURN_CLOSE_TASKS.discard(done_task)
+                    if not done_task.cancelled():
+                        try:
+                            done_task.exception()
+                        except Exception:
+                            pass
+
+                close_task.add_done_callback(_finish_close_task)
             except Exception:
                 pass
-        if owned_llm_adapter is not None:
-            close_fn = getattr(owned_llm_adapter, "aclose", None)
-            if callable(close_fn):
-                if not schedule_close:
-                    return close_fn
-                try:
-                    close_task = asyncio.get_running_loop().create_task(close_fn())
-                    _PENDING_TURN_CLOSE_TASKS.add(close_task)
-
-                    def _finish_close_task(done_task: asyncio.Task[Any]) -> None:
-                        _PENDING_TURN_CLOSE_TASKS.discard(done_task)
-                        if not done_task.cancelled():
-                            try:
-                                done_task.exception()
-                            except Exception:
-                                pass
-
-                    close_task.add_done_callback(_finish_close_task)
-                except Exception:
-                    pass
         return None
 
     def _lease_turn_llm_for_task(task: asyncio.Task[Any] | None) -> None:
@@ -3860,9 +4077,8 @@ async def run_thread_turn(
     active_reasoning_chunks: list[str] = []
     active_reasoning_summaries: list[str] = []
     reasoning_item_counter = 0
-    item_started_at_ms: dict[str, int] = {}
+    item_started_at_ms = active_turn.item_started_at_ms
     turn_completed_items: list[dict[str, Any]] = []
-    recovered_items: list[dict[str, Any]] = []
     recovered_blocks: list[dict[str, Any]] = []
     recovered_content = ""
     turn_started_at_ms = int(time.time() * 1000)
@@ -3871,7 +4087,7 @@ async def run_thread_turn(
     emitted_guardian_keys: set[tuple[Any, ...]] = set()
     emitted_hook_keys: set[tuple[str, str]] = set()
     active_tool_items: dict[str, dict[str, Any]] = {}
-    turn_tool_calls: list[dict[str, Any]] = []
+    turn_tool_calls = active_turn.tool_calls
 
     def _record_turn_tool_call(call_record: dict[str, Any]) -> None:
         rec_id = str(call_record.get("id") or "")
@@ -3973,6 +4189,7 @@ async def run_thread_turn(
             enriched = dict(item_payload)
             enriched["startedAtMs"] = started_ms
             enriched.setdefault("completedAtMs", None)
+        set_message_wire_defaults(enriched)
         payload = {
             "threadId": thread_id,
             "turnId": turn_id,
@@ -4008,6 +4225,7 @@ async def run_thread_turn(
                 and enriched.get("durationMs") is None
             ):
                 enriched["durationMs"] = max(0, now_ms - started_ms)
+        set_message_wire_defaults(enriched)
         turn_completed_items.append(copy.deepcopy(enriched))
         payload = {
             "threadId": thread_id,
@@ -4113,12 +4331,26 @@ async def run_thread_turn(
         await _emit_item_started(result_item, safe=True)
         await _emit_item_completed(result_item, safe=True)
 
+    progress_lock = asyncio.Lock()
+
     async def _persist_turn_progress(
         terminal_status: str,
         error_obj: dict[str, Any] | None = None,
         *,
         persist_empty_assistant: bool = False,
         suspended_payload: dict[str, Any] | None = None,
+        completed_at_ms: int | None = None,
+    ) -> None:
+        # Auxiliary shell tasks share the active assistant and its checkpoint.
+        # Serialize their flushes with ordinary progress and terminal writes.
+        async with progress_lock:
+            await _write_turn_progress(
+                terminal_status, error_obj, persist_empty_assistant, suspended_payload, completed_at_ms,
+            )
+
+    async def _write_turn_progress(
+        terminal_status: str, error_obj: dict[str, Any] | None, persist_empty_assistant: bool,
+        suspended_payload: dict[str, Any] | None, completed_at_ms: int | None,
     ) -> None:
         if record is None or active_turn.termination_reason == "deleted":
             return
@@ -4218,9 +4450,12 @@ async def run_thread_turn(
                 "role": "assistant",
                 "content": assistant_text,
                 "turn_id": turn_id,
-                "timestamp": int(time.time() * 1000),
+                "timestamp": next(iter(item_started_at_ms.values()), int(time.time() * 1000)),
                 "terminal_status": persisted_terminal_status,
             }
+            if completed_at_ms is not None:
+                assistant_msg["completed_at"] = completed_at_ms
+                assistant_msg["duration_ms"] = max(0, completed_at_ms - turn_started_at_ms)
             if is_review_task:
                 assistant_msg["root_turn_id"] = turn_id
             if persisted_terminal_status == "failed" and isinstance(error_obj, dict) and error_obj:
@@ -4255,6 +4490,22 @@ async def run_thread_turn(
                 raw_exported = live_cb.export_snapshot()
                 if isinstance(raw_exported, dict):
                     exported = raw_exported
+                    # tasks/admission.rs only saves unconsumed input on abort
+                    # if the initial prompt was still unclaimed. A shell that
+                    # was itself aborted records its output before the marker.
+                    claimed = active_turn.initial_input_state.get("already_recorded")
+                    pending_items = () if claimed and terminal_status in {"interrupted", "suspended"} else (
+                        active_turn.turn_input_queue.pending_response_items()
+                    )
+                    if pending_items:
+                        exported["history"] = [*exported.get("history", []), *pending_items]
+                    if active_turn.aborted_shell_items:
+                        history = list(exported.get("history", []))
+                        end = len(history)
+                        if end and history[-1].get("content_kind") == "generic.turn_aborted":
+                            end -= 1
+                        history[end:end] = active_turn.aborted_shell_items
+                        exported["history"] = history
             except Exception:
                 exported = None
         if exported is None and suspended_payload is not None:
@@ -4303,6 +4554,14 @@ async def run_thread_turn(
             except Exception:
                 if suspended_payload is not None:
                     raise
+
+    async def _flush_turn_persistence() -> None:
+        await _persist_turn_progress("in_progress", persist_empty_assistant=True)
+
+    active_turn.flush_persistence = _flush_turn_persistence
+    effective_run_id = f"{turn_id}_rec_{uuid.uuid4().hex[:8]}" if is_recovery_turn else turn_id
+    active_turn.run_id = effective_run_id
+    active_turn.turn_input_queue.begin_turn(effective_run_id)
 
     try:
         try:
@@ -4358,8 +4617,7 @@ async def run_thread_turn(
                     [previous], active_turn_ids=(turn_id,),
                     dynamic_tool_identities=_dynamic_tool_identity_map_from_record(record),
                 )
-                recovered_items = turns[0]["items"]
-                for item in recovered_items:
+                for item in turns[0]["items"]:
                     if item["type"] == "reasoning":
                         reasoning_item_counter += 1
                     elif item["type"] == "enteredReviewMode":
@@ -4481,11 +4739,6 @@ async def run_thread_turn(
         if retained_text_input is not None:
             active_turn.initial_input_state["input"] = copy.deepcopy(retained_text_input)
 
-        async def _flush_turn_persistence() -> None:
-            await _persist_turn_progress("in_progress", persist_empty_assistant=True)
-
-        active_turn.flush_persistence = _flush_turn_persistence
-
         config = await to_thread_cancel_safe(load_config, cwd=cwd)
         active_feature_flags = getattr(config, "feature_flags", None)
 
@@ -4587,75 +4840,9 @@ async def run_thread_turn(
             config = review_config(config, cwd=cwd)
             active_feature_flags = config.feature_flags
 
-        turn_model_runtime = getattr(service, "model_runtime", None)
-        llm_adapter = service.llm_factory(config) if callable(service.llm_factory) else None
-        if llm_adapter is None:
-            if turn_model_runtime is None:
-                settings_snapshot = (
-                    config.config_layer_stack.effective_config()
-                    if config.config_layer_stack is not None
-                    else None
-                )
-                network_policy = (
-                    config.application_network_policy
-                    if getattr(config, "application_network_policy", None) is not None
-                    and getattr(config.application_network_policy, "managed", False)
-                    else None
-                )
-                candidate_runtime = await to_thread_cancel_safe(
-                    lambda: ModelRuntime(
-                        settings_snapshot=settings_snapshot,
-                        cwd=cwd,
-                        network_policy=network_policy,
-                    )
-                )
-                if candidate_runtime.get_model(config.llm.provider, config.llm.model) is not None:
-                    turn_model_runtime = candidate_runtime
-                    owned_model_runtime = candidate_runtime
-                else:
-                    candidate_runtime.retire()
-            if (
-                turn_model_runtime is not None
-                and turn_model_runtime.get_model(config.llm.provider, config.llm.model) is not None
-            ):
-                try:
-                    refresh_oauth = getattr(turn_model_runtime, "refresh_oauth_credentials", None)
-                    if callable(refresh_oauth):
-                        await refresh_oauth(config.llm.provider)
-                    refresh_auth = getattr(turn_model_runtime, "refresh_provider_auth", None)
-                    if callable(refresh_auth):
-                        await refresh_auth(config.llm.provider, publish_snapshot=False)
-                    llm_adapter = await to_thread_cancel_safe(
-                        create_session_llm,
-                        config,
-                        provider_override=config.llm.provider,
-                        model_override=config.llm.model,
-                        model_runtime=turn_model_runtime,
-                    )
-                except (ProviderRegistrationError, ValueError):
-                    llm_adapter = await to_thread_cancel_safe(create_session_llm, config)
-            else:
-                llm_adapter = await to_thread_cancel_safe(create_session_llm, config)
-            owned_llm_adapter = llm_adapter
-
-        apply_policy_fn = getattr(llm_adapter, "apply_model_request_policy", None)
-        if callable(apply_policy_fn) and config.model_request_policy is not None:
-            try:
-                apply_policy_fn(config.model_request_policy)
-            except Exception:
-                pass
-
-        model_execution = ModelExecutionSnapshot.capture(config, llm_adapter)
-        if model_execution.model_runtime is None and turn_model_runtime is not None:
-            resolved_info = model_execution.model_info or turn_model_runtime.get_model(
-                model_execution.provider,
-                model_execution.model,
-            )
-            model_execution = replace(
-                model_execution,
-                model_runtime=turn_model_runtime,
-                model_info=resolved_info,
-            )
+        model_execution = await model_resources.capture(service, config, cwd)
+        llm_adapter = model_execution.llm
+        turn_model_runtime = model_resources.runtime
 
         if active_turn.cancel_event.is_set():
             status = "interrupted"
@@ -4851,12 +5038,11 @@ async def run_thread_turn(
         if select_defaults and "environments" in updated_settings:
             updated_settings.pop("environments")
             settings_persisted_dirty = True
-        if "sandboxPolicy" in params and params["sandboxPolicy"] is not None:
+        # turn_processor.rs:928-973 and session/thread_settings.rs:122-142
+        # persist a sparse approval change independently of the sandbox.
+        sandbox_changed = params.get("sandboxPolicy") is not None
+        if sandbox_changed or params.get("approvalPolicy") not in (None, ""):
             resolved_mode, resolved_approval, resolved_sandbox = resolve_thread_policy(
-                params,
-                existing_record=record,
-            )
-            resolved_sandbox_policy = resolve_thread_sandbox_policy(
                 params,
                 existing_record=record,
             )
@@ -4868,13 +5054,16 @@ async def run_thread_turn(
                 else {}
             )
             existing_app_policy["approval_policy"] = resolved_approval
-            existing_app_policy["sandbox_mode"] = resolved_sandbox
-            if resolved_sandbox_policy is not None:
-                existing_app_policy["sandbox_policy"] = copy.deepcopy(resolved_sandbox_policy)
+            if sandbox_changed:
+                existing_app_policy["sandbox_mode"] = resolved_sandbox
+                resolved_sandbox_policy = resolve_thread_sandbox_policy(params, existing_record=record)
+                if resolved_sandbox_policy is not None:
+                    existing_app_policy["sandbox_policy"] = copy.deepcopy(resolved_sandbox_policy)
+                if isinstance(params["sandboxPolicy"], Mapping):
+                    updated_settings["sandbox_policy"] = copy.deepcopy(dict(params["sandboxPolicy"]))
+                updated_settings.pop("active_permission_profile", None)
             record.context_snapshot["app_server_policy"] = existing_app_policy
             record.permission_mode = resolved_mode
-            updated_settings["sandbox_policy"] = copy.deepcopy(dict(params["sandboxPolicy"])) if isinstance(params["sandboxPolicy"], Mapping) else updated_settings.get("sandbox_policy")
-            updated_settings.pop("active_permission_profile", None)
             settings_persisted_dirty = True
         if permissions_override is not None:
             updated_settings["active_permission_profile"] = copy.deepcopy(permissions_override)
@@ -4953,8 +5142,6 @@ async def run_thread_turn(
 
         from backend.agent.environment_runtime import default_thread_environment_requests
         from backend.agent.environment_selection import TurnEnvironmentRequest
-        from backend.skills.loader import SkillLoader
-        from backend.skills.manager import SkillManager
 
         runtime = default_runtime()
         store_id = await to_thread_cancel_safe(repo.store_instance_id)
@@ -4983,63 +5170,9 @@ async def run_thread_turn(
             )
             turn_environment_requests = default_thread_environment_requests(env_manager, cwd_uri, roots)
 
-        skill_loader = SkillLoader(cwd)
-        skill_loader._config_stack = config.config_layer_stack
-        runtime_skill_roots = getattr(service, "runtime_skill_roots", None)
-        if runtime_skill_roots is not None:
-            turn_skill_manager = SkillManager(skill_loader, runtime_roots=runtime_skill_roots)
-        else:
-            extra_skill_roots = getattr(service, "_extra_skill_roots", None) or ()
-            if extra_skill_roots:
-                skill_loader.set_extra_roots(tuple(Path(p) for p in extra_skill_roots))
-            turn_skill_manager = SkillManager(skill_loader)
-
-        get_cloud_state = getattr(service, "get_or_create_thread_cloud_skill_state", None)
-        if callable(get_cloud_state) and getattr(service, "cloud_skill_provider", None) is not None:
-            existing_thread_envs = getattr(thread_runtime, "thread_environments", None)
-            if existing_thread_envs is not None:
-                has_local_env = any(
-                    selection.environment_id == "local"
-                    for selection in existing_thread_envs.selections()
-                )
-            elif turn_environment_requests is not None:
-                has_local_env = any(req.environment_id == "local" for req in turn_environment_requests)
-            elif env_manager is not None:
-                default_reqs = default_thread_environment_requests(env_manager, cwd_uri, (cwd_uri,))
-                has_local_env = any(req.environment_id == "local" for req in default_reqs)
-            else:
-                has_local_env = False
-            cloud_state, thread_aliases = get_cloud_state(
-                thread_id,
-                cloud_skill_enabled=turn_skill_manager.cloud_skills_enabled,
-                has_local_environment=has_local_env,
-            )
-            if cloud_state is not None:
-                from backend.skills.cloud_catalog import SelectedPluginSnapshot
-
-                turn_skill_manager.attach_cloud_skill_state(cloud_state)
-                selected_plugins_getter = getattr(service, "get_selected_plugin_snapshot", None)
-                if callable(selected_plugins_getter):
-                    try:
-                        selected_plugins = await to_thread_cancel_safe(
-                            selected_plugins_getter,
-                            thread_id,
-                            workspace_root=cwd,
-                            config_stack=config.config_layer_stack,
-                        )
-                    except TypeError:
-                        selected_plugins = await to_thread_cancel_safe(
-                            selected_plugins_getter,
-                            thread_id,
-                        )
-                else:
-                    selected_plugins = SelectedPluginSnapshot()
-                await turn_skill_manager.prepare_step_skill_catalog(
-                    turn_id=turn_id,
-                    discovery_v2=bool(config.feature_flags.enabled("skill_discovery_v2", False)),
-                    selected_plugins=selected_plugins,
-                    aliases=thread_aliases,
-                )
+        turn_skill_manager = await prepare_thread_skills(service, thread_runtime=thread_runtime,
+            thread_id=thread_id, turn_id=turn_id, cwd=cwd, config=config, env_manager=env_manager,
+            turn_environment_requests=turn_environment_requests)
 
         from backend.memory.manager import MemoryManager
         from backend.memory.pollution import pollution_sources_from_tool_calls
@@ -5182,6 +5315,8 @@ async def run_thread_turn(
         # Source session/review.rs and tasks/review.rs forward the delegate's
         # TurnStarted and UserMessage. Its parent alone receives TurnComplete.
         input_turn_id = f"turn_{uuid.uuid4().hex[:12]}" if is_review_task else turn_id
+        turn_started_at_ms = int(time.time() * 1000)
+        turn_started_at_sec = turn_started_at_ms // 1000
         review_user_item = None
         if not is_goal_continuation and tool_output_spec is None and not active_turn.initial_input_state.get("transcript_recorded"):
             has_existing_user_for_turn = is_recovery_turn and any(
@@ -5197,6 +5332,7 @@ async def run_thread_turn(
                     "content": copy.deepcopy(retained_text_input) if retained_text_input is not None else prompt,
                     "attachments": attachments,
                     "turn_id": input_turn_id,
+                    "timestamp": turn_started_at_ms,
                     "turn_status": "in_progress",
                 }
                 if is_review_task:
@@ -5230,8 +5366,6 @@ async def run_thread_turn(
         # so a hard crash between user write and first tool/token never reports completed.
         await _persist_turn_progress("in_progress", persist_empty_assistant=True)
 
-        turn_started_at_ms = int(time.time() * 1000)
-        turn_started_at_sec = turn_started_at_ms // 1000
         await _notify_thread_status({"type": "active", "activeFlags": []})
         await _safe_notify("turn/started", {
             "threadId": thread_id,
@@ -5239,7 +5373,7 @@ async def run_thread_turn(
                 "id": input_turn_id,
                 "rootTurnId": turn_id,
                 "items": [],
-                "itemsView": "notLoaded" if is_review_task else "full",
+                "itemsView": "notLoaded",
                 "status": "inProgress",
                 "error": None,
                 "startedAt": turn_started_at_sec,
@@ -5371,9 +5505,6 @@ async def run_thread_turn(
                 fut.set_result(decision)
             return decision
 
-        effective_run_id = f"{turn_id}_rec_{uuid.uuid4().hex[:8]}" if is_recovery_turn else turn_id
-        active_turn.run_id = effective_run_id
-
         sdk_session = create_session(
             session_id=f"{thread_id}-review-{turn_id}" if is_review_task else thread_id,
             llm=llm_adapter,
@@ -5397,7 +5528,7 @@ async def run_thread_turn(
                 "run_id": effective_run_id,
                 "turn_id": turn_id,
                 "assistant_message_id": assistant_msg_id,
-                "collaboration_mode": collab_mode,
+                **thread_collaboration_prompt(config, stored_snapshot, collab_mode, collab_dev_inst),
                 "approvals_reviewer": effective_reviewer,
                 "emit_hook_lifecycle_events": True,
                 "memory_settings": run_memory_policy,
@@ -5421,11 +5552,6 @@ async def run_thread_turn(
                     if clean_responses_meta
                     else {}
                 ),
-                **(
-                    {"collaboration_mode_developer_instructions": collab_dev_inst}
-                    if collab_dev_inst is not None
-                    else {}
-                ),
             },
         )
         if getattr(sdk_session, "guardian_host", None) is not None:
@@ -5443,7 +5569,6 @@ async def run_thread_turn(
             "service_tier": effective_service_tier,
             "approvals_reviewer": effective_reviewer,
         }
-        active_turn.turn_input_queue.begin_turn(turn_id)
 
         async def _persist_steered_user(
             steer_content: str,
@@ -6412,6 +6537,7 @@ async def run_thread_turn(
                 turn_obj: dict[str, Any] = {
                     "id": private_turn_id,
                     "items": [],
+                    "itemsView": "notLoaded",
                     "status": "interrupted",
                     "error": copy.deepcopy(aborted.get("error")) if aborted.get("error") is not None else None,
                 }
@@ -7547,6 +7673,14 @@ async def run_thread_turn(
                 break
             next_steer = active_turn.turn_input_queue.pop_steer()
             if next_steer is None:
+                pending = active_turn.turn_input_queue.take_response_items()
+                if pending:
+                    # tasks/mod.rs::on_task_finished keeps the same regular
+                    # task when input races the end of its last sampling step.
+                    for item in pending:
+                        context_builder.append_injected_response(item)
+                    current_prompt, current_attachments, current_selected_skills = "", [], []
+                    continue
                 # Codex on_task_finished claims the task under the same lock
                 # as steering admission. No await separates our empty queue
                 # check from closing this event-loop-owned ActiveTurn.
@@ -7554,6 +7688,8 @@ async def run_thread_turn(
                 active_turn.finalizing = True
                 break
             raw_next_data = getattr(next_steer.original_command, "data", None)
+            for item in next_steer.preceding_response_items:
+                context_builder.append_injected_response(item)
             next_cmd_map = raw_next_data if isinstance(raw_next_data, Mapping) else {}
             next_additional = next_cmd_map.get("additional_context")
             if isinstance(next_additional, list):
@@ -7700,6 +7836,10 @@ async def run_thread_turn(
         async def _finalize_turn() -> None:
             nonlocal completed_emitted, last_notified_goal_key, exited_review_emitted
             nonlocal sdk_query_iterator
+            if active_turn.cancel_event.is_set() and active_turn.auxiliary_shell_tasks:
+                # The same cancellation signal stops each process. Collect its
+                # item before publishing the terminal assistant and checkpoint.
+                await asyncio.gather(*tuple(active_turn.auxiliary_shell_tasks), return_exceptions=True)
             if active_turn.suspended:
                 await _finish_retained_query()
                 # Codex Op::SuspendTurnAndShutdown parity (turn_suspension.rs:57-121):
@@ -8072,10 +8212,12 @@ async def run_thread_turn(
                     safe=True,
                 )
             await _close_active_reasoning(safe=True)
+            completed_at_ms = int(time.time() * 1000)
             await _persist_turn_progress(
                 status,
                 error_payload,
                 persist_empty_assistant=(record is not None),
+                completed_at_ms=completed_at_ms,
             )
             # Codex thread_read_state.rs:91-157 parity: publish durable terminal attention
             # for eligible user-visible local threads after persistence, respecting
@@ -8274,26 +8416,20 @@ async def run_thread_turn(
 
             if not completed_emitted:
                 completed_emitted = True
-                completed_at_ms = int(time.time() * 1000)
                 completed_at_sec = completed_at_ms // 1000
                 turn_duration_ms = max(0, completed_at_ms - turn_started_at_ms)
+                summary_items = _turn_summary_items(status, turn_completed_items)
                 turn_obj: dict[str, Any] = {
                     "id": turn_id,
                     "rootTurnId": turn_id,
-                    "items": copy.deepcopy(_extend_recovered_history(
-                        recovered_items, turn_completed_items, item_id=lambda item: str(item.get("id") or ""),
-                    )),
-                    "itemsView": "full",
+                    "items": summary_items,
+                    "itemsView": "summary" if summary_items else "notLoaded",
                     "status": status,
                     "error": error_payload,
                     "startedAt": turn_started_at_sec,
                     "completedAt": completed_at_sec,
                     "durationMs": turn_duration_ms,
                 }
-                if is_review_task:
-                    # bespoke_event_handling.rs::emit_turn_completed_with_status
-                    turn_obj["items"] = [item for item in turn_obj["items"] if item.get("id") == assistant_msg_id]
-                    turn_obj["itemsView"] = "summary" if turn_obj["items"] else "notLoaded"
                 if active_turn.termination_reason != "deleted":
                     await _notify_thread_status(
                         {"type": "systemError"} if status == "failed" else {"type": "idle"}

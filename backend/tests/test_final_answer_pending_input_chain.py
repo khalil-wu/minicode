@@ -68,6 +68,8 @@ class CompletedResponseProvider(LLMAdapter):
 @pytest.mark.parametrize(("pending_kind", "candidate"), [
     ("steer", ""), ("mailbox", ""), ("completion", ""),
     ("steer", "Completed candidate before the new input."),
+    ("response_item", ""), ("response_item", "Completed candidate before shell output."),
+    ("mixed", ""),
 ])
 async def test_completed_response_consumes_pending_input_in_same_run(tmp_path, pending_kind, candidate):
     (tmp_path / "proof.txt").write_text(MARKER + "\n", encoding="utf-8")
@@ -104,12 +106,18 @@ async def test_completed_response_consumes_pending_input_in_same_run(tmp_path, p
             await provider.ready.wait()
         run_id = next(event.data["run_id"] for event in events if event.type == "agent.run.started")
         assert MARKER in json.dumps(provider.requests[1])
-        if pending_kind == "steer":
+        if pending_kind in {"response_item", "mixed"}:
+            assert queue.inject_response_item({"role": "user", "content_kind": "shell.user_command",
+                "content": INSTRUCTION if pending_kind == "response_item" else "first shell result"}, expected_turn_id=run_id)
+        if pending_kind in {"steer", "mixed"}:
             command = UserCommand("user_message", {"content": INSTRUCTION,
                 "conversation_id": CONVERSATION, "user_message_id": "original-steer-user",
                 "assistant_message_id": "original-steer-answer", "expected_turn_id": run_id})
             assert queue.enqueue_command(command, target_message_id="initial-answer") is not None
-        else:
+            if pending_kind == "mixed":
+                assert queue.inject_response_item({"role": "user", "content_kind": "shell.user_command",
+                    "content": "second shell result"}, expected_turn_id=run_id)
+        elif pending_kind != "response_item":
             child = runtime.start_subagent(subagent_id="worker", parent_run_id=run_id,
                 agent_type="default", background=True, resume_config={"source_spawn_version": "v2"})
             if pending_kind == "mailbox":
@@ -138,10 +146,12 @@ async def test_completed_response_consumes_pending_input_in_same_run(tmp_path, p
         assert [(run["run_id"], run["status"]) for run in runtime.list_runs(
             conversation_id=CONVERSATION, include_swarm=False)["runs"]] == [(run_id, "completed")]
         assert sum(event.type == "tool_result" for event in events) == 1
-        if pending_kind == "steer":
+        if pending_kind in {"steer", "mixed"}:
             assert len(persisted) == 1 and persisted == acknowledged
             assert persisted[0].original_command is command
             assert queue.pending_count() == 0
+        elif pending_kind == "response_item":
+            assert not persisted and not acknowledged and queue.pending_count() == 0
         else:
             assert not runtime.has_pending_agent_input(agent_id=run_id, conversation_id=CONVERSATION)
         history = context.export_snapshot()["history"]
@@ -150,6 +160,20 @@ async def test_completed_response_consumes_pending_input_in_same_run(tmp_path, p
         assert [message["content"] for message in answers] == ([candidate, MARKER] if candidate else [MARKER])
         if candidate:
             assert candidate in final_input
+        if pending_kind in {"response_item", "mixed"}:
+            expected = [INSTRUCTION] if pending_kind == "response_item" else [
+                "first shell result", INSTRUCTION, "second shell result",
+            ]
+            for snapshot in (history, provider.requests[-1]):
+                # Steers can carry the project's system reminders before the prompt.
+                relevant = [m["content"] if m.get("content_kind") == "shell.user_command" else INSTRUCTION
+                    for m in snapshot if m.get("role") == "user" and (
+                        m.get("content_kind") == "shell.user_command" or str(m.get("content")).endswith(INSTRUCTION)
+                    )]
+                assert relevant == expected
+                assert sum(m.get("content_kind") == "shell.user_command" for m in snapshot) == (
+                    2 if pending_kind == "mixed" else 1
+                )
     finally:
         provider.release.set()
         if not task.done():

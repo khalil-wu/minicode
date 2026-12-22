@@ -174,6 +174,13 @@ async def accept_completed_coordination_input(
         ))
         retained = True
 
+    # session/inject.rs::inject_if_running delivers user shell output as
+    # ResponseItem. Retain the current answer before the extra model input.
+    queue = getattr(turn_kernel.run_context, "turn_input_queue", None)
+    pending = queue.take_response_items() if queue is not None else ()
+    for item in pending:
+        retain_answer()
+        context_builder.append_injected_response(item)
     mailbox_count = await inject_subagent_mailbox_updates(
         ctx=context_builder, state=state, metadata=turn_kernel.metadata,
         conversation_id=turn_kernel.run_record.conversation_id,
@@ -187,7 +194,7 @@ async def accept_completed_coordination_input(
         conversation_id=turn_kernel.run_record.conversation_id,
         emit_event=turn_kernel.emit_event, before_inject=retain_answer,
     )
-    if not mailbox_count and not notification_count:
+    if not pending and not mailbox_count and not notification_count:
         return AnswerRecoveryResult("accept")
     state.mark_transition("coordination_follow_up", mailbox_count=mailbox_count,
         notification_count=notification_count)

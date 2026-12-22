@@ -595,6 +595,9 @@ class TurnIterationRuntime:
         boundary_input = await self.turn_kernel.take_boundary_input(
             initial_turn_pending=initial_turn_pending,
         )
+        if boundary_input.consumed_steer is not None:
+            for item in boundary_input.consumed_steer.preceding_response_items:
+                self.context.append_injected_response(item)
         if (boundary_input.consumed_steer is not None and boundary_input.has_new_input
                 and boundary_input.consumed_steer.input_origin == "user"):
             # A steer admitted mid-run is user input like the initial prompt.
