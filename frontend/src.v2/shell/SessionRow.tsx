@@ -82,10 +82,10 @@ const HOVER_CARD_MARGIN = 8;
 
 // cSic.y reserves min-w-[36px], min-w-14 or min-w-20 for trailing actions.
 function sessionActionStyle(count: number) {
-  return {
-    "--preview-action-count": count,
-    "--session-trailing-width": count >= 3 ? "80px" : count === 2 ? "56px" : count === 1 ? "36px" : "0px",
-  };
+  const minimum = count >= 3 ? 80 : count === 2 ? 56 : count === 1 ? 36 : 0;
+  // MiniCode's extra reference handle shares the 20px buttons and 6px rail gaps.
+  const railWidth = count * 20 + Math.max(0, count - 1) * 6;
+  return { "--session-trailing-width": `${Math.max(minimum, railWidth)}px` };
 }
 
 function formatHoverCardTimestamp(value: string | undefined, locale: string): { short: string; full: string; iso?: string } | null {
@@ -594,7 +594,7 @@ const SessionRowComponent = ({
         >
           <div style={{ flex: 1, minWidth: 0 }}>
             <SidebarMarqueeText key={c.title}
-              className="mc-session-preview-text"
+              data-thread-title="true"
               onDoubleClick={(e) => { e.stopPropagation(); onStartRename(c.id, c.title, presentationId); }}
               style={sessionTitleStyle}
             >
@@ -918,7 +918,7 @@ export function ArchivedSessionRow({ conversation, active, restoring, onOpen, on
     style={{ ...sessionRowStyle, paddingLeft: "var(--conversation-row-indent)", ...sessionActionStyle(onRestore ? 1 : 0) }}>
     <button type="button" data-interactive-row-button="true" style={sessionMainButtonStyle}
       aria-current={active ? "page" : undefined} onClick={() => onOpen(conversation)}>
-      <SidebarMarqueeText className="mc-session-preview-text" style={sessionTitleStyle}>{title}</SidebarMarqueeText>
+      <SidebarMarqueeText data-thread-title="true" style={sessionTitleStyle}>{title}</SidebarMarqueeText>
     </button>
     {onRestore && <span className="mc-session-action-rail" style={restoring ? { opacity: 1 } : undefined}>
       <span className="session-row-archive">

@@ -134,6 +134,33 @@ describe("SessionRow hydration status", () => {
     expect(screen.queryByText(/User:|Assistant:/)).toBeNull();
   });
 
+  it.each([
+    ["普通对话", 56, ""],
+    ["普通对话", 57.75, ""],
+    ["普通对话", 58, "1px"],
+    ["前往侧边栏对照长标题样本", 168, "111px"],
+  ] as const)("reserves the four action buttons and measures title overflow for %s at %spx", (title, width, distance) => {
+    // A 174px row has 16px of insets, a 3px gap and four 20px controls spaced 6px apart.
+    const measure = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains("mc-sidebar-marquee-content")) return new DOMRect(8, 5, width, 20);
+      if (this.classList.contains("mc-sidebar-marquee")) return new DOMRect(8, 5, 57, 20);
+      return new DOMRect();
+    });
+    try {
+      const { container } = render(<SessionRow conversation={{ id: "title-width", title, updatedAt: "today" }}
+        sessionStatus="idle" active={false} menuOpen={false} renaming={false} renameValue="" waitingLabel={null} {...callbacks} />);
+      const row = container.querySelector<HTMLElement>("[data-session-row]")!;
+      expect(row.querySelectorAll(".mc-session-action-rail button")).toHaveLength(4);
+      expect(row.style.getPropertyValue("--session-trailing-width")).toBe("98px");
+      const viewport = row.querySelector<HTMLElement>("[data-thread-title]")!;
+      expect(viewport.hasAttribute("data-marquee-overflowing")).toBe(Boolean(distance));
+      const clip = viewport.querySelector<HTMLElement>(".mc-sidebar-marquee-clip")!;
+      expect(clip.style.getPropertyValue("--marquee-scroll-distance")).toBe(distance);
+    } finally {
+      measure.mockRestore();
+    }
+  });
+
   it("makes a deleting conversation visibly pending and non-interactive", () => {
     render(
       <SessionRow
