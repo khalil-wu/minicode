@@ -10,6 +10,7 @@ from typing import Any
 
 from backend.agent.guardian.prompt import POLICY, POLICY_TEMPLATE
 from backend.config_requirements import ConfigRequirements, RequirementViolation
+from backend.llm.provider_contracts import ModelOrigin
 from backend.permissions.context import PermissionContext
 from backend.sandbox.policy import FileSystemAccessMode, FileSystemSandboxKind, FileSystemSpecialPath
 
@@ -42,6 +43,16 @@ def _requirements(config):
 
 def _extra(snapshot):
     return snapshot.model_info.extra if snapshot.model_info is not None else {}
+
+
+def _has_activation_metadata(snapshot):
+    model = snapshot.model_info
+    if model is None or model.id != snapshot.model:
+        return False
+    # 37103d7f step_activation.rs:97–102 distinguishes Bundled from
+    # Synthetic. The native catalog pins that origin on the captured model.
+    # Legacy provider profiles still need their host-owned catalog reference.
+    return model.origin is ModelOrigin.BUNDLED or model.source_model_metadata is not None
 
 
 def _is_cyber(snapshot):
@@ -233,9 +244,9 @@ def validate_model_activation(*, admitted, current, destination, admitted_permis
     ignores = _ignores_prefix_rules(destination, requirements)
     if ignores != _ignores_prefix_rules(current, requirements) or ignores != _ignores_prefix_rules(admitted, _requirements(admitted.config)):
         raise ModelActivationRejected("the destination changes the admitted prefix-rule policy")
-    if any(snapshot.model_info is None or snapshot.model_info.id != snapshot.model or snapshot.model_info.source_model_metadata is None for snapshot in (admitted, current)):
+    if not all(_has_activation_metadata(snapshot) for snapshot in (admitted, current)):
         raise ModelActivationRejected("the active model has only fallback metadata")
-    if destination.model_info is None or destination.model_info.id != destination.model or destination.model_info.source_model_metadata is None:
+    if not _has_activation_metadata(destination):
         raise ModelActivationRejected("the destination model has only fallback metadata")
     retained = (admitted, current)
     if any(_is_cyber(snapshot) != _is_cyber(destination) for snapshot in retained):

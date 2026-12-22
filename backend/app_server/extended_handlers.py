@@ -872,7 +872,7 @@ class AppServerExtendedHandlersMixin:
         """Update in-flight turn model, effort, summary, serviceTier, and approvalsReviewer (Codex turn_processor.rs:252-293)."""
         from backend.app_server.service import _THREAD_COORDINATOR
         from backend.app_server.turn_bridge import validate_turn_settings_fields
-        from backend.agent.model_activation import ModelActivationTargetUnavailable
+        from backend.agent.model_activation import ModelActivationRejected, ModelActivationTargetUnavailable
 
         tid = await self._require_existing_thread(params)
         turn_id = _non_empty_str(params.get("turnId"), "turnId")
@@ -931,6 +931,9 @@ class AppServerExtendedHandlersMixin:
                     await apply_fn()
                 except ModelActivationTargetUnavailable:
                     return {"status": "targetUnavailable"}
+                except ModelActivationRejected as exc:
+                    # turn_processor.rs forwards Rejected { reason } verbatim.
+                    raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
                 except Exception as exc:
                     raise JsonRpcError(INVALID_REQUEST, f"Failed to apply turn settings update: {exc}") from exc
 
