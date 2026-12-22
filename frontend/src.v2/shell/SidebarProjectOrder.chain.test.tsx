@@ -45,6 +45,7 @@ beforeEach(() => {
   revision = 0; mocks.send.mockReset().mockImplementation(async (command: { type: string }) => ({ type: "command.result", command: command.type, level: "success", message: "", data: {} }));
   mocks.switch.mockClear(); vi.mocked(pushToast).mockClear(); localStorage.removeItem("minicode.sidebar.conversations.state");
   localStorage.removeItem("minicode.sidebar.organizeMode");
+  localStorage.setItem("minicode.sidebar.showProjectChatsInRecents", "false");
   useAppStore.setState({ conversationId: "alpha", pendingConversationSwitchId: null, pendingConversationCreateId: null, appMode: "cowork",
     requestConversationSwitch: mocks.switch, workingDirectory: "C:/Alpha", isConnected: false, isStreaming: false, conversationStreaming: {},
     conversations: [], conversationInventoryInstanceId: null, conversationInventoryRevision: 0, pinnedConversationIds: [], pinnedConversationSortMode: "manual", sidebarOrder: null,
@@ -71,6 +72,19 @@ it("Source manual project Alt move addresses only that occurrence and canonical 
   expect(useAppStore.getState()).toMatchObject({ conversationId: "alpha", workingDirectory: "C:/Alpha", draft: original.draft });
   expect(mocks.switch).not.toHaveBeenCalled();
   expect(document.activeElement).toBe(button);
+});
+
+it("recents can reorder a second project occurrence without moving the project row", async () => {
+  localStorage.removeItem("minicode.sidebar.showProjectChatsInRecents");
+  publish({ ...initialOrder(), revision: 2, recent_thread_ids: ["bravo", "recent-one", "recent-two", "recent-three", "other", "alpha", "charlie"] });
+  render(<ConversationsTab conversationId="alpha" onSetConfirmDialog={vi.fn()} />);
+  const button = primary(recent(), "bravo");
+  button.focus(); fireEvent.keyDown(button, { key: "ArrowDown", altKey: true });
+  await waitFor(() => expect(mocks.send).toHaveBeenCalledWith({ type: "sidebar.recent.reorder", moved_conversation_id: "bravo",
+    before_conversation_id: "recent-two", visible_conversation_ids: ["bravo", "recent-one", "recent-two", "recent-three", "other", "alpha", "charlie"] },
+    "sidebar.recent.reorder", expect.anything()));
+  expect(rowTitles(project())).toEqual(["alpha", "bravo", "charlie"]);
+  expect(mocks.switch).not.toHaveBeenCalled();
 });
 
 it("Source Recents uses its own manual order and does not write project order", async () => {

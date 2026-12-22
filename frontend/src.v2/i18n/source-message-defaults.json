@@ -1167,6 +1167,8 @@
   "sidebarElectron.sortMenu.updated": "Last updated",
   "sidebarElectron.sortMenu.manual": "Manual order",
   "sidebar.recents.sort": "Sort by",
+  "sidebar.recents.show": "Show",
+  "sidebar.recents.showProjectChats": "Project chats",
   "sidebar.projects.optionsTooltip": "Options",
   "sidebarCustomSections.createSection": "New section",
   "sidebarElectron.customSections.defaultName": "New section",

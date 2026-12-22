@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { ContextMenu } from "../components/ContextMenu";
+import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { Tip } from "../components/Tooltip";
 import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import { useI18n } from "../i18n";
@@ -16,13 +16,27 @@ type SidebarSortMenuProps = {
   organizeMode?: SidebarOrganizeMode;
   onSelectOrganize?: (mode: SidebarOrganizeMode) => void;
   onNewSection?: () => void;
+  showProjectChats?: boolean;
+  onToggleProjectChats?: () => void;
 };
 
-export const SidebarSortMenu = ({ section, mode, onSelect, organizeMode, onSelectOrganize, onNewSection }: SidebarSortMenuProps) => {
+export const SidebarSortMenu = ({
+  section, mode, onSelect, organizeMode, onSelectOrganize, onNewSection,
+  showProjectChats, onToggleProjectChats,
+}: SidebarSortMenuProps) => {
   const { formatMessage } = useI18n();
   const trigger = useRef<HTMLButtonElement>(null);
   const [opening, setOpening] = useState<"pointer" | "first" | "last" | null>(null);
   const label = formatMessage({ id: section === "projects" ? "sidebarElectron.flatProjectSidebar.projectOptionsLabel" : "sidebarElectron.flatProjectSidebar.chatOptionsLabel" });
+
+  // ZmyD → eJrd. The non-Pages Show submenu has no leading icons on its checkboxes.
+  const showItems: ContextMenuItem[] = [];
+  if (section === "chats" && organizeMode === "project" && onToggleProjectChats) {
+    showItems.push({
+      id: "recents-show-projects", label: formatMessage({ id: "sidebar.recents.showProjectChats" }),
+      checkType: "checkbox", checked: showProjectChats ?? true, closeOnSelect: false, onClick: onToggleProjectChats,
+    });
+  }
 
   const button = <button ref={trigger} type="button" className="btn-ghost mc-icon-button mc-sidebar-sort-trigger" aria-label={label}
     aria-haspopup="menu" aria-expanded={opening !== null}
@@ -69,6 +83,10 @@ export const SidebarSortMenu = ({ section, mode, onSelect, organizeMode, onSelec
           { id: "sort-updated_at", label: formatMessage({ id: "sidebarElectron.sortMenu.updated" }), icon: <SidebarSortSourceIcon kind="updated" />, checkType: "radio", checked: mode === "updated_at", onClick: () => onSelect("updated_at") },
           { id: "sort-manual", label: formatMessage({ id: "sidebarElectron.sortMenu.manual" }), icon: <SidebarSortSourceIcon kind="manual" />, checkType: "radio", checked: mode === "manual", onClick: () => onSelect("manual") },
         ] },
+        ...(showItems.length ? [{
+          id: "recents-show", label: formatMessage({ id: "sidebar.recents.show" }),
+          icon: <SidebarSortSourceIcon kind="show" />, submenu: showItems,
+        }] : []),
         ...(section === "chats" && onNewSection ? [{ id: "section-separator", label: "", separator: true }, { id: "new-section", label: formatMessage({ id: "sidebarCustomSections.createSection" }), icon: <SidebarSortSourceIcon kind="new-section" />, onClick: onNewSection }] : []),
       ]} />}
   </>;

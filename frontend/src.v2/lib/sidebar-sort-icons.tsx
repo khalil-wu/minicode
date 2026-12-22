@@ -1,5 +1,5 @@
 /** Sidebar options/sort glyphs rendered from the bundled SVG assets. */
-export const SidebarSortSourceIcon = ({ kind }: { kind: "options" | "sort" | "sort-check" | "dropdown-check" | "dropdown-chevron" | "organize" | "project" | "connection" | "list" | "updated" | "manual" | "new-section" }) => {
+export const SidebarSortSourceIcon = ({ kind }: { kind: "options" | "sort" | "sort-check" | "dropdown-check" | "dropdown-chevron" | "organize" | "project" | "connection" | "list" | "updated" | "manual" | "show" | "new-section" }) => {
   // ChatGPT 26.1212.21740, JJIm.SubTrigger (349101) and KUYn.J (377819).
   // These use 24-unit paths inside 16px slots, distinct from context-menu glyphs.
   if (kind === "dropdown-chevron") return <svg aria-hidden="true" data-sidebar-source-icon={kind} width="16" height="16" viewBox="0 0 24 24" fill="currentColor">

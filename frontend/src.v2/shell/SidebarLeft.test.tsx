@@ -86,6 +86,7 @@ describe("SidebarLeft session status", () => {
     localStorage.removeItem("minicode.sidebar.conversations.state");
     localStorage.removeItem("minicode.sidebar.activityView");
     localStorage.removeItem("minicode.sidebar.organizeMode");
+    localStorage.removeItem("minicode.sidebar.showProjectChatsInRecents");
     localStorage.removeItem("minicode.layout.left-width");
     localStorage.removeItem("minicode.layout.left-expanded-width");
     vi.mocked(sendClientCommand).mockClear();
@@ -1042,7 +1043,8 @@ describe("SidebarLeft session status", () => {
     expect(screen.getByText("Computer chat")).toBeTruthy();
   });
 
-  it("keeps workspace membership and includes both bound and ordinary tasks in recents", () => {
+  it("keeps workspace membership when project chats are hidden in Recents", () => {
+    localStorage.setItem("minicode.sidebar.showProjectChatsInRecents", "false");
     useAppStore.setState({
       recentWorkspaces: [{ path: "C:\\Desktop\\MiniCode", name: "MiniCode", projectType: "unknown", lastOpened: 1 }],
       conversations: [
@@ -1223,6 +1225,7 @@ describe("SidebarLeft session status", () => {
   });
 
   it("keeps tasks from all projects visible in their workspace groups", () => {
+    localStorage.setItem("minicode.sidebar.showProjectChatsInRecents", "false");
     useAppStore.setState({
       recentWorkspaces: ["C:\\Desktop\\MiniCode", "C:\\Desktop\\Other"].map(path => ({ path, name: path, projectType: "unknown", lastOpened: 1 })),
       appMode: "cowork",

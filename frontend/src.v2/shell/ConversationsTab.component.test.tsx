@@ -41,6 +41,7 @@ describe('ConversationsTab project navigation', () => {
   beforeEach(() => {
     localStorage.removeItem('minicode.sidebar.conversations.state')
     localStorage.removeItem('minicode.sidebar.organizeMode')
+    localStorage.removeItem('minicode.sidebar.showProjectChatsInRecents')
     sendClientCommandMock.mockReset().mockReturnValue(true)
     openWorkspaceFolderMock.mockReset()
     openWorkspaceFolderMock.mockResolvedValue('C:\\OpenedProject')
@@ -94,7 +95,52 @@ describe('ConversationsTab project navigation', () => {
     } finally { useAppStore.setState({ requestConversationSwitch: original }) }
   })
 
-  it('shows a project chat once and selects its Recents row after switching to one list', () => {
+  it('shows project chats in Recents by default and keeps one selected occurrence when toggling the preference', () => {
+    useAppStore.setState({ draft: 'Unsent draft' })
+    const tab = <ConversationsTab conversationId="conv-represented" onSetConfirmDialog={vi.fn()} />
+    const { unmount } = render(tab)
+    const task = { name: 'Existing workspace task', exact: true }
+    const project = within(screen.getByRole('region', { name: '工作区 Represented' })).getByRole('button', task)
+    const recent = () => within(screen.getByRole('region', { name: '最近' }))
+    expect(project.getAttribute('aria-current')).toBe('page')
+    const copy = recent().getByRole('button', task)
+    expect(copy.getAttribute('aria-current')).toBeNull()
+    fireEvent.click(copy)
+    expect(copy.getAttribute('aria-current')).toBe('page')
+    expect(project.getAttribute('aria-current')).toBeNull()
+    const trigger = screen.getByRole('button', { name: '聊天侧边栏选项' })
+    fireEvent.click(trigger)
+    const show = screen.getByRole('menuitem', { name: '显示' })
+    fireEvent.click(show)
+    fireEvent.keyDown(show, { key: 'ArrowRight' })
+    const check = screen.getByRole('menuitemcheckbox', { name: '项目聊天', checked: true })
+    expect(document.activeElement).toBe(check)
+    expect(check.querySelector('.mc-menu-leading-icon')).toBeNull()
+    fireEvent.keyDown(check, { key: ' ' })
+    expect(screen.getAllByRole('menu')).toHaveLength(2)
+    expect(check.getAttribute('aria-checked')).toBe('false')
+    expect(document.activeElement).toBe(check)
+    expect(recent().queryByRole('button', task)).toBeNull()
+    expect(project.getAttribute('aria-current')).toBe('page')
+    fireEvent.keyDown(check, { key: 'Escape' })
+    expect(document.activeElement).toBe(show)
+    fireEvent.keyDown(show, { key: 'Escape' })
+    expect(document.activeElement).toBe(trigger)
+    expect(localStorage.getItem('minicode.sidebar.showProjectChatsInRecents')).toBe('false')
+    unmount()
+    render(tab)
+    expect(recent().queryByRole('button', task)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '聊天侧边栏选项' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '显示' }))
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: '项目聊天', checked: false }))
+    expect(recent().getByRole('button', task)).toBeTruthy()
+    expect(localStorage.getItem('minicode.sidebar.showProjectChatsInRecents')).toBe('true')
+    expect(useAppStore.getState()).toMatchObject({ draft: 'Unsent draft', conversationId: 'conv-represented' })
+    expect(sendClientCommandAwaitResult).not.toHaveBeenCalled()
+  })
+
+  it('shows a project chat once when hidden in Recents and selects its row after switching to one list', () => {
+    localStorage.setItem('minicode.sidebar.showProjectChatsInRecents', 'false')
     useAppStore.setState({ draft: 'Unsent original input' })
     const { container } = render(<ConversationsTab conversationId="conv-represented" onSetConfirmDialog={vi.fn()} />)
     const project = screen.getByRole('region', { name: '工作区 Represented' })
@@ -487,7 +533,8 @@ describe('ConversationsTab project navigation', () => {
       conversations: [...useAppStore.getState().conversations, target],
     })
     render(<ConversationsTab conversationId="conv-represented" onSetConfirmDialog={vi.fn()} />)
-    const row = screen.getByRole('button', { name: target.title, exact: true }).closest('[data-session-row="true"]') as HTMLElement
+    const row = within(screen.getByRole('region', { name: '工作区 Represented' }))
+      .getByRole('button', { name: target.title, exact: true }).closest('[data-session-row="true"]') as HTMLElement
     const actions = within(row).getByRole('button', { name: '会话操作' })
     actions.focus()
     fireEvent.click(actions)
@@ -539,7 +586,8 @@ describe('ConversationsTab project navigation', () => {
     const project = screen.getByRole('region', { name: '工作区 Represented' })
     const recent = screen.getByRole('region', { name: '最近' })
     const projectAction = within(project).getByRole('button', { name: '会话操作' })
-    const recentAction = within(recent).getByRole('button', { name: '会话操作' })
+    const recentRow = within(recent).getByText('Independent projectless chat').closest<HTMLElement>('[data-session-row]')!
+    const recentAction = within(recentRow).getByRole('button', { name: '会话操作' })
 
     fireEvent.click(recentAction)
     expect(screen.getByRole('menu', { name: '会话操作' }).id).toBe('conversation-actions-recent:projectless')
@@ -612,6 +660,7 @@ describe('ConversationsTab project navigation', () => {
   })
 
   it('shows five chats per project and retains the chosen expansion through modes and activity', () => {
+    localStorage.setItem('minicode.sidebar.showProjectChatsInRecents', 'false')
     useAppStore.setState({ conversations: Array.from({ length: 7 }, (_, index) => ({
       id: `project-${index}`, title: `Project chat ${index}`, updatedAt: '2026-10-05', workspaceRoot: 'C:\\Represented',
     })) })
@@ -1236,6 +1285,7 @@ describe('ConversationsTab project navigation', () => {
     } finally {
       desktopBridgeRef.current = undefined
       localStorage.removeItem('minicode.sidebar.organizeMode')
+    localStorage.removeItem('minicode.sidebar.showProjectChatsInRecents')
     }
   })
 })
