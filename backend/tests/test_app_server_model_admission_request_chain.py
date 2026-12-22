@@ -20,6 +20,7 @@ from backend.app_server.service import AppServerService
 from backend.config_requirements import ConfigRequirements
 from backend.conversations.repository import ConversationRepository
 from backend.llm import model_registry
+from backend.llm.provider_contracts import ModelOrigin
 from backend.tests.guardian_http_fixture import http_endpoint, send_sse, classifier_events
 from backend.tests.test_app_server_prompt_and_shell_lifecycle import _RpcHarness, _isolate_settings_env
 from backend.tests.test_settings_default_active_owner_request_chain import MODEL_A, MODEL_B, PROVIDER, DECLARATION, STEER, STEER_ID
@@ -251,3 +252,69 @@ async def test_actual_model_admission_preserves_held_and_future_owners(tmp_path,
         receipt["httpFixtureAndRequestsClosed"] = True
     finally:
         (tmp_path / "model-admission-three-request-receipt.json").write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model,target,rejected", [
+    ("gpt-5.5", "gpt-5.5", None),
+    ("gpt-5.5", "gpt-5.4", "destination"),
+    ("gpt-5.4", "gpt-5.5", "active"),
+])
+async def test_toml_provider_turn_update_uses_catalog_origin(tmp_path, monkeypatch, model, target, rejected):
+    """37103d7f session/step_activation.rs::check_legacy_model_safety, lines 97–102."""
+    _isolate_settings_env(monkeypatch, tmp_path)
+    codex_home = tmp_path / "codex-home"
+    codex_home.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+    monkeypatch.setenv("CUSTOM_API_KEY", "")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    received, release = asyncio.Event(), asyncio.Event()
+
+    async def respond(request, reader, writer):
+        assert request.method == "POST" and request.path == "/v1/responses"
+        assert request.body["model"] == model
+        received.set()
+        await send_sse(writer, classifier_events(request.index, encrypted=False), gate=release, reader=reader)
+
+    async with http_endpoint(respond) as endpoint:
+        (codex_home / "config.toml").write_text(
+            f'model = "{model}"\nmodel_provider = "paired_local"\n'
+            '[model_providers.paired_local]\nname = "Paired local"\n'
+            f'base_url = "{endpoint.url}/v1"\nwire_api = "responses"\n'
+            'requires_openai_auth = false\nsupports_websockets = false\n'
+            '[features]\nstep_model_switching = true\nhooks = false\nmemories = false\n'
+        )
+        service = AppServerService(repository=ConversationRepository(tmp_path / "repository"), default_workspace=workspace)
+        rpc = _RpcHarness(service)
+        try:
+            await rpc.init()
+            started = await rpc.rpc(2, "thread/start", {"cwd": str(workspace), "modelProvider": "paired_local"})
+            thread_id = started["thread"]["id"]
+            begun = await rpc.rpc(3, "turn/start", {"threadId": thread_id,
+                "input": [{"type": "text", "text": "Hold this request during a settings update."}]})
+            turn_id = begun["turn"]["id"]
+            await asyncio.wait_for(received.wait(), 20)
+            context = service._active_turns[(thread_id, turn_id)].run_context
+            issuing = context.active_model_execution
+            assert issuing.model_info.origin is (ModelOrigin.SYNTHETIC if rejected == "active" else ModelOrigin.BUNDLED)
+            response = await rpc.rpc_raw(4, "turn/settings/update", {
+                "threadId": thread_id, "turnId": turn_id, "model": target})
+            if rejected:
+                assert response["error"]["code"] == INVALID_REQUEST
+                assert response["error"]["message"] == f"the {rejected} model has only fallback metadata"
+                assert context.model_execution is issuing
+            else:
+                assert response.get("result") == {"status": "applied"}, response
+                assert context.model_execution.model_info.origin is ModelOrigin.BUNDLED
+            assert context.active_model_execution is issuing
+            assert len(endpoint.requests) == 1 and not endpoint.requests[0].closed
+            release.set()
+            completed = await rpc.wait_for_notification("turn/completed",
+                predicate=lambda event: event["params"]["turn"]["id"] == turn_id, timeout=20)
+            assert completed["params"]["turn"]["status"] == "completed"
+        finally:
+            release.set()
+            await rpc.close()
+            await service.shutdown()
