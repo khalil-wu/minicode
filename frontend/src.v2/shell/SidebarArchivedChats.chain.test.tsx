@@ -104,7 +104,7 @@ it("previews without switching chats, enabling rename or showing regular row act
     transcript: [{ id: "message", role: "user", content: "Preview content", timestamp: 1 }],
   }) });
   renderTab(); open();
-  const row = await screen.findByRole("button", { name: archived.title, exact: true });
+  const row = await screen.findByRole("button", { name: archived.title });
   expect(row.closest('[draggable="true"]')).toBeNull();
   expect(archive().queryByRole("button", { name: "会话操作" })).toBeNull();
   fireEvent.contextMenu(row);
@@ -118,7 +118,7 @@ it("previews without switching chats, enabling rename or showing regular row act
   expect(row.getAttribute("aria-current")).toBe("page");
   expect(document.querySelectorAll('[data-session-row][data-active="true"]')).toHaveLength(1);
   expect(send).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: owner.title, exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: owner.title }));
   expect(useArchivedPreviewStore.getState().conversation).toBeNull();
 });
 
@@ -180,9 +180,9 @@ it("shows the empty and filtered empty messages and excludes hidden chats from n
 it("keeps cached archives readable offline without offering to restore them", async () => {
   socket.sessionId = "";
   useAppStore.setState({ isConnected: false, conversations: [owner, { ...archived, updatedAt: archived.updated_at }],
-    conversationMessages: { [archived.id]: [{ id: "cache", role: "user", content: "cached", timestamp: 1 }] } });
+    conversationMessages: { [archived.id]: [{ id: "cache", role: "user", content: "cached", artifacts: [], timestamp: 1 }] } });
   renderTab(); open();
-  const row = await screen.findByRole("button", { name: archived.title, exact: true });
+  const row = await screen.findByRole("button", { name: archived.title });
   fireEvent.click(row);
   expect(archive().queryByRole("button", { name: /取消归档/ })).toBeNull();
   expect(useArchivedPreviewStore.getState()).toMatchObject({ conversation: { id: archived.id }, loading: false, error: "" });
