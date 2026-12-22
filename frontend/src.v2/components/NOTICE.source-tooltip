@@ -27,3 +27,23 @@ trigger coordinates are controlled fixture inputs, not original full pages.
 This change covers default light/dark material and physical pixel placement.
 All tooltip variants, custom palettes, caller coverage, clipping/detachment,
 font scaling and complete page interactions remain separately unfinished.
+
+Tooltip placement in Codex Desktop 26.1209.32027, read-only webview.asar
+
+/webview/assets/async/448563.33b4b6548c.js, JyQW, GPqt, Ev5N
+/webview/assets/async/563538.3f7ad47ffe.js, O5ge.we
+/webview/assets/async/68172.a123182c33.js, ncZO.e8 / e0, MR1J.m
+
+GPqt asks O5ge for fixed positioning. O5ge rounds both coordinates at
+the floating element's pixel ratio, keeps the insets at zero, translates
+the floating box and sets will-change to transform for ratios of 1.5 or
+higher. MiniCode uses the existing body portal element for the translation.
+Using fractional left and top alone gave the same DOM rectangle but a
+different painted pixel in Chromium. No separate declaration appeared in
+the inspected factories. The original application archive is unchanged.
+
+The comparison mounts the default desktop presets through ncZO, including
+the opaque control background supplied by MR1J. The CSS-only fallback for
+that color differs from the actual dark desktop theme. Source styles,
+isolated placement tests and screenshots live in output/ui-1223/ordinary/
+under positions-*, aligned-* and alignedrow-* in the UI worktree.

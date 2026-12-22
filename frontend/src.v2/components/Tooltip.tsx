@@ -52,7 +52,7 @@ function Hint({ content, open: controlledOpen, onOpenChange, side = "top", align
     onOpenChange?.(next);
   }, [isControlled, onOpenChange]);
   const visible = open && content != null;
-  const [position, setPosition] = useState({ left: 0, top: 0 });
+  const [position, setPosition] = useState({ left: 0, top: 0, pixelRatio: 1 });
   const close = useCallback(() => {
     window.clearTimeout(timer.current);
     timer.current = undefined;
@@ -166,14 +166,15 @@ function Hint({ content, open: controlledOpen, onOpenChange, side = "top", align
       const preferred = preferredSide === "top" ? above : below;
       const alternate = preferredSide === "top" ? below : above;
       const top = preferred < 8 || preferred + hint.height > window.innerHeight - 8 ? alternate : preferred;
-      // Original q1q2 Popper style rounds both coordinates to the owning
-      // window's physical pixels. See NOTICE.source-tooltip.
-      const pixelRatio = anchor.current!.ownerDocument.defaultView?.devicePixelRatio || 1;
+      // GPqt / O5ge translate a fixed origin. A fractional CSS inset would
+      // snap the tooltip to a different pixel during paint at 2x.
+      const pixelRatio = bubble.current!.ownerDocument.defaultView?.devicePixelRatio || 1;
       const round = (value: number) => Math.round(value * pixelRatio) / pixelRatio;
       setPosition({
         left: round(Math.max(8, Math.min(align === "start" ? target.left : target.left + (target.width - hint.width) / 2,
           window.innerWidth - hint.width - 8))),
         top: round(Math.max(8, Math.min(top, window.innerHeight - hint.height - 8))),
+        pixelRatio,
       });
     };
     place();
@@ -223,7 +224,10 @@ function Hint({ content, open: controlledOpen, onOpenChange, side = "top", align
         data-source-code-theme={sourceThemeStyle ? "true" : undefined}
         className={`mc-tip-bubble${contentClassName ? ` ${contentClassName}` : ""}`}
         data-interactive={interactive || undefined}
-        style={{ ...sourceThemeStyle, ...position, maxWidth: `min(${maxWidth}px, calc(100vw - 16px))` }}
+        style={{ ...sourceThemeStyle, left: 0, top: 0,
+          transform: `translate(${position.left}px, ${position.top}px)`,
+          willChange: position.pixelRatio >= 1.5 ? "transform" : undefined,
+          maxWidth: `min(${maxWidth}px, calc(100vw - 16px))` }}
         onPointerEnter={(event) => {
           event.stopPropagation(); corridor.current = null;
           if (group.transitOwner === close) group.transitOwner = undefined;

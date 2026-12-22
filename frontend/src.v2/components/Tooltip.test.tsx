@@ -5,6 +5,14 @@ import { Tip, TipProvider } from "./Tooltip";
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
+function tooltipPosition(hint: HTMLElement) {
+  expect(hint.style.left).toBe("0px");
+  expect(hint.style.top).toBe("0px");
+  const translation = hint.style.transform.match(/^translate\(([\d.]+)px, ([\d.]+)px\)$/);
+  expect(translation).not.toBeNull();
+  return { left: Number(translation![1]), top: Number(translation![2]) };
+}
+
 it("keeps controlled visibility with its owner while preserving the trigger on close", () => {
   const change = vi.fn();
   const content = <button>src/changed.ts</button>;
@@ -39,13 +47,34 @@ it("escapes a clipping pane, stays in the viewport and follows its trigger on re
   act(() => trigger.focus());
   const hint = screen.getByText("完整提示");
   expect(hint.parentElement).toBe(document.body);
-  expect(Number.parseFloat(hint.style.left) + 140).toBeLessThanOrEqual(window.innerWidth - 8);
-  expect(Number.parseFloat(hint.style.top)).toBe(28);
+  expect(tooltipPosition(hint).left + 140).toBeLessThanOrEqual(window.innerWidth - 8);
+  expect(tooltipPosition(hint).top).toBe(28);
   x = 200;
   fireEvent(window, new Event("resize"));
-  expect(Number.parseFloat(hint.style.left)).toBe(142);
+  expect(tooltipPosition(hint).left).toBe(142);
   fireEvent.blur(trigger, { relatedTarget: null });
   expect(screen.queryByText("完整提示")).toBeNull();
+});
+
+it("keeps the original physical pixel when a sidebar hint is centered between CSS pixels", () => {
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    return (this.classList.contains("mc-tip")
+      ? { left: 170, top: 259, bottom: 279, width: 20, height: 20 }
+      : { width: 77.40625, height: 30 }) as DOMRect;
+  });
+  try {
+    vi.stubGlobal("devicePixelRatio", 2);
+    render(<Tip open content="置顶聊天"><button>Pin</button></Tip>);
+    const hint = screen.getByRole("tooltip");
+    expect(tooltipPosition(hint)).toEqual({ left: 141.5, top: 227 });
+    expect(hint.style.willChange).toBe("transform");
+    vi.stubGlobal("devicePixelRatio", 1);
+    fireEvent(window, new Event("resize"));
+    expect(tooltipPosition(hint)).toEqual({ left: 141, top: 227 });
+    expect(hint.style.willChange).toBe("");
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it("waits for pointer intent and dismisses the open hint before the enclosing surface", () => {
@@ -79,11 +108,11 @@ it("positions a scoped context hint with its native gap while keeping other hint
   act(() => contextTrigger.focus());
   const contextHint = screen.getByText("Context hint");
   expect(contextHint.classList.contains("mc-context-usage-tooltip")).toBe(true);
-  expect(contextHint.style.top).toBe("28px");
+  expect(tooltipPosition(contextHint).top).toBe(28);
   act(() => ordinaryTrigger.focus());
   const ordinaryHint = screen.getByText("Ordinary hint");
   expect(ordinaryHint.classList.contains("mc-context-usage-tooltip")).toBe(false);
-  expect(ordinaryHint.style.top).toBe("30px");
+  expect(tooltipPosition(ordinaryHint).top).toBe(30);
   expect(screen.queryByText("Context hint")).toBeNull();
 });
 
