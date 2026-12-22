@@ -14,16 +14,31 @@ import { ArchivedSessionRow } from "./SessionRow";
 
 const PAGE_SIZE = 50;
 
-// The archive visit owns its cursor and pending restores. The active reader and
-// its directory cursor stay untouched while the user previews an archived thread.
-export function SidebarArchivedChats({ showProjectChats, projects, onNavigate }: {
+type ArchiveProps = {
   showProjectChats: boolean;
   projects: RecentWorkspaceProjection[];
   onNavigate?: () => void;
+};
+
+// A renderer keeps its session id across reconnects, including a switch to a
+// different host. Only the same session and inventory may share a pending result.
+export function SidebarArchivedChats(props: ArchiveProps) {
+  const sessionId = useAppStore(() => getWebSocket()?.sessionId ?? "");
+  const inventoryId = useAppStore(state => state.conversationInventoryInstanceId);
+  return <ArchiveVisit key={`${sessionId}:${inventoryId}`} {...props} sessionId={sessionId} inventoryId={inventoryId} />;
+}
+
+// The archive visit owns its cursor and pending restores. The active reader and
+// its directory cursor stay untouched while the user previews an archived thread.
+function ArchiveVisit({ showProjectChats, projects, onNavigate, sessionId, inventoryId }: ArchiveProps & {
+  sessionId: string;
+  inventoryId: string | null;
 }) {
   const { t, formatMessage } = useI18n();
   const conversations = useAppStore(state => state.conversations);
-  const connected = useAppStore(state => state.isConnected) && Boolean(getWebSocket()?.sessionId);
+  const connected = useAppStore(state => state.isConnected) && Boolean(sessionId);
+  const ownsVisit = () => getWebSocket()?.sessionId === sessionId
+    && useAppStore.getState().conversationInventoryInstanceId === inventoryId;
   const previewId = useArchivedPreviewStore(state => state.conversation?.id);
   const directory = useConversationDirectory(true, { archived: true, sort_key: "updated_at", limit: PAGE_SIZE });
   const [expanded, setExpanded] = useState(false);
@@ -39,23 +54,22 @@ export function SidebarArchivedChats({ showProjectChats, projects, onNavigate }:
     : directory.hasMore ? "sidebarElectron.archivedTasks.noMatchesYet" : "sidebarElectron.archivedTasks.noMatches";
 
   const restore = async (id: string) => {
-    const owner = getWebSocket()?.sessionId;
-    if (!owner || restores.has(id)) return;
+    if (!connected || !ownsVisit() || restores.has(id)) return;
     setRestores(previous => new Map(previous).set(id, "pending"));
     try {
       const result = await setConversationArchived(id, false);
-      if (getWebSocket()?.sessionId !== owner) return;
+      if (!ownsVisit()) return;
       if (!commandResultSucceeded(result)) throw new Error(result.message);
       setRestores(previous => new Map(previous).set(id, "restored"));
       pushToast(formatMessage({ id: "settings.dataControls.archivedChats.unarchiveSuccessPlain" }), "info", undefined, {
         id: `unarchive-thread-${id}`,
         label: formatMessage({ id: "settings.dataControls.archivedChats.viewNow" }),
         onClick: () => {
-          if (getWebSocket()?.sessionId === owner) useAppStore.getState().requestConversationSwitch(id);
+          if (ownsVisit()) useAppStore.getState().requestConversationSwitch(id);
         },
       });
     } catch {
-      if (getWebSocket()?.sessionId !== owner) return;
+      if (!ownsVisit()) return;
       setRestores(previous => { const next = new Map(previous); next.delete(id); return next; });
       pushToast(formatMessage({ id: "settings.dataControls.archivedChats.unarchiveError" }), "error");
     }

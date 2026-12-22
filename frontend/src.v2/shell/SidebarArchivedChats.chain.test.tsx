@@ -20,8 +20,8 @@ vi.mock("../desktop/runtime", async load => ({ ...await load<typeof import("../d
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: toast }));
 
 const archived = { id: "archived", title: "Archived chat", updated_at: "2026-11-01", archived: true, revision: 1 };
-const page = (data: Array<typeof archived & { workspace_root?: string }> = [archived], cursor: string | null = null) => ({ ok: true, json: async () => ({ data, next_cursor: cursor,
-  backwards_cursor: null, inventory_instance_id: "store", inventory_revision: 1 }) });
+const page = (data: Array<typeof archived & { workspace_root?: string }> = [archived], cursor: string | null = null, instance = "store") => ({ ok: true, json: async () => ({ data, next_cursor: cursor,
+  backwards_cursor: null, inventory_instance_id: instance, inventory_revision: 1 }) });
 const owner = { id: "reader", title: "Active chat", updatedAt: "2026-11-02", workspaceRoot: "/project" };
 const renderTab = () => render(<ConversationsTab conversationId={owner.id} onSetConfirmDialog={vi.fn()} />);
 const check = () => screen.getByRole("menuitemcheckbox", { name: "已归档的聊天" });
@@ -188,4 +188,58 @@ it("keeps cached archives readable offline without offering to restore them", as
   expect(useArchivedPreviewStore.getState()).toMatchObject({ conversation: { id: archived.id }, loading: false, error: "" });
   expect(api).not.toHaveBeenCalled();
   expect(send).not.toHaveBeenCalled();
+});
+
+it.each(["session", "inventory"])("drops pending restores and stale successes when the %s owner changes", async kind => {
+  let finish!: (event: { level: string }) => void;
+  send.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  renderTab(); open();
+  const action = () => archive().getByRole<HTMLButtonElement>("button", { name: "取消归档 Archived chat" });
+  await screen.findByText(archived.title);
+  fireEvent.click(action());
+  expect(action().disabled).toBe(true);
+  const instance = kind === "inventory" ? "other-store" : "store";
+  api.mockResolvedValue(page([archived], null, instance));
+  act(() => {
+    if (kind === "session") socket.sessionId = "new-owner";
+    useAppStore.setState({ conversationInventoryInstanceId: instance, reconnectAttempt: 1 });
+  });
+  await act(async () => finish({ level: "success" }));
+  expect(toast).not.toHaveBeenCalled();
+  expect(action().disabled).toBe(false);
+  expect(api).toHaveBeenCalledTimes(2);
+  expect(api.mock.calls.at(-1)![0].searchParams.get("session_id")).toBe(socket.sessionId);
+  fireEvent.click(action());
+  await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it("ignores an earlier inventory's View action and allows restoring the same id in the next inventory", async () => {
+  renderTab(); open();
+  fireEvent.click(await screen.findByRole("button", { name: "取消归档 Archived chat" }));
+  await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
+  const view = toast.mock.calls[0][3].onClick;
+  api.mockResolvedValue(page([archived], null, "other-store"));
+  act(() => useAppStore.setState({ conversationInventoryInstanceId: "other-store" }));
+  act(() => view());
+  expect(useAppStore.getState().pendingConversationSwitchId).toBeNull();
+  expect(await screen.findByRole("button", { name: "取消归档 Archived chat" })).toBeTruthy();
+});
+
+it("retains a pending command across a transport reconnect to the same owner and permits retry on failure", async () => {
+  let finish!: (event: { level: string }) => void;
+  send.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  renderTab(); open();
+  const action = () => archive().getByRole<HTMLButtonElement>("button", { name: "取消归档 Archived chat" });
+  await screen.findByText(archived.title);
+  fireEvent.click(action());
+  act(() => useAppStore.getState().setConnected(false));
+  expect(archive().queryByRole("button", { name: /取消归档/ })).toBeNull();
+  act(() => useAppStore.getState().setConnected(true));
+  expect(action().disabled).toBe(true);
+  await act(async () => finish({ level: "error" }));
+  expect(action().disabled).toBe(false);
+  fireEvent.click(action());
+  await waitFor(() => expect(toast).toHaveBeenCalledTimes(2));
+  expect(send).toHaveBeenCalledTimes(2);
 });

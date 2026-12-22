@@ -2117,7 +2117,6 @@ export const ConversationsTab = memo(function ConversationsTab({
             )}
           </>}>
           {showArchivedChats ? <SidebarArchivedChats
-            key={getWebSocket()?.sessionId}
             showProjectChats={organizeMode !== "project" || showProjectChats}
             projects={sidebarProjects}
             onNavigate={onNavigate}
