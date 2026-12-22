@@ -283,6 +283,7 @@
   "composer.threadGoal.summary.paused": "Paused goal",
   "composer.threadGoal.summary.stalled": "Goal stalled",
   "composer.threadGoal.summary.usageLimited": "Goal usage limited",
+  "composer.threadLink.label": "{hasTitle, select, yes {{title}} other {Chat thread}}{hasComputer, select, yes { · {computer}} other {}}",
   "composer.urlAction.requestedBy": "Requested by {serverName}",
   "conversationImport.claude.clear": "Clear selection",
   "conversationImport.claude.untitled": "Untitled",

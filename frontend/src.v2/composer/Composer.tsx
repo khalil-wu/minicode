@@ -124,7 +124,7 @@ import { emptyComposerDraft } from "../stores/composer-drafts";
 import { GoalBar } from "./GoalBar";
 import { enterComposerGoalMode, isGoalConsumableAttachment, isGoalSelectionReference, submitComposerGoal } from "./goal-state";
 import { hasRichComposerContent, inlineComposerReferences, type RichComposerDocument } from "./rich-composer-document";
-import { composerSkillReference, type ComposerReferenceInsertion, type InlineComposerReference } from "./composer-references";
+import { composerReferenceMarkdown, composerSkillReference, conversationIdFromReference, type ComposerReferenceInsertion, type InlineComposerReference } from "./composer-references";
 import { formatComposerAppshots, useAppshotComposer } from "../desktop/appshots";
 import type { ComposerContextSuggestion, ComposerInputHandle, RichComposerInputHandle } from "./RichComposerEditor";
 import { getLostWorktreeState, restoreTrackedWorktree } from "../chat/WorktreeRestoreBanner";
@@ -240,10 +240,14 @@ const buildOutgoingContext = async (requestedConversationId: string, tr: Transla
   const comments = cloneDiffComments(submittedComments ?? readDiffCommentState(getDiffCommentScope(
     targetConversationId || stateAtSend.activeConversationDraftId, stateAtSend.workingDirectory)).comments);
   const skillInvocations = stateAtSend.richDraft ? "" : buildSkillInvocationLine(stateAtSend.selectedSkills);
-  const hasCodebaseRef = contextRefs.some((ref) => ref.kind === "workbench" && ref.source === "codebase");
+  // Named chat links are already in the message. Keep their metadata for history
+  // without repeating the same link in a separate URL context block.
+  const promptRefs = stateAtSend.richDraft && queryText ? contextRefs.filter(ref =>
+    ref.kind !== "url" || !conversationIdFromReference(ref.path) || !queryText.includes(composerReferenceMarkdown(ref))) : contextRefs;
+  const hasCodebaseRef = promptRefs.some((ref) => ref.kind === "workbench" && ref.source === "codebase");
   const contextPayload = hasCodebaseRef
-    ? await buildContextPayload(contextRefs, { query: queryText, workspaceRoot: stateAtSend.workingDirectory })
-    : await buildContextPayload(contextRefs);
+    ? await buildContextPayload(promptRefs, { query: queryText, workspaceRoot: stateAtSend.workingDirectory })
+    : await buildContextPayload(promptRefs);
   let nativeContext: Awaited<ReturnType<typeof buildContextNativeAttachments>> = {
     attachments: [] as Record<string, unknown>[],
     attachmentRefs: [] as MessageAttachmentRef[],
@@ -595,18 +599,22 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
 
   const handlePasteThreadDeepLinks = useCallback((pastedText: string): boolean => {
     const links = parseThreadDeepLinks(pastedText);
-    if (!links.length) return false;
+    // RichComposerEditor handles named chat links. A rejected link or a pasted
+    // paragraph must stay editable without also attaching a referenced chat.
+    if (!links.length || links.some(link => link.raw.startsWith("codex://threads/") || link.raw.startsWith("minicode://conversation?"))) return false;
+    if (links.reduce((acc, link) => acc.replace(link.raw, ""), pastedText).trim()) return false;
     const state = useAppStore.getState();
     const liveOwnerKey = state.conversationId || state.activeConversationDraftId || threadRefOwnerKey;
     const defaultHost = currentSettingsHost().id || "local";
     let addedCount = 0;
     for (const link of links) {
-      const conv = state.conversations.find((item) => item.id === link.threadId);
+      const hostId = link.hostId || defaultHost;
+      const conv = hostId === defaultHost ? state.conversations.find((item) => item.id === link.threadId) : undefined;
       const added = addThreadReference(
         liveOwnerKey,
         {
           threadId: link.threadId,
-          hostId: link.hostId || defaultHost,
+          hostId,
           title: conv?.title || link.threadId,
           workspaceRoot: conv?.workspaceRoot || undefined,
           pinned: Boolean(conv?.pinned),
@@ -625,9 +633,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         1800,
       );
     }
-    // Consume paste only when clipboard text consists solely of thread deep-links.
-    const remainder = links.reduce((acc, link) => acc.replace(link.raw, ""), pastedText).trim();
-    return remainder.length === 0;
+    return true;
   }, [locale, threadRefOwnerKey]);
   const planMessages = useAppStore(state => state.agentMode === "plan" && !state.isStreaming ? state.messages : null);
   const agentMode = useAppStore(state => state.agentMode);
@@ -3013,7 +3019,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         liveOwnerKey,
         {
           threadId: dragged.threadId,
-          hostId: dragged.hostId || "local",
+          hostId: dragged.hostId || currentSettingsHost().id || "local",
           title: dragged.title || dragged.threadId,
           workspaceRoot: dragged.workspaceRoot,
           source: "drop",

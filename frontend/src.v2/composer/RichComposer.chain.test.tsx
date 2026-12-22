@@ -3,10 +3,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useRef } from "react";
 import { useAppStore } from "../stores";
+import { getThreadReferences, resetThreadReferencesForTests } from "../lib/thread-references";
 import { adoptConversationDraftContent, newConversationDraftContext } from "../stores/conversation-drafts";
 import { emptyComposerDraft } from "../stores/composer-drafts";
 import { ComposerTextarea } from "./ComposerTextarea";
 import { Composer } from "./Composer";
+import { MINICODE_THREAD_DRAG_MIME } from "./pastedText";
 import { documentPosition, markdownOffset, parseComposerMarkdown, richComposerSchema as schema, richDocumentState, serializeComposerDocument } from "./rich-composer-document";
 import { composerReferenceMarkdown, type InlineComposerReference } from "./composer-references";
 import { pluginAssetResourceUrlWithToken } from "../protocol/api";
@@ -22,7 +24,7 @@ const mocks = vi.hoisted(() => {
 
 vi.mock("../chat/sendChatMessage", () => ({ sendChatMessage: mocks.send }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: mocks.toast }));
-vi.mock("./contextPayload", () => ({ buildContextPayload: async () => "",
+vi.mock("./contextPayload", async original => ({ ...await original<typeof import("./contextPayload")>(),
   buildContextNativeAttachments: async () => ({ attachments: [], attachmentRefs: [], notes: "" }) }));
 vi.mock("./uploads", () => ({ uploadComposerFiles: mocks.upload, acceptAttachmentConversationOwner: vi.fn(() => true) }));
 vi.mock("./ActionChipRegion", () => ({ ContextChipRegion: () => null }));
@@ -54,6 +56,7 @@ function Harness() {
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  resetThreadReferencesForTests();
   localStorage.clear();
   const rect = new DOMRect(0, 0, 600, 80);
   Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => [rect] });
@@ -62,7 +65,7 @@ beforeEach(() => {
   vi.spyOn(window, "scrollBy").mockImplementation(() => {});
   useAppStore.setState({ composerDraftsReady: true, composerPlainTextMode: false,
     conversationId: "rich-owner", workingDirectory: "C:/rich-owner", appMode: "cowork", draft: "", richDraft: undefined,
-    isConnected: true, isStreaming: false, currentModel: "gpt", runtimeSession: null, messages: [],
+    isConnected: true, isStreaming: false, currentModel: "gpt", runtimeSession: null, runtimeCapabilities: null, messages: [],
     attachments: [], selectedMentions: [], selectedSkills: [], quotedMessage: null,
     slashPanelOpen: false, mentionPanelOpen: false, slashCommands: [], activeGoal: null, goalMode: false,
     pendingApproval: null, approvalQueue: [], pendingAskUser: null, askUserQueue: [], pendingDiffReview: null, diffReviewQueue: [],
@@ -184,6 +187,60 @@ it("turns a pasted known chat deep link into its real title without replacing th
   paste(input, "minicode://conversation?conversation_id=other-chat");
   await waitFor(() => expect(input.textContent).toBe("before 继续完成 MiniCode UI 复刻 "));
   expect(useAppStore.getState().selectedMentions).toMatchObject([{ kind: "url", name: "继续完成 MiniCode UI 复刻", path: "minicode://conversation?conversation_id=other-chat" }]);
+  fireEvent.keyDown(input, { key: "Enter", keyCode: 13 });
+  await waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
+  const sent = mocks.send.mock.calls[0][0];
+  expect(sent.backendContent).toBe("before [继续完成 MiniCode UI 复刻](minicode://conversation?conversation_id=other-chat)");
+  expect(sent.contextRefs).toMatchObject([{ kind: "url", path: "minicode://conversation?conversation_id=other-chat" }]);
+});
+
+const linkedThread = "01933293-1591-7122-bf43-627f8b6ee080";
+const chatLink = "codex://threads/" + linkedThread;
+
+it.each([chatLink + " and continue", chatLink + "\n" + chatLink, chatLink + "?hostId=a&hostId=b",
+  chatLink + "#source", chatLink + "?owner=custom", "minicode://conversation?conversation_id=other-chat\nmore text"])(
+  "keeps the entire pasted text editable without silently adding a referenced thread for %s", text => {
+    render(<Composer />);
+    const input = screen.getByRole("textbox");
+    paste(input, text);
+    expect(input.querySelector("[data-composer-reference]")).toBeNull();
+    expect(input.textContent).toBe(text.replace(/\n/g, ""));
+    expect(getThreadReferences("rich-owner")).toEqual([]);
+  });
+
+it("keeps pasted self links as editable links and resolves their titles only on the same host", async () => {
+  useAppStore.setState({ conversationId: linkedThread, conversations: [{ id: linkedThread, title: "Local title", updatedAt: "" }],
+    runtimeCapabilities: { feature_flags: { read_thread: { enabled: false } } } });
+  render(<Composer />);
+  const input = screen.getByRole("textbox");
+  paste(input, chatLink);
+  paste(input, chatLink);
+  paste(input, chatLink + "?hostId=second");
+  expect([...input.querySelectorAll("[data-composer-reference]")].map(node => node.textContent)).toEqual(["Local title", "Local title", "聊天对话串"]);
+  expect(getThreadReferences(linkedThread)).toEqual([]);
+  fireEvent.keyDown(input, { key: "Enter", keyCode: 13 });
+  await waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
+  expect(mocks.send.mock.calls[0][0].backendContent).toBe("[Local title](" + chatLink + ") [Local title](" + chatLink + ") [聊天对话串](" + chatLink + "?hostId=second)");
+});
+
+it("excludes a dropped chat by both host and thread and retains one remote reference on a failed send", async () => {
+  useAppStore.setState({ draft: "review" });
+  mocks.send.mockResolvedValueOnce(false);
+  render(<Composer />);
+  const input = screen.getByRole("textbox");
+  const drop = (hostId: string) => fireEvent.drop(input.closest(".composer-container")!, { dataTransfer: {
+    types: [MINICODE_THREAD_DRAG_MIME], getData: () => JSON.stringify({ threadId: "rich-owner", hostId, title: "Remote" }),
+  } });
+  drop("local");
+  expect(getThreadReferences("rich-owner")).toEqual([]);
+  drop("second");
+  drop("second");
+  expect(getThreadReferences("rich-owner")).toMatchObject([{ threadId: "rich-owner", hostId: "second" }]);
+  fireEvent.keyDown(input, { key: "Enter", keyCode: 13 });
+  await waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
+  expect(String(mocks.send.mock.calls[0][0].backendContent).match(/\[thread:rich-owner host="second"\]/g)).toHaveLength(1);
+  await waitFor(() => expect(useAppStore.getState().draft).toBe("review"));
+  expect(getThreadReferences("rich-owner")).toMatchObject([{ threadId: "rich-owner", hostId: "second" }]);
 });
 
 it.each(["code_block", "code_mark"])("keeps a pasted known chat URL literal inside an actual %s", async kind => {
