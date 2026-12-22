@@ -5,19 +5,10 @@ import type { ScheduledTaskRunEntry } from "../stores/types";
 import { useAppStore } from "../stores";
 import { recordPetCompletionNotification } from "../pets/petNotificationReceipts";
 
-// Align default with desktop/preferences.js (dotNotifications: true) before async preferences.get() settles.
-let dotNotificationsEnabled = true;
-
-export const setDotNotificationsEnabled = (enabled: boolean): void => {
-  dotNotificationsEnabled = Boolean(enabled);
-};
-
-export const isDotNotificationsEnabled = (): boolean => dotNotificationsEnabled;
-
 export interface DesktopDotNotificationEvent {
   type?: "delivered" | "cleared";
   unreadDotCount?: number;
-  // Older hosts used status/activeCount. Preload forwards the event unchanged.
+  // Also accept the legacy status/activeCount shape. Preload forwards the event unchanged.
   status?: "delivered" | "cleared" | string;
   dotId?: string | null;
   conversationId?: string | null;
@@ -138,53 +129,6 @@ export const resetDotUnreadForTests = (): void => {
   for (const listener of dotUnreadListeners) listener();
 };
 
-export interface DotAlertPayload {
-  conversationId: string;
-  title: string;
-  body: string;
-  dotId?: string;
-  turnId?: string;
-  messageId?: string;
-  taskId?: string;
-  targetRequestId?: string;
-  conversationVisible?: boolean;
-}
-
-export const notifyDotAlert = (payload: DotAlertPayload): void => {
-  const api = desktopRuntime.desktop();
-  if (!api?.notify) return;
-  const state = useAppStore.getState();
-  const visible = payload.conversationVisible ?? isConversationVisible(payload.conversationId, state);
-  const dotId = payload.dotId
-    || (payload.targetRequestId
-      ? `dot-req-${payload.targetRequestId}`
-      : payload.turnId
-        ? `dot-turn-${payload.turnId}`
-        : payload.messageId
-          ? `dot-msg-${payload.messageId}`
-          : `dot-conv-${payload.conversationId}`);
-  // Deliberately omit top-level `requestId` so desktop/main.js:1148 does not
-  // collide with or suppress the dot fallback against the primary notification.
-  const dotNotification = {
-    kind: "dot" as const,
-    title: payload.title,
-    body: payload.body,
-    conversationId: payload.conversationId,
-    dotId,
-    ...(payload.turnId ? { turnId: payload.turnId } : {}),
-    ...(payload.messageId ? { messageId: payload.messageId } : {}),
-    ...(payload.taskId ? { taskId: payload.taskId } : {}),
-    target: {
-      kind: "conversation" as const,
-      conversationId: payload.conversationId,
-      ...(payload.targetRequestId ? { requestId: payload.targetRequestId, approvalId: payload.targetRequestId, focusPrompt: true } : {}),
-      ...(payload.turnId ? { turnId: payload.turnId } : {}),
-    },
-    conversationVisible: visible,
-  };
-  void api.notify(dotNotification as unknown as Parameters<typeof api.notify>[0]);
-};
-
 export const notifyCompletedTurn = (
   conversationId: string, notification: CompletionNotification | null | undefined,
   identity: { turnId?: string; messageId?: string },
@@ -194,41 +138,16 @@ export const notifyCompletedTurn = (
   const state = useAppStore.getState();
   const conversation = state.conversations.find(item => item.id === conversationId);
   const title = conversation?.title || "回合完成";
-  const visible = isConversationVisible(conversationId, state);
   const api = desktopRuntime.desktop();
   if (!api?.notify) return;
-  const primaryResult = api.notify({
+  // A suppressed ordinary completion is final. Dot has its own source and preference.
+  void Promise.resolve(api.notify({
     kind: "completion",
     title,
     body: notification.body,
     target: { kind: "conversation", conversationId },
     ...identity,
-  });
-  // Only fall back to the dot channel when the primary completion notification
-  // explicitly did not deliver (delivered === false) for a non-visible conversation.
-  if (dotNotificationsEnabled && !visible) {
-    void Promise.resolve(primaryResult as unknown).then((delivered) => {
-      if (delivered === false && dotNotificationsEnabled) {
-        const latest = useAppStore.getState();
-        const stillVisible = isConversationVisible(conversationId, latest);
-        if (!stillVisible) {
-          notifyDotAlert({
-            conversationId,
-            title,
-            body: notification.body!,
-            dotId: identity.turnId
-              ? `dot-turn-${identity.turnId}`
-              : identity.messageId
-                ? `dot-msg-${identity.messageId}`
-                : `dot-turn-${conversationId}`,
-            turnId: identity.turnId,
-            messageId: identity.messageId,
-            conversationVisible: false,
-          });
-        }
-      }
-    }).catch(() => {});
-  }
+  })).catch(() => {});
 };
 
 const observedRunsByWorkspace = new Map<string, Map<string, string>>();

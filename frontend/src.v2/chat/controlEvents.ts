@@ -12,7 +12,6 @@ import { sendPromptResponseCommand } from "../protocol/ws-outbox";
 import { pushToast } from "../overlays/ToastContainer";
 import { isReplayedEvent } from "../protocol/events";
 import { pendingPromptMatchesOwner } from "../lib/pending-prompts";
-import { isDotNotificationsEnabled, notifyDotAlert } from "./completionNotifications";
 
 const respondToResourceCleanup = async (event: ControlRequestEvent): Promise<void> => {
   if (event.request.subtype !== "conversation_resources_cleanup") return;
@@ -109,7 +108,7 @@ const notifyControlRequest = (event: ControlRequestEvent, conversationId: string
   };
   const api = desktop();
   if (!api?.notify) return;
-  const primaryResult = api.notify({
+  void Promise.resolve(api.notify({
     kind,
     title,
     body,
@@ -117,38 +116,9 @@ const notifyControlRequest = (event: ControlRequestEvent, conversationId: string
     turnId: event.turn_id,
     messageId: event.message_id,
     taskId: event.task_id,
-    target: target as unknown as { kind: "conversation"; conversationId: string },
+    target,
     conversationVisible,
-  });
-  // Only fall back to kind="dot" when the primary permission/question notification
-  // explicitly did not deliver (delivered === false) for a non-visible conversation,
-  // and omit colliding top-level requestId so desktop/main.js:1148 does not drop it.
-  if (isDotNotificationsEnabled() && !conversationVisible) {
-    void Promise.resolve(primaryResult as unknown).then((delivered) => {
-      if (delivered === false && isDotNotificationsEnabled()) {
-        const latest = useAppStore.getState();
-        const stillVisible = desktopNotificationConversationVisible(
-          conversationId,
-          latest.conversationId,
-          latest.settingsOpen || latest.modelsOpen,
-          latest.pendingConversationSwitchId,
-        );
-        if (!stillVisible) {
-          notifyDotAlert({
-            conversationId,
-            title,
-            body,
-            dotId: `dot-req-${event.request_id}`,
-            targetRequestId: event.request_id,
-            turnId: event.turn_id,
-            messageId: event.message_id,
-            taskId: event.task_id,
-            conversationVisible: false,
-          });
-        }
-      }
-    }).catch(() => {});
-  }
+  })).catch(() => {});
 };
 
 type ApprovalDiffData =

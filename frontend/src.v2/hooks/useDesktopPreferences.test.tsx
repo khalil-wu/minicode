@@ -58,6 +58,20 @@ it("shares one native read and subscription across StrictMode consumers and keep
   expect(native.listeners.size).toBe(0);
 });
 
+it("shares the live Dot preference without changing ordinary notification settings", async () => {
+  const native = bindNative();
+  const muted = { ...native.initial, dotNotifications: true, turnCompletionNotifications: "never" as const,
+    permissionNotifications: false, questionNotifications: false };
+  native.get.mockResolvedValueOnce(muted);
+  const view = renderHook(useDesktopPreferences);
+  await waitFor(() => expect(view.result.current.preferences?.dotNotifications).toBe(true));
+  act(() => native.emit({ ...muted, dotNotifications: false }));
+  expect(view.result.current.preferences).toMatchObject({ dotNotifications: false,
+    turnCompletionNotifications: "never", permissionNotifications: false, questionNotifications: false });
+  expect(native.get).toHaveBeenCalledTimes(1);
+  expect(native.set).not.toHaveBeenCalled();
+});
+
 it("retains the real committed values when an overlapping write fails", async () => {
   const native = bindNative();
   const view = renderHook(useDesktopPreferences);

@@ -1,0 +1,22 @@
+Desktop notifications, inspected 2026-12-22
+Codex desktop 26.1209.32027 (39845), com.openai.codex
+Read-only reference in /Applications/ChatGPT.app/Contents/Resources
+
+webview.asar webview/assets/async/925098.0c15dd9d53.js
+SHA-256 c6b90de217744bd9ff900843c41b92210c49715571ba9ccdf34ad701b41a53c5
+The notification service around character offsets 409410–412924 checks
+the source of each event before calling appServices.notifications.show.
+An agent message or a qualifying durable request may carry fromDot.
+Ordinary turn completion, permission and question events keep their kind.
+
+app.asar .vite/build/early-bootstrap-916-154008c1c4a0eeaa.js
+SHA-256 35144569abab1cb1c94b1820ab953086331b8194d854d7354c2775a84348b86c
+getSuppressionReason at UTF-16 offsets [797392, 798118) checks the
+corresponding request or turn preference, including the focus condition.
+A suppressed notification does not trigger another delivery on Dot.
+
+MiniCode retains the direct show_notification Dot source in codex-app-pipe.js.
+Desktop preferences own suppression. The actual minicode:notifications:dotEvent
+payload has type and unreadDotCount and is forwarded by preload unchanged.
+The existing local sidebar also accepts status and activeCount. This covers
+local receipts, excluding first-party durable service and account behavior.
