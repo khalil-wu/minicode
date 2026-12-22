@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { ContextMenu } from "../components/ContextMenu";
 import { useAppStore } from "../stores";
 import { useI18n } from "../i18n";
@@ -6,13 +7,38 @@ import { setConversationArchived } from "../chat/archiveConversation";
 import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { pushToast } from "../overlays/ToastContainer";
 import { projectSourceFolders, saveProject } from "../lib/project-registry";
-import type { ConversationMeta } from "../stores/types";
+import type { ConversationMeta, SideChatThread } from "../stores/types";
 import { useSidebarSections, type SidebarSection } from "../protocol/thread-metadata";
 import { threadMenuIcon } from "../shell/sidebarComponents";
 import { MenuSourceIcon } from "../lib/menu-source-icons";
 import { desktop, isDesktop } from "../desktop/runtime";
 import { canUpdateThreadReadState, formatThreadReadStateError, setThreadReadState } from "../chat/threadReadState";
 import { isConversationRunning } from "../shell/sessionStatus";
+import { markSideChatRead, useSideChatMetaStore } from "../chat/openSideChat";
+import { workspacePathComparisonKey } from "../lib/workspace-path";
+import { canonicalWorkspacePath } from "../lib/workspace-display";
+import { hasNativeLocalThreadReadState, nativeLocalThreadUnread } from "../desktop/nativeThreadReadState";
+
+// Codex desktop 26.1212.21740, 409195.7621894dd0.js Yc7Y._ / Yc7Y.Y and
+// 785732.4ce485c45f.js Ioto.m. The caller owns named-project and section membership.
+function unreadTargets(projectKey: string, chats: readonly ConversationMeta[],
+  sideChats: Record<string, SideChatThread>, unreadIds: Record<string, boolean>) {
+  const parents = new Set<string>();
+  const roots: ConversationMeta[] = [];
+  const native = hasNativeLocalThreadReadState();
+  for (const chat of chats) {
+    if (chat.archived || chat.pinned || chat.attachedToThreadId || chat.conversationType === "side_chat"
+      || chat.projectId != null && workspacePathComparisonKey(canonicalWorkspacePath(chat.projectId)) !== projectKey) continue;
+    parents.add(chat.id);
+    // Later directory pages contain backend receipts even in a native window.
+    if ((native ? nativeLocalThreadUnread(chat.id) : chat.hasUnreadTurn) && canUpdateThreadReadState(chat)) roots.push(chat);
+  }
+  const sides = Object.keys(unreadIds).filter(id => {
+    const parent = sideChats[id]?.parentConversationId;
+    return unreadIds[id] && parent && parents.has(parent);
+  });
+  return { roots, sides, any: roots.length + sides.length > 0 };
+}
 
 export function ProjectContextMenu({ path, chats, loadAllChats, position, anchor, onClose, onEdit }: {
   path: string;
@@ -42,14 +68,56 @@ export function ProjectContextMenu({ path, chats, loadAllChats, position, anchor
   };
   const project = state.recentWorkspaces.find(item => item.path === path)!;
   const sourceFolders = projectSourceFolders(project);
-  const unreadChats = chats.filter(chat => chat.hasUnreadTurn && canUpdateThreadReadState(chat));
+  const projectKey = workspacePathComparisonKey(canonicalWorkspacePath(path));
+  const cursor = useAppStore(store => store.conversationDirectory?.projectCursors[projectKey]);
+  const sideChats = useAppStore(store => store.sideChats);
+  const unreadIds = useSideChatMetaStore(store => store.unreadIds);
+  const hasLoadedTargets = unreadTargets(projectKey, chats, sideChats, unreadIds).any;
+  // A cursor alone does not imply unread chats. Only check the remaining pages
+  // when the loaded group cannot already establish that the action is available.
+  const [remaining, setRemaining] = useState<{ key: string; cursor: string; items: ConversationMeta[] }>();
+  useEffect(() => {
+    if (!cursor || !loadAllChats || hasLoadedTargets) return;
+    let current = true;
+    void loadAllChats().then(items => {
+      if (current) setRemaining({ key: projectKey, cursor, items });
+    }).catch(() => { /* No verified unread target. Opening the menu again retries. */ });
+    return () => { current = false; };
+  }, [cursor, projectKey, loadAllChats, hasLoadedTargets]);
+  const loaded = remaining?.key === projectKey && remaining.cursor === cursor ? remaining.items : undefined;
+  const hasTargets = hasLoadedTargets || Boolean(loaded && unreadTargets(projectKey, loaded, sideChats, unreadIds).any);
   const markRead = async () => {
+    const inventory = state.conversationInventoryInstanceId;
+    let identityChanged = false;
+    const unsubscribe = desktop()?.accessInputs?.onEvent(event => {
+      if (event.type === "identity") identityChanged = true;
+    });
+    const assertOwner = () => {
+      if (identityChanged || inventory !== useAppStore.getState().conversationInventoryInstanceId) {
+        throw new Error(t("已读状态已变更，请先查看最新结果后再重试。"));
+      }
+    };
     try {
-      await Promise.all(unreadChats.map(async chat => {
-        const result = await setThreadReadState(chat.id, false, chat.readState?.revision);
-        if (!commandResultSucceeded(result)) throw new Error(formatThreadReadStateError(result, t));
-      }));
-    } catch (reason) { pushToast(String(reason), "error"); }
+      const all = cursor && loadAllChats ? loaded ?? await loadAllChats() : chats;
+      assertOwner();
+      const { roots, sides } = unreadTargets(projectKey, all, useAppStore.getState().sideChats,
+        useSideChatMetaStore.getState().unreadIds);
+      for (const id of sides) markSideChatRead(id);
+      const errors = new Set<string>();
+      for (let i = 0; i < roots.length; i += 8) {
+        assertOwner();
+        const results = await Promise.allSettled(roots.slice(i, i + 8).map(async chat => {
+          const result = await setThreadReadState(chat.id, false, chat.readState?.revision);
+          if (!commandResultSucceeded(result)) throw new Error(formatThreadReadStateError(result, t));
+        }));
+        for (const result of results) if (result.status === "rejected") {
+          errors.add(result.reason instanceof Error ? result.reason.message : String(result.reason));
+        }
+      }
+      if (errors.size) pushToast([...errors].join("\n"), "error");
+    } catch (reason) {
+      pushToast(reason instanceof Error ? reason.message : String(reason), "error");
+    } finally { unsubscribe?.(); }
   };
   const remove = async () => {
     if (!await showConfirm({ title: t("移除项目"), message: t("从项目列表移除“{name}”？文件和聊天记录会保留。", { name: project.name }), confirmLabel: t("移除") })) return;
@@ -143,7 +211,7 @@ export function ProjectContextMenu({ path, chats, loadAllChats, position, anchor
     ...(isDesktop() && sourceFolders.length === 1 ? [{ label: t("在资源管理器中打开"), icon: threadMenuIcon("project-folder"),
       onClick: () => { void desktop()!.openPreferredPath(sourceFolders[0], undefined, { targetId: "fileManager", workspaceRoot: sourceFolders[0] }).catch(reason => pushToast(String(reason), "error")); } }] : []),
     { label: "", separator: true },
-    ...(unreadChats.length ? [{ label: t("全部标记为已读"), icon: threadMenuIcon("mark-read-all"), onClick: () => { void markRead(); } }] : []),
+    ...(hasTargets ? [{ label: t("全部标记为已读"), icon: threadMenuIcon("mark-read-all"), onClick: () => { void markRead(); } }] : []),
     { label: t("归档聊天"), icon: threadMenuIcon("archive"), disabled: chats.length === 0, onClick: () => { void archive(); } },
     { label: "", separator: true },
     { label: t("移除项目"), icon: threadMenuIcon("project-remove"), onClick: () => { void remove(); } },
