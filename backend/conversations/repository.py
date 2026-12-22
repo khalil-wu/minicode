@@ -3554,6 +3554,14 @@ class ConversationRepository:
             ):
                 return None
 
+        # A shallow reference pins an immutable generation, not the mutable projection
+        # log. Checkpoint any committed overlay while clone_conversation holds the
+        # source lock, before choosing the generation and measuring the byte cutoff.
+        manifest = self._read_manifest(source.id, log_errors=False) or {}
+        if manifest.get("projection_log") or manifest.get("partial_projection"):
+            self._commit_record(source)
+            self._cache_record(source)
+
         source_lineage = _resolve_rollout_lineage(
             self,
             source.id,
