@@ -89,13 +89,13 @@ export const sessionRowStyle: React.CSSProperties = {
   display: "flex",
   alignItems: "center",
   minHeight: "var(--mc-sidebar-row-height)",
-  padding: "0 8px 0 32px",
+  padding: "5px 8px 5px 32px",
   cursor: "pointer",
   gap: 6,
   position: "relative",
   textAlign: "left",
   border: 0,
-  borderRadius: "var(--radius-sm, 6px)",
+  borderRadius: "var(--radius-lg)",
 };
 
 export const sessionTitleStyle: React.CSSProperties = {

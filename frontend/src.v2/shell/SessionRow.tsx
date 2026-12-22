@@ -80,6 +80,14 @@ const HOVER_CARD_CLOSE_DELAY_MS = 150;
 const HOVER_CARD_WIDTH = 320;
 const HOVER_CARD_MARGIN = 8;
 
+// cSic.y reserves min-w-[36px], min-w-14 or min-w-20 for trailing actions.
+function sessionActionStyle(count: number) {
+  return {
+    "--preview-action-count": count,
+    "--session-trailing-width": count >= 3 ? "80px" : count === 2 ? "56px" : count === 1 ? "36px" : "0px",
+  };
+}
+
 function formatHoverCardTimestamp(value: string | undefined, locale: string): { short: string; full: string; iso?: string } | null {
   if (!value) return null;
   const parsed = Date.parse(value);
@@ -531,7 +539,7 @@ const SessionRowComponent = ({
         borderColor: "transparent",
         background: active ? "var(--surface-active)" : "transparent",
         opacity: c.archived || deleting ? 0.6 : 1,
-        "--preview-action-count": previewActionCount,
+        ...sessionActionStyle(previewActionCount),
       } as CSSProperties}
     >
       {renaming ? (
@@ -902,7 +910,7 @@ export function ArchivedSessionRow({ conversation, active, restoring, onOpen, on
   const title = conversation.title.trim() || formatMessage({ id: "sidebarElectron.archivedTasks.untitled" });
   return <div className="session-row-hover" data-session-row="true" data-session-presentation={`archived:${conversation.id}`}
     data-active={active || undefined} data-preview-actions={restoring ? "visible" : "row-hover"}
-    style={{ ...sessionRowStyle, paddingLeft: "var(--conversation-row-indent)", "--preview-action-count": Number(!!onRestore) } as CSSProperties}>
+    style={{ ...sessionRowStyle, paddingLeft: "var(--conversation-row-indent)", ...sessionActionStyle(onRestore ? 1 : 0) }}>
     <button type="button" data-interactive-row-button="true" style={sessionMainButtonStyle}
       aria-current={active ? "page" : undefined} onClick={() => onOpen(conversation)}>
       <SidebarMarqueeText className="mc-session-preview-text" style={sessionTitleStyle}>{title}</SidebarMarqueeText>
