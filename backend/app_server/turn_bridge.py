@@ -563,6 +563,29 @@ def _extract_image_view_path(
     return ""
 
 
+def set_message_wire_defaults(item: dict[str, Any]) -> None:
+    """Codex v2 serializes missing optional fields on live and timeline messages."""
+    if item.get("type") == "agentMessage":
+        for field in ("moderation", "phase", "memoryCitation", "delivery", "questions"):
+            item.setdefault(field, None)
+    elif item.get("type") == "userMessage":
+        item.setdefault("clientId", None)
+        for part in item.get("content", []):
+            if isinstance(part, dict) and part.get("type") == "text":
+                part.setdefault("text_elements", [])
+
+
+def _turn_summary_items(status: str, completed: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    # thread_state.rs::track_current_turn_event starts with an empty summary,
+    # including after recovery. Earlier items remain in the persisted history.
+    if status == "completed":
+        for item in reversed(completed):
+            if (item.get("type") == "agentMessage" and item.get("phase") in (None, "final_answer")
+                    and isinstance(item.get("text"), str) and item["text"].strip()):
+                return [copy.deepcopy(item)]
+    return []
+
+
 def _agent_message_phase(raw_item: Mapping[str, Any] | None) -> str:
     if not isinstance(raw_item, Mapping):
         return ""
@@ -3862,7 +3885,6 @@ async def run_thread_turn(
     reasoning_item_counter = 0
     item_started_at_ms: dict[str, int] = {}
     turn_completed_items: list[dict[str, Any]] = []
-    recovered_items: list[dict[str, Any]] = []
     recovered_blocks: list[dict[str, Any]] = []
     recovered_content = ""
     turn_started_at_ms = int(time.time() * 1000)
@@ -3973,6 +3995,7 @@ async def run_thread_turn(
             enriched = dict(item_payload)
             enriched["startedAtMs"] = started_ms
             enriched.setdefault("completedAtMs", None)
+        set_message_wire_defaults(enriched)
         payload = {
             "threadId": thread_id,
             "turnId": turn_id,
@@ -4008,6 +4031,7 @@ async def run_thread_turn(
                 and enriched.get("durationMs") is None
             ):
                 enriched["durationMs"] = max(0, now_ms - started_ms)
+        set_message_wire_defaults(enriched)
         turn_completed_items.append(copy.deepcopy(enriched))
         payload = {
             "threadId": thread_id,
@@ -4362,8 +4386,7 @@ async def run_thread_turn(
                     [previous], active_turn_ids=(turn_id,),
                     dynamic_tool_identities=_dynamic_tool_identity_map_from_record(record),
                 )
-                recovered_items = turns[0]["items"]
-                for item in recovered_items:
+                for item in turns[0]["items"]:
                     if item["type"] == "reasoning":
                         reasoning_item_counter += 1
                     elif item["type"] == "enteredReviewMode":
@@ -5244,7 +5267,7 @@ async def run_thread_turn(
                 "id": input_turn_id,
                 "rootTurnId": turn_id,
                 "items": [],
-                "itemsView": "notLoaded" if is_review_task else "full",
+                "itemsView": "notLoaded",
                 "status": "inProgress",
                 "error": None,
                 "startedAt": turn_started_at_sec,
@@ -6417,6 +6440,7 @@ async def run_thread_turn(
                 turn_obj: dict[str, Any] = {
                     "id": private_turn_id,
                     "items": [],
+                    "itemsView": "notLoaded",
                     "status": "interrupted",
                     "error": copy.deepcopy(aborted.get("error")) if aborted.get("error") is not None else None,
                 }
@@ -8283,23 +8307,18 @@ async def run_thread_turn(
                 completed_emitted = True
                 completed_at_sec = completed_at_ms // 1000
                 turn_duration_ms = max(0, completed_at_ms - turn_started_at_ms)
+                summary_items = _turn_summary_items(status, turn_completed_items)
                 turn_obj: dict[str, Any] = {
                     "id": turn_id,
                     "rootTurnId": turn_id,
-                    "items": copy.deepcopy(_extend_recovered_history(
-                        recovered_items, turn_completed_items, item_id=lambda item: str(item.get("id") or ""),
-                    )),
-                    "itemsView": "full",
+                    "items": summary_items,
+                    "itemsView": "summary" if summary_items else "notLoaded",
                     "status": status,
                     "error": error_payload,
                     "startedAt": turn_started_at_sec,
                     "completedAt": completed_at_sec,
                     "durationMs": turn_duration_ms,
                 }
-                if is_review_task:
-                    # bespoke_event_handling.rs::emit_turn_completed_with_status
-                    turn_obj["items"] = [item for item in turn_obj["items"] if item.get("id") == assistant_msg_id]
-                    turn_obj["itemsView"] = "summary" if turn_obj["items"] else "notLoaded"
                 if active_turn.termination_reason != "deleted":
                     await _notify_thread_status(
                         {"type": "systemError"} if status == "failed" else {"type": "idle"}

@@ -7,10 +7,49 @@ import pytest
 from backend.agent.message import AgentEvent
 from backend.agent.conversation_query_guard import conversation_query_guards
 from backend.app_server.service import AppServerService
-from backend.app_server.turn_bridge import ActiveTurn, run_thread_turn
+from backend.app_server.turn_bridge import ActiveTurn, _turn_summary_items, run_thread_turn
 from backend.config import AppConfig, LLMSettings
 from backend.conversations.repository import ConversationRepository
 from backend.tools.registry import ToolRegistry
+
+
+def test_summary_keeps_last_nonblank_answer_across_nonfinal_items():
+    answer = {"type": "agentMessage", "id": "answer", "text": "  Full answer.  ", "phase": "final_answer"}
+    other = [
+        {"type": "agentMessage", "phase": "final_answer", "text": "   \n"},
+        {"type": "agentMessage", "phase": "commentary", "text": "Progress"},
+        {"type": "agentMessage", "phase": "partial_answer", "text": "Partial"},
+        {"type": "plan", "text": "Next steps"},
+    ]
+    assert _turn_summary_items("completed", other) == []
+    assert _turn_summary_items("completed", [answer, *other]) == [answer]
+    unphased = {"type": "agentMessage", "id": "last", "text": "Last answer"}
+    assert _turn_summary_items("completed", [answer, unphased, *other]) == [unphased]
+    for status in ("interrupted", "failed"):
+        assert _turn_summary_items(status, [answer]) == []
+
+
+@pytest.mark.asyncio
+async def test_standalone_shell_emits_command_separately_from_unloaded_turn(tmp_path, monkeypatch):
+    from backend.tests.test_app_server_fork_lineage import _server
+    from backend.tests.test_app_server_prompt_and_shell_lifecycle import _isolate_settings_env
+
+    _isolate_settings_env(monkeypatch, tmp_path)
+    async with _server(tmp_path) as rpc:
+        tid = (await rpc.rpc(2, "thread/start", {"cwd": str(tmp_path)}))["thread"]["id"]
+        assert await rpc.rpc(3, "thread/shellCommand", {"threadId": tid, "command": "echo shell_result"}) == {}
+        end = (await rpc.wait_for_notification("turn/completed"))["params"]["turn"]
+        begin = (await rpc.wait_for_notification("turn/started"))["params"]["turn"]
+        assert (begin["status"], end["status"]) == ("inProgress", "completed")
+        assert begin["id"] == end["id"] == begin["rootTurnId"] == end["rootTurnId"]
+        assert all(t["itemsView"] == "notLoaded" and t["items"] == [] for t in (begin, end))
+        [start, done] = [m["params"] for m in rpc.transport.all_messages
+                         if m.get("method") in ("item/started", "item/completed")]
+        assert start["turnId"] == done["turnId"] == end["id"]
+        assert start["item"]["id"] == done["item"]["id"]
+        command = done["item"]
+        assert (command["type"], command["source"], command["exitCode"]) == ("commandExecution", "userShell", 0)
+        assert command["aggregatedOutput"].strip() == "shell_result"
 
 
 @pytest.mark.asyncio
@@ -127,6 +166,11 @@ async def test_sdk_error_outcomes_match_live_and_reloaded_rpc(
     assert notifications[0]["error"]["message"] == "provider detail"
     finished = [params["turn"] for method, params in rpc.events if method == "turn/completed"]
     assert len(finished) == 1
+    if expected_status == "completed":
+        assert finished[0]["itemsView"] == "summary"
+        assert [i["text"] for i in finished[0]["items"]] == ["Preserved answer"]
+    else:
+        assert finished[0]["itemsView"] == "notLoaded" and finished[0]["items"] == []
     assert sdk.closed
     restored = (await service.handle_thread_read({"threadId": tid, "includeTurns": True}, rpc))["thread"]["turns"]
     for turn in (finished[0], restored[0]):

@@ -26,3 +26,12 @@ MiniCode dispatches the manual operation from its existing JSON-RPC
 post-response callback. A local caller can await the same operation and
 its committed summary. The transaction retains the original operation ID
 for rollback and independently identifies the contextCompaction item.
+
+In codex-rs/app-server/src/request_processors/turn_processor.rs,
+start_or_steer_turn replies with a Turn whose items are not loaded.
+In app-server/src/thread_state.rs, track_current_turn_event starts a new
+summary for every TurnStarted and remembers the last nonblank completed
+agent message with final_answer or unspecified phase. In app-server/src/
+bespoke_event_handling.rs, emit_turn_completed_with_status includes that
+message only on successful completion. The complete event sequence remains
+available from the item notifications and the persisted thread history.

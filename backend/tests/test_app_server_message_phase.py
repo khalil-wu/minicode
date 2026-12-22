@@ -104,6 +104,7 @@ def _write_phase_settings(settings, workspace, endpoint):
     ("commentary", "final_answer"),
     ("partial_answer", "final_answer"),
     ("commentary", None),
+    ("final_answer", "final_answer"),
 ])
 async def test_responses_message_phase_through_socket_and_cold_history(tmp_path, monkeypatch, progress_phase, answer_phase):
     settings = _isolate_settings_env(monkeypatch, tmp_path)
@@ -128,6 +129,17 @@ async def test_responses_message_phase_through_socket_and_cold_history(tmp_path,
                     await receive()
             turn = next(e["params"]["turn"] for e in events if e.get("method") == "turn/completed")
             assert turn["id"] == turn_id and turn["status"] == "completed", turn
+            assert started["turn"] == {
+                "id": turn_id, "rootTurnId": turn_id, "status": "inProgress", "items": [],
+                "itemsView": "notLoaded", "error": None, "startedAt": None, "completedAt": None, "durationMs": None,
+            }
+            [begin] = [e["params"]["turn"] for e in events if e.get("method") == "turn/started"]
+            assert begin["startedAt"] == turn["startedAt"] > 0
+            assert begin == {**started["turn"], "startedAt": turn["startedAt"]}
+            assert turn["itemsView"] == "summary"
+            assert _messages(turn["items"]) == messages[-1:]
+            assert turn["items"] == [e["params"]["item"] for e in events if e.get("method") == "item/completed"
+                                     and e["params"]["item"]["id"] == "msg_final"]
             live = {method: _messages(e["params"]["item"] for e in events if e.get("method") == method)
                     for method in ("item/started", "item/completed")}
             deltas = [(e["params"]["itemId"], e["params"]["delta"]) for e in events
@@ -142,7 +154,7 @@ async def test_responses_message_phase_through_socket_and_cold_history(tmp_path,
                                    itemIds=["msg_progress", "msg_final"])
         assert len(endpoint.requests) == 1
         assert endpoint.requests[0].body["model"] == "gpt-5.4"
-        history = {"turn/completed": _messages(turn["items"]),
+        history = {"item/completed": live["item/completed"],
                    "thread/read": _messages(warm["thread"]["turns"][0]["items"]),
                    "thread/resume": _messages(resumed["thread"]["turns"][0]["items"]),
                    "thread/items/list": _messages(row["item"] for row in items["data"]),
@@ -552,7 +564,10 @@ async def test_empty_final_fails_without_losing_the_completed_provider_item(tmp_
                         await receive()
                 assert completed[0]["status"] == ("failed" if first else "completed")
                 if first:
-                    assert _messages(completed[0]["items"]) == empty_final
+                    assert completed[0]["itemsView"] == "notLoaded" and completed[0]["items"] == []
+                    assert _messages(e["params"]["item"] for e in events if e.get("method") == "item/completed") == empty_final
+                    warm = await rpc("thread/read", threadId=thread_id, includeTurns=True)
+                    assert _messages(warm["thread"]["turns"][0]["items"]) == empty_final
                     assert not any(event.get("method") == "item/agentMessage/delta" for event in events)
                     assert ConversationRepository(store).get_conversation(thread_id).transcript[-1]["content"] == ""
         assert len(endpoint.requests) == 2

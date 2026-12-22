@@ -329,6 +329,14 @@ def _defer_item_output(item: dict[str, Any], options: Mapping[str, bool]) -> boo
     return False
 
 
+def _turn_start_response(turn_id: str) -> dict[str, Any]:
+    # turn_processor.rs::start_or_steer_turn returns the same shape for both outcomes.
+    return {"turn": {
+        "id": turn_id, "rootTurnId": turn_id, "items": [], "itemsView": "notLoaded",
+        "status": "inProgress", "error": None, "startedAt": None, "completedAt": None, "durationMs": None,
+    }}
+
+
 def _parse_items_view(raw: Any) -> str:
     if raw is None:
         return "summary"
@@ -9848,7 +9856,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     existing_active.steer_queue.append(prompt_text)
                     if validated_turn_settings:
                         existing_active.pending_settings_updates.append(dict(validated_turn_settings))
-                    return {"turn": {"id": existing_active.turn_id, "status": "inProgress", "items": []}}
+                    return _turn_start_response(existing_active.turn_id)
             active_kind = str(getattr(existing_active, "task_kind", "") or "").strip().lower()
             if active_kind == "compact":
                 # turn_processor.rs maps NotSubmittedReason to an internal error.
@@ -9920,7 +9928,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     self._schedule_post_turn_dispatch(tid, session=session)
 
         active.task = asyncio.create_task(_runner())
-        return {"turn": {"id": turn_id, "status": "inProgress", "items": []}}
+        return _turn_start_response(turn_id)
 
     async def handle_turn_steer(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         self._ensure_not_draining()
@@ -12974,7 +12982,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                             "id": turn_id,
                             "rootTurnId": turn_id,
                             "items": [],
-                            "itemsView": "full",
+                            "itemsView": "notLoaded",
                             "status": "inProgress",
                             "error": None,
                             "startedAt": started_sec,
@@ -13218,8 +13226,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                         "turn": {
                             "id": turn_id,
                             "rootTurnId": turn_id,
-                            "items": [completed_item],
-                            "itemsView": "full",
+                            "items": [],
+                            "itemsView": "notLoaded",
                             "status": turn_status,
                             "error": None,
                             "startedAt": started_sec,

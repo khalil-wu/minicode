@@ -50,6 +50,7 @@ def page_limit(value: Any) -> int:
 
 def _timeline(record: Any, active_turn_ids: tuple[str, ...]) -> list[dict[str, Any]]:
     from .service import _dynamic_tool_identity_map_from_record, _extract_transcript_turns, _thread_history_start
+    from .turn_bridge import set_message_wire_defaults
 
     start = _thread_history_start(record)
     transcript = record.transcript[start:]
@@ -85,12 +86,7 @@ def _timeline(record: Any, active_turn_ids: tuple[str, ...]) -> list[dict[str, A
         # The stored v2 payload serializes optional fields explicitly.
         if item.get("type") == "userMessage":
             item.setdefault("clientId", ordinary[index].get("client_user_message_id"))
-            for part in item.get("content", []):
-                if isinstance(part, dict) and part.get("type") == "text":
-                    part.setdefault("text_elements", [])
-        elif item.get("type") == "agentMessage":
-            for field in ("moderation", "phase", "memoryCitation", "delivery", "questions"):
-                item.setdefault(field, None)
+        set_message_wire_defaults(item)
         item.setdefault("startedAtMs", entry["startedAtMs"])
         item.setdefault("completedAtMs", entry["completedAtMs"])
         slots[source_indices[index]].append({"type": "item", "turnId": entry["turnId"], "item": item})

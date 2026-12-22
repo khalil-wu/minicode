@@ -67,6 +67,7 @@ async def _history(rpc, tid, turn_id, call_id, *, recover):
     return {
         "read": await rpc("thread/read", threadId=tid, includeTurns=True),
         "turns": await rpc("thread/turns/list", threadId=tid, itemsView="full"),
+        "timeline": await rpc("thread/timeline/list", threadId=tid),
         "items": await rpc("thread/items/list", threadId=tid),
         "exact": await rpc("thread/items/read", threadId=tid, turnId=turn_id, itemIds=[call_id]),
         "resume": await rpc("thread/resume", threadId=tid, recoverTurn=recover),
@@ -156,10 +157,10 @@ def test_recovery_keeps_completed_dynamic_tool_before_answer(recovered):
     tool = recovered["tool"]
     [answer] = [e["params"]["item"] for e in recovered["events"] if e.get("method") == "item/completed"]
     assert (answer["id"], answer["phase"], answer["text"]) == ANSWER
-    # MiniCode emits the full completed-item list here. Codex 37103d7f's
-    # bespoke_event_handling.rs::emit_turn_completed_with_status emits a summary.
-    assert recovered["terminal"]["itemsView"] == "full"
-    assert recovered["terminal"]["items"] == [tool, answer]
+    # Codex 37103d7f's emit_turn_completed_with_status sends the new answer
+    # only. History and timeline still contain the original tool before it.
+    assert recovered["terminal"]["itemsView"] == "summary"
+    assert recovered["terminal"]["items"] == [answer]
     [user, original_tool] = recovered["start"]["read"]["thread"]["turns"][0]["items"]
     assert user["type"] == "userMessage" and original_tool == tool
     final = {key: answer[key] for key in ("id", "type", "phase", "text")}
@@ -172,6 +173,11 @@ def test_recovery_keeps_completed_dynamic_tool_before_answer(recovered):
             assert turn["items"] == expected, phase
         assert [entry["item"] for entry in views["items"]["data"]] == expected, phase
         assert [entry["item"] for entry in views["exact"]["data"]] == [tool], phase
+        timeline = [row["item"] for row in views["timeline"]["data"] if row["type"] == "item"]
+        assert [item["id"] for item in timeline] == [item["id"] for item in expected], phase
+        assert timeline[1] == tool
+        if phase != "start":
+            assert {key: timeline[2][key] for key in final} == final
     original = recovered["before"]["transcript"][-1]
     for phase in ("beforeReply", "after"):
         message = recovered[phase]["transcript"][-1]
