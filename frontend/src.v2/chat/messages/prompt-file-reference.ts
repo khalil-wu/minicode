@@ -38,7 +38,9 @@ function pathReference(value: string): PromptPathReference {
   if (fragment === null && hash !== -1 && /\.html?$/i.test(text.slice(0, hash))) {
     return { path: text.slice(0, hash), urlFragment: text.slice(hash + 1) };
   }
-  const position = /^(.*?):(\d+)(?::(\d+))?(?:[-\u2013](\d+)(?::(\d+))?)?$/.exec(text) ?? fragment;
+  // Markdown serializes an en dash in a file URL as %E2%80%93. Match the
+  // separator here so encoded punctuation stays part of the filename.
+  const position = /^(.*?):(\d+)(?::(\d+))?(?:(?:[-\u2013]|%E2%80%93)(\d+)(?::(\d+))?)?$/i.exec(text) ?? fragment;
   return position === null ? { path: text } : { path: position[1], line: Number.parseInt(position[2], 10),
     column: position[3] ? Number.parseInt(position[3], 10) : undefined,
     endLine: position[4] ? Number.parseInt(position[4], 10) : undefined,

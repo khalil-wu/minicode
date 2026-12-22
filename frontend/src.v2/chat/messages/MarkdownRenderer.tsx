@@ -38,7 +38,7 @@ import remarkDirective from "remark-directive";
 import "katex/dist/katex.min.css";
 import "../cells/cells.css";
 import { fileIcon } from "../../lib/file-icons";
-import { mediaTypeForPath } from "../../lib/media-types";
+import { isTextMediaType, mediaTypeForPath } from "../../lib/media-types";
 import { userAttachmentFileIcon } from "../components/user-attachment-icons";
 import { createSourceIconFactory } from "../../lib/source-icon";
 import { useAppStore } from "../../stores";
@@ -515,7 +515,13 @@ const editorLinkUrl = (path: string, line: string, column?: string): string => {
   return `minicode-file-ref:${params.toString()}`;
 };
 
-const editorTargetPattern = new RegExp(String.raw`^(.+\.(?:${CODE_FILE_EXTENSIONS}))(?::(\d+)(?::(\d+)|[-–—]\d+)?|#L(\d+)(?:[-–—]L?\d+)?)?$`, "i");
+const codeFilePattern = new RegExp(String.raw`^.+\.(?:${CODE_FILE_EXTENSIONS})$`, "i");
+const editorTargetPattern = /^(.+\.[a-z\d]+)(?::(\d+)(?::(\d+)|[-–—]\d+)?|#L(\d+)(?:[-–—]L?\d+)?)?$/i;
+
+// A position needs the text editor. Keep unpositioned generic links on their
+// existing file-preview route and never turn a binary fragment into a selection.
+const isEditorTarget = (path: string, line?: number): boolean =>
+  codeFilePattern.test(path) || (line !== undefined && line > 0 && isTextMediaType("", path));
 
 const normalizeSlashes = (value: string): string => value.replace(/\\/g, "/").replace(/\/+/g, "/");
 
@@ -542,9 +548,11 @@ const stripFileRefDecorations = (value: string, preserveLineTarget = false): str
 const parseEditorPathTarget = (value: string): { path: string; line?: number; column?: number } | null => {
   const match = editorTargetPattern.exec(value.trim());
   if (!match) return null;
+  const line = parsePositiveInt(match[2] ?? match[4]);
+  if (!isEditorTarget(match[1], line)) return null;
   return {
     path: match[1],
-    line: parsePositiveInt(match[2] ?? match[4]),
+    line,
     column: parsePositiveInt(match[3]),
   };
 };
@@ -2402,7 +2410,7 @@ const workspaceFileTargetFromHref = (href: string, workspaceRoot?: string, docum
   // Resolve only the decoded path through the existing workspace owner; keep
   // the native fragment and full range separate from that filesystem path.
   const path = workspacePathFromHref(reference.path, { workspaceRoot, documentDirectory, decodedPath: true });
-  return path && isCodeFilePath(path) ? { ...reference, path } : null;
+  return path && isEditorTarget(path, reference.line) ? { ...reference, path } : null;
 };
 
 const workspaceGenericFileTargetFromHref = (href: string, workspaceRoot?: string, documentDirectory?: string): FileTarget | null => {
@@ -2429,11 +2437,13 @@ const editorTargetFromHref = (href: string, workspaceRoot?: string, documentDire
     const path = params.get("path")?.trim();
     if (!path) return null;
     const candidate = workspacePathFromHref(path, { allowLineTarget: true, workspaceRoot, documentDirectory, decodedPath: true });
-    const target = candidate ? parseEditorPathTarget(candidate) : null;
-    if (!target) return null;
+    const line = parsePositiveInt(params.get("line"));
+    if (!candidate) return null;
+    const targetPath = parseEditorPathTarget(candidate)?.path ?? candidate;
+    if (!isEditorTarget(targetPath, line)) return null;
     return {
-      path: target.path,
-      line: parsePositiveInt(params.get("line")),
+      path: targetPath,
+      line,
       column: parsePositiveInt(params.get("column")),
     };
   }
