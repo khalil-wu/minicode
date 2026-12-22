@@ -5,7 +5,7 @@ import asyncio
 import inspect
 from copy import deepcopy
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -217,12 +217,14 @@ async def test_typed_steer_keeps_original_items_through_existing_queue_and_trans
         await run_thread_turn(session=rpc, service=service, thread_id=tid, turn_id=turn,
             params={"input": [{"type": "text", "text": "Initial plain input"}]}, active_turn=active)
         record = repository.get_conversation(tid)
-        steered = [row for row in record.transcript if row["id"] == "owned-typed-steer"]
+        steered = [row for row in record.transcript if row.get("client_user_message_id") == "owned-typed-steer"]
         assert len(steered) == 1
+        assert UUID(steered[0]["id"]).version == 7
         assert steered[0]["content"] == items
         assert steered[0]["display_content"] == _parse_turn_input(items)[0]
         read = await service.handle_thread_read({"threadId": tid, "includeTurns": True}, rpc)
-        assert next(item for item in _users(read) if item["id"] == "owned-typed-steer")["content"] == items
+        item = next(item for item in _users(read) if item["clientId"] == "owned-typed-steer")
+        assert item["id"] == steered[0]["id"] and item["content"] == items
     finally:
         service._active_turns.clear()
         await service.shutdown()
@@ -279,7 +281,7 @@ async def test_typed_steer_after_sdk_query_survives_outer_consumer_or_interrupti
             return commands
 
         def observe_append(conversation_id, message):
-            if message.get("id") == message_id:
+            if message.get("client_user_message_id") == message_id:
                 appended.append(deepcopy(message))
             return real_append(conversation_id, message)
 
@@ -316,15 +318,15 @@ async def test_typed_steer_after_sdk_query_survives_outer_consumer_or_interrupti
         await run_thread_turn(session=rpc, service=service, thread_id=tid, turn_id=turn,
             params={"input": [{"type": "text", "text": "Initial plain input"}]}, active_turn=active)
 
-        rows = [row for row in repository.get_conversation(tid).transcript if row["id"] == message_id]
+        rows = [row for row in repository.get_conversation(tid).transcript if row.get("client_user_message_id") == message_id]
         cold = ConversationRepository(base_dir=store).get_conversation(tid)
         read = await service.handle_thread_read({"threadId": tid, "includeTurns": True}, rpc)
         terminal = [params["turn"] for method, params in rpc.events if method == "turn/completed"]
         record_property("branchEvidence", json.dumps({"queries": queries,
             "providerRequests": len(adapter.requests), "consumed": consumed, "drained": drained,
             "appended": appended, "persistedRows": rows,
-            "coldRows": [row for row in cold.transcript if row["id"] == message_id],
-            "readItems": [item for item in _users(read) if item["id"] == message_id],
+            "coldRows": [row for row in cold.transcript if row.get("client_user_message_id") == message_id],
+            "readItems": [item for item in _users(read) if item["clientId"] == message_id],
             "terminalStatuses": [turn["status"] for turn in terminal], "setupErrors": setup_errors}, ensure_ascii=False))
         assert items == original
         assert len(rows) == 1
@@ -334,8 +336,13 @@ async def test_typed_steer_after_sdk_query_survives_outer_consumer_or_interrupti
         # prove that branch at the real append call and retained text on disk.
         assert len(appended) == 1
         assert appended[0].get("pending_input_preserved", False) is interrupt_after_query
-        assert next(row for row in cold.transcript if row["id"] == message_id) == rows[0]
-        assert next(item for item in _users(read) if item["id"] == message_id)["content"] == original
+        assert next(row for row in cold.transcript if row["id"] == rows[0]["id"]) == rows[0]
+        item = next(item for item in _users(read) if item["clientId"] == message_id)
+        assert item["id"] == rows[0]["id"] and item["content"] == original
+        if interrupt_after_query:
+            assert item["id"] == message_id  # unconsumed input retains its durable queue identity
+        else:
+            assert UUID(item["id"]).version == 7
 
         if interrupt_after_query:
             assert queries == ["Initial plain input"]

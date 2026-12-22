@@ -253,7 +253,9 @@ async def test_real_responses_tool_chronology_survives_partial_and_cold_history(
     # the completed provider call can start a v2 dynamicToolCall.
     calls = [event["data"] for event in sdk_events if event["type"] == "tool_call"]
     assert [call["status"] for call in calls] == ["pending", "pending", "running"]
-    assert [item["id"] for item in starts] == expected + ["reply"]
+    [user] = [item for item in receipt["finalRaw"] if item.get("role") == "user"]
+    assert starts[0]["type"] == "userMessage" and starts[0]["clientId"] is None
+    assert [item["id"] for item in starts] == [user["id"], *expected, "reply"]
     [started] = [item for item in starts if item["id"] == "call-read"]
     [completed] = [event["params"]["item"] for event in events if event["method"] == "item/completed"
                    and event["params"]["item"]["id"] == "call-read"]
