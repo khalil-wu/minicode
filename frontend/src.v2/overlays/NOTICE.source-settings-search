@@ -247,3 +247,15 @@ are static. Reproducing that paint order prevents the final row's native
 keyboard outline from overlapping the divider or the trigger border.
 See stacking-original.json and the paired Electron focus captures in the
 same audit. SelectMenu positions the popup through the existing portal.
+
+Settings workspace layout in 26.1209.32027, inspected 2026-12-23.
+448563.33b4b6548c.js d1ji.uH also gates d1ji.MF's legacy vs rail layout
+consumed by xefq.L (925098.0c15dd9d53.js). For the full settings page,
+610328.151e4d736b.js E0CP reads uH and passes slateLayout via aW in 925098
+to jxU8.Y in 11564.2aba765e87.js. jxU8.P selects the DiyT.gX heading,
+panel padding inside max-w-3xl and a thin stable scroll area for the rail.
+MiniCode's App.tsx already supplies withGlobalRail to SettingsCenter.
+The classic layout retains its outside padding and toolbar space. The
+separate personalization instructions editor owns its full-width toolbar.
+The installed ZjnI page and the shared heading/body probes are recorded
+separately under output/parity-1223/panels in the integration worktree.

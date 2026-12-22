@@ -890,6 +890,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
     <main
       ref={pageRef}
       className="settings-workspace settings-center"
+      data-settings-layout={withGlobalRail ? "slate" : "classic"}
       style={{ "--settings-sidebar-width": withGlobalRail ? `calc(${sidebarTotalWidth}px - var(--desktop-rail-width))` : `${sidebarTotalWidth}px` } as import("react").CSSProperties}
       hidden={!settingsOpen}
       aria-label={tr("设置")}

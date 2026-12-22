@@ -1,11 +1,3 @@
-.settings-center-main[data-settings-panel="storage"] {
-  scrollbar-width: thin;
-}
-
-.settings-workspace:not(.models-accounts-workspace) > .settings-center-main[data-settings-panel="storage"] > .settings-page-header {
-  margin-bottom: 0;
-}
-
 .settings-storage-page {
   display: flex;
   flex-direction: column;
