@@ -1,0 +1,25 @@
+App-server filesystem watch registration and notifications
+
+OpenAI Codex, Copyright 2025 OpenAI. Apache License 2.0.
+Reference revision 37103d7f01e82162472c6fba7b4088d5a1303321.
+The original license remains at backend/agent/guardian/resources/LICENSE.
+
+Original sources in codex-rs
+- app-server-protocol/src/protocol/common.rs and protocol/v2/fs.rs define
+  fs/watch, fs/unwatch, their params, responses and fs/changed.
+- app-server/src/fs_watch.rs implements FsWatchManager, connection ownership,
+  duplicate ID rejection, sorted paths, a 200 ms batch window and termination.
+- file-watcher/src/lib.rs implements DebouncedWatchReceiver, actual_watch_path,
+  shared registrations and changed_path_for_matched_path.
+- app-server/tests/suite/v2/fs.rs covers watcher lifecycle over the wire.
+
+The Python port in fs_watch.py is bound through AppServerService. It reuses
+WorkspaceFileWatcher and watchdog. Existing files are observed through their
+parent to survive atomic replacements, with exact path filtering. Missing
+paths follow the nearest existing directory, one non-recursive watch at a time.
+On macOS the watchdog 6 FSEvents adapter in backend/workspace/file_watcher.py
+retains direct child directory events for non-recursive watches.
+
+The separately installed Codex 0.177.3 app-server was used to compare stdio
+responses and real macOS file events. Its binary and the source revision above
+are distinct references.

@@ -32,6 +32,30 @@ if os.name == "nt":
 logger = logging.getLogger(__name__)
 
 
+# watchdog 6's non-recursive FSEvents filter only admits the watched
+# directory itself for directory creation/deletion. Preserve direct children
+# so a missing fs/watch target can follow a newly created parent directory.
+if Observer.__module__ == "watchdog.observers.fsevents":
+    from watchdog.observers.api import BaseObserver
+    from watchdog.observers.fsevents import FSEventsEmitter, FSEventsObserver
+
+    class _ShallowEmitter(FSEventsEmitter):
+        def _is_recursive_event(self, event: FileSystemEvent) -> bool:
+            if (
+                event.is_directory
+                and event.event_type in ("created", "deleted", "moved")
+                and os.path.dirname(event.src_path) == self._absolute_watch_path
+            ):
+                return False
+            return super()._is_recursive_event(event)
+
+    class _ShallowObserver(FSEventsObserver):
+        def __init__(self) -> None:
+            BaseObserver.__init__(self, _ShallowEmitter)
+else:
+    _ShallowObserver = Observer
+
+
 class WorkspaceFileWatcher:
     """
     工作区文件监控器。
@@ -302,7 +326,7 @@ class WorkspaceFileWatcher:
             return
 
         self._handler = self._create_handler()
-        self.observer = Observer()
+        self.observer = Observer() if self.recursive else _ShallowObserver()
         self.observer.schedule(
             self._handler,
             str(self.workspace_root),
