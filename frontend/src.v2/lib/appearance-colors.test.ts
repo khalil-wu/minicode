@@ -46,6 +46,20 @@ describe("Codex chrome color contracts", () => {
     expect(Object.keys(tokens).some(key => /font|--fs-|--fw-|line-height|syntax/.test(key))).toBe(false);
   });
 
+  it.each([
+    ["dark", "#d0d0d0", 20, "rgba(208, 208, 208, 0.385)", "rgba(208, 208, 208, 0.052)"],
+    ["dark", "#d0d0d0", 60, "rgba(208, 208, 208, 0.498)", "rgba(208, 208, 208, 0.078)"],
+    ["dark", "#d0d0d0", 80, "rgba(208, 208, 208, 0.611)", "rgba(208, 208, 208, 0.104)"],
+    ["light", "#202122", 20, "rgba(32, 33, 34, 0.441)", "rgba(32, 33, 34, 0.037)"],
+    ["light", "#202122", 45, "rgba(32, 33, 34, 0.495)", "rgba(32, 33, 34, 0.053)"],
+    ["light", "#202122", 80, "rgba(32, 33, 34, 0.647)", "rgba(32, 33, 34, 0.099)"],
+  ] as const)("matches MR1J row colors for %s ink %s at contrast %i", (variant, ink, contrast, foreground, hover) => {
+    const tokens = appearanceColorTokens({ ...defaultAppearanceColors[variant], ink }, variant,
+      { codeThemeId: "codex", ...defaultThemePreferences(variant), contrast });
+    expect(tokens["--codex-text-foreground-tertiary"]).toBe(foreground);
+    expect(tokens["--codex-background-secondary-ghost-hover"]).toBe(hover);
+  });
+
   it("keeps native white raw ink separate from the default dark foreground and its alpha roles", () => {
     const tokens = appearanceColorTokens(defaultAppearanceColors.dark, "dark", darkDefaults);
     expect(tokens["--codex-base-accent"]).toBe("#339cff");
