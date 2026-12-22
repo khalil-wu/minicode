@@ -3,6 +3,7 @@ import { Folder } from "../lib/codex-source-icons";
 import React, { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { Tip } from "../components/Tooltip";
 
 // ── Small shared components ────────────────────────────────────────────
 
@@ -15,6 +16,7 @@ export const SectionTitle = ({ label }: { label: string }) => (
 export const IconAction = ({
   children,
   label,
+  tooltipLabel,
   onClick,
   buttonRef,
   expanded,
@@ -24,6 +26,7 @@ export const IconAction = ({
 }: {
   children: React.ReactNode;
   label: string;
+  tooltipLabel?: string;
   onClick: React.MouseEventHandler<HTMLButtonElement>;
   buttonRef?: React.Ref<HTMLButtonElement>;
   expanded?: boolean;
@@ -31,25 +34,25 @@ export const IconAction = ({
   disabled?: boolean;
   hasPopup?: boolean;
 }) => (
-  <button
-    ref={buttonRef}
-    type="button"
-    onClick={onClick}
-    onPointerDown={event => event.stopPropagation()}
-    onKeyDown={event => {
-      if (event.key === "Enter" || event.key === " ") event.stopPropagation();
-    }}
-    title={label}
-    aria-label={label}
-    aria-haspopup={hasPopup ? "menu" : undefined}
-    aria-expanded={expanded}
-    aria-controls={controls}
-    disabled={disabled}
-    className="mc-sidebar-row-action"
-    data-disabled={disabled ? "" : undefined}
-  >
-    <span className="mc-sidebar-row-action-inner">{children}</span>
-  </button>
+  <Tip content={tooltipLabel ?? label} side="top">
+    <button
+      ref={buttonRef}
+      type="button"
+      onClick={onClick}
+      onKeyDown={event => {
+        if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+      }}
+      aria-label={label}
+      aria-haspopup={hasPopup ? "menu" : undefined}
+      aria-expanded={expanded}
+      aria-controls={controls}
+      disabled={disabled}
+      className="mc-sidebar-row-action"
+      data-disabled={disabled ? "" : undefined}
+    >
+      <span className="mc-sidebar-row-action-inner">{children}</span>
+    </button>
+  </Tip>
 );
 
 export const MenuItem = ({

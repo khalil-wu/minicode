@@ -188,6 +188,41 @@ describe("SessionRow hydration status", () => {
     expect(callbacks.onSwitch).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["置顶聊天", "置顶聊天"], ["取消置顶聊天", "取消置顶"], ["从分区中移除", "从分区中移除"], ["归档", "Archive chat"],
+  ])("shows the %s action hint without opening the thread preview over it", (label, hint) => {
+    vi.useFakeTimers();
+    try {
+      const { container } = render(<SessionRow {...callbacks}
+        conversation={{ id: "thread", title: "Team chat", pinned: label === "取消置顶聊天", updatedAt: "today" }}
+        sessionStatus="idle" active={false} menuOpen={false} renaming={false} renameValue="" waitingLabel={null}
+        onRemoveFromSection={label === "从分区中移除" ? vi.fn() : undefined} />);
+      const row = container.querySelector<HTMLElement>("[data-session-row]")!;
+      const button = screen.getByRole("button", { name: label });
+      fireEvent.pointerEnter(row);
+      fireEvent.pointerEnter(button);
+      act(() => { vi.advanceTimersByTime(149); });
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      act(() => { vi.advanceTimersByTime(550); });
+      const tooltip = screen.getByRole("tooltip");
+      expect(tooltip.textContent).toBe(hint);
+      expect(button.getAttribute("aria-describedby")).toBe(tooltip.id);
+      expect(button.hasAttribute("title")).toBe(false);
+      expect(screen.queryByTestId("session-row-hover-card")).toBeNull();
+      fireEvent.keyDown(button, { key: "Escape" });
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      fireEvent.pointerLeave(button);
+      act(() => button.focus());
+      expect(screen.getByRole("tooltip").textContent).toBe(hint);
+      fireEvent.pointerDown(button);
+      fireEvent.click(button);
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      expect(callbacks.onSwitch).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps branch creation scoped to a context invocation", () => {
     render(<SessionRow {...callbacks} conversation={{ id: "thread", title: "Team chat", updatedAt: "today" }}
       sessionStatus="idle" active={false} menuOpen renaming={false} renameValue="" waitingLabel={null} onFork={vi.fn()} />);

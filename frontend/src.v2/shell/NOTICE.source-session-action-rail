@@ -167,3 +167,26 @@ its own conversation scheme and resolves known names from the host catalog.
 The original factories and surrounding archive declarations are unchanged.
 Local probes of the source exports and browser runs are under
 output/ui-1223/ordinary/paste-source.json and output/ui-1223/live-paste-*.
+
+Session action hints, Codex Desktop 26.1209.32027
+
+/webview/assets/async/30084.4465d3da80.js, qK2L.eo
+/webview/assets/async/510451.b4b4995802.js, oprL.T
+/webview/assets/async/514917.aa0116348a.js, AOk8.tw
+/webview/assets/async/925098.0c15dd9d53.js, xefq function pb
+/webview/assets/async/359530.4f7567f116.js, gBBY.q
+/webview/assets/async/448563.33b4b6548c.js, JyQW.m
+/webview/assets/async/dce23e3d70a0.css, Tooltip-sLfqIo
+
+gBBY.q wraps an icon button with a top tooltip. The action can supply
+tooltipLabel separately from ariaLabel. The unpin action uses the short
+label and the archived row includes the conversation title. AOk8.tw
+selects chatgptConversations.sidebar.archive for the installed archive
+action. The installed Chinese catalog falls back to Archive chat while
+the catalog bundled with MiniCode includes a translation for that key.
+
+MiniCode reuses Tip and stops button events at the action rail after the
+hint processes the click. Moving from the title onto that rail cancels
+the separate in-page session preview. Source component measurements and
+production interactions are in output/ui-1223/ordinary/ and archive-title/
+in the UI worktree. No separate license notice appeared in the factories.
