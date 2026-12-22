@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.hoisted(() => { Object.defineProperty(window, "matchMedia", { configurable: true, value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) }); });
 vi.mock("../protocol/ws-outbox", () => ({ sendClientCommand: vi.fn() }));
 import { useAppStore } from "./index";
+import { draftWindowOwnerId } from "./draft-window-owner";
 import { createWorkspaceSlice } from "./workspace-slice";
 import { ensureCodePanelSlots } from "./shared-helpers";
 import { emptyConversationWorkbenchState } from "./ui-slice";
@@ -47,6 +48,30 @@ describe("independent file tabs and persistent references", () => {
     useAppStore.setState({ workspaceFileTabs: restored.workspaceFileTabs });
     useAppStore.getState().activateWorkspaceFileTab(id);
     expect(useAppStore.getState().workspaceFileTabs[0]).toMatchObject({ owner: home, open: true, pinned: true, pane: "left" });
+  });
+
+  it("restores intact references around malformed entries without rewriting local storage or touching drafts", () => {
+    const state = useAppStore.getState();
+    const id = state.openWorkspaceFileTab(home, "notes/owner.md");
+    state.pinWorkspaceFileTab(id, true);
+    state.closeWorkspaceFileTab(id);
+    const second = state.openWorkspaceFileTab(home, "notes/current.md", undefined, 2, { column: 3, endLine: 4, endColumn: 5 });
+    const clean = useAppStore.getState().workspaceFileTabs;
+    const key = "minicode.workspaceFiles." + draftWindowOwnerId();
+    const broken = JSON.stringify([null, { ...clean[0], id: "broken", owner: undefined }, clean[0], false,
+      { ...clean[1], owner: { ...home, browserRoot: 4 } }, { ...clean[0], path: null }, { ...clean[0], pane: "missing" },
+      { ...clean[0], id: "" }, { ...clean[0], title: 5 }, { ...clean[0], open: "yes" }, { ...clean[1], pinned: {} },
+      { ...clean[1], owner: { ...home, conversationId: 15 } }, { ...clean[1], owner: { ...home, environmentId: 2 } }, clean[1]]);
+    localStorage.setItem(key, broken);
+    const restored = createWorkspaceSlice(useAppStore.setState, useAppStore.getState, useAppStore);
+    expect(restored.workspaceFileTabs).toEqual(clean);
+    expect(localStorage.getItem(key)).toBe(broken);
+    useAppStore.setState({ workspaceFileTabs: restored.workspaceFileTabs });
+    state.activateWorkspaceFileTab(id);
+    expect(useAppStore.getState().workspaceFileTabs).toEqual([{ ...clean[0], open: true }, clean[1]]);
+    expect(useAppStore.getState().workspaceFileTabs[1]).toMatchObject({ id: second, line: 2, endLine: 4 });
+    expect(useAppStore.getState().editorTabs).toBe(state.editorTabs);
+    expect(useAppStore.getState().draft).toBe("home draft");
   });
 
   it("uses the existing switch request when a pinned reference belongs to another conversation", () => {

@@ -408,6 +408,22 @@ const resolveLocalOpenPath = (path: string, workingDirectory: string): string =>
   return `${root.replace(/[\\/]+$/, "")}${separator}${normalized.replace(/^[\\/]+/, "")}`;
 };
 
+// Like EditorGroupModel.deserialize in vendor/vscode/src/vs/workbench/common/editor/editorGroupModel.ts,
+// restore each usable tab independently. Leave the saved data untouched during startup.
+function isStoredWorkspaceFileTab(item: unknown): item is WorkspaceFileTab {
+  if (!item || typeof item !== "object") return false;
+  const tab = item as Partial<WorkspaceFileTab>;
+  const owner = tab.owner;
+  return typeof tab.id === "string" && tab.id.length > 0
+    && typeof tab.path === "string" && typeof tab.title === "string"
+    && typeof tab.open === "boolean" && typeof tab.pinned === "boolean"
+    && (tab.pane === "left" || tab.pane === "right")
+    && typeof owner?.scopeId === "string"
+    && (owner.conversationId === null || typeof owner.conversationId === "string")
+    && typeof owner.executionCwd === "string" && typeof owner.browserRoot === "string"
+    && (owner.environmentId === undefined || typeof owner.environmentId === "string");
+}
+
 export const createWorkspaceSlice: StateCreator<AppStore, [], [], WorkspaceSlice> = (set, get) => {
   const layout = loadInitialLayout();
   const filesStorageKey = `minicode.workspaceFiles.${draftWindowOwnerId()}`;
@@ -436,7 +452,7 @@ export const createWorkspaceSlice: StateCreator<AppStore, [], [], WorkspaceSlice
         };
       });
     },
-    workspaceFileTabs: Array.isArray(storedFileTabs) ? storedFileTabs as WorkspaceFileTab[] : [],
+    workspaceFileTabs: Array.isArray(storedFileTabs) ? storedFileTabs.filter(isStoredWorkspaceFileTab) : [],
     fileBrowserRoots: {},
     pendingWorkspaceFileTabId: null,
     reconcileWorkspaceFileTabs: () => set(state => {
