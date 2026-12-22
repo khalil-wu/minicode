@@ -13,8 +13,13 @@ interface ArchivedPreviewState {
   error: string;
 }
 
-let activeFetchController: AbortController | null = null;
-let fetchEpoch = 0;
+interface PreviewOwner {
+  sessionId: string;
+  inventoryId: string | null;
+  controller?: AbortController;
+}
+
+let activePreview: PreviewOwner | null = null;
 
 export const useArchivedPreviewStore = create<ArchivedPreviewState>(() => ({
   conversation: null,
@@ -23,12 +28,25 @@ export const useArchivedPreviewStore = create<ArchivedPreviewState>(() => ({
 }));
 
 export function closeArchivedConversationPreview(): void {
-  fetchEpoch += 1;
-  activeFetchController?.abort();
-  activeFetchController = null;
+  activePreview?.controller?.abort();
+  activePreview = null;
   const current = useArchivedPreviewStore.getState();
   if (!current.conversation && !current.loading && !current.error) return;
   useArchivedPreviewStore.setState({ conversation: null, loading: false, error: "" });
+}
+
+// Session restoration can open a deep link before the first inventory arrives.
+// Once known, a different inventory or a cursor reset invalidates the preview.
+function keepPreviewForOwner(): boolean {
+  if (!activePreview) return true;
+  const inventoryId = useAppStore.getState().conversationInventoryInstanceId;
+  if (activePreview.sessionId !== (getWebSocket()?.sessionId ?? "")
+    || (activePreview.inventoryId !== null && activePreview.inventoryId !== inventoryId)) {
+    closeArchivedConversationPreview();
+    return false;
+  }
+  activePreview.inventoryId = inventoryId;
+  return true;
 }
 
 export async function openArchivedConversationPreview(conversation: ConversationMeta): Promise<void> {
@@ -44,10 +62,10 @@ export async function openArchivedConversationPreview(conversation: Conversation
   }
 
   ensureArchivedPreviewStoreSync();
-  const epoch = ++fetchEpoch;
-  activeFetchController?.abort();
-  const controller = new AbortController();
-  activeFetchController = controller;
+  activePreview?.controller?.abort();
+  const sessionId = getWebSocket()?.sessionId ?? "";
+  const owner: PreviewOwner = { sessionId, inventoryId: store.conversationInventoryInstanceId };
+  activePreview = owner;
 
   const existingCached = store.conversationMessages[id];
   useArchivedPreviewStore.setState({
@@ -56,8 +74,8 @@ export async function openArchivedConversationPreview(conversation: Conversation
     error: "",
   });
 
-  const sessionId = getWebSocket()?.sessionId ?? "";
-  if (!sessionId) {
+  // The renderer still has a session id while the transport reconnects.
+  if (!sessionId || (!store.isConnected && existingCached)) {
     if (existingCached) {
       useArchivedPreviewStore.setState({ conversation, loading: false, error: "" });
       return;
@@ -70,6 +88,8 @@ export async function openArchivedConversationPreview(conversation: Conversation
     return;
   }
 
+  const controller = new AbortController();
+  owner.controller = controller;
   const url = new URL(`${apiBase()}/api/conversations/${encodeURIComponent(id)}/messages`);
   url.searchParams.set("session_id", sessionId);
   url.searchParams.set("limit", "80");
@@ -80,7 +100,7 @@ export async function openArchivedConversationPreview(conversation: Conversation
       throw new ApiError(response.status, errorMessageFromResponseText(await response.text(), response.statusText));
     }
     const payload = await response.json() as Partial<Pick<ConversationRecordPayload, "transcript" | "transcript_page">>;
-    if (controller.signal.aborted || fetchEpoch !== epoch) return;
+    if (activePreview !== owner || !keepPreviewForOwner()) return;
     const transcript = Array.isArray(payload.transcript) ? payload.transcript : [];
     if (!transcript.every((message) => hasValidHistoricalTurnDiffMetadata(message, id))) {
       throw new Error("历史消息的文件差异摘要无效");
@@ -99,26 +119,24 @@ export async function openArchivedConversationPreview(conversation: Conversation
           }
         : undefined,
     });
-    if (fetchEpoch === epoch) {
+    if (activePreview === owner) {
       useArchivedPreviewStore.setState({ conversation, loading: false, error: "" });
     }
   } catch (reason) {
-    if (controller.signal.aborted || fetchEpoch !== epoch) return;
+    if (activePreview !== owner || !keepPreviewForOwner()) return;
     useArchivedPreviewStore.setState({
       conversation,
       loading: false,
       error: reason instanceof Error ? reason.message : String(reason),
     });
   } finally {
-    if (activeFetchController === controller) {
-      activeFetchController = null;
-    }
+    owner.controller = undefined;
   }
 }
 
 export async function retryArchivedConversationPreview(): Promise<void> {
   const current = useArchivedPreviewStore.getState().conversation;
-  if (!current) return;
+  if (!current || !keepPreviewForOwner()) return;
   await openArchivedConversationPreview(current);
 }
 
@@ -130,7 +148,7 @@ function ensureArchivedPreviewStoreSync(): void {
   // Keep archived read-only preview synchronized with main navigation and archive mutations.
   useAppStore.subscribe((state, previous) => {
     const preview = useArchivedPreviewStore.getState().conversation;
-    if (!preview) return;
+    if (!preview || !keepPreviewForOwner()) return;
     if (
       (state.pendingConversationSwitchId && state.pendingConversationSwitchId !== previous.pendingConversationSwitchId)
       || (state.activeConversationDraftId && state.activeConversationDraftId !== previous.activeConversationDraftId)
