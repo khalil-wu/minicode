@@ -3721,7 +3721,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     try {
       const search = screen.getByRole("searchbox", { name: searchLabel });
       fireEvent.change(search, { target: { value: title } });
-      fireEvent.click(screen.getByRole("button", { name: locale === "zh-CN" ? `${title}，${panel}` : `${title}, ${panel}`, exact: true }));
+      fireEvent.click(screen.getByRole("button", { name: locale === "zh-CN" ? `${switchLabel}，${panel}` : `${title}, ${panel}`, exact: true }));
       const toggle = await screen.findByRole("switch", { name: switchLabel, exact: true });
       const row = toggle.closest<HTMLElement>(".settings-row")!;
       await waitFor(() => expect(document.activeElement).toBe(row));

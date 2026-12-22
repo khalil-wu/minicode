@@ -5,14 +5,16 @@ import { desktop, isDesktop, MACOS_SYSTEM_NOTIFICATION_SOUNDS, type Notification
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { decodeNotificationSound, previewNotificationAudio } from "./notificationSoundImport";
 import { pushToast } from "./ToastContainer";
-import { NOTIFICATION_SETTING_IDS, NOTIFICATION_SOUND_SETTING, translateSettingsOptionTitle } from "./settingsSearch";
+import { NOTIFICATION_SETTINGS, translateSettingsOptionDescription, translateSettingsOptionTitle } from "./settingsSearch";
 
 type NotificationPermissionState = "enabled" | "disabled" | "not-determined" | null;
 
 export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
   const language = useI18n();
-  const { t, locale } = language;
-  const soundLabel = translateSettingsOptionTitle(NOTIFICATION_SOUND_SETTING, language);
+  const { t, locale, formatMessage } = language;
+  const { turnMode, permissions, questions, dot, sound } = NOTIFICATION_SETTINGS;
+  const turnLabel = translateSettingsOptionTitle(turnMode, language);
+  const soundLabel = translateSettingsOptionTitle(sound, language);
   const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
   const desktopRuntime = isDesktop();
   const api = desktop();
@@ -29,7 +31,9 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
   const soundSavingRef = useRef(false);
   const previewControllerRef = useRef<AbortController | null>(null);
   const [hostPermissionStatus, setHostPermissionStatus] = useState<NotificationPermissionState>(null);
-  const [permissionLoading, setPermissionLoading] = useState<boolean>(canQueryHostPermission);
+  const [permissionLoading, setPermissionLoading] = useState(canQueryHostPermission);
+  const permissionRequest = useRef(0);
+  const hasPermissionData = useRef(false);
   const [openingSettings, setOpeningSettings] = useState(false);
   const openSettingsActionRef = useRef<HTMLButtonElement>(null);
   const turnCompletionTriggerId = useId();
@@ -42,9 +46,14 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
       setPermissionLoading(false);
       return;
     }
-    setPermissionLoading(true);
+    // htGh.DN gates only the initial load. Window focus and returning from
+    // system settings can overlap, so only the latest refresh may publish.
+    const request = ++permissionRequest.current;
+    if (!hasPermissionData.current) setPermissionLoading(true);
     try {
       const nextStatus = await fn();
+      if (request !== permissionRequest.current) return;
+      hasPermissionData.current = true;
       restorePermissionActionFocus.current = nextStatus !== "disabled" && nextStatus !== "not-determined"
         && document.activeElement === openSettingsActionRef.current;
       setHostPermissionStatus(nextStatus ?? null);
@@ -52,7 +61,7 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
       // The source permission query keeps its last data on a failed refresh.
       // A transient host error must not clear an already denied permission.
     } finally {
-      setPermissionLoading(false);
+      if (request === permissionRequest.current) setPermissionLoading(false);
     }
   }, [canQueryHostPermission]);
 
@@ -66,7 +75,10 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
       void refreshPermissionStatus();
     };
     window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
+    return () => {
+      ++permissionRequest.current;
+      window.removeEventListener("focus", onFocus);
+    };
   }, [canQueryHostPermission, refreshPermissionStatus]);
 
   const effectivePermissionStatus: NotificationPermissionState = (() => {
@@ -196,7 +208,7 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
       <div className="settings-general-groups">
         <section className="settings-group">
           <div className="settings-card">
-            <div className="settings-row settings-row-compact">
+            <div className="settings-row">
               <div className="settings-row-copy">
                 <div className="settings-row-title">{t("桌面通知")}</div>
                 <div className="settings-row-description">{t("桌面通知与提示音仅在桌面应用中可用。")}</div>
@@ -216,14 +228,15 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
 
   return (
     <div className="settings-general-groups">
-      {permissionDeniedOrPending && (
-        <section className="settings-group" role="status">
-          <div className="settings-card">
-            <div className="settings-row settings-row-compact">
+      <section className="settings-group">
+        <h3 className="settings-group-title">{t("桌面通知")}</h3>
+        <div className="settings-card">
+          {permissionDeniedOrPending && (
+            <div className="settings-row" role="status">
               <div className="settings-row-copy">
-                <div className="settings-row-title">{t("系统通知权限未开启")}</div>
+                <div className="settings-row-title">{formatMessage({ id: "notifications.systemSettings.disabled" })}</div>
                 <div className="settings-row-description">
-                  {t("当前系统或应用上下文未授予通知权限，请在系统设置中开启通知以接收完成和审批提醒。")}
+                  {formatMessage({ id: isWindows ? "notifications.windowsSettings.enableDescription" : "notifications.systemSettings.enableDescription" })}
                 </div>
               </div>
               <div className="settings-row-control">
@@ -234,25 +247,20 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
                   disabled={!active || openingSettings}
                   onClick={() => void handleOpenSettings()}
                 >
-                  {t(isWindows ? "打开 Windows 设置" : "打开系统设置")}
+                  {formatMessage({ id: isWindows ? "notifications.windowsSettings.open" : "notifications.systemSettings.open" })}
                 </button>
               </div>
             </div>
-          </div>
-        </section>
-      )}
-      <section className="settings-group">
-        <h3 className="settings-group-title">{t("桌面通知")}</h3>
-        <div className="settings-card">
-          <div id={NOTIFICATION_SETTING_IDS.turnMode} data-settings-search-entry={NOTIFICATION_SETTING_IDS.turnMode}
-            tabIndex={-1} className="settings-row settings-row-compact">
+          )}
+          <div id={turnMode.settingId} data-settings-search-entry={turnMode.settingId}
+            tabIndex={-1} className="settings-row">
             <div className="settings-row-copy">
-              <div className="settings-row-title">{t("轮次完成通知")}</div>
-              <div className="settings-row-description">{t("设置 MiniCode 完成后何时提醒你")}</div>
+              <div className="settings-row-title">{turnLabel}</div>
+              <div className="settings-row-description">{translateSettingsOptionDescription(turnMode, language)}</div>
             </div>
             <div className="settings-row-control">
               <SelectMenu
-                ariaLabel={t("轮次完成通知")}
+                ariaLabel={turnLabel}
                 id={turnCompletionTriggerId}
                 className="settings-select settings-select-regular"
                 align="end"
@@ -271,14 +279,16 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
             </div>
           </div>
           {([
-            ["permissionNotifications", NOTIFICATION_SETTING_IDS.permissions, t("启用权限通知"), t("当对话中需要你批准时显示提醒")],
-            ["questionNotifications", NOTIFICATION_SETTING_IDS.questions, t("启用问题通知"), t("当对话中有人提问时显示提醒")],
-            ["dotNotifications", NOTIFICATION_SETTING_IDS.dot, pick("启用 dot 通知", "Enable dot notifications"),
-              pick("当 dot 向你发送消息或需要你提供意见时显示提醒", "Show alerts when a dot messages you or needs your input")],
-          ] as const).map(([key, settingId, label, description]) => {
+            ["permissionNotifications", permissions],
+            ["questionNotifications", questions],
+            ["dotNotifications", dot],
+          ] as const).map(([key, option]) => {
+            const { settingId } = option;
+            const label = translateSettingsOptionTitle(option, language);
+            const description = translateSettingsOptionDescription(option, language);
             const checked = preferences[key] ?? true;
             return (
-              <div className="settings-row settings-row-compact" key={key} id={settingId}
+              <div className="settings-row" key={key} id={settingId}
                 data-settings-search-entry={settingId} tabIndex={-1}>
                 <div className="settings-row-copy">
                   <div className="settings-row-title">{label}</div>
@@ -304,11 +314,11 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
               </div>
             );
           })}
-          <div className="settings-row settings-row-compact" id={NOTIFICATION_SOUND_SETTING.settingId}
-            data-settings-search-entry={NOTIFICATION_SOUND_SETTING.settingId} tabIndex={-1}>
+          <div className="settings-row" id={sound.settingId}
+            data-settings-search-entry={sound.settingId} tabIndex={-1}>
             <div className="settings-row-copy">
               <div className="settings-row-title">{soundLabel}</div>
-              <div className="settings-row-description">{t("任务完成、请求权限和提问时的提示音")}</div>
+              <div className="settings-row-description">{translateSettingsOptionDescription(sound, language)}</div>
             </div>
             <div className="settings-row-control">
               <SelectMenu

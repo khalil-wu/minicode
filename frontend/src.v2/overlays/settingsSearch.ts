@@ -31,18 +31,37 @@ const options = (tab: Tab, entries: OptionEntry[]): SettingsOption[] =>
 // Source ID from SN7i.b -> pO0d.GC -> AWNZ.ic; never derive this from a title.
 export const AVAILABLE_REASONING_SETTING_ID = "general-available-reasoning-efforts";
 // iV9M.cp and iV9M.dT identify the rows rendered by ZjnI via pO0d.GC.
-export const NOTIFICATION_SETTING_IDS = {
-  turnMode: "notifications-turn-completion-notifications",
-  permissions: "notifications-permission-notifications",
-  questions: "notifications-question-notifications",
-  dot: "notifications-dot-notifications",
-} as const;
-
-export const NOTIFICATION_SOUND_SETTING = {
-  tab: "notifications", settingId: "notifications-notification-sound",
-  titleId: "notifications.sound.label", title: "通知提示音", enTitle: "Notification sound",
-  description: "任务完成、请求权限和提问时的提示音", keywords: "notifications sound audio custom wav chime 通知 提示音 声音",
-} as const satisfies SettingsOption;
+export const NOTIFICATION_SETTINGS = {
+  turnMode: {
+    tab: "notifications", settingId: "notifications-turn-completion-notifications",
+    titleId: "notifications.turnMode.label", title: "轮次完成通知", enTitle: "Turn completion notifications",
+    description: "设置 MiniCode 完成后何时提醒你", keywords: "notifications turn completion finish alert 轮次 完成 通知 提醒",
+  },
+  permissions: {
+    tab: "notifications", settingId: "notifications-permission-notifications",
+    titleId: "notifications.permissions.label", title: "启用权限通知", enTitle: "Enable permission notifications",
+    descriptionId: "notifications.permissions.threadDescription", description: "当对话串需要你批准时显示提醒",
+    enDescription: "Show alerts when a thread needs your approval", keywords: "notifications permission approval alert 启用 权限 通知 提醒",
+  },
+  questions: {
+    tab: "notifications", settingId: "notifications-question-notifications",
+    titleId: "notifications.questions.label", title: "启用问题通知", enTitle: "Enable question notifications",
+    descriptionId: "notifications.questions.threadDescription", description: "当对话串中有人提问时显示提醒",
+    enDescription: "Show alerts when a thread asks a question", keywords: "notifications question prompt alert 启用 问题 通知 提醒",
+  },
+  dot: {
+    tab: "notifications", settingId: "notifications-dot-notifications",
+    titleId: "notifications.dot.label", title: "启用 dot 通知", enTitle: "Enable dot notifications",
+    descriptionId: "notifications.dot.messagesAndRequestsDescription", description: "当 dot 向你发送消息或需要你提供意见时显示提醒",
+    enDescription: "Show alerts when a dot messages you or needs your input", keywords: "notifications dot alert message input 启用 dot 通知 提醒",
+  },
+  sound: {
+    tab: "notifications", settingId: "notifications-notification-sound",
+    titleId: "notifications.sound.label", title: "通知提示音", enTitle: "Notification sound",
+    descriptionId: "notifications.sound.description", description: "任务完成、请求权限和提问时的提示音",
+    enDescription: "Sound for task completion, permission requests, and questions", keywords: "notifications sound audio custom wav chime 通知 提示音 声音",
+  },
+} as const satisfies Record<string, SettingsOption>;
 
 // 26.1212.21740, 751531.405da9ab0e.js FMyD.e and EYQD.$. IgyW.eN
 // registers the local-only row separately from the account and AGENTS.md rows.
@@ -131,13 +150,7 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["默认使用独立聊天", "在任何项目外开始新聊天", "popout standalone projectless chat 独立 聊天 弹出窗口"],
     ["彩纸礼炮", "按你的要求，在应用内展示彩纸特效！", "confetti cannon toys 趣味 彩纸 特效"],
   ]),
-  ...options("notifications", [
-    ["轮次完成通知", "设置 MiniCode 完成后何时提醒你", "notifications turn completion finish alert 轮次 完成 通知 提醒", { settingId: NOTIFICATION_SETTING_IDS.turnMode }],
-    ["启用权限通知", "当对话中需要你批准时显示提醒", "notifications permission approval alert 启用 权限 通知 提醒", { settingId: NOTIFICATION_SETTING_IDS.permissions }],
-    ["启用问题通知", "当对话中有人提问时显示提醒", "notifications question prompt alert 启用 问题 通知 提醒", { settingId: NOTIFICATION_SETTING_IDS.questions }],
-    ["启用 Dot 通知", "当 Dot 向你发送消息或需要你提供意见时显示提醒", "notifications dot alert message input 启用 dot 通知 提醒", { settingId: NOTIFICATION_SETTING_IDS.dot, enTitle: "Enable dot notifications", enDescription: "Show alerts when a dot messages you or needs your input" }],
-  ]),
-  NOTIFICATION_SOUND_SETTING,
+  ...Object.values(NOTIFICATION_SETTINGS),
   ...options("appearance", [
     ["编辑器", "配置缩进、保存时格式化、标签及代码模板。", "大纲 符号 缩略图 自动换行 模板 代码补全"],
     ["AI 代码预测", "配置行内预测的模型和输出上限。", "inline 灰字 补全 tokens 模型"],

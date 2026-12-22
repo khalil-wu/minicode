@@ -191,3 +191,14 @@ MiniCode reuses the same IDs in the search catalog and NotificationsTab,
 including when permission or a pending write disables a child control.
 The sound title uses notifications.sound.label. Explicit changes still go
 through useDesktopPreferences.update and minicode:preferences:set.
+
+The same ZjnI places its platform-specific permission offer before the turn
+selector inside Desktop notifications. The five row definitions are shared
+with search, including iV9M's lowercase dot title and thread descriptions.
+The completion description retains the local MiniCode product name.
+367007.0eb4167a74.js htGh.RL/DN/lT queries systemPermissions, refetches on
+window focus without retry and treats disabled and not-determined as blocked.
+ZjnI uses isLoading for the initial gate and refetches after opening settings.
+MiniCode keeps the cached result during refresh and ignores stale responses
+from overlapping focus and settings returns. The existing preload methods
+getNotificationPermissionStatus and openNotificationSettings remain in use.
