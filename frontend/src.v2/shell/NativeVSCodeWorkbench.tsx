@@ -147,6 +147,11 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
   const conversationId = useAppStore(state => state.conversationId);
   const requestSessionId = useAppStore(() => workspaceSessionId());
   const activeDraftId = useAppStore(state => state.activeConversationDraftId);
+  // The menu publishes an empty window's draft owner only after connection.
+  // A restored workbench can already be visible with the same draft/session
+  // IDs. Refresh show() and retire pending claims when that owner changes.
+  const folderDraftId = useAppStore(state => workspaceRoot === "" && state.isConnected && state.conversationId === null
+    ? state.activeConversationDraftId : null);
   const pendingConversationSwitchId = useAppStore(state => state.pendingConversationSwitchId);
   const composerDraftsReady = useAppStore(state => state.composerDraftsReady);
   const editorTabs = useAppStore(state => state.editorTabs);
@@ -228,8 +233,8 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
       const currentOwner = request.requestOwner
         ? !request.draftOwner && request.requestOwner.session_id === owner?.session_id
           && request.requestOwner.conversation_id === owner?.conversation_id && !owner?.environment_id && !owner?.path_uri
-        : request.draftOwner && state.isConnected && requestSessionId !== "" && workspaceRoot === "" && state.conversationId === null && Boolean(activeDraftId)
-          && state.activeConversationDraftId === activeDraftId && request.draftOwner.draft_id === activeDraftId
+        : request.draftOwner && state.isConnected && requestSessionId !== "" && state.conversationId === null && Boolean(folderDraftId)
+          && state.activeConversationDraftId === folderDraftId && request.draftOwner.draft_id === folderDraftId
           && request.draftOwner.session_id === workspaceSessionId();
       return !cancelled && state.appMode === "code" && state.composerDraftsReady && !state.pendingConversationSwitchId
         && workspaceSessionId() === requestSessionId
@@ -280,7 +285,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
       });
     });
     return () => { cancelled = true; unsubscribe(); };
-  }, [workspaceRoot, visible, presentation, serverPid, conversationId, activeDraftId, requestSessionId, pendingConversationSwitchId, composerDraftsReady]);
+  }, [workspaceRoot, visible, presentation, serverPid, conversationId, activeDraftId, folderDraftId, requestSessionId, pendingConversationSwitchId, composerDraftsReady]);
 
   useLayoutEffect(() => {
     const api = desktop()?.vscodeWorkbench;
@@ -509,7 +514,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
       // The main-process owner alone disposes them when its window closes.
       void api?.hide().catch(() => {});
     };
-  }, [workspaceRoot, visible, revision, retry, locale, conversationId, activeDraftId, requestSessionId, pendingConversationSwitchId, composerDraftsReady]);
+  }, [workspaceRoot, visible, revision, retry, locale, conversationId, activeDraftId, folderDraftId, requestSessionId, pendingConversationSwitchId, composerDraftsReady]);
 
   useEffect(() => {
     const api = desktop()?.vscodeWorkbench;
