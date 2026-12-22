@@ -1,5 +1,5 @@
 import { useI18n } from "../i18n";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { Plus } from "../lib/icons";
 import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
@@ -72,36 +72,40 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
     number: "Number shortcuts", tabs: `${primary}1–9 for Tabs`, chats: `${primary}1–9 for Chats`,
     recentChats: `${mac ? "⌘⌥" : "Ctrl+Alt+"}1–6 for Recent chats`,
     numberDescription: `Use ${primary}1–9 to switch ${preferences?.primaryNumberShortcutTarget === "sidebar" ? "chats" : "tabs"} and ${secondary}1–9 to switch ${preferences?.primaryNumberShortcutTarget === "sidebar" ? "tabs" : "chats"}`,
-    external: "Open web link in default browser", externalDescription: "Hold the assigned keys while clicking a web link to open it in your default system browser",
     dictationMode: "Voice dictation activation", dictationModeDescription: "Choose whether the dictation shortcut requires holding or single-tap toggling.",
-    unassigned: "Unassigned", conflicts: "Some number shortcuts are already assigned to other actions",
+    conflicts: "Some number shortcuts are already assigned to other actions",
     saveError: "Could not save shortcut preference",
   } : {
     number: "数字快捷键", tabs: `${primary}1–9 切换标签页`, chats: `${primary}1–9 选择聊天`,
     recentChats: `${mac ? "⌘⌥" : "Ctrl+Alt+"}1–6 切换最近聊天`,
     numberDescription: `使用 ${primary}1–9 切换${preferences?.primaryNumberShortcutTarget === "sidebar" ? "聊天" : "标签页"}，使用 ${secondary}1–9 切换${preferences?.primaryNumberShortcutTarget === "sidebar" ? "标签页" : "聊天"}`,
-    external: "在默认浏览器中打开网页链接", externalDescription: "按住指定按键并点击网页链接，即可在系统默认浏览器中打开。",
     dictationMode: "语音听写触发方式", dictationModeDescription: "选择通过按住快捷键或单击切换的方式控制语音听写。",
-    unassigned: "未分配", conflicts: "部分数字快捷键已分配给其他操作",
+    conflicts: "部分数字快捷键已分配给其他操作",
     saveError: "保存快捷键设置失败，请重试。",
   };
+  const externalDescriptionId = useId();
+  const externalTitle = formatMessage({ id: "settings.keyboardShortcuts.externalBrowserLinkShortcut.title" });
+  const externalDescription = formatMessage({ id: "settings.keyboardShortcuts.externalBrowserLinkShortcut.description" });
+  const platform = mac ? "macOS" : "other";
   const externalLabels: Record<ExternalBrowserLinkShortcut, string> = {
-    unassigned: copy.unassigned, primary: mac ? "⌘+Click" : "Ctrl+Click", alt: mac ? "⌥+Click" : "Alt+Click",
-    primaryShift: mac ? "⇧⌘+Click" : "Ctrl+Shift+Click",
+    unassigned: formatMessage({ id: "settings.keyboardShortcuts.externalBrowserLinkShortcut.unassigned" }),
+    primary: formatMessage({ id: "settings.keyboardShortcuts.externalBrowserLinkShortcut.primary" }, { platform }),
+    alt: formatMessage({ id: "settings.keyboardShortcuts.externalBrowserLinkShortcut.alt" }, { platform }),
+    primaryShift: formatMessage({ id: "settings.keyboardShortcuts.externalBrowserLinkShortcut.primaryShift" }, { platform }),
   };
   const savePreference = async (
     kind: "number" | "external",
     patch: { primaryNumberShortcutTarget?: PrimaryNumberShortcutTarget; externalBrowserLinkShortcut?: ExternalBrowserLinkShortcut },
   ) => {
+    if (kind === "external" && patch.externalBrowserLinkShortcut === preferences?.externalBrowserLinkShortcut) return;
     if (kind === "number") setNumberPrefError(null);
     else setExternalPrefError(null);
     setSavingPreferences(true);
     try {
       await update(patch, { silent: false, rethrow: true });
     } catch {
-      const message = copy.saveError;
-      if (kind === "number") setNumberPrefError(message);
-      else setExternalPrefError(message);
+      if (kind === "number") setNumberPrefError(copy.saveError);
+      else setExternalPrefError(formatMessage({ id: "settings.keyboardShortcuts.externalBrowserLinkShortcut.error" }));
     } finally {
       setSavingPreferences(false);
     }
@@ -246,7 +250,7 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
         .some(label => label.toLowerCase().includes(normalizedQuery))));
   const showDictationModePreference = !byKeystrokes && (!normalizedQuery || `${copy.dictationMode} ${copy.dictationModeDescription}`.toLowerCase().includes(normalizedQuery));
   const showNumberPreference = showPreference(`${copy.number} ${copy.numberDescription} ${copy.tabs} ${copy.chats} ${copy.recentChats}`);
-  const showExternalPreference = showPreference(`${copy.external} ${copy.externalDescription} ${externalLabels[preferences?.externalBrowserLinkShortcut ?? "primary"]}`);
+  const showExternalPreference = showPreference(`${externalTitle} ${externalDescription} ${externalLabels[preferences?.externalBrowserLinkShortcut ?? "primary"]}`);
   const shortcuts = sectionShortcuts
     .filter(shortcut => !normalizedQuery || (byKeystrokes
       ? visibleBindings(shortcut.id).some(binding => matchesLabel(formatShortcutForDisplay(binding), query.trim()))
@@ -510,14 +514,24 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
   };
   const resetAction = <button type="button" className="settings-action-button settings-shortcut-reset" disabled={sendPending}
     onClick={() => void reset()}>{tr("全部恢复默认")}</button>;
-  const externalPreference = showExternalPreference && <div className="settings-shortcut-row settings-shortcut-external-row">
-    <span className="settings-shortcut-copy"><span className="settings-shortcut-action">{copy.external}</span><span className="settings-shortcut-description">{copy.externalDescription}</span>
-      {externalPrefError && <span className="settings-shortcut-row-error" role="alert">{externalPrefError}</span>}</span>
-    <div className="settings-shortcut-bindings settings-shortcut-external-control"><SelectMenu ariaLabel={copy.external} className="settings-select settings-select-regular settings-shortcut-external-select" align="end" menuWidth={240}
-      disabled={!active || !preferences || savingPreferences} value={preferences?.externalBrowserLinkShortcut ?? "primary"}
-      onValueChange={value => void savePreference("external", { externalBrowserLinkShortcut: value as ExternalBrowserLinkShortcut })}>
-      {(["unassigned", "primary", "alt", "primaryShift"] as const).map(value => <option key={value} value={value}>{externalLabels[value]}</option>)}
-    </SelectMenu></div>
+  const externalPreference = showExternalPreference && <div className="settings-row settings-shortcut-row settings-shortcut-external-row"
+    data-settings-search-entry="keyboard-shortcut-external-browser-link">
+    <div className="settings-row-copy">
+      <div className="settings-row-title">{externalTitle}</div>
+      <div id={externalDescriptionId} className="settings-row-description">{externalDescription}
+        {externalPrefError && <span className="settings-shortcut-row-error" role="alert">{externalPrefError}</span>}
+      </div>
+    </div>
+    <div className="settings-shortcut-bindings settings-shortcut-external-control">
+      <SelectMenu ariaLabel={externalTitle} ariaDescribedBy={externalDescriptionId} itemRole="menuitemradio"
+        className="settings-select settings-select-regular settings-shortcut-external-select" align="end"
+        sideOffset={5} popoverClassName="settings-shortcut-external-menu"
+        disabled={!active || !preferences || savingPreferences || pendingKeys?.has("externalBrowserLinkShortcut")}
+        value={preferences?.externalBrowserLinkShortcut ?? "primary"}
+        onValueChange={value => void savePreference("external", { externalBrowserLinkShortcut: value as ExternalBrowserLinkShortcut })}>
+        {(["unassigned", "primary", "alt", "primaryShift"] as const).map(value => <option key={value} value={value}>{externalLabels[value]}</option>)}
+      </SelectMenu>
+    </div>
   </div>;
 
   const sections = SHORTCUT_SECTIONS.filter(({ key }) => availableGroups.has(key))

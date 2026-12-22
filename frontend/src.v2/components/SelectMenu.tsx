@@ -21,7 +21,7 @@ type SelectOption = {
 type SelectMenuProps = ({
   multiple?: false;
   /** Plain menu commands can display the current value with a checkmark. */
-  itemRole?: "option" | "menuitem";
+  itemRole?: "option" | "menuitem" | "menuitemradio";
   value: string;
   onValueChange: (value: string) => void;
 } | {
@@ -160,7 +160,9 @@ export const SelectMenu = (props: SelectMenuProps) => {
   const settingsSelect = className.split(/\s+/).includes("settings-select");
   const selected = typeof value === "string" ? options.find((option) => option.value === value) : undefined;
   const selectedText = selectedLabel ?? selected?.label;
-  const commandMenu = !props.multiple && !search && props.itemRole === "menuitem";
+  const itemRole = props.multiple ? "menuitemcheckbox" : search ? "option" : props.itemRole ?? "option";
+  const radioMenu = itemRole === "menuitemradio";
+  const commandMenu = radioMenu || itemRole === "menuitem";
   const popupRole = search ? "dialog" : multiple || commandMenu ? "menu" : "listbox";
   const optionSelector = multiple || commandMenu ? '[role^="menuitem"]' : '[role="option"]';
   const actionOption = search && options.find(option => option.value === search.actionValue);
@@ -258,13 +260,13 @@ export const SelectMenu = (props: SelectMenuProps) => {
     queueMicrotask(() => {
       if (!active) return;
       if (search) { searchRef.current!.focus({ preventScroll: true }); return; }
-      const selectedOption = menuRef.current?.querySelector<HTMLButtonElement>(`${optionSelector}[${multiple ? "aria-checked" : "aria-selected"}="true"]:not(:disabled)`);
+      const selectedOption = menuRef.current?.querySelector<HTMLButtonElement>(`${optionSelector}[${multiple || radioMenu ? "aria-checked" : "aria-selected"}="true"]:not(:disabled)`);
       const first = menuRef.current?.querySelector<HTMLButtonElement>(`${optionSelector}:not(:disabled)`);
       if (settingsSelect) (openedByKeyboard.current ? first ?? menuRef.current : menuRef.current)?.focus({ preventScroll: true });
       else (selectedOption ?? first)?.focus();
     });
     return () => { active = false; };
-  }, [open, settingsSelect, search, multiple, optionSelector]);
+  }, [open, settingsSelect, search, multiple, radioMenu, optionSelector]);
   useEffect(() => {
     if (!open) return;
     let active = true;
@@ -273,12 +275,12 @@ export const SelectMenu = (props: SelectMenuProps) => {
       const current = document.activeElement;
       if (current && current !== document.body && current !== document.documentElement) return;
       if (search) { searchRef.current?.focus({ preventScroll: true }); return; }
-      const selectedOption = menuRef.current.querySelector<HTMLButtonElement>(`${optionSelector}[${multiple ? "aria-checked" : "aria-selected"}="true"]:not(:disabled)`);
+      const selectedOption = menuRef.current.querySelector<HTMLButtonElement>(`${optionSelector}[${multiple || radioMenu ? "aria-checked" : "aria-selected"}="true"]:not(:disabled)`);
       const first = menuRef.current.querySelector<HTMLButtonElement>(`${optionSelector}:not(:disabled)`);
       (selectedOption ?? first ?? menuRef.current).focus({ preventScroll: true });
     });
     return () => { active = false; };
-  }, [open, options, search, multiple, optionSelector]);
+  }, [open, options, search, multiple, radioMenu, optionSelector]);
 
   const openMenu = (keyboard = false) => {
     if (effectiveDisabled || !visible) return;
@@ -383,10 +385,10 @@ export const SelectMenu = (props: SelectMenuProps) => {
       <button
         id={search ? optionId(option) : undefined}
         type="button"
-        role={multiple && !actionItem ? "menuitemcheckbox" : multiple || commandMenu ? "menuitem" : "option"}
+        role={actionItem && itemRole !== "option" ? "menuitem" : itemRole}
         tabIndex={action ? 0 : -1}
         aria-selected={multiple || commandMenu ? undefined : search ? highlighted : active}
-        aria-checked={multiple && !actionItem ? active : undefined}
+        aria-checked={(multiple || radioMenu) && !actionItem ? active : undefined}
         data-search-active={search && highlighted ? "true" : undefined}
         data-value={option.value}
         title={option.title ?? (commandMenu ? undefined : option.label)}
@@ -397,7 +399,7 @@ export const SelectMenu = (props: SelectMenuProps) => {
         onClick={() => selectValue(option.value)}
         onKeyDown={event => handleOptionKeyDown(event, option)}
       >
-        <span className="mc-select-check" data-visible={active ? "true" : "false"}>{settingsSelect ? <MenuControlSourceIcon icon={commandMenu ? "menuCheck" : "check"} /> : <Check size={14} />}</span>
+        <span className="mc-select-check" data-visible={active ? "true" : "false"}>{settingsSelect ? <MenuControlSourceIcon icon={radioMenu ? "radioCheck" : commandMenu ? "menuCheck" : "check"} size={radioMenu ? 18 : 16} /> : <Check size={14} />}</span>
         <span className="mc-select-option-content">
           {renderOptionIcon && <span className="mc-select-option-icon" aria-hidden="true">{renderOptionIcon(option.value)}</span>}
           {optionDescriptions?.[option.value] ? <span className="mc-select-option-copy">
@@ -464,7 +466,7 @@ export const SelectMenu = (props: SelectMenuProps) => {
           <span className="mc-select-trigger-label">{selectedText || t("请选择")}</span>
           {selectedDescription && <span className="mc-select-trigger-description">{selectedDescription}</span>}
         </span>
-        {settingsSelect ? <MenuControlSourceIcon icon="chevronDown" size={14} /> : <ChevronDown size={15} aria-hidden="true" />}
+        {settingsSelect ? <MenuControlSourceIcon icon={radioMenu ? "toolbarChevron" : "chevronDown"} size={radioMenu ? 12 : 14} /> : <ChevronDown size={15} aria-hidden="true" />}
       </button>
       {open && createPortal(
         <div

@@ -1,5 +1,16 @@
+import { replyActionIcons } from "./reply-action-icons";
+
 /** Menu control glyphs shared by eager menus and lazy settings. */
 export const menuControlGlyphs = {
+  // MrQ5.RadioItem and fwVb.ed (26.1209.32027). The 17px check is also used by Copy.
+  radioCheck: {
+    viewBox: replyActionIcons.copied.viewBox,
+    paths: <path d={replyActionIcons.copied.path} fill="currentColor" />,
+  },
+  toolbarChevron: {
+    viewBox: "0 0 12 12",
+    paths: <path d="M8.71875 4.715625c0.15-0.159375 0.4125-0.159375 0.5625 0 0.159375 0.159375 0.159375 0.4125 0 0.571875l-2.821875 2.821875c-0.253125 0.253125-0.665625 0.253125-0.91875 0l-2.821875-2.821875c-0.159375-0.159375-0.159375-0.4125 0-0.571875 0.15-0.159375 0.4125-0.159375 0.5625 0l2.71875 2.71875 2.71875-2.71875z" fill="currentColor" />,
+  },
   chevronDownSmall: { // chevron-down-md-light-12
     viewBox: "0 0 12 12",
     paths: <path d="M8.71677 4.71677C8.87298 4.56056 9.12696 4.56056 9.28317 4.71677C9.43938 4.87298 9.43938 5.12696 9.28317 5.28317L6.45993 8.10642C6.20609 8.36023 5.79384 8.36023 5.54001 8.10642L2.71677 5.28317C2.56056 5.12696 2.56056 4.87298 2.71677 4.71677C2.87298 4.56056 3.12696 4.56056 3.28317 4.71677L5.99997 7.43356L8.71677 4.71677Z" fill="currentColor" />,
