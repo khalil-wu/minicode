@@ -34,3 +34,21 @@ This change does not claim full SessionRow or sidebar parity.
 Extracted source, hashes, source-rule rendering, production MiniCode
 click/keyboard/backend results and screenshots are kept locally under:
 output/continue-parity-20261208-full/ui/session/
+
+Navigation hit testing, Codex Desktop 26.1209.32027, read-only webview.asar
+
+/webview/assets/async/510451.b4b4995802.js, cSic.y
+/webview/assets/async/448563.33b4b6548c.js, MM7P.D and DVfE.D
+/webview/assets/async/359530.4f7567f116.js, gBBY.q
+/webview/assets/9e999ec9564d.css
+
+The navigation button's absolute ::before covers its isolated row, behind
+the visible action buttons. Gaps still select the conversation. The same
+box draws the two-pixel inset keyboard focus ring. MiniCode includes its
+one-pixel transparent row border in this box. The existing button handlers
+own ordinary and archived navigation. Inline rename has no navigation
+button and keeps its normal pointer handling. The component factories
+contained no separate license notice.
+
+Isolated source components, production hit maps and local backend traces
+are recorded under output/ui-1222/ in the UI worktree.
