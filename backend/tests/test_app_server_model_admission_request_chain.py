@@ -46,6 +46,8 @@ CASES = [
     ('disabled_legacy_tier_env', False, {'serviceTierForTurn': 'default', 'environments': []}, 'error', 'step_model_switching'),
     ('disabled_legacy_tier_null_env', False, {'serviceTierForTurn': None, 'environments': []}, 'error', 'step_model_switching'),
     ('enabled_legacy_tier_reviewer_wrong_target', True, {'serviceTierForTurn': 'default', 'approvalsReviewer': 'user'}, 'targetUnavailable', ''),
+    ("enabled_same_model_before_delta", True, {"model": MODEL_A}, "applied", ""),
+    ("enabled_same_model_instant_before_delta", True, {"model": MODEL_A}, "applied", ""),
 ]
 
 
@@ -58,6 +60,28 @@ async def test_actual_model_admission_preserves_held_and_future_owners(tmp_path,
     workspace.mkdir()
     received = [asyncio.Event(), asyncio.Event()]
     releases = [asyncio.Event(), asyncio.Event()]
+    before_delta = case.endswith("_before_delta")
+    instant_interrupt = case == "enabled_same_model_instant_before_delta"
+    delta_ready, dispatch_delta, delta_processed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    if before_delta:
+        from backend.agent import provider_stream_runtime
+        from backend.llm.base import StreamEventType
+
+        dispatch = provider_stream_runtime.dispatch_provider_event
+
+        async def observe_dispatch(event, **kwargs):
+            first_delta = event.type == StreamEventType.TEXT_CHUNK and event.content == "Admission response 1"
+            if first_delta:
+                # Hold a real in-flight SSE delta between acquisition and
+                # projection. This isolates the race from the wait wake-up.
+                delta_ready.set()
+                await dispatch_delta.wait()
+            async for update in dispatch(event, **kwargs):
+                yield update
+            if first_delta:
+                delta_processed.set()
+
+        monkeypatch.setattr(provider_stream_runtime, "dispatch_provider_event", observe_dispatch)
     adapters, sessions, factories = [], [], []
     real_submit = QueryEngine.submit
     real_factory = model_registry.create_session_llm
@@ -103,7 +127,7 @@ async def test_actual_model_admission_preserves_held_and_future_owners(tmp_path,
         async with http_endpoint(respond) as receiver:
             settings_path.write_text(json.dumps({
                 "features": {"hooks": False, "memories": False, "step_model_switching": feature,
-                    "instant_interrupt": False, "interrupt_on_cancel": False},
+                    "instant_interrupt": instant_interrupt, "interrupt_on_cancel": False},
                 "agent": {"code_mode_only": False, "max_iterations": 4},
                 "llm": {"provider": PROVIDER, "provider_profiles": {PROVIDER: {
                     "provider": "custom", "model": MODEL_A, "base_url": receiver.url,
@@ -126,6 +150,8 @@ async def test_actual_model_admission_preserves_held_and_future_owners(tmp_path,
                     "input": [{"type": "text", "text": "Hold the first native request"}]})
                 turn_id = begun["turn"]["id"]
                 await asyncio.wait_for(received[0].wait(), 20)
+                if before_delta:
+                    await asyncio.wait_for(delta_ready.wait(), 20)
                 active = service._active_turns[(thread_id, turn_id)]
                 task, cancel, queue = active.task, active.cancel_event, active.turn_input_queue
                 rc, context, sdk = active.run_context, active.context_builder, active.sdk_session
@@ -169,9 +195,19 @@ async def test_actual_model_admission_preserves_held_and_future_owners(tmp_path,
                     "input": [{"type": "text", "text": STEER}], "clientUserMessageId": STEER_ID})
                 assert queue.pending_count() == 1
                 assert queue._steering[0].content == STEER and queue._steering[0].user_message_id == STEER_ID
+                if before_delta:
+                    dispatch_delta.set()
+                    await asyncio.wait_for(delta_processed.wait(), 20)
+                    if instant_interrupt:
+                        assert queue.pending_count() == 0
+                    else:
+                        assert queue.pending_count() == 1
+                        assert queue._steering[0].user_message_id == STEER_ID
+                        assert len(receiver.requests) == 1 and not receiver.requests[0].closed
                 releases[0].set()
                 await asyncio.wait_for(received[1].wait(), 20)
                 assert queue.pending_count() == 0 and queue.turn_epoch == epoch
+                assert json.dumps(receiver.requests[1].body["input"]).count(STEER) == 1
                 assert rc.model_execution.model == MODEL_A and rc.active_model_execution.model == MODEL_A
                 assert active.task is task and active.cancel_event is cancel and not cancel.is_set()
                 assert active.turn_input_queue is queue and active.run_context is rc
@@ -203,6 +239,7 @@ async def test_actual_model_admission_preserves_held_and_future_owners(tmp_path,
                     "heldFirstBodyUnchanged": True, "futureSelectionUnchanged": True, "settingsFileUnchanged": True,
                     "requests": [deepcopy(x.body) for x in receiver.requests]})
             finally:
+                dispatch_delta.set()
                 for release in releases:
                     release.set()
                 await rpc.close()
