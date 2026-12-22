@@ -176,3 +176,18 @@ source bytes were revalidated in output/ui-notification-dot-search-fix-08/.
 Earlier source declarations remain intact. Desktop/access availability,
 account notification groups, remaining entries, complete search animation,
 native interaction, IPC persistence and paired pixel acceptance remain OPEN.
+
+Notifications permission, question and sound entries, inspected 2026-12-22
+Codex desktop 26.1209.32027 (39845), com.openai.codex, webview.asar
+SHA-256 20ec22a75d2fd7fee6a13358617716437887a77d1f9dfb48c1615d561db40947
+The byte ranges below use the installed webview/assets/async/ directory.
+550137.ac38e0ef1b.js iV9M [26726,30033) registers cp.permissions,
+cp.questions and dT. ZjnI [3932,26725) passes them to the two switches
+and the single sound selector. 526419.b14f06634b.js pO0d.GC [187909,190117)
+passes entry.id to AWNZ.ic. In 11564.2aba765e87.js AWNZ [22370,35753)
+anchors the row and jxU8 [4872,17002) focuses it without activation.
+The five module hashes match the earlier 26.1209.22210 records above.
+MiniCode reuses the same IDs in the search catalog and NotificationsTab,
+including when permission or a pending write disables a child control.
+The sound title uses notifications.sound.label. Explicit changes still go
+through useDesktopPreferences.update and minicode:preferences:set.

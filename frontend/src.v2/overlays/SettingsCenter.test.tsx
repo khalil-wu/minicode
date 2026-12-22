@@ -40,7 +40,8 @@ const settingsSidebarPointer = (target: Element | Window, type: string, clientX:
 let removeThemeTokens: () => void;
 beforeEach(() => { removeThemeTokens = installAppThemeTokens(); });
 afterEach(() => removeThemeTokens());
-const desktopPreferences = vi.hoisted(() => ({ value: null as Record<string, unknown> | null, update: vi.fn() }));
+const desktopPreferences = vi.hoisted(() => ({ value: null as Record<string, unknown> | null, pendingKeys: new Set<string>(), update: vi.fn() }));
+const notificationSoundPreview = vi.hoisted(() => vi.fn(async () => true));
 const notificationPermissionFixture = vi.hoisted(() => ({ status: null as "disabled" | null,
   query: vi.fn(async () => "disabled" as const) }));
 const runtimeHostOverride = vi.hoisted(() => ({ value: undefined as undefined | { id: string; displayName: string; kind: "local" | "ssh" | "wsl" } }));
@@ -59,7 +60,8 @@ vi.mock("../hooks/useWebSocket", () => ({
     return () => { websocketSubscribers.delete(handler); };
   },
 }));
-vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({ preferences: desktopPreferences.value, error: "", update: desktopPreferences.update }) }));
+vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({ preferences: desktopPreferences.value,
+  pendingKeys: desktopPreferences.pendingKeys, error: "", update: desktopPreferences.update }) }));
 vi.mock("../hooks/useDesktopPreferenceTargets", () => ({ useDesktopPreferenceTargets: () => ({ targets: { fileOpenTargets: [], terminalShellTargets: [] }, error: "" }) }));
 vi.mock("../hooks/usePluginsFeature", () => ({ usePluginsFeature: () => ({ enabled: pluginsFeature.enabled, locked: false, error: "" }), setPluginsFeatureEnabled: vi.fn() }));
 
@@ -138,8 +140,8 @@ vi.mock("../desktop/runtime", async importOriginal => ({
   runtime: () => (runtimeHostOverride.value ? { remoteHost: runtimeHostOverride.value } : undefined),
   desktop: () => {
     const base = appshotsNative.api
-      ? { platformInfo: { platform: "darwin" }, preferences: { getOpenSourceLicenses: licensesRequest }, windowControls: windowControlsMock, appshots: appshotsNative.api, connections: { open: connectionsOpenMock, onChanged: () => () => {} } }
-      : desktopModeMock() ? { platformInfo: { platform: "linux" }, preferences: { getOpenSourceLicenses: licensesRequest }, windowControls: windowControlsMock, connections: { open: connectionsOpenMock, onChanged: () => () => {} } } : null;
+      ? { platformInfo: { platform: "darwin" }, preferences: { getOpenSourceLicenses: licensesRequest, previewNotificationSound: notificationSoundPreview }, windowControls: windowControlsMock, appshots: appshotsNative.api, connections: { open: connectionsOpenMock, onChanged: () => () => {} } }
+      : desktopModeMock() ? { platformInfo: { platform: "linux" }, preferences: { getOpenSourceLicenses: licensesRequest, previewNotificationSound: notificationSoundPreview }, windowControls: windowControlsMock, connections: { open: connectionsOpenMock, onChanged: () => () => {} } } : null;
     const notificationHost = notificationPermissionFixture.status && base ? { ...base, platformInfo: { platform: "darwin" },
       notificationPermissionsSupported: true, getNotificationPermissionStatus: notificationPermissionFixture.query } : base;
     if (!settingsNativeOverride.api) return notificationHost;
@@ -3425,6 +3427,8 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     cleanup();
     desktopModeMock.mockReturnValue(true);
     desktopPreferences.update.mockReset().mockResolvedValue(undefined);
+    desktopPreferences.pendingKeys = new Set();
+    notificationSoundPreview.mockReset().mockResolvedValue(true);
     notificationPermissionFixture.status = null;
     notificationPermissionFixture.query.mockClear();
     desktopPreferences.value = {
@@ -3741,6 +3745,104 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       notificationPermissionFixture.status = null;
       view.rerender(<LanguageProvider locale="zh-CN">{null}</LanguageProvider>);
     }
+  });
+
+  it.each(([
+    { key: "permissionNotifications", id: "notifications-permission-notifications", zh: "启用权限通知", en: "Enable permission notifications" },
+    { key: "questionNotifications", id: "notifications-question-notifications", zh: "启用问题通知", en: "Enable question notifications" },
+  ] as const).flatMap(({ key, id, zh, en }) => [false, true].flatMap(blocked => [
+    { key, id, blocked, locale: "zh-CN", searchLabel: "搜索设置", panel: "通知", title: zh },
+    { key, id, blocked, locale: "en-US", searchLabel: "Search settings", panel: "Notifications", title: en },
+  ] as const)))("focuses the source notification switch row $key from search in $locale (blocked=$blocked)", async ({ key, locale, searchLabel, panel, title, id, blocked }) => {
+    if (blocked) notificationPermissionFixture.status = "disabled";
+    const view = render(<LanguageProvider locale={locale}><SettingsCenter /></LanguageProvider>);
+    try {
+      const search = screen.getByRole("searchbox", { name: searchLabel });
+      fireEvent.change(search, { target: { value: title } });
+      fireEvent.click(screen.getByRole("button", { name: locale === "zh-CN" ? `${title}，${panel}` : `${title}, ${panel}`, exact: true }));
+      const toggle = await screen.findByRole("switch", { name: title, exact: true });
+      const row = toggle.closest<HTMLElement>(".settings-row")!;
+      await waitFor(() => expect(document.activeElement).toBe(row));
+      expect(row.id).toBe(id);
+      expect(row.getAttribute("data-settings-search-entry")).toBe(id);
+      expect(row.tabIndex).toBe(-1);
+      expect(toggle.getAttribute("aria-checked")).toBe("true");
+      expect(toggle).toHaveProperty("disabled", blocked);
+      expect(desktopPreferences.update).not.toHaveBeenCalled();
+      expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
+
+      fireEvent.click(toggle);
+      if (blocked) {
+        expect(notificationPermissionFixture.query).toHaveBeenCalled();
+        expect(desktopPreferences.update).not.toHaveBeenCalled();
+      } else {
+        expect(desktopPreferences.update).toHaveBeenCalledExactlyOnceWith({ [key]: false });
+      }
+      expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
+    } finally {
+      notificationPermissionFixture.status = null;
+      view.rerender(<LanguageProvider locale="zh-CN">{null}</LanguageProvider>);
+    }
+  });
+
+  it.each([
+    { locale: "zh-CN", searchLabel: "搜索设置", panel: "通知", title: "通知提示音", id: "notifications-notification-sound", choice: "经典" },
+    { locale: "en-US", searchLabel: "Search settings", panel: "Notifications", title: "Notification sound", id: "notifications-notification-sound", choice: "Classic" },
+  ] as const)("focuses the source notification sound row from search in $locale and retains its menu consumer", async ({ locale, searchLabel, panel, title, id, choice }) => {
+    const view = render(<LanguageProvider locale={locale}><SettingsCenter /></LanguageProvider>);
+    try {
+      const search = screen.getByRole("searchbox", { name: searchLabel });
+      fireEvent.change(search, { target: { value: title } });
+      fireEvent.click(screen.getByRole("button", { name: locale === "zh-CN" ? `${title}，${panel}` : `${title}, ${panel}`, exact: true }));
+      const row = await waitFor(() => {
+        const pane = view.container.querySelector<HTMLElement>('[data-settings-tab="notifications"]')!;
+        return within(pane).getByText(title, { selector: ".settings-row-title", exact: true }).closest<HTMLElement>(".settings-row")!;
+      });
+      const trigger = within(row).getByRole("button");
+      await waitFor(() => expect(document.activeElement).toBe(row));
+      expect(row.id).toBe(id);
+      expect(row.getAttribute("data-settings-search-entry")).toBe(id);
+      expect(row.tabIndex).toBe(-1);
+      expect(trigger).toHaveProperty("disabled", false);
+      expect(screen.queryByRole("listbox")).toBeNull();
+      expect(desktopPreferences.update).not.toHaveBeenCalled();
+      expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
+
+      fireEvent.click(trigger);
+      await screen.findByRole("listbox");
+      fireEvent.keyDown(document, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+      expect(document.activeElement).toBe(trigger);
+      expect(desktopPreferences.update).not.toHaveBeenCalled();
+
+      fireEvent.click(trigger);
+      const reopenedMenu = await screen.findByRole("listbox");
+      fireEvent.click(within(reopenedMenu).getByRole("option", { name: choice, exact: true }));
+      await waitFor(() => expect(desktopPreferences.update).toHaveBeenCalledExactlyOnceWith({ notificationSound: "classic" }));
+      expect(notificationSoundPreview).toHaveBeenCalledWith("classic");
+      expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
+    } finally {
+      view.rerender(<LanguageProvider locale="zh-CN">{null}</LanguageProvider>);
+    }
+  });
+
+  it("keeps the source notification sound row searchable while its existing preference mutation is pending", async () => {
+    desktopPreferences.pendingKeys = new Set(["notificationSound"]);
+    const view = render(<SettingsCenter />);
+    const search = screen.getByRole("searchbox", { name: "搜索设置" });
+    fireEvent.change(search, { target: { value: "通知提示音" } });
+    fireEvent.click(screen.getByRole("button", { name: "通知提示音，通知", exact: true }));
+    const row = await waitFor(() => {
+      const pane = view.container.querySelector<HTMLElement>('[data-settings-tab="notifications"]')!;
+      return within(pane).getByText("通知提示音", { selector: ".settings-row-title", exact: true }).closest<HTMLElement>(".settings-row")!;
+    });
+    const trigger = within(row).getByRole("button");
+    await waitFor(() => expect(document.activeElement).toBe(row));
+    expect(row.id).toBe("notifications-notification-sound");
+    expect(trigger).toHaveProperty("disabled", true);
+    expect(trigger.getAttribute("aria-busy")).toBe("true");
+    expect(desktopPreferences.update).not.toHaveBeenCalled();
+    expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
   });
 
   it("finds all 8 parity search queries (plus web search and code navigation) and hides gated options", async () => {
