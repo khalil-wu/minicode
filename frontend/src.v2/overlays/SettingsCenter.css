@@ -430,6 +430,12 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
 .settings-center-main[data-settings-panel="notifications"] .settings-page-heading p {
   line-height: 1.5;
 }
+/* The native card only positions rows that own a divider. Leave the last
+   row and select triggers in normal flow so they paint below keyboard focus. */
+.settings-center-main[data-settings-panel="notifications"] .settings-card > .settings-row:last-child,
+.settings-center-main[data-settings-panel="notifications"] .settings-row-control > .mc-select-menu {
+  position: static;
+}
 .settings-center-main[data-settings-panel="notifications"] .settings-row[role="status"] .settings-row-title {
   font-weight: var(--font-ui-weight);
 }
