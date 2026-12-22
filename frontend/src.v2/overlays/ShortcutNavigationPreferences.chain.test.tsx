@@ -80,19 +80,29 @@ it("persists the two Source preference rows through the real preferences hook an
   expect(useAppStore.getState().draft).toBe("Keep keyboard draft");
 });
 
-it("places the external browser modifier immediately after New tab and retains a result when only that row matches", async () => {
+it("ends the browser section with its modifier and retains a result when only that row matches", async () => {
   const view = render(<ShortcutsTab />);
   await screen.findByRole("button", { name: "在默认浏览器中打开网页链接，当前：Ctrl+Click" });
   const tabRow = view.container.querySelector('[data-shortcut-id="browserTab"]')!;
-  expect(tabRow.nextElementSibling?.classList.contains("settings-shortcut-external-row")).toBe(true);
-  expect(tabRow.nextElementSibling?.textContent).toContain("在默认浏览器中打开网页链接");
+  expect(tabRow.closest("[data-shortcut-section]")?.getAttribute("data-shortcut-section")).toBe("navigation");
+  const browser = view.container.querySelector('[data-shortcut-section="browser"]')!;
+  const external = browser.querySelector(".settings-shortcut-external-row")!;
+  expect(external.previousElementSibling?.getAttribute("data-shortcut-id")).toBe("browserToggleAnnotationMode");
+  expect(external.nextElementSibling).toBeNull();
+  expect(external.textContent).toContain("在默认浏览器中打开网页链接");
+  const categories = screen.getByRole("group", { name: "快捷键分类" });
+  fireEvent.click(within(categories).getByRole("button", { name: "浏览器" }));
+  expect(view.container.querySelector('[data-shortcut-id="browserTab"]')).toBeNull();
+  expect(view.container.querySelector(".settings-shortcut-external-row")).toBe(external);
+  fireEvent.click(within(categories).getByRole("button", { name: "全部" }));
   fireEvent.change(screen.getByRole("textbox", { name: "搜索键盘快捷键" }), { target: { value: "在默认浏览器中打开网页链接" } });
   expect(view.container.querySelectorAll("[data-shortcut-id]")).toHaveLength(0);
+  expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("浏览器");
   expect(screen.getByRole("button", { name: "在默认浏览器中打开网页链接，当前：Ctrl+Click" })).toBeTruthy();
-  expect(screen.queryByText("没有匹配的快捷键。")).toBeNull();
+  expect(screen.queryByText("没有匹配的快捷键")).toBeNull();
   fireEvent.change(screen.getByRole("textbox", { name: "搜索键盘快捷键" }), { target: { value: "Ctrl+Click" } });
   expect(screen.getByRole("button", { name: "在默认浏览器中打开网页链接，当前：Ctrl+Click" })).toBeTruthy();
-  expect(screen.queryByText("没有匹配的快捷键。")).toBeNull();
+  expect(screen.queryByText("没有匹配的快捷键")).toBeNull();
   expect(native.set).not.toHaveBeenCalled();
 });
 
