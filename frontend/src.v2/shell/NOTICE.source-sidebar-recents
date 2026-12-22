@@ -8,3 +8,12 @@ ChatGPT for macOS 26.1209.32027, webview.asar
 
 The non-Pages menu uses the installed labels, ordering and checkbox behavior.
 MiniCode persists project visibility alongside its existing local sidebar preferences.
+
+Archived chats, same installed version
+- 448563.33b4b6548c.js, eJrd and PCxL, recents-show-archived and transient archive visit
+- 925098.0c15dd9d53.js, archived-threads sidebar query (50, updated_at), thread-unarchive-action and preview navigation
+- 68172.a123182c33.js, bVeK.O8y → ZIeY, arrow-uturn-left-light-16 path in ArchivedSessionRow
+- 27695.e14a894b18.js, MRlq and tk8h, restore confirmation and View action
+
+MiniCode uses its existing session-bound conversation directory, read-only
+archived preview store and conversation.unarchive command for local threads.

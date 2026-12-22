@@ -53,6 +53,8 @@ import { projectExecutionRoot, projectOwnsWorkspace } from "../lib/project-regis
 import { ProjectMarkerIcon } from "../components/ProjectMarker";
 import { fromMarkdown, markdownNodeText } from "../lib/markdown";
 import { setConversationArchived } from "../chat/archiveConversation";
+import { useArchivedPreviewStore } from "../chat/archivedPreviewStore";
+import { SidebarArchivedChats } from "./SidebarArchivedChats";
 import { useDotUnreadConversationIds } from "../chat/completionNotifications";
 import { dispatchQueuedMessageHistory, recordAppUndo } from "../composer/queued-message-undo";
 import { executeArchiveWithUndo, executePinWithUndo } from "../lib/thread-undo";
@@ -411,6 +413,8 @@ export const ConversationsTab = memo(function ConversationsTab({
       return "project";
     }
   });
+  const [showArchivedChats, setShowArchivedChats] = useState(false);
+  const archivedPreviewId = useArchivedPreviewStore(state => state.conversation?.id);
   const [showProjectChats, setShowProjectChats] = useState(readShowProjectChatsInRecents);
   const toggleProjectChats = () => {
     const next = !showProjectChats;
@@ -1028,9 +1032,9 @@ export const ConversationsTab = memo(function ConversationsTab({
       ...(!pinnedCollapsed ? pinnedConversations.map(item => ({ id: item.id, rowId: `pinned:${item.id}` })) : []),
       ...orderedProjectGroups.filter(group => !listMode && !projectsCollapsed && !collapsedGroups.has(group.projectKey)).flatMap(group =>
         (expandedProjects.has(group.projectKey) ? group.conversations : group.conversations.slice(0, 5)).map(item => ({ id: item.id, rowId: `project:${item.id}` }))),
-      ...(showsRecents && !recentsCollapsed ? recentConversations.map(item => ({ id: item.id, rowId: `recent:${item.id}` })) : []),
+      ...(showsRecents && !recentsCollapsed && !showArchivedChats ? recentConversations.map(item => ({ id: item.id, rowId: `recent:${item.id}` })) : []),
     ], [activityView, activityGroups, sections, collapsedGroups, filtered, allOrderedProjectGroups, expandedProjects,
-      listMode, pinnedConversations, orderedProjectGroups, showsRecents, recentConversations, projectsCollapsed, recentsCollapsed, pinnedCollapsed]);
+      listMode, pinnedConversations, orderedProjectGroups, showsRecents, showArchivedChats, recentConversations, projectsCollapsed, recentsCollapsed, pinnedCollapsed]);
   const pullRequestStatuses = useThreadPullRequestStatuses(visibleRows.map(row => conversationsById.get(row.id)!), isConnected);
   const conversationsRef = useRef(conversations);
   // Read the active id through a ref so switching chats does not recreate the
@@ -1057,7 +1061,7 @@ export const ConversationsTab = memo(function ConversationsTab({
     : sectionByThread.has(selectedConversationId) ? `section-${sectionByThread.get(selectedConversationId)}:${selectedConversationId}`
       : !pinnedCollapsed && pinnedConversations.some(item => item.id === selectedConversationId) ? `pinned:${selectedConversationId}`
       : visibleProject ? `project:${selectedConversationId}`
-      : showsRecents && !recentsCollapsed && recentConversations.some((item) => item.id === selectedConversationId) ? `recent:${selectedConversationId}` : null;
+      : showsRecents && !recentsCollapsed && !showArchivedChats && recentConversations.some((item) => item.id === selectedConversationId) ? `recent:${selectedConversationId}` : null;
   selectedRowIdRef.current = selectedRow?.conversationId === selectedConversationId && !activityView
     && visibleRows.some((row) => row.rowId === selectedRow.rowId)
     && (pinnedConversations.some(item => item.id === selectedConversationId) ? selectedRow.rowId.startsWith("pinned:")
@@ -1481,7 +1485,7 @@ export const ConversationsTab = memo(function ConversationsTab({
       rowId={`${scene}:${conversation.id}`}
       conversation={conversationsById.get(conversation.id) ?? conversation}
       sessionStatus={conversation.rowSessionStatus}
-      active={`${scene}:${conversation.id}` === selectedRowIdRef.current}
+      active={`${scene}:${conversation.id}` === selectedRowIdRef.current && !archivedPreviewId}
       menuOpen={menuFor === `${scene}:${conversation.id}`}
       renaming={renaming === conversation.id && renamingRow === `${scene}:${conversation.id}`}
       renameValue={renaming === conversation.id ? renameValue : ""}
@@ -1523,6 +1527,7 @@ export const ConversationsTab = memo(function ConversationsTab({
     />
   ), [
     archiveConversation,
+    archivedPreviewId,
     forkConversation,
     deleteConversation,
     cancelRename,
@@ -2099,19 +2104,27 @@ export const ConversationsTab = memo(function ConversationsTab({
           })}
         </section>)}
         {activityView && (filtered.length > recentLimit || directory?.nextCursor) && <button type="button" className="mc-sidebar-more-recents" disabled={loadingDirectory === "recent"} onClick={showMoreRecent}>{tr("显示更多")}</button>}
-        {!activityView && showsRecents && <SidebarSectionFrame label={tr("最近")} className="mc-sidebar-recents"
+        {!activityView && showsRecents && <SidebarSectionFrame label={showArchivedChats ? formatMessage({ id: "sidebar.recents.filterArchived" }) : tr("最近")} className="mc-sidebar-recents"
           collapsed={recentsCollapsed} onToggle={() => toggleGroup("builtin:recents")}
           actions={<>
             <SidebarSortMenu section="chats" mode={sidebarSortMode} onSelect={mode => { void selectSortMode(mode); }} organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode}
               showProjectChats={showProjectChats} onToggleProjectChats={toggleProjectChats}
+              showArchivedChats={showArchivedChats} onToggleArchivedChats={() => setShowArchivedChats(current => !current)}
               onNewSection={() => { void editSection(); }} />
             {organizeMode === "list" && (
               <button type="button" className="btn-ghost mc-icon-button mc-sidebar-project-add"
                 aria-label={tr("添加项目")} title={tr("添加项目")} onClick={() => void addProject()}><Plus size={16} aria-hidden="true" /></button>
             )}
           </>}>
-          <div className="mc-sidebar-recent-list">{renderSortableThreads(recentConversations, "recent")}</div>
-          {(recentCandidates.length > recentLimit || directory?.nextCursor) && <button type="button" className="mc-sidebar-more-recents" disabled={loadingDirectory === "recent"} onClick={showMoreRecent}>{tr("显示更多")}</button>}
+          {showArchivedChats ? <SidebarArchivedChats
+            key={getWebSocket()?.sessionId}
+            showProjectChats={organizeMode !== "project" || showProjectChats}
+            projects={sidebarProjects}
+            onNavigate={onNavigate}
+          /> : <>
+            <div className="mc-sidebar-recent-list">{renderSortableThreads(recentConversations, "recent")}</div>
+            {(recentCandidates.length > recentLimit || directory?.nextCursor) && <button type="button" className="mc-sidebar-more-recents" disabled={loadingDirectory === "recent"} onClick={showMoreRecent}>{tr("显示更多")}</button>}
+          </>}
         </SidebarSectionFrame>}
       </div>
       {workspaceMenu && workspaceMenuGroup && <ProjectContextMenu path={workspaceMenu.path} chats={workspaceMenuGroup.items} loadAllChats={() => loadProjectThreads(workspaceMenu.path)} position={workspaceMenu} anchor={workspaceMenu.anchor} onClose={() => setWorkspaceMenu(null)} />}
