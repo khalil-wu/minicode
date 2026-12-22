@@ -1521,6 +1521,25 @@ test("file intents use the original live embedder command with source URI and se
   await assert.rejects(f.host.openFile(f.owner, { workspaceRoot: f.workspaceA, path: filename }), /owner is no longer active/);
 });
 
+test("source Explorer reveals use the workspace URI without opening or replacing the editor", async t => {
+  const f = await setup(t);
+  const state = await f.show();
+  f.host.setInputSurface(f.owner, "chat");
+  const view = f.views[0], originalURL = view.url;
+  const relative = "src #100%/single ' quote.ts";
+  const result = await f.host.openFile(f.owner, { workspaceRoot: f.workspaceA, path: path.join(f.workspaceA, relative), revealInExplorer: true });
+  assert.equal(result.serverPid, state.serverPid);
+  assert.equal(result.presentationId, state.presentationId);
+  assert.equal(view.url, originalURL);
+  const script = view.scripts.at(-1);
+  assert.doesNotMatch(script, /_workbench\.open/);
+  assert.match(script, /revealInExplorer/);
+  assert.ok(script.includes(JSON.stringify(relative)));
+  assert.equal(f.host.getInputSurface(f.owner), "workbench");
+  assert.equal(view.focusCalls, 2);
+  await assert.rejects(f.host.openFile(f.owner, { workspaceRoot: f.workspaceB, path: f.workspaceB, revealInExplorer: true }), /owner is no longer active/);
+});
+
 test("a late source file result cannot restore focus after its native owner is hidden", async t => {
   const gate = deferred();
   const f = await setup(t, { executeJavaScript: () => gate.promise });

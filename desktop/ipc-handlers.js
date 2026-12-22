@@ -2415,7 +2415,7 @@ function registerIpcHandlers() {
         throw new TypeError("Code file selection must use positive integer positions.");
       }
     }
-    for (const key of ["preview", "preserveFocus"]) {
+    for (const key of ["preview", "preserveFocus", "revealInExplorer"]) {
       if (payload[key] !== undefined && typeof payload[key] !== "boolean") throw new TypeError("Invalid Code file option.");
     }
     const state = host.getState(win);
@@ -2427,7 +2427,17 @@ function registerIpcHandlers() {
     const candidate = path.isAbsolute(payload.path) ? payload.path : path.join(requestedRoot, payload.path);
     const filePath = fs.realpathSync(assertTrustedPath(candidate, "Code file"));
     assertTrustedPath(filePath, "Code file");
-    if (!fs.statSync(filePath).isFile()) throw new TypeError("Code file intent must identify a file.");
+    const stat = fs.statSync(filePath);
+    if (payload.revealInExplorer === true) {
+      // A separately trusted root is not part of this source Explorer.
+      const relative = path.relative(requestedRoot, filePath);
+      if (!requestedRoot || path.isAbsolute(relative) || relative === ".." || relative.startsWith(".." + path.sep)) {
+        throw new Error("Cannot reveal a path outside the Code workspace.");
+      }
+      if (!stat.isFile() && !stat.isDirectory()) throw new TypeError("Code reveal must identify a file or directory.");
+      return host.openFile(win, { workspaceRoot: requestedRoot, path: filePath, revealInExplorer: true });
+    }
+    if (!stat.isFile()) throw new TypeError("Code file intent must identify a file.");
     // Pass only the original editor's file/selection options. The source
     // embedder command and its editorService remain the actual consumer.
     return host.openFile(win, { workspaceRoot: requestedRoot, path: filePath,

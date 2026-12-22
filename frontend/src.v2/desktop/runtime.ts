@@ -1232,6 +1232,7 @@ export interface VSCodeDraftMigrationRequest {
 
 export interface VSCodeWorkbenchFileIntent {
   workspaceRoot: string;
+  revealInExplorer?: boolean;
   path: string;
   line?: number;
   column?: number;

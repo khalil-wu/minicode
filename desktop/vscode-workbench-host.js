@@ -14,6 +14,25 @@ const { sourceChromeInstallScript } = require("./vscode-workbench-chrome");
 const hash = value => crypto.createHash("sha256").update(value).digest("hex").slice(0, 24);
 const abortError = () => new Error("The Code workbench owner has closed.");
 
+// Runs inside the pinned workbench. getResourceForCommand needs a live URI.
+// Passing plain JSON to revealInExplorer would select the active editor instead.
+async function revealInSourceExplorer(source, base, config, relative) {
+  const { CommandsRegistry } = source.CommandsRegistry ? source : await import(base + "/out/vs/platform/commands/common/commands.js");
+  const { IWorkbenchLayoutService } = source.IWorkbenchLayoutService ? source : await import(base + "/out/vs/workbench/services/layout/browser/layoutService.js");
+  const id = "_minicode.resolveExplorerResource." + crypto.randomUUID();
+  const resolver = CommandsRegistry.registerCommand(id, accessor => {
+    const workspace = accessor.get(IWorkbenchLayoutService).contextService.getWorkspace();
+    const folder = workspace.folders[0];
+    if (workspace.folders.length !== 1 || folder.uri.scheme !== "vscode-remote" || folder.uri.authority !== config.remoteAuthority
+      || folder.uri.path !== config.folderUri?.path) throw new Error("The original Code workspace changed.");
+    return folder.toResource(relative);
+  });
+  let resource;
+  try { resource = await source.commands.executeCommand(id); }
+  finally { resolver.dispose(); }
+  await source.commands.executeCommand("revealInExplorer", resource);
+}
+
 function normalizeBounds(value) {
   if (!value || !["x", "y", "width", "height"].every(key => Number.isFinite(value[key]))) {
     throw new TypeError("Code workbench bounds must contain finite x, y, width and height.");
@@ -1052,6 +1071,12 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       startLineNumber: request.line, startColumn: request.column ?? 1,
       ...(request.endLine !== undefined ? { endLineNumber: request.endLine, endColumn: request.endColumn ?? 1 } : {}),
     };
+    const reveal = request.revealInExplorer === true;
+    const action = reveal
+      ? `await (${revealInSourceExplorer.toString()})(source, base, config, ${JSON.stringify(path.relative(record.workspaceRoot, request.path).split(path.sep).join("/"))});`
+      : `await source.commands.executeCommand('_workbench.open', {
+          scheme: 'vscode-remote', authority: config.remoteAuthority, path: ${JSON.stringify(request.path)}
+        }, [undefined, ${JSON.stringify(options)}]);`;
     // The original public embedder command facade awaits the same live source
     // workbench. Do not reload its page or create another editor/file API.
     const script = `(async () => {
@@ -1059,12 +1084,10 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       const config = JSON.parse(document.getElementById('vscode-workbench-web-configuration').getAttribute('data-settings'));
       const source = await import(base + '/' + ${JSON.stringify(record.facadeModule || "out/vs/workbench/browser/web.factory.js")});
       if (!config.remoteAuthority) throw new Error('The original remote file authority is unavailable.');
-      await source.commands.executeCommand('_workbench.open', {
-        scheme: 'vscode-remote', authority: config.remoteAuthority, path: ${JSON.stringify(request.path)}
-      }, [undefined, ${JSON.stringify(options)}]);
+      ${action}
     })()`;
     try { await raceOwner(executeOriginalContents(record.contents, script), owner.controller.signal); }
-    catch { throw new Error("Unable to open the file in the original Code workbench."); }
+    catch { throw new Error(reveal ? "Unable to reveal the resource in the original Code Explorer." : "Unable to open the file in the original Code workbench."); }
     if (owner.disposed || owner.active !== record || owner.controller.signal.aborted
       || !record.visible || record.status !== "ready") throw new Error("The Code workbench file owner is no longer active.");
     if (request.preserveFocus !== true) { setInputSurface(win, "workbench"); record.contents.focus(); }

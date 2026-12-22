@@ -265,6 +265,30 @@ test("original file intents admit canonical files and only the narrow source edi
   assert.equal(f.calls.filter(item => item.action === "openFile").length, 2);
 });
 
+test("Explorer reveal admits only files and directories in the visible source workspace", async t => {
+  const f = fixture(t), root = f.workspace;
+  const folder = path.join(root, "src #100%"), file = path.join(folder, "no-extension");
+  fs.mkdirSync(folder); fs.writeFileSync(file, "saved");
+  const reveal = target => f.invoke("openFile", { workspaceRoot: root, path: target, revealInExplorer: true,
+    command: "renderer-forgery", options: { arbitrary: true }, preview: true, line: 4 });
+  for (const target of [root, folder, file]) {
+    await reveal(path.relative(root, target) || ".");
+    assert.deepEqual({ ...f.calls.at(-1).payload }, { workspaceRoot: root, path: target, revealInExplorer: true });
+  }
+  await assert.rejects(f.invoke("openFile", { workspaceRoot: root, path: folder }), /identify a file/);
+  await assert.rejects(f.invoke("openFile", { workspaceRoot: root, path: file, revealInExplorer: "true" }), /option/);
+  await assert.rejects(reveal(path.join(folder, "missing")), /ENOENT/);
+  security.init({ initialRoots: [root, f.outside] });
+  await assert.rejects(reveal(f.outside), /outside the Code workspace/);
+  const link = path.join(root, "alias"); fs.symlinkSync(f.outside, link, "dir");
+  await assert.rejects(reveal(link), /outside the Code workspace/);
+  f.nativeState.visible = false;
+  await assert.rejects(reveal(folder), /no longer belongs/);
+  Object.assign(f.nativeState, { visible: true, workspaceRoot: "" });
+  await assert.rejects(f.invoke("openFile", { workspaceRoot: "", path: file, revealInExplorer: true }), /Code workspace/);
+  assert.equal(f.calls.filter(item => item.action === "openFile").length, 3);
+});
+
 test("input-surface admission updates only its main-process window owner with a supported surface", t => {
   const f = fixture(t);
   f.invoke("setInputSurface", "chat");
