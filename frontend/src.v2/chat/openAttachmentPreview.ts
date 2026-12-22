@@ -10,7 +10,9 @@ import {
   fetchAttachmentPreview,
   fetchWithTimeout,
 } from "../protocol/api";
-import { fileWorkspaceOwner, workspaceFileAbsolutePath } from "../protocol/file-workspace";
+import { fileWorkspaceOwner, fileWorkspaceScope, workspaceFileAbsolutePath } from "../protocol/file-workspace";
+import { workspaceRequestOwner } from "../protocol/workspace-owner";
+import { workspacePathsEqual, workspacePathWithin } from "../lib/workspace-path";
 import {
   commandResultSucceeded,
   createClientCommandId,
@@ -318,6 +320,19 @@ export const openArtifactPreview = (target: ArtifactPreviewTarget): boolean => {
   return true;
 };
 
+// CodeWorkspaceFrame mounts the source editor and chat, without SidebarRight.
+// Only this local owner's text references can use the live workbench. See
+// chatInlineAnchorWidget.ts and shell/NOTICE.source-vscode-workbench.
+function usesSourceEditor(owner: WorkspaceFileOwner, absolute: string, mediaType?: string): boolean {
+  const state = useAppStore.getState();
+  if (state.appMode !== "code" || state.pendingConversationSwitchId || owner.environmentId
+    || owner.conversationId !== state.conversationId || owner.scopeId !== fileWorkspaceScope(state)
+    || !workspacePathsEqual(owner.executionCwd, state.workingDirectory) || !workspacePathWithin(absolute, state.workingDirectory)
+    || !isTextMediaType(mediaType || mediaTypeForPath(absolute), absolute)) return false;
+  const host = runtime();
+  return !!host?.vscodeWorkbench?.available && !!desktop()?.vscodeWorkbench && !host.remoteHost;
+}
+
 /** Preview a workspace deliverable without opening a browser/default app. */
 export const openWorkspaceFilePreview = (target: WorkspaceFilePreviewTarget): boolean => {
   const path = target.path.trim();
@@ -334,6 +349,13 @@ export const openWorkspaceFilePreview = (target: WorkspaceFilePreviewTarget): bo
   // Deliverable paths are relative to the run's cwd. Browser API paths are
   // relative to its separately declared root; carry the exact file between them.
   const absolute = workspaceFileAbsolutePath({ ...owner, browserRoot: target.pathRoot ?? (target.fileOwner ? owner.browserRoot : workspaceRoot) }, path);
+  if (usesSourceEditor(owner, absolute, target.mediaType)) {
+    state.openEditorFile(absolute, target.name || basename(path), {
+      exact: true, workspaceOwner: workspaceRequestOwner(), preview: target.isPreview,
+      line: target.line, column: target.column, endLine: target.endLine, endColumn: target.endColumn,
+    });
+    return true;
+  }
   state.openWorkspaceFileTab(owner, absolute, target.name || basename(path), target.line, {
     column: target.column, endLine: target.endLine, endColumn: target.endColumn, isPreview: target.isPreview,
   });
@@ -380,7 +402,7 @@ export const openWorkspaceFileLink = (target: WorkspaceFilePreviewTarget,
   const inSidePanel = (options.openInSidePanel ?? (html || !modified)) || !isDesktop();
   const openBuiltIn = (): boolean => {
     if (options.browserEnabled !== false && html && !modified && !hasLocation && !owner.environmentId
-      && desktop()?.embeddedBrowser && !runtime()?.remoteHost) {
+      && desktop()?.embeddedBrowser && !runtime()?.remoteHost && !usesSourceEditor(owner, absolute, target.mediaType)) {
       const browserConversationId = owner.conversationId ?? browserOwnerId(state);
       void Promise.all([embeddedBrowserGetSettings(""), embeddedBrowserFileUrl(absolute)]).then(([settings, url]) => {
         if (!isCurrent()) return;
