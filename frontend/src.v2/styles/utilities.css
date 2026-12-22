@@ -859,15 +859,6 @@ pre[data-code-highlight="markdown"] .hljs-link { text-decoration: underline; }
   .session-row-hover[data-preview-actions]:is(:hover, :has(:focus-visible), [data-preview-actions="visible"]) {
     --session-action-space: var(--session-trailing-width);
   }
-  .session-row-hover[data-preview-actions]:dir(rtl) { --preview-fade-direction: to left; }
-  .session-row-hover[data-preview-actions="row-hover"]:hover .mc-session-preview-text,
-  .session-row-hover[data-preview-actions]:is(:focus-visible, :has(:focus-visible)) .mc-session-preview-text,
-  .session-row-hover[data-preview-actions="visible"] .mc-session-preview-text {
-    --button-step: calc(20px + 2 * 4px);
-    --fade-end: calc(100% + var(--session-action-space) + 3px - var(--preview-action-count) * var(--button-step) + 2 * 4px);
-    mask: linear-gradient(black, black) no-clip subtract,
-      linear-gradient(var(--preview-fade-direction, to right), transparent calc(var(--fade-end) - 4 * 4px), black var(--fade-end));
-  }
 }
 
 .mc-session-status-pill {
