@@ -9,21 +9,13 @@ import { workspaceFileAbsolutePath } from "../../protocol/file-workspace";
 import { __resetOpenWebInBrowserForTests, subscribeBrowserRequests } from "../openWebInBrowser";
 
 const mocks = vi.hoisted(() => ({
-  fileUrl: vi.fn(), settings: vi.fn(), preferred: vi.fn(), toast: vi.fn(), remoteHost: null as null | { kind: "ssh" },
+  fileUrl: vi.fn(), settings: vi.fn(), preferences: vi.fn(), preferred: vi.fn(), toast: vi.fn(),
 }));
 
-vi.mock("../../desktop/runtime", async load => ({
-  ...await load<typeof import("../../desktop/runtime")>(),
-  isDesktop: () => true,
-  desktop: () => ({ embeddedBrowser: { fileUrl: mocks.fileUrl }, openPreferredPath: mocks.preferred,
-    preferences: { initializeSidebarWidth: () => ({ width: 340 }) } }),
-  runtime: () => ({ remoteHost: mocks.remoteHost }),
-  embeddedBrowserGetSettings: mocks.settings,
-  embeddedBrowserFileUrl: mocks.fileUrl,
-}));
 vi.mock("../../overlays/ToastContainer", () => ({ pushToast: mocks.toast }));
 vi.mock("../../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: "native-file-owner", send: vi.fn() }) }));
 
+const originalRuntime = window.__MINICODE_RUNTIME__;
 const root = "/Volumes/D/AI测试";
 const owner = "conv-html-file";
 const requests: Array<{ url: string; conversationId: string }> = [];
@@ -33,7 +25,17 @@ beforeEach(() => {
   vi.clearAllMocks();
   __resetOpenWebInBrowserForTests();
   requests.length = 0;
-  mocks.remoteHost = null;
+  // Use the production runtime accessors through one preload boundary. The
+  // saved viewer preference resolves before the built-in HTML branch starts.
+  mocks.preferences.mockResolvedValue({ preferredViewers: {}, preferredUrlViewers: {} });
+  window.__MINICODE_RUNTIME__ = {
+    desktop: {
+      platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+      embeddedBrowser: { fileUrl: mocks.fileUrl, getSettings: mocks.settings },
+      openPreferredPath: mocks.preferred,
+      preferences: { get: mocks.preferences, initializeSidebarWidth: () => ({ width: 340 }) },
+    },
+  } as unknown as typeof window.__MINICODE_RUNTIME__;
   vi.spyOn(window.navigator, "platform", "get").mockReturnValue("MacIntel");
   mocks.fileUrl.mockImplementation(async (path: string) => pathToFileURL(path).href);
   mocks.settings.mockResolvedValue({ browserEnabled: true });
@@ -44,7 +46,13 @@ beforeEach(() => {
     conversationWorkbenchStates: {}, editorTabs: [], editorOpenRequests: [], rightPanelOpen: false, rightStackTab: "tasks", rightStackTabLocked: false });
   unsubscribe = subscribeBrowserRequests(request => requests.push(request));
 });
-afterEach(() => { unsubscribe(); cleanup(); __resetOpenWebInBrowserForTests(); vi.restoreAllMocks(); });
+afterEach(() => {
+  unsubscribe();
+  cleanup();
+  __resetOpenWebInBrowserForTests();
+  window.__MINICODE_RUNTIME__ = originalRuntime;
+  vi.restoreAllMocks();
+});
 
 const link = (href: string, label = "打开文件") => render(<MarkdownRenderer content={`已完成：[${label}](${href})`}
   workspaceRoot={root} conversationId={owner} openFileLinksInSidePanel />);
@@ -60,6 +68,8 @@ it.each([
   expect(button.getAttribute("title")).toBe(path);
   fireEvent.click(button);
   await waitFor(() => expect(requests).toMatchObject([{ url: pathToFileURL(path).href, conversationId: owner }]));
+  expect(mocks.preferences).toHaveBeenCalledTimes(1);
+  expect(mocks.settings).toHaveBeenCalledExactlyOnceWith({ url: "" });
   expect(mocks.fileUrl).toHaveBeenCalledExactlyOnceWith(path);
   expect(mocks.preferred).not.toHaveBeenCalled();
   expect(useAppStore.getState()).toMatchObject({ conversationId: owner, workingDirectory: root,
@@ -141,32 +151,46 @@ it("keeps the native file view when the actual browser setting is disabled", asy
 });
 
 it("does not interpret a connected remote file as a local browser file", () => {
-  mocks.remoteHost = { kind: "ssh" };
+  window.__MINICODE_RUNTIME__ = { ...window.__MINICODE_RUNTIME__,
+    remoteHost: { id: "ssh:test", kind: "ssh", displayName: "SSH" },
+  } as unknown as typeof window.__MINICODE_RUNTIME__;
   link(`${root}/genghis-xiongnu.html#details`);
   fireEvent.click(screen.getByRole("button", { name: "打开文件" }));
   expect(useAppStore.getState().workspaceFileTabs[0]).toMatchObject({ owner: { conversationId: owner } });
   expect(mocks.fileUrl).not.toHaveBeenCalled(); expect(mocks.settings).not.toHaveBeenCalled(); expect(requests).toEqual([]);
 });
 
-it("keeps a pending native open bound to its original conversation without changing the new reader's pane or draft", async () => {
+async function clickPendingHtmlLink() {
   let release!: (settings: { browserEnabled: boolean }) => void;
-  mocks.settings.mockImplementation(() => new Promise(resolve => { release = resolve; }));
+  mocks.settings.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
   link(`${root}/genghis-xiongnu.html#details`);
   fireEvent.click(screen.getByRole("button", { name: "打开文件" }));
-  act(() => useAppStore.setState({ conversationId: "other", workingDirectory: "/other", draft: "另一份草稿", rightStackTab: "tasks" }));
-  await act(async () => release({ browserEnabled: true }));
+  await waitFor(() => expect(mocks.settings).toHaveBeenCalledExactlyOnceWith({ url: "" }));
+  return (browserEnabled: boolean) => act(async () => release({ browserEnabled }));
+}
+
+it("keeps a historical HTML reference bound to its original conversation without changing the reader's pane or draft", async () => {
+  useAppStore.setState({ conversationId: "other", workingDirectory: "/other", draft: "另一份草稿", rightStackTab: "tasks" });
+  const release = await clickPendingHtmlLink();
+  await release(true);
   expect(requests).toMatchObject([{ conversationId: owner, url: pathToFileURL(`${root}/genghis-xiongnu.html`).href + "#details" }]);
   expect(useAppStore.getState()).toMatchObject({ conversationId: "other", workingDirectory: "/other", draft: "另一份草稿", rightStackTab: "tasks" });
 });
 
+it("drops a pending native browser open when its reader changes during the settings request", async () => {
+  const release = await clickPendingHtmlLink();
+  act(() => useAppStore.setState({ conversationId: "other", workingDirectory: "/other", draft: "另一份草稿", rightStackTab: "tasks" }));
+  await release(true);
+  expect(requests).toEqual([]);
+  expect(useAppStore.getState()).toMatchObject({ conversationId: "other", workingDirectory: "/other",
+    draft: "另一份草稿", rightStackTab: "tasks", workspaceFileTabs: [] });
+});
+
 it("does not activate a disabled-browser fallback after its original conversation or draft owner changed", async () => {
-  let release!: (settings: { browserEnabled: boolean }) => void;
-  mocks.settings.mockImplementation(() => new Promise(resolve => { release = resolve; }));
-  link(`${root}/genghis-xiongnu.html`);
-  fireEvent.click(screen.getByRole("button", { name: "打开文件" }));
+  const release = await clickPendingHtmlLink();
   act(() => useAppStore.setState({ conversationId: "other", activeConversationDraftId: "other-draft", workingDirectory: "/other",
     draft: "另一份草稿", rightStackTab: "tasks", pendingConversationSwitchId: null, pendingWorkspaceFileTabId: null }));
-  await act(async () => release({ browserEnabled: false }));
+  await release(false);
   expect(useAppStore.getState()).toMatchObject({ conversationId: "other", activeConversationDraftId: "other-draft", workingDirectory: "/other",
     draft: "另一份草稿", rightStackTab: "tasks", pendingConversationSwitchId: null, pendingWorkspaceFileTabId: null, workspaceFileTabs: [] });
   expect(requests).toEqual([]);

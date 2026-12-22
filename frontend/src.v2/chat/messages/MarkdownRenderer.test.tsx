@@ -93,6 +93,7 @@ vi.mock("../../lib/monaco-colorize", () => ({ guessLanguageFromPath: () => "plai
 // These tests exercise link parsing and owner binding. Native preference and
 // asynchronous open contracts are exercised in the preference chain suite.
 vi.mock("../../lib/open-preferred-target", () => ({
+  tryOpenWithPluginFileViewer: async () => false,
   openPreferredFile: (_path: string, _root?: string, _line?: number, openInApp?: () => void) => openInApp?.(),
   openPreferredWebLink: (url: string) => openWebInBrowser(url),
 }));
@@ -350,7 +351,7 @@ describe("MarkdownRenderer", () => {
     } finally { fetch.mockRestore(); }
   });
 
-  it("opens assistant code and document links in the owner's right pane without changing its draft or editor", () => {
+  it("opens assistant code and document links in the owner's right pane without changing its draft or editor", async () => {
     useAppStore.setState({ conversationId: "reply-owner", activeConversationDraftId: null,
       workingDirectory: "C:/reply", workspaceFileTabs: [], editorTabs: [], rightPanelOpen: false,
       conversations: [{ id: "reply-owner", title: "Reply", updatedAt: "", executionCwd: "C:/reply" }], draft: "Keep this draft" });
@@ -360,7 +361,7 @@ describe("MarkdownRenderer", () => {
     const source = useAppStore.getState().workspaceFileTabs.at(-1)!;
     expect(source).toMatchObject({ owner: { conversationId: "reply-owner" }, path: "src/report.ts", line: 7, pane: "right" });
     expect(useAppStore.getState().rightStackTab).toBe(`file:${source.id}`);
-    fireEvent.click(screen.getByRole("button", { name: "Report" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Report" })); });
     const document = useAppStore.getState().workspaceFileTabs.at(-1)!;
     expect(document).toMatchObject({ owner: { conversationId: "reply-owner" }, path: "outputs/report.pdf", pane: "right" });
     expect(useAppStore.getState()).toMatchObject({ conversationId: "reply-owner", workingDirectory: "C:/reply",
