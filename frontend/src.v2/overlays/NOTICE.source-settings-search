@@ -221,3 +221,14 @@ write uses notifications.sound.saveError. ZjnI's turn and toggle writes
 use notifications.preference.saveError. The shared MiniCode preference
 owner still handles optimistic writes and rollback. Its silent option
 prevents a second, raw IPC error toast for these controls.
+
+Notification option matches, inspected 2026-12-22 in 26.1209.32027 above.
+103493.6be1443098.js DDOY.s9 matches whole translated option labels with
+DDOY.aM. The score still comes from the setting title. In 550137.ac38e0ef1b.js,
+iV9M.cp.turnMode.options lists off, unfocused and always. iV9M.dT uses only
+the labels from iV9M.Zt (the initial three iV9M.p4 choices on other hosts,
+all nine on macOS). The picker and saved custom filename are menu-only.
+The dropdown and search share the same label IDs and existing preference
+values. options-reference.cjs and options-reference.json in the integration
+notifications audit exercise the installed DDOY.s9 with these descriptors,
+including the two locales and both kinds of platform catalog.

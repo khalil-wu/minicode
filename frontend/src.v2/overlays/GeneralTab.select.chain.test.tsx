@@ -159,7 +159,7 @@ it("publishes the actual available shell id and retains complete preference labe
 
 it("persists turn completion, permission and question notifications inside NotificationsTab", () => {
   render(<NotificationsTab active />);
-  const completion = screen.getByRole("button", { name: "轮次完成通知，当前：仅在应用未聚焦时" });
+  const completion = screen.getByRole("button", { name: "轮次完成通知，当前：仅在未聚焦时" });
   expect(completion.closest(".mc-select-menu")?.classList.contains("settings-select")).toBe(true);
   fireEvent.click(completion);
   fireEvent.click(screen.getByRole("option", { name: "始终" }));
@@ -248,7 +248,7 @@ it("persists real maintenance choices in GeneralTab and a native sound selection
 
   render(<NotificationsTab active />);
   fireEvent.click(screen.getByRole("button", { name: "通知提示音，当前：默认" }));
-  expect(screen.getAllByRole("option").map(option => option.textContent)).toEqual(["默认", "经典", "无", "选择自定义声音…"]);
+  expect(screen.getAllByRole("option").map(option => option.textContent)).toEqual(["默认", "经典", "无", "选择自定义提示音…"]);
   fireEvent.click(screen.getByRole("option", { name: "经典" }));
   await vi.waitFor(() => expect(native.previewNotificationSound).toHaveBeenCalledExactlyOnceWith("classic"));
   expect(native.update).toHaveBeenLastCalledWith({ notificationSound: "classic" }, { silent: true });
@@ -259,7 +259,7 @@ it("canceling the native custom sound picker retains the saved sound", async () 
   native.pickNotificationSound.mockResolvedValue(null);
   render(<NotificationsTab active />);
   fireEvent.click(screen.getByRole("button", { name: "通知提示音，当前：默认" }));
-  fireEvent.click(screen.getByRole("option", { name: "选择自定义声音…" }));
+  fireEvent.click(screen.getByRole("option", { name: "选择自定义提示音…" }));
   await vi.waitFor(() => expect(native.pickNotificationSound).toHaveBeenCalledOnce());
   expect(native.importNotificationSound).not.toHaveBeenCalled();
   expect(native.update).not.toHaveBeenCalled();

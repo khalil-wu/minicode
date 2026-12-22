@@ -3826,6 +3826,45 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     }
   });
 
+  it.each([
+    ["zh-CN", "仅在未聚焦时", "轮次完成通知，通知", "notifications-turn-completion-notifications"],
+    ["en-US", "Only when unfocused", "Turn completion notifications, Notifications", "notifications-turn-completion-notifications"],
+    ["zh-CN", "经典", "通知提示音，通知", "notifications-notification-sound"],
+    ["en-US", "None", "Notification sound, Notifications", "notifications-notification-sound"],
+  ] as const)("routes the localized notification choice %s %s to its row without activating the menu", async (locale, query, name, id) => {
+    const view = render(<LanguageProvider locale={locale}><SettingsCenter /></LanguageProvider>);
+    try {
+      const search = screen.getByRole("searchbox");
+      fireEvent.change(search, { target: { value: query } });
+      fireEvent.click(screen.getByRole("button", { name, exact: true }));
+      await waitFor(() => expect(document.activeElement?.id).toBe(id));
+      expect(within(document.getElementById(id)!).getByRole("button").getAttribute("aria-expanded")).toBe("false");
+      expect(desktopPreferences.update).not.toHaveBeenCalled();
+      expect(notificationSoundPreview).not.toHaveBeenCalled();
+      expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
+    } finally {
+      view.rerender(<LanguageProvider locale="zh-CN">{null}</LanguageProvider>);
+    }
+  });
+
+  it.each([true, false])("limits system sound search to macOS (host is macOS %s)", async darwin => {
+    notificationPermissionFixture.status = darwin ? "disabled" : null;
+    const view = render(<LanguageProvider locale="zh-CN"><SettingsCenter /></LanguageProvider>);
+    try {
+      const search = screen.getByRole("searchbox");
+      for (const value of ["Basso", "Glass", "Ping", "Pop", "Purr", "Tink", "选择自定义提示音…"]) {
+        fireEvent.change(search, { target: { value } });
+        const result = screen.queryByRole("button", { name: "通知提示音，通知", exact: true });
+        expect(Boolean(result), value).toBe(darwin && value !== "选择自定义提示音…");
+      }
+      expect(desktopPreferences.update).not.toHaveBeenCalled();
+      expect(notificationSoundPreview).not.toHaveBeenCalled();
+    } finally {
+      notificationPermissionFixture.status = null;
+      view.unmount();
+    }
+  });
+
   it("keeps the source notification sound row searchable while its existing preference mutation is pending", async () => {
     desktopPreferences.pendingKeys = new Set(["notificationSound"]);
     const view = render(<SettingsCenter />);

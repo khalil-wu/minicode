@@ -1,4 +1,5 @@
 import { pushToast } from "../overlays/ToastContainer";
+import { MACOS_SYSTEM_NOTIFICATION_SOUNDS } from "./notification-sounds";
 import { setWorkspaceSearchEmptyReason, workspaceHasConversation, workspaceRequestOwner, workspaceRequestPath, workspaceViewRoot, type WorkspaceRequestOwner } from "../protocol/workspace-owner";
 import type { DictationPreferences } from "../lib/workbench-preferences";
 import type { UploadResponse } from "../protocol/api";
@@ -713,7 +714,7 @@ export interface BrowserContact {
   phone: string;
 }
 export interface BrowserSitePermissions { origin: string; permissions: string[] }
-export const MACOS_SYSTEM_NOTIFICATION_SOUNDS = ["Basso", "Glass", "Ping", "Pop", "Purr", "Tink"] as const;
+export { MACOS_SYSTEM_NOTIFICATION_SOUNDS };
 export type MacosSystemNotificationSound = typeof MACOS_SYSTEM_NOTIFICATION_SOUNDS[number];
 export type NotificationSound = "default" | "classic" | "none" | MacosSystemNotificationSound | { fileName: string; name: string };
 
