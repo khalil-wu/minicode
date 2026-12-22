@@ -11,6 +11,7 @@
 
 .settings-general-groups,
 .settings-send-shortcut-menu,
+.settings-shortcut-external-menu,
 .settings-notification-menu {
   --general-select-hover: light-dark(color-mix(in oklab, var(--codex-base-ink) 5%, transparent), color-mix(in oklab, var(--codex-base-ink) 8%, transparent));
 }
@@ -37,7 +38,7 @@
 }
 
 /* MrQ5.Content uses m-px at the end edge and a 5px visible gap (Lhpx.ot). */
-.mc-select-popover:is(.settings-send-shortcut-menu, .settings-notification-menu)[data-settings-select="true"] {
+.mc-select-popover:is(.settings-send-shortcut-menu, .settings-shortcut-external-menu, .settings-notification-menu)[data-settings-select="true"] {
   --codex-background-secondary-soft-alpha: var(--general-select-hover);
   --menu-surface: var(--codex-base-surface);
   --settings-menu-ring: 0 0 0 .5px color-mix(in oklab, var(--codex-base-ink) 8%, transparent);
