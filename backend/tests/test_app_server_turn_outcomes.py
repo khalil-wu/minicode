@@ -109,6 +109,11 @@ async def test_user_shell_partial_output_and_terminal_history(tmp_path, monkeypa
             assert command["exitCode"] == -1 and command["durationMs"] == 0
             if action == "interrupt":
                 assert command["aggregatedOutput"] == "command aborted by user"
+                saved = ConversationRepository(tmp_path / "store").get_conversation(tid)
+                result, marker = saved.context_snapshot["history"]
+                assert result["content_kind"] == "shell.user_command" and command["aggregatedOutput"] in result["content"]
+                assert marker["content_kind"] == "generic.turn_aborted" and marker["role"] == "user"
+                assert marker["content"].startswith("<turn_aborted>\nThe user interrupted the previous turn on purpose.")
             else:
                 assert "Sandbox(Timeout" in command["aggregatedOutput"]
                 assert ("started" in command["aggregatedOutput"]) == (action == "timeout-output")

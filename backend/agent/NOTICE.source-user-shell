@@ -4,6 +4,12 @@ backend/app_server/{service,turn_bridge}.py follows OpenAI Codex revision
 app-server-protocol/src/protocol/item_builders.rs::CommandExecutionPresentation
 and shell-command/src/parse_command.rs::shlex_join. See also core/src/context/
 user_shell_command.rs and app-server/tests/suite/v2/thread_shell_command.rs.
+The active-turn path in backend/agent/{turn_input,turn_iteration_runtime,
+turn_iteration_admission,answer_recovery,context,turn_kernel,turn_markers}.py
+and the app-server bridge adapts core/src/session/{handlers,inject,input_queue,
+turn}.rs, tasks/{mod,admission,user_shell}.rs, and context/turn_aborted.rs.
+Responses enter the existing turn queue. They do not start a new user turn.
+The interrupted-turn guidance strings are reproduced from turn_aborted.rs.
 Copyright OpenAI. Licensed under the Apache License, Version 2.0.
 See codex_prompt_resources/LICENSE.txt.
 

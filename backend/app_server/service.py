@@ -13038,6 +13038,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 )
                 started_cmd_item["startedAtMs"] = started_ms
                 started_cmd_item["completedAtMs"] = None
+                if auxiliary_parent is not None:
+                    auxiliary_parent.item_started_at_ms.setdefault(cmd_item_id, started_ms)
                 await _notify_all("item/started", {
                     "threadId": tid,
                     "turnId": turn_id,
@@ -13187,64 +13189,86 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     "timestamp_ms": completed_ms,
                 }
 
-                # Inject into live ContextBuilder if an active turn owns one.
-                live_owner = auxiliary_parent if not standalone else active
-                live_run_ctx = getattr(live_owner, "run_context", None) if live_owner is not None else None
-                live_cb = getattr(live_run_ctx, "context_builder", None) if live_run_ctx is not None else None
-                if live_cb is not None:
-                    try:
-                        from backend.llm.base import LLMMessage
+                record = {
+                    "id": cmd_item_id,
+                    "name": "run_command",
+                    "args": command_args,
+                    "status": completed_item["status"],
+                    "commandSource": completed_item["source"],
+                    "commandActions": completed_item["commandActions"],
+                    "durationMs": completed_item["durationMs"],
+                    "summary": aggregated_output,
+                    "isError": is_error,
+                    "exitCode": exit_code,
+                    "startedAtMs": started_ms,
+                    "completedAtMs": completed_ms,
+                }
+                # inject_no_new_turn delivers a response item to the current
+                # owner. No new UserInput or user-message lifecycle is created.
+                parent = auxiliary_parent
+                if (
+                    parent is not None and parent.flush_persistence is not None
+                    and parent.cancel_event.is_set() and not parent.completed_event.is_set()
+                ):
+                    parent.tool_calls.append(record)
+                    parent.aborted_shell_items.append(shell_history_entry)
+                elif (
+                    parent is not None and parent.flush_persistence is not None
+                    and not parent.finalizing and not parent.cancel_event.is_set()
+                    and parent.turn_input_queue.inject_response_item(
+                        shell_history_entry, expected_turn_id=parent.run_id or turn_id,
+                    )
+                ):
+                    parent.tool_calls.append(record)
+                    if parent.context_builder is not None:
+                        await parent.flush_persistence()
+                else:
+                    if parent is not None and parent.finalizing and parent.task is not None:
+                        # A result arriving after admission closed is independent
+                        # of the final checkpoint. Do not wait on each other.
+                        parent.auxiliary_shell_tasks.discard(asyncio.current_task())
+                        await parent.completed_event.wait()
+                    async with self._thread_persistence_lock(tid):
+                        latest = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+                        if latest is not None:
+                            updated = copy.deepcopy(latest)
+                            transcript = list(getattr(updated, "transcript", None) or [])
+                            # The command is the visible item. The separate user
+                            # fragment belongs only to the model context below.
+                            owner = next((m for m in reversed(transcript) if isinstance(m, dict)
+                                and m.get("role") == "assistant" and m.get("turn_id") == turn_id), None)
+                            if not standalone and owner is not None:
+                                # A late command has no terminal status of its own.
+                                # Keep the parent's failure or interruption intact.
+                                owner["tool_calls"] = [*_transcript_tool_calls(owner), record]
+                                owner["blocks"] = [*(owner.get("blocks") or []), {"type": "tool_call", "record": record}]
+                            else:
+                                transcript.append({
+                                    "id": f"msg-{uuid.uuid4().hex[:12]}",
+                                    "role": "assistant",
+                                    "content": "",
+                                    "turn_id": turn_id,
+                                    "timestamp": completed_ms,
+                                    "startedAtMs": started_ms,
+                                    "completedAtMs": completed_ms,
+                                    **({"terminal_status": "interrupted" if aborted else "completed",
+                                        "completed_at": completed_ms, "duration_ms": duration_ms} if standalone else {}),
+                                    "tool_calls": [record],
+                                })
+                            updated.transcript = transcript
+                            snapshot = copy.deepcopy(dict(getattr(updated, "context_snapshot", None) or {}))
+                            history_list = list(snapshot.get("history") or [])
+                            history_list.append(shell_history_entry)
+                            if standalone and aborted and active.termination_reason != "replaced":
+                                from backend.agent.turn_markers import interrupted_turn_history_marker
 
-                        live_cb._history.append(
-                            LLMMessage(
-                                role="user",
-                                content=shell_context_text,
-                                content_kind="shell.user_command",
-                                timestamp_ms=completed_ms,
-                            )
-                        )
-                    except Exception:
-                        pass
-
-                async with self._thread_persistence_lock(tid):
-                    latest = await to_thread_cancel_safe(self.repository.get_conversation, tid)
-                    if latest is not None:
-                        updated = copy.deepcopy(latest)
-                        transcript = list(getattr(updated, "transcript", None) or [])
-                        # The command is the visible item. The separate user
-                        # fragment belongs only to the model context below.
-                        transcript.append({
-                            "id": f"msg-{uuid.uuid4().hex[:12]}",
-                            "role": "assistant",
-                            "content": "",
-                            "turn_id": turn_id,
-                            "timestamp": completed_ms,
-                            "startedAtMs": started_ms,
-                            "completedAtMs": completed_ms,
-                            **({"terminal_status": "interrupted" if aborted else "completed",
-                                "completed_at": completed_ms, "duration_ms": duration_ms} if standalone else {}),
-                            "tool_calls": [{
-                                "id": cmd_item_id,
-                                "name": "run_command",
-                                "args": command_args,
-                                "status": completed_item["status"],
-                                "commandSource": completed_item["source"],
-                                "commandActions": completed_item["commandActions"],
-                                "durationMs": completed_item["durationMs"],
-                                "summary": aggregated_output,
-                                "isError": is_error,
-                                "exitCode": exit_code,
-                                "startedAtMs": started_ms,
-                                "completedAtMs": completed_ms,
-                            }],
-                        })
-                        updated.transcript = transcript
-                        snapshot = copy.deepcopy(dict(getattr(updated, "context_snapshot", None) or {}))
-                        history_list = list(snapshot.get("history") or [])
-                        history_list.append(shell_history_entry)
-                        snapshot["history"] = history_list
-                        updated.context_snapshot = snapshot
-                        await to_thread_cancel_safe(self.repository.save_conversation, updated)
+                                config = await to_thread_cancel_safe(load_config, cwd=run_cwd, resolve_credentials=False)
+                                marker = interrupted_turn_history_marker(config)
+                                if marker is not None:
+                                    history_list.append({**marker, "timestamp_ms": completed_ms})
+                            snapshot["history"] = history_list
+                            updated.context_snapshot = snapshot
+                            await to_thread_cancel_safe(self.repository.save_conversation, updated)
 
                 await _notify_all("item/completed", {
                     "threadId": tid,
@@ -13282,12 +13306,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if standalone and active is not None:
             active.task = shell_task
         else:
-            bg_tasks = getattr(self, "_aux_shell_tasks", None)
-            if bg_tasks is None:
-                bg_tasks = set()
-                self._aux_shell_tasks = bg_tasks
-            bg_tasks.add(shell_task)
-            shell_task.add_done_callback(bg_tasks.discard)
+            auxiliary_parent.auxiliary_shell_tasks.add(shell_task)
+            shell_task.add_done_callback(auxiliary_parent.auxiliary_shell_tasks.discard)
+            self._spawned_tasks.add(shell_task)
+            shell_task.add_done_callback(self._spawned_tasks.discard)
 
         return {}
 

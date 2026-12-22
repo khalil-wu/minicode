@@ -121,6 +121,10 @@ class ActiveTurn:
     pending_elicitations: dict[str, tuple[str, asyncio.Future[dict[str, Any]], asyncio.Task[Any] | None]] = field(default_factory=dict)
     resolved_rpc_request_ids: set[str] = field(default_factory=set)
     initial_input_state: dict[str, Any] = field(default_factory=dict)
+    item_started_at_ms: dict[str, int] = field(default_factory=dict)
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    auxiliary_shell_tasks: set[asyncio.Task[None]] = field(default_factory=set)
+    aborted_shell_items: list[dict[str, Any]] = field(default_factory=list)
 
 
 _HIDDEN_VISIBILITIES = frozenset({"debug", "hidden", "internal", "redacted"})
@@ -3886,7 +3890,7 @@ async def run_thread_turn(
     active_reasoning_chunks: list[str] = []
     active_reasoning_summaries: list[str] = []
     reasoning_item_counter = 0
-    item_started_at_ms: dict[str, int] = {}
+    item_started_at_ms = active_turn.item_started_at_ms
     turn_completed_items: list[dict[str, Any]] = []
     recovered_blocks: list[dict[str, Any]] = []
     recovered_content = ""
@@ -3896,7 +3900,7 @@ async def run_thread_turn(
     emitted_guardian_keys: set[tuple[Any, ...]] = set()
     emitted_hook_keys: set[tuple[str, str]] = set()
     active_tool_items: dict[str, dict[str, Any]] = {}
-    turn_tool_calls: list[dict[str, Any]] = []
+    turn_tool_calls = active_turn.tool_calls
 
     def _record_turn_tool_call(call_record: dict[str, Any]) -> None:
         rec_id = str(call_record.get("id") or "")
@@ -4140,6 +4144,8 @@ async def run_thread_turn(
         await _emit_item_started(result_item, safe=True)
         await _emit_item_completed(result_item, safe=True)
 
+    progress_lock = asyncio.Lock()
+
     async def _persist_turn_progress(
         terminal_status: str,
         error_obj: dict[str, Any] | None = None,
@@ -4147,6 +4153,17 @@ async def run_thread_turn(
         persist_empty_assistant: bool = False,
         suspended_payload: dict[str, Any] | None = None,
         completed_at_ms: int | None = None,
+    ) -> None:
+        # Auxiliary shell tasks share the active assistant and its checkpoint.
+        # Serialize their flushes with ordinary progress and terminal writes.
+        async with progress_lock:
+            await _write_turn_progress(
+                terminal_status, error_obj, persist_empty_assistant, suspended_payload, completed_at_ms,
+            )
+
+    async def _write_turn_progress(
+        terminal_status: str, error_obj: dict[str, Any] | None, persist_empty_assistant: bool,
+        suspended_payload: dict[str, Any] | None, completed_at_ms: int | None,
     ) -> None:
         if record is None or active_turn.termination_reason == "deleted":
             return
@@ -4286,6 +4303,22 @@ async def run_thread_turn(
                 raw_exported = live_cb.export_snapshot()
                 if isinstance(raw_exported, dict):
                     exported = raw_exported
+                    # tasks/admission.rs only saves unconsumed input on abort
+                    # if the initial prompt was still unclaimed. A shell that
+                    # was itself aborted records its output before the marker.
+                    claimed = active_turn.initial_input_state.get("already_recorded")
+                    pending_items = () if claimed and terminal_status in {"interrupted", "suspended"} else (
+                        active_turn.turn_input_queue.pending_response_items()
+                    )
+                    if pending_items:
+                        exported["history"] = [*exported.get("history", []), *pending_items]
+                    if active_turn.aborted_shell_items:
+                        history = list(exported.get("history", []))
+                        end = len(history)
+                        if end and history[-1].get("content_kind") == "generic.turn_aborted":
+                            end -= 1
+                        history[end:end] = active_turn.aborted_shell_items
+                        exported["history"] = history
             except Exception:
                 exported = None
         if exported is None and suspended_payload is not None:
@@ -4334,6 +4367,14 @@ async def run_thread_turn(
             except Exception:
                 if suspended_payload is not None:
                     raise
+
+    async def _flush_turn_persistence() -> None:
+        await _persist_turn_progress("in_progress", persist_empty_assistant=True)
+
+    active_turn.flush_persistence = _flush_turn_persistence
+    effective_run_id = f"{turn_id}_rec_{uuid.uuid4().hex[:8]}" if is_recovery_turn else turn_id
+    active_turn.run_id = effective_run_id
+    active_turn.turn_input_queue.begin_turn(effective_run_id)
 
     try:
         try:
@@ -4510,11 +4551,6 @@ async def run_thread_turn(
         }
         if retained_text_input is not None:
             active_turn.initial_input_state["input"] = copy.deepcopy(retained_text_input)
-
-        async def _flush_turn_persistence() -> None:
-            await _persist_turn_progress("in_progress", persist_empty_assistant=True)
-
-        active_turn.flush_persistence = _flush_turn_persistence
 
         config = await to_thread_cancel_safe(load_config, cwd=cwd)
         active_feature_flags = getattr(config, "feature_flags", None)
@@ -5402,9 +5438,6 @@ async def run_thread_turn(
                 fut.set_result(decision)
             return decision
 
-        effective_run_id = f"{turn_id}_rec_{uuid.uuid4().hex[:8]}" if is_recovery_turn else turn_id
-        active_turn.run_id = effective_run_id
-
         sdk_session = create_session(
             session_id=f"{thread_id}-review-{turn_id}" if is_review_task else thread_id,
             llm=llm_adapter,
@@ -5474,7 +5507,6 @@ async def run_thread_turn(
             "service_tier": effective_service_tier,
             "approvals_reviewer": effective_reviewer,
         }
-        active_turn.turn_input_queue.begin_turn(turn_id)
 
         async def _persist_steered_user(
             steer_content: str,
@@ -7579,6 +7611,14 @@ async def run_thread_turn(
                 break
             next_steer = active_turn.turn_input_queue.pop_steer()
             if next_steer is None:
+                pending = active_turn.turn_input_queue.take_response_items()
+                if pending:
+                    # tasks/mod.rs::on_task_finished keeps the same regular
+                    # task when input races the end of its last sampling step.
+                    for item in pending:
+                        context_builder.append_injected_response(item)
+                    current_prompt, current_attachments, current_selected_skills = "", [], []
+                    continue
                 # Codex on_task_finished claims the task under the same lock
                 # as steering admission. No await separates our empty queue
                 # check from closing this event-loop-owned ActiveTurn.
@@ -7586,6 +7626,8 @@ async def run_thread_turn(
                 active_turn.finalizing = True
                 break
             raw_next_data = getattr(next_steer.original_command, "data", None)
+            for item in next_steer.preceding_response_items:
+                context_builder.append_injected_response(item)
             next_cmd_map = raw_next_data if isinstance(raw_next_data, Mapping) else {}
             next_additional = next_cmd_map.get("additional_context")
             if isinstance(next_additional, list):
@@ -7732,6 +7774,10 @@ async def run_thread_turn(
         async def _finalize_turn() -> None:
             nonlocal completed_emitted, last_notified_goal_key, exited_review_emitted
             nonlocal sdk_query_iterator
+            if active_turn.cancel_event.is_set() and active_turn.auxiliary_shell_tasks:
+                # The same cancellation signal stops each process. Collect its
+                # item before publishing the terminal assistant and checkpoint.
+                await asyncio.gather(*tuple(active_turn.auxiliary_shell_tasks), return_exceptions=True)
             if active_turn.suspended:
                 await _finish_retained_query()
                 # Codex Op::SuspendTurnAndShutdown parity (turn_suspension.rs:57-121):

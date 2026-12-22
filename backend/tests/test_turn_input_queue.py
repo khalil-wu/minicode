@@ -86,6 +86,55 @@ def test_queued_user_input_prevents_final_item_from_deferring_current_turn():
     assert queue.defer_mailbox_to_next_turn("owned-turn")
 
 
+def test_pending_response_items_wake_activity_but_never_become_user_commands():
+    async def scenario():
+        queue = TurnInputQueue()
+        item = {"role": "user", "content": "command output", "content_kind": "shell.user_command"}
+        assert not queue.inject_response_item(item, expected_turn_id="")
+        epoch = queue.begin_turn("turn")
+        assert queue.defer_mailbox_to_next_turn("turn")
+        seq = queue.activity_cursor()
+        assert not queue.inject_response_item(item, expected_turn_id="foreign")
+        assert queue.activity_cursor() == seq
+        with queue.steer_wake_event() as wake:
+            waiter = asyncio.create_task(queue.wait_for_activity(after_seq=seq, timeout=1))
+            await asyncio.sleep(0)
+            assert queue.inject_response_item(item, expected_turn_id="turn")
+            assert await waiter and not wake.is_set()
+        assert queue.mailbox_deliverable("turn") and not queue.defer_mailbox_to_next_turn("turn")
+        assert queue.begin_turn("turn") == epoch
+        assert not queue.try_begin_interrupt_if_no_pending("turn")
+        assert queue.pending_count() == 1 and not queue.snapshot() and queue.pop_steer() is None
+        assert queue.phase_snapshot()["pending_steer_count"] == 0
+        queue.pending_response_items()[0]["content"] = "changed copy"
+        assert queue.pending_response_items() == queue.take_response_items() == (item,)
+        assert not queue.take_response_items() and queue.pending_count() == 0
+        assert queue.inject_response_item(item, expected_turn_id="turn")
+        assert queue.seal_and_drain_commands() == []
+        assert not queue.inject_response_item(item, expected_turn_id="turn")
+        assert not queue.take_response_items() and queue.pending_response_items() == (item,)
+        assert queue.begin_turn("new") == epoch + 1 and not queue.pending_response_items()
+
+    asyncio.run(scenario())
+
+
+def test_pending_response_items_preserve_order_with_steering_and_follow_up_restore():
+    queue = TurnInputQueue()
+    queue.begin_turn("run")
+    first = _command("first", "actual steer")
+    second = _command("second", "next steer")
+    assert queue.inject_response_item({"content": "before"}, expected_turn_id="run")
+    assert queue.enqueue_command(first) is not None
+    assert queue.inject_response_item({"content": "after"}, expected_turn_id="run")
+    assert queue.enqueue_command(second) is not None
+    assert queue.inject_response_item({"content": "last"}, expected_turn_id="run")
+    steer = queue.pop_steer()
+    assert steer.original_command is first and steer.preceding_response_items == ({"content": "before"},)
+    assert queue.take_response_items() == ({"content": "after"},)
+    assert queue.seal_and_drain_commands() == [second]
+    assert queue.pending_response_items() == ({"content": "last"},)
+
+
 def test_terminal_mailbox_closure_preserves_pending_input_for_cleanup():
     queue = TurnInputQueue()
     queue.begin_turn("owned-turn")

@@ -508,10 +508,14 @@ class TurnKernel:
                 )
             )
         try:
-            from backend.agents.source_roles import source_agent_options
+            from backend.agent.turn_markers import interrupted_turn_history_marker
+
             snapshot = self.run_context.model_execution
-            if snapshot is None or source_agent_options(snapshot.config)["interrupt_message"]:
-                context_builder.append_user("[Request interrupted by user]")
+            marker = interrupted_turn_history_marker(
+                snapshot.config if snapshot is not None else None, version=self.run_context.multi_agent_version,
+            )
+            if marker is not None and self.run_context.cancel_reason != "replaced":
+                context_builder.append_injected_response(marker)
         except Exception as exc:
             logger.warning("Cancel-path interruption marker append failed: %s", exc)
             events.append(

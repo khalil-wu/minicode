@@ -398,6 +398,7 @@ def test_query_engine_suspend_cancel_reason_saves_resumable_checkpoint_without_c
         msg.role == "user" and "[Request interrupted by user]" in str(msg.content)
         for msg in ctx_builder._history
     )
+    assert not any(msg.content_kind == "generic.turn_aborted" for msg in ctx_builder._history)
     assert any(
         msg.role == "tool" and msg.tool_call_id == "call-dangling"
         for msg in ctx_builder._history
@@ -590,6 +591,7 @@ def test_run_agent_loop_suspend_branch_reconciles_without_user_interrupt_marker(
         msg.role == "user" and "[Request interrupted by user]" in str(msg.content)
         for msg in ctx_builder._history
     )
+    assert not any(msg.content_kind == "generic.turn_aborted" for msg in ctx_builder._history)
     assert any(msg.role == "tool" and msg.tool_call_id == "call-loop" for msg in ctx_builder._history)
     checkpoint = load_latest_run_checkpoint(
         "session-loop-suspend",

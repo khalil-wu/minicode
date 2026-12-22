@@ -3860,6 +3860,7 @@ class ContextBuilder:
                 message.role != "user"
                 or message.tool_call_id
                 or message.tool_calls
+                or message.content_kind in {"shell.user_command", "generic.turn_aborted"}
                 or self._is_durable_runtime_update(message)
             ):
                 continue
@@ -4473,12 +4474,10 @@ class ContextBuilder:
             or prompt_context.get("turn_aborted")
         ):
             return ""
-        return (
-            "<turn_aborted>\n"
-            "The previous turn was interrupted by the user. Tools or shell commands from that turn may have "
-            "partially executed; inspect current state before assuming prior work completed.\n"
-            "</turn_aborted>"
-        )
+        from backend.agent.turn_markers import interrupted_turn_history_marker
+
+        marker = interrupted_turn_history_marker()
+        return marker["content"] if marker is not None else ""
 
     def _has_thread_coordination_tools(self, state: AgentState) -> bool:
         """Desktop rJ's threadToolsEnabled gate, using the admitted host tools.
@@ -4552,6 +4551,11 @@ class ContextBuilder:
         self._record_model_output_boundary(message)
         if answer_source in {"model_final", "model_commentary", "retained"}:
             self._record_guardian_assistant(content, phase=phase, provider_items=provider_items)
+
+    def append_injected_response(self, item: dict[str, Any]) -> None:
+        """Record a contextual input while preserving its role and content kind."""
+        message = LLMMessage(**item)
+        self._history_store.append(message, raw_content=message.content)
 
     def append_message_board_notification(self, content: str) -> None:
         self._history_store.append(LLMMessage(role="assistant", content=content,
@@ -5036,6 +5040,7 @@ class ContextBuilder:
             if stripped == content:
                 if (
                     not message.is_user_input
+                    and message.content_kind != "generic.turn_aborted"
                     and not str(message.runtime_context or "").strip()
                     and self._is_standalone_legacy_runtime_update(content)
                 ):
