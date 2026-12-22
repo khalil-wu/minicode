@@ -4119,6 +4119,7 @@ async def run_thread_turn(
         *,
         persist_empty_assistant: bool = False,
         suspended_payload: dict[str, Any] | None = None,
+        completed_at_ms: int | None = None,
     ) -> None:
         if record is None or active_turn.termination_reason == "deleted":
             return
@@ -4218,9 +4219,12 @@ async def run_thread_turn(
                 "role": "assistant",
                 "content": assistant_text,
                 "turn_id": turn_id,
-                "timestamp": int(time.time() * 1000),
+                "timestamp": next(iter(item_started_at_ms.values()), int(time.time() * 1000)),
                 "terminal_status": persisted_terminal_status,
             }
+            if completed_at_ms is not None:
+                assistant_msg["completed_at"] = completed_at_ms
+                assistant_msg["duration_ms"] = max(0, completed_at_ms - turn_started_at_ms)
             if is_review_task:
                 assistant_msg["root_turn_id"] = turn_id
             if persisted_terminal_status == "failed" and isinstance(error_obj, dict) and error_obj:
@@ -5182,6 +5186,8 @@ async def run_thread_turn(
         # Source session/review.rs and tasks/review.rs forward the delegate's
         # TurnStarted and UserMessage. Its parent alone receives TurnComplete.
         input_turn_id = f"turn_{uuid.uuid4().hex[:12]}" if is_review_task else turn_id
+        turn_started_at_ms = int(time.time() * 1000)
+        turn_started_at_sec = turn_started_at_ms // 1000
         review_user_item = None
         if not is_goal_continuation and tool_output_spec is None and not active_turn.initial_input_state.get("transcript_recorded"):
             has_existing_user_for_turn = is_recovery_turn and any(
@@ -5197,6 +5203,7 @@ async def run_thread_turn(
                     "content": copy.deepcopy(retained_text_input) if retained_text_input is not None else prompt,
                     "attachments": attachments,
                     "turn_id": input_turn_id,
+                    "timestamp": turn_started_at_ms,
                     "turn_status": "in_progress",
                 }
                 if is_review_task:
@@ -5230,8 +5237,6 @@ async def run_thread_turn(
         # so a hard crash between user write and first tool/token never reports completed.
         await _persist_turn_progress("in_progress", persist_empty_assistant=True)
 
-        turn_started_at_ms = int(time.time() * 1000)
-        turn_started_at_sec = turn_started_at_ms // 1000
         await _notify_thread_status({"type": "active", "activeFlags": []})
         await _safe_notify("turn/started", {
             "threadId": thread_id,
@@ -8072,10 +8077,12 @@ async def run_thread_turn(
                     safe=True,
                 )
             await _close_active_reasoning(safe=True)
+            completed_at_ms = int(time.time() * 1000)
             await _persist_turn_progress(
                 status,
                 error_payload,
                 persist_empty_assistant=(record is not None),
+                completed_at_ms=completed_at_ms,
             )
             # Codex thread_read_state.rs:91-157 parity: publish durable terminal attention
             # for eligible user-visible local threads after persistence, respecting
@@ -8274,7 +8281,6 @@ async def run_thread_turn(
 
             if not completed_emitted:
                 completed_emitted = True
-                completed_at_ms = int(time.time() * 1000)
                 completed_at_sec = completed_at_ms // 1000
                 turn_duration_ms = max(0, completed_at_ms - turn_started_at_ms)
                 turn_obj: dict[str, Any] = {

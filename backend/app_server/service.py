@@ -1301,6 +1301,7 @@ def _extract_transcript_turns(
     *,
     active_turn_ids: tuple[str, ...] | set[str] = (),
     dynamic_tool_identities: Mapping[str, tuple[str | None, str]] | None = None,
+    item_indices: list[int] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[list[dict[str, Any]]]]:
     ordered_turns: list[dict[str, Any]] = []
     turn_messages: list[list[dict[str, Any]]] = []
@@ -1344,6 +1345,8 @@ def _extract_transcript_turns(
         completed_at_ms: int | None,
     ) -> None:
         turn["items"].append(item)
+        if item_indices is not None:
+            item_indices.append(index)
         entries.append({
             "turnId": turn["id"],
             "item": copy.deepcopy(item),
@@ -1910,8 +1913,8 @@ def _extract_transcript_turns(
                         "id": cid,
                         "type": "contextCompaction",
                     },
-                    started_at_ms=msg_started_ms,
-                    completed_at_ms=msg_completed_ms or msg_started_ms,
+                    started_at_ms=_normalize_timestamp_ms(compaction_block.get("startedAt")) or msg_started_ms,
+                    completed_at_ms=_normalize_timestamp_ms(compaction_block.get("finishedAt")) or msg_completed_ms,
                 )
             if isinstance(blocks, list):
                 for b_idx, block in enumerate(blocks):
@@ -1984,6 +1987,24 @@ def _extract_transcript_turns(
             ordered_turns.append(turn)
             turn_messages.append([])
 
+    # Both thread/turns/list and timeline boundaries consume the same durable
+    # times. Older transcripts may only have the original message timestamp.
+    for turn, messages in zip(ordered_turns, turn_messages, strict=True):
+        first = messages[0] if messages else {}
+        last = messages[-1] if messages else {}
+        started = _normalize_timestamp_ms(first.get("startedAtMs") or first.get("timestamp"))
+        completed = duration = None
+        if turn["status"] != "inProgress":
+            completed = _normalize_timestamp_ms(last.get("completed_at") or last.get("completedAtMs") or last.get("timestamp"))
+            duration = _nonnegative_int(last.get("duration_ms"))
+            if completed is not None and duration is not None:
+                started = completed - duration
+            elif completed is not None and started is not None:
+                duration = max(0, completed - started)
+        turn.setdefault("rootTurnId", turn["id"])
+        turn["startedAt"] = started // 1000 if started is not None else None
+        turn["completedAt"] = completed // 1000 if completed is not None else None
+        turn["durationMs"] = duration
     return ordered_turns, entries, turn_messages
 
 
@@ -9632,6 +9653,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     "id": item_id,
                     "source": "manual",
                     "status": "completed",
+                    "turn_started_at": started_ms,
                     "started_at": item_started_ms,
                     "finished_at": now_ms,
                 }
@@ -9686,7 +9708,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         finally:
             if active_turn is not None:
                 active_turn.finalizing = True
-            completed_ms = int(time.time() * 1000)
+            completed_ms = now_ms if item_completed else int(time.time() * 1000)
             try:
                 if turn_started:
                     if active_turn is not None and status != "completed" and not item_completed:

@@ -19,6 +19,7 @@ from backend.app_server.protocol import (
     INTERNAL_ERROR,
     INVALID_PARAMS,
     INVALID_REQUEST,
+    METHOD_NOT_FOUND,
     OVERLOADED_ERROR_CODE,
     JsonRpcError,
     JsonRpcSession,
@@ -377,34 +378,21 @@ class AppServerExtendedHandlersMixin:
         return {"data": items}
 
     async def handle_thread_timeline_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        """List chronological timeline entries derived from stored turns and items."""
+        """List the most recent page of persisted ordinary and voice history."""
         from backend.app_server import service as _svc
+        from backend.app_server.thread_timeline import page_limit, timeline_page
+        from backend.conversations.models import CONVERSATION_ID_PATTERN
 
-        tid = _non_empty_str(params.get("threadId"), "threadId")
-        start = _parse_offset_cursor(params.get("cursor"))
-        limit = _parse_page_limit(params.get("limit"), default=50, maximum=200)
-
-        record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
-        if record is None:
-            raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
-        _, entries = _svc._thread_history_page(record, active_turn_ids=self._active_turn_ids_for(tid))
-        timeline = [
-            {
-                "id": str(entry["item"].get("id") or ""),
-                "turnId": entry["turnId"],
-                "type": "item",
-                "position": idx,
-                "item": entry["item"],
-            }
-            for idx, entry in enumerate(entries)
-        ]
-        page, next_cursor = _paginate_slice(timeline, start=start, limit=limit)
-        rt = self._realtime_sessions.get(tid)
-        return {
-            "data": page,
-            "nextCursor": next_cursor,
-            "activeRealtimeSessionAtPageStart": rt.get("sessionId") if isinstance(rt, Mapping) else None,
-        }
+        tid = _svc._ensure_valid_relation_thread_id_format(_non_empty_str(params.get("threadId"), "threadId"), label="thread id")
+        limit = page_limit(params.get("limit"))
+        record = (await to_thread_cancel_safe(self.repository.get_conversation, tid)
+                  if CONVERSATION_ID_PATTERN.fullmatch(tid) else None)
+        if record is not None and getattr(record, "archived", False):
+            raise JsonRpcError(INVALID_REQUEST, f"thread {tid} is archived")
+        active = self._active_turn_ids_for(tid)
+        if record is None or (not record.transcript and not active and not record.parent_conversation_id):
+            raise JsonRpcError(METHOD_NOT_FOUND, "thread/timeline/list is not supported yet")
+        return timeline_page(record, active_turn_ids=active, cursor=params.get("cursor"), limit=limit)
 
     async def handle_thread_read_state_update(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         """Update durable read/unread state for a thread using ConversationRepository."""
