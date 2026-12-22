@@ -229,6 +229,11 @@ class CompactionNoopError(RuntimeError):
         super().__init__(message)
 
 
+def _manual_compaction_request(metadata: dict[str, Any] | None) -> bool:
+    source = (metadata or {}).get("_source_responses_metadata") or {}
+    return (source.get("compaction") or {}).get("trigger") == "manual"
+
+
 def local_timezone_name(now: datetime | None = None) -> str:
     """Name the host time zone in a form the model can reason about.
 
@@ -6070,7 +6075,9 @@ class ContextBuilder:
         # the replacement boundary.
         recent_start = self._compaction_inflight_start()
 
-        if recent_start <= pinned_end:
+        # CompactTask supplies its own input even before the first user turn.
+        # Never rewrite an opaque provider prefix or an unsettled tool call.
+        if recent_start <= pinned_end and (self._history or not manual):
             raise CompactionNoopError()
 
         # Capture this step's producer before the provider await. Source
@@ -6419,7 +6426,7 @@ class ContextBuilder:
                     if not self.needs_compaction(state, tool_schemas=tool_schemas):
                         return "Provider-native context compaction completed."
         recent_start = self._compaction_inflight_start()
-        if recent_start == 0:
+        if recent_start == 0 and (self._history or not _manual_compaction_request(request_metadata)):
             raise CompactionNoopError()
         compact_builder = self
         if recent_start < len(self._history):
@@ -6787,7 +6794,7 @@ class ContextBuilder:
         summarized_input: list[LLMMessage] | None = None) -> str:
         from backend.agent.error_withholding import is_context_overflow_error
 
-        if not early:
+        if not early and not _manual_compaction_request(request_metadata):
             raise CompactionNoopError()
         if self._llm is None:
             raise RuntimeError("No LLM is bound to this context for compaction")

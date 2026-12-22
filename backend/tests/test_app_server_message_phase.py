@@ -168,12 +168,16 @@ async def test_message_phase_compaction_cold_resume_and_followup_request(tmp_pat
     first_messages = [("compact_progress", "commentary", "Before compaction."),
                       ("compact_final", "final_answer", "Answer before compaction.")]
     followup_messages = [("compact_followup", "final_answer", "Answer after compaction.")]
+    compact_request = asyncio.Event()
+    release_compact = asyncio.Event()
 
     async def respond(request, reader, writer):
         assert (request.method, request.path) == ("POST", "/v1/responses")
         body = request.body or {}
         if any(isinstance(item, dict) and item.get("type") == "compaction_trigger"
                for item in body.get("input", [])):
+            compact_request.set()
+            await asyncio.wait_for(release_compact.wait(), timeout=10)
             await send_sse(writer, _compaction_response())
             return
         if "fixture-window" in json.dumps(body.get("input", []), ensure_ascii=False):
@@ -213,7 +217,26 @@ async def test_message_phase_compaction_cold_resume_and_followup_request(tmp_pat
                 before_compact = await rpc("thread/read", threadId=tid, includeTurns=True)
                 exact_before_compact = await rpc("thread/items/read", threadId=tid, turnId=first_turn_id,
                                                  itemIds=["compact_progress", "compact_final"])
-                compacted = await rpc("thread/compact/start", threadId=tid, cwd=str(workspace))
+                before = len(events)
+                pending = asyncio.create_task(rpc("thread/compact/start", threadId=tid, cwd=str(workspace)))
+                try:
+                    async with asyncio.timeout(8):
+                        await compact_request.wait()
+                        compacted = await pending
+                    assert compacted == {}
+                    assert events[before]["result"] == {}
+                    assert not any(e.get("method") == "turn/completed" for e in events[before:])
+                finally:
+                    release_compact.set()
+                    await asyncio.gather(pending, return_exceptions=True)
+                async with asyncio.timeout(20):
+                    while not any(e.get("method") == "turn/completed" for e in events[before:]):
+                        await receive()
+                compact_turns = [e["params"]["turn"] for e in events[before:]
+                                 if e.get("method") in {"turn/started", "turn/completed"}]
+                assert [t["status"] for t in compact_turns] == ["inProgress", "completed"]
+                assert all(t["itemsView"] == "notLoaded" and t["items"] == [] for t in compact_turns)
+                assert compact_turns[0]["id"] == compact_turns[1]["id"]
                 compact_events = [
                     {
                         "method": event.get("method"),
@@ -319,6 +342,9 @@ async def test_message_phase_compaction_cold_resume_and_followup_request(tmp_pat
         assert [event["method"] for event in compact_events] == [
             "item/started", "item/completed", "thread/compacted", "turn/completed",
         ]
+        assert compact_events[0]["itemId"] == compact_events[1]["itemId"]
+        assert compact_events[0]["itemId"] != compact_turns[0]["id"]
+        assert {e["turnId"] for e in compact_events} == {compact_turns[0]["id"]}
         assert any(event["method"] == "item/started" and event["type"] == "contextCompaction"
                    for event in compact_events), compact_events
         assert any(event["method"] == "item/completed" and event["type"] == "contextCompaction"

@@ -12,3 +12,17 @@ turn/completed notification.
 MiniCode retains the runner while the final notification is delivered.
 The service releases only turns registered by the same owner. A client
 can start a new operation as soon as it receives turn/completed.
+
+For thread/compact/start, codex-rs/app-server/src/request_processors/
+thread_processor.rs::thread_compact_start_inner returns an empty response
+after submission. In codex-rs/core/src/session/handlers.rs, compact aborts
+the previous task before starting CompactTask. In core/src/tasks/compact.rs
+the task starts before context preparation and supplies the compaction
+prompt even without previous messages. In app-server/src/request_processors/
+turn_processor.rs, a non-steerable task rejects new input with an internal
+error. See also app-server/tests/suite/v2/compaction.rs.
+
+MiniCode dispatches the manual operation from its existing JSON-RPC
+post-response callback. A local caller can await the same operation and
+its committed summary. The transaction retains the original operation ID
+for rollback and independently identifies the contextCompaction item.
