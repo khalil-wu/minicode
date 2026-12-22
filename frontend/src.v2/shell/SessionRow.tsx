@@ -192,7 +192,7 @@ const SessionRowComponent = ({
     : null;
   const showErrorIndicator = !deleting && (sessionStatus === "error" || Boolean(hasError));
   const rowRef = useRef<HTMLDivElement>(null);
-  const [contextInvocation, setContextInvocation] = useState<{ position: { x: number; y: number }; target: HTMLButtonElement } | null>(null);
+  const [contextInvocation, setContextInvocation] = useState<{ position: { x: number; y: number }; target: HTMLButtonElement; pointer?: boolean } | null>(null);
   const [hoverCardPosition, setHoverCardPosition] = useState<{ left: number; top: number } | null>(null);
   const [cardRenaming, setCardRenaming] = useState(false);
   const [cardRenameValue, setCardRenameValue] = useState(c.title);
@@ -488,7 +488,7 @@ const SessionRowComponent = ({
         closeHoverCardImmediately();
         event.preventDefault(); event.stopPropagation();
         const target = rowRef.current!.querySelector<HTMLButtonElement>(":scope > button")!;
-        setContextInvocation({ position: { x: event.clientX, y: event.clientY }, target });
+        setContextInvocation({ position: { x: event.clientX, y: event.clientY }, target, pointer: true });
         onSetMenuFor(presentationId);
       }}
       onKeyDown={event => {
@@ -701,6 +701,7 @@ const SessionRowComponent = ({
         <ConversationMenu
           anchor={contextInvocation?.target ?? rowRef.current?.querySelector<HTMLButtonElement>(":scope > button") ?? null}
           position={contextInvocation?.position}
+          focusFirst={!contextInvocation?.pointer}
           menuId={menuId}
           conversationId={c.id}
           workspaceRoot={c.executionCwd || c.worktreePath || c.workspaceRoot}

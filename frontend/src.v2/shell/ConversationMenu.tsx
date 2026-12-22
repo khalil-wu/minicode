@@ -5,6 +5,7 @@ import { pushToast } from "../overlays/ToastContainer";
 export interface ConversationMenuProps {
   anchor: HTMLElement | null;
   position?: { x: number; y: number };
+  focusFirst?: boolean;
   menuId: string;
   conversationId: string;
   workspaceRoot?: string;

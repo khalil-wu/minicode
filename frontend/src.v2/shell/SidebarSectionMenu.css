@@ -4,9 +4,7 @@
   position: relative;
   border: 0;
   background: transparent;
-  /* MR1J dark textForegroundTertiary = .42 + .13 * contrast.
-     The shared muted role carries .45 + .10 * contrast. */
-  color: light-dark(var(--text-muted), rgb(from var(--text-muted) r g b / calc(.42 + (alpha - .45) * 1.3)));
+  color: var(--codex-text-foreground-tertiary, var(--text-tertiary));
 
   &:is(:hover, [aria-expanded="true"]) { color: var(--text-primary); }
   &:focus-visible { outline: none; }
@@ -24,6 +22,7 @@
 
 /* pJ → rmk3. Use the MR1J roles projected by appearanceColorTokens.
    The dropdown ring and --shadow-xl-spread each paint a half-pixel border. */
+.context-menu-surface.mc-conversation-menu[data-point-menu],
 .context-menu-surface.mc-sidebar-section-menu {
   -webkit-font-smoothing: antialiased;
   --section-menu-ring: 0 0 0 .5px var(--codex-border-default);
@@ -32,15 +31,18 @@
   --border-subtle: var(--codex-border-default);
 }
 
+.context-menu-surface.mc-conversation-menu[data-point-menu] .mc-menu-leading-icon,
 .context-menu-surface.mc-sidebar-section-menu .mc-menu-leading-icon {
   opacity: 1;
 }
 
+.context-menu-surface.mc-conversation-menu[data-point-menu] .mc-menu-content > .truncate,
 .context-menu-surface.mc-sidebar-section-menu .mc-menu-content > .truncate {
   flex: 0 1 auto;
 }
 
 /* rmk3 renders the title's right-click popup with the opaque context surface. */
+.context-menu-surface.mc-conversation-menu[data-point-menu],
 .context-menu-surface.mc-sidebar-section-menu[data-side="right"] {
   overscroll-behavior: contain;
   --menu-background-color: var(--codex-surface-elevated-secondary);
@@ -50,6 +52,33 @@
   --border-subtle: color-mix(in oklab, var(--codex-border-default) 60%, transparent);
 }
 
+.context-menu-surface.mc-conversation-menu[data-point-menu] > [role="separator"],
 .context-menu-surface.mc-sidebar-section-menu[data-side="right"] > [role="separator"] {
   margin-inline: 4px !important; /* Override ContextMenu's inline dropdown inset. */
+}
+
+/* rmk3 + Hisn render a 180px context menu and 200px flyouts. */
+.context-menu-surface.mc-conversation-menu[data-point-menu] {
+  display: flex;
+  flex-direction: column;
+  font-size: 1rem;
+  line-height: 1.5;
+  border-radius: var(--radius-2xl);
+  corner-shape: var(--codex-corner-shape);
+
+  &[data-point-menu="submenu"] { min-width: min(200px, calc(100vw - 16px)); }
+  & > * { flex-shrink: 0; }
+  & .mc-menu-item {
+    border-radius: var(--radius-xl);
+    corner-shape: inherit;
+    &:not(:focus, [aria-expanded="true"]) { --surface-hover: transparent; }
+  }
+  & .mc-menu-shortcut {
+    --text-muted: var(--codex-text-foreground-tertiary);
+    min-width: 16px;
+    line-height: 16px;
+    text-align: center;
+    white-space: nowrap;
+  }
+  & [data-menu-source-icon="submenu"] { opacity: .5; }
 }
