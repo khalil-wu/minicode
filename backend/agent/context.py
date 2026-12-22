@@ -2767,17 +2767,19 @@ class ContextBuilder:
         return self._render_prompt_messages(state, workspace_root, parts)
 
     @staticmethod
-    def _initial_world_state_messages(agents_state: AgentsMdState | None, permissions: str | None,
+    def _initial_developer_fragments(skills: str | None, permissions: str | None,
         collaboration_mode: str | None) -> list[LLMMessage]:
+        # Codex 37103d7f session/world_state.rs:262-314,399-418 and
+        # context/world_state/mod.rs:596-609 register host_skills just
+        # before PermissionsState when present, otherwise at the end.
         fragments = []
-        agents = agents_state.fragment() if agents_state is not None else None
-        if agents is not None:
-            fragments.append(agents)
         for kind, content in (("permissions.instructions", permissions),
                 ("collaboration_mode.instructions", collaboration_mode)):
             if content:
                 fragments.append(LLMMessage(role="developer", content=content, content_kind=kind,
                     content_metadata={"provenance": {"type": "harness", "hook": False}}, private_model_only=True))
+        if skills:
+            fragments.insert(0 if permissions else len(fragments), LLMMessage(role="developer", content=skills))
         return fragments
 
     def _initial_context_position(self, history: list[LLMMessage]) -> int:
@@ -2801,11 +2803,11 @@ class ContextBuilder:
         # those exact fragments here, leaving recorded diffs in place.
         from backend.agent.agents_md_world_state import AgentsMdState
 
-        fragments = []
-        if self._prefix_skill_instructions:
-            fragments.append(LLMMessage(role="developer", content=self._prefix_skill_instructions))
-        fragments.extend(self._initial_world_state_messages(AgentsMdState.from_snapshot(self._prefix_agents_md),
-            self._prefix_permissions_instructions, self._prefix_collaboration_mode))
+        fragments = self._initial_developer_fragments(self._prefix_skill_instructions,
+            self._prefix_permissions_instructions, self._prefix_collaboration_mode)
+        agents_state = AgentsMdState.from_snapshot(self._prefix_agents_md)
+        if agents_state is not None and (agents := agents_state.fragment()) is not None:
+            fragments.append(agents)
         if not fragments:
             return history
         at = self._initial_context_position(history)
@@ -2869,9 +2871,6 @@ class ContextBuilder:
             from backend.services.projectless_directory_service import projectless_developer_instructions
 
             messages.append(LLMMessage(role="developer", content=projectless_developer_instructions(projectless)))
-        skill_instructions = prompt_parts.render_skill_instructions()
-        if skill_instructions and self._include_skill_instructions:
-            messages.append(LLMMessage(role="developer", content=skill_instructions))
         if self.token_budget_enabled and self._context_window_config.limits(self._llm, self._context_window_model_info)[1] is not None:
             context = self._tool_execution_context
             agent_path = context.metadata.get("agent_path") if context is not None else None
@@ -2902,7 +2901,9 @@ class ContextBuilder:
             else:
                 collab_block = self._build_collaboration_mode_block(state)
                 self._pending_prefix_collaboration_mode = collab_block
-        messages.extend(self._initial_world_state_messages(agents_state, prompt_parts.permissions_instructions, collab_block))
+        messages.extend(self._initial_developer_fragments(
+            prompt_parts.render_skill_instructions() if self._include_skill_instructions else None,
+            prompt_parts.permissions_instructions, collab_block))
         context = self._tool_execution_context
         policy = context.metadata.get("_toolset_policy") if context is not None else None
         coordination = policy.coordination_options if policy is not None else None
@@ -2927,6 +2928,10 @@ class ContextBuilder:
         if app_runtime is not None:
             messages.extend(app_runtime.model_context_messages(
                 tool_context.metadata["conversation_store_id"], tool_context.conversation_id, llm=self._llm))
+        # session/mod.rs:5245-5319 separates contextual user instructions
+        # from the preceding developer sections before appending real input.
+        if agents_state is not None and (agents := agents_state.fragment()) is not None:
+            messages.append(agents)
         supports_images = capabilities_for_adapter(self._llm).vision is not False
         supports_pdf = supports_native_pdf_input(self._llm)
         # Retain historical bytes on disk, but retire only the typed blocks

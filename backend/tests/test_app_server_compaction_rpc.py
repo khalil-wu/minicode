@@ -150,7 +150,7 @@ async def test_manual_compaction_owns_its_turn_and_commits_only_on_success(tmp_p
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('developer', [False, True])
-@pytest.mark.parametrize('scope', ['trusted', 'untrusted', 'empty', 'no_env_block', 'minimal'])
+@pytest.mark.parametrize('scope', ['trusted', 'untrusted', 'empty', 'no_env_block', 'no_permission_block', 'minimal'])
 async def test_cold_back_to_back_compactions_capture_the_replacement_step(tmp_path, monkeypatch, developer, scope):
     """compact.rs:277-307,431-442. Each call summarizes the preceding window."""
     root = tmp_path / 'workspace'
@@ -158,12 +158,12 @@ async def test_cold_back_to_back_compactions_capture_the_replacement_step(tmp_pa
     (root / '.git').mkdir()
     agents = root / 'AGENTS.md'
     agents.write_text('ORIGINAL_GUIDELINE\n')
-    has_project = scope in {'trusted', 'no_env_block', 'minimal'}
+    has_project = scope in {'trusted', 'no_env_block', 'no_permission_block', 'minimal'}
     settings_file = _isolate_settings_env(monkeypatch, tmp_path)
     settings_file.write_text(json.dumps({'projects': {str(root): {
         'trust_level': 'untrusted' if scope == 'untrusted' else 'trusted'}},
         'include_environment_context': scope not in {'no_env_block', 'minimal'},
-        'include_permissions_instructions': scope != 'minimal',
+        'include_permissions_instructions': scope not in {'minimal', 'no_permission_block'},
         'include_collaboration_mode_instructions': scope != 'minimal',
         'features': {'memories': False, 'hooks': False}}))
     model = _ScriptedLLM([_Step(content='Answer'), _Step(content='Another answer'),
@@ -193,7 +193,11 @@ async def test_cold_back_to_back_compactions_capture_the_replacement_step(tmp_pa
             for number, text in enumerate([None, None, 'THIRD'] if cold else ['FIRST', 'SECOND'], 3):
                 mark = len(rpc.transport.all_messages)
                 if text is not None:
-                    await rpc.rpc(number, 'turn/start', {'threadId': tid, 'input': [{'type': 'text', 'text': text}]})
+                    params = {'threadId': tid, 'input': [{'type': 'text', 'text': text}]}
+                    if text == 'FIRST':
+                        params['collaborationMode'] = {'mode': 'default', 'settings': {
+                            'model': model.model, 'reasoning_effort': 'medium', 'developer_instructions': 'COOP'}}
+                    await rpc.rpc(number, 'turn/start', params)
                 else:
                     assert await rpc.rpc(number, 'thread/compact/start', {'threadId': tid}) == {}
                 terminal = await rpc.wait_for_notification('turn/completed', after_index=mark)
@@ -221,7 +225,7 @@ async def test_cold_back_to_back_compactions_capture_the_replacement_step(tmp_pa
         markers = []
         if scope == 'minimal':
             assert not any(part.startswith(('<permissions instructions>', '<collaboration_mode>')) for part in parts)
-        else:
+        elif scope != 'no_permission_block':
             markers.append('<permissions instructions>')
         if scope in {'no_env_block', 'minimal'}:
             assert not any('<environment_context>' in part for part in parts)
@@ -236,6 +240,17 @@ async def test_cold_back_to_back_compactions_capture_the_replacement_step(tmp_pa
             assert not any('NEW_GUIDELINE' in part for part in parts)
         [skills] = [i for i, part in enumerate(parts) if part.startswith('<skills_instructions>')]
         assert first < skills < second
+        if scope != 'minimal':
+            [mode] = [i for i, part in enumerate(parts) if part == '<collaboration_mode>COOP</collaboration_mode>']
+            permissions = [i for i, part in enumerate(parts) if part.startswith('<permissions instructions>')]
+            if scope == 'no_permission_block':
+                assert not permissions and first < mode < skills
+            else:
+                [permission] = permissions
+                assert skills < permission < mode < second
+            if has_project:
+                [project] = [i for i, part in enumerate(parts) if 'NEW_GUIDELINE' in part]
+                assert max(skills, mode) < project
         assert ('### How to use skills' in parts[skills]) == developer
         assert parts[skills] in original
         if scope == 'empty':
