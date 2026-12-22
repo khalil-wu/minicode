@@ -1,7 +1,7 @@
 # Pinned Source network runtime
 
 This bridge compiles against Codex Source commit
-`970111f6cb62cc02fe36a82ea7d71b37a2889c97`. It directly uses Source
+`37103d7f01e82162472c6fba7b4088d5a1303321`. It directly uses Source
 `NetworkProxySpec`, `NetworkProxy`, native exec-policy rules and the native
 network-denial formatter. Executor permission profiles use Source
 `codex_file_system::ExecPermissionProfile` so URI paths retain their executor
@@ -25,7 +25,7 @@ public DNS names rebound onto private addresses. Releasing its execution closes
 the actual listener and its connections. This adapter does not configure
 Chromium Sessions or replace their system/PAC routing by itself.
 
-Build with `desktop/scripts/prepare-network-runtime.py`, an explicit Rust 1.99.1
+Build with `desktop/scripts/prepare-network-runtime.py`, an explicit Rust 1.95.0
 Cargo executable, the pinned Source checkout, an isolated build directory and
 an output directory. The output contains the executable, Source provenance,
 licenses and notices. Package that output under

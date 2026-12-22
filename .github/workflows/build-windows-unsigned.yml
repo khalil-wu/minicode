@@ -1,0 +1,108 @@
+name: MiniCode Windows unsigned test build
+
+# Manual-only. Tag pushes keep using release-windows.yml (production updates).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Unsigned Windows installer (manual download only)
+    runs-on: windows-latest
+    timeout-minutes: 150
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      CSC_LINK: ""
+      WIN_CSC_LINK: ""
+      CSC_KEY_PASSWORD: ""
+      WIN_CSC_KEY_PASSWORD: ""
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check out the pinned workbench without rewriting source bytes
+        run: git -c core.autocrlf=false -c core.longpaths=true submodule update --init --depth 1 -- vendor/vscode
+      # dist:win compiles the pinned native runtimes before packaging. The network
+      # runtime is built from this exact Source commit, which its wrapper expects
+      # at .tmp/codex-src.
+      - uses: actions/checkout@v4
+        with:
+          repository: openai/codex
+          ref: 37103d7f01e82162472c6fba7b4088d5a1303321
+          path: .tmp/codex-src
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: vendor/vscode/.nvmrc
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            desktop/package-lock.json
+            desktop/language-services/package-lock.json
+      - name: Install the workbench dependencies with its pinned package manager
+        working-directory: vendor/vscode
+        shell: pwsh
+        run: |
+          $manager = (Get-Content package.json -Raw | ConvertFrom-Json).packageManager
+          npm install --global $manager
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pnpm install --frozen-lockfile
+          exit $LASTEXITCODE
+      # The execution policy, Windows sandbox and pinned network Source all use
+      # Rust 1.95.0. Each runtime keeps its own Source pin and build wrapper.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.95.0"
+          components: clippy, rustfmt, rust-src
+      - name: Fetch locked execution policy dependencies
+        working-directory: desktop/native-execpolicy
+        run: cargo fetch --locked
+      - name: Install frontend
+        working-directory: frontend
+        run: npm ci
+      - name: Install desktop
+        working-directory: desktop
+        run: npm ci
+      - name: Install backend for native runtime verification
+        run: python -m pip install -e .
+      - name: Build unsigned installer
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          $env:PSModulePath = "C:\Program Files\WindowsPowerShell\Modules;C:\Windows\System32\WindowsPowerShell\v1.0\Modules"
+          npm run dist:win:unsigned
+          exit $LASTEXITCODE
+      - name: Verify unsigned test artifact and checksum
+        shell: pwsh
+        run: |
+          $installers = @(Get-ChildItem desktop/release-unsigned/*.exe)
+          if ($installers.Count -ne 1) { throw "Expected exactly one unsigned NSIS installer." }
+          foreach ($installer in $installers) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $installer.FullName
+            if ($signature.Status -ne "NotSigned") {
+              throw "Unexpected signature state for unsigned installer $($installer.Name): $($signature.Status)"
+            }
+          }
+          if (-not (Test-Path desktop/release-unsigned/win-unpacked/resources/UNSIGNED_TEST_BUILD)) {
+            throw "Unsigned build marker missing; cannot guarantee the updater is disabled."
+          }
+          # electron-builder may generate update metadata even with --publish never.
+          # Do not upload it or publish any unsigned artifact to GitHub Releases.
+          $installers |
+            Get-FileHash -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $([IO.Path]::GetFileName($_.Path))" } |
+            Set-Content desktop/release-unsigned/SHA256SUMS.txt -Encoding ascii
+      - name: Upload unsigned test artifact (not a GitHub Release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: minicode-windows-unsigned-test
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            desktop/release-unsigned/*.exe
+            desktop/release-unsigned/SHA256SUMS.txt

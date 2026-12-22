@@ -23,7 +23,7 @@ const {
   writeHealthState,
 } = require("./updater");
 
-function updaterConfigurationFixture(t, { packaged = true, bundledFeed = false, runtimeFeed = "", unsigned = false } = {}) {
+function updaterConfigurationFixture(t, { packaged = true, bundledFeed = false, runtimeFeed = "", unsigned = false, unsignedTest = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-update-configuration-"));
   t.after(() => {
     assert.equal(path.dirname(path.resolve(root)), path.resolve(os.tmpdir()));
@@ -31,6 +31,7 @@ function updaterConfigurationFixture(t, { packaged = true, bundledFeed = false, 
   });
   if (bundledFeed) fs.writeFileSync(path.join(root, "app-update.yml"), "provider: generic\nurl: https://updates.example.com/minicode\n");
   if (unsigned) fs.writeFileSync(path.join(root, "UNSIGNED_BUILD"), "unsigned test build\n");
+  if (unsignedTest) fs.writeFileSync(path.join(root, "UNSIGNED_TEST_BUILD"), "manual installation only\n");
   const calls = { imports: 0, timers: 0, feeds: [], checks: 0 };
   const fakeUpdater = {
     autoDownload: null,
@@ -82,6 +83,21 @@ test("an explicit runtime feed works without bundled update configuration", asyn
   assert.deepEqual(calls.feeds.map((feed) => ({ ...feed })), [{ provider: "generic", url: "https://updates.example.com/minicode" }]);
   assert.equal(calls.timers, 1);
   assert.equal(await updater.check(), true);
+});
+
+test("manual test builds never start the updater even with bundled and runtime feeds", async (t) => {
+  const { updater, app, calls } = updaterConfigurationFixture(t, {
+    unsignedTest: true, bundledFeed: true, runtimeFeed: "https://updates.example.com/minicode",
+  });
+  const seen = [];
+  await updater.init({ app, onStatusChanged: state => seen.push(state.status), getPreferences: () => ({ autoDownloadUpdates: true }) });
+  assert.deepEqual(seen, ["disabled"]);
+  assert.equal(updater.getStatus().codeSigned, false);
+  assert.equal(updater.isCodeSigned(), false);
+  assert.equal(await updater.check(), false);
+  assert.equal(await updater.download(), false);
+  assert.equal((await updater.install()).installed, false);
+  assert.deepEqual(calls, { imports: 0, timers: 0, feeds: [], checks: 0 });
 });
 
 test("an unsigned build skips Authenticode verification by policy and says so in its status", async (t) => {

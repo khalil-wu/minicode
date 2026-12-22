@@ -786,6 +786,13 @@ async function init({ app, powerMonitor = null, getMainWindows: nextGetMainWindo
     emit("unavailable");
     return false;
   }
+  // Manual test installers must stay offline even if a release feed is supplied.
+  if (process.resourcesPath && fs.existsSync(path.join(process.resourcesPath, "UNSIGNED_TEST_BUILD"))) {
+    codeSigned = false;
+    appendDesktopLog("[updater] unsigned test build: automatic updates disabled");
+    emit("disabled", { message: "Unsigned test build: install updates manually." });
+    return false;
+  }
   codeSigned = detectCodeSigning();
 
   const bootHealth = beginBootHealthCheck(app);

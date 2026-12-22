@@ -26,9 +26,13 @@ jobs:
     name: Windows installer
     needs: validation
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check out the pinned workbench without rewriting source bytes
+        run: git -c core.autocrlf=false -c core.longpaths=true submodule update --init --depth 1 -- vendor/vscode
       # dist:win compiles the pinned native runtimes before packaging. The network
       # runtime is built from this exact Source commit, which its wrapper expects
       # at .tmp/codex-src.
@@ -43,12 +47,21 @@ jobs:
           python-version: "3.11"
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version-file: vendor/vscode/.nvmrc
           cache: npm
           cache-dependency-path: |
             frontend/package-lock.json
             desktop/package-lock.json
             desktop/language-services/package-lock.json
+      - name: Install the workbench dependencies with its pinned package manager
+        working-directory: vendor/vscode
+        shell: pwsh
+        run: |
+          $manager = (Get-Content package.json -Raw | ConvertFrom-Json).packageManager
+          npm install --global $manager
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pnpm install --frozen-lockfile
+          exit $LASTEXITCODE
       # The execution policy, Windows sandbox and pinned network Source all use
       # Rust 1.95.0. Each runtime keeps its own Source pin and build wrapper.
       - uses: dtolnay/rust-toolchain@stable
