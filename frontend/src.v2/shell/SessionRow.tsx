@@ -565,6 +565,7 @@ const SessionRowComponent = ({
       ) : (
         <button
           type="button"
+          data-interactive-row-button="true"
           aria-current={active ? "page" : undefined}
           ref={dragActivatorRef}
           {...dragAttributes}
@@ -902,7 +903,8 @@ export function ArchivedSessionRow({ conversation, active, restoring, onOpen, on
   return <div className="session-row-hover" data-session-row="true" data-session-presentation={`archived:${conversation.id}`}
     data-active={active || undefined} data-preview-actions={restoring ? "visible" : "row-hover"}
     style={{ ...sessionRowStyle, paddingLeft: "var(--conversation-row-indent)", "--preview-action-count": Number(!!onRestore) } as CSSProperties}>
-    <button type="button" style={sessionMainButtonStyle} aria-current={active ? "page" : undefined} onClick={() => onOpen(conversation)}>
+    <button type="button" data-interactive-row-button="true" style={sessionMainButtonStyle}
+      aria-current={active ? "page" : undefined} onClick={() => onOpen(conversation)}>
       <SidebarMarqueeText className="mc-session-preview-text" style={sessionTitleStyle}>{title}</SidebarMarqueeText>
     </button>
     {onRestore && <span className="mc-session-action-rail" style={restoring ? { opacity: 1 } : undefined}>
