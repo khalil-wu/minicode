@@ -123,18 +123,28 @@ def test_release_workflow_builds_the_update_bundle_with_optional_signing() -> No
     assert "UNSIGNED_BUILD" in updater
     assert "verifyUpdateCodeSignature = async () => null" in updater
     assert "autoDownloadUpdates" in updater
-    # dist:win compiles the pinned native runtimes on the runner: both pinned Rust
-    # toolchains, the pinned Source checkout for the network runtime, a Python for the
-    # preparation scripts, and a crate prefetch for the sandbox build that runs offline.
+
+
+def test_both_windows_workflows_prepare_the_pinned_build_inputs() -> None:
+    toolchain = tomllib.loads(Path("desktop/native-execpolicy/rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"]
+    assert toolchain == "1.95.0"
+    for runtime in ("execpolicy", "network", "windows-sandbox"):
+        assert toolchain in Path(f"desktop/scripts/prepare-{runtime}-runtime.ps1").read_text(encoding="utf-8")
     network_script = Path("desktop/scripts/prepare-network-runtime.py").read_text(encoding="utf-8")
     sandbox_script = Path("desktop/scripts/prepare-windows-sandbox-runtime.ps1").read_text(encoding="utf-8")
     source_commit = next(line.split('"')[1] for line in network_script.splitlines() if line.startswith("SOURCE_COMMIT = "))
-    assert 'toolchain: "1.95.0"' in workflow
-    assert 'toolchain: "1.99.1"' in workflow
-    assert f"ref: {source_commit}" in workflow
-    assert "path: .tmp/codex-src" in workflow
-    assert "actions/setup-python@v5" in workflow
-    assert "cargo fetch --locked" in workflow
+    assert f'DEFAULT_RUST_TOOLCHAIN = "{toolchain}"' in network_script
+    for name in ("release-windows", "build-windows-unsigned"):
+        workflow = Path(f".github/workflows/{name}.yml").read_text(encoding="utf-8")
+        assert f'toolchain: "{toolchain}"' in workflow
+        assert f"ref: {source_commit}" in workflow
+        assert "path: .tmp/codex-src" in workflow
+        assert "actions/setup-python@v5" in workflow
+        assert "cargo fetch --locked" in workflow
+        assert "python -m pip install -e ." in workflow
+        assert "submodule update --init --depth 1 -- vendor/vscode" in workflow
+        assert "node-version-file: vendor/vscode/.nvmrc" in workflow
+        assert "pnpm install --frozen-lockfile" in workflow
     assert sandbox_script.index("$cargo.Source fetch") < sandbox_script.index("$cargo.Source build --offline")
 
 
@@ -172,3 +182,34 @@ def test_desktop_diagnostics_declares_private_beta_safety_defaults() -> None:
     assert "channel: crashReporting.getReleaseChannel()" in main_source
     assert "windows_private_beta" not in main_source
     assert 'capabilitySource: "runtime.capabilities.inspect"' in main_source
+
+
+def test_unsigned_windows_workflow_is_manual_and_never_publishes_releases() -> None:
+    workflow = Path(".github/workflows/build-windows-unsigned.yml").read_text(encoding="utf-8")
+    unsigned_config = Path("desktop/unsigned-build.config.cjs").read_text(encoding="utf-8")
+    updater = Path("desktop/updater.js").read_text(encoding="utf-8")
+    package = json.loads(Path("desktop/package.json").read_text(encoding="utf-8"))
+
+    assert "workflow_dispatch:" in workflow
+    assert "push:" not in workflow
+    assert "contents: read" in workflow
+    assert "actions/upload-artifact@v4" in workflow
+    assert "action-gh-release" not in workflow
+    assert "release-unsigned" in unsigned_config
+    assert "signExecutable: false" in unsigned_config
+    assert "publish: []" in unsigned_config
+    assert "UNSIGNED_TEST_BUILD" in unsigned_config
+    assert "UNSIGNED_TEST_BUILD" in updater
+    assert 'emit("disabled"' in updater
+    assert "dist:win:unsigned" in package["scripts"]
+    assert "--publish never" in package["scripts"]["dist:win:unsigned"]
+    assert "secrets." not in workflow
+    assert "*.blockmap" not in workflow
+    assert Path("desktop/build/UNSIGNED_TEST_BUILD").is_file()
+    scripts = package["scripts"]
+    assert scripts["predist:win:unsigned"] == "npm run predist:win"
+    assert "runtime:official-agents" in scripts["predist:win"]
+    assert "runtime:vscode-workbench" in scripts["predist:win"]
+    for target in ("dist:win:unsigned", "dist:win", "pack:dir"):
+        assert scripts[target].startswith("npm run prepare:windows && ")
+    assert "npm run build:frontend:release" in scripts["prepare:windows"]
