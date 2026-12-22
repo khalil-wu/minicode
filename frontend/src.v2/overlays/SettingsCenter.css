@@ -393,6 +393,50 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   font-weight: var(--font-ui-weight);
 }
 
+/* jxU8.P puts the panel padding outside the 48rem column and reserves
+   the desktop toolbar above both ZjnI and the Wxn8.nL overview. */
+.settings-workspace > .settings-center-main[data-settings-panel="notifications"],
+.settings-workspace > .settings-center-main[data-settings-panel="personalization"]:has(.settings-tab-pane:not([hidden]) > .personalization-tab) {
+  padding-inline: var(--padding-panel);
+  scrollbar-width: thin;
+  scroll-padding-block: 4px;
+}
+.settings-workspace > .settings-center-main:is([data-settings-panel="personalization"], [data-settings-panel="notifications"]) > .settings-page-header {
+  padding-top: calc(46px + var(--padding-panel));
+  border: 0;
+  margin-bottom: 32px;
+}
+.settings-workspace > .settings-center-main:is([data-settings-panel="personalization"], [data-settings-panel="notifications"]) > .settings-page-header > .settings-page-heading {
+  padding-inline: 0;
+}
+.settings-center-main:is([data-settings-panel="personalization"], [data-settings-panel="notifications"]) .settings-page-heading-copy {
+  min-height: 0;
+  padding: 0;
+}
+.settings-workspace > .settings-center-main:is([data-settings-panel="personalization"], [data-settings-panel="notifications"]) > .settings-page-header > .settings-page-heading h1 {
+  font-size: var(--text-heading-lg);
+  font-weight: 400;
+}
+.settings-workspace > .settings-center-main:is([data-settings-panel="personalization"], [data-settings-panel="notifications"]) > .settings-center-content {
+  padding: 0 0 var(--padding-panel);
+}
+
+.settings-center-main[data-settings-panel="notifications"] .settings-page-heading-copy {
+  gap: 6px;
+}
+.settings-center-main[data-settings-panel="notifications"] .settings-page-heading p {
+  line-height: 1.5;
+}
+.settings-center-main[data-settings-panel="notifications"] .settings-row[role="status"] .settings-row-title {
+  font-weight: var(--font-ui-weight);
+}
+.settings-center-main[data-settings-panel="notifications"] .settings-row[role="status"] .settings-action-button {
+  border-radius: 10px;
+  corner-shape: round;
+  border-color: var(--codex-border-default);
+  background: color-mix(in oklab, var(--text-primary) 2%, transparent);
+}
+
 .settings-page-body {
   display: grid;
   gap: 40px;
