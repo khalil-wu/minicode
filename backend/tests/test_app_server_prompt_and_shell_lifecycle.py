@@ -462,17 +462,32 @@ def test_model_instructions_file_reaches_real_responses_http_payload_and_respect
 # ---------------------------------------------------------------------------
 
 
-def test_thread_resume_empty_instructions_clears_policy_without_cwd_across_restart(
+@pytest.mark.parametrize("warm_value,cold_value,configured", [
+    ("", None, True),
+    ("", None, False),
+    ("", "", True),
+    ("IGNORED_WARM_OVERRIDE", "COLD_REPLACEMENT", True),
+])
+def test_thread_resume_preserves_live_instructions_and_applies_cold_policy_without_cwd(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    warm_value: str,
+    cold_value: str | None,
+    configured: bool,
 ) -> None:
+    """Codex 37103d7f thread_processor.rs:242-250,4757-4812 and session/mod.rs:912-916.
+
+    An active subscriber keeps the running session. On cold resume the base
+    comes from explicit override, config or saved history, in that order.
+    Developer instructions already admitted into history survive both paths.
+    """
     settings_file = _isolate_settings_env(monkeypatch, tmp_path)
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     base_file = workspace / "configured_base.md"
     base_file.write_text("CONFIGURED_DEFAULT_BASE_PROMPT", encoding="utf-8")
     settings_file.write_text(
-        json.dumps({"model_instructions_file": "configured_base.md"}),
+        json.dumps({"model_instructions_file": "configured_base.md"} if configured else {}),
         encoding="utf-8",
     )
 
@@ -515,23 +530,20 @@ def test_thread_resume_empty_instructions_clears_policy_without_cwd_across_resta
             assert "THREAD_BASE_SENTINEL_V1" in turn1_dump
             assert "THREAD_DEV_SENTINEL_V1" in turn1_dump
 
-            # Resume WITHOUT cwd, clearing both baseInstructions and developerInstructions to "".
+            # A subscriber rejoining a loaded thread cannot replace its prompt.
             await rpc1.rpc(
                 4,
                 "thread/resume",
                 {
                     "threadId": tid,
-                    "baseInstructions": "",
-                    "developerInstructions": "",
+                    "baseInstructions": warm_value,
+                    "developerInstructions": warm_value,
                 },
             )
-            rec_after_clear = repo1.get_conversation(tid)
-            assert rec_after_clear is not None
-            stored_policy = (rec_after_clear.context_snapshot or {}).get("app_server_policy") or {}
-            assert stored_policy.get("base_instructions") == ""
-            assert stored_policy.get("developer_instructions") == ""
+            warm_policy = repo1.get_conversation(tid).context_snapshot["app_server_policy"]
+            assert warm_policy["base_instructions"] == "THREAD_BASE_SENTINEL_V1"
+            assert warm_policy["developer_instructions"] == "THREAD_DEV_SENTINEL_V1"
 
-            # Turn 2 must NOT send stale THREAD_BASE_SENTINEL_V1 or THREAD_DEV_SENTINEL_V1.
             before2 = len(rpc1.transport.all_messages)
             await rpc1.rpc(
                 5,
@@ -541,13 +553,14 @@ def test_thread_resume_empty_instructions_clears_policy_without_cwd_across_resta
             await rpc1.wait_for_notification("turn/completed", after_index=before2)
             assert len(captured_calls) == 2
             turn2_dump = json.dumps(captured_calls[1])
-            assert "THREAD_BASE_SENTINEL_V1" not in turn2_dump
-            assert "THREAD_DEV_SENTINEL_V1" not in turn2_dump
+            assert turn2_dump.count("THREAD_BASE_SENTINEL_V1") == 1
+            assert turn2_dump.count("THREAD_DEV_SENTINEL_V1") == 1
+            assert "IGNORED_WARM_OVERRIDE" not in turn2_dump
         finally:
             await rpc1.close()
             await service1.shutdown()
 
-        # Cold restart: new repository + new AppServerService, resume without overrides, run Turn 3.
+        # Cold resume accepts an explicit empty string, including without cwd.
         repo2 = ConversationRepository(repo_dir)
         service2 = AppServerService(
             repository=repo2,
@@ -557,7 +570,14 @@ def test_thread_resume_empty_instructions_clears_policy_without_cwd_across_resta
         rpc2 = _RpcHarness(service2)
         try:
             await rpc2.init()
-            await rpc2.rpc(2, "thread/resume", {"threadId": tid})
+            overrides = {} if cold_value is None else {
+                "baseInstructions": cold_value, "developerInstructions": cold_value,
+            }
+            await rpc2.rpc(2, "thread/resume", {"threadId": tid, **overrides})
+            if cold_value is not None:
+                stored_policy = repo2.get_conversation(tid).context_snapshot["app_server_policy"]
+                assert stored_policy.get("base_instructions") == cold_value
+                assert stored_policy.get("developer_instructions") == cold_value
             before3 = len(rpc2.transport.all_messages)
             await rpc2.rpc(
                 3,
@@ -567,8 +587,11 @@ def test_thread_resume_empty_instructions_clears_policy_without_cwd_across_resta
             await rpc2.wait_for_notification("turn/completed", after_index=before3)
             assert len(captured_calls) == 3
             turn3_dump = json.dumps(captured_calls[2])
-            assert "THREAD_BASE_SENTINEL_V1" not in turn3_dump
-            assert "THREAD_DEV_SENTINEL_V1" not in turn3_dump
+            assert turn3_dump.count("THREAD_BASE_SENTINEL_V1") == int(cold_value is None and not configured)
+            assert turn3_dump.count("CONFIGURED_DEFAULT_BASE_PROMPT") == int(cold_value is None and configured)
+            assert turn3_dump.count("COLD_REPLACEMENT") == int(bool(cold_value))
+            assert turn3_dump.count("THREAD_DEV_SENTINEL_V1") == 1
+            assert "IGNORED_WARM_OVERRIDE" not in turn3_dump
         finally:
             await rpc2.close()
             await service2.shutdown()

@@ -6716,22 +6716,28 @@ class AppServerService(AppServerExtendedHandlersMixin):
             cfg = await to_thread_cancel_safe(load_config, cwd=effective_cwd)
         except SettingsError as exc:
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
-        has_policy_change = any(
-            key in params
-            and params[key] is not None
-            and (
-                key in {"baseInstructions", "developerInstructions", "personality"}
-                or params[key] != ""
-            )
-            for key in (
-                "approvalPolicy",
-                "sandbox",
-                "sandboxPolicy",
-                "permissionMode",
-                "baseInstructions",
-                "developerInstructions",
-                "personality",
-            )
+        # Codex 37103d7f thread_processor.rs::resume_running_thread. A
+        # subscriber rejoining a live thread cannot replace its instructions.
+        # An unobserved, idle thread may be rebuilt from its saved history.
+        previous_instructions = resolve_thread_instruction_overrides(existing_record=record)
+        rejoining = bool(self._thread_subscribers.get(tid) or self._active_turn_ids_for(tid))
+        if rejoining:
+            for key in ("base_instructions", "developer_instructions"):
+                if key in previous_instructions:
+                    instruction_overrides[key] = previous_instructions[key]
+                else:
+                    instruction_overrides.pop(key, None)
+        else:
+            # config/mod.rs:4304 and session/mod.rs:912,1019. An explicit
+            # empty string wins over config. Only the base falls back to the
+            # rollout. Previously admitted developer messages stay in history.
+            if params.get("baseInstructions") is None and cfg.base_instructions is not None:
+                instruction_overrides["base_instructions"] = cfg.base_instructions
+            if params.get("developerInstructions") is None:
+                instruction_overrides.pop("developer_instructions", None)
+        has_policy_change = instruction_overrides != previous_instructions or any(
+            params.get(key) is not None and (key == "personality" or params[key] != "")
+            for key in ("approvalPolicy", "sandbox", "sandboxPolicy", "permissionMode", "personality")
         )
         merged_selection = (
             {**(dict(record.model_selection or {})), **model_updates}
