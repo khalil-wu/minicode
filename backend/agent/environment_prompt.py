@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 import logging
+from typing import NamedTuple
 from xml.sax.saxutils import escape, quoteattr
 
 from backend.agent.environment_selection import FailedTurnEnvironment, StartingTurnEnvironment, TurnEnvironment
@@ -26,6 +27,80 @@ class EnvironmentProjectInstructions:
     text: str
     directory: str | None = None
     warnings: tuple[str, ...] = ()
+    sources: tuple[str, ...] = ()
+
+
+class ProjectInstructionSettings(NamedTuple):
+    markers: tuple[str, ...] | None
+    fallbacks: tuple[str, ...]
+    max_bytes: int | None
+    trusted: bool
+
+
+def project_instruction_settings(config: dict | None) -> ProjectInstructionSettings:
+    snapshot = config if isinstance(config, dict) else {}
+    raw_markers = snapshot.get("project_root_markers")
+    next_markers = (
+        tuple(str(value) for value in raw_markers if isinstance(value, str))
+        if isinstance(raw_markers, list)
+        else None
+    )
+    raw_fallbacks = snapshot.get("project_doc_fallback_filenames")
+    next_fallbacks = (
+        tuple(str(value) for value in raw_fallbacks if isinstance(value, str))
+        if isinstance(raw_fallbacks, list)
+        else ()
+    )
+    raw_max_bytes = snapshot.get("project_doc_max_bytes")
+    try:
+        next_max_bytes = (
+            max(0, int(raw_max_bytes)) if raw_max_bytes is not None else None
+        )
+    except (TypeError, ValueError):
+        next_max_bytes = None
+    raw_trusted = snapshot.get("project_trusted")
+    next_trusted = True if raw_trusted is None else bool(raw_trusted)
+
+    return ProjectInstructionSettings(next_markers, next_fallbacks, next_max_bytes, next_trusted)
+
+
+class ThreadInstructionCache:
+    """Codex 37103d7f agents_md_manager.rs. Retain applied instructions, never executor leases."""
+
+    def __init__(self):
+        self._refresh_lock = asyncio.Lock()
+        self._project_key = None
+        self._project = EnvironmentProjectInstructions("")
+        self.sources: tuple[str, ...] = ()
+
+    async def refresh(self, snapshot, settings: ProjectInstructionSettings, *, hook_manager=None,
+                      load_reason="session_start") -> tuple[str, EnvironmentProjectInstructions]:
+        from backend.agent.instruction_discovery import load_project_guideline_bundle
+        from backend.async_cleanup import to_thread_cancel_safe
+
+        async with self._refresh_lock:
+            markers, fallbacks, budget, trusted = settings
+            ready = snapshot.turn_environments() if snapshot is not None else ()
+            key = (tuple(item.selection for item in ready), settings)
+            reload_project = self._project_key != key
+            if reload_project:
+                # A cancelled or failed refresh must not retain files after a
+                # change of environment, trust, permissions or byte budget.
+                self.sources = ()
+                self._project_key = None
+                self._project = EnvironmentProjectInstructions("")
+            user = await to_thread_cancel_safe(
+                load_project_guideline_bundle, None, hook_manager=hook_manager, load_reason=load_reason,
+            )
+            if reload_project and ready and trusted:
+                self._project = await load_environment_project_instructions(
+                    snapshot, project_root_markers=markers, fallback_filenames=fallbacks,
+                    max_bytes=budget if budget is not None else 32 * 1024, project_trusted=True,
+                )
+            self._project_key = key
+            self.sources = tuple(str(block.path) for block in user.blocks) + self._project.sources
+            return user.rendered_markdown, self._project
+
 
 ENVIRONMENTS_INSTRUCTIONS = """<environments_instructions>
 ## Execution environments
@@ -362,6 +437,7 @@ async def load_environment_project_instructions(snapshot, *, project_root_marker
         return EnvironmentProjectInstructions("")
     remaining = max_bytes
     documents = []
+    sources: list[str] = []
     warnings: list[str] = []
     markers = (".git",) if project_root_markers is None else project_root_markers
     for environment in snapshot.turn_environments():
@@ -426,6 +502,7 @@ async def load_environment_project_instructions(snapshot, *, project_root_marker
                 raise
             paths = [candidate for candidate in probed if candidate is not None]
             entries = []
+            paths_read: list[str] = []
             for path in paths:
                 if environment_remaining == 0:
                     warnings.append(
@@ -457,8 +534,10 @@ async def load_environment_project_instructions(snapshot, *, project_root_marker
                 text = data.decode("utf-8", errors="replace")
                 if text.strip():
                     entries.append(text)
+                    paths_read.append(path.native)
                     environment_remaining -= len(data)
             if entries:
+                sources.extend(paths_read)
                 documents.append((environment.selection.environment_id, cwd.native, "\n\n".join(entries)))
                 remaining = max(0, remaining - sum(len(entry.encode("utf-8")) for entry in entries))
         except (OSError, ExecutorRpcError) as error:
@@ -468,13 +547,13 @@ async def load_environment_project_instructions(snapshot, *, project_root_marker
     warning_tuple = tuple(warnings)
     if len(documents) < 2:
         return (
-            EnvironmentProjectInstructions(documents[0][2], documents[0][1], warnings=warning_tuple)
+            EnvironmentProjectInstructions(documents[0][2], documents[0][1], warnings=warning_tuple, sources=tuple(sources))
             if documents
             else EnvironmentProjectInstructions("", warnings=warning_tuple)
         )
     return EnvironmentProjectInstructions(
         "\n\n".join(f"for `{identity}` with root {cwd}\n\n{text}" for identity, cwd, text in documents),
-        warnings=warning_tuple,
+        warnings=warning_tuple, sources=tuple(sources),
     )
 
 

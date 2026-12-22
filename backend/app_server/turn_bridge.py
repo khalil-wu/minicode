@@ -4383,7 +4383,10 @@ async def run_thread_turn(
             status = "interrupted"
             return
 
-        cwd = Path(params.get("cwd") or record.execution_cwd or record.workspace_root or service.default_workspace)
+        previous_cwd = record.execution_cwd or record.workspace_root or service.default_workspace
+        cwd = Path(params.get("cwd") or previous_cwd)
+        if params.get("cwd"):
+            cwd = cwd.expanduser().resolve()
         active_turn.cwd = cwd
         if is_review_task:
             entered_review_label = review_request.hint
@@ -4492,6 +4495,15 @@ async def run_thread_turn(
             if isinstance(stored_snapshot_early, dict) and isinstance(stored_snapshot_early.get("app_server_settings"), dict)
             else {}
         )
+        # Codex 37103d7f turn_processor.rs::build_environment_override. A
+        # cwd override selects the default environments unless the request
+        # supplied its own selections, including an explicit empty list.
+        select_defaults = environments_override is None and bool(params.get("cwd"))
+        if select_defaults and runtime_ws_roots_override is None and isinstance(stored_settings_early.get("runtime_workspace_roots"), list):
+            runtime_ws_roots_override = list(dict.fromkeys(
+                str(cwd) if root == str(previous_cwd) else root
+                for root in stored_settings_early["runtime_workspace_roots"]
+            ))
         selection = dict(getattr(record, "model_selection", None) or {})
         model_overrides = resolve_model_override_params(params, cwd=cwd)
         selected_model = model_overrides.get("model") or str(selection.get("model") or "").strip()
@@ -4833,6 +4845,12 @@ async def run_thread_turn(
 
         settings_persisted_dirty = False
         updated_settings = copy.deepcopy(dict(stored_settings_early))
+        if params.get("cwd") and str(cwd) != record.execution_cwd:
+            record.execution_cwd = str(cwd)
+            settings_persisted_dirty = True
+        if select_defaults and "environments" in updated_settings:
+            updated_settings.pop("environments")
+            settings_persisted_dirty = True
         if "sandboxPolicy" in params and params["sandboxPolicy"] is not None:
             resolved_mode, resolved_approval, resolved_sandbox = resolve_thread_policy(
                 params,
@@ -4958,6 +4976,12 @@ async def run_thread_turn(
                 raw_stored_envs,
                 default_cwd_uri=cwd_uri,
             )
+        elif select_defaults and env_manager is not None:
+            roots = (
+                tuple(Path(root).expanduser().resolve().as_uri() for root in runtime_ws_roots_override)
+                if runtime_ws_roots_override is not None else (cwd_uri,)
+            )
+            turn_environment_requests = default_thread_environment_requests(env_manager, cwd_uri, roots)
 
         skill_loader = SkillLoader(cwd)
         skill_loader._config_stack = config.config_layer_stack

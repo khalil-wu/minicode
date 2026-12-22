@@ -19,6 +19,7 @@ from backend.services.goal_runtime import GoalWallClockAccounting
 if TYPE_CHECKING:
     from backend.memory.settings import MemorySettings, MemoryVersion
     from backend.agent.environment_selection import ThreadEnvironments
+    from backend.agent.environment_prompt import ThreadInstructionCache
     from backend.ws.handler import WebSocketSession
 
 
@@ -107,6 +108,7 @@ class ConversationThreadRuntime:
     conversation_id: str
     command_prompt_allow_rules: tuple[str, ...] = ()
     thread_environments: ThreadEnvironments | None = None
+    instruction_cache: ThreadInstructionCache | None = None
     network_approval_service: Any | None = None
     environment_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     mcp_app_runtime: Any | None = None

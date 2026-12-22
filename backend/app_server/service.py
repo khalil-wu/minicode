@@ -1089,25 +1089,6 @@ def _paginate_thread_turns(
     return {"data": data, "nextCursor": next_cursor, "backwardsCursor": backwards_cursor}
 
 
-def _discover_instruction_sources(cwd: Path | str | None, config: Any | None = None) -> list[str]:
-    if not cwd:
-        return []
-    try:
-        from backend.agent.instruction_discovery import load_project_guideline_bundle
-
-        stack = getattr(config, "config_layer_stack", None) if config is not None else None
-        effective = stack.effective_config() if stack is not None and callable(getattr(stack, "effective_config", None)) else {}
-        bundle = load_project_guideline_bundle(
-            workspace_dir=Path(cwd),
-            project_root_markers=effective.get("project_root_markers") if isinstance(effective, Mapping) else None,
-            project_doc_fallback_filenames=effective.get("project_doc_fallback_filenames") if isinstance(effective, Mapping) else None,
-            project_doc_max_bytes=effective.get("project_doc_max_bytes") if isinstance(effective, Mapping) else None,
-        )
-        return [str(block.path) for block in bundle.blocks]
-    except Exception:
-        return []
-
-
 def _resolve_resume_model_overrides(
     params: dict[str, Any], *, saved: str, config: Any, cwd: Path, rejoining: bool,
 ) -> dict[str, str]:
@@ -6566,6 +6547,48 @@ class AppServerService(AppServerExtendedHandlersMixin):
         shared_ids = set(_THREAD_COORDINATOR.active_turn_ids_for(self._store_id(), thread_id))
         return tuple(sorted(local_ids | shared_ids))
 
+    async def _start_thread_instructions(self, record: Any, cfg: Any, cwd: Path) -> list[str]:
+        """Codex session/session.rs refreshes the applied snapshot before reporting sources."""
+        from backend.agent.environment_prompt import ThreadInstructionCache, project_instruction_settings
+        from backend.agent.environment_runtime import capture_conversation_environments, default_thread_environment_requests
+        from backend.app_server.turn_bridge import build_thread_permission_context, parse_turn_environment_requests
+        from backend.environments.errors import ExecutorError
+        from backend.permissions.checker import PermissionChecker
+
+        runtime = self.thread_runtime(self._store_id(), record.id)
+        runtime.instruction_cache = cache = ThreadInstructionCache()
+        stack = cfg.config_layer_stack
+        settings = project_instruction_settings(stack.project_instruction_config() if stack is not None else None)
+        snapshot = None
+        if stack is not None and settings.trusted and settings.max_bytes != 0:
+            # Use the turn's executor filesystem and sandbox, including an
+            # explicitly empty selection. Never substitute the host project.
+            cwd = cwd.expanduser().resolve()
+            uri = cwd.as_uri()
+            manager = self.environment_manager()
+            stored = (record.context_snapshot or {}).get("app_server_settings") or {}
+            environments = stored.get("environments")
+            try:
+                requests = (parse_turn_environment_requests(environments, default_cwd_uri=uri)
+                            if isinstance(environments, list)
+                            else default_thread_environment_requests(manager, uri, (uri,)))
+                permission = build_thread_permission_context(
+                    record, {}, permission_checker=PermissionChecker(cfg.permissions, cwd), cwd=cwd, thread_id=record.id,
+                )
+                snapshot = await capture_conversation_environments(
+                    environment_manager=manager, execution_registry=self, conversation_repository=self.repository,
+                    conversation_id=record.id, permission_context=permission, config_stack=stack,
+                    cwd_uri=uri, workspace_root_uris=(uri,), requests=requests,
+                )
+            except (ExecutorError, OSError, ValueError) as exc:
+                logger.warning("Cannot capture instruction environments for %s: %s", record.id, exc)
+        try:
+            await cache.refresh(snapshot, settings)
+        finally:
+            if snapshot is not None:
+                await snapshot.aclose()
+        return list(cache.sources)
+
     async def handle_thread_start(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         self._ensure_not_draining()
         cwd = str(params.get("cwd") or self.default_workspace)
@@ -6670,17 +6693,20 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 cloud_skill_enabled=cloud_enabled,
                 has_local_environment=has_local_env,
             )
+        instruction_sources = await self._start_thread_instructions(record, cfg, Path(cwd))
         self._loaded_threads.add(record.id)
         self._session_end_fired.discard(record.id)
         self._subscribe_thread(record.id, session)
         thread = self._serialize_thread_for_service(record, include_turns=True)
-        response = _build_thread_lifecycle_response(thread, config=cfg, record=record)
+        response = _build_thread_lifecycle_response(
+            thread, config=cfg, record=record, instruction_sources=instruction_sources,
+        )
         await self._broadcast_notification("thread/started", {"thread": thread}, trigger_session=session)
         return response
 
     async def _load_thread_for_resume(
         self, tid: str, params: dict[str, Any], history_override: list[dict[str, Any]] | None,
-    ) -> tuple[Any, Any, Path]:
+    ) -> tuple[Any, Any, list[str]]:
         """Load the saved session and apply accepted changes under its persistence lock."""
         record = await to_thread_cancel_safe(self.repository.get_conversation_for_resume, tid)
         if record is None:
@@ -6794,7 +6820,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
                             live_active.apply_dynamic_tools(copy.deepcopy(dynamic_tools_override))
                         except Exception:
                             logger.debug("Live dynamic tools refresh skipped on resume for %s", tid, exc_info=True)
-        return record, cfg, effective_cwd
+        # thread_processor.rs::resume_running_thread reads get_loaded(), even
+        # when the original sources have since been moved or deleted.
+        cache = self.thread_runtime(self._store_id(), tid).instruction_cache
+        if rejoining and cache is not None:
+            return record, cfg, list(cache.sources)
+        return record, cfg, await self._start_thread_instructions(record, cfg, effective_cwd)
 
     async def handle_thread_resume(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         self._ensure_not_draining()
@@ -6835,7 +6866,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         # the first subscription, so racing clients join the same session.
         async with self._thread_persistence_lock(tid):
             await self._recover_thread_journal(tid)
-            record, cfg, effective_cwd = await self._load_thread_for_resume(tid, params, history_override)
+            record, cfg, instruction_sources = await self._load_thread_for_resume(tid, params, history_override)
             self._loaded_threads.add(record.id)
             self._session_end_fired.discard(record.id)
             self._subscribe_thread(record.id, session)
@@ -6867,7 +6898,6 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 page_size=initial_page_opts["page_size"],
                 cursor_anchor=cursor_anchor,
             )
-        instruction_sources = await to_thread_cancel_safe(_discover_instruction_sources, effective_cwd, cfg)
         thread = self._serialize_thread_for_service(
             record,
             include_turns=not exclude_turns,
@@ -7054,6 +7084,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
         if cloned is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+        instruction_sources = await self._start_thread_instructions(cloned, cfg, effective_cwd)
         self._loaded_threads.add(cloned.id)
         self._session_end_fired.discard(cloned.id)
         self._subscribe_thread(cloned.id, session)
@@ -7063,7 +7094,6 @@ class AppServerService(AppServerExtendedHandlersMixin):
             dynamic_tool_identities=_dynamic_tool_identity_map_from_record(cloned),
         )
         turns_cursor, items_cursor = _thread_pagination_cursors(cloned.id, turns, entries)
-        instruction_sources = await to_thread_cancel_safe(_discover_instruction_sources, effective_cwd, cfg)
         thread = self._serialize_thread_for_service(cloned, include_turns=not exclude_turns)
         if isinstance(cloned.history_base, dict):
             hb = cloned.history_base
