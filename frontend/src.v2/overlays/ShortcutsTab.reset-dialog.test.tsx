@@ -54,7 +54,7 @@ it("hides unavailable shortcut sections while retaining available sections for a
   expect(within(categories).getByTestId("shortcuts-group-tab-app")).toBeTruthy();
 
   fireEvent.click(navigation);
-  const search = screen.getByRole("textbox", { name: "搜索快捷键" });
+  const search = screen.getByRole("textbox", { name: "搜索键盘快捷键" });
   fireEvent.change(search, { target: { value: "no-such-shortcut-9fc824" } });
   expect(navigation.getAttribute("aria-pressed")).toBe("true");
   expect(within(categories).getByTestId("shortcuts-group-tab-app")).toBeTruthy();

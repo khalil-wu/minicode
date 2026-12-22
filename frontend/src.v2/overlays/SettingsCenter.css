@@ -1180,9 +1180,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
 .settings-shortcut-slot kbd { font-family: var(--font-ui); font-size: var(--mc-font-secondary); }
 .settings-shortcut-slot kbd[data-unassigned="true"] { background: transparent; padding-inline: 0; }
 .settings-shortcut-capture { min-width: 0; width: 150px; padding: 5px 8px; font: inherit; background: var(--surface-soft); border: 1px solid var(--accent-primary); border-radius: 6px; }
-.settings-shortcut-search-action { flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; color: var(--text-muted); background: transparent; border: 0; border-radius: 6px; }
-.settings-shortcut-search-action[aria-pressed="true"], .settings-shortcut-search-action:hover { background: var(--surface-hover); color: var(--text-primary); }
-
 .settings-preferences-actions { display: flex; justify-content: flex-end; }
 /* Original af -> BSnr.Header -> ygO2.$ inline ghostTertiary disclosure. */
 .settings-appearance-advanced { display: flex; flex-direction: column; padding: 0; }
@@ -1196,41 +1193,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
 .settings-appearance-advanced-trigger:focus-visible { box-shadow: 0 0 0 2px var(--codex-ring-secondary); }
 .settings-appearance-advanced-trigger > svg { flex: none; }
 .settings-appearance-advanced-body { display: grid; gap: 16px; }
-
-.settings-shortcut-search {
-  flex: 1;
-  width: auto;
-  min-height: 34px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 10px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--mc-control-radius);
-  background: var(--surface-base);
-}
-
-.settings-shortcut-search > svg {
-  width: 14px;
-  height: 14px;
-  color: var(--text-muted);
-  stroke-width: var(--mc-icon-stroke);
-}
-
-.settings-shortcut-search > input {
-  width: 100%;
-  min-width: 0;
-  min-height: 0;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: var(--text-primary);
-  font: inherit;
-}
-
-.settings-shortcut-search > input::placeholder {
-  color: var(--text-muted);
-}
 
 /* ── 环境：运行时探测 / 环境变量 ──────────────────────────────────────── */
 
@@ -2276,14 +2238,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   .settings-segmented {
     max-width: 100%;
     overflow-x: auto;
-  }
-
-  .settings-section-heading-row:has(.settings-shortcut-search) {
-    display: grid;
-  }
-
-  .settings-shortcut-search {
-    width: 100%;
   }
 
   .settings-instructions-toolbar {

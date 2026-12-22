@@ -46,7 +46,7 @@ const toolbarHost = () => {
 it.each(["数字快捷键", "在默认浏览器中打开网页链接"])("closes the %s preference menu when hidden without writing or resetting its search", async label => {
   const view = render(<ShortcutsTab active />);
   await waitFor(() => expect(screen.getByRole("button", { name: new RegExp(`^${label}，当前：`) })).toHaveProperty("disabled", false));
-  fireEvent.change(screen.getByRole("textbox", { name: "搜索快捷键" }), { target: { value: label } });
+  fireEvent.change(screen.getByRole("textbox", { name: "搜索键盘快捷键" }), { target: { value: label } });
   const trigger = screen.getByRole("button", { name: new RegExp(`^${label}，当前：`) });
   fireEvent.click(trigger);
   expect(screen.getByRole("listbox")).toBeTruthy();
@@ -54,7 +54,7 @@ it.each(["数字快捷键", "在默认浏览器中打开网页链接"])("closes 
   expect(screen.queryByRole("listbox")).toBeNull();
   view.rerender(<ShortcutsTab active />);
   expect(screen.queryByRole("listbox")).toBeNull();
-  expect(screen.getByRole("textbox", { name: "搜索快捷键" })).toHaveProperty("value", label);
+  expect(screen.getByRole("textbox", { name: "搜索键盘快捷键" })).toHaveProperty("value", label);
   expect(screen.getByRole("button", { name: new RegExp(`^${label}，当前：`) })).toHaveProperty("disabled", false);
   expect(native.set).not.toHaveBeenCalled();
   expect(useAppStore.getState().draft).toBe("Keep keyboard draft");
@@ -67,7 +67,7 @@ it("persists the two Source preference rows through the real preferences hook an
   fireEvent.click(screen.getByRole("option", { name: "Ctrl+1–9 选择聊天" }));
   await waitFor(() => expect(useAppStore.getState().primaryNumberShortcutTarget).toBe("sidebar"));
   expect(native.set).toHaveBeenCalledWith({ primaryNumberShortcutTarget: "sidebar" });
-  fireEvent.change(screen.getByRole("textbox", { name: "搜索快捷键" }), { target: { value: "浏览器" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "搜索键盘快捷键" }), { target: { value: "浏览器" } });
   fireEvent.click(screen.getByRole("button", { name: /^在默认浏览器中打开网页链接，当前：/ }));
   expect(screen.getAllByRole("option").map(option => option.textContent)).toEqual(["未分配", "Ctrl+Click", "Alt+Click", "Ctrl+Shift+Click"]);
   fireEvent.click(screen.getByRole("option", { name: "Alt+Click" }));
@@ -86,11 +86,11 @@ it("places the external browser modifier immediately after New tab and retains a
   const tabRow = view.container.querySelector('[data-shortcut-id="browserTab"]')!;
   expect(tabRow.nextElementSibling?.classList.contains("settings-shortcut-external-row")).toBe(true);
   expect(tabRow.nextElementSibling?.textContent).toContain("在默认浏览器中打开网页链接");
-  fireEvent.change(screen.getByRole("textbox", { name: "搜索快捷键" }), { target: { value: "在默认浏览器中打开网页链接" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "搜索键盘快捷键" }), { target: { value: "在默认浏览器中打开网页链接" } });
   expect(view.container.querySelectorAll("[data-shortcut-id]")).toHaveLength(0);
   expect(screen.getByRole("button", { name: "在默认浏览器中打开网页链接，当前：Ctrl+Click" })).toBeTruthy();
   expect(screen.queryByText("没有匹配的快捷键。")).toBeNull();
-  fireEvent.change(screen.getByRole("textbox", { name: "搜索快捷键" }), { target: { value: "Ctrl+Click" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "搜索键盘快捷键" }), { target: { value: "Ctrl+Click" } });
   expect(screen.getByRole("button", { name: "在默认浏览器中打开网页链接，当前：Ctrl+Click" })).toBeTruthy();
   expect(screen.queryByText("没有匹配的快捷键。")).toBeNull();
   expect(native.set).not.toHaveBeenCalled();
@@ -157,7 +157,7 @@ it("ignores repeat capture and retires editing on blur or page hide without chan
   fireEvent.keyDown(window, { key: "q", code: "KeyQ", ctrlKey: true, altKey: true, repeat: true });
   expect(screen.getByRole("textbox", { name: "编辑 新聊天" })).toBe(capture);
   expect(useAppStore.getState().shortcutBindings.newConversation).toEqual(before);
-  fireEvent.blur(capture, { relatedTarget: screen.getByRole("textbox", { name: "搜索快捷键" }) });
+  fireEvent.blur(capture, { relatedTarget: screen.getByRole("textbox", { name: "搜索键盘快捷键" }) });
   expect(screen.queryByRole("textbox", { name: "编辑 新聊天" })).toBeNull();
   fireEvent.click(within(row).getAllByRole("button", { name: "编辑 新聊天" })[0]);
   view.rerender(<ShortcutsTab active={false} />);
@@ -379,7 +379,7 @@ it("preserves the text search query, filtered results, and outer settings on com
     return <section ref={ref}><ShortcutsTab active /></section>;
   }
   render(<Boundary />);
-  const search = await screen.findByRole("textbox", { name: "搜索快捷键" }) as HTMLInputElement;
+  const search = await screen.findByRole("textbox", { name: "搜索键盘快捷键" }) as HTMLInputElement;
   await waitFor(() => expect(screen.getByRole("button", { name: /^数字快捷键，当前：/ })).toHaveProperty("disabled", false));
   const initialRows = document.querySelectorAll("[data-shortcut-id]").length;
   expect(initialRows).toBeGreaterThan(0);

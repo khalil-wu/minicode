@@ -3,9 +3,78 @@
   container-name: keyboard-shortcuts;
 }
 
-.settings-shortcuts > .settings-section-heading { margin-bottom: 28px; }
+/* jxU8.P + DiyT.J1 reserve the top panel inset inside the sticky controls. */
+.settings-center[data-settings-layout="slate"] > .settings-center-main[data-settings-panel="shortcuts"] > .settings-center-content {
+  padding-top: 0;
+}
+.settings-shortcut-controls {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-block: var(--padding-panel) 8px;
+  margin-bottom: 20px;
+  background: var(--surface-base);
+}
+.settings-shortcut-controls::after {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 32px;
+  background: linear-gradient(to bottom, var(--surface-base), transparent);
+}
+.settings-shortcut-search {
+  --shortcut-tertiary: var(--app-color-text-foreground-tertiary, color-mix(in oklab, var(--text-primary) 50%, transparent));
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 32px;
+  gap: 8px;
+  padding-inline: 10px;
+  border: 1px solid var(--app-color-border-heavy, color-mix(in oklab, var(--text-primary) 12%, transparent));
+  border-radius: 9999px;
+  background: var(--surface-base);
+  color: var(--text-secondary);
+  font-size: var(--text-base);
+  font-weight: var(--font-ui-weight);
+  line-height: 18px;
+  -webkit-app-region: no-drag;
+}
+.settings-shortcuts .settings-shortcut-search > input {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+}
+.settings-shortcut-search > input::placeholder { color: var(--shortcut-tertiary); user-select: none; }
+.settings-shortcut-clear, .settings-shortcut-search-action {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--shortcut-tertiary);
+  cursor: default;
+}
+.settings-shortcut-clear { width: 16px; height: 16px; border: 0; color: var(--text-secondary); }
+.settings-shortcut-search-action[aria-pressed="true"], .settings-shortcut-search-action:hover {
+  background: color-mix(in oklab, var(--text-primary) 5%, transparent);
+  color: var(--text-primary);
+}
 .settings-shortcuts > .settings-shortcut-preference + .settings-shortcuts-card { margin-top: 40px; }
-.settings-shortcuts .settings-shortcut-search { border-radius: 999px; }
 .settings-shortcuts .settings-shortcut-category-pills { display: flex; flex-wrap: wrap; gap: 8px; }
 .settings-shortcuts .settings-shortcut-category-pill {
   box-sizing: border-box;
