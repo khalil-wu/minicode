@@ -6,6 +6,7 @@ override. Paired native-process receipts are retained under local output/.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -78,6 +79,164 @@ async def test_configured_provider_id_survives_thread_lifecycle_and_reaches_http
             invalid = await rpc.rpc_raw(7, "thread/start", {"cwd": str(workspace), "modelProvider": "unconfigured-provider"})
             assert invalid["error"]["code"] == -32602
             assert "unconfigured-provider" in invalid["error"]["message"]
+        finally:
+            await rpc.close()
+            await service.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("typed", [True, False])
+async def test_rejoin_preserves_live_owner_and_rejects_cold_provider_change(tmp_path, monkeypatch, typed):
+    """37103d7f thread_processor.rs::resume_running_thread and config_manager.rs::load_for_resume."""
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    for path in (first, second):
+        path.mkdir()
+        (path / "AGENTS.md").write_text(path.name)
+    settings.write_text(json.dumps({"features": {"hooks": False, "memories": False}}))
+    service = AppServerService(repository=ConversationRepository(tmp_path / "store"), default_workspace=first)
+    owner = _RpcHarness(service)
+    other = _RpcHarness(service)
+    try:
+        await owner.init()
+        await other.init()
+        original = await owner.rpc(2, "thread/start", {
+            "cwd": str(first), "model": "gpt-5.4", "modelProvider": "openai",
+            "approvalPolicy": "never", "sandbox": "danger-full-access",
+        })
+        tid = original["thread"]["id"]
+        before = service.repository.get_conversation(tid)
+        route = {"modelProvider": "anthropic"} if typed else {"config": {"model_provider": "anthropic"}}
+        params = {
+            "threadId": tid, "cwd": str(second), "model": "gpt-5.3-codex", **route,
+            "approvalPolicy": "on-request", "sandbox": "read-only", "serviceTier": "default",
+            "approvalsReviewer": "auto_review", "personality": "pragmatic",
+            "runtimeWorkspaceRoots": [str(second)], "baseInstructions": "new config",
+        }
+        live = await other.rpc(2, "thread/resume", params)
+        for field in ("cwd", "model", "modelProvider", "approvalPolicy", "sandbox", "serviceTier", "approvalsReviewer"):
+            assert live[field] == original[field]
+        assert str(first / "AGENTS.md") in live["instructionSources"]
+        assert str(second / "AGENTS.md") not in live["instructionSources"]
+        assert service.repository.get_conversation(tid).revision == before.revision
+        await owner.rpc(3, "thread/unsubscribe", {"threadId": tid})
+        invalid = await other.rpc_raw(3, "thread/resume", {"threadId": tid, "history": []})
+        assert invalid["error"] == {"code": -32600, "message": f"cannot resume thread {tid} with history while it is already running"}
+        await other.rpc(4, "thread/unsubscribe", {"threadId": tid})
+        rejected = await other.rpc_raw(5, "thread/resume", params)
+        assert rejected["error"] == {
+            "code": -32600,
+            "message": "failed to load configuration: Cannot change this thread's model provider from "
+                       "`openai` to `anthropic` on resume.",
+        }
+        assert service.repository.get_conversation(tid).revision == before.revision
+        assert tid not in (await other.rpc(6, "thread/loaded/list", {}))["data"]
+        restored = await other.rpc(7, "thread/resume", {**params, "modelProvider": "openai"})
+        for field in ("cwd", "model", "approvalPolicy", "sandbox", "serviceTier", "approvalsReviewer"):
+            assert restored[field] == params[field]
+        assert str(second / "AGENTS.md") in restored["instructionSources"]
+        assert restored["modelProvider"] == "openai"
+    finally:
+        await owner.close()
+        await other.close()
+        await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_simultaneous_resumes_share_one_restored_session(tmp_path, monkeypatch):
+    _isolate_settings_env(monkeypatch, tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    repo = ConversationRepository(tmp_path / "store")
+    service = AppServerService(repository=repo, default_workspace=workspace)
+    first, second = _RpcHarness(service), _RpcHarness(service)
+    try:
+        await first.init()
+        await second.init()
+        started = await first.rpc(2, "thread/start", {"cwd": str(workspace), "model": "gpt-5.4"})
+        tid = started["thread"]["id"]
+        await first.rpc(3, "thread/unsubscribe", {"threadId": tid})
+        options = [("gpt-5.3-codex", "read-only"), ("gpt-5.4", "workspace-write")]
+        results = await asyncio.gather(*(
+            rpc.rpc(4, "thread/resume", {"threadId": tid, "model": model, "sandbox": sandbox})
+            for rpc, (model, sandbox) in zip((first, second), options)
+        ))
+        saved = repo.get_conversation(tid)
+        selected = (saved.model_selection["model"], saved.context_snapshot["app_server_policy"]["sandbox_mode"])
+        assert selected in options
+        assert [(result["model"], result["sandbox"]) for result in results] == [selected, selected]
+    finally:
+        await first.close()
+        await second.close()
+        await service.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocked", ["missing", "policy"])
+async def test_configured_default_survives_restart_and_recovery(tmp_path, monkeypatch, blocked):
+    """The saved route is validated first even if a client supplies another valid provider."""
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    requirements = tmp_path / "requirements.toml"
+    monkeypatch.setenv("MINICODE_REQUIREMENTS_FILE", str(requirements))
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = tmp_path / "store"
+
+    async def respond(request, reader, writer):
+        await send_sse(writer, classifier_events(request.index, choice="restored route", encrypted=False))
+
+    async with http_endpoint(respond) as endpoint:
+        providers = {name: {
+            "name": name, "base_url": f"{endpoint.url}/{name}/v1", "wire_api": "responses",
+            "requires_openai_auth": False, "supports_websockets": False,
+        } for name in ("original", "alternative")}
+        payload = {
+            "model_provider": "original", "model": "gpt-5.4", "model_providers": providers,
+            "features": {"hooks": False, "memories": False},
+            "projects": {str(workspace): {"trust_level": "trusted"}},
+        }
+        settings.write_text(json.dumps(payload))
+        service = AppServerService(repository=ConversationRepository(store), default_workspace=workspace)
+        rpc = _RpcHarness(service)
+        try:
+            await rpc.init()
+            started = await rpc.rpc(2, "thread/start", {"cwd": str(workspace), "approvalPolicy": "never"})
+            tid = started["thread"]["id"]
+            assert started["modelProvider"] == "original"
+            await rpc.rpc(3, "turn/start", {"threadId": tid, "input": [{"type": "text", "text": "before"}]})
+            assert (await rpc.wait_for_notification("turn/completed"))["params"]["turn"]["status"] == "completed"
+        finally:
+            await rpc.close()
+            await service.shutdown()
+
+        payload.update(model_provider="alternative", model="gpt-5.3-codex")
+        if blocked == "missing":
+            payload["model_providers"] = {"alternative": providers["alternative"]}
+            error_data = {"type": "modelProviderNotConfigured", "modelProvider": "original"}
+        else:
+            requirements.write_text('model_provider = "alternative"\n')
+            error_data = {"type": "modelProviderPolicyConflict", "modelProvider": "original",
+                          "requiredModelProvider": "alternative"}
+        settings.write_text(json.dumps(payload))
+        service = AppServerService(repository=ConversationRepository(store), default_workspace=workspace)
+        rpc = _RpcHarness(service)
+        try:
+            await rpc.init()
+            for i, override in enumerate(({}, {"modelProvider": "alternative"}, {"config": {"model_provider": "alternative"}})):
+                denied = await rpc.rpc_raw(2 + i, "thread/resume", {"threadId": tid, **override})
+                assert denied["error"]["code"] == -32600
+                assert denied["error"]["data"] == error_data
+            read = await rpc.rpc(5, "thread/read", {"threadId": tid, "includeTurns": True})
+            assert read["thread"]["modelProvider"] == "original"
+            assert len(read["thread"]["turns"]) == len(endpoint.requests) == 1
+            requirements.write_text("")
+            settings.write_text(json.dumps({**payload, "model_providers": providers}))
+            resumed = await rpc.rpc(6, "thread/resume", {"threadId": tid})
+            assert (resumed["modelProvider"], resumed["model"]) == ("original", "gpt-5.4")
+            await rpc.rpc(7, "turn/start", {"threadId": tid, "input": [{"type": "text", "text": "after"}]})
+            assert (await rpc.wait_for_notification("turn/completed"))["params"]["turn"]["status"] == "completed"
+            assert [(r.path, r.body["model"]) for r in endpoint.requests] == [("/original/v1/responses", "gpt-5.4")] * 2
         finally:
             await rpc.close()
             await service.shutdown()

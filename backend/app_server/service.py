@@ -1108,6 +1108,72 @@ def _discover_instruction_sources(cwd: Path | str | None, config: Any | None = N
         return []
 
 
+def _resolve_resume_model_overrides(
+    params: dict[str, Any], *, saved: str, config: Any, cwd: Path, rejoining: bool,
+) -> dict[str, str]:
+    """Codex 37103d7f config_manager.rs::load_for_resume and check_thread_model_provider."""
+    # The typed option takes precedence over config.model_provider. Preserve
+    # the existing validation of MiniCode's legacy provider/effort aliases.
+    typed = params.get("modelProvider")
+    legacy = params.get("provider")
+    if typed is not None and (not isinstance(typed, str) or not typed.strip()):
+        raise ValueError("modelProvider must be a non-empty string")
+    if typed and legacy and typed.strip().lower() != str(legacy).strip().lower():
+        raise ValueError("Conflicting modelProvider and provider parameters")
+    overrides = params.get("config")
+    if overrides is not None and not isinstance(overrides, Mapping):
+        raise ValueError("config must be an object")
+    overrides = overrides or {}
+    model_params = {**params, "modelProvider": None}
+    if not rejoining:
+        if params.get("model") is None and isinstance(overrides.get("model"), str):
+            model_params["model"] = overrides["model"]
+        if not params.get("effort") and not params.get("reasoningEffort"):
+            model_params["reasoningEffort"] = overrides.get("model_reasoning_effort")
+    updates = resolve_model_override_params(model_params, cwd=cwd)
+    requested = typed or updates.get("provider") or overrides.get("model_provider")
+    if rejoining:
+        # A live session keeps its route. Only a new managed requirement can
+        # invalidate it. Do not look up a requested replacement provider.
+        requested = None
+    elif requested is not None:
+        if not isinstance(requested, str) or not requested.strip():
+            raise ValueError("model_provider must be a non-empty string")
+        requested = requested.strip()
+    requirements = getattr(config.config_layer_stack, "requirements", None)
+    required = requirements.value_for("model_provider") if requirements is not None else None
+    for provider in dict.fromkeys((saved, requested)):
+        if not provider:
+            continue
+        if required and required != provider:
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                f"This chat uses model provider “{provider}”, but your organization requires “{required}”. "
+                "Contact your administrator or start a new chat using the required provider.",
+                data={"type": "modelProviderPolicyConflict", "modelProvider": provider, "requiredModelProvider": required},
+            )
+        if rejoining:
+            continue
+        try:
+            resolved = resolve_model_override_params({"modelProvider": provider}, cwd=cwd)["provider"]
+        except ValueError as exc:
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                f"This chat uses model provider “{provider}”, which is no longer configured. "
+                "Restore this provider’s configuration to continue.",
+                data={"type": "modelProviderNotConfigured", "modelProvider": provider},
+            ) from exc
+        if provider == requested:
+            updates["provider"] = resolved
+    if saved and requested and saved != updates["provider"]:
+        raise JsonRpcError(
+            INVALID_REQUEST,
+            f"failed to load configuration: Cannot change this thread's model provider from `{saved}` "
+            f"to `{requested}` on resume.",
+        )
+    return {} if rejoining else updates
+
+
 def _build_thread_lifecycle_response(
     thread: dict[str, Any],
     *,
@@ -6515,6 +6581,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
             cfg = await to_thread_cancel_safe(load_config, cwd=Path(cwd))
         except SettingsError as exc:
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+        # Persist the resolved route even when both options came from config.
+        # With no model selected yet, a host can supply its adapter at turn/start.
+        if cfg.llm.model:
+            model_selection.setdefault("model", cfg.llm.model)
+        if model_selection.get("model") and cfg.llm.provider:
+            model_selection.setdefault("provider", cfg.llm.provider)
         initial_policy: dict[str, Any] = {
             "approval_policy": approval_policy,
             "sandbox_mode": sandbox_mode,
@@ -6606,6 +6678,124 @@ class AppServerService(AppServerExtendedHandlersMixin):
         await self._broadcast_notification("thread/started", {"thread": thread}, trigger_session=session)
         return response
 
+    async def _load_thread_for_resume(
+        self, tid: str, params: dict[str, Any], history_override: list[dict[str, Any]] | None,
+    ) -> tuple[Any, Any, Path]:
+        """Load the saved session and apply accepted changes under its persistence lock."""
+        record = await to_thread_cancel_safe(self.repository.get_conversation_for_resume, tid)
+        if record is None:
+            raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+        # Codex 37103d7f thread_processor.rs::resume_running_thread. Only
+        # an unobserved idle thread can be rebuilt with new configuration.
+        rejoining = bool(self._thread_subscribers.get(tid) or self._active_turn_ids_for(tid))
+        if history_override is not None and (rejoining or tid in self._loaded_threads):
+            raise JsonRpcError(INVALID_REQUEST, f"cannot resume thread {tid} with history while it is already running")
+        raw_cwd = "" if rejoining else str(params.get("cwd") or "").strip()
+        effective_cwd = Path(raw_cwd or record.execution_cwd or record.workspace_root or self.default_workspace)
+        has_sandbox_param = (
+            ("sandboxPolicy" in params and params["sandboxPolicy"] is not None)
+            or ("sandbox" in params and params["sandbox"] is not None and params["sandbox"] != "")
+        )
+        has_dynamic_tools_param = "dynamicTools" in params and params["dynamicTools"] is not None
+        dynamic_tools_override: list[dict[str, Any]] | None = None
+        try:
+            if has_dynamic_tools_param:
+                dynamic_tools_override = normalize_dynamic_tools(params.get("dynamicTools"))
+            permissions_override = validate_and_normalize_permissions_profile(
+                params.get("permissions"),
+                has_sandbox_policy=has_sandbox_param,
+            )
+            environments_override = validate_and_normalize_environments(params.get("environments"))
+            runtime_ws_roots_override = validate_and_normalize_runtime_workspace_roots(params.get("runtimeWorkspaceRoots"))
+            validated_fields = validate_turn_settings_fields(params)
+            cfg = await to_thread_cancel_safe(load_config, cwd=effective_cwd)
+            model_updates = await to_thread_cancel_safe(
+                _resolve_resume_model_overrides,
+                params,
+                saved=str((record.model_selection or {}).get("provider") or "").strip(),
+                config=cfg,
+                cwd=effective_cwd,
+                rejoining=rejoining,
+            )
+            mode, approval_policy, sandbox_mode = resolve_thread_policy(params, existing_record=record)
+            sandbox_policy = resolve_thread_sandbox_policy(params, existing_record=record)
+            instruction_overrides = resolve_thread_instruction_overrides(params, existing_record=record)
+        except (SettingsError, ValueError) as exc:
+            msg = str(exc)
+            if "cannot both be set" in msg:
+                raise JsonRpcError(INVALID_REQUEST, msg) from exc
+            raise JsonRpcError(INVALID_PARAMS, msg) from exc
+        changes: dict[str, Any] = {}
+        publish_environments = False
+        if not rejoining:
+            settings_updates = {
+                key: validated_fields[key]
+                for key in ("summary", "service_tier", "approvals_reviewer", "personality", "disabled_plugin_ids")
+                if key in validated_fields
+            }
+            if permissions_override is not None:
+                settings_updates["active_permission_profile"] = permissions_override
+            if environments_override is not None:
+                settings_updates["environments"] = environments_override
+            if runtime_ws_roots_override is not None:
+                settings_updates["runtime_workspace_roots"] = list(runtime_ws_roots_override)
+            if settings_updates:
+                changes["app_server_settings_updates"] = settings_updates
+            if raw_cwd:
+                changes["cwd"] = raw_cwd
+            if model_updates:
+                changes["model_selection"] = {**(record.model_selection or {}), **model_updates}
+            if history_override is not None:
+                changes["history_override"] = history_override
+
+            # config/mod.rs:4304 and session/mod.rs:912,1019. An explicit
+            # empty string wins over config. Only the base falls back to the
+            # rollout. Previously admitted developer messages stay in history.
+            if params.get("baseInstructions") is None and cfg.base_instructions is not None:
+                instruction_overrides["base_instructions"] = cfg.base_instructions
+            if params.get("developerInstructions") is None:
+                instruction_overrides.pop("developer_instructions", None)
+            previous_instructions = resolve_thread_instruction_overrides(existing_record=record)
+            has_policy_change = instruction_overrides != previous_instructions or any(
+                params.get(key) is not None and (key == "personality" or params[key] != "")
+                for key in ("approvalPolicy", "sandbox", "sandboxPolicy", "permissionMode", "personality")
+            )
+            if raw_cwd or has_policy_change:
+                resume_policy: dict[str, Any] = {
+                    "approval_policy": approval_policy,
+                    "sandbox_mode": sandbox_mode,
+                    **instruction_overrides,
+                }
+                if sandbox_policy is not None:
+                    resume_policy["sandbox_policy"] = sandbox_policy
+                changes["app_server_policy"] = resume_policy
+                changes["permission_mode"] = mode
+            publish_environments = environments_override is not None or has_policy_change or bool(raw_cwd)
+
+        if dynamic_tools_override is not None:
+            changes["app_server_dynamic_tools"] = dynamic_tools_override
+        if changes:
+            updated = await to_thread_cancel_safe(self.repository.update_thread_overrides, tid, **changes)
+            if updated is None:
+                raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+            record = updated
+            if publish_environments:
+                await self._publish_thread_configured_environments(
+                    tid,
+                    record,
+                    environments_override=environments_override,
+                    cfg=cfg,
+                    effective_cwd=effective_cwd,
+                )
+            if dynamic_tools_override is not None:
+                for live_active in self._all_active_turns_for(tid):
+                    if not live_active.finalizing and callable(live_active.apply_dynamic_tools):
+                        try:
+                            live_active.apply_dynamic_tools(copy.deepcopy(dynamic_tools_override))
+                        except Exception:
+                            logger.debug("Live dynamic tools refresh skipped on resume for %s", tid, exc_info=True)
+        return record, cfg, effective_cwd
+
     async def handle_thread_resume(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         self._ensure_not_draining()
         tid = str(params.get("threadId") or "").strip()
@@ -6639,149 +6829,17 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 raise JsonRpcError(INVALID_PARAMS, "history must be an array of objects")
             history_override = _decode_resume_history_items(raw_history)
 
-        settings_updates: dict[str, Any] = {}
-        if "serviceTier" in params:
-            raw_tier = params.get("serviceTier")
-            if raw_tier is not None and not isinstance(raw_tier, str):
-                raise JsonRpcError(INVALID_PARAMS, "serviceTier must be a string or null")
-            settings_updates["service_tier"] = raw_tier.strip() or None if isinstance(raw_tier, str) else None
-        if "approvalsReviewer" in params and params.get("approvalsReviewer") is not None:
-            raw_reviewer = params.get("approvalsReviewer")
-            if not isinstance(raw_reviewer, str) or not raw_reviewer.strip():
-                raise JsonRpcError(INVALID_PARAMS, "approvalsReviewer must be a non-empty string")
-            settings_updates["approvals_reviewer"] = raw_reviewer.strip()
-
-        await self._recover_thread_journal(tid)
-        record = await to_thread_cancel_safe(self.repository.get_conversation_for_resume, tid)
-        if record is None:
-            raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
-        has_sandbox_param = (
-            ("sandboxPolicy" in params and params["sandboxPolicy"] is not None)
-            or ("sandbox" in params and params["sandbox"] is not None and params["sandbox"] != "")
-        )
-        has_dynamic_tools_param = "dynamicTools" in params and params["dynamicTools"] is not None
-        dynamic_tools_override: list[dict[str, Any]] | None = None
-        try:
-            if has_dynamic_tools_param:
-                dynamic_tools_override = normalize_dynamic_tools(params.get("dynamicTools"))
-            permissions_override = validate_and_normalize_permissions_profile(
-                params.get("permissions"),
-                has_sandbox_policy=has_sandbox_param,
-            )
-            environments_override = validate_and_normalize_environments(params.get("environments"))
-            runtime_ws_roots_override = validate_and_normalize_runtime_workspace_roots(params.get("runtimeWorkspaceRoots"))
-            validated_fields = validate_turn_settings_fields(params)
-            model_updates = resolve_model_override_params(
-                params, cwd=Path(params.get("cwd") or record.execution_cwd or record.workspace_root or self.default_workspace)
-            )
-            mode, approval_policy, sandbox_mode = resolve_thread_policy(params, existing_record=record)
-            sandbox_policy = resolve_thread_sandbox_policy(params, existing_record=record)
-            instruction_overrides = resolve_thread_instruction_overrides(params, existing_record=record)
-        except ValueError as exc:
-            msg = str(exc)
-            if "cannot both be set" in msg:
-                raise JsonRpcError(INVALID_REQUEST, msg) from exc
-            raise JsonRpcError(INVALID_PARAMS, msg) from exc
-        if permissions_override is not None:
-            settings_updates["active_permission_profile"] = copy.deepcopy(permissions_override)
-        if environments_override is not None:
-            settings_updates["environments"] = copy.deepcopy(environments_override)
-        if runtime_ws_roots_override is not None:
-            settings_updates["runtime_workspace_roots"] = list(runtime_ws_roots_override)
-        if "summary" in validated_fields:
-            settings_updates["summary"] = validated_fields["summary"]
-        if validated_fields.get("has_service_tier"):
-            settings_updates["service_tier"] = validated_fields["service_tier"]
-        if "approvals_reviewer" in validated_fields:
-            settings_updates["approvals_reviewer"] = validated_fields["approvals_reviewer"]
-        if "personality" in validated_fields:
-            settings_updates["personality"] = validated_fields["personality"]
-        if "disabled_plugin_ids" in validated_fields:
-            settings_updates["disabled_plugin_ids"] = list(validated_fields["disabled_plugin_ids"])
-        raw_cwd = str(params.get("cwd") or "").strip()
-        effective_cwd = Path(
-            raw_cwd or record.execution_cwd or record.workspace_root or self.default_workspace
-        )
-        try:
-            cfg = await to_thread_cancel_safe(load_config, cwd=effective_cwd)
-        except SettingsError as exc:
-            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
-        # Codex 37103d7f thread_processor.rs::resume_running_thread. A
-        # subscriber rejoining a live thread cannot replace its instructions.
-        # An unobserved, idle thread may be rebuilt from its saved history.
-        previous_instructions = resolve_thread_instruction_overrides(existing_record=record)
-        rejoining = bool(self._thread_subscribers.get(tid) or self._active_turn_ids_for(tid))
-        if rejoining:
-            for key in ("base_instructions", "developer_instructions"):
-                if key in previous_instructions:
-                    instruction_overrides[key] = previous_instructions[key]
-                else:
-                    instruction_overrides.pop(key, None)
-        else:
-            # config/mod.rs:4304 and session/mod.rs:912,1019. An explicit
-            # empty string wins over config. Only the base falls back to the
-            # rollout. Previously admitted developer messages stay in history.
-            if params.get("baseInstructions") is None and cfg.base_instructions is not None:
-                instruction_overrides["base_instructions"] = cfg.base_instructions
-            if params.get("developerInstructions") is None:
-                instruction_overrides.pop("developer_instructions", None)
-        has_policy_change = instruction_overrides != previous_instructions or any(
-            params.get(key) is not None and (key == "personality" or params[key] != "")
-            for key in ("approvalPolicy", "sandbox", "sandboxPolicy", "permissionMode", "personality")
-        )
-        merged_selection = (
-            {**(dict(record.model_selection or {})), **model_updates}
-            if model_updates
-            else None
-        )
-        if (
-            raw_cwd
-            or model_updates
-            or has_policy_change
-            or settings_updates
-            or history_override is not None
-            or dynamic_tools_override is not None
-        ):
-            resume_policy: dict[str, Any] = {
-                "approval_policy": approval_policy,
-                "sandbox_mode": sandbox_mode,
-                **instruction_overrides,
-            }
-            if sandbox_policy is not None:
-                resume_policy["sandbox_policy"] = sandbox_policy
-            async with self._thread_persistence_lock(tid):
-                updated = await to_thread_cancel_safe(
-                    self.repository.update_thread_overrides,
-                    tid,
-                    cwd=raw_cwd or None,
-                    permission_mode=mode,
-                    app_server_policy=resume_policy if (raw_cwd or has_policy_change) else None,
-                    app_server_settings_updates=settings_updates or None,
-                    app_server_dynamic_tools=dynamic_tools_override,
-                    history_override=history_override,
-                    model_selection=merged_selection,
-                )
-            if updated is not None:
-                record = updated
-            if environments_override is not None or has_policy_change or raw_cwd:
-                await self._publish_thread_configured_environments(
-                    tid,
-                    record,
-                    environments_override=environments_override,
-                    cfg=cfg,
-                    effective_cwd=effective_cwd,
-                )
-            if dynamic_tools_override is not None:
-                for live_active in self._all_active_turns_for(tid):
-                    if not live_active.finalizing and callable(live_active.apply_dynamic_tools):
-                        try:
-                            live_active.apply_dynamic_tools(copy.deepcopy(dynamic_tools_override))
-                        except Exception:
-                            logger.debug("Live dynamic tools refresh skipped on resume for %s", tid, exc_info=True)
+        if params.get("cwd") is not None and not isinstance(params["cwd"], str):
+            raise JsonRpcError(INVALID_PARAMS, "cwd must be a string")
+        # thread_processor.rs::lock_goal_resume. Serialise admission through
+        # the first subscription, so racing clients join the same session.
+        async with self._thread_persistence_lock(tid):
+            await self._recover_thread_journal(tid)
+            record, cfg, effective_cwd = await self._load_thread_for_resume(tid, params, history_override)
+            self._loaded_threads.add(record.id)
+            self._session_end_fired.discard(record.id)
+            self._subscribe_thread(record.id, session)
         record = await self._reconcile_thread_command_executions(record) or record
-        self._loaded_threads.add(record.id)
-        self._session_end_fired.discard(record.id)
-        self._subscribe_thread(record.id, session)
         recovered_turn_payload: dict[str, Any] | None = None
         if params.get("recoverTurn") is True and not self._active_turn_ids_for(record.id):
             recovery_result = await self.recover_turn(record.id, session=session)

@@ -850,7 +850,7 @@ def test_app_server_turn_start_rejects_invalid_input_and_emits_failed_completion
 
 def test_app_server_resume_model_and_model_provider_field_end_to_end(monkeypatch, tmp_path) -> None:
     from unittest.mock import patch
-    from backend.app_server.protocol import INVALID_PARAMS, JsonRpcError
+    from backend.app_server.protocol import INVALID_PARAMS, INVALID_REQUEST, JsonRpcError
     from backend.app_server.service import AppServerService
     from backend.conversations.repository import ConversationRepository
 
@@ -897,17 +897,30 @@ def test_app_server_resume_model_and_model_provider_field_end_to_end(monkeypatch
                 t1 = await service.handle_turn_start({"threadId": tid, "input": [{"type": "text", "text": "FIRST"}]}, rpc)
                 await asyncio.wait_for(service._active_turns[(tid, t1["turn"]["id"])].task, 10)
 
-                # 2. Conflicting modelProvider vs provider and unknown provider must reject cleanly.
+                # Conflicting aliases and invalid legacy parameters must reject cleanly.
                 for bad_params in (
                     {"threadId": tid, "modelProvider": "openai", "provider": "anthropic"},
-                    {"threadId": tid, "modelProvider": "unknown-vendor"},
+                    {"threadId": tid, "modelProvider": 123},
                     {"threadId": tid, "provider": "unknown-vendor"},
                 ):
                     with pytest.raises(JsonRpcError) as bad_err:
                         await service.handle_thread_resume(bad_params, rpc)
                     assert bad_err.value.code == INVALID_PARAMS
 
-                # 3. Matching legacy + standard field succeeds, and model-only resume keeps provider/reasoning_effort + full turns.
+                # 37103d7f thread_processor.rs::resume_running_thread ignores
+                # model/provider overrides when a subscriber can see the session.
+                for provider in ("unknown-vendor", "openai"):
+                    warm = await service.handle_thread_resume(
+                        {"threadId": tid, "modelProvider": provider, "model": "gpt-5-switched"}, rpc,
+                    )
+                    assert (warm["modelProvider"], warm["model"]) == ("anthropic", "claude-init")
+                await service.handle_thread_unsubscribe({"threadId": tid}, rpc)
+                with pytest.raises(JsonRpcError) as missing:
+                    await service.handle_thread_resume({"threadId": tid, "modelProvider": "unknown-vendor"}, rpc)
+                assert missing.value.code == INVALID_REQUEST
+                assert missing.value.data == {"type": "modelProviderNotConfigured", "modelProvider": "unknown-vendor"}
+
+                # Cold model-only resume keeps provider, reasoning effort and full turns.
                 resumed_model = await service.handle_thread_resume({"threadId": tid, "model": "claude-resumed"}, rpc)
                 assert resumed_model["model"] == "claude-resumed"
                 assert resumed_model["modelProvider"] == "anthropic"
@@ -919,15 +932,24 @@ def test_app_server_resume_model_and_model_provider_field_end_to_end(monkeypatch
                 t2 = await service.handle_turn_start({"threadId": tid, "input": [{"type": "text", "text": "SECOND"}]}, rpc)
                 await asyncio.wait_for(service._active_turns[(tid, t2["turn"]["id"])].task, 10)
 
-                # 4. Resume switching both modelProvider + model persists and applies to subsequent turn.
-                resumed_both = await service.handle_thread_resume(
-                    {"threadId": tid, "model": "gpt-5-switched", "modelProvider": "openai"},
-                    rpc,
+                # config_manager.rs::load_for_resume rejects changing a saved
+                # route. A new thread may still select both provider and model.
+                await service.handle_thread_unsubscribe({"threadId": tid}, rpc)
+                before = repo.get_conversation(tid)
+                with pytest.raises(JsonRpcError) as change:
+                    await service.handle_thread_resume(
+                        {"threadId": tid, "model": "gpt-5-switched", "modelProvider": "openai"}, rpc,
+                    )
+                assert change.value.code == INVALID_REQUEST
+                assert repo.get_conversation(tid).model_selection == before.model_selection
+                switched = await service.handle_thread_start(
+                    {"cwd": str(workspace), "model": "gpt-5-switched", "modelProvider": "openai"}, rpc,
                 )
-                assert resumed_both["modelProvider"] == "openai"
-                assert resumed_both["model"] == "gpt-5-switched"
-                t3 = await service.handle_turn_start({"threadId": tid, "input": [{"type": "text", "text": "THIRD"}]}, rpc)
-                await asyncio.wait_for(service._active_turns[(tid, t3["turn"]["id"])].task, 10)
+                switched_id = switched["thread"]["id"]
+                assert switched["modelProvider"] == "openai"
+                assert switched["model"] == "gpt-5-switched"
+                t3 = await service.handle_turn_start({"threadId": switched_id, "input": [{"type": "text", "text": "THIRD"}]}, rpc)
+                await asyncio.wait_for(service._active_turns[(switched_id, t3["turn"]["id"])].task, 10)
 
             assert seen_llm_configs == [
                 ("anthropic", "claude-init"),
@@ -1008,7 +1030,12 @@ def test_app_server_resume_and_fork_apply_cwd_and_sandbox_overrides_on_real_exec
                 assert err.value.code == INVALID_PARAMS
             assert {row.id for row in repo.list_conversations()} == before_ids
 
-            # Override only approvalPolicy=on-request -> stored bypass must not remain active!
+            # Rejoining preserves the active policy. Cold resume applies an
+            # approvalPolicy override without retaining the prior bypass mode.
+            warm = await service.handle_thread_resume({"threadId": tid, "approvalPolicy": "on-request"}, rpc)
+            assert warm["thread"]["permissionMode"] == "bypass"
+            assert warm["approvalPolicy"] == "never"
+            await service.handle_thread_unsubscribe({"threadId": tid}, rpc)
             resumed_policy = await service.handle_thread_resume({"threadId": tid, "approvalPolicy": "on-request"}, rpc)
             assert resumed_policy["thread"]["permissionMode"] != "bypass"
             assert resumed_policy["approvalPolicy"] == "on-request"
@@ -1038,6 +1065,7 @@ def test_app_server_resume_and_fork_apply_cwd_and_sandbox_overrides_on_real_exec
             assert fork_ro["thread"]["permissionMode"] == "plan"
 
             # Resume original full fork with read-only + ws_new as well.
+            await service.handle_thread_unsubscribe({"threadId": fork_full["thread"]["id"]}, rpc)
             resumed_ro = await service.handle_thread_resume(
                 {
                     "threadId": fork_full["thread"]["id"],
