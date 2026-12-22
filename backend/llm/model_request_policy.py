@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from backend.llm.provider_contracts import ModelDefinition, ReasoningPolicy
+
 
 _SOURCE_MODELS = json.loads(Path(__file__).with_name("source-model-request-capabilities.json").read_text(encoding="utf-8"))["models"]
 
@@ -132,12 +134,38 @@ class ModelRequestPolicy:
     final_output_json_schema: dict[str, Any] | None = None
     final_output_json_schema_strict: bool = True
     prompt_cache_key_override: str | None = None
+    # None keeps the provider's own effort resolver. A native ModelInfo can
+    # deliberately leave effort unset (empty string), including for a known slug.
+    responses_reasoning_effort: str | None = None
 
     def request_signature(self) -> tuple[Any, ...]:
-        return self.reasoning_summary, self.verbosity, self.service_tier_for_request(self.service_tier), self.final_output_json_schema, self.final_output_json_schema_strict, self.prompt_cache_key_override, self.use_responses_lite
+        return (self.reasoning_summary, self.verbosity, self.service_tier_for_request(self.service_tier),
+            self.final_output_json_schema, self.final_output_json_schema_strict, self.prompt_cache_key_override,
+            self.use_responses_lite, self.responses_reasoning_effort)
 
     def service_tier_for_request(self, tier: str | None) -> str | None:
         return tier if tier != "default" and (tier == "flex" or tier in self.service_tiers) else None
+
+
+def native_reasoning_policy(definition: ModelDefinition, selected: str) -> ReasoningPolicy:
+    """Codex 37103d7f client.rs::build_reasoning and ModelInfo::resolve_reasoning_effort."""
+    levels = definition.reasoning_effort_levels
+
+    def wire(effort: str) -> str:
+        if effort == "persistent":
+            return "disabled"
+        if effort != "ultra":
+            return effort
+        multi_agent = definition.extra.get("multi_agent_reasoning_effort")
+        if multi_agent != "ultra" and multi_agent in levels:
+            return multi_agent
+        if "max" in levels:
+            return "max"
+        return next((level for level in reversed(levels) if level != "ultra"), "medium")
+
+    level = selected or definition.default_reasoning_effort
+    return ReasoningPolicy(level=level, wire_level=wire(level), levels=levels,
+        wire_levels=tuple(dict.fromkeys(wire(value) for value in levels)))
 
 
 def source_model_request_capabilities(model: str, definition: Any = None) -> dict[str, Any]:
