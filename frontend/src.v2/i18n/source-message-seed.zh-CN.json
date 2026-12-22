@@ -283,6 +283,7 @@
   "composer.threadGoal.summary.paused": "已暂停的目标",
   "composer.threadGoal.summary.stalled": "目标已停滞",
   "composer.threadGoal.summary.usageLimited": "目标使用受限",
+  "composer.threadLink.label": "{hasTitle, select, yes {{title}} other {聊天对话串}}{hasComputer, select, yes { · {computer}} other {}}",
   "composer.urlAction.requestedBy": "由 {serverName} 发起请求",
   "conversationImport.claude.clear": "取消选择",
   "conversationImport.claude.untitled": "未命名",

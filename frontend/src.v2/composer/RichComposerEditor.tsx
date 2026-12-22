@@ -26,8 +26,10 @@ import {
   type SelectionFormatState,
 } from "./rich-composer-format";
 import { openPreferredWebLink } from "../lib/open-preferred-target";
+import { parsePastedThreadLink } from "../lib/thread-references";
+import { currentSettingsHost } from "../protocol/settings-host";
 import { registerComposerEditHistory } from "./composer-edit-history";
-import { composerReferenceKey, composerReferenceLabel, conversationIdFromReference, type ComposerReferenceInsertion, type InlineComposerReference } from "./composer-references";
+import { composerReferenceKey, composerReferenceLabel, type ComposerReferenceInsertion, type InlineComposerReference } from "./composer-references";
 import { ComposerReferenceIcon } from "./ComposerReferenceIcon";
 import { openContextReference } from "../chat/contextReferenceActions";
 import { useAppStore } from "../stores";
@@ -280,7 +282,8 @@ function convertMode(
 
 export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props, ref) => {
   const host = useRef<HTMLDivElement>(null);
-  const { t } = useI18n();
+  const { t, formatMessage } = useI18n();
+  const formatter = useRef(formatMessage); formatter.current = formatMessage;
   const composerSpellCheck = useAppStore(state => state.workbenchPreferences.composerSpellCheck);
   const viewRef = useRef<EditorView>();
   const latest = useRef(props); latest.current = props;
@@ -629,11 +632,17 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
       handlePaste(view, event) {
         const hasClipboardFiles = Array.from(event.clipboardData?.items ?? []).some(item => item.kind === "file");
         const text = event.clipboardData?.getData("text/plain") ?? "";
-        const conversationId = conversationIdFromReference(text.trim());
         const inCode = view.state.selection.$from.parent.type.spec.code || view.state.selection.$from.marks().some(mark => mark.type.spec.code);
-        if (!hasClipboardFiles && latest.current.referenceMentions !== false && conversationId && !inCode) {
-          const conversation = useAppStore.getState().conversations.find(item => item.id === conversationId);
-          const reference = { kind: "url" as const, name: conversation?.title || text.trim(), path: text.trim() };
+        const link = !hasClipboardFiles && latest.current.referenceMentions !== false && !inCode ? parsePastedThreadLink(text) : null;
+        if (link) {
+          const host = currentSettingsHost();
+          const hostId = link.hostId ?? (link.scheme === "minicode" ? host.id : "local");
+          const title = hostId === host.id ? useAppStore.getState().conversations.find(item => item.id === link.threadId)?.title?.trim() : undefined;
+          const computer = hostId !== "local" && hostId === host.id ? host.displayName : undefined;
+          const name = formatter.current({ id: "composer.threadLink.label" }, {
+            hasTitle: title ? "yes" : "no", title: title ?? "", hasComputer: computer ? "yes" : "no", computer: computer ?? "",
+          });
+          const reference = { kind: "url" as const, name, path: link.raw };
           view.dispatch(view.state.tr.replaceSelectionWith(schema.nodes.context_mention.create({ reference })).insertText(" ").scrollIntoView());
           return true;
         }

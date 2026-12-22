@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { capabilityHasInventory, type AgentCapabilitiesPayload } from "../protocol/capabilities";
+import { currentSettingsHost } from "../protocol/settings-host";
 
 export type ThreadReferenceSource = "picker" | "paste" | "drop" | "sidechat";
 
@@ -41,6 +42,27 @@ const notify = () => {
 };
 
 const SAFE_THREAD_ID_RE = /^[A-Za-z0-9._:@-]{2,160}$/;
+
+// XzO6.W accepts a single named link. Scanning prose with parseThreadDeepLinks
+// would replace an entire clipboard selection with the first matching chat.
+export function parsePastedThreadLink(text: string): ParsedThreadDeepLink | null {
+  const raw = text.trim();
+  const localLink = raw.startsWith("minicode://conversation?");
+  const devLink = raw.startsWith("codex-dev://threads/");
+  if ((!localLink && !devLink && !raw.startsWith("codex://threads/")) || /\s/.test(raw)) return null;
+  const url = new URL(raw);
+  const hosts = url.searchParams.getAll("hostId");
+  if (url.hash || hosts.length > 1 || (hosts.length && !/^(?:[a-zA-Z0-9._:~!*'()-]|%[a-fA-F0-9]{2})+$/.test(hosts[0]))) return null;
+  if ([...url.searchParams.keys()].some(key => key !== "hostId" && !(localLink && key === "conversation_id"))) return null;
+  const threadId = localLink ? url.searchParams.get("conversation_id") : url.pathname.slice(1);
+  if (!threadId || !SAFE_THREAD_ID_RE.test(threadId) || (localLink && url.searchParams.getAll("conversation_id").length !== 1)) return null;
+  if (!localLink && !devLink && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(threadId)) return null;
+  return { raw, scheme: localLink ? "minicode" : "codex", threadId, hostId: hosts[0] };
+}
+
+// ViMj.B and the submit handler both identify a chat by (hostId, threadId).
+const isCurrentThread = (threadId: string, hostId: string, excludeConversationId?: string | null) =>
+  excludeConversationId?.trim() === threadId && hostId === (currentSettingsHost().id || "local");
 
 export function parseThreadDeepLinks(text: string): ParsedThreadDeepLink[] {
   if (!text || typeof text !== "string") return [];
@@ -130,7 +152,7 @@ export function addThreadReference(
   const threadId = reference.threadId.trim();
   const hostId = (reference.hostId || "local").trim() || "local";
   if (!cleanOwner || !threadId) return false;
-  if (excludeConversationId && excludeConversationId.trim() === threadId) {
+  if (isCurrentThread(threadId, hostId, excludeConversationId)) {
     return false;
   }
   const existing = refsByOwner.get(cleanOwner) ?? [];
@@ -199,7 +221,7 @@ export function restoreThreadReferences(
   const next = [...existing];
   let restored = 0;
   for (const ref of refs) {
-    if (excludeConversationId && excludeConversationId.trim() === ref.threadId) continue;
+    if (isCurrentThread(ref.threadId, ref.hostId, excludeConversationId)) continue;
     if (next.some((item) => item.threadId === ref.threadId && item.hostId === ref.hostId)) continue;
     next.push(ref);
     restored += 1;
@@ -224,7 +246,7 @@ export function transferThreadReferences(
   const next = [...existing];
   let moved = 0;
   for (const ref of source) {
-    if (excludeConversationId && excludeConversationId.trim() === ref.threadId) continue;
+    if (isCurrentThread(ref.threadId, ref.hostId, excludeConversationId)) continue;
     if (next.some((item) => item.threadId === ref.threadId && item.hostId === ref.hostId)) continue;
     next.push(ref);
     moved += 1;

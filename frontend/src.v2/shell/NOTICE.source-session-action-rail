@@ -146,3 +146,24 @@ These paths supersede the older four-button layout described above.
 Component fixtures, original icon DOM, paired screenshots, browser event
 traces and local backend rename results reside under output/ui-1223/ in
 the UI worktree. The fixtures do not establish full application parity.
+
+Conversation links and drag targets in the same 26.1209.32027 archive
+
+/webview/assets/async/418752.160b91ed69.js, nDSk and BW34.B
+/webview/assets/async/448563.33b4b6548c.js, XzO6.W / O and jy3N.G8
+/webview/assets/async/868961.35670e016a.js, getMentionedThreadReferences
+/webview/assets/async/586229.735d144946.js, mv and the submission handler
+
+The paste listener creates a named richLink. It only recognizes a whole
+chat URL and uses composer.threadLink.label while a name is unavailable.
+The drag target creates agentMention. The controller reads thread references
+from those agent nodes and the submission handler compares host and thread
+identities. The pasted richLink stays in the prompt. MiniCode keeps its
+existing inline URL representation and separate drag reference strip,
+retains the context_refs metadata and omits a redundant URL context line
+when the prompt already includes the same named link. MiniCode also accepts
+its own conversation scheme and resolves known names from the host catalog.
+
+The original factories and surrounding archive declarations are unchanged.
+Local probes of the source exports and browser runs are under
+output/ui-1223/ordinary/paste-source.json and output/ui-1223/live-paste-*.
