@@ -119,6 +119,7 @@ from .turn_bridge import (
     resolve_thread_policy,
     resolve_thread_sandbox_policy,
     run_thread_turn,
+    thread_collaboration_prompt,
     validate_and_normalize_additional_context,
     validate_and_normalize_environments,
     validate_and_normalize_output_schema,
@@ -9483,10 +9484,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if isinstance(stored.get("collaboration_mode"), dict):
             mode = normalize_collaboration_mode(stored["collaboration_mode"], selected_model=execution.model,
                 selected_effort=execution.thinking_level)
-            state.prompt_context.update(collaboration_mode=mode["mode"],
-                collaboration_mode_developer_instructions=mode["settings"]["developer_instructions"])
-        elif record.agent_mode == "plan":
-            state.prompt_context["collaboration_mode"] = "plan"
+            kind, instructions = mode["mode"], mode["settings"]["developer_instructions"]
+        else:
+            kind, instructions = ("plan" if record.agent_mode == "plan" else "default"), None
+        state.prompt_context.update(thread_collaboration_prompt(config, record.context_snapshot, kind, instructions))
         return state
 
     async def handle_thread_compact_start(

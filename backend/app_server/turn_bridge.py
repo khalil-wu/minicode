@@ -1915,7 +1915,7 @@ def normalize_collaboration_mode(
         raw_dev_inst = settings_map.get("developerInstructions")
     if raw_dev_inst is not None and not isinstance(raw_dev_inst, str):
         raise ValueError("collaborationMode.settings.developer_instructions must be a string or null")
-    if raw_dev_inst is None or raw_dev_inst == "":
+    if raw_dev_inst is None:
         dev_inst = _COLLABORATION_MODES[raw_mode]
     else:
         dev_inst = raw_dev_inst
@@ -1939,6 +1939,26 @@ def normalize_collaboration_mode(
             "reasoning_effort": effort,
             "developer_instructions": dev_inst,
         },
+    }
+
+
+def thread_collaboration_prompt(config, snapshot, mode: str, instructions: str | None) -> dict[str, Any]:
+    """Select the receiving turn's collaboration text without changing thread settings."""
+    from backend.agent.codex_prompts import _COLLABORATION_MODES
+    from backend.tools.source_tool_gates import source_utility_tool_gates
+
+    # Both desktop CLI rollouts keep collaboration_mode out of TurnContext
+    # until Plan is used. The settings event still carries the selected preset.
+    # A custom Default body is visible even before that first Plan turn.
+    previous = (snapshot or {}).get("reference_context_item") or {}
+    record_mode = mode == "plan" or previous.get("collaboration_mode") is not None
+    if not record_mode and instructions == _COLLABORATION_MODES["default"]:
+        instructions = None
+    return {
+        "collaboration_mode": mode,
+        "collaboration_mode_developer_instructions": instructions or "",
+        "record_collaboration_mode": record_mode,
+        "update_plan_enabled": source_utility_tool_gates(config)["update_plan"],
     }
 
 
@@ -5506,7 +5526,7 @@ async def run_thread_turn(
                 "run_id": effective_run_id,
                 "turn_id": turn_id,
                 "assistant_message_id": assistant_msg_id,
-                "collaboration_mode": collab_mode,
+                **thread_collaboration_prompt(config, stored_snapshot, collab_mode, collab_dev_inst),
                 "approvals_reviewer": effective_reviewer,
                 "emit_hook_lifecycle_events": True,
                 "memory_settings": run_memory_policy,
@@ -5528,11 +5548,6 @@ async def run_thread_turn(
                 **(
                     {"responsesapi_client_metadata": copy.deepcopy(clean_responses_meta)}
                     if clean_responses_meta
-                    else {}
-                ),
-                **(
-                    {"collaboration_mode_developer_instructions": collab_dev_inst}
-                    if collab_dev_inst is not None
                     else {}
                 ),
             },

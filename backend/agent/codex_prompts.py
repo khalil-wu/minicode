@@ -73,9 +73,13 @@ def codex_collaboration_mode(
     is_custom_developer_instructions = False
     if supplied is not None:
         text = supplied
-    elif isinstance(developer_instructions, str) and developer_instructions:
+    elif developer_instructions == "":
+        # collaboration_mode.rs:40-46 filters empty settings only. An empty
+        # catalog override above is an explicit empty, tagged fragment.
+        return ""
+    elif isinstance(developer_instructions, str):
         text = developer_instructions
-        is_custom_developer_instructions = developer_instructions != _COLLABORATION_MODES.get(mode)
+        is_custom_developer_instructions = developer_instructions not in _COLLABORATION_MODES.values()
     else:
         text = _COLLABORATION_MODES[mode]
     if not update_plan_enabled and not is_custom_developer_instructions:

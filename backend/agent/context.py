@@ -1995,9 +1995,20 @@ class ContextBuilder:
             message.message_metadata["create_time"] = time.time()
             self._history_store.append(message, raw_content=message.content)
 
+    def _record_input_context(self, state: AgentState, parts: PromptParts, workspace_root: Path | None) -> None:
+        # Codex session/turn.rs:341-397 records changed instructions before
+        # admitting the next input. build() also checks later sampling steps.
+        self._record_initial_developer_context()
+        if self._history_frozen_count > 0:
+            self._sync_model_switch_world_state(state)
+            self._sync_agents_md_world_state(parts, workspace_root)
+            self._sync_world_state_deltas(state)
+
     async def start_turn(self, user_message: str, state: AgentState, *, input_role: str = "user") -> LLMMessage | None:
         """Render and store one model-visible user turn."""
         user_message = str(user_message or "")
+        if self._history_frozen_count > 0:
+            await self._ensure_environment_project_instructions()
         await self._ensure_worktree_preference_context(self._workspace_root_for_state(state))
         self._sync_realtime_world_state()
         self._sync_model_catalog(state)
@@ -2005,7 +2016,7 @@ class ContextBuilder:
         if agent_inputs:
             workspace_root = self._workspace_root_for_state(state)
             prompt_parts = await self._build_prompt_parts_async(state, workspace_root)
-            self._record_initial_developer_context()
+            self._record_input_context(state, prompt_parts, workspace_root)
             admitted_message = self.append_agent_input_messages(agent_inputs)
             self._record_reference_context_item(state)
             state.prompt_context.pop("agent_input_messages")
@@ -2058,7 +2069,7 @@ class ContextBuilder:
         if not has_user_body and not skill_injections:
             return
 
-        self._record_initial_developer_context()
+        self._record_input_context(state, prompt_parts, workspace_root)
         self._withheld_media_timestamps.clear()
         self._compact_old_user_runtime_context_for_cache()
         last_skill_message: LLMMessage | None = None
@@ -2192,7 +2203,7 @@ class ContextBuilder:
         self._sync_usage_instruction_world_state(active_state)
         self._sync_model_catalog(active_state)
         messages = self._render_prompt_messages(active_state, workspace_root, prompt_parts)
-        self._commit_emitted_world_state_baselines(prompt_parts)
+        self._commit_emitted_world_state_baselines(prompt_parts, active_state)
         self._record_reference_context_item(active_state)
         # Freeze the transcript used by this request; subsequent runtime updates append.
         self._history_frozen_count = max(self._history_frozen_count, len(self._history))
@@ -2365,6 +2376,20 @@ class ContextBuilder:
         if fragment is not None:
             self._history_store.append(fragment, raw_content=fragment.content)
 
+    def _collaboration_snapshot(self, state: AgentState, block: str) -> dict[str, str]:
+        # context/world_state/collaboration_mode.rs:68-76,113-149. Empty
+        # instructions have a real snapshot even when no fragment was sent.
+        from backend.agent.permissions_world_state import fragment_hash
+
+        execution = getattr(self._tool_execution_context, "model_execution", None)
+        model = execution.model if execution is not None else (
+            self._llm.model_id() if isinstance(self._llm, LLMAdapter) else "")
+        return {
+            "mode": "plan" if self._prompt_context(state).get("collaboration_mode") == "plan" else "default",
+            "model": model,
+            "instructions": fragment_hash("developer", block or "<collaboration_mode></collaboration_mode>"),
+        }
+
     def _reference_collaboration_mode_block(self, ref: dict[str, Any]) -> str | None:
         raw_collab = ref.get("collaboration_mode")
         if not isinstance(raw_collab, dict):
@@ -2460,16 +2485,26 @@ class ContextBuilder:
                 if self._last_emitted_collaboration_mode is not None
                 else self._prefix_collaboration_mode
             )
-            if prev_collab is not None and current_collab != prev_collab:
+            snapshot = self._collaboration_snapshot(state, current_collab)
+            previous = self._usage_instruction_world_state.get("collaboration_mode")
+            self._usage_instruction_world_state["collaboration_mode"] = snapshot
+            empty = "<collaboration_mode></collaboration_mode>"
+            if isinstance(previous, dict):
+                changed = previous != snapshot and not (current_collab in ("", empty)
+                    and previous.get("instructions") == snapshot["instructions"])
+            else:
+                changed = prev_collab is not None and current_collab != prev_collab
+            if changed:
+                rendered = current_collab or empty
                 self._history_store.append(
                     LLMMessage(
                         role="developer",
-                        content=current_collab,
+                        content=rendered,
                         content_kind="collaboration_mode.instructions",
                         content_metadata={"provenance": {"type": "harness", "hook": False}},
                         private_model_only=True,
                     ),
-                    raw_content=current_collab,
+                    raw_content=rendered,
                 )
                 self._last_emitted_collaboration_mode = current_collab
 
@@ -2535,7 +2570,7 @@ class ContextBuilder:
             self._history_store.append(message, raw_content=message.content)
         self._usage_instruction_world_state = current
 
-    def _commit_emitted_world_state_baselines(self, prompt_parts: PromptParts) -> None:
+    def _commit_emitted_world_state_baselines(self, prompt_parts: PromptParts, state: AgentState) -> None:
         # A restored local compactor has no live skill catalog. Keep only the
         # rendered instructions that were actually in the previous request.
         self._prefix_skill_instructions = (prompt_parts.render_skill_instructions() or None
@@ -2554,6 +2589,8 @@ class ContextBuilder:
                 self._prefix_collaboration_mode = self._pending_prefix_collaboration_mode
             if self._last_emitted_collaboration_mode is None:
                 self._last_emitted_collaboration_mode = self._pending_prefix_collaboration_mode
+                self._usage_instruction_world_state["collaboration_mode"] = self._collaboration_snapshot(
+                    state, self._pending_prefix_collaboration_mode)
             self._pending_prefix_collaboration_mode = None
         if self._pending_environment_state is not None:
             self._last_emitted_environment_state = deepcopy(self._pending_environment_state)
@@ -6059,7 +6096,7 @@ class ContextBuilder:
         self._pending_prefix_collaboration_mode = replacement.collaboration
         self._pending_environment_state = replacement.environment_state
         self._needs_post_compaction_environment_context = False
-        self._commit_emitted_world_state_baselines(replacement.parts)
+        self._commit_emitted_world_state_baselines(replacement.parts, state)
         self._record_reference_context_item(state)
         self._history_frozen_count = len(self._history) - recent_count
 
@@ -6496,6 +6533,7 @@ class ContextBuilder:
         self._prefix_agents_md = None
         self._prefix_skill_instructions = None
         self._usage_instruction_world_state.pop("agents_md", None)
+        self._usage_instruction_world_state.pop("collaboration_mode", None)
         self._usage_instruction_world_state.pop("permissions", None)
         self._usage_instruction_world_state.pop("approved_command_prefixes", None)
         self._last_emitted_permissions_instructions = None
@@ -6655,6 +6693,7 @@ class ContextBuilder:
         self._prefix_agents_md = None
         self._prefix_skill_instructions = None
         self._usage_instruction_world_state.pop("agents_md", None)
+        self._usage_instruction_world_state.pop("collaboration_mode", None)
         self._usage_instruction_world_state.pop("permissions", None)
         self._usage_instruction_world_state.pop("approved_command_prefixes", None)
         self._last_emitted_permissions_instructions = None
@@ -7088,6 +7127,7 @@ class ContextBuilder:
         self._prefix_agents_md = None
         self._prefix_skill_instructions = None
         self._usage_instruction_world_state.pop("agents_md", None)
+        self._usage_instruction_world_state.pop("collaboration_mode", None)
         self._usage_instruction_world_state.pop("permissions", None)
         self._usage_instruction_world_state.pop("approved_command_prefixes", None)
         self._last_emitted_permissions_instructions = None

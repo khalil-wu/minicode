@@ -66,6 +66,8 @@ def _capture_initial_turn_context(context, state) -> dict[str, Any]:
         },
         "summary": "none",
     }
+    if state.prompt_context.get("record_collaboration_mode") is False:
+        item.pop("collaboration_mode")
     if execution.model_info is not None and execution.model_info.comp_hash is not None:
         item["comp_hash"] = execution.model_info.comp_hash
     if effort is not None:
