@@ -253,7 +253,7 @@ describe('ConversationsTab project navigation', () => {
 
   const clickOtherMenuAction = async (name: string) => {
     const row = screen.getByText('Other isolated task').closest('[data-session-row="true"]')!
-    fireEvent.click(within(row as HTMLElement).getByRole('button', { name: '会话操作' }))
+    fireEvent.contextMenu(row)
     if (name.startsWith('复制') && name !== '复制') fireEvent.click(screen.getByRole('menuitem', { name: '复制', exact: true }))
     fireEvent.click(await screen.findByRole('menuitem', { name }))
   }
@@ -262,7 +262,7 @@ describe('ConversationsTab project navigation', () => {
     const readerUnchanged = prepareOtherWorktree()
     render(<ConversationsTab conversationId="conv-represented" showRecent={false} onSetConfirmDialog={vi.fn()} />)
     const row = screen.getByText('Other isolated task').closest('[data-session-row="true"]')!
-    fireEvent.click(within(row as HTMLElement).getByRole('button', { name: '会话操作' }))
+    fireEvent.contextMenu(row)
     expect(screen.queryByRole('menuitem', { name: '克隆会话' })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: '合并到父会话' })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: '导出会话树' })).toBeNull()
@@ -326,7 +326,7 @@ describe('ConversationsTab project navigation', () => {
     })
     showPromptMock.mockResolvedValueOnce('   ')
     render(<ConversationsTab conversationId="conv-represented" showRecent={false} onSetConfirmDialog={vi.fn()} />)
-    fireEvent.click(screen.getByRole('button', { name: '会话操作' }))
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Existing workspace task' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '重命名', exact: true }))
     await waitFor(() => expect(showPromptMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       title: '重命名聊天',
@@ -563,9 +563,9 @@ describe('ConversationsTab project navigation', () => {
     render(<ConversationsTab conversationId="conv-represented" onSetConfirmDialog={vi.fn()} />)
     const row = within(screen.getByRole('region', { name: '工作区 Represented' }))
       .getByRole('button', { name: target.title, exact: true }).closest('[data-session-row="true"]') as HTMLElement
-    const actions = within(row).getByRole('button', { name: '会话操作' })
+    const actions = within(row).getByRole('button', { name: target.title })
     actions.focus()
-    fireEvent.click(actions)
+    fireEvent.keyDown(actions, { key: 'F10', shiftKey: true })
     await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: '永久删除', exact: true })))
     const dialog = await screen.findByRole('dialog', { name: '要删除聊天吗？' })
     expect(within(dialog).getByText('此操作将永久删除该聊天、其子智能体聊天及所有关联的侧边聊天。删除后无法恢复。')).toBeTruthy()
@@ -613,13 +613,13 @@ describe('ConversationsTab project navigation', () => {
     render(<ConversationsTab conversationId="conv-represented" showRecent onSetConfirmDialog={vi.fn()} />)
     const project = screen.getByRole('region', { name: '工作区 Represented' })
     const recent = screen.getByRole('region', { name: '最近' })
-    const projectAction = within(project).getByRole('button', { name: '会话操作' })
+    const projectAction = within(project).getByRole('button', { name: 'Existing workspace task' })
     const recentRow = within(recent).getByText('Independent projectless chat').closest<HTMLElement>('[data-session-row]')!
-    const recentAction = within(recentRow).getByRole('button', { name: '会话操作' })
+    const recentAction = within(recentRow).getByRole('button', { name: 'Independent projectless chat' })
 
-    fireEvent.click(recentAction)
+    fireEvent.contextMenu(recentAction)
     expect(screen.getByRole('menu', { name: '会话操作' }).id).toBe('conversation-actions-recent:projectless')
-    fireEvent.click(projectAction)
+    fireEvent.contextMenu(projectAction)
     const menu = screen.getByRole('menu', { name: '会话操作' })
     expect(screen.getAllByRole('menu', { name: '会话操作' })).toHaveLength(1)
     expect(projectAction.getAttribute('aria-expanded')).toBe('true')
@@ -885,9 +885,9 @@ describe('ConversationsTab project navigation', () => {
     const rowA = document.querySelector('[data-session-presentation="recent:conv-a"]') as HTMLElement
     expect(rowA).toBeTruthy()
 
-    // 1. More-button menu -> cancel (null) sends zero commands
+    // 1. Row context menu -> cancel (null) sends zero commands
     showPromptMock.mockResolvedValueOnce(null)
-    fireEvent.click(within(rowA).getByRole('button', { name: '会话操作' }))
+    fireEvent.contextMenu(rowA)
     fireEvent.click(screen.getByRole('menuitem', { name: '重命名', exact: true }))
     await waitFor(() => expect(showPromptMock).toHaveBeenCalledTimes(1))
     expect(sendClientCommandAwaitResult).not.toHaveBeenCalled()
@@ -1243,8 +1243,9 @@ describe('ConversationsTab project navigation', () => {
       render(<ConversationsTab conversationId="conv-active-1" onSetConfirmDialog={vi.fn()} />)
       const targetBtn = screen.getByRole('button', { name: 'Inactive fork target' })
       const row = targetBtn.closest<HTMLElement>('[data-session-row="true"]')!
-      fireEvent.click(within(row).getByRole('button', { name: '会话操作', exact: true }))
-      expect(screen.queryByRole('menuitem', { name: '创建聊天分支', exact: true })).toBeNull()
+      expect(within(row).queryByRole('button', { name: '创建聊天分支', exact: true })).toBeNull()
+      fireEvent.keyDown(targetBtn, { key: 'ContextMenu' })
+      expect(screen.getByRole('menuitem', { name: '创建聊天分支', exact: true })).toBeTruthy()
       fireEvent.keyDown(screen.getByRole('menu', { name: '会话操作' }), { key: 'Escape' })
       fireEvent.contextMenu(targetBtn)
       fireEvent.click(await screen.findByRole('menuitem', { name: '创建聊天分支', exact: true }))

@@ -620,7 +620,7 @@ describe("SidebarLeft session status", () => {
   it("offers native deletion without mutating the conversation merely by opening its menu", () => {
     render(<SidebarLeft />);
 
-    fireEvent.click(screen.getByRole("button", { name: "会话操作" }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Restored pending prompt" }));
     expect(screen.getByRole("menuitem", { name: "永久删除" })).toBeTruthy();
     expect(sendConversationDeleteCommand).not.toHaveBeenCalled();
     expect(useAppStore.getState().conversations.map((c) => c.id)).toContain("conv-restored");
@@ -1072,18 +1072,23 @@ describe("SidebarLeft session status", () => {
     expect(within(taskSection).queryByText("Workspace task")).toBeNull();
   });
 
-  it("marks session action menus for hover-only presentation", () => {
+  it("limits hover actions to pin and archive and exposes the context menu on the title", () => {
     render(<SidebarLeft />);
 
-    const action = screen.getAllByRole("button", { name: "会话操作" })[0];
-    expect(action?.parentElement?.classList.contains("session-row-actions")).toBe(true);
+    const action = screen.getByRole("button", { name: "Restored pending prompt" });
+    const row = action.closest<HTMLElement>("[data-session-row]")!;
+    expect(row.dataset.previewActions).toBe("row-hover");
+    expect(Array.from(row.querySelectorAll(".mc-session-action-rail button"), button => button.getAttribute("aria-label")))
+      .toEqual(["置顶聊天", "归档"]);
+    expect(action.getAttribute("aria-haspopup")).toBe("menu");
+    expect(action.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("renders the session action menu above clipped conversation groups", () => {
     render(<SidebarLeft />);
 
-    const action = screen.getAllByRole("button", { name: "会话操作" })[0];
-    fireEvent.click(action!);
+    const action = screen.getByRole("button", { name: "Restored pending prompt" });
+    fireEvent.keyDown(action, { key: "ContextMenu" });
 
     const menu = screen.getByRole("menu", { name: "会话操作" });
     expect(menu.parentElement).toBe(document.body);
@@ -1098,7 +1103,7 @@ describe("SidebarLeft session status", () => {
   it("renames a session from the action menu", async () => {
     render(<SidebarLeft />);
 
-    fireEvent.click(screen.getByRole("button", { name: "会话操作" }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Restored pending prompt" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "重命名" }));
     const input = screen.getByDisplayValue("Restored pending prompt");
     fireEvent.change(input, { target: { value: "Renamed task" } });
@@ -1119,7 +1124,7 @@ describe("SidebarLeft session status", () => {
     document.addEventListener("keydown", outsideEscape);
     render(<SidebarLeft embedded />);
 
-    fireEvent.click(screen.getByRole("button", { name: "会话操作" }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Restored pending prompt" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "重命名" }));
     const input = screen.getByDisplayValue("Restored pending prompt");
     fireEvent.keyDown(input, { key: "Escape" });

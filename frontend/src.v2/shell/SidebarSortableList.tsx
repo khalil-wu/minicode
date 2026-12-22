@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { DndContext, DragOverlay, PointerSensor, closestCenter, useSensor, useSensors, type DraggableAttributes, type DragEndEvent, type DragOverEvent } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { useSidebarThreadDrag } from "./sidebarThreadDrag";
 import "./PinnedConversationList.css";
 
 export const moveSidebarBefore = (identifiers: string[], movedId: string, beforeId: string | null): string[] => {
@@ -38,18 +39,19 @@ const SortableSidebarRow = ({ identifier, index, count, dragging, disabled, scop
       const target = event.target as HTMLElement;
       if ((scope === "projects" || scope === "sections" || scope === "section" && identifier.startsWith("project:"))
         && target.closest(".mc-workspace-group-toggle, .mc-sidebar-section-toggle") !== event.currentTarget.querySelector("button")) return;
-      if (!target.closest(".session-row-actions, .session-row-pin, .session-row-archive, .session-row-reference, .mc-workspace-new-session, input")) listeners?.onPointerDown?.(event);
+      if (!target.closest(".mc-session-action-rail, .mc-workspace-new-session, input")) listeners?.onPointerDown?.(event);
     }} onKeyDownCapture={event => {
       if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.target !== event.currentTarget.querySelector("button") || disabled) return;
       if (event.key === "ArrowUp" || event.key === "ArrowDown") {
         event.preventDefault(); event.stopPropagation(); onMove(identifier, event.key === "ArrowUp" ? -1 : 1);
       }
     }}>
-    {renderRow(identifier, { dragActivatorRef: setActivatorNodeRef, dragAttributes: disabled ? undefined : attributes })}
+    {renderRow(identifier, { dragActivatorRef: disabled ? null : setActivatorNodeRef, dragAttributes: disabled ? undefined : attributes })}
   </div>;
 };
 export const SidebarSortableList = ({ identifiers: canonicalIds, scope, ariaLabel, renderRow, renderOverlay, onReorder, disabled = false, renamingId, onDragStart, virtualize = false, retainedIds = [] }: Props) => {
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
+  const threadDrag = useSidebarThreadDrag();
   const [activeId, setActiveId] = useState<string | null>(null);
   const [beforeId, setBeforeId] = useState<string | null | undefined>(undefined);
   const [pendingOrder, setPendingOrder] = useState<string[] | null>(null);
@@ -131,11 +133,24 @@ export const SidebarSortableList = ({ identifiers: canonicalIds, scope, ariaLabe
     const pointerY = "clientY" in activator ? Number(activator.clientY) + event.delta.y : translated.top + translated.height / 2;
     return pointerY < event.over.rect.top + event.over.rect.height / 2 ? over : identifiers[identifiers.indexOf(over) + 1] ?? null;
   };
+  const hover = (event: DragOverEvent | DragEndEvent) => {
+    setBeforeId(threadDrag.outsideSidebar(event) ? undefined : placement(event));
+  };
   return <DndContext sensors={sensors} collisionDetection={closestCenter}
-    onDragStart={event => { setActiveId(String(event.active.id)); setBeforeId(undefined); onDragStart(); }}
-    onDragMove={event => setBeforeId(placement(event))} onDragOver={event => setBeforeId(placement(event))}
-    onDragCancel={() => { setActiveId(null); setBeforeId(undefined); }}
-    onDragEnd={event => { const before = placement(event); setActiveId(null); setBeforeId(undefined); if (before !== undefined) void commitMove(String(event.active.id), before); }}>
+    onDragStart={event => {
+      threadDrag.start(event);
+      setActiveId(String(event.active.id));
+      setBeforeId(undefined);
+      onDragStart();
+    }}
+    onDragMove={hover} onDragOver={hover}
+    onDragCancel={() => { threadDrag.cancel(); setActiveId(null); setBeforeId(undefined); }}
+    onDragEnd={event => {
+      const before = threadDrag.outsideSidebar(event, true) ? undefined : placement(event);
+      setActiveId(null);
+      setBeforeId(undefined);
+      if (before !== undefined) void commitMove(String(event.active.id), before);
+    }}>
     <SortableContext items={identifiers} strategy={verticalListSortingStrategy}>
       <div ref={listRef} role="list" aria-label={ariaLabel} className={`mc-sidebar-sortable-list ${scope === "pinned" ? "mc-pinned-sortable-list" : ""}`} data-sidebar-sort-list={scope}
         style={virtual ? { height: virtualizer.getTotalSize() } : undefined}
@@ -156,7 +171,7 @@ export const SidebarSortableList = ({ identifiers: canonicalIds, scope, ariaLabe
         {activeId && beforeId === null && <div className="mc-pinned-drop-line mc-pinned-drop-line-end" aria-hidden="true" />}
       </div>
     </SortableContext>
-    {createPortal(<DragOverlay dropAnimation={null} adjustScale={false}>
+    {createPortal(<DragOverlay dropAnimation={null} adjustScale={false} style={{ pointerEvents: "none" }}>
       {activeId && canonicalIds.includes(activeId) && <div className={`mc-sidebar-sort-overlay ${scope === "pinned" ? "mc-pinned-drag-overlay" : ""}`}
         data-sidebar-sort-overlay={scope} aria-hidden="true" ref={element => { if (element) element.inert = true; }}>{renderOverlay(activeId)}</div>}
     </DragOverlay>, document.body)}

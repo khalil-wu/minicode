@@ -232,6 +232,26 @@ describe("composer drag lifecycle", () => {
     }, "interrupt", { silent: true });
   });
 
+  it("lets the sidebar pointer sensor cancel a pending thread drop on Escape", async () => {
+    const { MINICODE_THREAD_DRAG_MIME } = await import("./pastedText");
+    const { composer } = renderComposer();
+    const row = document.createElement("div");
+    row.dataset.sidebarSortDragging = "true";
+    document.body.append(row);
+    const listener = vi.fn();
+    document.addEventListener("keydown", listener);
+    try {
+      fireEvent.dragOver(composer, { dataTransfer: { types: [MINICODE_THREAD_DRAG_MIME] } });
+      expect(composer.getAttribute("data-drag-kind")).toBe("thread");
+      expect(fireEvent.keyDown(document.body, { key: "Escape", code: "Escape" })).toBe(false);
+      expect(listener).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: "Escape", defaultPrevented: true }));
+      expect(composer.getAttribute("data-drag-over")).toBe("false");
+    } finally {
+      document.removeEventListener("keydown", listener);
+      row.remove();
+    }
+  });
+
   it("W10UX-07: distinguishes dragged thread and workspace file references with tri-state drop overlay and executes /chat /ide commands", async () => {
     const { MINICODE_THREAD_DRAG_MIME, MINICODE_WORKSPACE_FILE_DRAG_MIME } = await import("./pastedText");
     const { executeRuntimeSlashCommand } = await import("../lib/runtime-commands");

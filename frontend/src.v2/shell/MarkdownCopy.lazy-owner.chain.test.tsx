@@ -3,7 +3,7 @@ import { loadConversationMenu } from "./ConversationMenu";
 
 // These action suites use a ready interaction module; cold ownership is covered separately.
 beforeAll(async () => { await loadConversationMenu(); });
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeAll, afterEach, expect, it, vi } from "vitest";
 import { ChatActionsButton } from "./ChatActionsButton";
 import { ConversationsTab } from "./ConversationsTab";
@@ -68,7 +68,7 @@ it("loads Markdown only for the two copy actions and retains each captured owner
   fireEvent.click(screen.getByRole("menuitem", { name: "复制为 Markdown" }));
   await waitFor(() => expect(mocks.started).toHaveBeenCalledTimes(1));
   const row = screen.getByText("C background title").closest('[data-session-row="true"]')!;
-  fireEvent.click(within(row as HTMLElement).getByRole("button", { name: "会话操作" }));
+  fireEvent.contextMenu(row);
   fireEvent.click(screen.getByRole("menuitem", { name: "复制", exact: true }));
   fireEvent.click(await screen.findByRole("menuitem", { name: "复制为 Markdown" }));
   expect(mocks.load).not.toHaveBeenCalled();

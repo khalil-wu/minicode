@@ -4,9 +4,11 @@ import { loadConversationMenu } from "./ConversationMenu";
 // These action suites use a ready interaction module; cold ownership is covered separately.
 beforeAll(async () => { await loadConversationMenu(); });
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
+import type { DragMoveEvent, DragStartEvent } from "@dnd-kit/core";
+import { useSidebarThreadDrag } from "./sidebarThreadDrag";
 import { showPrompt } from "../overlays/DialogService";
 import { SessionRow } from "./SessionRow";
 
@@ -42,6 +44,7 @@ describe("SessionRow hydration status", () => {
     expect(callbacks.onSetMenuFor).not.toHaveBeenCalled();
     expect(callbacks.onCommitRename).not.toHaveBeenCalled();
     expect(input).toHaveProperty("value", "Unsubmitted title");
+    expect(input.closest("[data-session-row]")?.querySelectorAll("button")).toHaveLength(0);
   });
 
   it.each([
@@ -57,7 +60,7 @@ describe("SessionRow hydration status", () => {
         onSetMenuFor={id => { callbacks.onSetMenuFor(id); setMenuFor(id); }} />;
     }
     render(<MenuRow />);
-    fireEvent.click(screen.getByRole("button", { name: "会话操作" }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Menu owner" }));
     callbacks.onSetMenuFor.mockClear();
 
     fireEvent.click(screen.getByRole("menuitem", { name: label, exact: true }));
@@ -136,22 +139,23 @@ describe("SessionRow hydration status", () => {
 
   it.each([
     ["普通对话", 56, ""],
-    ["普通对话", 57.75, ""],
-    ["普通对话", 58, "1px"],
-    ["前往侧边栏对照长标题样本", 168, "111px"],
-  ] as const)("reserves the four action buttons and measures title overflow for %s at %spx", (title, width, distance) => {
-    // A 174px row has 16px of insets, a 3px gap and four 20px controls spaced 6px apart.
+    ["普通对话", 99.75, ""],
+    ["普通对话", 100, "1px"],
+    ["前往侧边栏对照长标题样本", 168, "69px"],
+  ] as const)("reserves the pin and archive buttons and measures title overflow for %s at %spx", (title, width, distance) => {
+    // A 174px row has 16px of insets, a 3px gap and a 56px minimum for two controls.
     const measure = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
       if (this.classList.contains("mc-sidebar-marquee-content")) return new DOMRect(8, 5, width, 20);
-      if (this.classList.contains("mc-sidebar-marquee")) return new DOMRect(8, 5, 57, 20);
+      if (this.classList.contains("mc-sidebar-marquee")) return new DOMRect(8, 5, 99, 20);
       return new DOMRect();
     });
     try {
       const { container } = render(<SessionRow conversation={{ id: "title-width", title, updatedAt: "today" }}
         sessionStatus="idle" active={false} menuOpen={false} renaming={false} renameValue="" waitingLabel={null} {...callbacks} />);
       const row = container.querySelector<HTMLElement>("[data-session-row]")!;
-      expect(row.querySelectorAll(".mc-session-action-rail button")).toHaveLength(4);
-      expect(row.style.getPropertyValue("--session-trailing-width")).toBe("98px");
+      expect(Array.from(row.querySelectorAll(".mc-session-action-rail button"), button => button.getAttribute("aria-label")))
+        .toEqual(["置顶聊天", "归档"]);
+      expect(row.style.getPropertyValue("--session-trailing-width")).toBe("56px");
       const viewport = row.querySelector<HTMLElement>("[data-thread-title]")!;
       expect(viewport.hasAttribute("data-marquee-overflowing")).toBe(Boolean(distance));
       const clip = viewport.querySelector<HTMLElement>(".mc-sidebar-marquee-clip")!;
@@ -159,6 +163,36 @@ describe("SessionRow hydration status", () => {
     } finally {
       measure.mockRestore();
     }
+  });
+
+  it("uses the first action to pin, unpin, or remove a custom-section row without selecting it", () => {
+    const change = vi.fn();
+    const renderRow = (pinned: boolean, section = false) => (
+      <SessionRow {...callbacks} rowId={section ? "section-team:thread" : "recent:thread"}
+        conversation={{ id: "thread", title: "Team chat", pinned, updatedAt: "today" }}
+        sessionStatus="idle" active={false} menuOpen={false} renaming={false} renameValue="" waitingLabel={null}
+        currentSection="team" onSectionChange={change} onRemoveFromSection={section ? () => change("thread", null) : undefined} />
+    );
+    const { rerender } = render(renderRow(false));
+    fireEvent.click(screen.getByRole("button", { name: "置顶聊天" }));
+    expect(callbacks.onPin).toHaveBeenCalledExactlyOnceWith("thread", true);
+    rerender(renderRow(true));
+    fireEvent.click(screen.getByRole("button", { name: "取消置顶聊天" }));
+    expect(callbacks.onPin).toHaveBeenLastCalledWith("thread", false);
+    rerender(renderRow(false, true));
+    fireEvent.click(screen.getByRole("button", { name: "从分区中移除" }));
+    expect(change).toHaveBeenCalledExactlyOnceWith("thread", null);
+    expect(callbacks.onPin).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole("button", { name: "归档" }));
+    expect(callbacks.onArchive).toHaveBeenCalledExactlyOnceWith("thread", true);
+    expect(callbacks.onSwitch).not.toHaveBeenCalled();
+  });
+
+  it("keeps branch creation scoped to a context invocation", () => {
+    render(<SessionRow {...callbacks} conversation={{ id: "thread", title: "Team chat", updatedAt: "today" }}
+      sessionStatus="idle" active={false} menuOpen renaming={false} renameValue="" waitingLabel={null} onFork={vi.fn()} />);
+    expect(screen.getByRole("menu", { name: "会话操作" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "创建聊天分支" })).toBeNull();
   });
 
   it("makes a deleting conversation visibly pending and non-interactive", () => {
@@ -183,7 +217,12 @@ describe("SessionRow hydration status", () => {
     expect(screen.queryByLabelText("正在删除会话")).toBeNull();
     expect(screen.queryByLabelText("任务运行中")).toBeNull();
     expect((screen.getByRole("button", { name: "Delete me" }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole("button", { name: "会话操作" }) as HTMLButtonElement).disabled).toBe(true);
+    const row = screen.getByRole("button", { name: "Delete me" }).closest("[data-session-row]")!;
+    fireEvent.contextMenu(row);
+    fireEvent.keyDown(row, { key: "ContextMenu" });
+    expect(callbacks.onSetMenuFor).not.toHaveBeenCalled();
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(row.querySelectorAll(".mc-session-action-rail button")).toHaveLength(0);
   });
 
   it("switches the active conversation on normal and modified clicks", () => {
@@ -268,7 +307,7 @@ describe("SessionRow hydration status", () => {
         onSetMenuFor={setMenuFor} onRenameFromMenu={onRenameFromMenu} />;
     }
     render(<MenuRow />);
-    fireEvent.click(screen.getByRole("button", { name: "会话操作" }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Menu owner" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "重命名", exact: true }));
     expect(onRenameFromMenu).toHaveBeenCalledExactlyOnceWith("menu-owner", "Menu owner", "recent:menu-owner");
     expect(callbacks.onStartRename).not.toHaveBeenCalled();
@@ -300,10 +339,10 @@ describe("SessionRow hydration status", () => {
         }} />;
     }
     render(<DialogRow />);
-    const opener = screen.getByRole("button", { name: "会话操作" });
+    const opener = screen.getByRole("button", { name: "Menu owner" });
 
     // Blur and Escape do not submit; Escape restores focus to opener
-    fireEvent.click(opener);
+    fireEvent.keyDown(opener, { key: "F10", shiftKey: true });
     fireEvent.click(screen.getByRole("menuitem", { name: "重命名", exact: true }));
     const dialog1 = await screen.findByRole("dialog", { name: "重命名聊天" });
     const input1 = screen.getByRole("textbox", { name: "聊天名称" }) as HTMLInputElement;
@@ -318,7 +357,7 @@ describe("SessionRow hydration status", () => {
     await waitFor(() => expect(document.activeElement).toBe(opener));
 
     // Backdrop dismiss does not submit
-    fireEvent.click(opener);
+    fireEvent.keyDown(opener, { key: "F10", shiftKey: true });
     fireEvent.click(screen.getByRole("menuitem", { name: "重命名", exact: true }));
     await screen.findByRole("dialog", { name: "重命名聊天" });
     fireEvent.click(document.querySelector(".mc-dialog-backdrop") as HTMLElement);
@@ -326,7 +365,7 @@ describe("SessionRow hydration status", () => {
     expect(committed).toEqual([]);
 
     // Cancel button does not submit
-    fireEvent.click(opener);
+    fireEvent.keyDown(opener, { key: "F10", shiftKey: true });
     fireEvent.click(screen.getByRole("menuitem", { name: "重命名", exact: true }));
     await screen.findByRole("dialog", { name: "重命名聊天" });
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
@@ -334,7 +373,7 @@ describe("SessionRow hydration status", () => {
     expect(committed).toEqual([]);
 
     // IME Enter does not submit; real Enter submits and restores focus
-    fireEvent.click(opener);
+    fireEvent.keyDown(opener, { key: "F10", shiftKey: true });
     fireEvent.click(screen.getByRole("menuitem", { name: "重命名", exact: true }));
     await screen.findByRole("dialog", { name: "重命名聊天" });
     const input2 = screen.getByRole("textbox", { name: "聊天名称" });
@@ -349,7 +388,7 @@ describe("SessionRow hydration status", () => {
     await waitFor(() => expect(document.activeElement).toBe(opener));
 
     // Confirm button submits
-    fireEvent.click(opener);
+    fireEvent.keyDown(opener, { key: "F10", shiftKey: true });
     fireEvent.click(screen.getByRole("menuitem", { name: "重命名", exact: true }));
     await screen.findByRole("dialog", { name: "重命名聊天" });
     fireEvent.change(screen.getByRole("textbox", { name: "聊天名称" }), { target: { value: "Dialog Button Title" } });
@@ -590,12 +629,24 @@ describe("SessionRow hydration status", () => {
     }
   });
 
-  it("W10FW11A-02: isolates native HTML5 thread dragging from @dnd-kit PointerSensor on sortable rows via dedicated reference handle", async () => {
+  it("reserves 36px for archive alone when the thread cannot be pinned", () => {
+    render(<SessionRow {...callbacks} conversation={{ id: "thread", title: "Read only", updatedAt: "today" }}
+      sessionStatus="idle" active={false} menuOpen={false} renaming={false} renameValue="" waitingLabel={null} onPin={undefined} />);
+    const row = screen.getByRole("button", { name: "Read only" }).closest<HTMLElement>("[data-session-row]")!;
+    expect(row.style.getPropertyValue("--session-trailing-width")).toBe("36px");
+    expect(row.querySelectorAll(".mc-session-action-rail button")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "归档" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "置顶聊天" })).toBeNull();
+  });
+
+  it("W10FW11A-02: keeps HTML5 and sortable drags separate and delivers the same thread MIME to the composer", async () => {
     const { MINICODE_THREAD_DRAG_MIME } = await import("../composer/pastedText");
-    const { clearThreadReferences, getThreadReferences } = await import("../lib/thread-references");
+    const { addThreadReference, clearThreadReferences, getThreadReferences } = await import("../lib/thread-references");
     const { useAppStore } = await import("../stores");
 
-    useAppStore.setState({ conversationId: "active-composer-owner", activeConversationDraftId: null });
+    const original = useAppStore.getState();
+    const conversation = { id: "sortable-thread-1", title: "Sortable Thread", updatedAt: "today", workspaceRoot: "/repo" };
+    useAppStore.setState({ conversationId: "active-composer-owner", activeConversationDraftId: null, conversations: [conversation] });
     clearThreadReferences("active-composer-owner");
 
     const parentPointerDown = vi.fn();
@@ -603,12 +654,7 @@ describe("SessionRow hydration status", () => {
     const { container, rerender } = render(
       <div onPointerDown={parentPointerDown}>
         <SessionRow
-          conversation={{
-            id: "sortable-thread-1",
-            title: "Sortable Thread",
-            updatedAt: "today",
-            workspaceRoot: "/repo",
-          }}
+          conversation={conversation}
           sessionStatus="idle"
           active={false}
           menuOpen={false}
@@ -630,32 +676,71 @@ describe("SessionRow hydration status", () => {
     fireEvent.pointerDown(mainButton);
     expect(parentPointerDown).toHaveBeenCalledTimes(1);
 
-    // 3. Dedicated reference handle is natively draggable, stops pointerDown from triggering @dnd-kit,
-    //    writes thread MIME payload on dragStart, and attaches reference on click.
+    // 3. Action buttons never arm sorting. A whole-row pointer drag carries the thread payload.
     parentPointerDown.mockClear();
-    const handle = screen.getByTestId("session-row-reference-handle");
-    expect(handle.getAttribute("draggable")).toBe("true");
-    fireEvent.pointerDown(handle);
+    for (const button of row.querySelectorAll(".mc-session-action-rail button")) fireEvent.pointerDown(button);
     expect(parentPointerDown).not.toHaveBeenCalled();
-
-    const transferred = new Map<string, string>();
-    const dataTransfer = {
-      effectAllowed: "",
-      setData: (mime: string, value: string) => { transferred.set(mime, value); },
-    };
-    fireEvent.dragStart(handle, { dataTransfer });
-    expect(JSON.parse(transferred.get(MINICODE_THREAD_DRAG_MIME) || "{}")).toMatchObject({
-      threadId: "sortable-thread-1",
-      title: "Sortable Thread",
-      workspaceRoot: "/repo",
+    expect(activatorRef).toHaveBeenCalledWith(mainButton);
+    const composer = document.createElement("div");
+    composer.className = "composer-container";
+    const transfer = new Map<string, string>();
+    const leave = vi.fn();
+    const drop = vi.fn((event: DragEvent) => {
+      const payload = JSON.parse(event.dataTransfer!.getData(MINICODE_THREAD_DRAG_MIME));
+      const owner = useAppStore.getState().conversationId!;
+      addThreadReference(owner, { ...payload, source: "drop" }, owner);
     });
-    expect(transferred.get("text/plain")).toBe("minicode://threads/sortable-thread-1");
-
-    fireEvent.click(handle);
-    expect(getThreadReferences("active-composer-owner")).toEqual([
-      expect.objectContaining({ threadId: "sortable-thread-1", title: "Sortable Thread" }),
-    ]);
-    clearThreadReferences("active-composer-owner");
+    composer.addEventListener("dragover", event => event.preventDefault());
+    composer.addEventListener("dragleave", leave);
+    composer.addEventListener("drop", drop);
+    const point = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: (x: number) => x > 200 ? composer : mainButton });
+    const originalTransfer = globalThis.DataTransfer;
+    const originalDragEvent = globalThis.DragEvent;
+    Object.assign(globalThis, { DataTransfer: class {
+      setData(key: string, value: string) { transfer.set(key, value); }
+      getData(key: string) { return transfer.get(key); }
+    }, DragEvent: class extends MouseEvent {
+      dataTransfer: DataTransfer | null;
+      constructor(name: string, init: DragEventInit) { super(name, init); this.dataTransfer = init.dataTransfer ?? null; }
+    } });
+    const { result: drag } = renderHook(useSidebarThreadDrag);
+    const activatorEvent = new MouseEvent("pointerdown", { clientX: 20, clientY: 32 });
+    mainButton.dispatchEvent(activatorEvent);
+    const move = { activatorEvent, delta: { x: 280, y: 120 } } as DragMoveEvent;
+    try {
+      drag.current.start({ activatorEvent } as DragStartEvent);
+      expect(drag.current.outsideSidebar(move)).toBe(true);
+      expect(drag.current.outsideSidebar({ ...move, delta: { x: 12, y: -20 } })).toBe(false);
+      expect(leave).toHaveBeenCalledTimes(1);
+      expect(drag.current.outsideSidebar(move)).toBe(true);
+      drag.current.cancel();
+      expect(leave).toHaveBeenCalledTimes(2);
+      expect(drop).not.toHaveBeenCalled();
+      for (let i = 0; i < 2; i++) {
+        drag.current.start({ activatorEvent } as DragStartEvent);
+        expect(drag.current.outsideSidebar(move, true)).toBe(true);
+      }
+      expect(drop).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(transfer.get(MINICODE_THREAD_DRAG_MIME) || "{}")).toMatchObject({
+        threadId: "sortable-thread-1", title: "Sortable Thread", workspaceRoot: "/repo",
+      });
+      expect(transfer.get("text/plain")).toBe("minicode://threads/sortable-thread-1");
+      expect(getThreadReferences("active-composer-owner")).toEqual([
+        expect.objectContaining({ threadId: "sortable-thread-1", title: "Sortable Thread" }),
+      ]);
+      useAppStore.setState({ conversationId: conversation.id });
+      drag.current.start({ activatorEvent } as DragStartEvent);
+      drag.current.outsideSidebar(move, true);
+      expect(getThreadReferences(conversation.id)).toEqual([]);
+    } finally {
+      drag.current.cancel();
+      if (point) Object.defineProperty(document, "elementFromPoint", point);
+      else Reflect.deleteProperty(document, "elementFromPoint");
+      Object.assign(globalThis, { DataTransfer: originalTransfer, DragEvent: originalDragEvent });
+      clearThreadReferences("active-composer-owner");
+      useAppStore.setState(original);
+    }
 
     // 4. Non-sortable row (no dragActivatorRef) still permits outer native drag into composer
     rerender(

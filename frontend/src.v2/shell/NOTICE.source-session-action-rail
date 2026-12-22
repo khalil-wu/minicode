@@ -113,3 +113,36 @@ cSic.y. Its default text-base title measures 14px with a 20px line height.
 ArchivedSessionRow places this title directly under the navigation button.
 The generic secondary label size must leave sessionTitleStyle in effect.
 Measurements and preview clicks are under output/ui-1222/archive-title/.
+
+Session row actions and thread references, Codex Desktop 26.1209.32027
+
+/webview/assets/async/925098.0c15dd9d53.js, xefq and l85e.Sx
+/webview/assets/async/30084.4465d3da80.js, qK2L.eo and wJKF.zl / pW
+/webview/assets/async/510451.b4b4995802.js, oprL.E / T, GnPs.h, cSic.y
+/webview/assets/async/514917.aa0116348a.js, QEW4.rS
+/webview/assets/async/359530.4f7567f116.js, gBBY.q
+/webview/assets/async/754301.797f1fb9d5.js, xeVr (bVeK.P0k)
+/webview/assets/async/68172.a123182c33.js, tINu and MPVJ (bVeK.W7X and kaj)
+/webview/assets/async/448563.33b4b6548c.js, YaGx.Wl / z3
+/webview/assets/async/408819.b3c27fae58.js, ViMj.vR / bb / B
+/webview/assets/async/34038.888adf4f57.js, DzPi.E
+
+The installed QEW4.rS gate returns false. The row opens its menu through
+contextmenu. MiniCode also supports Shift+F10 and the Menu key. A local
+row with a pin callback shows Pin or Unpin before Archive. Section removal
+uses the filled pin slot. The two controls reserve 56px plus the 3px gap.
+Archive alone reserves 36px plus the gap. Editing suppresses both controls.
+SessionRowActionIcons reproduces the paths from the installed 16px glyphs.
+No separate license declaration appeared in the extracted factories.
+
+The original sortable list item owns the pointer drag. Its drag context
+resolves a registered composer with elementFromPoint and dispatches the
+thread payload. The composer filters existing and self references before
+inserting its mention. MiniCode routes sortable drags to the same MIME and
+Composer handlers as ordinary native drags. The pointer overlay must allow
+hit testing at the drop point. Escape must reach the document sensor.
+These paths supersede the older four-button layout described above.
+
+Component fixtures, original icon DOM, paired screenshots, browser event
+traces and local backend rename results reside under output/ui-1223/ in
+the UI worktree. The fixtures do not establish full application parity.
