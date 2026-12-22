@@ -679,14 +679,12 @@ describe("handleControlEvent", () => {
     });
   });
 
-  it("W10UX-11, W9FDR-16 (W10FW9B-01) & FE-01: embeds requestId in target, falls back to dot without colliding requestId only when primary returns false, and records strict diff policies", async () => {
+  it("retains the request target and strict diff policies when desktop delivery is suppressed", async () => {
     const { getDiffReviewApprovalPolicy } = await import("./controlEvents");
-    const { setDotNotificationsEnabled } = await import("./completionNotifications");
     const notify = vi.fn();
     vi.mocked(isDesktop).mockReturnValue(true);
     vi.mocked(desktop).mockReturnValue({ notify, hideNotifications: vi.fn() } as never);
     vi.mocked(desktopNotificationConversationVisible).mockReturnValue(false);
-    setDotNotificationsEnabled(true);
     useAppStore.setState({
       conversationId: "conv-active",
       conversations: [{ id: "conv-bg", title: "Background review", updatedAt: "2026-10-14" }],
@@ -713,10 +711,9 @@ describe("handleControlEvent", () => {
         requestId: "diff-primary-delivered",
       }));
 
-      // Case 2: Primary returns false (e.g. permissionNotifications=false while dotNotifications=true) ->
-      // falls back to kind="dot" with unique dotId and NO colliding top-level requestId.
+      // A disabled approval notification must not produce a second Dot banner.
       notify.mockClear();
-      notify.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+      notify.mockResolvedValueOnce(false);
       handleControlEvent({
         type: "control_request",
         request_id: "diff-human-retry-1",
@@ -739,7 +736,7 @@ describe("handleControlEvent", () => {
       });
       await Promise.resolve();
       await Promise.resolve();
-      expect(notify).toHaveBeenCalledTimes(2);
+      expect(notify).toHaveBeenCalledTimes(1);
       expect(notify.mock.calls[0]?.[0]).toMatchObject({
         kind: "permission",
         requestId: "diff-human-retry-1",
@@ -753,21 +750,22 @@ describe("handleControlEvent", () => {
           focusPrompt: true,
         }),
       });
-      const dotPayload = notify.mock.calls[1]?.[0] as Record<string, unknown>;
-      expect(dotPayload).toMatchObject({
-        kind: "dot",
-        conversationId: "conv-bg",
-        dotId: "dot-req-diff-human-retry-1",
+
+      notify.mockClear();
+      notify.mockResolvedValueOnce(false);
+      handleControlEvent({
+        type: "control_request", request_id: "background-question", conversation_id: "conv-bg", turn_id: "turn-10",
+        request: { subtype: "elicitation", tool_use_id: "background-question", prompt: "Choose", question: "Which file?" },
+      } as unknown as ServerEvent);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        kind: "question", requestId: "background-question", conversationVisible: false,
         target: expect.objectContaining({
-          kind: "conversation",
-          conversationId: "conv-bg",
-          requestId: "diff-human-retry-1",
-          focusPrompt: true,
+          kind: "conversation", conversationId: "conv-bg", requestId: "background-question", focusPrompt: true,
         }),
-      });
-      expect("requestId" in dotPayload).toBe(false);
+      }));
     } finally {
-      setDotNotificationsEnabled(true);
       vi.mocked(desktop).mockReturnValue(undefined);
     }
   });

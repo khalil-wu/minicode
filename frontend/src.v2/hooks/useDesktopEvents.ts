@@ -23,7 +23,7 @@ import { pushToast } from "../overlays/ToastContainer";
 import { routeQueuedMessageHistory } from "../composer/queued-message-undo";
 import { getDesktopVoiceControlState, installDesktopVoiceControl, subscribeDesktopVoiceControlState } from "../desktop/voice-control";
 import { captureThreadActionOwner, COPY_SESSION_ID_EVENT, copyConversationSessionId, executeThreadAction, THREAD_ACTION_EVENTS, THREAD_ACTION_IDS } from "../lib/thread-actions";
-import { applyDesktopDotNotificationEvent, clearDotUnreadForConversation, setDotNotificationsEnabled, type DesktopDotNotificationEvent } from "../chat/completionNotifications";
+import { applyDesktopDotNotificationEvent, clearDotUnreadForConversation, type DesktopDotNotificationEvent } from "../chat/completionNotifications";
 import { latestConversationAttentionTarget } from "../chat/controlEvents";
 import { bindingMatchesTerminalClear, isEditableElementFocused, isEditorTextFocused, isModalTarget, isTextInputFocused, isTopLevelModalOpen, isVisibleTerminalFocused, recordingShortcut } from "../lib/shortcut-context";
 import { browserOwnerId, readBrowserWorkbench, saveBrowserWorkbenchLayout } from "../stores/browser-workbench";
@@ -85,15 +85,9 @@ export const useDesktopEvents = () => {
   const { preferences: sharedDesktopPreferences } = useDesktopPreferences();
   useDesktopTerminalMirror();
   useEffect(() => {
-    if (!sharedDesktopPreferences) return;
-    const prefs = sharedDesktopPreferences as { dotNotifications?: boolean; showBottomPanel?: boolean };
-    if (typeof prefs.dotNotifications === "boolean") {
-      setDotNotificationsEnabled(prefs.dotNotifications);
-    }
-    if (typeof prefs.showBottomPanel === "boolean") {
-      if (useAppStore.getState().showBottomPanel !== prefs.showBottomPanel) {
-        useAppStore.getState().setShowBottomPanel(prefs.showBottomPanel);
-      }
+    const visible = sharedDesktopPreferences?.showBottomPanel;
+    if (typeof visible === "boolean" && useAppStore.getState().showBottomPanel !== visible) {
+      useAppStore.getState().setShowBottomPanel(visible);
     }
   }, [sharedDesktopPreferences]);
   useEffect(() => {
@@ -466,15 +460,12 @@ export const useDesktopEvents = () => {
     const removeWindowFocus = desktopRuntime?.windowControls.onStateChanged(updateNativeFocus);
     void desktopRuntime?.windowControls.getState().then(updateNativeFocus);
     const desktopPrefsExt = desktopRuntime?.preferences as (NonNullable<typeof desktopRuntime>["preferences"] & {
-      get?: () => Promise<{ dotNotifications?: boolean; showBottomPanel?: boolean }>;
-      onChanged?: (listener: (prefs: { dotNotifications?: boolean; showBottomPanel?: boolean }) => void) => () => void;
+      get?: () => Promise<{ showBottomPanel?: boolean }>;
+      onChanged?: (listener: (prefs: { showBottomPanel?: boolean }) => void) => () => void;
     }) | undefined;
-    let dotPrefsAlive = true;
-    const applyDotPref = (prefs: { dotNotifications?: boolean; showBottomPanel?: boolean } | null | undefined) => {
-      if (!dotPrefsAlive || !prefs) return;
-      if (typeof prefs.dotNotifications === "boolean") {
-        setDotNotificationsEnabled(prefs.dotNotifications);
-      }
+    let panelPrefsAlive = true;
+    const applyPanelPref = (prefs: { showBottomPanel?: boolean } | null | undefined) => {
+      if (!panelPrefsAlive || !prefs) return;
       if (typeof prefs.showBottomPanel === "boolean") {
         showBottomPanelEnabled = prefs.showBottomPanel;
         if (useAppStore.getState().showBottomPanel !== prefs.showBottomPanel) {
@@ -493,9 +484,9 @@ export const useDesktopEvents = () => {
       && typeof sharedDesktopPrefs.get === "function"
       && typeof sharedDesktopPrefs.onChanged === "function",
     );
-    const removeDotPrefsListener = managedBySharedPreferences ? undefined : desktopPrefsExt?.onChanged?.(applyDotPref);
+    const removePanelPrefsListener = managedBySharedPreferences ? undefined : desktopPrefsExt?.onChanged?.(applyPanelPref);
     if (!managedBySharedPreferences) {
-      void desktopPrefsExt?.get?.().then(applyDotPref).catch(() => {});
+      void desktopPrefsExt?.get?.().then(applyPanelPref).catch(() => {});
     }
     const desktopDotExt = desktopRuntime as (NonNullable<typeof desktopRuntime> & {
       onDotNotification?: (listener: (payload: DesktopDotNotificationEvent) => void) => () => void;
@@ -1282,8 +1273,8 @@ export const useDesktopEvents = () => {
         void desktopRuntime.menu.setState({ terminalEnabled: false, bottomPanelToggleEnabled: false, newProjectEnabled: false, editorFocused: false, terminalFocused: false, textInputFocused: false, editableFocused: false, imagePreviewOpen: false,
           accelerators: nativeMenuAccelerators(state.shortcutBindings), acceleratorBindings: nativeMenuBindings(state.shortcutBindings), shortcutOverrides: shortcutKeymapActions(state.shortcutKeymap), shortcutRecording: false, workspaceRoot: state.workingDirectory, activeConversationId: null, activeConversationDraftId: null, sessionId: null } as Parameters<typeof desktopRuntime.menu.setState>[0]);
       }
-      dotPrefsAlive = false;
-      removeDotPrefsListener?.();
+      panelPrefsAlive = false;
+      removePanelPrefsListener?.();
       removeDotNotificationListener?.();
       document.removeEventListener("focusin", updateMenuState);
       document.removeEventListener("focusout", updateMenuAfterBlur);

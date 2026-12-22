@@ -101,55 +101,24 @@ describe("Source completion facts reach the native consumer", () => {
     expect(native.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ messageId: "next-real-message", body: "Actual final answer" }));
   });
 
-  it("W9FDR-16 (W10FW9B-01): defaults dotNotifications to true, avoids duplicate dot when primary returns true, and emits dot fallback when primary returns false for background chat", async () => {
-    const { isDotNotificationsEnabled, setDotNotificationsEnabled } = await import("./completionNotifications");
-    expect(isDotNotificationsEnabled()).toBe(true);
-    try {
-      useAppStore.setState({
-        conversationId: "active-other",
-        conversations: [
-          { id: "active-other", title: "Active chat", updatedAt: "2026-10-14" },
-          { id: "actual-owner", title: "Background task", updatedAt: "2026-10-14" },
-        ],
-      });
-
-      // Case 1: Primary notification returns true -> must NOT emit duplicate kind="dot" (no double banner/sound).
-      native.notify.mockClear();
-      native.notify.mockResolvedValueOnce(true);
-      done(notice({ body: "Delivered via primary" }));
-      await Promise.resolve();
-      await Promise.resolve();
-      expect(native.notify).toHaveBeenCalledTimes(1);
-      expect(native.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: "completion" }));
-
-      // Case 2: Primary notification returns false (e.g. focused window + onlyWhenUnfocused) -> emits kind="dot" with unique dotId and no colliding top-level requestId.
-      native.notify.mockClear();
-      native.notify.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-      done(notice({ body: "Background finished" }));
-      await Promise.resolve();
-      await Promise.resolve();
-      expect(native.notify).toHaveBeenCalledTimes(2);
-      const dotCall = native.notify.mock.calls[1]?.[0] as Record<string, unknown>;
-      expect(dotCall).toMatchObject({
-        kind: "dot",
-        conversationId: "actual-owner",
-        dotId: "dot-turn-actual-turn",
-        title: "Background task",
-        body: "Background finished",
-        conversationVisible: false,
-      });
-      expect("requestId" in dotCall).toBe(false);
-
-      // Case 3: dotNotifications disabled -> stays suppressed even when primary returns false.
-      setDotNotificationsEnabled(false);
-      native.notify.mockClear();
-      native.notify.mockResolvedValueOnce(false);
-      done(notice({ body: "Muted dot" }));
-      await Promise.resolve();
-      await Promise.resolve();
-      expect(native.notify).toHaveBeenCalledTimes(1);
-    } finally {
-      setDotNotificationsEnabled(true);
-    }
+  it.each([true, false, "rejected"] as const)("keeps a background completion on its own channel when delivery returns %s", async result => {
+    useAppStore.setState({
+      conversationId: "active-other",
+      conversations: [
+        { id: "active-other", title: "Active chat", updatedAt: "2026-10-14" },
+        { id: "actual-owner", title: "Background task", updatedAt: "2026-10-14" },
+      ],
+    });
+    if (result === "rejected") native.notify.mockRejectedValueOnce(new Error("desktop closing"));
+    else native.notify.mockResolvedValueOnce(result);
+    done(notice({ body: "Background finished" }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(native.notify).toHaveBeenCalledExactlyOnceWith({
+      kind: "completion", title: "Background task", body: "Background finished",
+      target: { kind: "conversation", conversationId: "actual-owner" },
+      turnId: "actual-turn", messageId: "actual-message",
+    });
+    expect(useAppStore.getState().draft).toBe("Original unsent draft");
   });
 });
