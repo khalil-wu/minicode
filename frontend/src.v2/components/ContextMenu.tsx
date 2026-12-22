@@ -626,6 +626,11 @@ function MenuSurface({ items, position, anchor, trigger, compactDropdown, side, 
         }
       }}
       onKeyDown={handleKeyDown}
+      onMouseEnter={event => {
+        // The menu can appear under a stationary pointer. Seed displacement
+        // protection without moving keyboard focus or starting a flyout.
+        if (!pointerPosRef.current.seen) recordPointerMove(event.clientX, event.clientY);
+      }}
       onPointerMoveCapture={event => recordPointerMove(event.clientX, event.clientY)}
       onMouseMoveCapture={event => {
         if (event.clientX !== pointer.current.x) pointer.current.direction = event.clientX > pointer.current.x ? "right" : "left";
