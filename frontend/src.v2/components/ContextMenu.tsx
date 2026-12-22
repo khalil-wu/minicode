@@ -32,6 +32,8 @@ export interface ContextMenuItem {
   tooltip?: string;
   checked?: boolean;
   checkType?: "radio" | "checkbox";
+  /** Keep a checkbox submenu open while its controlled state updates. */
+  closeOnSelect?: boolean;
 }
 
 interface ContextMenuProps {
@@ -150,6 +152,7 @@ export const ContextMenu = ({ items, position, onClose, onEscape, id, ariaLabel,
   useEffect(() => { if (!visible) closeMenu(); }, [visible]);
 
   const select = (item: ContextMenuItem, event?: ReactMouseEvent<HTMLButtonElement>) => {
+    if (item.closeOnSelect === false) { item.onClick?.(event); return; }
     if (restoreOnSelect.current ? dismiss() : closeMenu()) item.onClick?.(event);
   };
   return visible ? createPortal(<MenuSurface items={items} position={position} surfaces={surfaces.current} onDismiss={escapeMenu} onSelect={select}

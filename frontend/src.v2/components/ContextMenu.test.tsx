@@ -25,6 +25,35 @@ describe("ContextMenu keyboard navigation", () => {
     expect(escape).toHaveBeenCalledOnce();
   });
 
+  it("keeps an opt-in checkbox submenu mounted while its controlled value changes", () => {
+    const Harness = () => {
+      const [checked, setChecked] = useState(true);
+      const [open, setOpen] = useState(true);
+      return open && <ContextMenu position={{ x: 0, y: 0 }} onClose={() => setOpen(false)}
+        ariaLabel="Options" initialFocus="first" compactDropdown="keyboard" escapeBehavior="back"
+        items={[{ label: "Show", submenu: [
+          { label: "Archived chats", checkType: "checkbox", checked, closeOnSelect: false, onClick: () => setChecked(value => !value) },
+        ] }]} />;
+    };
+    render(<Harness />);
+    const parent = screen.getByRole("menuitem", { name: "Show" });
+    fireEvent.click(parent);
+    let checkbox = screen.getByRole("menuitemcheckbox", { name: "Archived chats" });
+    expect(checkbox.getAttribute("aria-checked")).toBe("true");
+    checkbox.focus();
+    fireEvent.click(checkbox);
+    checkbox = screen.getByRole("menuitemcheckbox", { name: "Archived chats" });
+    expect(checkbox.getAttribute("aria-checked")).toBe("false");
+    expect(screen.getAllByRole("menu")).toHaveLength(2);
+    expect(parent.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).toBe(checkbox);
+    fireEvent.keyDown(checkbox, { key: "Escape" });
+    expect(screen.getAllByRole("menu")).toHaveLength(1);
+    expect(document.activeElement).toBe(parent);
+    fireEvent.keyDown(parent, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
   it("retains click-to-enter and legacy icons for regular context menus", () => {
     render(<ContextMenu position={{ x: 40, y: 30 }} onClose={vi.fn()} focusFirst
       items={[{ label: "More", submenu: [{ label: "Checked", checkType: "radio", checked: true }] }]} />);

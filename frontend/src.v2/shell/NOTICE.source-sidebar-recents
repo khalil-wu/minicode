@@ -1,0 +1,10 @@
+Sidebar Recents and Show menu
+
+ChatGPT for macOS 26.1209.32027, webview.asar
+- webview/assets/async/925098.0c15dd9d53.js, ZmyD, chat sidebar options
+- webview/assets/async/448563.33b4b6548c.js, eJrd, recents-show and recents-show-projects
+- webview/assets/async/186717.38aa47fe5e.js, sidebar-show-projects-in-recents, enabled by default
+- webview/assets/async/754301.797f1fb9d5.js, 16px eye glyph paths used in frontend/public/apps/sidebar-show.svg
+
+The non-Pages menu uses the installed labels, ordering and checkbox behavior.
+MiniCode persists project visibility alongside its existing local sidebar preferences.

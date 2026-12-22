@@ -1167,6 +1167,8 @@
   "sidebarElectron.sortMenu.updated": "最近更新",
   "sidebarElectron.sortMenu.manual": "手动排序",
   "sidebar.recents.sort": "排序方式",
+  "sidebar.recents.show": "显示",
+  "sidebar.recents.showProjectChats": "项目聊天",
   "sidebar.projects.optionsTooltip": "选项",
   "sidebarCustomSections.createSection": "新建分区",
   "sidebarElectron.customSections.defaultName": "新建分区",

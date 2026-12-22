@@ -96,6 +96,12 @@ const REMOTE_HOST_COLOR_SWATCHES = [
 ] as const;
 const ARCHIVE_SUGGESTION_WINDOW_MS = 120_000;
 const ARCHIVE_SUGGESTION_THRESHOLD = 3;
+const SHOW_PROJECT_CHATS_STORAGE_KEY = "minicode.sidebar.showProjectChatsInRecents";
+
+function readShowProjectChatsInRecents(): boolean {
+  try { return localStorage.getItem(SHOW_PROJECT_CHATS_STORAGE_KEY) !== "false"; }
+  catch { return true; }
+}
 
 interface RemoteHostAppearance {
   label?: string;
@@ -405,6 +411,13 @@ export const ConversationsTab = memo(function ConversationsTab({
       return "project";
     }
   });
+  const [showProjectChats, setShowProjectChats] = useState(readShowProjectChatsInRecents);
+  const toggleProjectChats = () => {
+    const next = !showProjectChats;
+    setShowProjectChats(next);
+    try { localStorage.setItem(SHOW_PROJECT_CHATS_STORAGE_KEY, String(next)); }
+    catch { /* Keep the in-memory preference if storage is unavailable. */ }
+  };
   const [remoteHostAppearances, setRemoteHostAppearances] = useState<Record<string, RemoteHostAppearance>>(readRemoteHostAppearances);
   const [editingRemoteHost, setEditingRemoteHost] = useState<{ hostKey: string; label: string; color: string } | null>(null);
   const [browserMediaEntries, setBrowserMediaEntries] = useState<BrowserMediaActivityEntry[]>(getGlobalBrowserMediaActivities);
@@ -842,20 +855,21 @@ export const ConversationsTab = memo(function ConversationsTab({
     [recentWorkspaces],
   );
   const projectDisplayedThreadIds = useMemo(() => {
-    if (organizeMode !== "project") return new Set<string>();
+    if (organizeMode !== "project" || showProjectChats) return new Set<string>();
     const ids = new Set<string>();
     for (const group of allProjectGroups.values()) {
       for (const item of group.items) ids.add(item.id);
     }
     return ids;
-  }, [organizeMode, allProjectGroups]);
-  const recentConversations = useMemo(() => {
-    const recent = filtered
+  }, [organizeMode, showProjectChats, allProjectGroups]);
+  const recentCandidates = useMemo(() => filtered
       .filter(conversation => !conversation.pinned && !sectionByThread.has(conversation.id) && !projectDisplayedThreadIds.has(conversation.id))
-      .sort(compareConversationsBySortMode);
-    return (sidebarSortMode === "manual" ? orderSidebarItems(recent, sidebarOrder?.recent_thread_ids ?? [], item => item.id) : recent)
-      .slice(0, recentLimit).map((conversation) => ({ ...conversation, treeDepth: 0 }));
-  }, [filtered, recentLimit, sidebarOrder, sidebarSortMode, sectionByThread, projectDisplayedThreadIds, compareConversationsBySortMode]);
+      .sort(compareConversationsBySortMode),
+    [filtered, sectionByThread, projectDisplayedThreadIds, compareConversationsBySortMode]);
+  const recentConversations = useMemo(() => (sidebarSortMode === "manual"
+    ? orderSidebarItems(recentCandidates, sidebarOrder?.recent_thread_ids ?? [], item => item.id) : recentCandidates)
+    .slice(0, recentLimit).map((conversation) => ({ ...conversation, treeDepth: 0 })),
+    [recentCandidates, recentLimit, sidebarOrder, sidebarSortMode]);
   const [activityOptions, setActivityOptions] = useState(readActivityViewOptions);
   // Codex keeps an activity snapshot: chats that were priority stay there after being read
   // until "清除已读聊天" (or reopening the view) drops the ones that no longer need attention.
@@ -2088,14 +2102,16 @@ export const ConversationsTab = memo(function ConversationsTab({
         {!activityView && showsRecents && <SidebarSectionFrame label={tr("最近")} className="mc-sidebar-recents"
           collapsed={recentsCollapsed} onToggle={() => toggleGroup("builtin:recents")}
           actions={<>
-            <SidebarSortMenu section="chats" mode={sidebarSortMode} onSelect={mode => { void selectSortMode(mode); }} organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode} onNewSection={() => { void editSection(); }} />
+            <SidebarSortMenu section="chats" mode={sidebarSortMode} onSelect={mode => { void selectSortMode(mode); }} organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode}
+              showProjectChats={showProjectChats} onToggleProjectChats={toggleProjectChats}
+              onNewSection={() => { void editSection(); }} />
             {organizeMode === "list" && (
               <button type="button" className="btn-ghost mc-icon-button mc-sidebar-project-add"
                 aria-label={tr("添加项目")} title={tr("添加项目")} onClick={() => void addProject()}><Plus size={16} aria-hidden="true" /></button>
             )}
           </>}>
           <div className="mc-sidebar-recent-list">{renderSortableThreads(recentConversations, "recent")}</div>
-          {(filtered.filter(conversation => !conversation.pinned).length > recentLimit || directory?.nextCursor) && <button type="button" className="mc-sidebar-more-recents" disabled={loadingDirectory === "recent"} onClick={showMoreRecent}>{tr("显示更多")}</button>}
+          {(recentCandidates.length > recentLimit || directory?.nextCursor) && <button type="button" className="mc-sidebar-more-recents" disabled={loadingDirectory === "recent"} onClick={showMoreRecent}>{tr("显示更多")}</button>}
         </SidebarSectionFrame>}
       </div>
       {workspaceMenu && workspaceMenuGroup && <ProjectContextMenu path={workspaceMenu.path} chats={workspaceMenuGroup.items} loadAllChats={() => loadProjectThreads(workspaceMenu.path)} position={workspaceMenu} anchor={workspaceMenu.anchor} onClose={() => setWorkspaceMenu(null)} />}
