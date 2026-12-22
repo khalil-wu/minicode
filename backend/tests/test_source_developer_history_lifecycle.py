@@ -60,6 +60,8 @@ async def test_admission_owns_exact_initial_bytes_once_and_budget_projection_is_
     revision = builder._history_store.revision
     budget = builder._render_budget_messages(state, None)
     assert slot_texts(budget) == ([text] if text else [])
+    if text:
+        assert budget[0].role == "system" and slots(budget)[0][0] is budget[1]
     assert builder.export_snapshot()["history"] == before["history"]
     assert builder._history_store.revision == revision
     admitted = await builder.start_turn(state.user_message, state)
@@ -79,6 +81,8 @@ async def test_admission_owns_exact_initial_bytes_once_and_budget_projection_is_
             await builder.start_turn(user, active)
         request = await builder.build(active)
         assert slot_texts(request) == ([text] if text else [])
+        if text:
+            assert request[0].role == "system" and slots(request)[0][0] is request[1]
         assert slot_texts(builder._history) == ([text] if text else [])
 
 
@@ -111,6 +115,15 @@ async def test_steady_state_keeps_A_and_local_replacement_uses_captured_B_after_
     after = await builder.build(AgentState(user_message="Continue"))
     assert slot_texts(after) == [TEXT_B]
     assert TEXT_C not in [message.content for message in after]
+    # compact.rs:655-714 re-inserts the full initial context immediately
+    # before the last real user. The prior user stays ahead of that context.
+    for projection in [after, builder._render_budget_messages(steady, None)]:
+        assert projection[0].role == "system"
+        assert projection[1].is_user_input and projection[1].content == "Real user constraint"
+        assert slots(projection)[0][0] is projection[2]
+        mode, = [i for i, m in enumerate(projection) if m.content_kind == "collaboration_mode.instructions"]
+        last, = [i for i, m in enumerate(projection) if m.is_user_input and m.content == "Continue"]
+        assert 2 < mode < last
 
 
 @pytest.mark.asyncio
@@ -162,6 +175,7 @@ async def test_canonical_slot_survives_snapshot_full_partial_clone_and_recovery_
         request = await restored.build(AgentState(user_message="Continue"))
         assert slot_texts(request) == [TEXT_A]
         message, part = slots(request)[0]
+        assert request[0].role == "system" and request[1] is message
         assert part.metadata == SOURCE and part.content["text"].encode() == TEXT_A.encode()
         assert message.message_metadata["turn_id"] == "captured-A"
         assert [m.accepted_input for m in restored._history if m.is_user_input] == [admitted.accepted_input]
@@ -210,6 +224,7 @@ async def test_explicit_legacy_scalar_slot_is_retained_without_a_second_producer
     request = await builder.build(state)
     assert not slots(request)
     assert [m.content for m in request if m.content_kind == KIND] == [TEXT_A]
+    assert request[1].content_kind == KIND
 
 
 def test_initial_and_replacement_producer_stamp_only_the_captured_turn():

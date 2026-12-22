@@ -1951,21 +1951,16 @@ class ContextBuilder:
             message_metadata={"turn_id": turn_id} if turn_id else {},
         )
 
-    def _has_ordinary_developer_context(self) -> bool:
-        for message in self._history:
-            if message.role != "developer":
-                continue
-            if message.annotated_content is not None:
-                if any(part.kind == "generic.developer_instructions" and part.metadata == {
-                    "provenance": {"type": "developer_instructions", "from_additional_requirements": False},
-                } for part in message.annotated_content):
-                    return True
-            elif (message.content_kind == "generic.developer_instructions"
-                and message.content_metadata.get("provenance") == {
-                    "type": "developer_instructions", "from_additional_requirements": False,
-                }):
-                return True
-        return False
+    @staticmethod
+    def _is_ordinary_developer_context(message: LLMMessage) -> bool:
+        if message.role != "developer":
+            return False
+        provenance = {"type": "developer_instructions", "from_additional_requirements": False}
+        if message.annotated_content is not None:
+            return any(part.kind == "generic.developer_instructions" and part.metadata == {"provenance": provenance}
+                for part in message.annotated_content)
+        return (message.content_kind == "generic.developer_instructions"
+            and message.content_metadata.get("provenance") == provenance)
 
     def _needs_initial_developer_context(self) -> bool:
         # Source session/mod.rs:5509+ records full initial context only when
@@ -1973,7 +1968,7 @@ class ContextBuilder:
         # An opaque native replacement retains its existing separate owner.
         return (self._reference_context_item is None
             and not any(native_compaction_windows(message) for message in self._history)
-            and not self._has_ordinary_developer_context())
+            and not any(self._is_ordinary_developer_context(message) for message in self._history))
 
     def _record_initial_developer_context(self) -> None:
         if not self._needs_initial_developer_context():
@@ -2771,6 +2766,12 @@ class ContextBuilder:
         # explicit tool results instead of an implicit per-turn injection.
 
         messages.append(LLMMessage(role="system", content=system_content))
+        if self._needs_initial_developer_context():
+            # session/mod.rs:5106-5111,5140-5171. Preview the same first
+            # fragment that admission records, without mutating history.
+            initial_developer = self._ordinary_developer_context()
+            if initial_developer is not None:
+                messages.append(initial_developer)
         if prompt_parts.context:
             messages.append(LLMMessage(role="developer", content=prompt_parts.context))
         if prompt_parts.memory_context:
@@ -2799,12 +2800,6 @@ class ContextBuilder:
                     "type": "developer_instructions", "from_additional_requirements": False,
                 }},
             ))
-        elif self._needs_initial_developer_context():
-            # Budget/preview projections stay read-only. Actual build/admission
-            # records this same producer in canonical history before rendering.
-            initial_developer = self._ordinary_developer_context()
-            if initial_developer is not None:
-                messages.append(initial_developer)
         projectless = state.prompt_context.get("projectless_context")
         if isinstance(projectless, dict) and projectless.get("output_directory") and projectless.get("browser_root"):
             from backend.services.projectless_directory_service import projectless_developer_instructions
@@ -2882,6 +2877,7 @@ class ContextBuilder:
         # written by MiniCode's removed tool-guidance injector. User-authored
         # text with the same spelling remains ordinary conversation content.
         history = []
+        initial_context_index = None
         for historical in self._get_history_within_budget():
             if historical.role == "developer" and historical.content_kind == "world_state.tool_runtime_context":
                 continue
@@ -2890,6 +2886,9 @@ class ContextBuilder:
                     and historical.content.endswith("\n</tool_runtime_context>")):
                 historical = replace(historical, content=historical.content[
                     len("<tool_runtime_context>\n"):-len("\n</tool_runtime_context>")])
+            if (initial_context_index is None and not has_native_context
+                    and self._is_ordinary_developer_context(historical)):
+                initial_context_index = len(history)
             history.append(historical)
         side_emit_messages: list[LLMMessage] = []
         side_split_pos = 0
@@ -2947,6 +2946,12 @@ class ContextBuilder:
             0, self._budget.total - self._budget.reserved_response_tokens
             - sum(self._estimate_history_message(message) for message in messages + history + side_emit_messages),
         ) if not supports_pdf and any(message.documents for message in history) else 0
+        # compact.rs:655-714 inserts the entire initial context at the
+        # retained input boundary. Only the base precedes earlier users.
+        # Keep the admitted message itself in the original history order.
+        initial_fragments = []
+        if initial_context_index is not None:
+            messages, initial_fragments = messages[:1], messages[1:]
         side_fragments_inserted = False
         for idx, message in enumerate(history):
             if side_emit_messages and not side_fragments_inserted and idx == side_split_pos:
@@ -3064,6 +3069,8 @@ class ContextBuilder:
                 ] or [unsupported_image_hint("Image")]) if message.images else []
                 message = message.without_image_inputs(image_hints=hints)
             messages.append(message)
+            if idx == initial_context_index:
+                messages.extend(initial_fragments)
         if side_emit_messages and not side_fragments_inserted:
             messages.extend(side_emit_messages)
         messages.extend(self._usage_instruction_state_and_updates(state)[1])

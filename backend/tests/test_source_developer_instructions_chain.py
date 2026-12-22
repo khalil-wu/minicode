@@ -160,6 +160,9 @@ def _assert_wire(request, expected, *, lite, gate):
     else:
         assert len(slot_parts) == 1
         item, part = slot_parts[0]
+        # session/mod.rs:5106-5111,5140-5171 puts this fragment before
+        # the initial extension capabilities and permission instructions.
+        assert parts[0][0] is base[0] and parts[1] == (item, part)
         assert item["role"] == "developer" and part == {"type": "input_text", "text": expected}
         assert _metadata(item).get("content_item_kinds") == ([KIND] if gate else None)
         assert _metadata(item).get("content_item_metadata") == ([PROVENANCE] if lite and gate else None)
