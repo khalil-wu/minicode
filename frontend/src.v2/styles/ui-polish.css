@@ -364,7 +364,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   font-family: var(--font-ui) !important;
 }
 
-:is(.mc-sidebar-left, .mc-pinned-drag-overlay, .mc-sidebar-sort-overlay) .session-row-hover > button > span {
+:is(.mc-sidebar-left, .mc-pinned-drag-overlay, .mc-sidebar-sort-overlay) .session-row-hover > button > span:not([data-thread-title]) {
   font-size: var(--mc-font-secondary) !important;
 }
 

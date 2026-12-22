@@ -102,3 +102,14 @@ four controls needs 98px for four 20px buttons and three 6px gaps, plus the
 usual 3px gap before them. The source minimum for three or more is 80px.
 The four-control case is a MiniCode extension. Component and production
 measurements are under output/ui-1222/title/ in the UI worktree.
+
+Archived row title, Codex Desktop 26.1209.32027
+
+/webview/assets/async/925098.0c15dd9d53.js, xefq function pb
+/webview/assets/async/510451.b4b4995802.js, cSic.y
+
+The archived task passes variant sidebar and no titleSize override to
+cSic.y. Its default text-base title measures 14px with a 20px line height.
+ArchivedSessionRow places this title directly under the navigation button.
+The generic secondary label size must leave sessionTitleStyle in effect.
+Measurements and preview clicks are under output/ui-1222/archive-title/.
