@@ -260,7 +260,11 @@ async def dispatch_provider_event(
         steer_result = None
         async for steer_update in apply_provider_chunk_steer(
             steer_eligible=bool(
-                text_projection is not None and text_projection.steer_eligible
+                # Codex session/mod.rs:4599 and session/turn.rs:1901. A
+                # delta already in flight must honor the same step token as
+                # the stream wait. Without it, consume steer after the round.
+                getattr(tool_context, "step_preempt_event", None) is not None
+                and text_projection is not None and text_projection.steer_eligible
                 and not stream_state.committed_tool_ids
             ),
             turn_kernel=turn_kernel,
