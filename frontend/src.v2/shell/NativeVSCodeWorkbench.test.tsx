@@ -876,6 +876,55 @@ describe("complete source workbench presentation", () => {
     expect(fixture.state.editorOpenRequests).toEqual([request]);
   });
 
+  it("yields the native region to Retry after a file error until the retained open succeeds", async () => {
+    const poll = captureStatePoll(), chromeChange = vi.fn();
+    const request: EditorOpenRequest = { id: "retry-visible", path: "moved.ts", line: 7 };
+    const chrome = { title: "moved.ts", height: 35 };
+    const ready = { workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42, presentationId: "owner", chrome };
+    fixture.show.mockResolvedValue(ready);
+    fixture.state.editorOpenRequests = [request];
+    fixture.openFile.mockRejectedValueOnce(new Error("Missing file"));
+    render(<NativeVSCodeWorkbench workspaceRoot="/workspace" onChromeChange={chromeChange} />);
+    const retry = await screen.findByRole("button", { name: "重试" });
+    expect(screen.getByRole("alert").textContent).toContain("Missing file");
+    const expectCovered = () => {
+      const last = fixture.resize.mock.calls.at(-1)?.[0];
+      expect(last).toMatchObject({ width: 0, height: 0, presentation: { id: "owner" } });
+      expect(last.occlusion).toBeUndefined();
+      expect(chromeChange).toHaveBeenLastCalledWith(null);
+    };
+    expectCovered();
+    fixture.getState.mockResolvedValueOnce({ ...ready, visible: false });
+    await poll(); fireEvent(window, new Event("resize"));
+    expectCovered();
+    expect(fixture.state.editorOpenRequests).toEqual([request]);
+    expect(fixture.hide).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(retry); });
+    expect(fixture.state.consumeEditorOpenRequest).toHaveBeenCalledExactlyOnceWith(request.id);
+    expect(fixture.openFile).toHaveBeenCalledTimes(2);
+    expect(fixture.openFile.mock.calls[1]).toEqual(fixture.openFile.mock.calls[0]);
+    expect(fixture.resize.mock.calls.at(-1)?.[0]).toMatchObject({ width: 1440, height: 860 });
+    expect(chromeChange).toHaveBeenLastCalledWith(chrome);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("restores native bounds when a replacement workbench recovers while the error is visible", async () => {
+    const poll = captureStatePoll(), chromeChange = vi.fn();
+    const { container } = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" onChromeChange={chromeChange} />);
+    await waitFor(() => expect(container.firstElementChild?.getAttribute("data-source-status")).toBe("ready"));
+    fixture.getState.mockRejectedValueOnce(new Error("Original state read unavailable"));
+    await poll();
+    expect(fixture.resize.mock.calls.at(-1)?.[0]).toMatchObject({ width: 0, height: 0 });
+    const chrome = { title: "restored", height: 35 };
+    fixture.getState.mockResolvedValueOnce({ workspaceRoot: "/workspace", status: "ready", visible: false,
+      serverPid: 43, presentationId: "reopened", chrome });
+    await poll();
+    expect(container.firstElementChild?.getAttribute("data-source-status")).toBe("ready");
+    expect(fixture.resize.mock.calls.at(-1)?.[0]).toMatchObject({ width: 1440, height: 860, presentation: { id: "reopened" } });
+    expect(chromeChange).toHaveBeenLastCalledWith(chrome);
+    expect(fixture.show).toHaveBeenCalledOnce();
+  });
+
   it("a rejected file intent remains failed through an unrelated ready source observation", async () => {
     const poll = captureStatePoll();
     const request: EditorOpenRequest = { id: "failed", path: "missing.ts" };
