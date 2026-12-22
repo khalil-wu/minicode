@@ -1907,7 +1907,7 @@ html[data-reduced-motion="true"] .session-status-spinner {
   border-radius: 6px;
   corner-shape: round;
   background: transparent;
-  color: color-mix(in oklab, var(--codex-base-ink) 50%, transparent);
+  color: var(--codex-text-foreground-tertiary, var(--text-tertiary));
   font-family: inherit;
   font-size: 12px;
   font-weight: 400;
@@ -1981,7 +1981,7 @@ html[data-reduced-motion="true"] .session-status-spinner {
   color: color-mix(in oklab, var(--text-primary) 80%, transparent);
 }
 :root :is(.mc-sidebar-left, .mc-sidebar-sort-overlay) .session-row-hover:is(:hover, [data-menu-open], [data-active]) {
-  background: light-dark(color-mix(in oklab, var(--text-primary) 5%, transparent), color-mix(in oklab, white 8%, transparent)) !important;
+  background: var(--codex-background-secondary-ghost-hover) !important;
 }
 :root :is(.mc-sidebar-left, .mc-sidebar-sort-overlay) .session-row-hover[data-active] { color: var(--text-primary); }
 :root :is(.mc-sidebar-left, .mc-sidebar-sort-overlay) .session-row-hover > button,

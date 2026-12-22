@@ -338,6 +338,7 @@ export function appearanceColorTokens(colors: AppearanceColorValues, variant: Ap
     "--app-color-simple-scrim": alpha(light ? black : ink, .08 + .04 * contrast),
     "--text-primary": foregroundColor,
     "--codex-icon-primary": light ? colors.ink : alpha(ink, .82 + contrast * .14),
+    "--codex-text-foreground-tertiary": light ? muted : alpha(ink, .42 + contrast * .13),
     "--text-secondary": alpha(foreground, .65),
     "--text-muted": muted,
     "--text-disabled": muted,
