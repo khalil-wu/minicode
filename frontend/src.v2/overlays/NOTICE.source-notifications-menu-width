@@ -53,3 +53,20 @@ The sound-saving trigger becomes disabled and focus returns to BODY in
 both baseline/current owned fixtures. The original pending-focus outcome
 still requires evidence and remains open; this width change does not
 claim to resolve that separate behavior.
+
+2026-12-22. The installed 26.1209.32027 (39845) ZjnI in
+550137.ac38e0ef1b.js was mounted with the original jxU8 panel in the same
+content frame. Actual clicks opened role=menu, with three and ten menuitem
+children. Both surfaces use the measured 6px gutter and 5px trigger gap.
+MrQ5 uses the viewport and available side, including the menu margins,
+not a 280px cap. At 1360 x 960 and 1x the menu rectangles were
+(961,254,240,97.6875) and (961,531,240,297.625). See options-reference-*.json
+in the integration notifications audit for both the CSS and individual rows.
+MiniCode reuses SelectMenu's existing command and focus behavior, the
+settings menu surface, and the existing selection indicator. The shared
+viewport constraint is opt-in. The native custom action passes the localized
+notifications.sound.chooseTitle from ZjnI through the existing preferences
+preload and main sender handler to notification-sounds.pickSound. The file
+filters and cancellation contract are unchanged. The integration fixture
+captures dialog options and simulates cancellation. It does not interact
+with the actual operating system file picker.

@@ -1599,7 +1599,9 @@ function registerIpcHandlers() {
     }
     return systemSettings.getOpenSourceLicenses(app);
   }));
-  ipcMain.handle("minicode:preferences:pickNotificationSound", withMainSender("minicode:preferences:pickNotificationSound", event => notificationSounds.pickSound(dialog, getWin(event))));
+  ipcMain.handle("minicode:preferences:pickNotificationSound", withMainSender("minicode:preferences:pickNotificationSound", (event, title) => (
+    notificationSounds.pickSound(dialog, getWin(event), { title })
+  )));
   ipcMain.handle("minicode:preferences:previewNotificationSound", withMainSender("minicode:preferences:previewNotificationSound", (event, sound) => {
     if (!notificationSounds.isNotificationSound(sound)) throw new TypeError("Unsupported notification sound.");
     return notificationSounds.previewSound(sound, app.getPath("userData"), event.sender);

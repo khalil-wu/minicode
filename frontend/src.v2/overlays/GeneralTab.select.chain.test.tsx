@@ -80,11 +80,11 @@ it.each(["轮次完成通知", "通知提示音"])(
     const name = new RegExp(`^${label}，当前：`);
     const initialLabel = screen.getByRole("button", { name }).textContent;
     fireEvent.click(screen.getByRole("button", { name }));
-    expect(screen.getByRole("listbox", { name: label })).toBeTruthy();
+    expect(screen.getByRole("menu", { name: label })).toBeTruthy();
     view.rerender(<NotificationsTab active={false} />);
-    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("menu")).toBeNull();
     view.rerender(<NotificationsTab active />);
-    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("menu")).toBeNull();
     expect(screen.getByRole("button", { name }).textContent).toBe(initialLabel);
     expect(screen.getByRole("button", { name })).toHaveProperty("disabled", false);
     expect(native.update).not.toHaveBeenCalled();
@@ -162,7 +162,7 @@ it("persists turn completion, permission and question notifications inside Notif
   const completion = screen.getByRole("button", { name: "轮次完成通知，当前：仅在未聚焦时" });
   expect(completion.closest(".mc-select-menu")?.classList.contains("settings-select")).toBe(true);
   fireEvent.click(completion);
-  fireEvent.click(screen.getByRole("option", { name: "始终" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "始终" }));
   expect(native.update).toHaveBeenLastCalledWith({ turnCompletionNotifications: "always" }, { silent: true });
   fireEvent.click(screen.getByRole("switch", { name: "启用权限通知" }));
   expect(native.update).toHaveBeenLastCalledWith({ permissionNotifications: false }, { silent: true });
@@ -248,8 +248,8 @@ it("persists real maintenance choices in GeneralTab and a native sound selection
 
   render(<NotificationsTab active />);
   fireEvent.click(screen.getByRole("button", { name: "通知提示音，当前：默认" }));
-  expect(screen.getAllByRole("option").map(option => option.textContent)).toEqual(["默认", "经典", "无", "选择自定义提示音…"]);
-  fireEvent.click(screen.getByRole("option", { name: "经典" }));
+  expect(screen.getAllByRole("menuitem").map(option => option.textContent)).toEqual(["默认", "经典", "无", "选择自定义提示音…"]);
+  fireEvent.click(screen.getByRole("menuitem", { name: "经典" }));
   await vi.waitFor(() => expect(native.previewNotificationSound).toHaveBeenCalledExactlyOnceWith("classic"));
   expect(native.update).toHaveBeenLastCalledWith({ notificationSound: "classic" }, { silent: true });
   expect(useAppStore.getState().draft).toBe("ORIGINAL UNSENT DRAFT");
@@ -259,8 +259,8 @@ it("canceling the native custom sound picker retains the saved sound", async () 
   native.pickNotificationSound.mockResolvedValue(null);
   render(<NotificationsTab active />);
   fireEvent.click(screen.getByRole("button", { name: "通知提示音，当前：默认" }));
-  fireEvent.click(screen.getByRole("option", { name: "选择自定义提示音…" }));
-  await vi.waitFor(() => expect(native.pickNotificationSound).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByRole("menuitem", { name: "选择自定义提示音…" }));
+  await vi.waitFor(() => expect(native.pickNotificationSound).toHaveBeenCalledExactlyOnceWith("选择通知提示音"));
   expect(native.importNotificationSound).not.toHaveBeenCalled();
   expect(native.update).not.toHaveBeenCalled();
   expect(native.previewNotificationSound).toHaveBeenCalledExactlyOnceWith("none");
@@ -367,7 +367,7 @@ it("shows loading state and disables the notification sound menu when notificati
   expect(trigger.getAttribute("aria-busy")).toBe("true");
   expect(trigger.querySelector("[data-loading-indicator] svg")).toBeTruthy();
   fireEvent.click(trigger);
-  expect(screen.queryByRole("listbox", { name: "通知提示音" })).toBeNull();
+  expect(screen.queryByRole("menu", { name: "通知提示音" })).toBeNull();
 });
 
 it("W8VIS-07 & W6CSS-05: renders Desktop notifications heading, Dot notification toggle, and unified ellipsis task-path styling", async () => {

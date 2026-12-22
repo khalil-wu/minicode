@@ -74,9 +74,10 @@ test("the actual native selected-file producer preserves cancel and enforces the
   const file = path.join(directory, "selected.wav"); fs.writeFileSync(file, Buffer.from(wav()));
   const owner = {};
   const picked = await sounds.pickSound({ showOpenDialog: async (actualOwner, options) => {
+    assert.equal(options.title, "Choose notification sound");
     assert.equal(actualOwner, owner); assert.deepEqual(options.filters[0].extensions, ["mp3", "wav", "flac", "ogg", "oga"]);
     return { canceled: false, filePaths: [file] };
-  } }, owner, { platform: "linux" });
+  } }, owner, { platform: "linux", title: "Choose notification sound" });
   assert.equal(picked.name, "selected.wav"); assert.deepEqual(picked.bytes, wav());
   assert.equal(await sounds.pickSound({ showOpenDialog: async () => ({ canceled: true }) }, owner), null);
   assert.equal(await sounds.pickSound({ showOpenDialog: async () => ({ canceled: false, filePaths: [] }) }, owner), null);
@@ -91,6 +92,7 @@ test("macOS picker preserves original native bytes and normalizes aif without de
   const file = path.join(directory, "Selected.AIF");
   fs.writeFileSync(file, "native audio bytes");
   const selected = await sounds.pickSound({ showOpenDialog: async (_owner, options) => {
+    assert.equal(options.title, "选择通知提示音");
     assert.deepEqual(options.filters[0].extensions, ["mp3", "wav", "flac", "ogg", "oga", "aif", "aiff", "caf"]);
     return { canceled: false, filePaths: [file] };
   } }, {}, { platform: "darwin" });
