@@ -54,6 +54,33 @@ describe("ContextMenu keyboard navigation", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
+  it("keeps a checked menu item focused when its submenu moves under a stationary pointer", () => {
+    const items = (archived: boolean) => [
+      ...(!archived ? [{ label: "Sort" }] : []),
+      { label: "Show", submenu: [
+        { label: "Project chats", checked: true, checkType: "checkbox" as const },
+        { label: "Archived chats", checked: archived, checkType: "checkbox" as const, closeOnSelect: false },
+      ] },
+    ];
+    const menu = (archived: boolean) => <ContextMenu position={{ x: 0, y: 0 }} onClose={vi.fn()}
+      compactDropdown="pointer" escapeBehavior="back" items={items(archived)} />;
+    const view = render(menu(false));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Show" }));
+    const row = screen.getByRole("menuitemcheckbox", { name: "Archived chats" });
+    const point = { clientX: 400, clientY: 150 };
+    fireEvent.mouseMove(row, point);
+    fireEvent.click(row, point);
+    vi.spyOn(row, "getBoundingClientRect").mockReturnValue({ top: -28 } as DOMRect);
+    view.rerender(menu(true));
+    fireEvent.mouseLeave(row, point);
+    expect(document.activeElement).toBe(row);
+    const project = screen.getByRole("menuitemcheckbox", { name: "Project chats" });
+    fireEvent.mouseMove(project, { clientX: 400, clientY: 92 });
+    expect(document.activeElement).toBe(project);
+    fireEvent.mouseLeave(project, { clientX: 620, clientY: 92 });
+    expect(document.activeElement).toBe(project.closest('[role="menu"]'));
+  });
+
   it("retains click-to-enter and legacy icons for regular context menus", () => {
     render(<ContextMenu position={{ x: 40, y: 30 }} onClose={vi.fn()} focusFirst
       items={[{ label: "More", submenu: [{ label: "Checked", checkType: "radio", checked: true }] }]} />);

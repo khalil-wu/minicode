@@ -887,3 +887,33 @@ const SessionRowComponent = ({
 SessionRowComponent.displayName = "SessionRow";
 
 export const SessionRow = memo(SessionRowComponent);
+
+// The archived row has only an unarchive action. It must never start an inline
+// rename, drag, fork or switch the live reader when opening a preview.
+export function ArchivedSessionRow({ conversation, active, restoring, onOpen, onRestore }: {
+  conversation: ConversationMeta;
+  active: boolean;
+  restoring: boolean;
+  onOpen: (item: ConversationMeta) => void;
+  onRestore?: (id: string) => void;
+}) {
+  const { formatMessage } = useI18n();
+  const title = conversation.title.trim() || formatMessage({ id: "sidebarElectron.archivedTasks.untitled" });
+  return <div className="session-row-hover" data-session-row="true" data-session-presentation={`archived:${conversation.id}`}
+    data-active={active || undefined} data-preview-actions={restoring ? "visible" : "row-hover"}
+    style={{ ...sessionRowStyle, paddingLeft: "var(--conversation-row-indent)", "--preview-action-count": Number(!!onRestore) } as CSSProperties}>
+    <button type="button" style={sessionMainButtonStyle} aria-current={active ? "page" : undefined} onClick={() => onOpen(conversation)}>
+      <SidebarMarqueeText className="mc-session-preview-text" style={sessionTitleStyle}>{title}</SidebarMarqueeText>
+    </button>
+    {onRestore && <span className="mc-session-action-rail" style={restoring ? { opacity: 1 } : undefined}>
+      <span className="session-row-archive">
+        <IconAction hasPopup={false} disabled={restoring} label={formatMessage({ id: "sidebarElectron.archivedTasks.unarchiveLabel" }, { title })}
+          onClick={() => onRestore(conversation.id)}>
+          {restoring ? <LoadingIndicator size={16} aria-hidden="true" /> : <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M4.9625 2.3c0.2125-0.2125 0.5375-0.2125 0.75 0 0.2 0.2 0.2 0.5375 0 0.7375l-1.825 1.825h5.45c2.4875 0 4.525 2 4.525 4.4875 0 2.5-2.0375 4.5125-4.525 4.5125h-2.7c-0.2875 0-0.525-0.2375-0.525-0.525 0-0.2875 0.2375-0.525 0.525-0.525h2.7c1.9125 0 3.475-1.55 3.475-3.4625 0-1.9-1.5625-3.4375-3.475-3.4375h-5.35l1.725 1.7125c0.2 0.2125 0.2 0.5375 0 0.75-0.2125 0.2-0.5375 0.2-0.75 0l-2.4875-2.5c-0.3-0.3-0.3-0.7875 0-1.0875l2.4875-2.4875z" fill="currentColor"/>
+          </svg>}
+        </IconAction>
+      </span>
+    </span>}
+  </div>;
+}

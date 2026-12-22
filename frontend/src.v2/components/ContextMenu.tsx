@@ -340,6 +340,10 @@ function MenuSurface({ items, position, anchor, trigger, compactDropdown, side, 
   const leaveItem = (event: ReactMouseEvent<HTMLButtonElement>, itemKey: string) => {
     if (hoveredKeyRef.current === itemKey) hoveredKeyRef.current = null;
     clearHover();
+    // A checked item can move when the parent menu drops a row. Chromium then
+    // emits mouseleave at the same coordinates, without any pointer movement.
+    if (compactDropdown && shiftedKeysRef.current.has(itemKey) && document.activeElement === event.currentTarget
+      && !pointerMovedSinceShift(event.clientX, event.clientY)) return;
     if (submenu?.key !== itemKey || !submenuRef.current) {
       if (!headingToSubmenu(event)) {
         if (compactDropdown) setTabStop(null);

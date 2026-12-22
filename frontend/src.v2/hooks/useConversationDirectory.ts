@@ -21,7 +21,7 @@ export function useConversationDirectory(enabled: boolean, query: DirectoryQuery
     setState(previous => ({ ...previous, loading: true, error: "" }));
     try {
       do {
-        const page = await fetchConversationDirectory({ ...JSON.parse(queryKey), cursor: nextCursor, limit: 100, use_state_db_only: true }, sessionId, captured.signal);
+        const page = await fetchConversationDirectory({ limit: 100, ...JSON.parse(queryKey), cursor: nextCursor, use_state_db_only: true }, sessionId, captured.signal);
         if (captured.signal.aborted || getWebSocket()?.sessionId !== sessionId) return;
         if (!publishDirectoryPage(page, sessionId)) {
           // Concurrent conversation.list bumped inventory revision; restart cleanly from page 1 instead of silently truncating.

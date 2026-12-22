@@ -18,11 +18,13 @@ type SidebarSortMenuProps = {
   onNewSection?: () => void;
   showProjectChats?: boolean;
   onToggleProjectChats?: () => void;
+  showArchivedChats?: boolean;
+  onToggleArchivedChats?: () => void;
 };
 
 export const SidebarSortMenu = ({
   section, mode, onSelect, organizeMode, onSelectOrganize, onNewSection,
-  showProjectChats, onToggleProjectChats,
+  showProjectChats, onToggleProjectChats, showArchivedChats = false, onToggleArchivedChats,
 }: SidebarSortMenuProps) => {
   const { formatMessage } = useI18n();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -35,6 +37,13 @@ export const SidebarSortMenu = ({
     showItems.push({
       id: "recents-show-projects", label: formatMessage({ id: "sidebar.recents.showProjectChats" }),
       checkType: "checkbox", checked: showProjectChats ?? true, closeOnSelect: false, onClick: onToggleProjectChats,
+    });
+  }
+
+  if (section === "chats" && onToggleArchivedChats) {
+    showItems.push({
+      id: "recents-show-archived", label: formatMessage({ id: "sidebar.recents.showArchivedChats" }),
+      checkType: "checkbox", checked: showArchivedChats, closeOnSelect: false, onClick: onToggleArchivedChats,
     });
   }
 
@@ -79,10 +88,10 @@ export const SidebarSortMenu = ({
             { id: "organize-list", label: formatMessage({ id: "sidebarElectron.flatProjectSidebar.inOneList" }), icon: <SidebarSortSourceIcon kind="list" />, checkType: "radio" as const, checked: organizeMode === "list", onClick: () => onSelectOrganize("list") },
           ],
         }] : []),
-        { id: "sort-sidebar", label: formatMessage({ id: section === "projects" ? "sidebarElectron.chatsSortMenu.title" : "sidebar.recents.sort" }), icon: <SidebarSortSourceIcon kind="sort" />, submenu: [
-          { id: "sort-updated_at", label: formatMessage({ id: "sidebarElectron.sortMenu.updated" }), icon: <SidebarSortSourceIcon kind="updated" />, checkType: "radio", checked: mode === "updated_at", onClick: () => onSelect("updated_at") },
-          { id: "sort-manual", label: formatMessage({ id: "sidebarElectron.sortMenu.manual" }), icon: <SidebarSortSourceIcon kind="manual" />, checkType: "radio", checked: mode === "manual", onClick: () => onSelect("manual") },
-        ] },
+        ...(section === "chats" && showArchivedChats ? [] : [{ id: "sort-sidebar", label: formatMessage({ id: section === "projects" ? "sidebarElectron.chatsSortMenu.title" : "sidebar.recents.sort" }), icon: <SidebarSortSourceIcon kind="sort" />, submenu: [
+          { id: "sort-updated_at", label: formatMessage({ id: "sidebarElectron.sortMenu.updated" }), icon: <SidebarSortSourceIcon kind="updated" />, checkType: "radio" as const, checked: mode === "updated_at", onClick: () => onSelect("updated_at") },
+          { id: "sort-manual", label: formatMessage({ id: "sidebarElectron.sortMenu.manual" }), icon: <SidebarSortSourceIcon kind="manual" />, checkType: "radio" as const, checked: mode === "manual", onClick: () => onSelect("manual") },
+        ] }]),
         ...(showItems.length ? [{
           id: "recents-show", label: formatMessage({ id: "sidebar.recents.show" }),
           icon: <SidebarSortSourceIcon kind="show" />, submenu: showItems,
