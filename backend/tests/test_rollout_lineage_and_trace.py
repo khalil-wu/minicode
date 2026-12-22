@@ -116,6 +116,46 @@ def test_shallow_fork_writes_zero_delta_on_disk_and_merges_multilevel_chain(tmp_
     assert gc_loaded.transcript[22]["id"] == "gc_0"
 
 
+def test_shallow_fork_pins_projected_messages_and_context_at_fork_time(tmp_path: Path) -> None:
+    store = tmp_path / "convs"
+    repo = ConversationRepository(store)
+    parent = repo.create_conversation(title="Projected root")
+    user, answer = _seed_messages(2, "first")
+    repo.append_transcript_message(parent.id, user)
+    repo.commit_turn_projection(
+        parent.id, assistant_message=answer,
+        context_snapshot={"history": [{"role": "user", "content": "first context"}]},
+    )
+    before = repo.get_conversation(parent.id)
+    assert repo._read_manifest(parent.id)["projection_log"]
+    child = repo.clone_conversation(parent.id, shallow=True)
+    pinned = child.history_base["source_generation"]
+    after = repo.get_conversation(parent.id)
+    assert (after.content_revision, after.updated_at, after.read_state) == (
+        before.content_revision, before.updated_at, before.read_state,
+    )
+    assert after.transcript == before.transcript
+    assert after.context_snapshot == before.context_snapshot
+    assert repo.clone_conversation(parent.id, shallow=True).history_base["source_generation"] == pinned
+
+    # Replacing a message can change both transcript and context without changing either count.
+    repo.commit_turn_projection(
+        parent.id, assistant_message={**answer, "content": "updated answer"},
+        context_snapshot={"history": [{"role": "user", "content": "updated context"}]},
+    )
+    latest = repo.get_conversation(parent.id)
+    sibling = repo.clone_conversation(parent.id, shallow=True)
+    assert sibling.history_base["source_generation"] != pinned
+    assert latest.transcript != before.transcript
+    assert latest.context_snapshot["history"] != before.context_snapshot["history"]
+    cold = ConversationRepository(store)
+    for fork, source in ((child, before), (sibling, latest)):
+        restored = cold.get_conversation(fork.id)
+        assert restored.transcript == source.transcript
+        assert restored.context_snapshot["history"] == source.context_snapshot["history"]
+        assert cold.transcript_path(fork.id).stat().st_size == 0
+
+
 def test_shallow_fork_ancestor_deletion_guard_and_materialize_release(tmp_path: Path) -> None:
     repo = ConversationRepository(tmp_path / "convs")
     parent = repo.create_conversation(title="Ancestor", transcript=_seed_messages(4, "anc"))
