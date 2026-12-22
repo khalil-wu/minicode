@@ -342,12 +342,12 @@ it("FE-NOTIFICATIONS-OPTIMISTIC-PREFERENCE: updates notification controls optimi
 
   // 1. Dropdown updates immediately before set resolves and keeps system-gate disabled only by active=false.
   fireEvent.click(turnBtn());
-  fireEvent.click(screen.getByRole("option", { name: "始终" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "始终" }));
   expect(turnBtn().textContent).toBe("始终");
   expect(turnBtn().disabled).toBe(false);
   fireEvent.click(turnBtn());
-  expect(screen.getByRole("option", { name: "始终" }).getAttribute("aria-selected")).toBe("true");
-  fireEvent.keyDown(screen.getByRole("listbox", { name: "轮次完成通知" }), { key: "Escape" });
+  expect(screen.getByRole("menuitem", { name: "始终" }).querySelector(".mc-select-check")?.getAttribute("data-visible")).toBe("true");
+  fireEvent.keyDown(screen.getByRole("menu", { name: "轮次完成通知" }), { key: "Escape" });
 
   // 2. Rapid double-click on permission switch sends [true, false] instead of [true, true].
   fireEvent.click(permSwitch());
@@ -486,14 +486,14 @@ it("FE-NOTIFICATION-SOUND-PENDING-CONTROL & FE-NOTIFICATION-SOUND-PREVIEW-BLOCKS
 
   // 1. Standard save locks trigger + shows loading spinner before label; non-blocking preview doesn't keep lock after set commits.
   fireEvent.click(soundBtn());
-  fireEvent.click(screen.getByRole("option", { name: "经典" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "经典" }));
   expect(soundBtn().disabled).toBe(true);
   expect(soundBtn().getAttribute("aria-busy")).toBe("true");
   const indicator = soundBtn().querySelector("[data-loading-indicator]");
   expect(indicator?.querySelector("svg")).toBeTruthy();
   expect(indicator?.nextElementSibling?.textContent).toBe("默认");
   fireEvent.click(soundBtn());
-  expect(screen.queryByRole("listbox", { name: "通知提示音" })).toBeNull();
+  expect(screen.queryByRole("menu", { name: "通知提示音" })).toBeNull();
   expect(setSpy).toHaveBeenCalledTimes(1);
   expect(previewCalls.map(call => call.sound)).toEqual(["classic"]);
 
@@ -508,7 +508,7 @@ it("FE-NOTIFICATION-SOUND-PENDING-CONTROL & FE-NOTIFICATION-SOUND-PREVIEW-BLOCKS
   // 2. Native custom import previews its selected file, then the shared save owner
   // keeps the spinner locked until persistence commits (not until playback ends).
   fireEvent.click(soundBtn());
-  fireEvent.click(screen.getByRole("option", { name: "选择自定义提示音…" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "选择自定义提示音…" }));
   expect(soundBtn().disabled).toBe(true);
   expect(soundBtn().querySelector("[data-loading-indicator] svg")).toBeTruthy();
   // Starting custom picker while classic preview was pending stops active preview cleanly.
@@ -540,7 +540,7 @@ it("FE-NOTIFICATION-SOUND-PENDING-CONTROL & FE-NOTIFICATION-SOUND-PREVIEW-BLOCKS
 
   // 3. Switch to "无" immediately while custom preview is still running -> stops playback via "none" & saves "none".
   fireEvent.click(soundBtn());
-  fireEvent.click(screen.getByRole("option", { name: "无" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "无" }));
   expect(previewCalls.at(-1)?.sound).toBe("none");
   await act(async () => {
     emit({ ...current, notificationSound: "none" });
@@ -557,7 +557,7 @@ it("FE-NOTIFICATION-SOUND-PENDING-CONTROL & FE-NOTIFICATION-SOUND-PREVIEW-BLOCKS
   expect(soundBtn().textContent).toBe("无");
 
   fireEvent.click(soundBtn());
-  fireEvent.click(screen.getByRole("option", { name: "默认" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "默认" }));
   const defaultPreview = previewCalls.at(-1)!;
   await act(async () => {
     emit({ ...current, notificationSound: "default" });

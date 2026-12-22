@@ -28,9 +28,9 @@ function isNotificationSound(value, platform = process.platform) {
       && typeof value.name === "string" && value.name.length > 0;
 }
 
-async function pickSound(dialog, owner, { platform = process.platform } = {}) {
+async function pickSound(dialog, owner, { platform = process.platform, title } = {}) {
   const result = await dialog.showOpenDialog(owner, {
-    title: "选择通知声音",
+    title: typeof title === "string" && title.trim() ? title : "选择通知提示音",
     properties: ["openFile"],
     filters: [{ name: "MP3, WAV, FLAC, Ogg", extensions: platform === "darwin"
       ? ["mp3", "wav", "flac", "ogg", "oga", "aif", "aiff", "caf"]

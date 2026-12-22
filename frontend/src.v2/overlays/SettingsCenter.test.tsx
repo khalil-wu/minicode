@@ -3689,20 +3689,20 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       expect(trigger.id).not.toBe(row.id);
       expect(trigger).toHaveProperty("disabled", false);
       expect(trigger.getAttribute("aria-expanded")).toBe("false");
-      expect(screen.queryByRole("listbox", { name: title })).toBeNull();
+      expect(screen.queryByRole("menu", { name: title })).toBeNull();
       expect(desktopPreferences.update).not.toHaveBeenCalled();
       expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
 
       fireEvent.click(trigger);
-      expect(await screen.findByRole("listbox", { name: title })).toBeTruthy();
+      expect(await screen.findByRole("menu", { name: title })).toBeTruthy();
       fireEvent.keyDown(document, { key: "Escape" });
-      await waitFor(() => expect(screen.queryByRole("listbox", { name: title })).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("menu", { name: title })).toBeNull());
       expect(document.activeElement).toBe(trigger);
       expect(desktopPreferences.update).not.toHaveBeenCalled();
 
       fireEvent.click(trigger);
-      const menu = await screen.findByRole("listbox", { name: title });
-      fireEvent.click(within(menu).getByRole("option", { name: always, exact: true }));
+      const menu = await screen.findByRole("menu", { name: title });
+      fireEvent.click(within(menu).getByRole("menuitem", { name: always, exact: true }));
       expect(desktopPreferences.update).toHaveBeenCalledExactlyOnceWith({ turnCompletionNotifications: "always" }, { silent: true });
       expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
     } finally {
@@ -3804,20 +3804,20 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       expect(row.getAttribute("data-settings-search-entry")).toBe(id);
       expect(row.tabIndex).toBe(-1);
       expect(trigger).toHaveProperty("disabled", false);
-      expect(screen.queryByRole("listbox")).toBeNull();
+      expect(screen.queryByRole("menu")).toBeNull();
       expect(desktopPreferences.update).not.toHaveBeenCalled();
       expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
 
       fireEvent.click(trigger);
-      await screen.findByRole("listbox");
+      await screen.findByRole("menu");
       fireEvent.keyDown(document, { key: "Escape" });
-      await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
       expect(document.activeElement).toBe(trigger);
       expect(desktopPreferences.update).not.toHaveBeenCalled();
 
       fireEvent.click(trigger);
-      const reopenedMenu = await screen.findByRole("listbox");
-      fireEvent.click(within(reopenedMenu).getByRole("option", { name: choice, exact: true }));
+      const reopenedMenu = await screen.findByRole("menu");
+      fireEvent.click(within(reopenedMenu).getByRole("menuitem", { name: choice, exact: true }));
       await waitFor(() => expect(desktopPreferences.update).toHaveBeenCalledExactlyOnceWith({ notificationSound: "classic" }, { silent: true }));
       expect(notificationSoundPreview).toHaveBeenCalledWith("classic");
       expect(useAppStore.getState().draft).toBe("Keep settings parity draft");

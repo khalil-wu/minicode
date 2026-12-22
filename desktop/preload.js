@@ -499,7 +499,7 @@ const runtimeConfig = {
           ? ipcRenderer.invoke("minicode:preferences:getOpenSourceLicenses")
           : ipcRenderer.invoke("minicode:preferences:getOpenSourceLicenses", options)
       ),
-      pickNotificationSound: () => ipcRenderer.invoke("minicode:preferences:pickNotificationSound"),
+      pickNotificationSound: title => ipcRenderer.invoke("minicode:preferences:pickNotificationSound", title),
       importNotificationSound: payload => ipcRenderer.invoke("minicode:preferences:importNotificationSound", payload),
       previewNotificationSound: sound => ipcRenderer.invoke("minicode:preferences:previewNotificationSound", sound),
       chooseTaskDirectory: () => ipcRenderer.invoke("minicode:preferences:chooseTaskDirectory"),

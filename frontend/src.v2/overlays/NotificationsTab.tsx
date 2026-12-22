@@ -174,7 +174,7 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
       if (value === "choose-custom") {
         startSoundPreview("none", controller);
         try {
-          const selected = await desktop()!.preferences.pickNotificationSound();
+          const selected = await desktop()!.preferences.pickNotificationSound(formatMessage({ id: "notifications.sound.chooseTitle" }));
           if (selected === null) return;
           if (selected.nativeExtension) {
             sound = await desktop()!.preferences.importNotificationSound({
@@ -263,6 +263,8 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
             <div className="settings-row-control">
               <SelectMenu
                 ariaLabel={turnLabel}
+                itemRole="menuitem" sideOffset={5} popoverClassName="settings-notification-menu"
+                menuMaxHeight="viewport"
                 id={turnCompletionTriggerId}
                 className="settings-select settings-select-regular"
                 align="end"
@@ -325,6 +327,8 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
             <div className="settings-row-control">
               <SelectMenu
                 ariaLabel={soundLabel}
+                itemRole="menuitem" sideOffset={5} popoverClassName="settings-notification-menu"
+                menuMaxHeight="viewport"
                 className="settings-select settings-select-regular"
                 align="end"
                 menuWidth={240}

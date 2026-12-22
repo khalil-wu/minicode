@@ -1785,7 +1785,7 @@ export interface MiniCodeDesktop {
     getStartupStatus(): Promise<boolean | null>;
     openStartupSettings(): Promise<void>;
     getOpenSourceLicenses(options?: { offset?: number; limit?: number; full?: boolean }): Promise<string | OpenSourceLicensesPage>;
-    pickNotificationSound(): Promise<{ name: string; bytes: number[]; nativeExtension?: ".aiff" | ".caf" } | null>;
+    pickNotificationSound(title?: string): Promise<{ name: string; bytes: number[]; nativeExtension?: ".aiff" | ".caf" } | null>;
     importNotificationSound(payload: { name: string; wav: number[] } | { name: string; bytes: number[]; nativeExtension: ".aiff" | ".caf" }): Promise<NotificationSound>;
     previewNotificationSound(sound: NotificationSound): Promise<boolean | { bytes: number[] }>;
     chooseTaskDirectory(): Promise<DesktopPreferences | null>;

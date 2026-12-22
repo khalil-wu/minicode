@@ -358,6 +358,31 @@ describe("SelectMenu", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
   });
 
+  it("fits a tall settings menu to the available side and recomputes it on resize", () => {
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(298);
+    const change = vi.fn();
+    render(<SelectMenu ariaLabel="Sound" className="settings-select" value="default" onValueChange={change}
+      itemRole="menuitem" sideOffset={5} menuWidth={240} align="end" menuMaxHeight="viewport">
+      <option value="default">Default</option><option value="classic">Classic</option>
+    </SelectMenu>);
+    const trigger = screen.getByRole("button", { name: /Sound/ });
+    let bottom = 220;
+    vi.spyOn(trigger, "getBoundingClientRect").mockImplementation(() => ({ left: 530, right: 600,
+      top: bottom - 28, bottom, width: 70, height: 28 } as DOMRect));
+    fireEvent.click(trigger);
+    const menu = screen.getByRole("menu");
+    expect(menu.style.top).toBe("225px");
+    expect(Number.parseFloat(menu.style.maxHeight)).toBe(window.innerHeight - bottom - 12);
+    expect(Number.parseFloat(menu.style.maxHeight)).toBeGreaterThan(298);
+    bottom = window.innerHeight - 20;
+    fireEvent.resize(window);
+    expect(menu.getAttribute("data-placement")).toBe("top");
+    expect(Number.parseFloat(menu.style.maxHeight)).toBe(bottom - 28 - 12);
+    fireEvent.keyDown(menu, { key: "Escape" });
+    expect(document.activeElement).toBe(trigger);
+    expect(change).not.toHaveBeenCalled();
+  });
+
   it("allows Escape when all options are disabled", () => {
     render(<SelectMenu ariaLabel="Model" value="old" onValueChange={vi.fn()}><option value="old" disabled>Old</option></SelectMenu>);
     const trigger = screen.getByRole("button", { name: "Model，当前：Old" });

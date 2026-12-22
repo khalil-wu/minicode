@@ -45,7 +45,7 @@ type SelectMenuProps = ({
   className?: string;
   popoverClassName?: string;
   style?: CSSProperties;
-  menuMaxHeight?: number;
+  menuMaxHeight?: number | "viewport";
   menuTitle?: string;
   optionListMaxHeight?: number;
   menuWidth?: number;
@@ -142,7 +142,7 @@ export const SelectMenu = (props: SelectMenuProps) => {
   const { t } = useI18n();
   const [expanded, setOpen] = useState(false);
   const open = expanded && visible;
-  const [position, setPosition] = useState({ left: 0, top: 0, width: 0, maxHeight: menuMaxHeight, above: false });
+  const [position, setPosition] = useState({ left: 0, top: 0, width: 0, maxHeight: menuMaxHeight === "viewport" ? undefined : menuMaxHeight, above: false });
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -213,11 +213,14 @@ export const SelectMenu = (props: SelectMenuProps) => {
       const rect = triggerRef.current!.getBoundingClientRect();
       const menu = menuRef.current!;
       const sideOffset = requestedSideOffset ?? (settingsSelect ? 2 : 6);
-      const height = Math.min(menu.scrollHeight, menuMaxHeight);
-      const below = window.innerHeight - rect.bottom - 14;
-      const above = rect.top - 14;
+      // MrQ5 bounds an uncapped menu by the viewport and the space on its chosen side.
+      const limit = menuMaxHeight === "viewport" ? Math.max(0, window.innerHeight - 16) : menuMaxHeight;
+      const inset = menuMaxHeight === "viewport" ? 12 : 14;
+      const height = Math.min(menu.scrollHeight, limit);
+      const below = window.innerHeight - rect.bottom - inset;
+      const above = rect.top - inset;
       const useAbove = below < height && above > below;
-      const maxHeight = Math.max(0, Math.min(menuMaxHeight, useAbove ? above : below));
+      const maxHeight = Math.max(0, Math.min(limit, useAbove ? above : below));
       // Menus size to their contents unless the consumer requests a width.
       const minWidth = Math.min(menuWidth ?? 0, window.innerWidth - 16);
       const width = Math.min(Math.max(menu.offsetWidth, minWidth), window.innerWidth - 16);
