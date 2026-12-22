@@ -1,17 +1,18 @@
 /* @vitest-environment jsdom */
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { EditorOpenRequest } from "../stores/types";
-import type { EditorTab } from "../stores/types";
+import type { EditorOpenRequest, EditorTab, FileTreeRevealRequest } from "../stores/types";
 import type { SourceDraftMigrationReceipt } from "../stores/editor-drafts";
 import type { VSCodeWorkspaceFolderRequest, VSCodeWorkbenchChromeUpdate, VSCodeWorkbenchShellAction, VSCodeWorkbenchState } from "../desktop/runtime";
 import { createHash, webcrypto } from "node:crypto";
 
 const fixture = vi.hoisted(() => ({
+  pushToast: vi.fn(),
   available: true,
   zoom: 1,
   sessionId: "owned-session",
   state: { appMode: "code", isConnected: true, activeConversationDraftId: null as string | null, composerDraftsReady: true, conversationId: "owned-conversation" as string | null, pendingConversationSwitchId: null as string | null, workingDirectory: "/workspace", editorOpenRequests: [] as EditorOpenRequest[],
+    fileTreeRevealRequests: [] as FileTreeRevealRequest[], consumeFileTreeRevealRequest: vi.fn(),
     activeEditorOpenRequestId: null as string | null, consumeEditorOpenRequest: vi.fn(),
     editorTabs: [{ id: "dirty", path: "draft.ts", content: "unsaved source" }], activeTabPath: "draft.ts", activeEditorPath: "draft.ts" },
   show: vi.fn(), hide: vi.fn(), resize: vi.fn(), openFile: vi.fn(), getState: vi.fn(), persist: vi.fn(), flush: vi.fn(), openFolder: vi.fn(),
@@ -22,6 +23,7 @@ const fixture = vi.hoisted(() => ({
   reserve: vi.fn(), readReceipts: vi.fn(), updateReceipt: vi.fn(), restore: vi.fn(), updateScope: vi.fn(), ack: vi.fn(),
   drafts: new Map<string, EditorTab>(), receipts: {} as Record<string, SourceDraftMigrationReceipt>,
 }));
+vi.mock("../overlays/ToastContainer", () => ({ pushToast: fixture.pushToast }));
 vi.mock("../desktop/runtime", () => ({
   runtime: () => ({ vscodeWorkbench: { available: fixture.available } }),
   desktop: () => ({ vscodeWorkbench: { show: fixture.show, hide: fixture.hide, resize: fixture.resize, openFile: fixture.openFile, getState: fixture.getState,
@@ -74,6 +76,10 @@ beforeEach(() => {
   fixture.state.pendingConversationSwitchId = null; fixture.state.composerDraftsReady = true;
   fixture.state.editorTabs = [{ id: "dirty", path: "draft.ts", content: "unsaved source" }];
   fixture.state.editorOpenRequests = []; fixture.state.activeEditorOpenRequestId = null;
+  fixture.state.fileTreeRevealRequests = [];
+  fixture.state.consumeFileTreeRevealRequest.mockImplementation((id: string) => {
+    fixture.state.fileTreeRevealRequests = fixture.state.fileTreeRevealRequests.filter(request => request.id !== id);
+  });
   fixture.state.consumeEditorOpenRequest.mockImplementation((id: string) => { fixture.state.editorOpenRequests = fixture.state.editorOpenRequests.filter(request => request.id !== id); });
   fixture.show.mockResolvedValue({ workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42, reused: true });
   fixture.hide.mockResolvedValue(undefined);
@@ -910,6 +916,53 @@ describe("complete source workbench presentation", () => {
     await act(async () => release());
     await waitFor(() => expect(fixture.state.consumeEditorOpenRequest).toHaveBeenCalledWith(request.id));
     expect(fixture.state.editorTabs[0].content).toBe("unsaved source");
+  });
+
+  it("reveals the queued folder only after the visible source owns it and acknowledges the original command", async () => {
+    const request: FileTreeRevealRequest = { id: "folder", path: "/workspace/src", kind: "folder", workspaceRoot: "/workspace" };
+    fixture.state.fileTreeRevealRequests = [request];
+    let release!: () => void;
+    fixture.openFile.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+    const view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" occluded />);
+    await waitFor(() => expect(fixture.show).toHaveBeenCalledOnce());
+    expect(fixture.openFile).not.toHaveBeenCalled();
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.openFile).toHaveBeenCalledExactlyOnceWith({
+      workspaceRoot: "/workspace", path: "/workspace/src", revealInExplorer: true,
+    }));
+    expect(fixture.state.consumeFileTreeRevealRequest).not.toHaveBeenCalled();
+    fixture.state.editorOpenRequests = [{ id: "file", path: "src/main.ts" }];
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    expect(fixture.openFile).toHaveBeenCalledOnce();
+    await act(async () => release());
+    await waitFor(() => expect(fixture.state.consumeEditorOpenRequest).toHaveBeenCalledWith("file"));
+    expect(fixture.state.consumeFileTreeRevealRequest).toHaveBeenCalledExactlyOnceWith("folder");
+    expect(fixture.openFile.mock.calls.map(([intent]) => intent.path)).toEqual(["/workspace/src", "src/main.ts"]);
+    expect(fixture.state.editorTabs[0].content).toBe("unsaved source");
+  });
+
+  it("discards stale workspace reveals and does not replay them under a different source", async () => {
+    fixture.state.fileTreeRevealRequests = [
+      { id: "old", path: "foreign.ts", kind: "folder", workspaceRoot: "/other" },
+      { id: "git", path: "src/modified.ts", kind: "folder", workspaceRoot: "/workspace" },
+    ];
+    render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.state.fileTreeRevealRequests).toEqual([]));
+    expect(fixture.openFile).toHaveBeenCalledExactlyOnceWith({ workspaceRoot: "/workspace", path: "src/modified.ts", revealInExplorer: true });
+    expect(fixture.state.consumeEditorOpenRequest).not.toHaveBeenCalled();
+  });
+
+  it("reports a missing reveal without preventing another row from being selected", async () => {
+    fixture.state.fileTreeRevealRequests = [
+      { id: "deleted", path: "deleted", kind: "folder", workspaceRoot: "/workspace" },
+      { id: "present", path: "src/current.ts", kind: "folder", workspaceRoot: "/workspace" },
+    ];
+    fixture.openFile.mockRejectedValueOnce(new Error("File no longer exists"));
+    const view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.state.fileTreeRevealRequests).toEqual([]));
+    expect(fixture.pushToast).toHaveBeenCalledExactlyOnceWith("File no longer exists", "error");
+    expect(view.container.firstElementChild?.getAttribute("data-source-status")).toBe("ready");
+    expect(fixture.openFile.mock.calls.map(([intent]) => intent.path)).toEqual(["deleted", "src/current.ts"]);
   });
 
   it("retains foreign and late file intents instead of consuming them under a new source owner", async () => {

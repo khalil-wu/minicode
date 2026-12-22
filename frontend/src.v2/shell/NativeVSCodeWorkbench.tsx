@@ -6,7 +6,9 @@ import { cachedEditorDrafts, flushEditorDrafts, readEditorDraftMigrationReceipts
 import { editorWorkspaceKey, persistEditorTabs, restoreWorkspaceEditorDrafts } from "../stores/shared-helpers";
 import { draftWindowOwnerId } from "../stores/draft-window-owner";
 import { workspaceRequestOwner, workspaceSessionId, workspaceViewRoot } from "../protocol/workspace-owner";
-import type { EditorOpenRequest } from "../stores/types";
+import type { EditorOpenRequest, FileTreeRevealRequest } from "../stores/types";
+import { workspaceRootsEqual } from "../lib/workspace-path";
+import { pushToast } from "../overlays/ToastContainer";
 import { activateEmptyWorkspace, activateWorkspaceFolder } from "../workspace/openWorkspaceFolder";
 import "./NativeVSCodeWorkbench.css";
 
@@ -141,13 +143,14 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
   const sourcePresentation = useRef<{ id: string; serverPid: number } | null>(null);
   const chromeEventEpoch = useRef(0);
   const requests = useAppStore(state => state.editorOpenRequests);
+  const reveals = useAppStore(state => state.fileTreeRevealRequests);
   const conversationId = useAppStore(state => state.conversationId);
   const requestSessionId = useAppStore(() => workspaceSessionId());
   const activeDraftId = useAppStore(state => state.activeConversationDraftId);
   const pendingConversationSwitchId = useAppStore(state => state.pendingConversationSwitchId);
   const composerDraftsReady = useAppStore(state => state.composerDraftsReady);
   const editorTabs = useAppStore(state => state.editorTabs);
-  const opening = useRef(new Set<EditorOpenRequest>());
+  const opening = useRef(new Set<EditorOpenRequest | FileTreeRevealRequest>());
   const requestRoots = useRef(new WeakMap<EditorOpenRequest, string>());
   const ownerEpoch = useRef(0);
   const mounted = useRef(true);
@@ -526,10 +529,12 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
     const api = desktop()?.vscodeWorkbench;
     if (!visible || occluded || !composerDraftsReady || pendingConversationSwitchId || presentation !== "ready" || !api || opening.current.size) return;
     const epoch = ownerEpoch.current;
-    const owned = (request: EditorOpenRequest) => {
+    const owned = (request: EditorOpenRequest | FileTreeRevealRequest) => {
       const current = useAppStore.getState();
-      if (requestRoots.current.get(request) !== workspaceRoot || current.appMode !== "code" || !current.composerDraftsReady || current.pendingConversationSwitchId || current.workingDirectory !== workspaceRoot
-        || current.conversationId !== conversationId || !current.editorOpenRequests.includes(request)) return false;
+      if (current.appMode !== "code" || !current.composerDraftsReady || current.pendingConversationSwitchId
+        || current.workingDirectory !== workspaceRoot || current.conversationId !== conversationId) return false;
+      if ("kind" in request) return workspaceRootsEqual(request.workspaceRoot, workspaceRoot) && current.fileTreeRevealRequests.includes(request);
+      if (requestRoots.current.get(request) !== workspaceRoot || !current.editorOpenRequests.includes(request)) return false;
       if (!request.workspaceOwner) return true;
       const runtimeOwner = workspaceRequestOwner();
       const declaredRoot = (request.workspaceOwner as typeof request.workspaceOwner & { workspace_root?: string }).workspace_root;
@@ -537,7 +542,12 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
         && request.workspaceOwner.session_id === runtimeOwner?.session_id
         && workspaceViewRoot() === workspaceRoot && (declaredRoot === undefined || declaredRoot === workspaceRoot);
     };
-    const request = requests.find(candidate => owned(candidate) && !opening.current.has(candidate));
+    // Match FileTree's stale workspace handling. Serialize selection with
+    // editor opens so the editor's auto-reveal cannot race the requested row.
+    for (const reveal of reveals) {
+      if (!workspaceRootsEqual(reveal.workspaceRoot, workspaceRoot)) useAppStore.getState().consumeFileTreeRevealRequest(reveal.id);
+    }
+    const request = requests.find(owned) ?? reveals.find(owned);
     if (!request) return;
     opening.current.add(request);
     const currentOwner = () => mounted.current && ownerEpoch.current === epoch && owned(request);
@@ -549,6 +559,15 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
       if (!currentOwner()) return;
       if (!current || current.status !== "ready" || !current.visible || current.workspaceRoot !== workspaceRoot || current.serverPid !== serverPid) {
         throw new Error("The Code file intent no longer belongs to the visible workspace.");
+      }
+      if ("kind" in request) {
+        try { await api.openFile({ workspaceRoot, path: request.path, revealInExplorer: true }); }
+        catch (cause) {
+          // A missing link must not stall subsequent file opens or hide a dirty editor.
+          if (currentOwner()) pushToast(cause instanceof Error ? cause.message : String(cause), "error");
+        }
+        if (currentOwner()) useAppStore.getState().consumeFileTreeRevealRequest(request.id);
+        return;
       }
       await api.openFile({ workspaceRoot, path: request.path, line: request.line, column: request.column,
         endLine: request.endLine, endColumn: request.endColumn, preview: request.preview,
@@ -564,7 +583,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
       opening.current.delete(request);
       if (mounted.current) setQueueRevision(value => value + 1);
     });
-  }, [requests, conversationId, workspaceRoot, visible, occluded, presentation, serverPid, requestSessionId, pendingConversationSwitchId, composerDraftsReady, queueRevision]);
+  }, [requests, reveals, conversationId, workspaceRoot, visible, occluded, presentation, serverPid, requestSessionId, pendingConversationSwitchId, composerDraftsReady, queueRevision]);
 
   const english = locale === "en-US";
   return <div ref={region} className="mc-native-vscode-workbench" data-source-workbench="vscode"
