@@ -36,6 +36,8 @@ _COMPACTION_OWNED_SPARSE_KEYS: frozenset[str] = frozenset({
     "prefix_collaboration_mode",
     "last_emitted_collaboration_mode",
     "prefix_permissions_instructions",
+    "prefix_agents_md",
+    "prefix_skill_instructions",
     "last_emitted_permissions_instructions",
     "last_emitted_environment_state",
     "last_emitted_non_env_runtime",

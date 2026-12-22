@@ -157,6 +157,7 @@ MODEL_CONTEXT_SNAPSHOT_KEYS = frozenset({
     "previous_turn_settings", "prefix_model_slug", "last_announced_model_slug",
     "prefix_collaboration_mode", "last_emitted_collaboration_mode",
     "prefix_permissions_instructions", "last_emitted_permissions_instructions", "prefix_agents_md",
+    "prefix_skill_instructions",
     "last_emitted_environment_state", "last_emitted_non_env_runtime",
     "needs_post_compaction_environment_context",
     "inherited_user_instructions",
@@ -1013,6 +1014,7 @@ class ContextBuilder:
         self._last_emitted_collaboration_mode: str | None = None
         self._prefix_permissions_instructions: str | None = None
         self._prefix_agents_md: dict[str, str] | None = None
+        self._prefix_skill_instructions: str | None = None
         self._last_emitted_permissions_instructions: str | None = None
         self._last_emitted_environment_state: dict[str, Any] | None = None
         self._last_emitted_non_env_runtime: str | None = None
@@ -2177,7 +2179,7 @@ class ContextBuilder:
         self._sync_usage_instruction_world_state(active_state)
         self._sync_model_catalog(active_state)
         messages = self._render_prompt_messages(active_state, workspace_root, prompt_parts)
-        self._commit_emitted_world_state_baselines()
+        self._commit_emitted_world_state_baselines(prompt_parts)
         self._record_reference_context_item(active_state)
         # Freeze the transcript used by this request; subsequent runtime updates append.
         self._history_frozen_count = max(self._history_frozen_count, len(self._history))
@@ -2520,7 +2522,11 @@ class ContextBuilder:
             self._history_store.append(message, raw_content=message.content)
         self._usage_instruction_world_state = current
 
-    def _commit_emitted_world_state_baselines(self) -> None:
+    def _commit_emitted_world_state_baselines(self, prompt_parts: PromptParts) -> None:
+        # A restored local compactor has no live skill catalog. Keep only the
+        # rendered instructions that were actually in the previous request.
+        self._prefix_skill_instructions = (prompt_parts.render_skill_instructions() or None
+            if self._include_skill_instructions else None)
         if self._pending_prefix_permissions_snapshot is not None:
             self._usage_instruction_world_state["permissions"] = self._pending_prefix_permissions_snapshot
             self._pending_prefix_permissions_snapshot = None
@@ -2747,6 +2753,40 @@ class ContextBuilder:
             memory_context=self._prompt_memory_context if self._memory_manager else "")
         return self._render_prompt_messages(state, workspace_root, parts)
 
+    @staticmethod
+    def _initial_world_state_messages(agents_state, permissions: str | None,
+        collaboration_mode: str | None) -> list[LLMMessage]:
+        fragments = []
+        agents = agents_state.fragment() if agents_state is not None else None
+        if agents is not None:
+            fragments.append(agents)
+        for kind, content in (("permissions.instructions", permissions),
+                ("collaboration_mode.instructions", collaboration_mode)):
+            if content:
+                fragments.append(LLMMessage(role="developer", content=content, content_kind=kind,
+                    content_metadata={"provenance": {"type": "harness", "hook": False}}, private_model_only=True))
+        return fragments
+
+    def _initial_context_index(self, history: list[LLMMessage]) -> int | None:
+        return next((i for i, message in enumerate(history) if self._is_ordinary_developer_context(message)), None)
+
+    def _local_compaction_input(self, history: list[LLMMessage]) -> list[LLMMessage]:
+        # compact.rs:277-307 clones the previously admitted model history.
+        # MiniCode stores its initial world state beside the history. Merge
+        # those exact fragments here, leaving recorded diffs in place.
+        from backend.agent.agents_md_world_state import AgentsMdState
+
+        fragments = []
+        if self._prefix_skill_instructions:
+            fragments.append(LLMMessage(role="developer", content=self._prefix_skill_instructions))
+        fragments.extend(self._initial_world_state_messages(AgentsMdState.from_snapshot(self._prefix_agents_md),
+            self._prefix_permissions_instructions, self._prefix_collaboration_mode))
+        if not fragments:
+            return history
+        index = self._initial_context_index(history)
+        at = index + 1 if index is not None else 0
+        return [*history[:at], *fragments, *history[at:]]
+
     def _render_prompt_messages(
         self, state: AgentState, workspace_root: Path | None,
         prompt_parts: PromptParts | None = None,
@@ -2831,22 +2871,14 @@ class ContextBuilder:
             agents_state = AgentsMdState()
         else:
             agents_state = self._agents_md_state(prompt_parts, workspace_root)
-        agents_fragment = agents_state.fragment() if agents_state is not None else None
-        if agents_fragment is not None:
-            messages.append(agents_fragment)
-        if prompt_parts.permissions_instructions:
-            messages.append(LLMMessage(role="developer", content=prompt_parts.permissions_instructions,
-                content_kind="permissions.instructions", content_metadata={"provenance": {"type": "harness", "hook": False}},
-                private_model_only=True))
+        collab_block = None
         if self._prompt_config_flag("include_collaboration_mode_instructions", state, default=True):
             if self._history_frozen_count > 0 and self._prefix_collaboration_mode is not None:
                 collab_block = self._prefix_collaboration_mode
             else:
                 collab_block = self._build_collaboration_mode_block(state)
                 self._pending_prefix_collaboration_mode = collab_block
-            messages.append(LLMMessage(role="developer", content=collab_block,
-                content_kind="collaboration_mode.instructions", content_metadata={"provenance": {"type": "harness", "hook": False}},
-                private_model_only=True))
+        messages.extend(self._initial_world_state_messages(agents_state, prompt_parts.permissions_instructions, collab_block))
         context = self._tool_execution_context
         policy = context.metadata.get("_toolset_policy") if context is not None else None
         coordination = policy.coordination_options if policy is not None else None
@@ -2877,7 +2909,6 @@ class ContextBuilder:
         # written by MiniCode's removed tool-guidance injector. User-authored
         # text with the same spelling remains ordinary conversation content.
         history = []
-        initial_context_index = None
         for historical in self._get_history_within_budget():
             if historical.role == "developer" and historical.content_kind == "world_state.tool_runtime_context":
                 continue
@@ -2886,9 +2917,6 @@ class ContextBuilder:
                     and historical.content.endswith("\n</tool_runtime_context>")):
                 historical = replace(historical, content=historical.content[
                     len("<tool_runtime_context>\n"):-len("\n</tool_runtime_context>")])
-            if (initial_context_index is None and not has_native_context
-                    and self._is_ordinary_developer_context(historical)):
-                initial_context_index = len(history)
             history.append(historical)
         side_emit_messages: list[LLMMessage] = []
         side_split_pos = 0
@@ -2949,6 +2977,7 @@ class ContextBuilder:
         # compact.rs:655-714 inserts the entire initial context at the
         # retained input boundary. Only the base precedes earlier users.
         # Keep the admitted message itself in the original history order.
+        initial_context_index = None if has_native_context else self._initial_context_index(history)
         initial_fragments = []
         if initial_context_index is not None:
             messages, initial_fragments = messages[:1], messages[1:]
@@ -6119,7 +6148,7 @@ class ContextBuilder:
         # inside a turn. User constraints also survive as admitted source text.
         try:
             compressed_summary = await self._summarize_early(
-                early_messages, focus=focus,
+                early_messages if pinned_end else self._local_compaction_input(early_messages), focus=focus,
                 request_metadata=request_metadata,
                 summarized_input=summarized_input,
             )
@@ -6384,6 +6413,7 @@ class ContextBuilder:
         self._last_emitted_collaboration_mode = None
         self._prefix_permissions_instructions = None
         self._prefix_agents_md = None
+        self._prefix_skill_instructions = None
         self._usage_instruction_world_state.pop("agents_md", None)
         self._usage_instruction_world_state.pop("permissions", None)
         self._usage_instruction_world_state.pop("approved_command_prefixes", None)
@@ -6542,6 +6572,7 @@ class ContextBuilder:
         self._last_emitted_collaboration_mode = None
         self._prefix_permissions_instructions = None
         self._prefix_agents_md = None
+        self._prefix_skill_instructions = None
         self._usage_instruction_world_state.pop("agents_md", None)
         self._usage_instruction_world_state.pop("permissions", None)
         self._usage_instruction_world_state.pop("approved_command_prefixes", None)
@@ -6974,6 +7005,7 @@ class ContextBuilder:
         self._last_emitted_collaboration_mode = None
         self._prefix_permissions_instructions = None
         self._prefix_agents_md = None
+        self._prefix_skill_instructions = None
         self._usage_instruction_world_state.pop("agents_md", None)
         self._usage_instruction_world_state.pop("permissions", None)
         self._usage_instruction_world_state.pop("approved_command_prefixes", None)
@@ -7218,6 +7250,7 @@ class ContextBuilder:
             "reference_context_item": deepcopy(self._reference_context_item),
             **({"world_state": deepcopy(self._usage_instruction_world_state)} if self._usage_instruction_world_state else {}),
             **({"prefix_agents_md": deepcopy(self._prefix_agents_md)} if self._prefix_agents_md is not None else {}),
+            **({"prefix_skill_instructions": self._prefix_skill_instructions} if self._prefix_skill_instructions else {}),
             "turn_context_items": turn_context_items,
             **({"previous_turn_settings": deepcopy(self._previous_turn_settings)} if self._previous_turn_settings is not None else {}),
             **({"prefix_model_slug": self._prefix_model_slug} if self._prefix_model_slug is not None else {}),
@@ -7657,6 +7690,8 @@ class ContextBuilder:
 
         prefix_agents = AgentsMdState.from_snapshot(raw_prefix_agents)
         self._prefix_agents_md = prefix_agents.snapshot() if prefix_agents is not None else None
+        raw_prefix_skills = snapshot.get("prefix_skill_instructions")
+        self._prefix_skill_instructions = raw_prefix_skills if isinstance(raw_prefix_skills, str) else None
         self._turn_context_items = deepcopy(snapshot.get("turn_context_items", []))
         raw_prev_turn = snapshot.get("previous_turn_settings")
         self._previous_turn_settings = deepcopy(raw_prev_turn) if isinstance(raw_prev_turn, dict) else None
