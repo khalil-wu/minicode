@@ -1,4 +1,3 @@
-import { useEffect } from "react";
 import { GitBranch, RotateCcw } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { ContextMenu } from "../components/ContextMenu";
@@ -7,6 +6,7 @@ import { useAppStore } from "../stores";
 import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
 import { threadMenuIcon } from "./sidebarComponents";
 import type { ConversationMenuProps } from "./ConversationMenu";
+import "./SidebarSectionMenu.css";
 
 const threadMenuShortcut = (binding: string[] | undefined, defaultBinding: string, singleKey: string): string => {
   const active = (binding ?? []).filter(Boolean);
@@ -16,7 +16,7 @@ const threadMenuShortcut = (binding: string[] | undefined, defaultBinding: strin
 };
 
 export const ConversationMenuSurface = ({
-  anchor, position, menuId, conversationId, conversationType, environment, archived, canCopy, isIsolated,
+  anchor, position, focusFirst = true, menuId, conversationId, conversationType, environment, archived, canCopy, isIsolated,
   pinned = false, hasUnreadTurn = false, currentProject = "", projectOptions = [], onPin, onReadState, onProjectChange,
   sectionOptions = [], currentSection, onSectionChange, onNewSection,
   onRename, onCopy, onCopyLink, onCopyMarkdown, onFork, onDelete, onArchive, onClose,
@@ -44,12 +44,10 @@ export const ConversationMenuSurface = ({
       onClick: () => onProjectChange(""),
     }] : []),
   ];
-  useEffect(() => {
-    document.getElementById(menuId)?.querySelector<HTMLButtonElement>('button[role="menuitem"]')?.focus();
-  }, [menuId]);
   const bounds = anchor?.getBoundingClientRect() ?? { right: 260, bottom: 80 };
   const resolvedPosition = position ?? { x: bounds.right - 236, y: bounds.bottom + 6 };
-  return <ContextMenu id={menuId} ariaLabel={tr("会话操作")} className="mc-conversation-menu" itemFontSize="var(--text-xs)"
+  return <ContextMenu id={menuId} ariaLabel={tr("会话操作")} className="mc-conversation-menu"
+    pointAnchor={!!position} focusFirst={focusFirst} itemFontSize={position ? "var(--text-sm)" : "var(--text-xs)"}
     anchor={position ? undefined : anchor ?? undefined} returnFocusTo={anchor ?? undefined}
     position={resolvedPosition} onClose={onClose} items={[
       ...(!archived ? [
@@ -118,6 +116,7 @@ export const ConversationMenuSurface = ({
         { label: tr("复制为 Markdown"), icon: threadMenuIcon("copy"), onClick: onCopyMarkdown },
         { label: tr("复制工作目录"), icon: threadMenuIcon("copy"), shortcut: formatShortcutForDisplay(shortcutBindings.copyWorkingDirectory), disabled: !canCopy, onClick: onCopy },
       ] },
+      ...(position ? [{ label: "", separator: true }] : []),
       { label: archived ? tr("取消归档") : tr("归档"), icon: archived ? <RotateCcw size={14} /> : threadMenuIcon("archive"), shortcut: archived ? undefined : threadMenuShortcut(shortcutBindings.archiveThread, "Mod+Shift+A", "A"), onClick: onArchive },
       ...(onDelete ? [{
         label: isEn ? "Permanently delete" : "永久删除",

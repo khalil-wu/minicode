@@ -230,6 +230,62 @@ describe("SessionRow hydration status", () => {
     expect(screen.queryByRole("menuitem", { name: "创建聊天分支" })).toBeNull();
   });
 
+  it("anchors the pointer menu and its Copy flyout without preselecting Rename", () => {
+    function MenuRow() {
+      const [open, setOpen] = useState<string | null>(null);
+      return <SessionRow {...callbacks} conversation={{ id: "thread", title: "Team chat", updatedAt: "today" }}
+        sessionStatus="idle" active={false} menuOpen={!!open} renaming={false} renameValue="" waitingLabel={null}
+        onFork={vi.fn()} onSetMenuFor={setOpen} />;
+    }
+    vi.useFakeTimers();
+    const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(180);
+    const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(253);
+    try {
+      render(<MenuRow />);
+      const owner = screen.getByRole("button", { name: "Team chat" });
+      fireEvent.contextMenu(owner, { clientX: 76, clientY: 270 });
+      const menu = screen.getByRole("menu", { name: "会话操作" });
+      expect(document.activeElement).toBe(menu);
+      expect(menu.dataset.side).toBe("right");
+      expect(menu.style.left).toBe("76px");
+      expect(menu.style.top).toBe("270px");
+      expect(menu.style.margin).toBe("1px");
+      expect(menu.style.translate).toBe("2px");
+      expect(menu.style.padding).toBe("6px");
+      expect(screen.getAllByRole("separator")).toHaveLength(3);
+      const copy = screen.getByRole("menuitem", { name: "复制", exact: true });
+      expect(copy.nextElementSibling?.getAttribute("role")).toBe("separator");
+      expect(copy.style.fontSize).toBe("var(--text-sm)");
+      vi.spyOn(copy, "getBoundingClientRect").mockReturnValue(new DOMRect(85, 417.25, 168, 30.5625));
+      fireEvent.mouseMove(copy, { clientX: 122, clientY: 430 });
+      act(() => vi.advanceTimersByTime(99));
+      expect(screen.getAllByRole("menu")).toHaveLength(1);
+      act(() => vi.advanceTimersByTime(1));
+      const flyout = screen.getByRole("menu", { name: "复制" });
+      expect(flyout.dataset.side).toBe("right");
+      expect(flyout.style.left).toBe("253px");
+      expect(flyout.style.top).toBe("406px");
+      expect(flyout.style.margin).toBe("1px");
+      expect(flyout.style.padding).toBe("6px");
+      expect(document.activeElement).toBe(copy);
+      fireEvent.keyDown(copy, { key: "Escape" });
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(document.activeElement).toBe(owner);
+      fireEvent.contextMenu(owner, { clientX: window.innerWidth - 80, clientY: window.innerHeight - 79 });
+      const flipped = screen.getByRole("menu", { name: "会话操作" });
+      expect(flipped.dataset.side).toBe("left");
+      expect(flipped.style.left).toBe(`${window.innerWidth - 80 - 182}px`);
+      expect(flipped.style.top).toBe(`${window.innerHeight - 6 - 255}px`);
+      expect(flipped.style.translate).toBe("-2px");
+      expect(callbacks.onSwitch).not.toHaveBeenCalled();
+      expect(callbacks.onStartRename).not.toHaveBeenCalled();
+    } finally {
+      width.mockRestore();
+      height.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("makes a deleting conversation visibly pending and non-interactive", () => {
     render(
       <SessionRow

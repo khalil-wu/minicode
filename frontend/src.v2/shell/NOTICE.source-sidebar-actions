@@ -69,3 +69,24 @@ factories. The installed archive was left unchanged.
 Theme presets, color outputs for custom ink and contrast, browser snapshots
 and pixel differences are saved locally under output/ui-1223/ordinary/ in
 palette-*, palettefinal-*, paletterow-* and palettehint-* in the UI worktree.
+
+Conversation pointer menus in Codex Desktop 26.1209.32027, read-only webview.asar
+
+/webview/assets/async/30084.4465d3da80.js, qK2L
+/webview/assets/async/510451.b4b4995802.js, oprL
+/webview/assets/async/897228.632c8444fa.js, rmk3.t, Hisn.S, Yunp.UC, M98R
+/webview/assets/async/448563.33b4b6548c.js, GPqt
+/webview/assets/async/563538.3f7ad47ffe.js, O5ge.we
+
+The row's context menu opens 2px to the side of the pointer, with a 1px
+margin, 6px collision padding and a 180px minimum width. Its 200px submenu
+uses the item rectangle, a -11px alignment offset and a 100ms hover timer.
+The menu receives pointer-open focus before any item is highlighted. The
+shared menu uses pointAnchor for this placement and reuses the section
+context surface roles. Existing keyboard invocation, project/section
+handlers and configured shortcut bindings remain available in MiniCode.
+No separate declaration appeared in the extracted factories.
+
+Mounted desktop components and MiniCode production renderer captures,
+including viewport edge placement, are kept in output/ui-1223/ordinary/
+under box-* and menuboxes-light-1 in the UI worktree.
