@@ -22,3 +22,12 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Windows x64 native account input transport
+OpenAI Codex CLI, @openai/codex@0.174.0-alpha.17-win32-x64, Apache-2.0
+https://github.com/openai/codex
+License shipped in backend/agent/codex_prompt_resources/LICENSE.txt.
+The upstream executable and codex-package.json are copied unchanged from
+package/vendor/x86_64-pc-windows-msvc. Their hashes and the npm archive
+hash are recorded in source-app-server-runtime.json. The npm archive is
+separate from the captured macOS desktop application bundle.

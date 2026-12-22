@@ -16,6 +16,15 @@
         "Contents/Info.plist": "c40b0e6b87b94ef5a232ab8312678c5db2156428f57c3f3d6c32525373be7f59",
         "Contents/_CodeSignature/CodeResources": "a768efff8337bb3aa892c1ae2527cca49ef878abdba59ad6674e685ab3c4a288"
       }
+    },
+    "x86_64-pc-windows-msvc": {
+      "binary": "bin/codex.exe",
+      "sha256": "c6daa68b459c8065c5b44209be4cdf3863e4faafa9a82de95e9f46a9cc732b4c",
+      "packageManifest": "codex-package.json",
+      "referenceBuild": {
+        "npmArchiveSha256": "089ee69345353c883d83d6cfebae6e612a23321f6e3b5d4db97058f5e2922b10",
+        "packageSha256": "9c52eb3494132760a2ea6d9ccd67fa080516ddcff6e832d1e6f1379cef8e2670"
+      }
     }
   }
 }
