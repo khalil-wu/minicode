@@ -417,7 +417,7 @@ html[data-theme="light"] .mc-desktop-shell:not([data-app-mode="code"]) {
 .mc-sidebar-catalog-search-clear { display: flex; flex: 0 0 16px; align-items: center; justify-content: center; width: 16px; height: 16px; padding: 0; border: 0; background: transparent; color: var(--text-secondary); cursor: pointer; }
 .mc-sidebar-catalog-search-clear:hover { color: var(--text-primary); }
 .mc-sidebar-brand { min-width: 0; flex: 1; font-family: var(--font-brand); font-size: 15px; font-weight: 600; letter-spacing: -0.01em; color: light-dark(#1a1c1f, #f3f4f6); }
-.mc-sidebar-recent-list { display: grid; gap: 2px; --conversation-row-indent: 10px; }
+.mc-sidebar-recent-list { display: grid; gap: 1px; --conversation-row-indent: 8px; }
 .mc-sidebar-archive-status {
   display: flex;
   align-items: center;
@@ -1859,8 +1859,7 @@ html[data-reduced-motion="true"] .session-status-spinner {
   animation: none;
 }
 
-/* Codex 26.1201 `.sidebar-navigation` / `.Navigation` geometry: compact 26px rows, 13px font,
-   8px radius, rgba(26,28,31,0.055) active fill, and crisp 600 15px brand button. */
+/* Codex 26.1201 compact primary actions and workspace toggles. */
 .mc-sidebar-left {
   --mc-sidebar-row-height: 26px;
   --mc-sidebar-nav-text: color-mix(in oklab, var(--text-primary) 86%, transparent);
@@ -1875,20 +1874,20 @@ html[data-reduced-motion="true"] .session-status-spinner {
 .mc-sidebar-left .mc-pinned-slot { padding-bottom: 1px; }
 .mc-sidebar-left .mc-sidebar-sortable-list { margin-bottom: -1px; }
 .mc-sidebar-left .mc-workspace-group-body-inner { padding-bottom: 6px; }
-#root .mc-sidebar-left :is(.mc-sidebar-action, .mc-workspace-group-toggle, .session-row-hover),
-#root .mc-sidebar-left :is(.mc-sidebar-action, .mc-workspace-group-toggle, .session-row-hover):is(:hover, [data-active]) {
+#root .mc-sidebar-left :is(.mc-sidebar-action, .mc-workspace-group-toggle),
+#root .mc-sidebar-left :is(.mc-sidebar-action, .mc-workspace-group-toggle):is(:hover, [data-active]) {
   color: var(--mc-sidebar-nav-text) !important;
 }
-:root #root :is(.mc-sidebar-left, .mc-pinned-drag-overlay, .mc-sidebar-sort-overlay) :is(.mc-sidebar-action, .mc-workspace-group-header, .mc-workspace-group-toggle, .session-row-hover) {
+:root #root :is(.mc-sidebar-left, .mc-pinned-drag-overlay, .mc-sidebar-sort-overlay) :is(.mc-sidebar-action, .mc-workspace-group-header, .mc-workspace-group-toggle) {
   min-height: 26px !important;
   height: 26px !important;
   border-radius: 8px !important;
   font-size: calc(13px * var(--app-text-scale)) !important;
 }
-:root #root :is(.mc-sidebar-left, .mc-pinned-drag-overlay, .mc-sidebar-sort-overlay) :is(.mc-sidebar-action:hover, .mc-workspace-group-header:hover, .session-row-hover:hover:not([data-active])) {
+:root #root :is(.mc-sidebar-left, .mc-pinned-drag-overlay, .mc-sidebar-sort-overlay) :is(.mc-sidebar-action:hover, .mc-workspace-group-header:hover) {
   background: light-dark(rgba(26, 28, 31, 0.04), rgba(255, 255, 255, 0.055)) !important;
 }
-:root #root :is(.mc-sidebar-left, .mc-pinned-drag-overlay, .mc-sidebar-sort-overlay) :is(.mc-sidebar-action[data-active="true"], .mc-workspace-group-header[data-active="true"], .session-row-hover[data-active]) {
+:root #root :is(.mc-sidebar-left, .mc-pinned-drag-overlay, .mc-sidebar-sort-overlay) :is(.mc-sidebar-action[data-active="true"], .mc-workspace-group-header[data-active="true"]) {
   background: light-dark(rgba(26, 28, 31, 0.055), rgba(255, 255, 255, 0.08)) !important;
 }
 /* Codex r7R5.$ / gBBY.q: secondary transparent, size="3xs", uniform,
@@ -1970,8 +1969,23 @@ html[data-reduced-motion="true"] .session-status-spinner {
 .mc-header-end > .mc-header-right-toggle[data-active="true"] { background: var(--codex-background-secondary-ghost-hover); }
 /* Selected panel toggle uses the full foreground, as in Codex light and dark titlebars. */
 .mc-header-end > .mc-header-right-toggle[data-active="true"] { color: var(--text-primary); }
-/* Thread titles carry an inline foreground; navigation rows still use the 80% mix. */
-#root .mc-sidebar-left .session-row-hover .mc-sidebar-marquee { color: var(--mc-sidebar-nav-text) !important; }
+/* Codex 26.1209 sidebar-navigation > D8ee.s > cSic.y. The navigation
+   container supplies a fixed 30px row even when the body resolves to 29px. */
+:root :is(.mc-sidebar-left, .mc-sidebar-sort-overlay) .session-row-hover {
+  --mc-sidebar-row-height: 30px;
+  height: var(--mc-sidebar-row-height);
+  border: 0 !important;
+  border-radius: var(--radius-lg) !important;
+  font-size: calc(13px * var(--app-text-scale)) !important;
+  line-height: calc(20 / 14) !important;
+  color: color-mix(in oklab, var(--text-primary) 80%, transparent);
+}
+:root :is(.mc-sidebar-left, .mc-sidebar-sort-overlay) .session-row-hover:is(:hover, [data-menu-open], [data-active]) {
+  background: light-dark(color-mix(in oklab, var(--text-primary) 5%, transparent), color-mix(in oklab, white 8%, transparent)) !important;
+}
+:root :is(.mc-sidebar-left, .mc-sidebar-sort-overlay) .session-row-hover[data-active] { color: var(--text-primary); }
+:root :is(.mc-sidebar-left, .mc-sidebar-sort-overlay) .session-row-hover > button,
+:root :is(.mc-sidebar-left, .mc-sidebar-sort-overlay) .session-row-hover .mc-sidebar-marquee { color: inherit !important; }
 /* Codex running indicator: default loading icon in the secondary foreground. */
 #root .mc-sidebar-left .session-status-spinner { color: var(--text-secondary); }
 /* Codex bell badge reads the accent icon colour. */

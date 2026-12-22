@@ -44,11 +44,26 @@ Navigation hit testing, Codex Desktop 26.1209.32027, read-only webview.asar
 
 The navigation button's absolute ::before covers its isolated row, behind
 the visible action buttons. Gaps still select the conversation. The same
-box draws the two-pixel inset keyboard focus ring. MiniCode includes its
-one-pixel transparent row border in this box. The existing button handlers
+box draws the two-pixel inset keyboard focus ring. The existing button handlers
 own ordinary and archived navigation. Inline rename has no navigation
 button and keeps its normal pointer handling. The component factories
 contained no separate license notice.
 
 Isolated source components, production hit maps and local backend traces
 are recorded under output/ui-1222/ in the UI worktree.
+
+Desktop navigation measurements, same 26.1209.32027 build
+
+/webview/assets/async/925098.0c15dd9d53.js, xefq and D8ee.s
+/webview/assets/async/941703bd93bc.css, Navigation-bibgtK
+/webview/assets/9e999ec9564d.css, sidebar-navigation and sidebar-foreground
+
+The desktop navigation sets --height-token-row through --height-token-nav-row
+to 30px. The isolated body default is 29px. The same sidebar-item and
+before:sidebar-item use --radius-lg (10px by default). The section and
+ungrouped row have 8px inline padding, with a 5px row block inset. The
+foreground is 80% ink when idle and full strength when selected. The
+default hover and current-page fill is 5% foreground in light and 8% white
+in dark. cSic.y reserves 3px plus 36px, 56px or 80px when actions are shown.
+MiniCode retains its existing reference action and accounts for that space
+in the title mask. Button availability and native preview gates remain open.
