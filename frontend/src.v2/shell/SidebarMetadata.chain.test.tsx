@@ -45,7 +45,7 @@ afterEach(() => { cleanup(); resetQueuedMessageHistoryForTests(); });
 const show = () => render(<ConversationsTab conversationId="reader" onSetConfirmDialog={vi.fn()} />);
 const menuFor = (region: HTMLElement) => {
   const row = within(region).getByText("Actual task").closest('[data-session-row="true"]')!;
-  fireEvent.click(within(row as HTMLElement).getByRole("button", { name: "会话操作", exact: true }));
+  fireEvent.contextMenu(row);
 };
 
 it("pins the captured background task only after authoritative inventory and unpins back to its project", async () => {

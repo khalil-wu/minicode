@@ -22,7 +22,7 @@ export interface ConversationMenuProps {
   currentSection?: string;
   onSectionChange?: (sectionId: string | null) => void;
   onNewSection?: () => void;
-  onPin: () => void;
+  onPin?: () => void;
   onReadState?: () => void;
   onProjectChange: (projectId: string) => void;
   onRename: () => void;

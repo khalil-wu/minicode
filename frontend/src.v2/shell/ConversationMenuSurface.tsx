@@ -54,12 +54,12 @@ export const ConversationMenuSurface = ({
     position={resolvedPosition} onClose={onClose} items={[
       ...(!archived ? [
         { label: tr("重命名"), icon: threadMenuIcon("rename"), shortcut: threadMenuShortcut(shortcutBindings.renameThread, "Mod+Alt+R", "R"), onClick: onRename },
-        {
+        ...(onPin ? [{
           label: pinned ? (isEn ? "Unpin" : "取消置顶") : (isEn ? "Pin" : "置顶"),
           icon: threadMenuIcon(pinned ? "unpin" : "pin"),
           shortcut: threadMenuShortcut(shortcutBindings.toggleThreadPin, "Mod+Alt+P", "P"),
           onClick: onPin,
-        },
+        }] : []),
         ...(onReadState ? [{
           label: tr(hasUnreadTurn ? "标记为已读" : "标记为未读"),
           icon: threadMenuIcon("read"),

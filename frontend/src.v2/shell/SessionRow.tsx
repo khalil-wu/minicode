@@ -3,20 +3,18 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type { CSSProperties, Ref } from "react";
 import { createPortal } from "react-dom";
 import type { DraggableAttributes } from "@dnd-kit/core";
-import { Archive, CircleAlert, Folder, GitBranch, Globe, Laptop, MessageCirclePlus, Mic, MoreHorizontal, RotateCcw } from "../lib/icons";
+import { CircleAlert, Folder, GitBranch, Globe, Laptop, Mic, RotateCcw } from "../lib/icons";
 import type { ConversationMeta } from "../stores/types";
 import { useAppStore } from "../stores";
-import { addThreadReference } from "../lib/thread-references";
-import { currentSettingsHost } from "../protocol/settings-host";
-import { pushToast } from "../overlays/ToastContainer";
+import { SessionArchiveIcon, SessionPinIcon } from "./SessionRowActionIcons";
 import { LoadingIndicator } from "../lib/codex-source-icons";
 import { ProjectMarkerIcon } from "../components/ProjectMarker";
 import type { ProjectAppearance } from "../lib/project-appearance";
 import { ThreadPullRequestBadge, type LinkedPullRequest, type PullRequestProjection } from "./ThreadPullRequestBadge";
-import { IconAction, ConversationMenu, threadMenuIcon } from "./sidebarComponents";
+import { IconAction, ConversationMenu } from "./sidebarComponents";
 import { canOpenThreadWindow, openThreadWindow, threadWindowModifier } from "./threadWindowActions";
 import { SidebarMarqueeText } from "./SidebarMarqueeText";
-import { MINICODE_THREAD_DRAG_MIME } from "../composer/pastedText";
+import { writeThreadDragData } from "./sidebarThreadDrag";
 import { canUpdateThreadReadState } from "../chat/threadReadState";
 import {
   sessionRowStyle,
@@ -57,7 +55,7 @@ export type SessionRowProps = {
   onCopyMarkdown: (id: string) => void;
   onHandoff: (id: string, target: "local" | "worktree") => void;
   onCopy: (path?: string) => void;
-  onPin: (id: string, pinned: boolean) => void;
+  onPin?: (id: string, pinned: boolean) => void;
   onReadState: (id: string, hasUnreadTurn: boolean, expectedRevision?: string) => void;
   onProjectChange: (id: string, projectId: string) => void;
   currentProject: string;
@@ -66,6 +64,7 @@ export type SessionRowProps = {
   projectOptions: { id: string; name: string }[];
   sectionOptions?: { id: string; name: string }[];
   currentSection?: string;
+  onRemoveFromSection?: () => void;
   onSectionChange?: (id: string, sectionId: string | null) => void;
   onNewSection?: (id: string) => void;
   pullRequest?: LinkedPullRequest | null;
@@ -83,9 +82,7 @@ const HOVER_CARD_MARGIN = 8;
 // cSic.y reserves min-w-[36px], min-w-14 or min-w-20 for trailing actions.
 function sessionActionStyle(count: number) {
   const minimum = count >= 3 ? 80 : count === 2 ? 56 : count === 1 ? 36 : 0;
-  // MiniCode's extra reference handle shares the 20px buttons and 6px rail gaps.
-  const railWidth = count * 20 + Math.max(0, count - 1) * 6;
-  return { "--session-trailing-width": `${Math.max(minimum, railWidth)}px` };
+  return { "--session-trailing-width": String(minimum) + "px" };
 }
 
 function formatHoverCardTimestamp(value: string | undefined, locale: string): { short: string; full: string; iso?: string } | null {
@@ -168,7 +165,7 @@ const SessionRowComponent = ({
   onHandoff,
   onCopy,
   onPin, onReadState, onProjectChange, currentProject, projectName, projectAppearance, projectOptions,
-  sectionOptions, currentSection, onSectionChange, onNewSection, pullRequest, pullRequestStatus,
+  sectionOptions, currentSection, onRemoveFromSection, onSectionChange, onNewSection, pullRequest, pullRequestStatus,
   treeDepth = 0,
   dragActivatorRef, dragAttributes,
 }: SessionRowProps) => {
@@ -191,7 +188,6 @@ const SessionRowComponent = ({
     : null;
   const showErrorIndicator = !deleting && (sessionStatus === "error" || Boolean(hasError));
   const rowRef = useRef<HTMLDivElement>(null);
-  const menuButtonRef = useRef<HTMLButtonElement | null>(null);
   const [contextInvocation, setContextInvocation] = useState<{ position: { x: number; y: number }; target: HTMLButtonElement } | null>(null);
   const [hoverCardPosition, setHoverCardPosition] = useState<{ left: number; top: number } | null>(null);
   const [cardRenaming, setCardRenaming] = useState(false);
@@ -207,10 +203,12 @@ const SessionRowComponent = ({
   const hoverCardOpen = hoverCardPosition !== null;
   const presentationId = rowId || c.id;
   const menuId = `conversation-actions-${presentationId}`;
-  const showReferenceAction = !deleting && !renaming;
-  const showArchiveAction = !deleting;
-  const showPinAction = !deleting;
-  const previewActionCount = Number(showReferenceAction) + Number(showArchiveAction) + Number(showPinAction) + 1;
+  const showArchiveAction = !deleting && !renaming;
+  const showPinAction = showArchiveAction && !c.archived && Boolean(onPin || onRemoveFromSection);
+  const previewActionCount = Number(showArchiveAction) + Number(showPinAction);
+  const pinLabel = onRemoveFromSection
+    ? (isEn ? "Remove from section" : "从分区中移除")
+    : c.pinned ? (isEn ? "Unpin chat" : "取消置顶聊天") : (isEn ? "Pin chat" : "置顶聊天");
 
   const clearHoverTimers = useCallback(() => {
     if (openTimerRef.current !== null) {
@@ -458,53 +456,14 @@ const SessionRowComponent = ({
   const handleThreadDragStart = useCallback((event: React.DragEvent<HTMLElement>) => {
     if (renaming || deleting || !event.dataTransfer) return;
     event.stopPropagation();
-    event.dataTransfer.effectAllowed = "copyMove";
-    event.dataTransfer.setData(MINICODE_THREAD_DRAG_MIME, JSON.stringify({
-      threadId: c.id,
-      title: c.title,
-      hostId: currentSettingsHost().id || "local",
-      workspaceRoot: c.executionCwd || c.workspaceRoot,
-    }));
-    event.dataTransfer.setData("text/plain", `minicode://threads/${encodeURIComponent(c.id)}`);
-  }, [c.executionCwd, c.id, c.title, c.workspaceRoot, deleting, renaming]);
-  const handleAttachThreadReference = useCallback(() => {
-    if (renaming || deleting) return;
-    const state = useAppStore.getState();
-    const ownerKey = state.conversationId || state.activeConversationDraftId || "draft:default";
-    if (state.conversationId && state.conversationId === c.id) {
-      pushToast(
-        isEn ? "Cannot reference the currently active chat" : "无法在当前会话中引用自身",
-        "info",
-        1800,
-      );
-      return;
-    }
-    const added = addThreadReference(
-      ownerKey,
-      {
-        threadId: c.id,
-        hostId: currentSettingsHost().id || "local",
-        title: c.title,
-        workspaceRoot: c.executionCwd || c.workspaceRoot,
-        pinned: Boolean(c.pinned),
-        source: "drop",
-      },
-      state.conversationId,
-    );
-    window.dispatchEvent(new Event("composer:focus"));
-    pushToast(
-      added
-        ? (isEn ? `Referenced chat: ${c.title}` : `已引用会话：${c.title}`)
-        : (isEn ? "Chat is already referenced in composer" : "该会话已在输入框引用列表中"),
-      "info",
-      1800,
-    );
-  }, [c.executionCwd, c.id, c.pinned, c.title, c.workspaceRoot, deleting, isEn, renaming]);
+    writeThreadDragData(event.dataTransfer, c);
+  }, [c, deleting, renaming]);
   return (
     <div
       ref={rowRef}
       className="session-row-hover"
       data-session-row="true"
+      data-session-thread-id={!deleting && !renaming ? c.id : undefined}
       data-session-presentation={presentationId}
       data-active={active || undefined}
       data-unread={c.hasUnreadTurn && !active || undefined}
@@ -529,6 +488,7 @@ const SessionRowComponent = ({
           || !(event.key === "ContextMenu" || event.key === "F10" && event.shiftKey)) return;
         event.preventDefault(); event.stopPropagation();
         const target = rowRef.current!.querySelector<HTMLButtonElement>(":scope > button")!;
+        closeHoverCardImmediately();
         const bounds = target.getBoundingClientRect();
         setContextInvocation({ position: { x: bounds.left, y: bounds.bottom + 4 }, target });
         onSetMenuFor(presentationId);
@@ -577,6 +537,10 @@ const SessionRowComponent = ({
           aria-current={active ? "page" : undefined}
           ref={dragActivatorRef}
           {...dragAttributes}
+          aria-haspopup={deleting ? undefined : "menu"}
+          aria-expanded={deleting ? undefined : menuOpen}
+          aria-controls={menuOpen ? menuId : undefined}
+          aria-keyshortcuts={deleting ? undefined : "Shift+F10 ContextMenu"}
           disabled={c.archived || deleting}
           onClick={event => {
             closeHoverCardImmediately();
@@ -700,60 +664,29 @@ const SessionRowComponent = ({
           aria-label={tr("未读")}
         />
       )}
-      <span className="mc-session-action-rail">
-      {showReferenceAction && (
-        <span className="session-row-reference">
-          <button
-            type="button"
-            data-testid="session-row-reference-handle"
-            className="mc-sidebar-row-action"
-            draggable
-            title={isEn ? "Drag or click to reference chat in composer" : "拖拽或点击以在输入框中引用此会话"}
-            aria-label={isEn ? `Reference ${c.title} in composer` : `在输入框中引用 ${c.title}`}
-            onPointerDown={event => { event.stopPropagation(); }}
-            onKeyDown={event => {
-              if (event.key === "Enter" || event.key === " ") event.stopPropagation();
-            }}
-            onDragStart={handleThreadDragStart}
-            onClick={event => {
-              event.stopPropagation();
-              handleAttachThreadReference();
-            }}
+      {previewActionCount > 0 && <span className="mc-session-action-rail">
+        {showPinAction && <span className="session-row-pin">
+          <IconAction hasPopup={false} label={pinLabel} onClick={event => {
+            event.stopPropagation();
+            if (onRemoveFromSection) onRemoveFromSection();
+            else onPin?.(c.id, !c.pinned);
+          }}>
+            <SessionPinIcon filled={Boolean(onRemoveFromSection || c.pinned)} />
+          </IconAction>
+        </span>}
+        {showArchiveAction && <span className="session-row-archive">
+          <IconAction
+            hasPopup={false}
+            label={tr(c.archived ? "取消归档" : "归档")}
+            onClick={event => { event.stopPropagation(); onArchive(c.id, !c.archived); }}
           >
-            <span className="mc-sidebar-row-action-inner"><MessageCirclePlus size={14} aria-hidden="true" /></span>
-          </button>
-        </span>
-      )}
-      {showArchiveAction && <span className="session-row-archive">
-        <IconAction
-          hasPopup={false}
-          label={tr(c.archived ? "取消归档" : "归档")}
-          onClick={event => { event.stopPropagation(); onArchive(c.id, !c.archived); }}
-        >
-          {c.archived ? <RotateCcw size={14} /> : <Archive size={14} />}
-        </IconAction>
+            {c.archived ? <RotateCcw size={14} /> : <SessionArchiveIcon />}
+          </IconAction>
+        </span>}
       </span>}
-      {showPinAction && <span className="session-row-pin">
-        <IconAction hasPopup={false} label={tr(c.pinned ? "取消固定" : "固定")} onClick={event => { event.stopPropagation(); onPin(c.id, !c.pinned); }}>
-          {threadMenuIcon(c.pinned ? "pin-row-filled" : "pin-row")}
-        </IconAction>
-      </span>}
-      <span className="session-row-actions" data-open={menuOpen || undefined}>
-        <IconAction
-          label={tr("会话操作")}
-          buttonRef={menuButtonRef}
-          expanded={menuOpen}
-          controls={menuOpen ? menuId : undefined}
-          disabled={deleting}
-          onClick={(e) => { e.stopPropagation(); setContextInvocation(null); onSetMenuFor(menuOpen ? null : presentationId); }}
-        >
-          <MoreHorizontal size={14} />
-        </IconAction>
-      </span>
-      </span>
       {!deleting && menuOpen && (
         <ConversationMenu
-          anchor={contextInvocation?.target ?? menuButtonRef.current}
+          anchor={contextInvocation?.target ?? rowRef.current?.querySelector<HTMLButtonElement>(":scope > button") ?? null}
           position={contextInvocation?.position}
           menuId={menuId}
           conversationId={c.id}
@@ -765,7 +698,7 @@ const SessionRowComponent = ({
           canCopy={Boolean(c.executionCwd || c.worktreePath || c.workspaceRoot)}
           canHandoff={Boolean(c.gitBranch || c.gitIsolated || c.worktreePath)}
           pinned={c.pinned} hasUnreadTurn={c.hasUnreadTurn} currentProject={currentProject} projectOptions={projectOptions}
-          onPin={() => onPin(c.id, !c.pinned)}
+          onPin={onPin ? () => onPin(c.id, !c.pinned) : undefined}
           onReadState={canUpdateThreadReadState(c) ? () => onReadState(c.id, !c.hasUnreadTurn, c.readState?.revision) : undefined}
           onProjectChange={projectId => onProjectChange(c.id, projectId)}
           sectionOptions={sectionOptions} currentSection={currentSection}

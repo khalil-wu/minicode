@@ -1943,7 +1943,9 @@ export const ConversationsTab = memo(function ConversationsTab({
           renderItem={(section, key, binding) => {
             if (key.startsWith("thread:")) {
               const item = filtered.find(conversation => conversation.id === key.slice(7));
-              return item ? cloneElement(renderSessionRow({ ...item, treeDepth: 0 }, `section-${section.id}`), binding) : null;
+              return item ? cloneElement(renderSessionRow({ ...item, treeDepth: 0 }, `section-${section.id}`), {
+                ...binding, onRemoveFromSection: () => moveToSection(item.id, null),
+              }) : null;
             }
             if (organizeMode === "list") return null;
             const match = allOrderedProjectGroups.find(item => item.projectKey === workspaceGroupIdentity(key.slice(8)));

@@ -16,6 +16,7 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { archivePaths } from "./SessionRowActionIcons";
 import { SquarePen } from "../lib/icons";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { desktop } from "../desktop/runtime";
@@ -23,6 +24,7 @@ import type { SidebarSection } from "../protocol/thread-metadata";
 import { useI18n } from "../i18n";
 import { moveSidebarBefore, type SidebarDragBinding } from "./SidebarSortableList";
 import { useProcessDisclosure } from "../agent-loop/components/useProcessDisclosure";
+import { useSidebarThreadDrag } from "./sidebarThreadDrag";
 import "./PinnedConversationList.css";
 import "./SidebarSectionMenu.css";
 
@@ -238,7 +240,7 @@ const SortableSectionItemRow = ({
         const target = event.target as HTMLElement;
         if (itemKey.startsWith("project:")
           && target.closest(".mc-workspace-group-toggle, .mc-sidebar-section-toggle") !== event.currentTarget.querySelector("button")) return;
-        if (!target.closest(".session-row-actions, .session-row-pin, .session-row-archive, .session-row-reference, .mc-workspace-new-session, input")) {
+        if (!target.closest(".mc-session-action-rail, .mc-workspace-new-session, input")) {
           listeners?.onPointerDown?.(event);
         }
       }}
@@ -460,7 +462,7 @@ function SidebarSectionMenuIcon({ kind }: { kind: "options" | "rename" | "read" 
     </>,
     rename: <path d="M9.4125 2.55c1.15-1.0375 2.875-0.975 3.925 0.0875 1.125 1.0875 1.1625 2.9 0.0125 4.05l-5.6 5.5875c-0.5625 0.6-1.3 1.0125-2.0625 1.1875h0l-3.0875 0.7125 0 0c-0.1375 0.025-0.4 0.0625-0.6125-0.15-0.2125-0.225-0.1875-0.4875-0.1625-0.625l0.7125-3.075c0.175-0.8 0.5875-1.5 1.15-2.0625l5.6125-5.6125 0.1125-0.1zM4.425 9.0125c-0.425 0.425-0.725 0.95-0.8625 1.5375l0 0-0.5625 2.4625 2.45-0.575c0.575-0.125 1.125-0.425 1.55-0.875l0-0.0125 4.525-4.525-2.55-2.55-4.55 4.5375zM12.6 3.3875c-0.675-0.7-1.825-0.725-2.55 0l0 0-0.3375 0.3375 2.55 2.5625 0.3375-0.3375c0.7375-0.7375 0.7125-1.8875 0.0125-2.55l-0.0125-0.0125z" fillRule="evenodd" clipRule="evenodd" />,
     read: <path d="M11.5625 4.0375c0.1625-0.2375 0.4875-0.3125 0.725-0.1375 0.25 0.1625 0.3 0.4875 0.1375 0.725l-4.8875 7.1875c-0.2375 0.35-0.7375 0.4-1.0375 0.1l-2.875-2.875c-0.2-0.2125-0.2-0.5375 0-0.75 0.2125-0.2 0.5375-0.2 0.75 0l2.55 2.5625 4.6375-6.8125z" />,
-    archive: <><path d="M9.3375 8.1375c0.2875 0 0.525 0.2375 0.525 0.525 0 0.3-0.2375 0.525-0.525 0.525h-2.675c-0.2875 0-0.525-0.225-0.525-0.525 0-0.2875 0.2375-0.525 0.525-0.525h2.675z" /><path d="M12.3375 2.1375c1.025 0 1.85 0.8375 1.85 1.8625v0.6625c0 0.45-0.15 0.85-0.4125 1.175v5.5c0 1.3875-1.125 2.525-2.525 2.525h-6.5c-1.4 0-2.525-1.1375-2.525-2.525v-5.5c-0.2625-0.325-0.4125-0.725-0.4125-1.175v-0.6625c0-1.025 0.825-1.8625 1.85-1.8625h8.675zM12.725 6.4875c-0.125 0.025-0.2625 0.0375-0.3875 0.0375h-8.675c-0.125 0-0.2625-0.0125-0.3875-0.0375v4.85c0 0.8125 0.6625 1.475 1.475 1.475h6.5c0.8125 0 1.475-0.6625 1.475-1.475v-4.85zM3.6625 3.1875c-0.4375 0-0.8 0.3625-0.8 0.8125v0.6625c0 0.2875 0.1375 0.525 0.35 0.675h0.0625v0.0375c0.1125 0.0625 0.25 0.1 0.3875 0.1h8.675c0.1375 0 0.275-0.0375 0.3875-0.1v-0.0375h0.0625c0.2125-0.15 0.35-0.4 0.35-0.675v-0.6625c0-0.45-0.3625-0.8125-0.8-0.8125h-8.675z" fillRule="evenodd" clipRule="evenodd" /></>,
+    archive: archivePaths,
     create: <path d="M8 2.1375c0.2875 0 0.525 0.2375 0.525 0.525v4.8125h4.8125c0.2875 0 0.525 0.2375 0.525 0.525 0 0.2875-0.2375 0.525-0.525 0.525h-4.8125v4.8125c0 0.2875-0.2375 0.525-0.525 0.525-0.2875 0-0.525-0.2375-0.525-0.525v-4.8125h-4.8125c-0.2875 0-0.525-0.2375-0.525-0.525 0-0.2875 0.2375-0.525 0.525-0.525h4.8125v-4.8125c0-0.2875 0.2375-0.525 0.525-0.525z" />,
     remove: <path d="M10.9625 4.3c0.2-0.2125 0.5375-0.2125 0.7375 0 0.2125 0.2 0.2125 0.5375 0 0.7375l-2.9625 2.9625 2.9625 2.9625c0.2125 0.2 0.2125 0.5375 0 0.7375-0.2 0.2125-0.5375 0.2125-0.7375 0l-2.9625-2.9625-2.9625 2.9625c-0.2 0.2125-0.5375 0.2125-0.7375 0-0.2125-0.2-0.2125-0.5375 0-0.7375l2.9625-2.9625-2.9625-2.9625c-0.2125-0.2-0.2125-0.5375 0-0.7375 0.2-0.2125 0.5375-0.2125 0.7375 0l2.9625 2.9625 2.9625-2.9625z" />,
   };
@@ -486,6 +488,7 @@ export function SidebarSections(props: Props) {
   const nativeRequest = useRef<AbortController | null>(null);
   useEffect(() => () => nativeRequest.current?.abort(), []);
   const [activeDndId, setActiveDndId] = useState<string | null>(null);
+  const threadDrag = useSidebarThreadDrag();
   const [hoverOutcome, setHoverOutcome] = useState<SectionDragOutcome | null>(null);
   const [pendingSectionOrder, setPendingSectionOrder] = useState<string[] | null>(null);
   const [pendingItemOrders, setPendingItemOrders] = useState<Record<string, string[]>>({});
@@ -687,19 +690,21 @@ export function SidebarSections(props: Props) {
       sensors={sensors}
       collisionDetection={collisionDetection}
       onDragStart={event => {
+        threadDrag.start(event);
         nativeRequest.current?.abort();
         setActiveDndId(String(event.active.id));
         setHoverOutcome(null);
         setMenu(null);
       }}
-      onDragMove={event => setHoverOutcome(computeOutcome(event))}
-      onDragOver={event => setHoverOutcome(computeOutcome(event))}
+      onDragMove={event => setHoverOutcome(threadDrag.outsideSidebar(event) ? null : computeOutcome(event))}
+      onDragOver={event => setHoverOutcome(threadDrag.outsideSidebar(event) ? null : computeOutcome(event))}
       onDragCancel={() => {
+        threadDrag.cancel();
         setActiveDndId(null);
         setHoverOutcome(null);
       }}
       onDragEnd={event => {
-        const outcome = computeOutcome(event);
+        const outcome = threadDrag.outsideSidebar(event, true) ? null : computeOutcome(event);
         setActiveDndId(null);
         setHoverOutcome(null);
         if (!outcome) return;
@@ -779,7 +784,7 @@ export function SidebarSections(props: Props) {
         </div>
       </SortableContext>
       {createPortal(
-        <DragOverlay dropAnimation={null} adjustScale={false}>
+        <DragOverlay dropAnimation={null} adjustScale={false} style={{ pointerEvents: "none" }}>
           {overlayNode && (
             <div
               className="mc-sidebar-sort-overlay"

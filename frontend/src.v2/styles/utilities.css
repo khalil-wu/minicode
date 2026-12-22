@@ -837,7 +837,7 @@ pre[data-code-highlight="markdown"] .hljs-link { text-decoration: underline; }
   pointer-events: none;
 }
 
-.mc-session-action-rail > :is(.session-row-reference, .session-row-archive, .session-row-pin, .session-row-actions) {
+.mc-session-action-rail > :is(.session-row-archive, .session-row-pin) {
   display: inline-flex;
   position: static;
   opacity: 1;

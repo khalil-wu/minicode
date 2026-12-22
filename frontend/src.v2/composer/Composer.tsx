@@ -833,7 +833,8 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     const cancelDrag = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
-      event.stopPropagation();
+      // The sidebar PointerSensor listens on document and must cancel its pending drop too.
+      if (dragOverKind !== "thread" || !document.querySelector("[data-sidebar-sort-dragging]")) event.stopPropagation();
       clearDragOver();
     };
     window.addEventListener("drop", clearDragOver, true);
@@ -846,7 +847,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       window.removeEventListener("blur", clearDragOver);
       window.removeEventListener("keydown", cancelDrag, true);
     };
-  }, [dragOver]);
+  }, [dragOver, dragOverKind]);
 
   const activeSlashCommand = selectedSlashCommand ?? getActiveRuntimeSlashCommand(draft);
   const hasOfficialModelBinding = Boolean(
