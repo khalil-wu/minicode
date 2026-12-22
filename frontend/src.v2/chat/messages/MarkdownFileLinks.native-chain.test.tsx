@@ -297,7 +297,7 @@ it.each([
     workspaceFileTabs: [], rightPanelOpen: false, rightStackTab: "tasks" });
 });
 
-it.each(["calculator.py", "page.html"])("passes the complete %s selection through the Code editor queue", path => {
+it.each(["calculator.py", "page.html", "logs/data.jsonl", "read.ini", "table.tsv", "info.ndjson", "notes.txt"])("passes the complete %s selection through the Code editor queue", path => {
   enableSourceWorkbench();
   link(path + "#L7C2-L10C8");
   fireEvent.click(screen.getByRole("button", { name: "打开文件" }));
@@ -308,6 +308,41 @@ it.each(["calculator.py", "page.html"])("passes the complete %s selection throug
   expect(useAppStore.getState().workspaceFileTabs).toEqual([]);
   expect(mocks.fileUrl).not.toHaveBeenCalled();
   expect(mocks.preferences).not.toHaveBeenCalled();
+});
+
+it.each([
+  { path: "日志 100%23#raw?.log", suffix: "#L7C2-L10C8" },
+  { path: "config/worker.conf", suffix: ":7:2-10:8" },
+  { path: "docs/guide.rst", suffix: ":7:2–10:8" },
+])("separates a file URL's $suffix from the exact text path $path", ({ path, suffix }) => {
+  enableSourceWorkbench();
+  link(pathToFileURL(root + "/" + path).href + suffix);
+  fireEvent.click(screen.getByRole("button", { name: "打开文件" }));
+  expect(useAppStore.getState().editorOpenRequests).toMatchObject([{
+    path, line: 7, column: 2, endLine: 10, endColumn: 8, preview: true,
+    workspaceOwner: { session_id: "native-file-owner", conversation_id: owner },
+  }]);
+  expect(useAppStore.getState().workspaceFileTabs).toEqual([]);
+  expect(mocks.preferences).not.toHaveBeenCalled();
+});
+
+it.each(["inline", "bare"])("opens a known %s text reference at the requested column", format => {
+  enableSourceWorkbench();
+  const label = "worker.log:7:2";
+  const content = format === "inline" ? "检查 `" + label + "`" : "检查 " + label;
+  render(<MarkdownRenderer content={content} workspaceRoot={root} conversationId={owner}
+    knownFilePaths={["logs/worker.log"]} openFileLinksInSidePanel />);
+  fireEvent.click(screen.getByRole("button", { name: label }));
+  expect(useAppStore.getState().editorOpenRequests).toMatchObject([{ path: "logs/worker.log", line: 7, column: 2 }]);
+  expect(mocks.preferences).not.toHaveBeenCalled();
+});
+
+it("keeps a non-text preview in its own viewer even with a location fragment", async () => {
+  enableSourceWorkbench();
+  link("report.pdf#L7C2-L10C8");
+  fireEvent.click(screen.getByRole("button", { name: "打开文件" }));
+  await waitFor(() => expect(useAppStore.getState().workspaceFileTabs).toMatchObject([{ path: "report.pdf" }]));
+  expect(useAppStore.getState().editorOpenRequests).toEqual([]);
 });
 
 it("keeps a modified HTML source link pinned in Code", () => {
