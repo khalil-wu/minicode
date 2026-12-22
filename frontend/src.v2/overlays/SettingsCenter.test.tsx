@@ -3785,6 +3785,62 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     }
   });
 
+  it.each([
+    { locale: "zh-CN", searchName: "搜索设置", query: "Alt+单击", label: "在默认浏览器中打开网页链接，键盘快捷键" },
+    { locale: "en-US", searchName: "Search settings", query: "Ctrl+Shift+Click", label: "Open web link in default browser, Keyboard shortcuts" },
+  ] as const)("opens the shortcut destination in $locale from an unselected browser modifier despite old filters", async ({ locale, searchName, query, label }) => {
+    desktopPreferences.value = { ...desktopPreferences.value, externalBrowserLinkShortcut: "primary", primaryNumberShortcutTarget: "tabs" };
+    useAppStore.setState({ settingsTab: "shortcuts" });
+    const view = render(<LanguageProvider locale={locale}><SettingsCenter /></LanguageProvider>);
+    try {
+      fireEvent.click(await screen.findByTestId("shortcuts-group-tab-thread"));
+      const filter = () => view.container.querySelector<HTMLInputElement>(".settings-shortcut-search input")!;
+      fireEvent.change(filter(), { target: { value: "no such binding" } });
+      const search = screen.getByRole("searchbox", { name: searchName });
+      fireEvent.change(search, { target: { value: query } });
+      const result = screen.getByRole("button", { name: label });
+      for (const click of [true, false]) {
+        if (click) fireEvent.click(result);
+        else {
+          fireEvent.keyDown(search, { key: "ArrowDown" });
+          fireEvent.keyDown(search, { key: "Enter" });
+        }
+        const row = view.container.querySelector<HTMLElement>("#keyboard-shortcut-external-browser-link");
+        expect(row).toBeTruthy();
+        expect(row?.getAttribute("data-settings-search-entry")).toBe(row?.id);
+        expect(row?.classList.contains("settings-search-highlight")).toBe(true);
+        expect(document.activeElement).toBe(row);
+        expect(filter().value).toBe("");
+        expect(screen.getByTestId("shortcuts-group-tab-all").getAttribute("aria-pressed")).toBe("true");
+        fireEvent.click(screen.getByTestId("shortcuts-group-tab-voice"));
+      }
+      expect(desktopPreferences.update).not.toHaveBeenCalled();
+      expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
+    } finally {
+      view.rerender(<LanguageProvider locale="zh-CN">{null}</LanguageProvider>);
+    }
+  });
+
+  it("uses native shortcut anchors for searches and repeated desktop routes without overwriting an edit", async () => {
+    useAppStore.setState({ settingsTab: "shortcuts" });
+    const { container } = render(<SettingsCenter />);
+    fireEvent.click(await screen.findByTestId("shortcuts-group-tab-thread"));
+    fireEvent.change(screen.getByRole("searchbox", { name: "搜索设置" }), { target: { value: "聚焦浏览器地址栏" } });
+    fireEvent.click(screen.getByRole("button", { name: "聚焦浏览器地址栏，键盘快捷键" }));
+    const row = () => container.querySelector<HTMLElement>("#keyboard-shortcut-focusBrowserAddressBar")!;
+    expect(row()?.dataset.shortcutId).toBe("browserAddress");
+    expect(document.activeElement).toBe(row());
+    for (let i = 0; i < 2; i++) {
+      fireEvent.click(screen.getByTestId("shortcuts-group-tab-navigation"));
+      expect(row()).toBeNull();
+      act(() => { window.dispatchEvent(new CustomEvent("settings:deep-link", { detail: { section: "shortcuts", hash: "#keyboard-shortcut-focusBrowserAddressBar" } })); });
+      expect(row()?.dataset.shortcutId).toBe("browserAddress");
+      expect(document.activeElement).toBe(row());
+    }
+    expect(desktopPreferences.update).not.toHaveBeenCalled();
+    expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
+  });
+
   it.each(([
     { key: "permissionNotifications", id: "notifications-permission-notifications", zh: "启用权限通知", en: "Enable permission notifications" },
     { key: "questionNotifications", id: "notifications-question-notifications", zh: "启用问题通知", en: "Enable question notifications" },

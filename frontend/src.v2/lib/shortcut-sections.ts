@@ -100,4 +100,5 @@ function positionFor(definition: typeof SHORTCUT_DEFINITIONS[number]): Position 
 
 export const SETTINGS_SHORTCUT_DEFINITIONS = SHORTCUT_DEFINITIONS.map(definition => ({
   ...definition, ...positionFor(definition),
+  settingId: "keyboard-shortcut-" + ("nativeId" in definition ? definition.nativeId : definition.id),
 }));

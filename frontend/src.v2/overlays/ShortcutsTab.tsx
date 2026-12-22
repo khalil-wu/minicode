@@ -8,6 +8,7 @@ import { SETTINGS_SHORTCUT_DEFINITIONS, SHORTCUT_SECTIONS, type ShortcutSection 
 import { DEFAULT_SHORTCUT_BINDINGS, allowsShortcutSequences, canShortcutsCoexist, findShortcutConflicts, formatShortcutForDisplay, hasNumberShortcutConflicts, isCodeShortcut, isDesktopOnlyShortcut, shortcutFromEvent, shortcutsEqual, toElectronAccelerator, translateShortcutDescription, translateShortcutLabel, type ShortcutActionId } from "../lib/keyboard-shortcuts";
 import { useAppStore } from "../stores";
 import { composerSubmitDisabled, composerSubmitUsesShiftEnter, shortcutKeymapActions, type ShortcutBindingUpdate } from "../lib/shortcut-keymap";
+import { EXTERNAL_BROWSER_SHORTCUT_SETTING as externalSetting } from "./settingsSearch";
 import { showConfirm } from "./DialogService";
 import { pushToast } from "./ToastContainer";
 import { SelectMenu } from "../components/SelectMenu";
@@ -84,15 +85,13 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
     saveError: "保存快捷键设置失败，请重试。",
   };
   const externalDescriptionId = useId();
-  const externalTitle = formatMessage({ id: "settings.keyboardShortcuts.externalBrowserLinkShortcut.title" });
-  const externalDescription = formatMessage({ id: "settings.keyboardShortcuts.externalBrowserLinkShortcut.description" });
+  const externalTitle = formatMessage({ id: externalSetting.titleId });
+  const externalDescription = formatMessage({ id: externalSetting.descriptionId });
   const platform = mac ? "macOS" : "other";
-  const externalLabels: Record<ExternalBrowserLinkShortcut, string> = {
-    unassigned: formatMessage({ id: "settings.keyboardShortcuts.externalBrowserLinkShortcut.unassigned" }),
-    primary: formatMessage({ id: "settings.keyboardShortcuts.externalBrowserLinkShortcut.primary" }, { platform }),
-    alt: formatMessage({ id: "settings.keyboardShortcuts.externalBrowserLinkShortcut.alt" }, { platform }),
-    primaryShift: formatMessage({ id: "settings.keyboardShortcuts.externalBrowserLinkShortcut.primaryShift" }, { platform }),
-  };
+  const externalChoices = externalSetting.choices().map(({ value, labelId }) => ({
+    value, label: formatMessage({ id: labelId }, { platform }),
+  }));
+  const selectedExternal = externalChoices.find(choice => choice.value === (preferences?.externalBrowserLinkShortcut ?? "primary"));
   const savePreference = async (
     kind: "number" | "external",
     patch: { primaryNumberShortcutTarget?: PrimaryNumberShortcutTarget; externalBrowserLinkShortcut?: ExternalBrowserLinkShortcut },
@@ -250,7 +249,7 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
         .some(label => label.toLowerCase().includes(normalizedQuery))));
   const showDictationModePreference = !byKeystrokes && (!normalizedQuery || `${copy.dictationMode} ${copy.dictationModeDescription}`.toLowerCase().includes(normalizedQuery));
   const showNumberPreference = showPreference(`${copy.number} ${copy.numberDescription} ${copy.tabs} ${copy.chats} ${copy.recentChats}`);
-  const showExternalPreference = showPreference(`${externalTitle} ${externalDescription} ${externalLabels[preferences?.externalBrowserLinkShortcut ?? "primary"]}`);
+  const showExternalPreference = showPreference(`${externalTitle} ${externalDescription} ${selectedExternal?.label ?? ""}`);
   const shortcuts = sectionShortcuts
     .filter(shortcut => !normalizedQuery || (byKeystrokes
       ? visibleBindings(shortcut.id).some(binding => matchesLabel(formatShortcutForDisplay(binding), query.trim()))
@@ -515,7 +514,7 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
   const resetAction = <button type="button" className="settings-action-button settings-shortcut-reset" disabled={sendPending}
     onClick={() => void reset()}>{tr("全部恢复默认")}</button>;
   const externalPreference = showExternalPreference && <div className="settings-row settings-shortcut-row settings-shortcut-external-row"
-    data-settings-search-entry="keyboard-shortcut-external-browser-link">
+    id={externalSetting.settingId} data-settings-search-entry={externalSetting.settingId} tabIndex={-1}>
     <div className="settings-row-copy">
       <div className="settings-row-title">{externalTitle}</div>
       <div id={externalDescriptionId} className="settings-row-description">{externalDescription}
@@ -529,7 +528,7 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
         disabled={!active || !preferences || savingPreferences || pendingKeys?.has("externalBrowserLinkShortcut")}
         value={preferences?.externalBrowserLinkShortcut ?? "primary"}
         onValueChange={value => void savePreference("external", { externalBrowserLinkShortcut: value as ExternalBrowserLinkShortcut })}>
-        {(["unassigned", "primary", "alt", "primaryShift"] as const).map(value => <option key={value} value={value}>{externalLabels[value]}</option>)}
+        {externalChoices.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
       </SelectMenu>
     </div>
   </div>;
@@ -604,7 +603,8 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
     const slots = recording?.action === shortcut.id && recording.mode === "append" ? [...actionBindings, ""] : actionBindings.length ? actionBindings : [""];
     const firstDifference = actionBindings.findIndex((binding, index) => binding !== DEFAULT_SHORTCUT_BINDINGS[shortcut.id][index]);
     const resetIndex = firstDifference === -1 ? 0 : firstDifference;
-    return <div key={shortcut.id} className="settings-shortcut-row" data-shortcut-id={shortcut.id}>
+    return <div key={shortcut.id} className="settings-shortcut-row" data-shortcut-id={shortcut.id}
+      id={shortcut.settingId} data-settings-search-entry={shortcut.settingId} tabIndex={-1}>
       <span className="settings-shortcut-copy"><span className="settings-shortcut-action">{shortcut.label}</span>{shortcut.description !== shortcut.label && <span className="settings-shortcut-description">{shortcut.description}</span>}
         {rowError?.action === shortcut.id && <span className="settings-shortcut-row-error" role="alert">{rowError.message}</span>}</span>
       <div className="settings-shortcut-bindings">{slots.map((binding, index) => {
