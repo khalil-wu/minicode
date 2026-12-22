@@ -1777,9 +1777,6 @@ def build_restored_context_builder(
     return builder
 
 
-_ALLOWED_REASONING_EFFORTS: frozenset[str] = frozenset(
-    {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "off"}
-)
 _ALLOWED_REASONING_SUMMARIES: frozenset[str] = frozenset({"auto", "concise", "detailed", "none"})
 _ALLOWED_SERVICE_TIERS: frozenset[str] = frozenset({"fast", "flex", "default", "ultrafast"})
 _ALLOWED_APPROVALS_REVIEWERS: frozenset[str] = frozenset({"user", "guardian_subagent", "auto_review"})
@@ -1955,10 +1952,8 @@ def normalize_collaboration_mode(
             else selected_effort
         )
     )
-    if effort is not None:
-        if not isinstance(effort, str) or effort.strip().lower() not in _ALLOWED_REASONING_EFFORTS:
-            raise ValueError(f"Invalid collaborationMode reasoning_effort: {effort!r}")
-        effort = effort.strip().lower()
+    if effort is not None and (not isinstance(effort, str) or not effort.strip()):
+        raise ValueError(f"Invalid collaborationMode reasoning_effort: {effort!r}")
     return {
         "mode": raw_mode,
         "settings": {
@@ -2195,9 +2190,11 @@ def validate_turn_settings_fields(params: Mapping[str, Any]) -> dict[str, Any]:
             raise ValueError("model must be a non-empty string")
         out["model"] = params["model"].strip()
     if "effort" in params and params["effort"] is not None:
-        if not isinstance(params["effort"], str) or params["effort"].strip().lower() not in _ALLOWED_REASONING_EFFORTS:
+        # protocol/src/openai_models.rs::ReasoningEffort::from_str keeps
+        # non-empty model-defined strings, including their original case.
+        if not isinstance(params["effort"], str) or not params["effort"].strip():
             raise ValueError(f"Invalid effort: {params['effort']!r}")
-        out["effort"] = params["effort"].strip().lower()
+        out["effort"] = params["effort"].strip()
     if "summary" in params and params["summary"] is not None:
         if not isinstance(params["summary"], str) or params["summary"].strip().lower() not in _ALLOWED_REASONING_SUMMARIES:
             raise ValueError(f"Invalid summary: {params['summary']!r}")
@@ -3798,6 +3795,29 @@ def _extend_recovered_history(
     return result
 
 
+def _bind_native_thread_reasoning(adapter: LLMAdapter, config: AppConfig) -> bool:
+    """Bind the owned Responses transport to this step's captured native ModelInfo."""
+    from backend.llm.model_request_policy import native_reasoning_policy
+
+    spec = getattr(adapter, "provider_adapter_spec", None)
+    if spec is None or spec.api != "openai-responses" or spec.provider_id == "gcp" or spec.aws is not None:
+        return False
+    definition = spec.model
+    if (definition is None or definition.id != config.llm.model
+            or definition.extra.get("slug") != definition.id or "supported_reasoning_levels" not in definition.extra):
+        return False
+    # StepSettings keeps the user's selection distinct from the model-owned
+    # defaults and request aliases. Rebind only the new adapter on an update.
+    policy = config.model_request_policy or adapter.model_request_policy()
+    reasoning = native_reasoning_policy(definition, config.llm.reasoning_effort)
+    adapter.apply_reasoning_policy(reasoning)
+    adapter.apply_model_request_policy(replace(policy, model=definition.id,
+        responses_reasoning_effort=reasoning.wire_level,
+        reasoning_summary=policy.reasoning_summary or definition.default_reasoning_summary,
+        supports_reasoning_summary_parameter=definition.extra.get("supports_reasoning_summary_parameter", True)))
+    return True
+
+
 @dataclass(slots=True)
 class ThreadModelResources:
     """Capture the same provider contract for regular turns and compaction.
@@ -3872,7 +3892,8 @@ class ThreadModelResources:
             llm_adapter = self.owned_adapter
 
         apply_policy_fn = getattr(llm_adapter, "apply_model_request_policy", None)
-        if callable(apply_policy_fn) and config.model_request_policy is not None:
+        native = self.owned_adapter is not None and _bind_native_thread_reasoning(llm_adapter, config)
+        if not native and callable(apply_policy_fn) and config.model_request_policy is not None:
             try:
                 apply_policy_fn(config.model_request_policy)
             except Exception:
@@ -4837,7 +4858,7 @@ async def run_thread_turn(
                 merged_dev = f"{base_dev}\n\n{personality_marker}".strip() if base_dev else personality_marker
                 config = replace(config, developer_instructions=merged_dev)
 
-        from backend.llm.model_request_policy import ModelRequestPolicy, resolve_model_request_policy
+        from backend.llm.model_request_policy import resolve_model_request_policy
 
         base_policy = config.model_request_policy
         if base_policy is None:
@@ -5775,9 +5796,11 @@ async def run_thread_turn(
                     captured_spec.model is None or captured_spec.model is not current_exec.model_info
                 ):
                     captured_spec = None
+                owned_candidate = False
                 if model_changed or pol_patch or captured_spec is not None:
                     candidate = service.llm_factory(current_cfg) if callable(service.llm_factory) else None
                     if candidate is None:
+                        owned_candidate = True
                         if captured_spec is not None:
                             captured_default_factory_started = True
                             candidate = await to_thread_cancel_safe(
@@ -5805,12 +5828,13 @@ async def run_thread_turn(
                     next_adapter = candidate
 
                 apply_pol = getattr(next_adapter, "apply_model_request_policy", None)
-                if next_adapter is not current_exec.llm and callable(apply_pol) and current_cfg.model_request_policy is not None:
+                native = owned_candidate and _bind_native_thread_reasoning(next_adapter, current_cfg)
+                if not native and next_adapter is not current_exec.llm and callable(apply_pol) and current_cfg.model_request_policy is not None:
                     try:
                         apply_pol(current_cfg.model_request_policy)
                     except Exception:
                         pass
-                if captured_spec is not None:
+                if not native and captured_spec is not None:
                     from backend.llm.model_selection import apply_model_thinking_level
 
                     definition = current_exec.model_info

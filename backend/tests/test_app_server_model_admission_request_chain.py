@@ -318,3 +318,81 @@ async def test_toml_provider_turn_update_uses_catalog_origin(tmp_path, monkeypat
             release.set()
             await rpc.close()
             await service.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model,defaults,initial,ultra", [
+    ("gpt-5.4", "", {"summary": "auto"}, "medium"),
+    ("paired-unknown-model", "", {"summary": "auto"}, "medium"),
+    ("gpt-5.5", "", {"effort": "medium"}, "xhigh"),
+    ("gpt-6.1-sol", "", {"effort": "low"}, "xhigh"),
+    ("gpt-5.4", 'model_reasoning_effort = "high"\nmodel_reasoning_summary = "detailed"\n',
+        {"effort": "high", "summary": "detailed"}, "medium"),
+])
+async def test_native_responses_reasoning_across_turns_resume_and_compaction(
+    tmp_path, monkeypatch, model, defaults, initial, ultra,
+):
+    """37103d7f core/client.rs::build_reasoning and openai_models/reasoning_effort.rs."""
+    _isolate_settings_env(monkeypatch, tmp_path)
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+    monkeypatch.setenv("CUSTOM_API_KEY", "")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    async def respond(request, reader, writer):
+        assert request.method == "POST" and request.path == "/v1/responses"
+        assert request.body["model"] == model
+        await send_sse(writer, classifier_events(request.index, encrypted=False), reader=reader)
+
+    context = {"context": "all_turns"} if model == "gpt-6.1-sol" else {}
+    low = {"effort": "low", "summary": "concise"}
+    before = [
+        ({}, initial),
+        ({"summary": "none"}, {k: v for k, v in initial.items() if k != "summary"}),
+        ({"effort": "none", "summary": "auto"}, {"effort": "none", "summary": "auto"}),
+        ({"effort": "persistent"}, {"effort": "disabled", "summary": "auto"}),
+        ({"effort": "Provider-Specific"}, {"effort": "Provider-Specific", "summary": "auto"}),
+        ({"effort": "ultra"}, {"effort": ultra, "summary": "auto"}),
+        (low, low),
+    ]
+    after = [({}, low), (None, low), ({"effort": "max", "summary": "none"}, {"effort": "max"})]
+    tid = None
+    async with http_endpoint(respond) as endpoint:
+        (home / "config.toml").write_text(
+            f'model = "{model}"\nmodel_provider = "paired_local"\n{defaults}'
+            '[model_providers.paired_local]\nname = "Paired local"\n'
+            f'base_url = "{endpoint.url}/v1"\nwire_api = "responses"\n'
+            'requires_openai_auth = false\nsupports_websockets = false\n'
+            '[features]\nhooks = false\nmemories = false\n'
+        )
+        for cold, cases in ((False, before), (True, after)):
+            service = AppServerService(repository=ConversationRepository(tmp_path / "repository"), default_workspace=workspace)
+            rpc = _RpcHarness(service)
+            try:
+                await rpc.init()
+                started = await rpc.rpc(2, "thread/resume" if cold else "thread/start",
+                    {"threadId": tid} if cold else {"cwd": str(workspace), "modelProvider": "paired_local"})
+                assert started["reasoningEffort"] == ("low" if cold else "high" if defaults else None)
+                tid = started["thread"]["id"]
+                for index, (settings, expected) in enumerate(cases, 3):
+                    mark = len(rpc.transport.all_messages)
+                    request_count = len(endpoint.requests)
+                    if settings is None:
+                        await rpc.rpc(index, "thread/compact/start", {"threadId": tid})
+                    else:
+                        await rpc.rpc(index, "turn/start", {"threadId": tid,
+                            "input": [{"type": "text", "text": f"Question {index}"}], **settings})
+                    terminal = await rpc.wait_for_notification("turn/completed", after_index=mark, timeout=20)
+                    assert terminal["params"]["turn"]["status"] == "completed", terminal
+                    assert len(endpoint.requests) == request_count + 1
+                    assert endpoint.requests[-1].body["reasoning"] == {**context, **expected}
+                    if settings and "effort" in settings:
+                        event = await rpc.wait_for_notification("thread/settings/updated", after_index=mark)
+                        assert event["params"]["threadSettings"]["effort"] == settings["effort"]
+            finally:
+                await rpc.close()
+                await service.shutdown()
+    assert all(request.closed for request in endpoint.requests)

@@ -6780,6 +6780,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
             model_selection.setdefault("model", cfg.llm.model)
         if model_selection.get("model") and cfg.llm.provider:
             model_selection.setdefault("provider", cfg.llm.provider)
+        # StepSettings stores configured choices separately from the model's
+        # own defaults. A later turn with the same choice emits no change.
+        effective = cfg.config_layer_stack.effective_config() if cfg.config_layer_stack is not None else {}
+        configured_effort = effective.get("model_reasoning_effort")
+        if isinstance(configured_effort, str) and configured_effort:
+            model_selection.setdefault("reasoning_effort", configured_effort)
         initial_policy: dict[str, Any] = {
             "approval_policy": approval_policy,
             "sandbox_mode": sandbox_mode,
@@ -6790,6 +6796,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
         initial_snapshot: dict[str, Any] = {
             "app_server_policy": initial_policy,
         }
+        configured_summary = effective.get("model_reasoning_summary")
+        if isinstance(configured_summary, str) and configured_summary:
+            initial_snapshot["app_server_settings"] = {"summary": configured_summary}
         if dynamic_tools:
             initial_snapshot["app_server_dynamic_tools"] = dynamic_tools
         raw_disabled_plugins = params.get("disabledPluginIds")
@@ -9607,6 +9616,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 if selected_effort:
                     llm_updates["reasoning_effort"] = selected_effort
                 config = replace(config, llm=replace(config.llm, **llm_updates))
+            stored = (record.context_snapshot or {}).get("app_server_settings") or {}
+            if stored.get("summary") is not None:
+                from backend.llm.model_request_policy import resolve_model_request_policy
+
+                policy = config.model_request_policy or resolve_model_request_policy(
+                    config, model=config.llm.model, root_service_tier=stored.get("service_tier"))
+                config = replace(config, model_request_policy=replace(policy, reasoning_summary=stored["summary"]))
             model_resources = ThreadModelResources()
             compact_artifact_store = None
             compact_run = None

@@ -3179,13 +3179,18 @@ class OpenAIAdapter(LLMAdapter):
         policy = self.model_request_policy()
         if policy.model != model:
             return
+        native_effort = policy.responses_reasoning_effort if responses and not disable_reasoning else None
+        if native_effort is not None:
+            # core/client.rs::build_reasoning always serializes an object,
+            # even when both optional fields are absent.
+            payload["reasoning"] = {"effort": native_effort} if native_effort else {}
         if responses and policy.reasoning_summary is not None:
             reasoning = payload.setdefault("reasoning", {})
             if self._settings.provider != "gcp" and policy.supports_reasoning_summary_parameter and policy.reasoning_summary != "none" and not disable_reasoning:
                 reasoning["summary"] = policy.reasoning_summary
             else:
                 reasoning.pop("summary", None)
-            if not reasoning:
+            if not reasoning and native_effort is None:
                 payload.pop("reasoning")
         if policy.verbosity is not None:
             if responses:
