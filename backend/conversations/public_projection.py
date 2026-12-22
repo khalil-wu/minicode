@@ -1172,6 +1172,7 @@ def project_public_transcript_message(value: Any, *, defer_turn_diff: bool = Fal
         ("steer_target_message_id", 1_024),
         ("async_request_id", 1_024),
         ("turn_id", 1_024),
+        ("root_turn_id", 1_024),
         ("api", 256),
         ("wire_api", 256),
         ("provider", 256),

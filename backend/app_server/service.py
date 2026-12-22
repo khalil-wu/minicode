@@ -38,9 +38,12 @@ except ImportError:  # pragma: no cover - Windows fallback
     fcntl = None  # type: ignore[assignment]
     pty = None  # type: ignore[assignment]
     termios = None  # type: ignore[assignment]
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 from urllib.parse import quote, urlsplit, urlunsplit
 import uuid
+
+if TYPE_CHECKING:
+    from backend.agent.review_task import ReviewRequest
 
 logger = logging.getLogger(__name__)
 
@@ -1279,6 +1282,9 @@ def _extract_transcript_turns(
         explicit_tid = str(msg.get("turn_id") or "").strip()
         msg_id = str(msg.get("id") or f"item-{index}")
         turn = _get_or_create_turn(explicit_tid, start_new=(role == "user"))
+        root_turn_id = str(msg.get("root_turn_id") or "").strip()
+        if root_turn_id:
+            turn["rootTurnId"] = root_turn_id
         turn_messages[current_turn_idx].append(msg)
 
         msg_started_ms = _normalize_timestamp_ms(
@@ -1324,13 +1330,15 @@ def _extract_transcript_turns(
             ):
                 turn["status"] = "interrupted"
                 turn["error"] = None
+            user_item = {"id": msg_id, "type": "userMessage", "content": content_parts}
+            # The forwarded delegate turn starts under the review root, whose
+            # completion closes it without a separate child TurnComplete.
+            if root_turn_id and root_turn_id != explicit_tid and msg.get("excludeFromContext") is True:
+                turn["status"] = "inProgress" if root_turn_id in active_set else "interrupted"
+                user_item["clientId"] = None
             _append_item(
                 turn,
-                {
-                    "id": msg_id,
-                    "type": "userMessage",
-                    "content": content_parts,
-                },
+                user_item,
                 started_at_ms=msg_started_ms,
                 completed_at_ms=msg_completed_ms or msg_started_ms,
             )
@@ -2007,9 +2015,10 @@ def _synthesize_clean_snapshot_from_transcript(
     cwd: Path,
 ) -> dict[str, Any]:
     from backend.agent.context import ContextBuilder
+    from backend.agent.review_task import parent_history_transcript
 
     synthesized: list[dict[str, Any]] = []
-    for msg in kept_transcript:
+    for msg in parent_history_transcript(kept_transcript):
         if not isinstance(msg, dict):
             continue
         role = str(msg.get("role") or "").strip().lower()
@@ -9744,9 +9753,23 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if guards.active_claim(tid) is not None or guards.has_transition(tid):
             raise JsonRpcError(INVALID_PARAMS, f"Thread already has an active turn: {tid}")
 
+        return await self._start_registered_thread_turn(params, session, record=record)
+
+    async def _start_registered_thread_turn(
+        self, params: dict[str, Any], session: JsonRpcSession, *, record: Any,
+        review_request: ReviewRequest | None = None,
+    ) -> dict[str, Any]:
+        """Share turn admission, execution ownership and cleanup with ReviewTask."""
+        tid = str(record.id)
+        store_id = self._store_id()
+        turn_cwd = Path(params.get("cwd") or record.execution_cwd or record.workspace_root or self.default_workspace)
         turn_id = f"turn_{uuid.uuid4().hex[:12]}"
         cancel_event = asyncio.Event()
-        active = ActiveTurn(thread_id=tid, turn_id=turn_id, cancel_event=cancel_event, cwd=turn_cwd)
+        active = ActiveTurn(
+            thread_id=tid, turn_id=turn_id, cancel_event=cancel_event, cwd=turn_cwd,
+            task_kind="review" if review_request is not None else "regular",
+            accepting_steer=review_request is None, awaiting_runner=True,
+        )
         active.turn_input_queue.begin_turn(turn_id)
         conflict = _THREAD_COORDINATOR.try_register_turn(store_id, tid, active)
         if conflict is not None:
@@ -9760,8 +9783,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
             )
         key = (tid, turn_id)
         self._active_turns[key] = active
+        if review_request is not None:
+            self._subscribe_thread(tid, session)
 
         async def _runner() -> None:
+            active.awaiting_runner = False
             try:
                 await run_thread_turn(
                     session=session,
@@ -9770,13 +9796,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     turn_id=turn_id,
                     params=params,
                     active_turn=active,
+                    **({"review_request": review_request} if review_request is not None else {}),
                 )
             finally:
                 active.completed_event.set()
                 self._active_turns.pop(key, None)
                 _THREAD_COORDINATOR.unregister_turn(store_id, tid, turn_id)
                 if (
-                    active.termination_reason not in {"deleted", "archived", "cancelled", "suspended"}
+                    active.termination_reason not in {"deleted", "archived", "cancelled", "suspended", "replaced"}
                     and not active.cancel_event.is_set()
                     and _THREAD_COORDINATOR.closing_operation(store_id, tid) is None
                 ):
@@ -9892,9 +9919,16 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 by_id.setdefault(active.turn_id, active)
         if not is_startup_interrupt and not by_id:
             raise JsonRpcError(INVALID_REQUEST, f"Active turn not found: {tid}/{turn_id}")
-        awaited_turns: list[ActiveTurn] = []
-        for active in by_id.values():
-            active.interrupt_requested = True
+        await self._interrupt_active_turns(list(by_id.values()), reason="user_interrupted")
+        return {}
+
+    @staticmethod
+    async def _interrupt_active_turns(active_turns: list[ActiveTurn], *, reason: str) -> None:
+        for active in active_turns:
+            if reason == "replaced":
+                active.termination_reason = reason
+            else:
+                active.interrupt_requested = True
             active.accepting_steer = False
             drained = active.turn_input_queue.seal_and_drain_commands()
             if drained:
@@ -9904,26 +9938,26 @@ class AppServerService(AppServerExtendedHandlersMixin):
                         active.drained_pending_inputs.append(item)
                         seen_drained.add(id(item))
             if active.run_context is not None:
-                active.run_context.cancel_reason = "user_interrupted"
+                active.run_context.cancel_reason = reason
             active.cancel_event.set()
             if (
                 active.task is not None
                 and not active.task.done()
                 and not active.interrupt_dispatched
                 and not active.finalizing
+                # Cancelling before the coroutine starts skips its cleanup.
+                and not active.awaiting_runner
             ):
                 active.interrupt_dispatched = True
                 active.task.cancel()
-            awaited_turns.append(active)
         # Codex turn_processor.rs:1475-1527 parity: await TurnAborted (turn/completed)
         # completion before acknowledging turn/interrupt.
-        for active in awaited_turns:
+        for active in active_turns:
             if not active.completed_event.is_set() and active.task is not None and not active.task.done():
                 try:
                     await asyncio.wait_for(active.completed_event.wait(), timeout=10.0)
                 except asyncio.TimeoutError:
                     pass
-        return {}
 
     def _thread_persistence_lock(self, thread_id: str) -> asyncio.Lock:
         lock = self._thread_persistence_locks.get(thread_id)
@@ -14443,114 +14477,60 @@ class AppServerService(AppServerExtendedHandlersMixin):
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
 
-    async def handle_review_start(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        from backend.services.code_review_service import prepare_code_review_on_executor
+    async def handle_review_start(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        # Source turn_processor.rs::review_start -> Op::Review -> ReviewTask.
+        # Desktop Git/Markdown preparation remains with its separate WS consumer.
+        from backend.agent.review_task import review_request_from_target, resolve_review_request
 
-        thread_id = str(params.get("threadId") or params.get("thread_id") or "").strip()
-        target = params.get("target")
-        raw_mode = str(params.get("mode") or "").strip()
-        base_branch = str(params.get("baseBranch") or params.get("base_branch") or "")
-        merge_base_sha = str(params.get("mergeBaseSha") or params.get("merge_base_sha") or "")
-        request_message = str(params.get("requestMessage") or params.get("request_message") or "")
-        commit_sha = str(params.get("commitSha") or params.get("commit_sha") or params.get("sha") or "")
-        commit_title = str(params.get("commitTitle") or params.get("commit_title") or params.get("title") or "")
-        custom_instructions = str(params.get("instructions") or "")
-
-        if isinstance(target, Mapping):
-            target_type = str(target.get("type") or "").strip()
-            if target_type in {"uncommittedChanges", "uncommitted"}:
-                mode = "uncommitted"
-            elif target_type in {"baseBranch", "base-branch", "base_branch"}:
-                mode = "base-branch"
-                base_branch = str(target.get("branch") or target.get("baseBranch") or base_branch)
-                merge_base_sha = str(target.get("mergeBaseSha") or merge_base_sha)
-            elif target_type == "commit":
-                mode = "commit"
-                commit_sha = str(target.get("sha") or target.get("commitSha") or commit_sha)
-                commit_title = str(target.get("title") or target.get("commitTitle") or commit_title)
-            elif target_type == "custom":
-                mode = "custom"
-                custom_instructions = str(target.get("instructions") or custom_instructions)
-            else:
-                raise JsonRpcError(
-                    INVALID_PARAMS,
-                    f"Unsupported review target type: {target_type!r}",
-                )
-        else:
-            mode = "base-branch" if raw_mode in {"base_branch", "baseBranch"} else (
-                "uncommitted" if raw_mode == "uncommittedChanges" else raw_mode
-            )
-            if not mode:
-                raise JsonRpcError(INVALID_PARAMS, "mode or target is required")
-
-        raw_cwd = params.get("cwd")
-        if not raw_cwd and thread_id:
-            summary = self._safe_get_summary(thread_id)
-            if summary is not None:
-                raw_cwd = summary.execution_cwd or summary.worktree_path or summary.workspace_root or "."
-        cwd = _resolve_fs_path(raw_cwd or ".", self.default_workspace)
+        self._ensure_not_draining()
+        raw_thread_id = params.get("threadId")
+        if not isinstance(raw_thread_id, str) or not raw_thread_id.strip():
+            raise JsonRpcError(INVALID_PARAMS, "threadId is required")
+        tid = raw_thread_id.strip()
+        if params.get("delivery") not in (None, "inline"):
+            raise JsonRpcError(INVALID_PARAMS, "review delivery must be inline")
+        closing = _THREAD_COORDINATOR.closing_operation(self._store_id(), tid)
+        if closing is not None:
+            raise JsonRpcError(INVALID_PARAMS, f"Thread is closing ({closing}): {tid}")
+        record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        if record is None or getattr(record, "archived", False):
+            raise JsonRpcError(INVALID_REQUEST, f"Thread not found: {tid}")
         try:
-            prepared = await prepare_code_review_on_executor(
-                str(cwd),
-                None,
-                mode,
-                base_branch=base_branch,
-                merge_base_sha=merge_base_sha,
-                request_message=request_message,
-                commit_sha=commit_sha,
-                commit_title=commit_title,
-                custom_instructions=custom_instructions,
-            )
-        except (ValueError, OSError, subprocess.SubprocessError) as exc:
-            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
-        if thread_id:
-            from backend.app_server.turn_bridge import build_v2_entered_review_mode_item
+            request = review_request_from_target(params.get("target"))
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+        cwd = Path(record.execution_cwd or record.workspace_root or self.default_workspace)
+        try:
+            request = await resolve_review_request(request, cwd)
+        except (ValueError, OSError, subprocess.SubprocessError, RuntimeError) as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
 
-            review_label = str(
-                prepared.get("review_label")
-                or prepared.get("user_facing_hint")
-                or prepared.get("summary")
-                or request_message
-                or mode
-            ).strip()
-            enter_id = f"review_enter_{uuid.uuid4().hex[:10]}"
-            enter_item = build_v2_entered_review_mode_item(enter_id, review_label)
-            review_turn_id = str(params.get("turnId") or f"turn-review-{uuid.uuid4().hex[:8]}").strip()
-            try:
-                if await to_thread_cancel_safe(self.repository.get_conversation_summary, thread_id) is not None:
-                    await to_thread_cancel_safe(
-                        self.repository.append_transcript_message,
-                        thread_id,
-                        {
-                            "id": enter_id,
-                            "role": "system",
-                            "content": review_label,
-                            "turn_id": review_turn_id,
-                            "timestamp": int(time.time() * 1000),
-                            "blocks": [{"type": "thread_item", "item": copy.deepcopy(enter_item)}],
-                        },
-                    )
-            except Exception:
-                pass
-            await self._notify_thread_subscribers(
-                thread_id,
-                "item/started",
-                {"threadId": thread_id, "turnId": review_turn_id, "item": enter_item},
-                trigger_session=_session,
-            )
-            await self._notify_thread_subscribers(
-                thread_id,
-                "item/completed",
-                {"threadId": thread_id, "turnId": review_turn_id, "item": enter_item},
-                trigger_session=_session,
-            )
-            prepared = {
-                **prepared,
-                "reviewThreadId": thread_id,
-                "reviewTurnId": review_turn_id,
-                "enteredReviewModeItem": enter_item,
-            }
-        return prepared
+        # session/review.rs aborts previous tasks before registering TaskKind::Review.
+        # Await their canonical finalizers so they cannot persist into the new turn.
+        self._cancel_post_turn_dispatch(tid)
+        await self._interrupt_active_turns(self._all_active_turns_for(tid), reason="replaced")
+        guards = conversation_query_guards()
+        if guards.active_claim(tid) is not None or guards.has_transition(tid):
+            raise JsonRpcError(INVALID_PARAMS, f"Thread already has an active turn: {tid}")
+        record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        if record is None or getattr(record, "archived", False):
+            raise JsonRpcError(INVALID_REQUEST, f"Thread not found: {tid}")
+        result = await self._start_registered_thread_turn(
+            {"threadId": tid, "input": [{"type": "text", "text": request.prompt}]},
+            session, record=record, review_request=request,
+        )
+        turn_id = result["turn"]["id"]
+        return {
+            "turn": {
+                "id": turn_id, "rootTurnId": None,
+                "items": [{"id": turn_id, "type": "userMessage", "clientId": None,
+                           "content": [{"type": "text", "text": request.hint, "text_elements": []}],
+                           "startedAtMs": None, "completedAtMs": None}],
+                "itemsView": "notLoaded", "status": "inProgress", "error": None,
+                "startedAt": None, "completedAt": None, "durationMs": None,
+            },
+            "reviewThreadId": tid,
+        }
 
     async def handle_thread_queue_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         from .extended_handlers import _paginate_slice, _parse_offset_cursor, _parse_page_limit as _parse_ext_limit

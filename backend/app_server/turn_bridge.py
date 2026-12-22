@@ -10,8 +10,11 @@ import logging
 from pathlib import Path
 import re
 import time
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 import uuid
+
+if TYPE_CHECKING:
+    from backend.agent.review_task import ReviewRequest
 
 from backend.agent.message import MESSAGE_PHASES
 from backend.agent.turn_input import TurnInput, TurnInputQueue
@@ -107,6 +110,7 @@ class ActiveTurn:
     output_schema: dict[str, Any] | None = None
     turn_settings_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     task_kind: str = "regular"
+    awaiting_runner: bool = False
     run_id: str = ""
     suspended: bool = False
     suppress_terminal_events: bool = False
@@ -1596,7 +1600,7 @@ def build_restored_context_builder(
     *,
     llm: Any,
     workspace_root: Path,
-    config: Any,
+    config: Any | None,
     skill_manager: Any | None = None,
     memory_manager: Any | None = None,
 ) -> Any:
@@ -1621,17 +1625,17 @@ def build_restored_context_builder(
     base_instructions = (
         stored_policy["base_instructions"]
         if isinstance(stored_policy.get("base_instructions"), str)
-        else config.base_instructions
+        else getattr(config, "base_instructions", None)
     )
     developer_instructions = (
         stored_policy["developer_instructions"]
         if isinstance(stored_policy.get("developer_instructions"), str)
-        else config.developer_instructions
+        else getattr(config, "developer_instructions", None)
     )
 
     builder = ContextBuilder(
-        token_budget=config.token_budget,
-        agent_settings=config.agent,
+        token_budget=getattr(config, "token_budget", None),
+        agent_settings=getattr(config, "agent", None),
         llm=llm,
         memory_manager=memory_manager,
         conversation_id=str(getattr(record, "id", "") or ""),
@@ -1650,8 +1654,10 @@ def build_restored_context_builder(
         builder.load_snapshot(snapshot)
         return builder
 
+    from backend.agent.review_task import parent_history_transcript
+
     synthesized: list[dict[str, Any]] = []
-    for msg in getattr(record, "transcript", None) or ():
+    for msg in parent_history_transcript(getattr(record, "transcript", None)):
         if not isinstance(msg, dict):
             continue
         role = str(msg.get("role") or "").strip().lower()
@@ -3717,6 +3723,7 @@ async def run_thread_turn(
     turn_id: str,
     params: dict[str, Any],
     active_turn: ActiveTurn,
+    review_request: ReviewRequest | None = None,
 ) -> None:
     """Execute one MiniCode SDK turn and emit Codex v2 notifications on `session`."""
     from backend.agent.execution_journal import execution_journal_owner
@@ -3731,7 +3738,15 @@ async def run_thread_turn(
     from backend.permissions.checker import PermissionChecker
     from backend.sdk import create_session
     from backend.services.tool_registry_factory import build_tool_registry
+    from backend.agent.review_task import (
+        REVIEW_FALLBACK_MESSAGE, ReviewEventBuffer, build_review_context, parse_review_output,
+        review_config, review_exit_messages,
+    )
 
+    is_review_task = review_request is not None
+    review_events = ReviewEventBuffer() if is_review_task else None
+    parent_context_builder: Any | None = None
+    parent_config: Any | None = None
     repo = service.repository
     sdk_session: Any | None = None
     sdk_query_iterator: Any | None = None
@@ -3893,7 +3908,10 @@ async def run_thread_turn(
             else payload
         )
         try:
-            await session.notify(method, outgoing)
+            if is_review_task and method in {"turn/started", "turn/completed", "item/started", "item/completed", "error"}:
+                await service._notify_thread_subscribers(thread_id, method, outgoing, trigger_session=session)
+            else:
+                await session.notify(method, outgoing)
         except Exception:
             pass
 
@@ -3961,7 +3979,7 @@ async def run_thread_turn(
             "startedAtMs": started_ms,
             "item": enriched,
         }
-        if safe:
+        if safe or is_review_task:
             await _safe_notify("item/started", payload)
         else:
             outgoing = (
@@ -3997,7 +4015,7 @@ async def run_thread_turn(
             "completedAtMs": now_ms,
             "item": enriched,
         }
-        if safe:
+        if safe or is_review_task:
             await _safe_notify("item/completed", payload)
         else:
             outgoing = (
@@ -4026,6 +4044,74 @@ async def run_thread_turn(
             },
             safe=safe,
         )
+
+    def _record_turn_extra_item(v2_item: dict[str, Any]) -> None:
+        eid = str(v2_item.get("id") or "")
+        if eid:
+            for idx, existing in enumerate(turn_extra_items):
+                if str(existing.get("id") or "") == eid:
+                    turn_extra_items[idx] = copy.deepcopy(v2_item)
+                    return
+        turn_extra_items.append(copy.deepcopy(v2_item))
+
+    async def _emit_structured_extra_item(
+        v2_item: dict[str, Any],
+        *,
+        phase_event: str = "item.completed",
+        safe: bool = False,
+    ) -> None:
+        eid = str(v2_item.get("id") or "")
+        if phase_event in {"agent_message.started", "item.started"}:
+            if eid in started_extra_items:
+                return
+            started_extra_items.add(eid)
+            await _emit_item_started(v2_item, safe=safe)
+            return
+        if eid in completed_extra_items:
+            return
+        if eid not in started_extra_items:
+            started_extra_items.add(eid)
+            await _emit_item_started(v2_item, safe=safe)
+        completed_extra_items.add(eid)
+        _record_turn_extra_item(v2_item)
+        await _emit_item_completed(v2_item, safe=safe)
+
+    async def _record_review_exit() -> None:
+        nonlocal parent_context_builder
+        output = (
+            parse_review_output(review_events.last_text)
+            if status == "completed" and review_events is not None and review_events.last_text is not None
+            else None
+        )
+        user_text, assistant_text = review_exit_messages(output)
+        if parent_context_builder is None:
+            # A review can be interrupted before its delegate is constructed.
+            # Restore the parent without constructing a provider or child runner.
+            latest = await to_thread_cancel_safe(repo.get_conversation, thread_id)
+            if latest is not None:
+                # Loading configuration may itself have failed. Restoring the
+                # stored parent only needs the builder's history defaults.
+                parent_context_builder = build_restored_context_builder(
+                    latest, llm=None, workspace_root=active_turn.cwd or service.default_workspace,
+                    config=parent_config,
+                )
+        if parent_context_builder is not None:
+            parent_context_builder.append_user(user_text)
+            parent_context_builder.append_assistant(assistant_text)
+        # The synthetic user XML belongs only to provider history. Persist
+        # the rendered response through the same block writer as regular turns.
+        final_chunks[:] = [assistant_text]
+        reasoning_chunks.clear()
+        await _emit_structured_extra_item(
+            build_v2_exited_review_mode_item(
+                f"review_exit_{turn_id}", assistant_text if output is not None else REVIEW_FALLBACK_MESSAGE,
+            ),
+            phase_event="item.completed", safe=True,
+        )
+        result_item = {"id": assistant_msg_id, "type": "agentMessage", "text": assistant_text}
+        complete_agent_message_block(agent_message_blocks, result_item)
+        await _emit_item_started(result_item, safe=True)
+        await _emit_item_completed(result_item, safe=True)
 
     async def _persist_turn_progress(
         terminal_status: str,
@@ -4135,6 +4221,8 @@ async def run_thread_turn(
                 "timestamp": int(time.time() * 1000),
                 "terminal_status": persisted_terminal_status,
             }
+            if is_review_task:
+                assistant_msg["root_turn_id"] = turn_id
             if persisted_terminal_status == "failed" and isinstance(error_obj, dict) and error_obj:
                 assistant_msg["turn_error"] = copy.deepcopy(error_obj)
                 err_message = str(error_obj.get("message") or "").strip()
@@ -4155,7 +4243,8 @@ async def run_thread_turn(
             except Exception:
                 pass
 
-        live_cb = (
+        # The review delegate's private history never replaces its parent.
+        live_cb = parent_context_builder if is_review_task else (
             getattr(sdk_session, "context_builder", None)
             if sdk_session is not None
             else context_builder
@@ -4290,12 +4379,21 @@ async def run_thread_turn(
                 "error": error_payload,
             })
             return
-        if active_turn.cancel_event.is_set():
+        if active_turn.cancel_event.is_set() and not is_review_task:
             status = "interrupted"
             return
 
         cwd = Path(params.get("cwd") or record.execution_cwd or record.workspace_root or service.default_workspace)
         active_turn.cwd = cwd
+        if is_review_task:
+            entered_review_label = review_request.hint
+            await _emit_structured_extra_item(
+                build_v2_entered_review_mode_item(f"review_task_enter_{turn_id}", entered_review_label),
+                phase_event="item.completed", safe=True,
+            )
+        if active_turn.cancel_event.is_set():
+            status = "interrupted"
+            return
         recovery_pending_input = (
             recovery_state.get("pending_initial_input")
             if is_recovery_turn and isinstance(recovery_state, Mapping)
@@ -4472,6 +4570,11 @@ async def run_thread_turn(
         elif config.model_request_policy is None:
             config = replace(config, model_request_policy=base_policy)
 
+        parent_config = config
+        if is_review_task:
+            config = review_config(config, cwd=cwd)
+            active_feature_flags = config.feature_flags
+
         turn_model_runtime = getattr(service, "model_runtime", None)
         llm_adapter = service.llm_factory(config) if callable(service.llm_factory) else None
         if llm_adapter is None:
@@ -4568,7 +4671,7 @@ async def run_thread_turn(
         permission_checker = PermissionChecker(config.permissions, cwd)
         permission_context = build_thread_permission_context(
             record,
-            params,
+            {**params, "approvalPolicy": "never"} if is_review_task else params,
             permission_checker=permission_checker,
             cwd=cwd,
             thread_id=thread_id,
@@ -4825,6 +4928,9 @@ async def run_thread_turn(
                 record.context_snapshot = {}
             record.context_snapshot["app_server_settings"] = updated_settings
             await to_thread_cancel_safe(repo.save_conversation, record)
+        if is_review_task:
+            # ReviewTask disables collaboration in its child configuration.
+            collab_mode, collab_dev_inst = "default", None
         is_plan_collaboration_mode = collab_mode == "plan"
 
         from backend.agent.environment_runtime import default_thread_environment_requests
@@ -4836,7 +4942,8 @@ async def run_thread_turn(
         store_id = await to_thread_cancel_safe(repo.store_instance_id)
         thread_runtime = service.thread_runtime(store_id, thread_id)
         journal = runtime.execution_journal(
-            execution_journal_owner("conversation", store_id, thread_id)
+            execution_journal_owner("review", store_id, thread_id, turn_id)
+            if is_review_task else execution_journal_owner("conversation", store_id, thread_id)
         )
         env_manager = (
             service.environment_manager()
@@ -5007,18 +5114,26 @@ async def run_thread_turn(
                             str(getattr(dyn_tool, "dynamic_tool_name", dyn_tool.name)),
                         )
 
-        _apply_live_dynamic_tools([dict(spec) for spec in initial_dynamic_tools_specs])
-        active_turn.apply_dynamic_tools = _apply_live_dynamic_tools
+        # codex_delegate.rs passes no parent dynamic tools into the review child.
+        _apply_live_dynamic_tools([] if is_review_task else [dict(spec) for spec in initial_dynamic_tools_specs])
+        active_turn.apply_dynamic_tools = None if is_review_task else _apply_live_dynamic_tools
 
         # Hydrate prior context strictly before appending the new user turn to transcript.
         context_builder = build_restored_context_builder(
             record,
             llm=llm_adapter,
             workspace_root=cwd,
-            config=config,
+            config=parent_config if is_review_task else config,
             skill_manager=turn_skill_manager,
             memory_manager=run_memory_manager,
         )
+        if is_review_task:
+            parent_context_builder = context_builder
+            context_builder = build_review_context(
+                parent_context_builder, config=config, llm=llm_adapter,
+                workspace_root=cwd, skill_manager=turn_skill_manager,
+                memory_manager=run_memory_manager,
+            )
         for ctx_entry in additional_context_items:
             context_builder.append_additional_context_entry(ctx_entry)
         if tool_output_spec is not None:
@@ -5040,6 +5155,10 @@ async def run_thread_turn(
             else None
         )
 
+        # Source session/review.rs and tasks/review.rs forward the delegate's
+        # TurnStarted and UserMessage. Its parent alone receives TurnComplete.
+        input_turn_id = f"turn_{uuid.uuid4().hex[:12]}" if is_review_task else turn_id
+        review_user_item = None
         if not is_goal_continuation and tool_output_spec is None and not active_turn.initial_input_state.get("transcript_recorded"):
             has_existing_user_for_turn = is_recovery_turn and any(
                 isinstance(msg, Mapping)
@@ -5053,9 +5172,17 @@ async def run_thread_turn(
                     "role": "user",
                     "content": copy.deepcopy(retained_text_input) if retained_text_input is not None else prompt,
                     "attachments": attachments,
-                    "turn_id": turn_id,
+                    "turn_id": input_turn_id,
                     "turn_status": "in_progress",
                 }
+                if is_review_task:
+                    content = [{"type": "text", "text": prompt, "text_elements": []}]
+                    user_transcript_entry.update(
+                        content=content, display_content=prompt, root_turn_id=turn_id, excludeFromContext=True,
+                    )
+                    review_user_item = {
+                        "type": "userMessage", "id": user_transcript_entry["id"], "clientId": None, "content": content,
+                    }
                 if retained_text_input is not None:
                     user_transcript_entry["display_content"] = prompt
                 if raw_client_msg_id:
@@ -5085,10 +5212,10 @@ async def run_thread_turn(
         await _safe_notify("turn/started", {
             "threadId": thread_id,
             "turn": {
-                "id": turn_id,
+                "id": input_turn_id,
                 "rootTurnId": turn_id,
                 "items": [],
-                "itemsView": "full",
+                "itemsView": "notLoaded" if is_review_task else "full",
                 "status": "inProgress",
                 "error": None,
                 "startedAt": turn_started_at_sec,
@@ -5096,6 +5223,10 @@ async def run_thread_turn(
                 "durationMs": None,
             },
         })
+
+        if review_user_item is not None:
+            await _emit_item_started(review_user_item)
+            await _emit_item_completed(review_user_item)
 
         pending_approvals: dict[str, asyncio.Future[dict[str, Any]]] = {}
         approval_specs: dict[str, tuple[str, dict[str, Any]]] = {}
@@ -5220,7 +5351,7 @@ async def run_thread_turn(
         active_turn.run_id = effective_run_id
 
         sdk_session = create_session(
-            session_id=thread_id,
+            session_id=f"{thread_id}-review-{turn_id}" if is_review_task else thread_id,
             llm=llm_adapter,
             tool_registry=tool_registry,
             artifact_store=artifact_store,
@@ -5235,6 +5366,7 @@ async def run_thread_turn(
             environment_manager=env_manager,
             metadata={
                 "conversation_id": thread_id,
+                **({"session_source": "review", "query_source": "review"} if is_review_task else {}),
                 "conversation_store_id": store_id,
                 "conversation_type": str(getattr(record, "conversation_type", "main") or "main"),
                 "ephemeral": bool(getattr(record, "ephemeral", False)),
@@ -5642,7 +5774,7 @@ async def run_thread_turn(
             ctr_cfg = load_current_time_reminder_config(effective_settings)
         except Exception:
             ctr_cfg = load_current_time_reminder_config({})
-        turn_feature_flags = load_feature_flags(effective_settings)
+        turn_feature_flags = config.feature_flags if is_review_task else load_feature_flags(effective_settings)
         nonfatal_clock_errors = bool(turn_feature_flags.enabled("nonfatal_clock_read_errors", False))
         bound_time_provider = getattr(service, "time_provider", None)
         if bound_time_provider is None and ctr_cfg.clock_source == "external":
@@ -5687,6 +5819,8 @@ async def run_thread_turn(
         active_turn.run_context = run_context
 
         async def _persist_compaction_item(cid: str, source_label: str = "automatic") -> None:
+            if is_review_task:
+                return
             if record is None or active_turn.termination_reason == "deleted":
                 return
             if sdk_session is not None:
@@ -5798,37 +5932,6 @@ async def run_thread_turn(
                         turn_plan_items.append({"id": pid, "text": plan_text, "completed": True})
                         await _emit_item_completed({"id": pid, "type": "plan", "text": plan_text})
                         await _persist_turn_progress("in_progress")
-
-        def _record_turn_extra_item(v2_item: dict[str, Any]) -> None:
-            eid = str(v2_item.get("id") or "")
-            if eid:
-                for idx, existing in enumerate(turn_extra_items):
-                    if str(existing.get("id") or "") == eid:
-                        turn_extra_items[idx] = copy.deepcopy(v2_item)
-                        return
-            turn_extra_items.append(copy.deepcopy(v2_item))
-
-        async def _emit_structured_extra_item(
-            v2_item: dict[str, Any],
-            *,
-            phase_event: str = "item.completed",
-            safe: bool = False,
-        ) -> None:
-            eid = str(v2_item.get("id") or "")
-            if phase_event in {"agent_message.started", "item.started"}:
-                if eid in started_extra_items:
-                    return
-                started_extra_items.add(eid)
-                await _emit_item_started(v2_item, safe=safe)
-                return
-            if eid in completed_extra_items:
-                return
-            if eid not in started_extra_items:
-                started_extra_items.add(eid)
-                await _emit_item_started(v2_item, safe=safe)
-            completed_extra_items.add(eid)
-            _record_turn_extra_item(v2_item)
-            await _emit_item_completed(v2_item, safe=safe)
 
         async def _notify_auth_recovery(phase: str, provider: str, message: str) -> None:
             if completed_emitted or active_turn.termination_reason == "deleted":
@@ -6363,6 +6466,10 @@ async def run_thread_turn(
         async def _on_runtime_emit(event_type: str, event_data: Mapping[str, Any]) -> None:
             if not isinstance(event_data, Mapping):
                 return
+            if is_review_task and event_type == "item.completed":
+                emitted_item = event_data.get("item")
+                if isinstance(emitted_item, Mapping) and emitted_item.get("type") in {"agent_message", "agentMessage"}:
+                    return
             if event_type in {"approval_request", "request_user_input", "ask_user"}:
                 _record_approval_spec(event_type, event_data)
                 return
@@ -6512,7 +6619,7 @@ async def run_thread_turn(
             return _notify_auth_recovery(phase, provider, message)
 
         auth_recovery_token = _AUTH_RECOVERY_LISTENER.set(_on_transport_auth_recovery)
-        if bool(params.get("reviewMode")) or str(params.get("reviewLabel") or "").strip():
+        if not is_review_task and (bool(params.get("reviewMode")) or str(params.get("reviewLabel") or "").strip()):
             init_review_label = str(params.get("reviewLabel") or "Code review").strip()
             entered_review_label = init_review_label
             await _emit_structured_extra_item(
@@ -6540,6 +6647,12 @@ async def run_thread_turn(
             async for event in sdk_query_iterator:
                 etype = event.type
                 data = event.data or {}
+                if review_events is not None:
+                    suppressed, previous = review_events.consume(etype, data)
+                    if previous is not None:
+                        await _handle_runtime_item_event("item.completed", {"item": previous})
+                    if suppressed:
+                        continue
                 if run_context is not None and run_context.goal_accounting is not None:
                     if etype == "item.completed" and isinstance(data.get("item"), Mapping):
                         run_context.goal_accounting.record_item(data["item"])
@@ -7460,6 +7573,8 @@ async def run_thread_turn(
 
         await _close_active_reasoning(safe=True)
         for msg_id in started_messages:
+            if is_review_task:
+                continue
             if msg_id not in completed_messages:
                 await _emit_item_completed(
                     {
@@ -7921,7 +8036,10 @@ async def run_thread_turn(
                             except Exception:
                                 pass
 
-            if entered_review_label is not None and not exited_review_emitted:
+            if is_review_task:
+                if entered_review_label is not None and record is not None and active_turn.termination_reason != "deleted":
+                    await _record_review_exit()
+            elif entered_review_label is not None and not exited_review_emitted:
                 exited_review_emitted = True
                 exit_summary = "".join(final_chunks).strip() or entered_review_label
                 await _emit_structured_extra_item(
@@ -8148,6 +8266,10 @@ async def run_thread_turn(
                     "completedAt": completed_at_sec,
                     "durationMs": turn_duration_ms,
                 }
+                if is_review_task:
+                    # bespoke_event_handling.rs::emit_turn_completed_with_status
+                    turn_obj["items"] = [item for item in turn_obj["items"] if item.get("id") == assistant_msg_id]
+                    turn_obj["itemsView"] = "summary" if turn_obj["items"] else "notLoaded"
                 await _safe_notify("turn/completed", {"threadId": thread_id, "turn": turn_obj})
                 if active_turn.termination_reason != "deleted":
                     await _notify_thread_status(
