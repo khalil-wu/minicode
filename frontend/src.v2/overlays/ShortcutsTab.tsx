@@ -1,10 +1,11 @@
 import { useI18n } from "../i18n";
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { Plus } from "../lib/icons";
 import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
 import "./ShortcutsTab.css";
-import { DEFAULT_SHORTCUT_BINDINGS, SETTINGS_SHORTCUT_DEFINITIONS, allowsShortcutSequences, canShortcutsCoexist, findShortcutConflicts, formatShortcutForDisplay, hasNumberShortcutConflicts, isCodeShortcut, isDesktopOnlyShortcut, shortcutFromEvent, shortcutsEqual, toElectronAccelerator, translateShortcutDescription, translateShortcutLabel, type ShortcutActionId } from "../lib/keyboard-shortcuts";
+import { SETTINGS_SHORTCUT_DEFINITIONS, SHORTCUT_SECTIONS, type ShortcutSection } from "../lib/shortcut-sections";
+import { DEFAULT_SHORTCUT_BINDINGS, allowsShortcutSequences, canShortcutsCoexist, findShortcutConflicts, formatShortcutForDisplay, hasNumberShortcutConflicts, isCodeShortcut, isDesktopOnlyShortcut, shortcutFromEvent, shortcutsEqual, toElectronAccelerator, translateShortcutDescription, translateShortcutLabel, type ShortcutActionId } from "../lib/keyboard-shortcuts";
 import { useAppStore } from "../stores";
 import { composerSubmitDisabled, composerSubmitUsesShiftEnter, shortcutKeymapActions, type ShortcutBindingUpdate } from "../lib/shortcut-keymap";
 import { showConfirm } from "./DialogService";
@@ -16,7 +17,7 @@ import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import type { SendShortcut } from "../stores/types";
 import type { ExternalBrowserLinkShortcut, PrimaryNumberShortcutTarget } from "../lib/shortcut-navigation";
 
-type ShortcutGroupFilter = "all" | "navigation" | "panels" | "workspace" | "configure" | "thread" | "skills" | "app";
+type ShortcutGroupFilter = "all" | ShortcutSection;
 type NumberShortcutPreset = PrimaryNumberShortcutTarget | "recentChats";
 type VoiceDictationMode = "hold" | "tap";
 const NUMBER_PRESET_KEY = "minicode.shortcuts.numberPreset";
@@ -222,27 +223,31 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
   const availableShortcuts = useMemo(() => SETTINGS_SHORTCUT_DEFINITIONS
     .filter(shortcut => (appMode === "code" || !isCodeShortcut(shortcut.id)) && (desktopEnv || !isDesktopOnlyShortcut(shortcut.id)))
     .map(shortcut => ({ ...shortcut, label: shortcut.id === "composerSubmit" ? customSendTitle : translateShortcutLabel(shortcut, tr, locale),
-      description: translateShortcutDescription(shortcut, tr, locale) })), [appMode, desktopEnv, tr, locale, customSendTitle]);
+      description: translateShortcutDescription(shortcut, tr, locale) }))
+    .sort((left, right) => left.rank - right.rank || left.label.localeCompare(right.label, locale)),
+  [appMode, desktopEnv, tr, locale, customSendTitle]);
   const matchesLabel = (label: string, search: string) => label === search || label.startsWith(`${search} `);
-  const availableGroups = new Set(availableShortcuts.map(shortcut => (("group" in shortcut ? shortcut.group : undefined) ?? "app")));
+  const availableGroups = new Set(availableShortcuts.map(shortcut => shortcut.section));
+  if (desktopEnv && preferences) availableGroups.add("browser");
   const effectiveGroupFilter = groupFilter === "all" || availableGroups.has(groupFilter) ? groupFilter : "all";
   // fwVb passes the selected section and trimmed query to jxU8.P's scrollResetKey.
   useLayoutEffect(() => {
     const panel = searchRef.current?.closest<HTMLElement>(".settings-center-main");
     if (panel && !searchRef.current?.closest("[hidden]")) panel.scrollTop = 0;
   }, [effectiveGroupFilter, trimmedQuery]);
-  const sendCommand = availableShortcuts.find(shortcut => shortcut.id === "composerSubmit");
-  const showSendPreference = sendCommand && (effectiveGroupFilter === "all" || effectiveGroupFilter === "thread")
+  const sectionShortcuts = effectiveGroupFilter === "all" ? availableShortcuts
+    : availableShortcuts.filter(shortcut => shortcut.section === effectiveGroupFilter);
+  const sendCommand = sectionShortcuts.find(shortcut => shortcut.id === "composerSubmit");
+  const showSendPreference = sendCommand
     && (!normalizedQuery || (byKeystrokes
       ? !sendDisabled && sendChoices.find(choice => choice.id === sendShortcut)?.keys.some(key =>
         !(shiftEnterSends && key === "Enter") && matchesLabel(formatShortcutForDisplay(key), query.trim()))
       : [sendTitle, sendDescription, sendCommand.description, ...sendChoices.map(choice => choice.label)]
         .some(label => label.toLowerCase().includes(normalizedQuery))));
-  const showDictationModePreference = !byKeystrokes && effectiveGroupFilter === "all" && (!normalizedQuery || `${copy.dictationMode} ${copy.dictationModeDescription}`.toLowerCase().includes(normalizedQuery));
-  const showNumberPreference = effectiveGroupFilter === "all" && showPreference(`${copy.number} ${copy.numberDescription} ${copy.tabs} ${copy.chats} ${copy.recentChats}`);
-  const showExternalPreference = effectiveGroupFilter === "all" && showPreference(`${copy.external} ${copy.externalDescription} ${externalLabels[preferences?.externalBrowserLinkShortcut ?? "primary"]}`);
-  const shortcuts = availableShortcuts
-    .filter(shortcut => effectiveGroupFilter === "all" || (("group" in shortcut ? shortcut.group : undefined) ?? "app") === effectiveGroupFilter)
+  const showDictationModePreference = !byKeystrokes && (!normalizedQuery || `${copy.dictationMode} ${copy.dictationModeDescription}`.toLowerCase().includes(normalizedQuery));
+  const showNumberPreference = showPreference(`${copy.number} ${copy.numberDescription} ${copy.tabs} ${copy.chats} ${copy.recentChats}`);
+  const showExternalPreference = showPreference(`${copy.external} ${copy.externalDescription} ${externalLabels[preferences?.externalBrowserLinkShortcut ?? "primary"]}`);
+  const shortcuts = sectionShortcuts
     .filter(shortcut => !normalizedQuery || (byKeystrokes
       ? visibleBindings(shortcut.id).some(binding => matchesLabel(formatShortcutForDisplay(binding), query.trim()))
       : `${shortcut.id} ${"nativeId" in shortcut ? shortcut.nativeId : ""} ${shortcut.label} ${shortcut.description} ${shortcut.action} ${formatShortcutForDisplay(visibleBindings(shortcut.id))}`.toLowerCase().includes(normalizedQuery)));
@@ -515,20 +520,121 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
     </SelectMenu></div>
   </div>;
 
-  const groupTabs: ReadonlyArray<{ id: ShortcutGroupFilter; label: string }> = [
-    { id: "all", label: locale === "en-US" ? "All" : "全部" },
-    { id: "navigation", label: locale === "en-US" ? "Navigation" : "导航" },
-    { id: "panels", label: locale === "en-US" ? "Panels" : "面板" },
-    { id: "workspace", label: locale === "en-US" ? "Workspace" : "工作区" },
-    { id: "thread", label: locale === "en-US" ? "Chat" : "聊天" },
-    { id: "configure", label: locale === "en-US" ? "Configure" : "配置" },
-    { id: "skills", label: locale === "en-US" ? "Skills" : "技能" },
-    { id: "app", label: locale === "en-US" ? "App" : "应用" },
-  ];
+  const sections = SHORTCUT_SECTIONS.filter(({ key }) => availableGroups.has(key))
+    .map(({ key, titleId }) => ({ id: key, label: formatMessage({ id: titleId }) }));
+  const groupTabs = [{ id: "all" as const, label: formatMessage({ id: "settings.keyboardShortcuts.sectionFilters.all" }) }, ...sections];
   const effectiveNumberValue: NumberShortcutPreset = numberPresetOverride ?? preferences?.primaryNumberShortcutTarget ?? "tabs";
   const recentChatConflicts = effectiveNumberValue === "recentChats"
     && (["recentThread1", "recentThread2", "recentThread3", "recentThread4", "recentThread5", "recentThread6"] as const)
       .some(id => findShortcutConflicts(bindings, id, bindings[id]?.[0] ?? "").some(conflict => !conflict.definition.id.startsWith("recentThread")));
+
+  const numberPreference = showNumberPreference && <div className="settings-row settings-shortcut-preference">
+    <div className="settings-row-copy"><div className="settings-row-title">{copy.number}</div><div className="settings-row-description">{copy.numberDescription}</div>
+      {(recentChatConflicts || hasNumberShortcutConflicts(bindings, preferences!.primaryNumberShortcutTarget, appMode === "code", customized)) && <div className="settings-row-description">{copy.conflicts}</div>}
+      {numberPrefError && <div className="settings-shortcut-row-error" role="alert">{numberPrefError}</div>}</div>
+    <SelectMenu ariaLabel={copy.number} className="settings-select settings-select-regular" align="end" menuWidth={240} disabled={!active || !preferences || savingPreferences}
+      value={effectiveNumberValue} onValueChange={value => {
+        if (value === "recentChats") {
+          setNumberPresetOverride("recentChats");
+          try { window.localStorage.setItem(NUMBER_PRESET_KEY, "recentChats"); } catch {}
+          return;
+        }
+        setNumberPresetOverride(null);
+        try { window.localStorage.removeItem(NUMBER_PRESET_KEY); } catch {}
+        void savePreference("number", { primaryNumberShortcutTarget: value as PrimaryNumberShortcutTarget });
+      }}>
+      <option value="tabs">{copy.tabs}</option><option value="sidebar">{copy.chats}</option><option value="recentChats">{copy.recentChats}</option>
+    </SelectMenu>
+  </div>;
+  const dictationPreference = showDictationModePreference && (
+    <div className="settings-row settings-shortcut-preference settings-shortcut-dictation-row" data-testid="shortcuts-behavior-presets-card">
+      <div className="settings-row-copy">
+        <div className="settings-row-title">{copy.dictationMode}</div>
+        <div className="settings-row-description">{copy.dictationModeDescription}</div>
+      </div>
+      <SelectMenu
+        ariaLabel={copy.dictationMode}
+        className="settings-select settings-select-regular"
+        align="end"
+        menuWidth={240}
+        disabled={!active || savingPreferences}
+        value={voiceDictationMode}
+        onValueChange={(value) => setWorkbenchPreferences({ voiceDictationMode: value as VoiceDictationMode })}
+      >
+        <option value="hold">{locale === "en-US" ? "Hold to dictate" : "按住听写"}</option>
+        <option value="tap">{locale === "en-US" ? "Single tap toggle" : "单击开关"}</option>
+      </SelectMenu>
+    </div>
+  );
+  const sendPreference = showSendPreference && <div className="settings-row settings-shortcut-send-row">
+    <div className="settings-row-copy">
+      <div className="settings-row-title">{sendTitle}</div>
+      <div className="settings-row-description">{sendDescription}</div>
+    </div>
+    <div className="settings-row-control">
+      <SelectMenu ariaLabel={sendTitle} className="settings-select settings-select-regular"
+        itemRole="menuitem" align="end" menuWidth={232} sideOffset={5} popoverClassName="settings-send-shortcut-menu"
+        value={sendDisabled ? "off" : sendShortcut}
+        selectedLabel={sendDisabled ? formatMessage({ id: "settings.keyboardShortcuts.send.disabled" }) : undefined}
+        disabled={sendPending} onValueChange={value => void selectSendShortcut(value as SendShortcut)}>
+        {sendChoices.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}
+      </SelectMenu>
+    </div>
+  </div>;
+  const renderShortcut = (shortcut: typeof shortcuts[number]) => {
+    const customSend = shortcut.id === "composerSubmit";
+    const actionBindings = visibleBindings(shortcut.id);
+    const clearLabel = customSend
+      ? formatMessage({ id: "settings.hotkeySetter.clearAriaLabel", defaultMessage: locale === "zh-CN" ? "清除“{hotkeyName}”的快捷键" : "Clear shortcut for {hotkeyName}" }, { hotkeyName: shortcut.label })
+      : tr("删除 {v0} 快捷键", { v0: shortcut.label });
+    const slots = recording?.action === shortcut.id && recording.mode === "append" ? [...actionBindings, ""] : actionBindings.length ? actionBindings : [""];
+    const firstDifference = actionBindings.findIndex((binding, index) => binding !== DEFAULT_SHORTCUT_BINDINGS[shortcut.id][index]);
+    const resetIndex = firstDifference === -1 ? 0 : firstDifference;
+    return <div key={shortcut.id} className="settings-shortcut-row" data-shortcut-id={shortcut.id}>
+      <span className="settings-shortcut-copy"><span className="settings-shortcut-action">{shortcut.label}</span>{shortcut.description !== shortcut.label && <span className="settings-shortcut-description">{shortcut.description}</span>}
+        {rowError?.action === shortcut.id && <span className="settings-shortcut-row-error" role="alert">{rowError.message}</span>}</span>
+      <div className="settings-shortcut-bindings">{slots.map((binding, index) => {
+        const capturing = recording?.action === shortcut.id && (recording.mode === "append" ? index === actionBindings.length : recording.previousBinding === (binding || null));
+        const pencilKey = `${shortcut.id}:${binding}`;
+        return <div className="settings-shortcut-slot" key={binding || "unassigned"} data-capturing={capturing || undefined}>
+          {capturing ? <><div className="settings-shortcut-capture-controls"><input autoFocus readOnly className="settings-shortcut-capture" aria-label={customSend
+            ? formatMessage({ id: "settings.keyboardShortcuts.captureAriaLabel", defaultMessage: locale === "zh-CN" ? "为 {commandTitle} 录入快捷键" : "Shortcut capture for {commandTitle}" }, { commandTitle: shortcut.label })
+            : tr("编辑 {v0}", { v0: shortcut.label })}
+            data-shortcut-recording={active ? "true" : undefined} value={pendingLabel || (customSend ? formatMessage({ id: "settings.hotkeySetter.capturePrompt" }) : tr("请按快捷键"))} aria-invalid={captureConflict !== null || undefined}
+            aria-describedby={captureConflict ? `${shortcut.id}-capture-conflict` : undefined} onKeyDown={event => captureKey(event, recording!)} onBlur={() => cancelCapture()} />
+            <button type="button" className="settings-action-button settings-shortcut-cancel" onMouseDown={event => event.preventDefault()} onClick={() => cancelCapture(true)}>{tr("取消")}</button></div>
+            {captureConflict && <span className="settings-shortcut-capture-conflict" id={`${shortcut.id}-capture-conflict`}>{tr("已用于“{v0}”。", { v0: captureConflict })}</span>}</>
+            : <><div className="settings-shortcut-key-value"><kbd data-unassigned={!binding}>{formatShortcutForDisplay(binding) || tr("未分配")}</kbd>
+              <ShortcutPencil binding={binding} label={shortcut.label} customSend={customSend} disabled={!active || savingPreferences}
+                buttonRef={button => { if (button) pencilRefs.current.set(pencilKey, button); else pencilRefs.current.delete(pencilKey); }}
+                onStart={mode => { clearPendingChord(); setRecording({ action: shortcut.id, mode, previousBinding: binding || null }); setCaptureConflict(null); setRowError(null); }} /></div>
+              <div className="settings-shortcut-slot-actions">{binding && <button type="button" className="settings-shortcut-delete" title={customSend ? clearLabel : tr("删除绑定")} aria-label={clearLabel} disabled={!active || savingPreferences}
+                onClick={() => applyShortcutUpdate(shortcut.id, customSend && actionBindings.length === 1
+                  ? { type: "reset" } : { type: "remove", accelerator: binding })}><SettingsHotkeySourceIcon icon="trash" /></button>}
+                {!customSend && customized.includes(shortcut.id) && index === resetIndex && <button type="button" className="settings-shortcut-binding" title={tr("恢复默认快捷键")} aria-label={tr("恢复 {v0} 默认快捷键", { v0: shortcut.label })} disabled={!active || savingPreferences}
+                  onClick={() => resetActionBinding(shortcut.id)}><SettingsHotkeySourceIcon icon="reset" /></button>}</div></>}
+        </div>;
+      })}</div>
+    </div>;
+  };
+  const noMatches = <div className="settings-empty-inline">{formatMessage({ id: "settings.keyboardShortcuts.noMatches" })}</div>;
+  const results = sections.map(({ id, label }) => {
+    if (effectiveGroupFilter !== "all" && id !== effectiveGroupFilter) return null;
+    const rows = shortcuts.filter(shortcut => shortcut.section === id);
+    const first = id === "thread" && sendPreference;
+    const last = id === "browser" ? externalPreference : id === "navigation" ? numberPreference : id === "voice" ? dictationPreference : null;
+    const empty = !first && !rows.length && !last;
+    if (empty && effectiveGroupFilter === "all") return null;
+    return <section key={id} className="settings-group" data-shortcut-section={id}>
+      <h2 className="settings-group-title">{label}</h2>
+      <div className="settings-card settings-shortcuts-card">
+        {first}
+        {rows.map(renderShortcut)}
+        {last}
+        {empty && noMatches}
+      </div>
+    </section>;
+  }).filter(Boolean);
 
   return <>
     {toolbarHost && active && showReset && createPortal(resetAction, toolbarHost)}
@@ -557,7 +663,7 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
               const chord = shortcutFromEvent(event.nativeEvent);
               if (!chord) return;
               const label = formatShortcutForDisplay(chord), candidate = query ? `${query} ${label}` : label;
-              setQuery(query && availableShortcuts.some(shortcut => visibleBindings(shortcut.id).some(binding => matchesLabel(formatShortcutForDisplay(binding), candidate))) ? candidate : label);
+              setQuery(query && sectionShortcuts.some(shortcut => visibleBindings(shortcut.id).some(binding => matchesLabel(formatShortcutForDisplay(binding), candidate))) ? candidate : label);
             }} />
           {query && !byKeystrokes && <button type="button" className="settings-shortcut-clear"
             aria-label={formatMessage({ id: "skills.pageSearchInput.clear", defaultMessage: locale === "zh-CN" ? "清空搜索" : "Clear search" })}
@@ -566,8 +672,8 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
             aria-pressed={byKeystrokes} onMouseDown={event => event.preventDefault()}
             onClick={() => { cancelCapture(); setQuery(""); setByKeystrokes(!byKeystrokes); searchRef.current!.focus(); }}><SettingsHotkeySourceIcon icon="record" size={18} /></button>
         </div>
-        <div role="group" aria-label={locale === "en-US" ? "Shortcut sections" : "快捷键分类"} className="settings-shortcut-category-pills">
-          {groupTabs.filter(tab => tab.id === "all" || availableGroups.has(tab.id)).map(tab => (
+        <div role="group" aria-label={formatMessage({ id: "settings.keyboardShortcuts.sectionFilters.label" })} className="settings-shortcut-category-pills">
+          {groupTabs.map(tab => (
             <button
               key={tab.id}
               type="button"
@@ -582,104 +688,7 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
           ))}
         </div>
       </div>
-      {showNumberPreference && <div className="settings-card settings-shortcut-preference"><div className="settings-row">
-        <div className="settings-row-copy"><div className="settings-row-title">{copy.number}</div><div className="settings-row-description">{copy.numberDescription}</div>
-          {(recentChatConflicts || hasNumberShortcutConflicts(bindings, preferences!.primaryNumberShortcutTarget, appMode === "code", customized)) && <div className="settings-row-description">{copy.conflicts}</div>}
-          {numberPrefError && <div className="settings-shortcut-row-error" role="alert">{numberPrefError}</div>}</div>
-        <SelectMenu ariaLabel={copy.number} className="settings-select settings-select-regular" align="end" menuWidth={240} disabled={!active || !preferences || savingPreferences}
-          value={effectiveNumberValue} onValueChange={value => {
-            if (value === "recentChats") {
-              setNumberPresetOverride("recentChats");
-              try { window.localStorage.setItem(NUMBER_PRESET_KEY, "recentChats"); } catch {}
-              return;
-            }
-            setNumberPresetOverride(null);
-            try { window.localStorage.removeItem(NUMBER_PRESET_KEY); } catch {}
-            void savePreference("number", { primaryNumberShortcutTarget: value as PrimaryNumberShortcutTarget });
-          }}>
-          <option value="tabs">{copy.tabs}</option><option value="sidebar">{copy.chats}</option><option value="recentChats">{copy.recentChats}</option>
-        </SelectMenu>
-      </div></div>}
-      {showDictationModePreference && (
-        <div className="settings-card settings-shortcut-preference" data-testid="shortcuts-behavior-presets-card">
-          <div className="settings-row settings-shortcut-dictation-row">
-            <div className="settings-row-copy">
-              <div className="settings-row-title">{copy.dictationMode}</div>
-              <div className="settings-row-description">{copy.dictationModeDescription}</div>
-            </div>
-            <SelectMenu
-              ariaLabel={copy.dictationMode}
-              className="settings-select settings-select-regular"
-              align="end"
-              menuWidth={240}
-              disabled={!active || savingPreferences}
-              value={voiceDictationMode}
-              onValueChange={(value) => setWorkbenchPreferences({ voiceDictationMode: value as VoiceDictationMode })}
-            >
-              <option value="hold">{locale === "en-US" ? "Hold to dictate" : "按住听写"}</option>
-              <option value="tap">{locale === "en-US" ? "Single tap toggle" : "单击开关"}</option>
-            </SelectMenu>
-          </div>
-        </div>
-      )}
-      {(shortcuts.length > 0 || showExternalPreference || showSendPreference) && <div className="settings-card settings-shortcuts-card">
-        {showSendPreference && <div className="settings-row settings-shortcut-send-row">
-          <div className="settings-row-copy">
-            <div className="settings-row-title">{sendTitle}</div>
-            <div className="settings-row-description">{sendDescription}</div>
-          </div>
-          <div className="settings-row-control">
-            <SelectMenu ariaLabel={sendTitle} className="settings-select settings-select-regular"
-              itemRole="menuitem" align="end" menuWidth={232} sideOffset={5} popoverClassName="settings-send-shortcut-menu"
-              value={sendDisabled ? "off" : sendShortcut}
-              selectedLabel={sendDisabled ? formatMessage({ id: "settings.keyboardShortcuts.send.disabled" }) : undefined}
-              disabled={sendPending} onValueChange={value => void selectSendShortcut(value as SendShortcut)}>
-              {sendChoices.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}
-            </SelectMenu>
-          </div>
-        </div>}
-        {shortcuts.map(shortcut => {
-          const customSend = shortcut.id === "composerSubmit";
-          const actionBindings = visibleBindings(shortcut.id);
-          const clearLabel = customSend
-            ? formatMessage({ id: "settings.hotkeySetter.clearAriaLabel", defaultMessage: locale === "zh-CN" ? "清除“{hotkeyName}”的快捷键" : "Clear shortcut for {hotkeyName}" }, { hotkeyName: shortcut.label })
-            : tr("删除 {v0} 快捷键", { v0: shortcut.label });
-          const slots = recording?.action === shortcut.id && recording.mode === "append" ? [...actionBindings, ""] : actionBindings.length ? actionBindings : [""];
-          const firstDifference = actionBindings.findIndex((binding, index) => binding !== DEFAULT_SHORTCUT_BINDINGS[shortcut.id][index]);
-          const resetIndex = firstDifference === -1 ? 0 : firstDifference;
-          return <Fragment key={shortcut.id}>
-            <div className="settings-shortcut-row" data-shortcut-id={shortcut.id}>
-              <span className="settings-shortcut-copy"><span className="settings-shortcut-action">{shortcut.label}</span>{shortcut.description !== shortcut.label && <span className="settings-shortcut-description">{shortcut.description}</span>}
-                {rowError?.action === shortcut.id && <span className="settings-shortcut-row-error" role="alert">{rowError.message}</span>}</span>
-              <div className="settings-shortcut-bindings">{slots.map((binding, index) => {
-                const capturing = recording?.action === shortcut.id && (recording.mode === "append" ? index === actionBindings.length : recording.previousBinding === (binding || null));
-                const pencilKey = `${shortcut.id}:${binding}`;
-                return <div className="settings-shortcut-slot" key={binding || "unassigned"} data-capturing={capturing || undefined}>
-                  {capturing ? <><div className="settings-shortcut-capture-controls"><input autoFocus readOnly className="settings-shortcut-capture" aria-label={customSend
-                    ? formatMessage({ id: "settings.keyboardShortcuts.captureAriaLabel", defaultMessage: locale === "zh-CN" ? "为 {commandTitle} 录入快捷键" : "Shortcut capture for {commandTitle}" }, { commandTitle: shortcut.label })
-                    : tr("编辑 {v0}", { v0: shortcut.label })}
-                    data-shortcut-recording={active ? "true" : undefined} value={pendingLabel || (customSend ? formatMessage({ id: "settings.hotkeySetter.capturePrompt" }) : tr("请按快捷键"))} aria-invalid={captureConflict !== null || undefined}
-                    aria-describedby={captureConflict ? `${shortcut.id}-capture-conflict` : undefined} onKeyDown={event => captureKey(event, recording!)} onBlur={() => cancelCapture()} />
-                    <button type="button" className="settings-action-button settings-shortcut-cancel" onMouseDown={event => event.preventDefault()} onClick={() => cancelCapture(true)}>{tr("取消")}</button></div>
-                    {captureConflict && <span className="settings-shortcut-capture-conflict" id={`${shortcut.id}-capture-conflict`}>{tr("已用于“{v0}”。", { v0: captureConflict })}</span>}</>
-                    : <><div className="settings-shortcut-key-value"><kbd data-unassigned={!binding}>{formatShortcutForDisplay(binding) || tr("未分配")}</kbd>
-                      <ShortcutPencil binding={binding} label={shortcut.label} customSend={customSend} disabled={!active || savingPreferences}
-                        buttonRef={button => { if (button) pencilRefs.current.set(pencilKey, button); else pencilRefs.current.delete(pencilKey); }}
-                        onStart={mode => { clearPendingChord(); setRecording({ action: shortcut.id, mode, previousBinding: binding || null }); setCaptureConflict(null); setRowError(null); }} /></div>
-                      <div className="settings-shortcut-slot-actions">{binding && <button type="button" className="settings-shortcut-delete" title={customSend ? clearLabel : tr("删除绑定")} aria-label={clearLabel} disabled={!active || savingPreferences}
-                        onClick={() => applyShortcutUpdate(shortcut.id, customSend && actionBindings.length === 1
-                          ? { type: "reset" } : { type: "remove", accelerator: binding })}><SettingsHotkeySourceIcon icon="trash" /></button>}
-                        {!customSend && customized.includes(shortcut.id) && index === resetIndex && <button type="button" className="settings-shortcut-binding" title={tr("恢复默认快捷键")} aria-label={tr("恢复 {v0} 默认快捷键", { v0: shortcut.label })} disabled={!active || savingPreferences}
-                          onClick={() => resetActionBinding(shortcut.id)}><SettingsHotkeySourceIcon icon="reset" /></button>}</div></>}
-                </div>;
-              })}</div>
-            </div>
-            {shortcut.id === "browserTab" && externalPreference}
-          </Fragment>;
-        })}
-        {!shortcuts.some(shortcut => shortcut.id === "browserTab") && externalPreference}
-      </div>}
-      {shortcuts.length === 0 && !showExternalPreference && !showNumberPreference && !showSendPreference && !showDictationModePreference && <div className="settings-card"><div className="settings-empty-inline">{tr("没有匹配的快捷键。")}</div></div>}
+      {results.length ? results : <div className="settings-card">{noMatches}</div>}
     </section>
   </>;
 };

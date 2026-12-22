@@ -41,24 +41,52 @@ const createToolbarHost = () => {
   return host;
 };
 
-it("hides unavailable shortcut sections while retaining available sections for an empty search result", () => {
-  // HEAD still has configure commands: simulate their environment availability
-  // without importing the working tree's newer shortcut taxonomy.
-  const desktopOnly = shortcutCatalog.isDesktopOnlyShortcut;
-  vi.spyOn(shortcutCatalog, "isDesktopOnlyShortcut").mockImplementation(action =>
-    shortcutCatalog.SETTINGS_SHORTCUT_DEFINITIONS.some(shortcut => shortcut.id === action && "group" in shortcut && shortcut.group === "configure") || desktopOnly(action));
+it("groups by the native command and preserves section order when switching modes", () => {
   const { container } = render(<ShortcutsTab active />);
   const categories = screen.getByRole("group", { name: "快捷键分类" });
-  expect(within(categories).queryByTestId("shortcuts-group-tab-configure")).toBeNull();
+  const labels = ["聊天", "语音", "导航", "浏览器", "编程", "其他"];
+  expect(within(categories).getAllByRole("button").map(button => button.textContent)).toEqual(["全部", ...labels]);
+  expect(screen.getAllByRole("heading", { level: 2 }).map(h => h.textContent)).toEqual(labels);
+  const ids = (section: string) => Array.from(container.querySelectorAll<HTMLElement>(
+    `[data-shortcut-section="${section}"] [data-shortcut-id]`,
+  ), row => row.dataset.shortcutId);
+  expect(ids("thread").slice(0, 7)).toEqual(["newConversation", "temporaryChat", "newProjectlessTask", "openSideChat",
+    "forkThread", "composerSubmitInBackground", "composerSubmit"]);
+  expect(ids("voice")).toEqual(["composerToggleDictation", "composerStartVoiceMode"]);
+  expect(ids("navigation").slice(0, 6)).toEqual(["leftSidebar", "commandPalette", "navigateBack", "navigateForward", "spotlightSearch", "browserTab"]);
+  expect(ids("navigation").slice(-3)).toEqual(["switchToMode1", "switchToMode3", "switchToMode2"]);
+  expect(ids("browser")).toEqual(["browserAddress", "browserReload", "browserHardReload", "browserBookmarkPage", "browserToggleAnnotationMode"]);
+  expect(ids("coding").slice(0, 4)).toEqual(["terminal", "openReviewTab", "toggleReviewTab", "globalSearch"]);
+  expect(ids("coding")).not.toContain("goToLine");
+  fireEvent.click(within(categories).getByRole("button", { name: "编程" }));
+  act(() => useAppStore.setState({ appMode: "code" }));
+  expect(ids("coding")).toContain("goToLine");
+  expect(screen.getByRole("heading").textContent).toBe("编程");
+  expect(container.querySelector(".settings-shortcut-dictation-row")).toBeNull();
+});
+
+it("hides unavailable shortcut sections while retaining available sections for an empty search result", () => {
+  const desktopOnly = shortcutCatalog.isDesktopOnlyShortcut;
+  vi.spyOn(shortcutCatalog, "isDesktopOnlyShortcut").mockImplementation(action =>
+    action === "composerToggleDictation" || action === "composerStartVoiceMode" || desktopOnly(action));
+  const { container } = render(<ShortcutsTab active />);
+  const categories = screen.getByRole("group", { name: "快捷键分类" });
+  expect(within(categories).queryByTestId("shortcuts-group-tab-voice")).toBeNull();
+  expect(screen.queryByText("语音听写触发方式")).toBeNull();
   const navigation = within(categories).getByTestId("shortcuts-group-tab-navigation");
-  expect(within(categories).getByTestId("shortcuts-group-tab-app")).toBeTruthy();
+  expect(within(categories).getByTestId("shortcuts-group-tab-other")).toBeTruthy();
 
   fireEvent.click(navigation);
   const search = screen.getByRole("textbox", { name: "搜索键盘快捷键" });
   fireEvent.change(search, { target: { value: "no-such-shortcut-9fc824" } });
   expect(navigation.getAttribute("aria-pressed")).toBe("true");
-  expect(within(categories).getByTestId("shortcuts-group-tab-app")).toBeTruthy();
-  expect(screen.getByText("没有匹配的快捷键。")).toBeTruthy();
+  expect(within(categories).getByTestId("shortcuts-group-tab-other")).toBeTruthy();
+  expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("导航");
+  expect(screen.getByText("没有匹配的快捷键")).toBeTruthy();
+  fireEvent.click(within(categories).getByRole("button", { name: "全部" }));
+  expect(screen.queryByRole("heading")).toBeNull();
+  expect(screen.getByText("没有匹配的快捷键")).toBeTruthy();
+  fireEvent.click(navigation);
 
   fireEvent.change(search, { target: { value: "" } });
   expect(container.querySelector('[data-shortcut-id="toggleChatFocus"]')).toBeTruthy();
@@ -215,20 +243,20 @@ it("W10APP-12: exposes category filters, recentChats, desktop Send, voiceDictati
     useAppStore.getState().setWorkbenchPreferences({ sendShortcutPreset: "shift-enter" });
     const { container } = render(<ShortcutsTab active />);
     const categories = screen.getByRole("group", { name: "快捷键分类" });
-    const panelsFilter = within(categories).getByTestId("shortcuts-group-tab-panels");
+    const codingFilter = within(categories).getByTestId("shortcuts-group-tab-coding");
     const allFilter = within(categories).getByTestId("shortcuts-group-tab-all");
     expect(within(categories).getByRole("button", { pressed: true })).toBe(allFilter);
 
-    // toggleChatFocus is listed in Navigation and filtered out when selecting Panels.
+    // toggleChatFocus is listed in Navigation and filtered out when selecting Coding.
     expect(container.querySelector('[data-shortcut-id="toggleChatFocus"]')).toBeTruthy();
-    fireEvent.click(panelsFilter);
-    expect(within(categories).getByRole("button", { pressed: true })).toBe(panelsFilter);
+    fireEvent.click(codingFilter);
+    expect(within(categories).getByRole("button", { pressed: true })).toBe(codingFilter);
     expect(allFilter.getAttribute("aria-pressed")).toBe("false");
     expect(container.querySelector('[data-shortcut-id="toggleChatFocus"]')).toBeNull();
     expect(container.querySelector('[data-shortcut-id="openReviewTab"]')).toBeTruthy();
     fireEvent.click(allFilter);
     expect(within(categories).getByRole("button", { pressed: true })).toBe(allFilter);
-    expect(panelsFilter.getAttribute("aria-pressed")).toBe("false");
+    expect(codingFilter.getAttribute("aria-pressed")).toBe("false");
 
     // 3rd number preset recentChats persists
     const numBtn = await screen.findByRole("button", { name: /^数字快捷键，当前：/ });

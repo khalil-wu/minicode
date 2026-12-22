@@ -251,23 +251,6 @@ export const translateShortcutDescription = (
   return tr(definition.description as TranslationKey);
 };
 
-
-const SHORTCUT_GROUPS = ["thread", "navigation", "panels", "workspace", "skills", "configure", "app"] as const;
-const SHORTCUT_PRIORITIES = ["newTask", "temporaryChat", "archiveThread", "newProjectlessTask", "openSideChat"];
-type ShortcutOrdering = { id: string; group?: typeof SHORTCUT_GROUPS[number]; nativeId?: string };
-const shortcutGroupRank = (definition: ShortcutOrdering) => definition.group === undefined
-  ? SHORTCUT_GROUPS.length : SHORTCUT_GROUPS.indexOf(definition.group);
-const shortcutPriority = (id: string) => {
-  const priority = SHORTCUT_PRIORITIES.indexOf(id);
-  return priority === -1 ? SHORTCUT_PRIORITIES.length : priority;
-};
-export const SETTINGS_SHORTCUT_DEFINITIONS = [...SHORTCUT_DEFINITIONS].sort((left: ShortcutOrdering, right: ShortcutOrdering) => {
-  const group = shortcutGroupRank(left) - shortcutGroupRank(right);
-  if (group) return group;
-  const leftId = left.nativeId ?? left.id, rightId = right.nativeId ?? right.id;
-  return shortcutPriority(leftId) - shortcutPriority(rightId) || leftId.localeCompare(rightId);
-});
-
 const SECONDARY_SHORTCUTS: Partial<Record<ShortcutActionId, string[]>> = {
   newConversation: ["Mod+Shift+O"], leftSidebar: ["Mod+B"], closeTab: ["Mod+F4"],
   previousConversation: ["Mod+Alt+ArrowLeft"], nextConversation: ["Mod+Alt+ArrowRight"],
