@@ -1559,29 +1559,9 @@ class ContextBuilder:
     def configure_project_instructions(self, config: dict[str, Any] | None) -> None:
         """Bind project-document settings from the turn config snapshot."""
 
-        snapshot = config if isinstance(config, dict) else {}
-        raw_markers = snapshot.get("project_root_markers")
-        next_markers = (
-            tuple(str(value) for value in raw_markers if isinstance(value, str))
-            if isinstance(raw_markers, list)
-            else None
-        )
-        raw_fallbacks = snapshot.get("project_doc_fallback_filenames")
-        next_fallbacks = (
-            tuple(str(value) for value in raw_fallbacks if isinstance(value, str))
-            if isinstance(raw_fallbacks, list)
-            else ()
-        )
-        raw_max_bytes = snapshot.get("project_doc_max_bytes")
-        try:
-            next_max_bytes = (
-                max(0, int(raw_max_bytes)) if raw_max_bytes is not None else None
-            )
-        except (TypeError, ValueError):
-            next_max_bytes = None
-        raw_trusted = snapshot.get("project_trusted")
-        next_trusted = True if raw_trusted is None else bool(raw_trusted)
+        from backend.agent.environment_prompt import project_instruction_settings
 
+        next_markers, next_fallbacks, next_max_bytes, next_trusted = project_instruction_settings(config)
         changed = (
             next_markers != self._project_root_markers
             or next_fallbacks != self._project_doc_fallback_filenames
@@ -3298,7 +3278,7 @@ class ContextBuilder:
         snapshot = self._execution_environment_snapshot()
         if snapshot is None:
             return
-        from backend.agent.environment_prompt import load_environment_project_instructions
+        from backend.agent.environment_prompt import ProjectInstructionSettings, load_environment_project_instructions
         from backend.agent.instruction_discovery import (
             clear_guideline_cache,
             load_project_guidelines,
@@ -3313,7 +3293,22 @@ class ContextBuilder:
         # Host user/managed instructions are explicit controller configuration and
         # must refresh every step (Codex agents_md_manager.refresh); subagents
         # inherit the parent's applied global snapshot without rereading host files.
-        if self._use_inherited_user_instructions:
+        current_settings = ProjectInstructionSettings(
+            self._project_root_markers,
+            self._project_doc_fallback_filenames,
+            self._project_doc_max_bytes,
+            self._project_instructions_trusted,
+        )
+        runtime = getattr(self._tool_execution_context.run_context, "environment_thread_runtime", None)
+        cache = getattr(runtime, "instruction_cache", None)
+        project = None
+        if cache is not None and not self._use_inherited_user_instructions:
+            user, project = await cache.refresh(
+                snapshot, current_settings, hook_manager=self._hook_manager, load_reason=load_reason,
+            )
+            self._last_host_user_instructions = user
+            self._has_loaded_host_user_instructions = True
+        elif self._use_inherited_user_instructions:
             user = self._inherited_user_instructions
         else:
             try:
@@ -3338,12 +3333,6 @@ class ContextBuilder:
                     self._last_host_user_instructions = user
                     self._has_loaded_host_user_instructions = True
 
-        current_settings = (
-            self._project_root_markers,
-            self._project_doc_fallback_filenames,
-            self._project_doc_max_bytes,
-            self._project_instructions_trusted,
-        )
         snapshot_changed = (
             self._prepared_environment_snapshot is not snapshot
             or self._prepared_project_instruction_settings != current_settings
@@ -3361,13 +3350,14 @@ class ContextBuilder:
 
             max_bytes = self._project_doc_max_bytes if self._project_doc_max_bytes is not None else 32 * 1024
             if self._project_instructions_trusted:
-                project = await load_environment_project_instructions(
-                    snapshot,
-                    project_root_markers=self._project_root_markers,
-                    fallback_filenames=self._project_doc_fallback_filenames,
-                    max_bytes=max_bytes,
-                    project_trusted=True,
-                )
+                if project is None:
+                    project = await load_environment_project_instructions(
+                        snapshot,
+                        project_root_markers=self._project_root_markers,
+                        fallback_filenames=self._project_doc_fallback_filenames,
+                        max_bytes=max_bytes,
+                        project_trusted=True,
+                    )
                 self._environment_project_doc_text = project.text
                 self._environment_project_directory = project.directory
                 warnings = tuple(getattr(project, "warnings", ()) or ())
