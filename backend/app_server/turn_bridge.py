@@ -14,7 +14,11 @@ from typing import TYPE_CHECKING, Any, Callable
 import uuid
 
 if TYPE_CHECKING:
+    from backend.agent.model_execution import ModelExecutionSnapshot
     from backend.agent.review_task import ReviewRequest
+    from backend.config import AppConfig
+    from backend.llm.base import LLMAdapter
+    from backend.llm.model_runtime import ModelRuntime
 
 from backend.agent.message import MESSAGE_PHASES
 from backend.agent.turn_input import TurnInput, TurnInputQueue
@@ -3745,6 +3749,178 @@ def _extend_recovered_history(
     return result
 
 
+@dataclass(slots=True)
+class ThreadModelResources:
+    """Capture the same provider contract for regular turns and compaction.
+
+    The service can supply a borrowed adapter and/or runtime. Only release
+    resources built for this turn, even if a factory finishes after cancellation.
+    """
+    runtime: ModelRuntime | None = None
+    owned_runtime: ModelRuntime | None = None
+    owned_adapter: LLMAdapter | None = None
+
+    async def capture(self, service: Any, config: AppConfig, cwd: Path) -> ModelExecutionSnapshot:
+        from backend.agent.model_execution import ModelExecutionSnapshot
+        from backend.async_cleanup import to_thread_cancel_safe_settled
+        from backend.llm.model_registry import create_session_llm
+        from backend.llm.model_runtime import ModelRuntime
+        from backend.llm.provider_contracts import ProviderRegistrationError
+
+        self.runtime = getattr(service, "model_runtime", None)
+        llm_adapter = service.llm_factory(config) if callable(service.llm_factory) else None
+        if llm_adapter is None:
+            if self.runtime is None:
+                settings_snapshot = (
+                    config.config_layer_stack.effective_config()
+                    if config.config_layer_stack is not None
+                    else None
+                )
+                network_policy = (
+                    config.application_network_policy
+                    if getattr(config, "application_network_policy", None) is not None
+                    and getattr(config.application_network_policy, "managed", False)
+                    else None
+                )
+                cancelled, self.owned_runtime = await to_thread_cancel_safe_settled(
+                    lambda: ModelRuntime(
+                        settings_snapshot=settings_snapshot,
+                        cwd=cwd,
+                        network_policy=network_policy,
+                    )
+                )
+                if cancelled:
+                    raise asyncio.CancelledError
+                if self.owned_runtime.get_model(config.llm.provider, config.llm.model) is not None:
+                    self.runtime = self.owned_runtime
+                else:
+                    self.owned_runtime.retire()
+                    self.owned_runtime = None
+            if (
+                self.runtime is not None
+                and self.runtime.get_model(config.llm.provider, config.llm.model) is not None
+            ):
+                try:
+                    refresh_oauth = getattr(self.runtime, "refresh_oauth_credentials", None)
+                    if callable(refresh_oauth):
+                        await refresh_oauth(config.llm.provider)
+                    refresh_auth = getattr(self.runtime, "refresh_provider_auth", None)
+                    if callable(refresh_auth):
+                        await refresh_auth(config.llm.provider, publish_snapshot=False)
+                    cancelled, self.owned_adapter = await to_thread_cancel_safe_settled(
+                        create_session_llm,
+                        config,
+                        provider_override=config.llm.provider,
+                        model_override=config.llm.model,
+                        model_runtime=self.runtime,
+                    )
+                except (ProviderRegistrationError, ValueError):
+                    cancelled, self.owned_adapter = await to_thread_cancel_safe_settled(create_session_llm, config)
+            else:
+                cancelled, self.owned_adapter = await to_thread_cancel_safe_settled(create_session_llm, config)
+            if cancelled:
+                raise asyncio.CancelledError
+            llm_adapter = self.owned_adapter
+
+        apply_policy_fn = getattr(llm_adapter, "apply_model_request_policy", None)
+        if callable(apply_policy_fn) and config.model_request_policy is not None:
+            try:
+                apply_policy_fn(config.model_request_policy)
+            except Exception:
+                pass
+
+        model_execution = ModelExecutionSnapshot.capture(config, llm_adapter)
+        if model_execution.model_runtime is None and self.runtime is not None:
+            resolved_info = model_execution.model_info or self.runtime.get_model(
+                model_execution.provider,
+                model_execution.model,
+            )
+            model_execution = replace(
+                model_execution,
+                model_runtime=self.runtime,
+                model_info=resolved_info,
+            )
+        return model_execution
+
+    def release(self) -> Callable[[], Awaitable[None]] | None:
+        runtime, self.owned_runtime = self.owned_runtime, None
+        adapter, self.owned_adapter = self.owned_adapter, None
+        if runtime is not None:
+            try:
+                runtime.retire()
+            except Exception:
+                logger.warning("Could not retire the turn model runtime", exc_info=True)
+        return getattr(adapter, "aclose", None)
+
+
+async def prepare_thread_skills(service: Any, *, thread_runtime: Any, thread_id: str, turn_id: str,
+    cwd: Path, config: Any, env_manager: Any, turn_environment_requests: Any) -> Any:
+    """Resolve one skill catalog for the selected thread and captured step."""
+    from backend.agent.environment_runtime import default_thread_environment_requests
+    from backend.skills.loader import SkillLoader
+    from backend.skills.manager import SkillManager
+
+    skill_loader = SkillLoader(cwd)
+    skill_loader._config_stack = config.config_layer_stack
+    runtime_skill_roots = getattr(service, "runtime_skill_roots", None)
+    if runtime_skill_roots is not None:
+        turn_skill_manager = SkillManager(skill_loader, runtime_roots=runtime_skill_roots)
+    else:
+        extra_skill_roots = getattr(service, "_extra_skill_roots", None) or ()
+        if extra_skill_roots:
+            skill_loader.set_extra_roots(tuple(Path(p) for p in extra_skill_roots))
+        turn_skill_manager = SkillManager(skill_loader)
+
+    get_cloud_state = getattr(service, "get_or_create_thread_cloud_skill_state", None)
+    if callable(get_cloud_state) and getattr(service, "cloud_skill_provider", None) is not None:
+        existing_thread_envs = getattr(thread_runtime, "thread_environments", None)
+        if existing_thread_envs is not None:
+            has_local_env = any(
+                selection.environment_id == "local"
+                for selection in existing_thread_envs.selections()
+            )
+        elif turn_environment_requests is not None:
+            has_local_env = any(req.environment_id == "local" for req in turn_environment_requests)
+        elif env_manager is not None:
+            cwd_uri = cwd.expanduser().resolve().as_uri()
+            default_reqs = default_thread_environment_requests(env_manager, cwd_uri, (cwd_uri,))
+            has_local_env = any(req.environment_id == "local" for req in default_reqs)
+        else:
+            has_local_env = False
+        cloud_state, thread_aliases = get_cloud_state(
+            thread_id,
+            cloud_skill_enabled=turn_skill_manager.cloud_skills_enabled,
+            has_local_environment=has_local_env,
+        )
+        if cloud_state is not None:
+            from backend.skills.cloud_catalog import SelectedPluginSnapshot
+
+            turn_skill_manager.attach_cloud_skill_state(cloud_state)
+            selected_plugins_getter = getattr(service, "get_selected_plugin_snapshot", None)
+            if callable(selected_plugins_getter):
+                try:
+                    selected_plugins = await to_thread_cancel_safe(
+                        selected_plugins_getter,
+                        thread_id,
+                        workspace_root=cwd,
+                        config_stack=config.config_layer_stack,
+                    )
+                except TypeError:
+                    selected_plugins = await to_thread_cancel_safe(
+                        selected_plugins_getter,
+                        thread_id,
+                    )
+            else:
+                selected_plugins = SelectedPluginSnapshot()
+            await turn_skill_manager.prepare_step_skill_catalog(
+                turn_id=turn_id,
+                discovery_v2=bool(config.feature_flags.enabled("skill_discovery_v2", False)),
+                selected_plugins=selected_plugins,
+                aliases=thread_aliases,
+            )
+    return turn_skill_manager
+
+
 async def run_thread_turn(
     *,
     session: JsonRpcSession,
@@ -3763,8 +3939,6 @@ async def run_thread_turn(
     from backend.artifact.store import ArtifactStore
     from backend.config import load_config
     from backend.llm.model_registry import create_session_llm
-    from backend.llm.model_runtime import ModelRuntime
-    from backend.llm.provider_contracts import ProviderRegistrationError
     from backend.permissions.checker import PermissionChecker
     from backend.sdk import create_session
     from backend.services.tool_registry_factory import build_tool_registry
@@ -3782,8 +3956,7 @@ async def run_thread_turn(
     sdk_query_iterator: Any | None = None
     artifact_store: ArtifactStore | None = None
     context_builder: Any | None = None
-    owned_model_runtime: ModelRuntime | None = None
-    owned_llm_adapter: Any | None = None
+    model_resources = ThreadModelResources()
     extra_owned_adapters: list[Any] = []
     captured_default_factory_started = False
     llm_lease_count = 1
@@ -3815,31 +3988,25 @@ async def run_thread_turn(
         if llm_lease_count > 0 or llm_resources_released:
             return None
         llm_resources_released = True
-        if owned_model_runtime is not None:
+        close_fn = model_resources.release()
+        if callable(close_fn):
+            if not schedule_close:
+                return close_fn
             try:
-                owned_model_runtime.retire()
+                close_task = asyncio.get_running_loop().create_task(close_fn())
+                _PENDING_TURN_CLOSE_TASKS.add(close_task)
+
+                def _finish_close_task(done_task: asyncio.Task[Any]) -> None:
+                    _PENDING_TURN_CLOSE_TASKS.discard(done_task)
+                    if not done_task.cancelled():
+                        try:
+                            done_task.exception()
+                        except Exception:
+                            pass
+
+                close_task.add_done_callback(_finish_close_task)
             except Exception:
                 pass
-        if owned_llm_adapter is not None:
-            close_fn = getattr(owned_llm_adapter, "aclose", None)
-            if callable(close_fn):
-                if not schedule_close:
-                    return close_fn
-                try:
-                    close_task = asyncio.get_running_loop().create_task(close_fn())
-                    _PENDING_TURN_CLOSE_TASKS.add(close_task)
-
-                    def _finish_close_task(done_task: asyncio.Task[Any]) -> None:
-                        _PENDING_TURN_CLOSE_TASKS.discard(done_task)
-                        if not done_task.cancelled():
-                            try:
-                                done_task.exception()
-                            except Exception:
-                                pass
-
-                    close_task.add_done_callback(_finish_close_task)
-                except Exception:
-                    pass
         return None
 
     def _lease_turn_llm_for_task(task: asyncio.Task[Any] | None) -> None:
@@ -4653,75 +4820,9 @@ async def run_thread_turn(
             config = review_config(config, cwd=cwd)
             active_feature_flags = config.feature_flags
 
-        turn_model_runtime = getattr(service, "model_runtime", None)
-        llm_adapter = service.llm_factory(config) if callable(service.llm_factory) else None
-        if llm_adapter is None:
-            if turn_model_runtime is None:
-                settings_snapshot = (
-                    config.config_layer_stack.effective_config()
-                    if config.config_layer_stack is not None
-                    else None
-                )
-                network_policy = (
-                    config.application_network_policy
-                    if getattr(config, "application_network_policy", None) is not None
-                    and getattr(config.application_network_policy, "managed", False)
-                    else None
-                )
-                candidate_runtime = await to_thread_cancel_safe(
-                    lambda: ModelRuntime(
-                        settings_snapshot=settings_snapshot,
-                        cwd=cwd,
-                        network_policy=network_policy,
-                    )
-                )
-                if candidate_runtime.get_model(config.llm.provider, config.llm.model) is not None:
-                    turn_model_runtime = candidate_runtime
-                    owned_model_runtime = candidate_runtime
-                else:
-                    candidate_runtime.retire()
-            if (
-                turn_model_runtime is not None
-                and turn_model_runtime.get_model(config.llm.provider, config.llm.model) is not None
-            ):
-                try:
-                    refresh_oauth = getattr(turn_model_runtime, "refresh_oauth_credentials", None)
-                    if callable(refresh_oauth):
-                        await refresh_oauth(config.llm.provider)
-                    refresh_auth = getattr(turn_model_runtime, "refresh_provider_auth", None)
-                    if callable(refresh_auth):
-                        await refresh_auth(config.llm.provider, publish_snapshot=False)
-                    llm_adapter = await to_thread_cancel_safe(
-                        create_session_llm,
-                        config,
-                        provider_override=config.llm.provider,
-                        model_override=config.llm.model,
-                        model_runtime=turn_model_runtime,
-                    )
-                except (ProviderRegistrationError, ValueError):
-                    llm_adapter = await to_thread_cancel_safe(create_session_llm, config)
-            else:
-                llm_adapter = await to_thread_cancel_safe(create_session_llm, config)
-            owned_llm_adapter = llm_adapter
-
-        apply_policy_fn = getattr(llm_adapter, "apply_model_request_policy", None)
-        if callable(apply_policy_fn) and config.model_request_policy is not None:
-            try:
-                apply_policy_fn(config.model_request_policy)
-            except Exception:
-                pass
-
-        model_execution = ModelExecutionSnapshot.capture(config, llm_adapter)
-        if model_execution.model_runtime is None and turn_model_runtime is not None:
-            resolved_info = model_execution.model_info or turn_model_runtime.get_model(
-                model_execution.provider,
-                model_execution.model,
-            )
-            model_execution = replace(
-                model_execution,
-                model_runtime=turn_model_runtime,
-                model_info=resolved_info,
-            )
+        model_execution = await model_resources.capture(service, config, cwd)
+        llm_adapter = model_execution.llm
+        turn_model_runtime = model_resources.runtime
 
         if active_turn.cancel_event.is_set():
             status = "interrupted"
@@ -5019,8 +5120,6 @@ async def run_thread_turn(
 
         from backend.agent.environment_runtime import default_thread_environment_requests
         from backend.agent.environment_selection import TurnEnvironmentRequest
-        from backend.skills.loader import SkillLoader
-        from backend.skills.manager import SkillManager
 
         runtime = default_runtime()
         store_id = await to_thread_cancel_safe(repo.store_instance_id)
@@ -5049,63 +5148,9 @@ async def run_thread_turn(
             )
             turn_environment_requests = default_thread_environment_requests(env_manager, cwd_uri, roots)
 
-        skill_loader = SkillLoader(cwd)
-        skill_loader._config_stack = config.config_layer_stack
-        runtime_skill_roots = getattr(service, "runtime_skill_roots", None)
-        if runtime_skill_roots is not None:
-            turn_skill_manager = SkillManager(skill_loader, runtime_roots=runtime_skill_roots)
-        else:
-            extra_skill_roots = getattr(service, "_extra_skill_roots", None) or ()
-            if extra_skill_roots:
-                skill_loader.set_extra_roots(tuple(Path(p) for p in extra_skill_roots))
-            turn_skill_manager = SkillManager(skill_loader)
-
-        get_cloud_state = getattr(service, "get_or_create_thread_cloud_skill_state", None)
-        if callable(get_cloud_state) and getattr(service, "cloud_skill_provider", None) is not None:
-            existing_thread_envs = getattr(thread_runtime, "thread_environments", None)
-            if existing_thread_envs is not None:
-                has_local_env = any(
-                    selection.environment_id == "local"
-                    for selection in existing_thread_envs.selections()
-                )
-            elif turn_environment_requests is not None:
-                has_local_env = any(req.environment_id == "local" for req in turn_environment_requests)
-            elif env_manager is not None:
-                default_reqs = default_thread_environment_requests(env_manager, cwd_uri, (cwd_uri,))
-                has_local_env = any(req.environment_id == "local" for req in default_reqs)
-            else:
-                has_local_env = False
-            cloud_state, thread_aliases = get_cloud_state(
-                thread_id,
-                cloud_skill_enabled=turn_skill_manager.cloud_skills_enabled,
-                has_local_environment=has_local_env,
-            )
-            if cloud_state is not None:
-                from backend.skills.cloud_catalog import SelectedPluginSnapshot
-
-                turn_skill_manager.attach_cloud_skill_state(cloud_state)
-                selected_plugins_getter = getattr(service, "get_selected_plugin_snapshot", None)
-                if callable(selected_plugins_getter):
-                    try:
-                        selected_plugins = await to_thread_cancel_safe(
-                            selected_plugins_getter,
-                            thread_id,
-                            workspace_root=cwd,
-                            config_stack=config.config_layer_stack,
-                        )
-                    except TypeError:
-                        selected_plugins = await to_thread_cancel_safe(
-                            selected_plugins_getter,
-                            thread_id,
-                        )
-                else:
-                    selected_plugins = SelectedPluginSnapshot()
-                await turn_skill_manager.prepare_step_skill_catalog(
-                    turn_id=turn_id,
-                    discovery_v2=bool(config.feature_flags.enabled("skill_discovery_v2", False)),
-                    selected_plugins=selected_plugins,
-                    aliases=thread_aliases,
-                )
+        turn_skill_manager = await prepare_thread_skills(service, thread_runtime=thread_runtime,
+            thread_id=thread_id, turn_id=turn_id, cwd=cwd, config=config, env_manager=env_manager,
+            turn_environment_requests=turn_environment_requests)
 
         from backend.memory.manager import MemoryManager
         from backend.memory.pollution import pollution_sources_from_tool_calls

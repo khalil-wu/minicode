@@ -12,7 +12,7 @@ import re
 import time
 from contextlib import aclosing
 from copy import copy, deepcopy
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -93,6 +93,8 @@ from backend.agent.codex_prompts import (
 from backend.llm.reasoning_effort import reasoning_effort_wire_map
 
 if TYPE_CHECKING:
+    from backend.agent.agents_md_world_state import AgentsMdState
+    from backend.agent.permissions_world_state import CompactPermissionsState, PermissionsState
     from backend.permissions.context import ToolExecutionContext
 
 logger = logging.getLogger(__name__)
@@ -841,6 +843,17 @@ def format_command_session_delta(
         break
     body = "\n".join(kept)
     return f"{header}{body}{footer}"
+
+
+@dataclass(frozen=True, slots=True)
+class _LocalCompactionContext:
+    """The candidate receiving window, retained across the summary request."""
+    parts: PromptParts
+    project: AgentsMdState
+    permissions: PermissionsState | CompactPermissionsState
+    collaboration: str | None
+    environment_message: LLMMessage | None
+    environment_state: dict[str, Any] | None
 
 
 class ContextBuilder:
@@ -2754,7 +2767,7 @@ class ContextBuilder:
         return self._render_prompt_messages(state, workspace_root, parts)
 
     @staticmethod
-    def _initial_world_state_messages(agents_state, permissions: str | None,
+    def _initial_world_state_messages(agents_state: AgentsMdState | None, permissions: str | None,
         collaboration_mode: str | None) -> list[LLMMessage]:
         fragments = []
         agents = agents_state.fragment() if agents_state is not None else None
@@ -2767,8 +2780,20 @@ class ContextBuilder:
                     content_metadata={"provenance": {"type": "harness", "hook": False}}, private_model_only=True))
         return fragments
 
-    def _initial_context_index(self, history: list[LLMMessage]) -> int | None:
-        return next((i for i, message in enumerate(history) if self._is_ordinary_developer_context(message)), None)
+    def _initial_context_position(self, history: list[LLMMessage]) -> int:
+        for index, message in enumerate(history):
+            if self._is_ordinary_developer_context(message):
+                return index + 1
+            if (message.role == "user" and not message.is_user_input
+                    and message.content_kind == "environments.environment_context"
+                    and message.content_metadata.get("provenance") == {"type": "harness", "hook": False}):
+                return index
+            # Both developer instructions and environment XML are optional.
+            # Never use the latest user of a subsequent turn as the anchor.
+            if (self._compaction_count and message.role == "user" and not message.is_user_input
+                    and message.input_origin != "agent" and _extract_compaction_summary(message.content) is not None):
+                return self._initial_context_insertion_index(history[:index + 1])
+        return 0
 
     def _local_compaction_input(self, history: list[LLMMessage]) -> list[LLMMessage]:
         # compact.rs:277-307 clones the previously admitted model history.
@@ -2783,8 +2808,7 @@ class ContextBuilder:
             self._prefix_permissions_instructions, self._prefix_collaboration_mode))
         if not fragments:
             return history
-        index = self._initial_context_index(history)
-        at = index + 1 if index is not None else 0
+        at = self._initial_context_position(history)
         return [*history[:at], *fragments, *history[at:]]
 
     def _render_prompt_messages(
@@ -2977,9 +3001,9 @@ class ContextBuilder:
         # compact.rs:655-714 inserts the entire initial context at the
         # retained input boundary. Only the base precedes earlier users.
         # Keep the admitted message itself in the original history order.
-        initial_context_index = None if has_native_context else self._initial_context_index(history)
+        initial_context_position = 0 if has_native_context else self._initial_context_position(history)
         initial_fragments = []
-        if initial_context_index is not None:
+        if initial_context_position:
             messages, initial_fragments = messages[:1], messages[1:]
         side_fragments_inserted = False
         for idx, message in enumerate(history):
@@ -3098,7 +3122,7 @@ class ContextBuilder:
                 ] or [unsupported_image_hint("Image")]) if message.images else []
                 message = message.without_image_inputs(image_hints=hints)
             messages.append(message)
-            if idx == initial_context_index:
+            if idx + 1 == initial_context_position:
                 messages.extend(initial_fragments)
         if side_emit_messages and not side_fragments_inserted:
             messages.extend(side_emit_messages)
@@ -3896,7 +3920,7 @@ class ContextBuilder:
                 message.role != "user"
                 or message.tool_call_id
                 or message.tool_calls
-                or message.content_kind in {"shell.user_command", "generic.turn_aborted"}
+                or message.content_kind in {"shell.user_command", "generic.turn_aborted", "environments.environment_context"}
                 or self._is_durable_runtime_update(message)
             ):
                 continue
@@ -5986,10 +6010,56 @@ class ContextBuilder:
             if any(call.id not in completed for call in message.tool_calls or ())), len(self._history))
 
 
+    def _capture_local_compaction_context(self, state: AgentState) -> _LocalCompactionContext | None:
+        # tasks/compact.rs:44-52 captures the replacement step before the
+        # summary request. Its instructions must never enter the old window.
+        from backend.agent.permissions_world_state import CompactPermissionsState, PermissionsState
+
+        context = self._tool_execution_context
+        run = getattr(context, "run_context", None)
+        if (context is None or run is None or run.turn_kind != "compact"
+                or run.turn_environments is None or run.exec_policy_owner is None):
+            return None
+        parts = PromptParts(stable="", skill_context=self._build_skill_catalog())
+        policy = (PermissionsState if self._prompt_config_flag("include_permissions_instructions", state)
+            else CompactPermissionsState)
+        environment: list[dict[str, Any]] = []
+        xml = self._build_environment_context_xml(state, capture_state_out=environment)
+        # context/world_state/environment.rs:209-227,251-268.
+        message = LLMMessage(role="user", content=xml, private_model_only=True,
+            content_kind="environments.environment_context",
+            content_metadata={"provenance": {"type": "harness", "hook": False}}) if xml else None
+        return _LocalCompactionContext(
+            parts=parts, project=self._agents_md_state(parts, self._workspace_root),
+            permissions=policy.from_context(context),
+            collaboration=(self._build_collaboration_mode_block(state)
+                if self._prompt_config_flag("include_collaboration_mode_instructions", state) else None),
+            environment_message=message, environment_state=environment[-1] if environment else None,
+        )
+
+    def _commit_local_compaction_context(self, replacement: _LocalCompactionContext,
+            state: AgentState, recent_count: int) -> None:
+        # compact.rs:431-442 installs the new baseline immediately, even
+        # if a second compact operation precedes the next ordinary turn.
+        from backend.agent.agents_md_world_state import AGENTS_MD_SECTION
+        from backend.agent.permissions_world_state import COMPACT_PERMISSIONS_SECTION, PermissionsState
+
+        self._prefix_agents_md = replacement.project.snapshot()
+        self._usage_instruction_world_state[AGENTS_MD_SECTION] = replacement.project.snapshot()
+        if isinstance(replacement.permissions, PermissionsState):
+            self._pending_prefix_permissions_instructions = replacement.permissions.instructions
+            self._pending_prefix_permissions_snapshot = replacement.permissions.comparison.snapshot()
+        else:
+            self._usage_instruction_world_state[COMPACT_PERMISSIONS_SECTION] = replacement.permissions.snapshot()
+        self._pending_prefix_collaboration_mode = replacement.collaboration
+        self._pending_environment_state = replacement.environment_state
+        self._needs_post_compaction_environment_context = False
+        self._commit_emitted_world_state_baselines(replacement.parts)
+        self._record_reference_context_item(state)
+        self._history_frozen_count = len(self._history) - recent_count
+
     @staticmethod
-    def _insert_initial_context_before_last_real_user_or_summary(
-        history: list[LLMMessage], initial_context: list[LLMMessage],
-    ) -> list[LLMMessage]:
+    def _initial_context_insertion_index(history: list[LLMMessage]) -> int:
         """Port Codex 37103d7f compact.rs:655-714 replacement placement."""
         from backend.llm.compaction_v2 import _is_retained_client_tool_output_item
 
@@ -6015,7 +6085,7 @@ class ContextBuilder:
         if insertion_index is None:
             insertion_index = next((index for index in range(len(history) - 1, -1, -1)
                 if native_compaction_windows(history[index])), len(history))
-        return [*history[:insertion_index], *initial_context, *history[insertion_index:]]
+        return insertion_index
 
     async def compact(
         self, focus: str = "", restore_state: AgentState | None = None,
@@ -6128,6 +6198,11 @@ class ContextBuilder:
         # retain their existing native owner.
         initial_developer = self._ordinary_developer_context() if not pinned_end else None
         initial_context = [initial_developer] if initial_developer is not None else []
+        replacement = None
+        if manual and not pinned_end and restore_state is not None:
+            replacement = self._capture_local_compaction_context(restore_state)
+            if replacement is not None and replacement.environment_message is not None:
+                initial_context.append(replacement.environment_message)
         pinned = self._history[:pinned_end]
         early_messages = self._history[pinned_end:recent_start]
         recent = self._history[recent_start:]
@@ -6281,9 +6356,8 @@ class ContextBuilder:
         compacted_prefix = [
             *retained_prefix[:summary_index], summary_message, *retained_prefix[summary_index:],
         ]
-        compacted_prefix = self._insert_initial_context_before_last_real_user_or_summary(
-            compacted_prefix, initial_context,
-        )
+        at = self._initial_context_insertion_index(compacted_prefix)
+        compacted_prefix[at:at] = initial_context
         self.bind_budget(budget)
         self._install_compacted_history(
             # Retained requests are historical input. Put the checkpoint after
@@ -6291,6 +6365,8 @@ class ContextBuilder:
             pinned + compacted_prefix + recent,
             removed_prefix=recent_start, recent_count=len(recent), restore_state=restore_state,
         )
+        if replacement is not None and restore_state is not None:
+            self._commit_local_compaction_context(replacement, restore_state, len(recent))
         await self._restore_executor_files_after_compaction(restore_state)
         return compressed_summary
 

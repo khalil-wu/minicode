@@ -9435,11 +9435,66 @@ class AppServerService(AppServerExtendedHandlersMixin):
         session.after_response(_launch)
         return {}
 
+    async def _capture_local_compaction_step(self, record, cwd: Path, permission, run, turn_id: str,
+            *, registry, artifact_store):
+        """Capture the receiving thread's step before starting a local summary."""
+        from backend.agent.environment_runtime import default_thread_environment_requests, refresh_run_environment_capabilities
+        from backend.agent.loop_bootstrap import execution_policy_load
+        from backend.agent.state import AgentState
+        from backend.app_server.turn_bridge import parse_turn_environment_requests, prepare_thread_skills
+
+        execution = run.model_execution
+        config = execution.config
+        stack = config.config_layer_stack
+        if stack is None:
+            stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=cwd)
+            config = replace(config, config_layer_stack=stack)
+        runtime = run.environment_thread_runtime
+        stored = (record.context_snapshot or {}).get("app_server_settings") or {}
+        uri = cwd.expanduser().resolve().as_uri()
+        manager = run.environment_manager = self.environment_manager()
+        if isinstance(stored.get("environments"), list):
+            run.environment_requests = parse_turn_environment_requests(stored["environments"], default_cwd_uri=uri)
+        elif stored.get("runtime_workspace_roots") and runtime.thread_environments is None:
+            roots = tuple(Path(p).expanduser().resolve().as_uri() for p in stored["runtime_workspace_roots"])
+            run.environment_requests = default_thread_environment_requests(manager, uri, roots)
+        run.context_builder.bind_context_window_model(execution, startup=True)
+        run.context_builder.configure_project_instructions(stack.project_instruction_config())
+        owner = runtime.exec_policy_owner
+        if (load_policy := execution_policy_load(owner, stack)) is not None:
+            owner = await load_policy
+            runtime.exec_policy_owner = owner
+        run.exec_policy_owner = owner
+        # session/mod.rs:4293-4375,4460-4469 captures the selected model,
+        # executor, host catalog and MCP sources for the receiving step.
+        run.disabled_plugin_ids = tuple(stored.get("disabled_plugin_ids") or ())
+        run.environment_host_mcp_manager = self.mcp_manager
+        run.mcp_app_runtime = runtime.mcp_app_runtime
+        run.environment_host_skill_manager = await prepare_thread_skills(
+            self, thread_runtime=runtime, thread_id=record.id, turn_id=turn_id, cwd=cwd,
+            config=config, env_manager=manager, turn_environment_requests=run.environment_requests,
+        )
+        prepared = await refresh_run_environment_capabilities(run, permission_context=permission,
+            config_stack=stack, feature_flags=config.feature_flags, registry=registry, artifact_store=artifact_store,
+            workspace_root=cwd, conversation_id=record.id, turn_id=turn_id,
+            mcp_optional_startup_grace_ms=config.mcp_optional_startup_grace_ms)
+        run.context_builder.bind_skill_manager(prepared.skill_manager, cwd, config_stack=stack)
+        state = AgentState(user_message="", conversation_id=record.id, workspace_root=cwd)
+        if isinstance(stored.get("collaboration_mode"), dict):
+            mode = normalize_collaboration_mode(stored["collaboration_mode"], selected_model=execution.model,
+                selected_effort=execution.thinking_level)
+            state.prompt_context.update(collaboration_mode=mode["mode"],
+                collaboration_mode_developer_instructions=mode["settings"]["developer_instructions"])
+        elif record.agent_mode == "plan":
+            state.prompt_context["collaboration_mode"] = "plan"
+        return state
+
     async def handle_thread_compact_start(
         self, params: dict[str, Any], session: JsonRpcSession, *, active_turn: ActiveTurn | None = None,
     ) -> dict[str, Any]:
         """Execute manual compaction. In-process callers await the committed summary."""
         from backend.agent.context import CompactionNoopError
+        from backend.app_server.turn_bridge import ThreadModelResources
         from backend.conversations.public_projection import build_structured_turn_error
 
         tid = str(params.get("threadId") or "").strip()
@@ -9529,13 +9584,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 if selected_effort:
                     llm_updates["reasoning_effort"] = selected_effort
                 config = replace(config, llm=replace(config.llm, **llm_updates))
-            llm_adapter = self.llm_factory(config) if callable(self.llm_factory) else None
-            owns_llm_adapter = False
-            if llm_adapter is None:
-                llm_adapter = await to_thread_cancel_safe(create_session_llm, config)
-                owns_llm_adapter = True
+            model_resources = ThreadModelResources()
             compact_artifact_store = None
+            compact_run = None
             try:
+                execution = await model_resources.capture(self, config, cwd)
+                llm_adapter = execution.llm
                 compact_memory_manager = None
                 thread_rt_for_compact = self.thread_runtime(store_id, tid)
                 compact_mem_settings = thread_rt_for_compact.capture_memory_settings(config.memories)
@@ -9566,6 +9620,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 from backend.app_server.turn_bridge import build_thread_permission_context
                 from backend.artifact.store import ArtifactStore
                 from backend.hooks.manager import HookEvent, load_hook_manager_for_workspace
+                from backend.llm.capabilities import capabilities_for_adapter
                 from backend.permissions.checker import PermissionChecker
                 from backend.permissions.context import ToolExecutionContext
                 from backend.services.tool_registry_factory import build_tool_registry
@@ -9601,10 +9656,6 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     llm_provider=llm_adapter,
                     mcp_manager=self.mcp_manager,
                 )
-                compact_tool_schemas = compact_tool_registry.get_schemas(
-                    permission_checker=perm_checker,
-                    permission_context=perm_ctx,
-                )
                 hook_metadata = {
                     "hook_session_id": tid,
                     "conversation_id": tid,
@@ -9621,6 +9672,19 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     run_id=compact_turn_id,
                     conversation_id=tid,
                 )
+                compact_run = RunContext(context_builder=context_builder, hook_manager=hook_manager,
+                    environment_thread_runtime=thread_rt_for_compact, turn_kind="compact")
+                compact_state = None
+                if not capabilities_for_adapter(llm_adapter).native_compaction:
+                    compact_run.model_execution = compact_run.active_model_execution = execution
+                    compact_state = await self._capture_local_compaction_step(
+                        record, cwd, perm_ctx, compact_run, compact_turn_id,
+                        registry=compact_tool_registry, artifact_store=compact_artifact_store,
+                    )
+                compact_tool_schemas = compact_tool_registry.get_schemas(
+                    permission_checker=perm_checker,
+                    permission_context=perm_ctx,
+                )
                 hook_context = ToolExecutionContext(
                     permission=perm_ctx,
                     permission_checker=perm_checker,
@@ -9631,7 +9695,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     turn_id=compact_turn_id,
                     llm=llm_adapter,
                     emit_event=_emit_compact_hook_event,
-                    run_context=RunContext(context_builder=context_builder, hook_manager=hook_manager),
+                    run_context=compact_run,
                     metadata=hook_metadata,
                 )
                 hook_manager.bind_runtime(
@@ -9640,7 +9704,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     tool_context=hook_context,
                 )
                 context_builder.bind_hook_manager(hook_manager)
-                context_builder._tool_execution_context = hook_context
+                context_builder.bind_tool_context(hook_context)
 
                 if not turn_started:
                     await _start_turn()
@@ -9655,6 +9719,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 await _notify_item()
                 summary = await context_builder.compact(
                     focus=focus,
+                    restore_state=compact_state,
                     manual=True,
                     tool_schemas=compact_tool_schemas,
                     request_metadata=compact_request_metadata,
@@ -9704,18 +9769,35 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 await run_context_compaction_hook(context_builder, HookEvent.POST_COMPACT, trigger="manual")
                 return {"turnId": compact_turn_id, "summary": summary_text}
             finally:
-                if compact_artifact_store is not None:
-                    try:
-                        compact_artifact_store.shutdown()
-                    except Exception:
-                        pass
-                if owns_llm_adapter and llm_adapter is not None:
-                    close_fn = getattr(llm_adapter, "aclose", None)
+                async def release_compact_resources():
+                    if compact_run is not None and compact_run.turn_environments is not None:
+                        try:
+                            await compact_run.close_environment_snapshots()
+                        except Exception:
+                            logger.warning("Could not close compaction environments", exc_info=True)
+                    if compact_artifact_store is not None:
+                        try:
+                            compact_artifact_store.shutdown()
+                        except Exception:
+                            logger.warning("Could not close compaction artifacts", exc_info=True)
+                    close_fn = model_resources.release()
                     if callable(close_fn):
                         try:
                             await close_fn()
                         except Exception:
-                            pass
+                            logger.warning("Could not close compaction adapter", exc_info=True)
+
+                close_task = asyncio.create_task(release_compact_resources())
+                try:
+                    while not close_task.done():
+                        try:
+                            await asyncio.shield(close_task)
+                        except asyncio.CancelledError:
+                            continue
+                    close_task.result()
+                finally:
+                    if compact_run is not None:
+                        compact_run.environment_thread_runtime.release_turn(asyncio.current_task())
         except asyncio.CancelledError:
             status = "interrupted"
             raise

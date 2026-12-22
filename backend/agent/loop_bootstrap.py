@@ -112,6 +112,18 @@ class AgentLoopBootstrap:
     run_context: RunContext = field(default_factory=RunContext)
 
 
+def execution_policy_load(owner, stack):
+    """Share the native policy owner's refresh rule across regular and compact steps."""
+    from backend.async_cleanup import to_thread_cancel_safe
+    from backend.permissions.exec_policy import ExecPolicyOwner, config_folders
+
+    if (owner is not None and owner.folders == config_folders(stack)
+            and owner._requirements_rules == stack.requirements.value_for("rules")):
+        return None
+    home = Path(next(layer.source.file for layer in reversed(stack.get_layers()) if layer.source.kind == "user")).parent
+    return to_thread_cancel_safe(ExecPolicyOwner, home=home, stack=stack)
+
+
 def _resolve_checkpoint_manager(state: AgentState) -> Any:
     """Return the turn's rewind manager, creating one when none was injected.
 
@@ -424,20 +436,17 @@ async def _bootstrap_agent_loop_impl(
     resolved_metadata["_concurrent_reasoning_summaries"] = model_snapshot.config.feature_flags.enabled(
         "concurrent_reasoning_summaries", False
     )
-    from backend.permissions.exec_policy import ExecPolicyOwner, config_folders
-    from backend.async_cleanup import retain_cleanup_task, to_thread_cancel_safe
+    from backend.async_cleanup import retain_cleanup_task
 
     thread_runtime = run_context.environment_thread_runtime
     if thread_runtime is not None or agent_session is not None:
         context._async_compaction = (thread_runtime or agent_session).async_compaction
     owner = thread_runtime.exec_policy_owner if thread_runtime is not None else context._exec_policy_owner
     policy_task = None
-    if (owner is None or owner.folders != config_folders(turn_config_stack)
-            or owner._requirements_rules != turn_config_stack.requirements.value_for("rules")):
-        home = Path(next(layer.source.file for layer in reversed(turn_config_stack.get_layers()) if layer.source.kind == "user")).parent
+    if (load_policy := execution_policy_load(owner, turn_config_stack)) is not None:
         # Native policy parsing is independent of environment/MCP discovery.
         # Join before constructing the network step or publishing tool policy.
-        policy_task = asyncio.create_task(to_thread_cancel_safe(ExecPolicyOwner, home=home, stack=turn_config_stack))
+        policy_task = asyncio.create_task(load_policy)
         _tracker["policy_task"] = policy_task
         retain_cleanup_task(policy_task, run_context.lifecycle_cleanup_tasks)
     from backend.skills.manager import SkillManager
