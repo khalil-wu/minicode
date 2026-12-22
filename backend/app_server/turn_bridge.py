@@ -5038,12 +5038,11 @@ async def run_thread_turn(
         if select_defaults and "environments" in updated_settings:
             updated_settings.pop("environments")
             settings_persisted_dirty = True
-        if "sandboxPolicy" in params and params["sandboxPolicy"] is not None:
+        # turn_processor.rs:928-973 and session/thread_settings.rs:122-142
+        # persist a sparse approval change independently of the sandbox.
+        sandbox_changed = params.get("sandboxPolicy") is not None
+        if sandbox_changed or params.get("approvalPolicy") not in (None, ""):
             resolved_mode, resolved_approval, resolved_sandbox = resolve_thread_policy(
-                params,
-                existing_record=record,
-            )
-            resolved_sandbox_policy = resolve_thread_sandbox_policy(
                 params,
                 existing_record=record,
             )
@@ -5055,13 +5054,16 @@ async def run_thread_turn(
                 else {}
             )
             existing_app_policy["approval_policy"] = resolved_approval
-            existing_app_policy["sandbox_mode"] = resolved_sandbox
-            if resolved_sandbox_policy is not None:
-                existing_app_policy["sandbox_policy"] = copy.deepcopy(resolved_sandbox_policy)
+            if sandbox_changed:
+                existing_app_policy["sandbox_mode"] = resolved_sandbox
+                resolved_sandbox_policy = resolve_thread_sandbox_policy(params, existing_record=record)
+                if resolved_sandbox_policy is not None:
+                    existing_app_policy["sandbox_policy"] = copy.deepcopy(resolved_sandbox_policy)
+                if isinstance(params["sandboxPolicy"], Mapping):
+                    updated_settings["sandbox_policy"] = copy.deepcopy(dict(params["sandboxPolicy"]))
+                updated_settings.pop("active_permission_profile", None)
             record.context_snapshot["app_server_policy"] = existing_app_policy
             record.permission_mode = resolved_mode
-            updated_settings["sandbox_policy"] = copy.deepcopy(dict(params["sandboxPolicy"])) if isinstance(params["sandboxPolicy"], Mapping) else updated_settings.get("sandbox_policy")
-            updated_settings.pop("active_permission_profile", None)
             settings_persisted_dirty = True
         if permissions_override is not None:
             updated_settings["active_permission_profile"] = copy.deepcopy(permissions_override)
