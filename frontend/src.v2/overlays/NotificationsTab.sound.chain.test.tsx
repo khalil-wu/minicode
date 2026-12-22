@@ -78,7 +78,7 @@ it("launches ordinary renderer preview before durable import and saves only the 
   const wav = native.import.mock.calls[0][0].wav as number[];
   expect(new DataView(new Uint8Array(wav).buffer).getUint32(24, true)).toBe(48000);
   await act(async () => { imported(selectedSound); });
-  expect(native.update).toHaveBeenCalledExactlyOnceWith({ notificationSound: selectedSound });
+  expect(native.update).toHaveBeenCalledExactlyOnceWith({ notificationSound: selectedSound }, { silent: true });
   expect(native.preview).toHaveBeenCalledExactlyOnceWith("none");
   expect(trigger).toHaveProperty("disabled", false);
   expect(sources[0].stop).not.toHaveBeenCalled();
@@ -94,7 +94,7 @@ it("aborts the ordinary renderer preview when import fails without publishing a 
   await act(async () => { fail(new Error("Atomic import failed")); });
   expect(sources[0].stop).toHaveBeenCalledOnce();
   expect(native.update).not.toHaveBeenCalled();
-  expect(pushToast).toHaveBeenCalledWith("无法导入此声音。请选择小于 30 秒和 10 MB 的 MP3、WAV、FLAC 或 Ogg 文件。", "error");
+  expect(pushToast).toHaveBeenCalledExactlyOnceWith("无法导入此提示音。请选择时长不超过 30 秒且大小不超过 10 MB 的 MP3、WAV、FLAC 或 Ogg 文件", "error");
   expect(trigger).toHaveProperty("disabled", false);
 });
 
@@ -108,7 +108,7 @@ it("keeps native bytes out of the renderer decoder and previews the selected nat
   await waitFor(() => expect(native.update).toHaveBeenCalled());
   expect(native.events).toEqual(["preview:none", "import", "preview:native", "save"]);
   expect(native.import).toHaveBeenCalledExactlyOnceWith({ name: sound.name, bytes: [1, 2, 3], nativeExtension: ".aiff" });
-  expect(native.update).toHaveBeenCalledExactlyOnceWith({ notificationSound: sound });
+  expect(native.update).toHaveBeenCalledExactlyOnceWith({ notificationSound: sound }, { silent: true });
   expect(sources).toHaveLength(0);
 });
 
@@ -122,4 +122,27 @@ it("cancels a picker without decode, import or preference changes", async () => 
   expect(native.update).not.toHaveBeenCalled();
   expect(sources).toHaveLength(0);
   expect(pushToast).not.toHaveBeenCalled();
+});
+
+it("reports one sound save error and cancels the pending preview after a refused preference write", async () => {
+  native.update.mockResolvedValueOnce(false);
+  render(<NotificationsTab />);
+  const trigger = await chooseCustom();
+  await waitFor(() => expect(trigger).toHaveProperty("disabled", false));
+  expect(native.update).toHaveBeenCalledExactlyOnceWith({ notificationSound: selectedSound }, { silent: true });
+  expect(pushToast).toHaveBeenCalledExactlyOnceWith("无法更改通知提示音。请重试", "error");
+  expect(sources[0].stop).toHaveBeenCalledOnce();
+  expect(trigger.textContent).toBe("无");
+});
+
+it("keeps a valid selection after a refused preview and reports only its source message", async () => {
+  native.preview.mockResolvedValueOnce(false);
+  render(<NotificationsTab />);
+  const trigger = screen.getByRole("button", { name: /^通知提示音，当前：/ });
+  await waitFor(() => expect(trigger).toHaveProperty("disabled", false));
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("option", { name: "经典" }));
+  await waitFor(() => expect(trigger).toHaveProperty("disabled", false));
+  expect(native.update).toHaveBeenCalledExactlyOnceWith({ notificationSound: "classic" }, { silent: true });
+  expect(pushToast).toHaveBeenCalledExactlyOnceWith("无法试听提示音", "error");
 });

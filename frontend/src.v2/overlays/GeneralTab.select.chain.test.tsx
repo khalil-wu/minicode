@@ -163,11 +163,11 @@ it("persists turn completion, permission and question notifications inside Notif
   expect(completion.closest(".mc-select-menu")?.classList.contains("settings-select")).toBe(true);
   fireEvent.click(completion);
   fireEvent.click(screen.getByRole("option", { name: "始终" }));
-  expect(native.update).toHaveBeenLastCalledWith({ turnCompletionNotifications: "always" });
+  expect(native.update).toHaveBeenLastCalledWith({ turnCompletionNotifications: "always" }, { silent: true });
   fireEvent.click(screen.getByRole("switch", { name: "启用权限通知" }));
-  expect(native.update).toHaveBeenLastCalledWith({ permissionNotifications: false });
+  expect(native.update).toHaveBeenLastCalledWith({ permissionNotifications: false }, { silent: true });
   fireEvent.click(screen.getByRole("switch", { name: "启用问题通知" }));
-  expect(native.update).toHaveBeenLastCalledWith({ questionNotifications: false });
+  expect(native.update).toHaveBeenLastCalledWith({ questionNotifications: false }, { silent: true });
   expect(useAppStore.getState().draft).toBe("ORIGINAL UNSENT DRAFT");
 });
 
@@ -251,7 +251,7 @@ it("persists real maintenance choices in GeneralTab and a native sound selection
   expect(screen.getAllByRole("option").map(option => option.textContent)).toEqual(["默认", "经典", "无", "选择自定义声音…"]);
   fireEvent.click(screen.getByRole("option", { name: "经典" }));
   await vi.waitFor(() => expect(native.previewNotificationSound).toHaveBeenCalledExactlyOnceWith("classic"));
-  expect(native.update).toHaveBeenLastCalledWith({ notificationSound: "classic" });
+  expect(native.update).toHaveBeenLastCalledWith({ notificationSound: "classic" }, { silent: true });
   expect(useAppStore.getState().draft).toBe("ORIGINAL UNSENT DRAFT");
 });
 
@@ -383,5 +383,5 @@ it("W8VIS-07 & W6CSS-05: renders Desktop notifications heading, Dot notification
   const dotSwitch = screen.getByRole("switch", { name: "启用 dot 通知" });
   expect(dotSwitch.getAttribute("aria-checked")).toBe("true");
   fireEvent.click(dotSwitch);
-  expect(native.update).toHaveBeenLastCalledWith({ dotNotifications: false });
+  expect(native.update).toHaveBeenLastCalledWith({ dotNotifications: false }, { silent: true });
 });

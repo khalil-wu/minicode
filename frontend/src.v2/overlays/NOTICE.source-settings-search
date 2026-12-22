@@ -213,3 +213,11 @@ also retain a separate comparison without the host's 1px frame. These
 captures cover the local desktop group, not remote accounts or the full
 settings shell. See output/swarm-20261222/notifications in the integration
 worktree for the inputs, raw images, geometry and pixel differences.
+
+In 550137.ac38e0ef1b.js, ZjnI.U observes previewSound separately from the
+sound save and suppresses preview failures after cancellation. A failed
+import aborts playback and uses notifications.sound.importError. A failed
+write uses notifications.sound.saveError. ZjnI's turn and toggle writes
+use notifications.preference.saveError. The shared MiniCode preference
+owner still handles optimistic writes and rollback. Its silent option
+prevents a second, raw IPC error toast for these controls.
