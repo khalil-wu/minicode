@@ -57,12 +57,15 @@
 .settings-search-result-detailed .settings-center-tab-label { line-height: 24px; }
 .settings-search-result-detailed .settings-center-tab-icon { height: 24px; align-self: flex-start; }
 .settings-search-result-panel { overflow: hidden; color: var(--settings-nav-tertiary); font-size: var(--text-xs); line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
-.settings-search-highlight { outline: 2px solid color-mix(in oklch, var(--accent-primary) 55%, transparent); outline-offset: 5px; border-radius: var(--radius-sm); }
-/* jxU8.P highlights registered entries without replacing native keyboard focus. */
-.settings-center-main[data-settings-panel="personalization"] [data-settings-search-entry] {
+/* jxU8.P uses the animated fill and native focus on registered entries. */
+.settings-center-main [data-settings-search-entry]:focus-visible {
   outline: revert;
   outline-offset: revert;
-  border-radius: 0;
+}
+.settings-search-highlight:not([data-settings-search-entry]) {
+  outline: 2px solid color-mix(in oklch, var(--accent-primary) 55%, transparent);
+  outline-offset: 5px;
+  border-radius: var(--radius-sm);
 }
 
 .scheduler-task-title { border: 0; padding: 0; background: transparent; color: var(--text-primary); font-weight: var(--fw-medium); font-size: var(--mc-font-body); text-align: left; }

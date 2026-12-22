@@ -232,3 +232,11 @@ The dropdown and search share the same label IDs and existing preference
 values. options-reference.cjs and options-reference.json in the integration
 notifications audit exercise the installed DDOY.s9 with these descriptors,
 including the two locales and both kinds of platform catalog.
+
+Search row focus in the same 26.1209.32027 build, inspected 2026-12-22.
+11564.2aba765e87.js jxU8.P centers an entry, focuses the row with
+preventScroll and runs its 1400 ms background fill. AWNZ.ic leaves the
+outline to native focus-visible behavior. MiniCode limits the legacy
+outline to unregistered text matches. The integrated notifications audit
+captures the installed page and the desktop row at 100 ms after pointer
+and keyboard navigation with reduced motion enabled.
