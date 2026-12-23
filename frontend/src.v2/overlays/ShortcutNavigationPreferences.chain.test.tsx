@@ -43,8 +43,8 @@ const toolbarHost = () => {
   return host;
 };
 
-it.each(["数字快捷键", "在默认浏览器中打开网页链接"])("closes the %s preference menu when hidden without writing or resetting its search", async label => {
-  const role = label === "数字快捷键" ? "listbox" : "menu";
+it.each(["切换到第 1–9 个标签页", "在默认浏览器中打开网页链接"])("closes the %s preference menu when hidden without writing or resetting its search", async label => {
+  const role = "menu";
   const view = render(<ShortcutsTab active />);
   await waitFor(() => expect(screen.getByRole("button", { name: new RegExp(`^${label}，当前：`) })).toHaveProperty("disabled", false));
   fireEvent.change(screen.getByRole("textbox", { name: "搜索键盘快捷键" }), { target: { value: label } });
@@ -63,11 +63,14 @@ it.each(["数字快捷键", "在默认浏览器中打开网页链接"])("closes 
 
 it("persists the two Source preference rows through the real preferences hook and exposes four modifier choices", async () => {
   render(<><Behavior /><ShortcutsTab /></>);
-  await waitFor(() => expect(screen.getByRole("button", { name: /^数字快捷键，当前：/ })).toHaveProperty("disabled", false));
-  fireEvent.click(screen.getByRole("button", { name: /^数字快捷键，当前：/ }));
-  fireEvent.click(screen.getByRole("option", { name: "Ctrl+1–9 选择聊天" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: /^切换到第 1–9 个标签页，当前：/ })).toHaveProperty("disabled", false));
+  fireEvent.click(screen.getByRole("button", { name: /^切换到第 1–9 个标签页，当前：/ }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "Alt+1–9" }));
   await waitFor(() => expect(useAppStore.getState().primaryNumberShortcutTarget).toBe("sidebar"));
   expect(native.set).toHaveBeenCalledWith({ primaryNumberShortcutTarget: "sidebar" });
+  expect(screen.getByRole("button", { name: "切换到第 1–9 个标签页，当前：Alt+1–9" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "跳转到第 1–9 个聊天，当前：Ctrl+1–9" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "跳转到最近的聊天 1–6，当前：Ctrl+Alt+1–6" })).toBeTruthy();
   fireEvent.change(screen.getByRole("textbox", { name: "搜索键盘快捷键" }), { target: { value: "浏览器" } });
   fireEvent.click(screen.getByRole("button", { name: /^在默认浏览器中打开网页链接，当前：/ }));
   expect(screen.getAllByRole("menuitemradio").map(option => option.textContent)).toEqual(["未分配", "Ctrl+单击", "Alt+单击", "Ctrl+Shift+点击"]);
@@ -306,6 +309,68 @@ it("honors switched modifiers, individual number overrides, occupied slots and e
   useAppStore.getState().resetShortcutBindings();
 });
 
+it("restores the selected group on failed IPC, never resets its peers and accepts retry", async () => {
+  const { LS } = await import("../stores/shared-helpers");
+  useAppStore.getState().resetShortcutBindings();
+  for (const [id, key] of [["focusTab1", "Alt+Shift+H"], ["thread2", "Alt+Shift+J"], ["recentThread3", "Alt+Shift+U"]] as const) {
+    expect(useAppStore.getState().setShortcutBinding(id, key).ok).toBe(true);
+  }
+  const previous = localStorage.getItem(LS.shortcutBindings)!;
+  const view = render(<><Keyboard /><ShortcutsTab /></>);
+  const trigger = await screen.findByRole("button", { name: "切换到第 1–9 个标签页，当前：自定义" });
+  fireEvent.click(trigger);
+  expect(screen.getAllByRole("menuitemradio", { checked: false })).toHaveLength(2);
+  fireEvent.click(screen.getByRole("menuitem", { name: "自定义…" }));
+  expect(screen.getByRole("button", { name: "更改“聚焦第 1 个标签页”的快捷键" })).toBeTruthy();
+  expect(view.container.querySelector('[data-shortcut-id="thread2"]')).toBeNull();
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("menuitem", { name: "隐藏各个快捷键" }));
+  expect(view.container.querySelector('[data-shortcut-id="focusTab1"]')).toBeNull();
+  const choose = () => {
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /Alt\+1–9/ }));
+  };
+  const write = vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => { throw new Error("quota"); });
+  choose();
+  expect((await screen.findByRole("alert")).textContent).toBe("无法应用快捷键预设。请重试。");
+  expect(native.set).not.toHaveBeenCalled();
+  write.mockRestore();
+  native.set.mockImplementationOnce(async () => {
+    expect(localStorage.getItem(LS.shortcutBindings)).not.toContain("focusTab1");
+    throw new Error("IPC failed");
+  });
+  choose();
+  expect((await screen.findByRole("alert")).closest("[data-settings-search-entry]")?.id).toBe("keyboard-shortcut-number-preference");
+  expect(localStorage.getItem(LS.shortcutBindings)).toBe(previous);
+  expect(useAppStore.getState().shortcutBindings.focusTab1).toEqual(["Alt+Shift+H"]);
+  expect(native.set).toHaveBeenCalledTimes(1);
+  choose();
+  await waitFor(() => expect(useAppStore.getState().primaryNumberShortcutTarget).toBe("sidebar"));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(useAppStore.getState().shortcutBindings).toMatchObject({ focusTab1: ["Alt+Digit1"], thread2: ["Alt+Shift+J"], recentThread3: ["Alt+Shift+U"] });
+  expect(JSON.parse(localStorage.getItem(LS.shortcutBindings)!)).toEqual(JSON.parse(previous).filter((item: { command: string }) => item.command !== "focusTab1"));
+  expect(useAppStore.getState().draft).toBe("Keep keyboard draft");
+  view.unmount();
+  useAppStore.getState().resetShortcutBindings();
+});
+
+it("preserves a later peer keymap during a rejected target change", async () => {
+  const { NUMBER_SHORTCUT_GROUPS } = await import("../lib/shortcut-navigation");
+  const { LS } = await import("../stores/shared-helpers");
+  const store = useAppStore.getState();
+  store.resetShortcutBindings();
+  store.setShortcutBinding("focusTab1", "Alt+Shift+H");
+  const peer = [{ command: "focusTab3", key: "Alt+Shift+F" }];
+  await expect(store.applyNumberShortcutPreset(NUMBER_SHORTCUT_GROUPS[0], async () => {
+    localStorage.setItem(LS.shortcutBindings, JSON.stringify(peer));
+    window.dispatchEvent(new StorageEvent("storage", { key: LS.shortcutBindings, storageArea: localStorage, newValue: JSON.stringify(peer) }));
+    throw new Error("rejected");
+  })).rejects.toThrow("rejected");
+  expect(JSON.parse(localStorage.getItem(LS.shortcutBindings)!)).toEqual(peer);
+  expect(useAppStore.getState().shortcutKeymap).toEqual(peer);
+  store.resetShortcutBindings();
+});
+
 it("routes both key groups live and gives custom bindings priority without switching application modes", async () => {
   render(<Keyboard />);
   await waitFor(() => expect(native.get).toHaveBeenCalled());
@@ -519,7 +584,7 @@ it("preserves the text search query, filtered results, and outer settings on com
   }
   render(<Boundary />);
   const search = await screen.findByRole("textbox", { name: "搜索键盘快捷键" }) as HTMLInputElement;
-  await waitFor(() => expect(screen.getByRole("button", { name: /^数字快捷键，当前：/ })).toHaveProperty("disabled", false));
+  await waitFor(() => expect(screen.getByRole("button", { name: /^切换到第 1–9 个标签页，当前：/ })).toHaveProperty("disabled", false));
   const initialRows = document.querySelectorAll("[data-shortcut-id]").length;
   expect(initialRows).toBeGreaterThan(0);
 

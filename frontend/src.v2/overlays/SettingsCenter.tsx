@@ -29,6 +29,7 @@ import { PluginsTab as PluginsTabComponent, PluginSettingsToolbar } from "./Plug
 import { AVAILABLE_REASONING_SETTING_ID, EXTERNAL_BROWSER_SHORTCUT_SETTING, SETTINGS_OPTIONS, STORAGE_SETTINGS, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionKeywords, translateSettingsOptionTitle } from "./settingsSearch";
 import { orderReasoningEfforts } from "../lib/reasoning-effort-label";
 import { SETTINGS_SHORTCUT_DEFINITIONS, shortcutSettingsCopy } from "../lib/shortcut-sections";
+import { NUMBER_SHORTCUT_GROUPS, numberGroupSettingId } from "../lib/shortcut-navigation";
 import { formatShortcut, isCodeShortcut, isDesktopOnlyShortcut } from "../lib/keyboard-shortcuts";
 import { ImportSettingsTab as ImportSettingsTabComponent } from "./ImportSettingsTab";
 import { createPetChat } from "../pets/createPetChat";
@@ -501,9 +502,11 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
         // registered hashes the same row lookup as a sidebar search selection.
         if (intent.hash && intent.section === "shortcuts") {
           const command = SETTINGS_SHORTCUT_DEFINITIONS.find(item => item.settingId === anchor);
-          if (command) {
+          const group = isDesktop() && NUMBER_SHORTCUT_GROUPS.find(item => numberGroupSettingId(item) === anchor);
+          if (command || group) {
+            const title = command?.label ?? anchor;
             setShortcutNavigationKey(key => key + 1);
-            setSearchTarget({ tab: "shortcuts", title: command.label, sourceTitle: command.label, settingId: anchor });
+            setSearchTarget({ tab: "shortcuts", title, sourceTitle: title, settingId: anchor });
             return;
           }
         }
@@ -815,6 +818,11 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
       optionLabels: option.choices?.(currentPlatform).map(({ labelId }) => language.formatMessage({ id: labelId },
         { platform: currentPlatform === "darwin" ? "macOS" : "other" })),
     })),
+    ...(isDesktop() && availableTabIds.has("shortcuts") ? NUMBER_SHORTCUT_GROUPS.map(group => {
+      const title = language.formatMessage({ id: "settings.keyboardShortcuts.numberGroups." + group.id });
+      const description = language.formatMessage({ id: "settings.keyboardShortcuts.numberGroups." + group.id + ".description" });
+      return { tab: "shortcuts" as const, settingId: numberGroupSettingId(group), title, sourceTitle: title, description, keywords: "" };
+    }) : []),
     ...(availableTabIds.has("shortcuts")
       ? SETTINGS_SHORTCUT_DEFINITIONS
         .filter(shortcut => (appMode === "code" || !isCodeShortcut(shortcut.id)) && (isDesktop() || !isDesktopOnlyShortcut(shortcut.id)))
@@ -1175,7 +1183,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
               {tab === "storage" && <StorageTab active={settingsOpen && tab === activeTab} />}
               {tab === "worktrees" && <WorktreesTab active={settingsOpen && tab === activeTab} />}
               {tab === "personalization" && <PersonalizationTab active={settingsOpen && tab === activeTab} searchAvailabilityEnabled={settingsOpen && Boolean(settingsQuery.trim())} instructionsRequest={instructionsRequest} onMemorySearchAvailability={reportPersonalizationMemorySearchReady} />}
-              {tab === "shortcuts" && <ShortcutsTab key={shortcutNavigationKey} active={settingsOpen && tab === activeTab} toolbarHost={toolbarHost} searchTarget={searchTarget?.tab === "shortcuts" && !searchTarget.settingId ? searchTarget.title : undefined} />}
+              {tab === "shortcuts" && <ShortcutsTab key={shortcutNavigationKey} targetId={searchTarget?.tab === "shortcuts" ? searchTarget.settingId : undefined} active={settingsOpen && tab === activeTab} toolbarHost={toolbarHost} searchTarget={searchTarget?.tab === "shortcuts" && !searchTarget.settingId ? searchTarget.title : undefined} />}
               {tab === "general" && (
                 <><div hidden={licensesOpen}><GeneralTab active={settingsOpen && tab === activeTab && !licensesOpen}
                   onOpenLicenses={openLicenses}

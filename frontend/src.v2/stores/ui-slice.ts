@@ -28,6 +28,7 @@ import {
   writeLS,
   tryWriteLS,
   readLS,
+  removeLS,
   initialTheme,
   initialAppearanceState,
   initialResolvedTheme,
@@ -597,6 +598,35 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
     }
     set({ shortcutKeymap, shortcutBindings: resolveShortcutKeymap(shortcutKeymap, get().primaryNumberShortcutTarget) });
     return { ok: true };
+  },
+  // early-bootstrap-868.nS resets only the selected group, and restores
+  // the previous keymap if the desktop target cannot be saved.
+  applyNumberShortcutPreset: async (group, saveTarget) => {
+    const { shortcutKeymap, primaryNumberShortcutTarget } = get();
+    let next = shortcutKeymap;
+    for (const id of group.commandIds) {
+      if (next.some(entry => entry.command === id)) {
+        next = updateShortcutKeymap(next, id, { type: "reset" }, primaryNumberShortcutTarget);
+      }
+    }
+    if (next === shortcutKeymap) return saveTarget();
+    const previous = readLS(LS.shortcutBindings);
+    const pending = JSON.stringify(next);
+    const stored = tryWriteLS(LS.shortcutBindings, pending);
+    if (!stored.ok) throw stored.error;
+    try {
+      await saveTarget();
+    } catch (error) {
+      // A different window may already own a newer map. Never overwrite it.
+      if (readLS(LS.shortcutBindings) === pending) {
+        if (previous === null) removeLS(LS.shortcutBindings);
+        else writeLS(LS.shortcutBindings, previous);
+      }
+      throw error;
+    } finally {
+      const current = initialShortcutKeymap();
+      set({ shortcutKeymap: current, shortcutBindings: resolveShortcutKeymap(current, get().primaryNumberShortcutTarget) });
+    }
   },
   resetShortcutBindings: () => {
     const persisted = tryWriteLS(LS.shortcutBindings, "[]");

@@ -157,3 +157,16 @@ The installed dialog and styles ran with a controlled command subset and
 both primary targets under output/parity-1223/panels/numbers-01 and -02.
 The three single-chord searches match the original row text and geometry.
 Other navigation commands still differ in labels and defaults.
+
+Editable number groups, Codex Desktop 26.1209.32027
+323384.fwVb.eu uses the regular QyE3.vg settings button and an independent
+radio group and customize action per row. GocZ.Jj provides the group anchors.
+448563.n5iL.Yv calls commandKeybindings.applyNumberPreset. The installed
+app.asar early-bootstrap-916-154008c1c4a0eeaa.js delegates to nS and nT in
+early-bootstrap-868-440a2c053089a051.js. They drop the selected group's
+edits, restore displaced defaults and roll back the map on a failed target
+change. MiniCode does this through its saved shortcut keymap and existing
+preferences IPC, preserving a concurrent writer on rollback. The old
+minicode.shortcuts.numberPreset label had no dispatch consumer. Stored
+bindings and desktop preferences remain authoritative. Output evidence
+is in panels/numbers-edit-01 and panels/granted-numbers-edit-*.

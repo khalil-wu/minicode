@@ -260,11 +260,17 @@ it("W10APP-12: exposes category filters, recentChats, desktop Send, voiceDictati
     expect(within(categories).getByRole("button", { pressed: true })).toBe(allFilter);
     expect(codingFilter.getAttribute("aria-pressed")).toBe("false");
 
-    // 3rd number preset recentChats persists
-    const numBtn = await screen.findByRole("button", { name: /^数字快捷键，当前：/ });
+    // The installed recent chats preset persists by restoring its own six slots.
+    act(() => { useAppStore.getState().setShortcutBinding("recentThread2", "Alt+Shift+T"); });
+    const numBtn = await screen.findByRole("button", { name: "跳转到最近的聊天 1–6，当前：自定义" });
     fireEvent.click(numBtn);
-    fireEvent.click(screen.getByRole("option", { name: /1–6 切换最近聊天/ }));
-    expect(localStorage.getItem("minicode.shortcuts.numberPreset")).toBe("recentChats");
+    expect(screen.getAllByRole("menuitemradio")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /Ctrl\+Alt\+1–6/ }));
+    await screen.findByRole("button", { name: "跳转到最近的聊天 1–6，当前：Ctrl+Alt+1–6" });
+    expect(useAppStore.getState().shortcutBindings.recentThread2).toEqual(["Mod+Alt+Digit2"]);
+    expect(JSON.parse(localStorage.getItem(LS.shortcutBindings)!)).not.toContainEqual(expect.objectContaining({ command: "recentThread2" }));
+    expect(localStorage.getItem("minicode.shortcuts.numberPreset")).toBeNull();
+    expect(set).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "发送消息，当前：按 Enter 键" }));
     const items = within(screen.getByRole("menu", { name: "发送消息" })).getAllByRole("menuitem");
