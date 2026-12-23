@@ -168,6 +168,86 @@ test("Close Workspace claims the original source veto and retains both original 
   assert.equal(source.unsavedMarker, "backed-up dirty source working copy"); assert.equal(f.processes.length, 2);
 });
 
+const recentFolderPath = root => decodeURIComponent(pathToFileURL(root).pathname).replace(/^\/[A-Z]:/, drive => drive.toLowerCase());
+
+test("the empty Welcome page receives only the previous workbench's own recent folder under its current authority", async t => {
+  const f = await setup(t, { executeJavaScript(view, script) {
+    if (!script.includes("_workbench.getRecentlyOpened")) return;
+    const authority = new URL(view.url).host;
+    return { workspaces: [f.workspaceB, folder].map(root => ({ remoteAuthority: authority,
+      folderUri: { scheme: "vscode-remote", authority, path: recentFolderPath(root) } })), files: [] };
+  } });
+  const folder = path.join(f.root, "work 雪 %23 + #");
+  await fs.mkdir(folder);
+  const navigation = { ownerId: "stable-window", isCurrent: () => true };
+  const empty = { folderNavigation: { ...navigation, draftOwner: { session_id: "session", draft_id: "empty" } } };
+  await f.show("", empty);
+  const previous = await f.show(folder, { folderNavigation: { ...navigation, requestOwner: { session_id: "session", conversation_id: "task" } } });
+  f.host.hide(f.owner);
+  const next = await f.show("", empty);
+  await new Promise(setImmediate);
+  assert.equal(next.reused, true);
+  assert.notEqual(next.serverPid, previous.serverPid);
+  const [welcome, source] = f.views;
+  const updates = welcome.scripts.filter(script => script.includes("_workbench.addToRecentlyOpened"));
+  assert.equal(updates.length, 1);
+  assert.ok(updates[0].includes(JSON.stringify(recentFolderPath(folder))));
+  assert.ok(updates[0].includes(JSON.stringify(new URL(welcome.url).host)));
+  assert.ok(!updates[0].includes(new URL(source.url).host));
+  assert.ok(!updates[0].includes(f.workspaceB));
+  assert.equal(source.scripts.filter(script => script.includes("_workbench.getRecentlyOpened")).length, 1);
+  await f.show("", empty);
+  assert.equal(welcome.scripts.filter(script => script.includes("_workbench.addToRecentlyOpened")).length, 1);
+  assert.equal(f.owner.sent.length, 0);
+});
+
+test("removed, foreign, disconnected and stale source history cannot populate the current empty window", async t => {
+  const pending = deferred(), started = deferred();
+  let recent;
+  const f = await setup(t, { executeJavaScript(_view, script) {
+    if (!script.includes("_workbench.getRecentlyOpened")) return;
+    if (recent === pending.promise) started.resolve();
+    return recent;
+  } });
+  const navigation = { ownerId: "stable-window", isCurrent: () => true };
+  const folder = { folderNavigation: { ...navigation, requestOwner: { session_id: "session", conversation_id: "task" } } };
+  const empty = (session_id = "session") => ({ folderNavigation: { ...navigation, draftOwner: { session_id, draft_id: "empty" } } });
+  await f.show(f.workspaceA, folder);
+  const [source] = f.views;
+  const authority = new URL(source.url).host;
+  const entry = { remoteAuthority: authority, folderUri: { scheme: "vscode-remote", authority, path: recentFolderPath(f.workspaceA) } };
+  for (const workspaces of [[], [{ ...entry, folderUri: { ...entry.folderUri, authority: "foreign" } }],
+    [{ ...entry, folderUri: { ...entry.folderUri, scheme: "file" } }], [{ ...entry, folderUri: { ...entry.folderUri, query: "payload" } }],
+    [{ ...entry, remoteAuthority: "other" }], [{ ...entry, folderUri: { ...entry.folderUri, path: f.workspaceB } }]]) {
+    recent = { workspaces };
+    await f.show("", empty());
+    await new Promise(setImmediate);
+    await f.show(f.workspaceA, folder);
+  }
+  recent = { workspaces: [entry] };
+  const originalURL = source.url;
+  source.url = "http://127.0.0.1:1/changed";
+  await f.show("", empty());
+  await new Promise(setImmediate);
+  source.url = originalURL;
+  await f.show(f.workspaceA, folder);
+  await f.show("", empty("new-session"));
+  await new Promise(setImmediate);
+  await f.show(f.workspaceA, folder);
+  await f.show("");
+  await new Promise(setImmediate);
+  await f.show(f.workspaceA, folder);
+  recent = pending.promise;
+  const next = await f.show("", empty());
+  assert.equal(next.visible, true);
+  assert.ok(source.scripts.some(script => script.includes("_workbench.getRecentlyOpened")));
+  await started.promise;
+  await f.show(f.workspaceB, folder);
+  pending.resolve({ workspaces: [entry] });
+  await new Promise(setImmediate);
+  assert.equal(f.views.flatMap(view => view.scripts).some(script => script.includes("_workbench.addToRecentlyOpened")), false);
+});
+
 test("an original shutdown veto keeps the old owner visible and never admits an empty claim", async t => {
   const f = await setup(t, { folderNavigationNext(view) { return new Promise(resolve => { view.nextNavigation = resolve; }); },
     executeJavaScript(_view, script) { return !script.includes("_minicode.checkWindowClose"); } });
