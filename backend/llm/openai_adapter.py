@@ -4421,6 +4421,10 @@ class OpenAIAdapter(LLMAdapter):
         finish_reason = ""
         completed_response_provider_items: list[dict[str, Any]] = []
         completed_messages: dict[str, tuple[int, dict[str, Any]]] = {}
+
+        def closed_messages() -> list[dict[str, Any]]:
+            return [item for _, item in sorted(completed_messages.values(), key=lambda pair: pair[0])]
+
         closed_response_items: list[dict[str, Any]] = []
         terminal_tool_calls: list[ToolCallEvent] = []
         completed_response_message_phase = ""
@@ -6190,6 +6194,7 @@ class OpenAIAdapter(LLMAdapter):
                         type=StreamEventType.ERROR,
                         content=f"Responses API response failed: {message}",
                         raw=error_raw,
+                        provider_items=closed_messages(),
                     )
                     return
                 elif event_type in {"error", "response.error"}:
@@ -6248,6 +6253,7 @@ class OpenAIAdapter(LLMAdapter):
             yield StreamEvent(
                 type=StreamEventType.ERROR,
                 content="Responses API stream ended before a terminal response event.",
+                provider_items=closed_messages(),
                 raw={
                     "provider": "openai_responses",
                     "event_type": "eof_without_terminal",
