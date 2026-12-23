@@ -689,11 +689,7 @@ class TurnIterationRuntime:
                     if "_app_turn_input" in submitted_input:
                         self.state.prompt_context["app_turn_input"] = submitted_input["_app_turn_input"]
                     if boundary_input.consumed_steer is not None:
-                        steer_additional = submitted_input.get("additional_context")
-                        if isinstance(steer_additional, list):
-                            for entry in steer_additional:
-                                if isinstance(entry, dict):
-                                    self.context.append_additional_context_entry(entry)
+                        self.context.append_client_additional_context(submitted_input.get("additional_context"))
                         steer_resp_meta = submitted_input.get("responsesapi_client_metadata")
                         if isinstance(steer_resp_meta, dict) and steer_resp_meta:
                             merged_meta = dict(self.metadata.get("_source_responses_metadata") or {})

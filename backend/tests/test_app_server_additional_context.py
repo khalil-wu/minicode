@@ -1,0 +1,273 @@
+"""Client world-state inputs from v2 JSON-RPC through Responses and cold replay."""
+from __future__ import annotations
+
+import asyncio
+from copy import deepcopy
+import hashlib
+import json
+from uuid import UUID
+
+import pytest
+
+from backend.agent.context import ContextBuilder
+from backend.app_server.additional_context import decode_additional_context, validate_additional_context_names
+from backend.app_server.protocol import JsonRpcError
+from backend.app_server.service import AppServerService
+from backend.conversations.repository import ConversationRepository
+from backend.tests.guardian_http_fixture import http_endpoint, send_sse
+from backend.tests.test_app_server_message_phase import (
+    _desktop_socket, _isolate_settings_env, _responses, _write_phase_settings,
+)
+from backend.tests.test_app_server_prompt_and_shell_lifecycle import _RpcHarness
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("experimental", [False, True])
+async def test_structure_precedes_capability_and_semantics_follow_it(tmp_path, monkeypatch, experimental):
+    _isolate_settings_env(monkeypatch, tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    service = AppServerService(repository=ConversationRepository(tmp_path / "store"), default_workspace=workspace)
+    harness = _RpcHarness(service)
+    try:
+        await harness.rpc(1, "initialize", {"clientInfo": {"name": "fixture", "version": "1"},
+            "capabilities": {"experimentalApi": experimental}})
+        await harness.rpc(2, "initialized", {})
+        tid = (await harness.rpc(3, "thread/start", {"cwd": str(workspace)}))["thread"]["id"]
+        missing = "00000000-0000-4000-8000-000000000123"
+        params = {"threadId": tid, "input": [{"type": "text", "text": "Inspect."}]}
+        bad_name = {"k": {"kind": "untrusted", "value": "text", "name": "Bad"}}
+        bad_app = {"k": {"kind": "application", "value": "text", "name": "label"}}
+        seq = 3
+        for method in ("turn/start", "turn/steer"):
+            inactive = f"thread not found: {missing}" if method == "turn/start" else "no active turn to steer"
+            gate = f"{method}.additionalContext requires experimentalApi capability"
+            base = {**params, **({"threadId": missing} if method == "turn/start" else {"expectedTurnId": "absent"})}
+            invalid = [
+                ([], "invalid type: sequence, expected a map"),
+                (7, "invalid type: integer `7`, expected a map"),
+                ({"k": None}, "invalid type: null, expected struct AdditionalContextEntry"),
+                ({"k": ["v", "untrusted"]}, "invalid length 2, expected struct AdditionalContextEntry with 3 elements"),
+                ({"k": ["v", "untrusted", None, None]}, "invalid length 4, expected 3 elements in sequence"),
+                ({"k": {}}, "missing field `value`"),
+                ({"k": {"value": "test"}}, "missing field `kind`"),
+                ({"k": {"value": 5, "kind": "application"}}, "invalid type: integer `5`, expected a string"),
+                ({"k": {"value": "v", "kind": 1}}, "invalid type: integer `1`, expected string or map"),
+                ({"k": {"value": "v", "kind": {}}}, "invalid value: map, expected map with a single key"),
+                ({"k": {"value": "v", "kind": "alien"}}, "unknown variant `alien`, expected `untrusted` or `application`"),
+                ({"k": {"value": "v", "kind": "untrusted", "name": True}}, "invalid type: boolean `true`, expected a string"),
+            ]
+            cases = [(raw, "Invalid request: " + error) for raw, error in invalid]
+            cases.append((None, inactive))
+            for valid in ({}, {"k": ["v", "untrusted", None]}, {"k": {"value": "v", "kind": {"application": None}}}):
+                cases.append((valid, inactive if experimental else gate))
+            for raw, expected in cases:
+                seq += 1
+                response = await harness.rpc_raw(seq, method, {**base, "additionalContext": raw})
+                assert response["error"] == {"code": -32600, "message": expected}, raw
+            for raw, expected in [(bad_name, "additional context name must match [a-z][a-z0-9_]{0,63}"),
+                                  (bad_app, "additional context name is only supported for untrusted context")]:
+                seq += 1
+                response = await harness.rpc_raw(seq, method, {**base, "threadId": tid, "additionalContext": raw})
+                assert response["error"] == {"code": -32600, "message": expected if experimental else gate}
+        assert not any(msg.get("method") == "turn/started" for msg in harness.transport.all_messages)
+    finally:
+        await harness.close()
+        await service.shutdown()
+
+
+def test_map_keys_names_and_serde_unit_variants():
+    entry = {"value": "", "kind": "untrusted"}
+    for name in ("", "_a", "a-b", "Z", "a\n", "字", "a" * 65):
+        with pytest.raises(JsonRpcError, match="additional context name must match"):
+            validate_additional_context_names(decode_additional_context({"abc": {**entry, "name": name}}))
+    for name in ("a", "a1_", "a" * 64):
+        validate_additional_context_names(decode_additional_context({"abc": {**entry, "name": name}}))
+    assert decode_additional_context({"a": ["", {"untrusted": None}, None]}) == {"a": entry}
+    with pytest.raises(JsonRpcError, match="expected a string"):
+        decode_additional_context({"str": entry, 12: entry})
+    with pytest.raises(JsonRpcError, match="UTF-8"):
+        decode_additional_context({"\ud800": entry})
+
+
+def test_world_state_matches_cli_fingerprints_ids_and_entry_replacement():
+    builder = ContextBuilder()
+    entries = {
+        "guidance": {"kind": "application", "value": "GUIDANCE_CHOICE_1223"},
+        "A -- /x 01": {"kind": "untrusted", "value": "A_UNTRUSTED_1223"},
+        "!!!": {"kind": "untrusted", "value": "NO_NAME_1223"},
+    }
+    builder.append_client_additional_context(entries)
+    saved = builder.export_snapshot()
+    active = saved["world_state"]["additional_context"]
+    assert [message.name for message in builder._history] == ["untrusted_content", "A__x_01", None]
+    assert {key: pair[0] for key, pair in active.items()} == {
+        "!!!": "0dd1b91c82cae5bc1170a32d8699d743d0222ba4",
+        "A -- /x 01": "841c64facb48abe1cf80fc3059977df256b93aa2",
+        "guidance": "164b7cb7358bc5e117f47f6a065d7b8ff25147fd",
+    }
+    assert active["guidance"][1] == builder._history[2].content_metadata["model_item_id"]
+    assert active["!!!"][1] == builder._history[0].provider_items[0]["id"]
+    assert all(UUID(pair[1][4:]).version == 7 for pair in active.values())
+    assert all(msg.private_model_only and not msg.is_user_input and msg.accepted_input is None for msg in builder._history)
+    restored = ContextBuilder()
+    restored.load_snapshot(saved)
+    restored.append_client_additional_context(None)
+    restored.append_client_additional_context(entries)
+    restored.append_client_additional_context({"guidance": entries["guidance"]})
+    assert restored.export_snapshot()["world_state"]["additional_context"] == {"guidance": active["guidance"]}
+    assert len(restored._history) == 3
+    restored.append_client_additional_context(entries)
+    assert len(restored._history) == 5
+    restored.append_client_additional_context({})
+    assert "additional_context" not in restored.export_snapshot().get("world_state", {})
+    restored.append_client_additional_context([{"source": "untrusted", "content": "legacy suspended input"}])
+    assert restored._history[-1].content == "legacy suspended input"
+
+
+@pytest.mark.parametrize("mode,limit,digest", [
+    ("bytes", 10_000, "407f8058b9794d23d3b67a20759d1f1b5c931e77ba6d250f186c6998f2de0c9d"),
+    ("tokens", 10_000, "d25b28f1540526e0605b43be72ff3c29489cab9e999810819671f587af7a2cb3"),
+])
+def test_utf8_history_limit_and_render_hash_precede_model_specific_truncation(mode, limit, digest):
+    builder = ContextBuilder()
+    value = "start-long-1223." + "界abcdefgh" * 4300 + "end-long-1223."
+    entries = {"long": {"kind": "untrusted", "value": value}, "zzz": {"kind": "application", "value": value}}
+    builder.append_client_additional_context(entries, truncation_policy={"mode": mode, "limit": limit})
+    tool, app = builder._history
+    assert hashlib.sha256(tool.content.encode()).hexdigest() == digest
+    assert tool.provider_items[0]["output"] == tool.content and "tokens truncated" in tool.content
+    assert tool.content_metadata == {"additional_context_tool_output": True,
+        "fallback_token_limit_override": 3000 if mode == "bytes" else 12_000}
+    assert hashlib.sha256(app.content.encode()).hexdigest() == "b50ed0d2b784539a2aed9ddca491b871e1f3ff7fc53f219eead2f495345347a1"
+    builder.append_client_additional_context(entries, truncation_policy={"mode": "tokens", "limit": 100})
+    assert len(builder._history) == 2
+
+
+async def _completed(receive):
+    while (end := await receive()).get("method") != "turn/completed":
+        pass
+    assert end["params"]["turn"]["status"] == "completed", end
+
+
+def _settings(path, workspace, endpoint, tool):
+    _write_phase_settings(path, workspace, endpoint)
+    config = json.loads(path.read_text())
+    config["features"]["untrusted_as_tool_output"] = tool
+    path.write_text(json.dumps(config))
+
+
+def _input_text(item):
+    return item.get("output") or "".join(part.get("text", "") for part in item.get("content", []))
+
+
+def _client_items(request):
+    return [item for item in request.body["input"] if "CLIENT_PRIVATE" in _input_text(item)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", [True, False])
+async def test_turn_submissions_replace_active_keys_and_replay_on_cold_resume(tmp_path, monkeypatch, tool):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    entries = {
+        "guide": {"kind": "application", "value": "  CLIENT_PRIVATE_指示\n"},
+        "A -- /x 01": {"kind": "untrusted", "value": "CLIENT_PRIVATE_外部  "},
+    }
+    renamed = deepcopy(entries)
+    renamed["A -- /x 01"]["name"] = "client_label"
+    updated = deepcopy(renamed)
+    updated["guide"]["value"] = "CLIENT_PRIVATE_changed"
+
+    async def respond(request, reader, writer):
+        await send_sse(writer, _responses([(f"answer-{request.index}", "final_answer", "Done.")]))
+
+    async with http_endpoint(respond) as endpoint:
+        _settings(settings, workspace, endpoint, tool)
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            for index, extra in enumerate(({"additionalContext": entries}, {}, {"additionalContext": None},
+                                          {"additionalContext": entries}, {"additionalContext": renamed},
+                                          {"additionalContext": updated})):
+                await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": f"Question {index}."}], **extra)
+                await _completed(receive)
+            warm = (await rpc("thread/read", threadId=tid, includeTurns=True))["thread"]["turns"]
+            assert len(warm) == 6
+            assert "CLIENT_PRIVATE" not in json.dumps(events)
+            assert all([item["type"] for item in turn["items"]] == ["userMessage", "agentMessage"] for turn in warm)
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            assert (await rpc("thread/resume", threadId=tid))["thread"]["turns"] == warm
+            for index, ctx in enumerate((updated, {}, updated)):
+                await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": f"Resumed {index}."}],
+                          additionalContext=ctx)
+                await _completed(receive)
+            await rpc("thread/items/list", threadId=tid)
+            assert "CLIENT_PRIVATE" not in json.dumps(events)
+        assert len(endpoint.requests) == 9
+        first, second, third, same, label, changed, cold, cleared, new = map(_client_items, endpoint.requests)
+        source, guide = first
+        assert first == second == third == same
+        assert _input_text(guide) == "<guide>  CLIENT_PRIVATE_指示\n</guide>" and guide["role"] == "developer"
+        if tool:
+            assert source == {"type": "function_call_output", "id": source["id"], "namespace": "agent",
+                              "name": "A__x_01", "output": "CLIENT_PRIVATE_外部  "}
+            assert label == first + [{**source, "id": label[-1]["id"], "name": "client_label"}]
+        else:
+            assert source["role"] == "user"
+            assert _input_text(source) == "<external_A -- /x 01>CLIENT_PRIVATE_外部  </external_A -- /x 01>"
+            assert label == first
+        assert changed[:-1] == label and _input_text(changed[-1]) == "<guide>CLIENT_PRIVATE_changed</guide>"
+        assert changed == cold == cleared == new[:-2]
+        assert len({item["id"] for item in new}) == len(new)
+        assert [_input_text(item) for item in new[-2:]] == [_input_text(source), _input_text(changed[-1])]
+        snapshot = ConversationRepository(store).get_conversation(tid).context_snapshot
+        assert {v[1] for v in snapshot["world_state"]["additional_context"].values()} == {i["id"] for i in new[-2:]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method,tool", [("turn/steer", True), ("turn/start", False)])
+async def test_active_submission_delivers_context_with_its_own_input(tmp_path, monkeypatch, method, tool):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    async def respond(request, reader, writer):
+        if request.index == 1:
+            waiting.set()
+        await send_sse(writer, _responses([(f"answer-{request.index}", "final_answer", "Done.")]),
+                       gate=release if request.index == 1 else None, reader=reader)
+
+    async with http_endpoint(respond) as endpoint:
+        _settings(settings, workspace, endpoint, tool)
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            turn = await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "First."}],
+                             additionalContext={"src": {"kind": "untrusted", "value": "CLIENT_PRIVATE_first"}})
+            turn_id = turn["turn"]["id"]
+            try:
+                await asyncio.wait_for(waiting.wait(), 10)
+                extra = {"expectedTurnId": turn_id} if method == "turn/steer" else {}
+                follow = await rpc(method, threadId=tid, input=[{"type": "text", "text": "Second."}],
+                    additionalContext={"src": {"kind": "untrusted", "value": "CLIENT_PRIVATE_second"}}, **extra)
+                assert (follow["turnId"] if method == "turn/steer" else follow["turn"]["id"]) == turn_id
+            finally:
+                release.set()
+            await _completed(receive)
+            [warm] = (await rpc("thread/read", threadId=tid, includeTurns=True))["thread"]["turns"]
+            assert [item["content"][0]["text"] for item in warm["items"] if item["type"] == "userMessage"] == [
+                "First.", "Second.",
+            ]
+            assert warm["items"][-1]["id"] == "answer-2"
+            assert "CLIENT_PRIVATE" not in json.dumps(events)
+        assert len(endpoint.requests) == 2
+        first, second = endpoint.requests
+        assert len(_client_items(first)) == 1
+        assert _client_items(second)[:1] == _client_items(first)
+        assert len(_client_items(second)) == 2
+        for context, text in zip(_client_items(second), ("first", "second"), strict=True):
+            value = f"CLIENT_PRIVATE_{text}"
+            assert _input_text(context) == (value if tool else f"<external_src>{value}</external_src>")
+            items = second.body["input"]
+            assert items.index(context) < next(i for i, item in enumerate(items) if _input_text(item) == text.title() + ".")

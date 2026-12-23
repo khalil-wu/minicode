@@ -1060,6 +1060,15 @@ class JsonRpcSession:
         # common.rs:917–930 and v2/thread.rs:428 inspect nested options
         # after decoding typed fields, before accessing thread state.
         experimental_reason = method if method in self._experimental_methods else None
+        if not self.experimental_api and method in {"turn/start", "turn/steer"} and params.get("additionalContext") is not None:
+            from .additional_context import decode_additional_context
+
+            try:
+                decode_additional_context(params["additionalContext"])
+            except JsonRpcError as exc:
+                await self._send_response(req_id, error=exc)
+                return
+            experimental_reason = f"{method}.additionalContext"
         if not self.experimental_api and method in {"thread/items/list", "thread/items/read", "thread/resume", "thread/start"}:
             from .thread_items import validate_params
             from .thread_turns import validate_resume_page, validate_start_history_mode

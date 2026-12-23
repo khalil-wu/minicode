@@ -88,7 +88,8 @@ from backend.workspace.executor_fs_native import remove_file
 from .fs_watch import FsWatchManager
 from .outgoing import OutgoingMessageQueue
 from .request_serialization import RequestSerializationQueues
-from .thread_items import history_mode
+from .additional_context import decode_additional_context, validate_additional_context_names
+from .thread_items import history_mode, is_local_thread
 from .thread_turns import TurnHistory, record_turn_cut, validate_resume_page, validate_start_history_mode, validate_turn_list
 from .token_usage_replay import restored_token_usage, retain_token_counts
 from .remote_control import normalize_params as normalize_remote_control_params
@@ -130,7 +131,6 @@ from .turn_bridge import (
     set_message_wire_defaults,
     thread_collaboration_prompt,
     thread_environment_requests,
-    validate_and_normalize_additional_context,
     validate_and_normalize_environments,
     validate_and_normalize_output_schema,
     validate_and_normalize_permissions_profile,
@@ -9761,6 +9761,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
     async def handle_turn_start(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         self._ensure_not_draining()
+        additional_context = decode_additional_context(params.get("additionalContext"))
         tid = str(params.get("threadId") or "").strip()
         if not tid:
             raise JsonRpcError(INVALID_PARAMS, "threadId is required")
@@ -9768,7 +9769,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         closing = _THREAD_COORDINATOR.closing_operation(store_id, tid)
         if closing is not None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread is closing ({closing}): {tid}")
-        record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        record = await to_thread_cancel_safe(self.repository.get_conversation, tid) if is_local_thread(tid) else None
         if record is None or (tid not in self._loaded_threads and (record.ephemeral or session in self._sessions)):
             raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
         if getattr(record, "archived", False):
@@ -9802,7 +9803,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 has_non_empty_input=has_non_empty_input,
             )
             output_schema = validate_and_normalize_output_schema(params.get("outputSchema"))
-            additional_context = validate_and_normalize_additional_context(params.get("additionalContext"))
+            validate_additional_context_names(additional_context)
             validate_and_normalize_permissions_profile(
                 params.get("permissions"),
                 has_sandbox_policy=has_sandbox_param,
@@ -9858,7 +9859,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     cmd_data["client_user_message_id"] = client_msg_id
                 if prompt_skills:
                     cmd_data["skills"] = prompt_skills
-                if additional_context:
+                if additional_context is not None:
                     cmd_data["additional_context"] = additional_context
                 raw_resp_meta = params.get("responsesapiClientMetadata")
                 if isinstance(raw_resp_meta, Mapping) and raw_resp_meta:
@@ -9889,6 +9890,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if guards.active_claim(tid) is not None or guards.has_transition(tid):
             raise JsonRpcError(INVALID_PARAMS, f"Thread already has an active turn: {tid}")
 
+        if additional_context is not None:
+            params = {**params, "additionalContext": additional_context}
         return await self._start_registered_thread_turn(params, session, record=record)
 
     async def _start_registered_thread_turn(
@@ -9954,6 +9957,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
     async def handle_turn_steer(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         self._ensure_not_draining()
+        steer_additional = decode_additional_context(params.get("additionalContext"))
+        validate_additional_context_names(steer_additional)
         tid = str(params.get("threadId") or "").strip()
         turn_id = str(params.get("expectedTurnId") or params.get("turnId") or "").strip()
         active = self._active_turns.get((tid, turn_id))
@@ -9990,7 +9995,6 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 cwd=active.cwd or self.default_workspace,
             )
             self._validate_turn_input_size(params.get("input"), steer_text)
-            steer_additional = validate_and_normalize_additional_context(params.get("additionalContext"))
             steer_settings = validate_turn_settings_fields(params)
             if isinstance(params.get("collaborationMode"), Mapping):
                 normalize_collaboration_mode(params["collaborationMode"])
@@ -9999,8 +10003,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if "Remote image URLs" in msg:
                 raise JsonRpcError(INVALID_REQUEST, msg) from exc
             raise JsonRpcError(INVALID_PARAMS, msg) from exc
-        if not steer_text.strip() and not steer_attachments and not steer_skills and not steer_additional:
-            raise JsonRpcError(INVALID_PARAMS, "Steer input cannot be empty")
+        if not steer_text.strip() and not steer_attachments and not steer_skills:
+            raise JsonRpcError(INVALID_REQUEST, "input must not be empty")
         client_msg_id = str(params.get("clientUserMessageId") or "").strip()
         cmd_data: dict[str, Any] = {
             "content": steer_text,
@@ -10014,7 +10018,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             cmd_data["client_user_message_id"] = client_msg_id
         if steer_skills:
             cmd_data["skills"] = steer_skills
-        if steer_additional:
+        if steer_additional is not None:
             cmd_data["additional_context"] = steer_additional
         raw_resp_meta = params.get("responsesapiClientMetadata")
         if raw_resp_meta is not None:
@@ -10477,7 +10481,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                         **({"input": copy.deepcopy(init_state["input"])} if "input" in init_state else {}),
                         "attachments": copy.deepcopy(init_state.get("attachments") or []),
                         "selected_skills": copy.deepcopy(init_state.get("selected_skills") or []),
-                        "additional_context": copy.deepcopy(init_state.get("additional_context") or []),
+                        "additional_context": copy.deepcopy(init_state.get("additional_context")),
                         "tool_output": copy.deepcopy(init_state.get("tool_output")),
                         "client_user_message_id": str(init_state.get("client_user_message_id") or ""),
                         "responsesapi_client_metadata": copy.deepcopy(init_state.get("responsesapi_client_metadata")),
@@ -10579,7 +10583,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                                 "prompt": "",
                                 "attachments": [],
                                 "selected_skills": [],
-                                "additional_context": [],
+                                "additional_context": None,
                                 "tool_output": None,
                                 "already_recorded": True,
                                 "transcript_recorded": True,

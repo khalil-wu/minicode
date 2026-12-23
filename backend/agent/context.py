@@ -7,6 +7,7 @@ import hashlib
 import html
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -4895,13 +4896,88 @@ class ContextBuilder:
             raw_content=content,
         )
 
+    def append_client_additional_context(
+        self,
+        entries: Mapping[str, Mapping[str, str]] | list[dict[str, str]] | None,
+        *,
+        untrusted_as_tool_output: bool | None = None,
+        truncation_policy: Mapping[str, Any] | None = None,
+    ) -> None:
+        """Deliver one app-server context set before its associated user input."""
+        if isinstance(entries, list):
+            # Older suspended turns can still own the original list payload.
+            for entry in entries:
+                if isinstance(entry, Mapping):
+                    self.append_additional_context_entry(entry, untrusted_as_tool_output=untrusted_as_tool_output)
+            return
+        if not isinstance(entries, Mapping):
+            return
+        from backend.llm.responses_input import message_response_item
+        from backend.mcp.result_projection import _truncate_text
+
+        as_tool = (self._feature_flag_enabled("untrusted_as_tool_output", True)
+            if untrusted_as_tool_output is None else untrusted_as_tool_output)
+        if truncation_policy is None:
+            truncation_policy = (getattr(self._captured_prompt_model_info(), "truncation_policy", None)
+                or getattr(getattr(self._llm, "_settings", None), "truncation_policy", None)
+                or {"mode": "bytes", "limit": 10_000})
+        # session/mod.rs persists the tool override in tokens after adding
+        # serialization headroom, even for a model with a byte policy.
+        limit = max(0, math.ceil(truncation_policy["limit"] * 1.2))
+        if truncation_policy["mode"] == "bytes":
+            limit = (limit + 3) // 4
+
+        previous = self._usage_instruction_world_state.get("additional_context")
+        previous = previous if isinstance(previous, Mapping) else {}
+        current: dict[str, list[str]] = {}
+        for key, entry in sorted(entries.items()):
+            value = _truncate_text(entry["value"], "tokens", 10_000)
+            if entry["kind"] == "untrusted" and as_tool:
+                derived = re.sub(r"[^a-zA-Z0-9_]", "", key.replace(" ", "_"))[:_MAX_ADDITIONAL_CONTEXT_TOOL_NAME_CHARS]
+                name = entry.get("name", derived or "untrusted_content")
+                item = {"type": "function_call_output", "name": name,
+                    "namespace": ADDITIONAL_CONTEXT_TOOL_NAMESPACE, "output": value}
+                message = LLMMessage(role="tool", name=name, content=value, private_model_only=True,
+                    content_kind="additional_context.tool_output", provider_items=[item], content_metadata={
+                        "additional_context_tool_output": True, "fallback_token_limit_override": limit,
+                    })
+            else:
+                if entry["kind"] == "application":
+                    role, content = "developer", f"<{key}>{value}</{key}>"
+                else:
+                    role, content = "user", f"<external_{key}>{value}</external_{key}>"
+                message = LLMMessage(role=role, content=content, private_model_only=True,
+                    content_kind=f"additional_content.{key}",
+                    content_metadata={"provenance": {"type": "harness", "hook": False}})
+                item = message_response_item(message, {"role": role, "content": content})
+
+            # WorldStateHash covers the rendered item before assigning its ID
+            # and before history applies a model-specific output budget.
+            encoded = json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            digest = hashlib.sha1(encoded.encode("utf-8")).hexdigest()
+            saved = previous.get(key)
+            if isinstance(saved, list) and len(saved) == 2 and saved[0] == digest and isinstance(saved[1], str):
+                current[key] = saved
+                continue
+            if message.role == "tool":
+                item_id = item["id"] = f"fco_{new_uuid7()}"
+                message.content = item["output"] = _truncate_text(value, "tokens", limit)
+            else:
+                item_id = message.content_metadata["model_item_id"] = f"msg_{new_uuid7()}"
+            current[key] = [digest, item_id]
+            self._history_store.append(message, raw_content=message.content)
+        if current:
+            self._usage_instruction_world_state["additional_context"] = current
+        else:
+            self._usage_instruction_world_state.pop("additional_context", None)
+
     def append_additional_context_entry(
         self,
         entry: Mapping[str, Any],
         *,
         untrusted_as_tool_output: bool | None = None,
     ) -> LLMMessage | None:
-        """Append client `additionalContext` respecting Feature::UntrustedAsToolOutput."""
+        """Replay one context entry from a pre-map suspended turn."""
         text = str(entry.get("content") or entry.get("text") or "").strip()
         if not text:
             return None
