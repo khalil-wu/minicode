@@ -468,7 +468,7 @@ function nextWindowOwnerId() {
 
 async function createNewWindow({ conversationId = null, restoreLastConversation = false, remoteHostId = null, runtime = null, settingsTab,
   windowOwnerId: requestedOwnerId, popout = false, detached = false, detachedKind = null, sourceWindowInstanceId = null, detachedTarget = null,
-  initialWorkspaceRoot = "", initialSettingsTarget, initialCodeWorkspace, initialCodeWorkspaceFile, deferShow = false } = {}) {
+  initialWorkspaceRoot = "", initialSettingsTarget, initialCodeWorkspace, initialCodeWorkspaceFile, initialCodeOpener, deferShow = false } = {}) {
   const { app } = require("electron");
   const target = getFrontendTarget();
   const windowOwnerId = requestedOwnerId ?? nextWindowOwnerId();
@@ -540,6 +540,7 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
     // requests its own folder admission through the existing initial route.
     ...(initialCodeWorkspaceFile && initialNavigation?.codeWorkspace && !remoteHostId
       ? { initialSavedWorkspace: { root: initialNavigation.codeWorkspace, file: initialCodeWorkspaceFile } } : {}),
+    ...(initialCodeOpener && initialNavigation?.codeWorkspace === "" && !remoteHostId ? { initialCodeOpener } : {}),
     pendingProviderSettings: settingsTab === "provider",
     popout: Boolean(popout),
     detached: Boolean(detached),

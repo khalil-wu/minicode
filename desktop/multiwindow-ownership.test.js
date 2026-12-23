@@ -280,6 +280,45 @@ test("New Window routes an original Code provider request once without granting 
   assert.equal(manager.getMainWindows().length, 1);
 });
 
+test("New Window can consult the live Code opener once without exposing its identity to the empty renderer", async t => {
+  const { manager } = windowFixture(t);
+  const primary = await manager.createMainWindow();
+  const handlers = new Map();
+  const ipc = load("ipc-handlers.js", { electron: { ipcMain: {
+    on: (channel, handler) => handlers.set(channel, handler), handle: (channel, handler) => handlers.set(channel, handler),
+  } } });
+  const state = { workspaceRoot: "", activeConversationId: null, newProjectEnabled: true, activeConversationEphemeral: false };
+  const opener = { ...state, sessionId: "first", activeConversationDraftId: "parent" };
+  const receiver = { ...state, sessionId: "second", activeConversationDraftId: "child" };
+  let presentationId = "first";
+  ipc.init({ getWindowForSender: manager.getWindowForSender, getWindowRecord: manager.getWindowRecord,
+    getRuntimeConfig: () => ({}), getWindowMenuState: win => win === primary ? opener : receiver,
+    createNewWindow: manager.createNewWindow, focusMainWindow: manager.focusMainWindow,
+    getWindowByInstanceId: manager.getWindowByInstanceId, vscodeWorkbenchHost: {
+      getState: () => ({ presentationId }), show: (_win, request) => request.folderNavigation,
+    } });
+  ipc.registerIpcHandlers();
+  const event = win => ({ sender: win.webContents, senderFrame: win.webContents.mainFrame });
+  const show = win => handlers.get("minicode:vscodeWorkbench:show")(event(win), { workspaceRoot: "" });
+  const navigation = await show(primary);
+  for (const kind of ["ordinary", "unknown", "private opener", "private child", "changed", "folder"]) {
+    opener.activeConversationEphemeral = kind === "unknown" ? undefined : kind === "private opener";
+    receiver.activeConversationEphemeral = kind === "private child";
+    const target = kind === "folder" ? os.tmpdir() : "";
+    assert.equal(await navigation.openWindow(target), true);
+    const child = manager.getFocusedMainWindow();
+    const initial = event(child);
+    handlers.get("minicode:runtime:get")(initial);
+    assert.deepEqual({ ...initial.returnValue.initialNavigation }, { conversationId: null, codeWorkspace: target });
+    const scope = await show(child);
+    if (kind === "changed") presentationId = "other";
+    assert.equal(scope.takeHistoryOpener?.(), kind === "ordinary" ? primary : undefined);
+    assert.equal(scope.takeHistoryOpener?.(), undefined);
+    assert.equal((await show(child)).takeHistoryOpener?.(), undefined);
+    child.close();
+  }
+});
+
 test("cold Code startup restores only the last window's admitted workspace and conversation", async t => {
   const { manager, profile } = windowFixture(t);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(profile, "owner-")));
