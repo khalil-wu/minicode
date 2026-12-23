@@ -509,7 +509,10 @@ describe("useDesktopEvents open actions", () => {
     expect(switchChat).not.toHaveBeenCalled();
   });
 
-  it("keeps the held shortcut's order across a recent reorder and releases it on modifier up", () => {
+  it.each([
+    { key: "Control", ctrlKey: false },
+    { key: "Alt", ctrlKey: true },
+  ])("keeps the held shortcut's order across a recent reorder until releasing $key", keyUp => {
     const visit = vi.fn();
     const { container } = render(<><Harness /><aside data-sidebar-navigation-root="threads">
       {["first", "second", "last"].map(label => <button key={label} data-sidebar-cycle-item=""
@@ -529,7 +532,8 @@ describe("useDesktopEvents open actions", () => {
     fireEvent.keyDown(window, { key: "]", ctrlKey: true, altKey: true, repeat: true });
     fireEvent(window, new Event("next-thread"));
     expect(visit.mock.calls.flat()).toEqual(["second", "last"]);
-    fireEvent.keyUp(window, { key: "Control" });
+    fireEvent.keyUp(window, keyUp);
+    fireEvent.keyDown(window, { key: "]", ctrlKey: true, altKey: true });
     fireEvent(window, new Event("next-thread"));
     expect(visit.mock.calls.flat()).toEqual(["second", "last", "second"]);
   });

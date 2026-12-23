@@ -75,6 +75,21 @@ describe("useKeyboardShortcuts modal routing", () => {
   });
 
   describe("settings page history", () => {
+    it("leaves IME Process and AltGraph input alone even when the physical sidebar key matches", () => {
+      const execute = vi.fn(async () => true);
+      window.__MINICODE_RUNTIME__ = { desktop: { menu: { execute } } } as never;
+      render(<><ShortcutHarness /><aside data-sidebar-navigation-root="settings"><input aria-label="Search" /></aside></>);
+      const search = screen.getByRole("textbox");
+      const shortcut = { code: "BracketRight", ctrlKey: true, altKey: true, bubbles: true, cancelable: true };
+      expect(fireEvent.keyDown(search, { ...shortcut, key: "Process" })).toBe(true);
+      const altGraph = new KeyboardEvent("keydown", { ...shortcut, key: "]" });
+      vi.spyOn(altGraph, "getModifierState").mockImplementation(key => key === "AltGraph");
+      expect(fireEvent(search, altGraph)).toBe(true);
+      expect(execute).not.toHaveBeenCalled();
+      expect(fireEvent.keyDown(search, { ...shortcut, key: "]" })).toBe(false);
+      expect(execute).toHaveBeenCalledExactlyOnceWith("nextConversation");
+    });
+
     it("keeps repeated sidebar commands in Settings, yielding to nested dialogs and shortcut recording", () => {
       const execute = vi.fn(async () => true);
       window.__MINICODE_RUNTIME__ = { desktop: { menu: { execute } } } as never;

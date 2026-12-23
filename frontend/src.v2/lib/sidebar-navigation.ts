@@ -42,32 +42,38 @@ function revealRow(root: HTMLElement, row: HTMLElement) {
   }
 }
 
-type Sequence = { row: HTMLElement; rows: HTMLElement[]; visited: Set<HTMLElement>; modified: boolean };
-const modified = (e: KeyboardEvent) => e.altKey || e.ctrlKey || e.metaKey || e.shiftKey;
+const modifierKeys = ["altKey", "ctrlKey", "metaKey", "shiftKey"] as const;
+type Modifiers = readonly (typeof modifierKeys[number])[];
+type Sequence = { row: HTMLElement; rows: HTMLElement[]; visited: Set<HTMLElement>; modifiers: Modifiers };
+const activeModifiers = (e: KeyboardEvent) => modifierKeys.filter(key => e[key]);
 
 /** Keep one cursor per renderer. A pending switch can outlive the key that selected it. */
 export function attachSidebarNavigation() {
   let frame: number | null = null;
   let pending: Sequence | null = null;
-  let held = false;
+  let held: Modifiers = [];
   let repeat = false;
   const reset = () => {
     pending = null;
-    held = repeat = false;
+    held = [];
+    repeat = false;
     if (frame !== null) cancelAnimationFrame(frame);
     frame = null;
   };
   const keyDown = (event: KeyboardEvent) => {
-    held = modified(event);
+    held = activeModifiers(event);
     repeat = event.repeat;
-    if (!held && event.target instanceof HTMLElement && event.target.closest(itemSelector)
+    if (!held.length && event.target instanceof HTMLElement
+      && event.target.matches("[data-sidebar-cycle-item], [data-sidebar-cycle-item] :is([data-interactive-row-button], [data-interactive-row-link])")
       && (event.key === "Enter" || event.key === " " && !event.target.matches("a"))) reset();
   };
   const keyUp = (event: KeyboardEvent) => {
-    held = modified(event);
+    held = activeModifiers(event);
     repeat = false;
-    if (held || !pending) return;
-    pending.modified = false;
+    // Releasing any modifier in the original combination ends the sequence,
+    // even when another one (for example Command) remains pressed.
+    if (!pending || (held.length && pending.modifiers.every(key => event[key]))) return;
+    pending.modifiers = [];
     const { row, visited } = pending;
     if (isCurrent(row)) pending = null;
     else pending.visited = new Set([...visited].filter(item => item === row || isCurrent(item)));
@@ -82,7 +88,7 @@ export function attachSidebarNavigation() {
     if (!root) return reset();
     const visible = Array.from(root.querySelectorAll<HTMLElement>(itemSelector)).filter(isVisible);
     const current = visible.filter(isCurrent).at(-1);
-    if (pending && pending.row === current && !repeat && !(held && pending.modified)) pending = null;
+    if (pending && pending.row === current && !repeat && !(held.length && pending.modifiers.length)) pending = null;
     const sequence = pending && visible.includes(pending.row) && (!current || pending.visited.has(current)) ? pending : null;
     // Recents may reorder on activation. Preserve the initial traversal only
     // while the same rows remain mounted, even if their order has changed.
@@ -95,7 +101,7 @@ export function attachSidebarNavigation() {
     const visited = sequence?.visited ?? new Set<HTMLElement>();
     if (current) visited.add(current);
     visited.add(target);
-    pending = { row: target, rows, visited, modified: held };
+    pending = { row: target, rows, visited, modifiers: held };
     primary(target).click();
     if (frame !== null) cancelAnimationFrame(frame);
     frame = requestAnimationFrame(() => { frame = null; revealRow(root, target); });
