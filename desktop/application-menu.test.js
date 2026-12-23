@@ -93,6 +93,33 @@ const titles = (items) => visible(items).map(item => item.type === "separator" ?
 const submenu = (harness, key) => harness.menu.find(item => item.id === "minicode-menu-" + key).submenu;
 
 for (const platform of ["darwin", "win32", "linux"]) {
+  test(platform + " binds both sidebar commands to their own window before and after the first keymap", () => {
+    const h = applicationMenuHarness("zh-CN", platform);
+    const view = () => submenu(h, "view");
+    const modifier = platform === "darwin" ? "Command" : "Ctrl";
+    const items = [
+      ["previousConversation", "上一个侧边栏项目", "[", "Left", "previous-thread"],
+      ["nextConversation", "下一个侧边栏项目", "]", "Right", "next-thread"],
+    ];
+    for (const [action, label, key, alias] of items) {
+      const main = view().find(item => item.id === "minicode-shortcut-" + action);
+      assert.equal(main.label, label);
+      assert.equal(main.accelerator, modifier + "+Alt+" + key);
+      assert.equal(view().some(item => !item.visible && item.accelerator === modifier + "+Alt+" + alias), true);
+    }
+    h.setApplicationMenuState(h.owner, { accelerators: { previousConversation: "Alt+P", nextConversation: null },
+      acceleratorBindings: { previousConversation: ["Alt+P"], nextConversation: [] }, shortcutOverrides: ["previousConversation", "nextConversation"] });
+    assert.equal(view().find(item => item.label === items[0][1]).accelerator, "Alt+P");
+    assert.equal(view().find(item => item.label === items[1][1]).accelerator, undefined);
+    for (const [action, , , alias, event] of items) {
+      assert.equal(view().some(item => item.accelerator === modifier + "+Alt+" + alias), false);
+      assert.equal(h.executeApplicationMenuAction(h.owner, action), true);
+      assert.equal(h.events.at(-1).channel, "minicode:menu:" + event);
+      assert.equal(h.events.at(-1).window, h.owner);
+    }
+    assert.equal(h.events.length, 2);
+  });
+
   test(`${platform} routes both history commands and reserves the default native Forward accelerator for macOS`, () => {
     const h = applicationMenuHarness("en-US", platform);
     const item = action => submenu(h, "view").find(entry => entry.id === "minicode-shortcut-" + action);
