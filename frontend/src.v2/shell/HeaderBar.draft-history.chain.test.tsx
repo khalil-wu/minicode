@@ -3,6 +3,9 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { HeaderBar } from "./HeaderBar";
 import { ChatActionsButton } from "./ChatActionsButton";
+import { MainSlots } from "./MainSlots";
+import { startExtendedConversationDraft } from "../stores/conversation-drafts";
+import { ToastContainer } from "../overlays/ToastContainer";
 import { useAppStore, waitComposerDraftRecovery } from "../stores";
 import { emptyComposerDraft, flushComposerDrafts } from "../stores/composer-drafts";
 import { handleSessionEvent } from "../chat/sessionEvents";
@@ -425,4 +428,73 @@ it("uses the temporary indicator in native and document titles through pending s
   expect(indicator()).toBeNull();
   expect(container.querySelector(".mc-header-thread-title-text")?.textContent).toBe("B");
   expect(document.title).toBe("B — project — MiniCode");
+});
+
+it("restores the exact ordinary draft on closing a temporary draft and replaces only the temporary history entry", async () => {
+  const ordinary = useAppStore.getState().startConversationDraft({ workspaceRoot: "C:/project", sidebarSectionId: "saved" });
+  useAppStore.getState().setDraft("original prompt");
+  const target = document.createElement("div"); document.body.append(target);
+  try {
+    render(<><HeaderBar nativeTitlebar showConversationTitle leftPanelAvailable leftPanelOpen
+      rightPanelAvailable rightPanelOpen={false} onToggleLeftPanel={() => {}} onToggleRightPanel={() => {}} />
+      <MainSlots titlebarActions={target} /><ToastContainer /></>);
+    expect(screen.queryByRole("button", { name: "关闭临时聊天" })).toBeNull();
+    let temporary = "";
+    await act(async () => { temporary = startExtendedConversationDraft({ workspaceRoot: "C:/project", ephemeral: true }); });
+    act(() => useAppStore.getState().setDraft("unsent temporary"));
+    const close = () => screen.getByRole("button", { name: "关闭临时聊天" });
+    expect(target.contains(close())).toBe(true);
+    expect(close().querySelector("svg")?.getAttribute("viewBox")).toBe("0 0 16 16");
+    act(() => window.dispatchEvent(new Event("navigate-back")));
+    expect(useAppStore.getState()).toMatchObject({ activeConversationDraftId: ordinary, draft: "original prompt" });
+    act(() => window.dispatchEvent(new Event("navigate-forward")));
+    expect(useAppStore.getState()).toMatchObject({ activeConversationDraftId: temporary, draft: "unsent temporary" });
+    act(() => useAppStore.getState().toggleSettings());
+    act(() => window.dispatchEvent(new Event("navigate-back")));
+    expect(useAppStore.getState()).toMatchObject({ activeConversationDraftId: temporary, draft: "unsent temporary", settingsOpen: false });
+    act(() => useAppStore.setState({ attachments: [{ id: "image", type: "image/png", status: "ready", size: 1, name: "demo.png" }] }));
+    fireEvent.click(close());
+    expect(screen.getByText("切换前，请先发送或移除附件")).toBeTruthy();
+    expect(useAppStore.getState()).toMatchObject({ activeConversationDraftId: temporary, draft: "unsent temporary", attachments: [{ id: "image" }] });
+    act(() => useAppStore.setState({ attachments: [] }));
+    await act(async () => { fireEvent.click(close()); });
+    expect(useAppStore.getState()).toMatchObject({ activeConversationDraftId: ordinary, draft: "original prompt" });
+    expect(screen.queryByRole("button", { name: "关闭临时聊天" })).toBeNull();
+    const home = useAppStore.getState().pageNavigation.roots.home!;
+    expect(home.entries.map(entry => entry.kind)).toEqual(["draft", "settings"]);
+    expect(home.index).toBe(0);
+    act(() => window.dispatchEvent(new Event("navigate-forward")));
+    expect(useAppStore.getState().settingsOpen).toBe(true);
+    act(() => window.dispatchEvent(new Event("navigate-back")));
+    expect(useAppStore.getState()).toMatchObject({ activeConversationDraftId: ordinary, draft: "original prompt" });
+    expect(sendClientCommandAwaitResult).not.toHaveBeenCalled();
+  } finally { target.remove(); }
+});
+
+it("blocks a pending temporary submission and opens a clean ordinary draft when the preceding project differs", async () => {
+  const previous = useAppStore.getState().startConversationDraft({ workspaceRoot: "C:/project" });
+  useAppStore.getState().setDraft("keep other project");
+  render(<><HeaderBar leftPanelAvailable leftPanelOpen rightPanelAvailable rightPanelOpen={false}
+    onToggleLeftPanel={() => {}} onToggleRightPanel={() => {}} /><MainSlots /></>);
+  let id = "";
+  await act(async () => { id = startExtendedConversationDraft({ workspaceRoot: "C:/second", ephemeral: true }); });
+  const button = screen.getByRole("button", { name: "关闭临时聊天" }) as HTMLButtonElement;
+  const setBusy = (materializing: boolean) => act(() => useAppStore.setState(state => ({ conversationDrafts: {
+    ...state.conversationDrafts, [id]: { ...state.conversationDrafts[id], materializing },
+  } })));
+  act(() => useAppStore.getState().setDraft("private"));
+  setBusy(true);
+  expect(button.disabled).toBe(true);
+  fireEvent.click(button);
+  expect(useAppStore.getState().activeConversationDraftId).toBe(id);
+  setBusy(false);
+  await act(async () => { fireEvent.click(button); });
+  const state = useAppStore.getState();
+  expect(state).toMatchObject({ workingDirectory: "C:/second", draft: "" });
+  expect(state.conversationDrafts[state.activeConversationDraftId!].ephemeral).toBeFalsy();
+  expect(state.pageNavigation.roots.home?.entries).toEqual([
+    { kind: "draft", id: previous }, { kind: "draft", id: state.activeConversationDraftId },
+  ]);
+  act(() => window.dispatchEvent(new Event("navigate-back")));
+  expect(useAppStore.getState()).toMatchObject({ workingDirectory: "C:/project", draft: "keep other project" });
 });

@@ -2,6 +2,8 @@ import { Tip } from "../components/Tooltip";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { isEphemeralConversation } from "../stores/composer-drafts";
+import { closeTemporaryChatDraft } from "../lib/page-navigation";
+import { pushToast } from "../overlays/ToastContainer";
 import "./TemporaryChat.css";
 
 // Codex 26.1218.42203 webview.asar, PuRd (322447) and NeuC.k / BaM2.X (261664).
@@ -45,5 +47,32 @@ export function TemporaryChatHero() {
         </div>
       </div>
     </div>
+  );
+}
+
+// BaM2.q (incognito-fill-light-16) and CiK3.eC (509236) guard the switch when files are attached.
+export function TurnOffTemporaryChatButton() {
+  const { formatMessage } = useI18n();
+  const label = formatMessage({ id: "chatgptConversations.temporaryChat.toggle.turnOff" });
+  const id = useAppStore(state => state.activeConversationDraftId);
+  const busy = useAppStore(state => Boolean(id && state.conversationDrafts[id]?.materializing));
+  const close = () => {
+    const state = useAppStore.getState();
+    if (!id || state.activeConversationDraftId !== id) return;
+    if (state.attachments.length) {
+      pushToast(formatMessage({ id: "composer.unifiedModelPicker.switchWithAttachments" }), "warning");
+      return;
+    }
+    closeTemporaryChatDraft(id);
+  };
+  return (
+    <Tip content={label}>
+      <button type="button" className="mc-temporary-chat-off" aria-label={label} disabled={busy} onClick={close}>
+        <svg aria-hidden="true" height="16" viewBox="0 0 16 16" width="16" xmlns="http://www.w3.org/2000/svg">
+          <path d="M11.3375 8.8125c1.3875 0 2.525 1.125 2.525 2.525 0 1.3875-1.1375 2.525-2.525 2.525-1.3125 0-2.3875-1-2.5125-2.275-0.175-0.1125-0.45-0.225-0.825-0.225-0.375 0-0.65 0.1125-0.825 0.225-0.125 1.275-1.2 2.275-2.5125 2.275-1.3875 0-2.525-1.1375-2.525-2.525 0-1.4 1.1375-2.525 2.525-2.525 1.1 0 2.025 0.7 2.375 1.675 0.275-0.1125 0.5875-0.175 0.9625-0.175 0.375 0 0.6875 0.0625 0.9625 0.175 0.3375-0.975 1.275-1.675 2.375-1.675z" fill="currentColor"></path>
+          <path d="M12.5 6.8125c0.625 0.1875 1.2125 0.4375 1.75 0.725 0.175 0.1 0.275 0.275 0.275 0.4625 0 0.2875-0.2375 0.525-0.525 0.525-0.0875 0-0.175-0.025-0.25-0.0625-1.5625-0.8375-3.6375-1.275-5.75-1.275-2.1125 0-4.1875 0.4375-5.75 1.275-0.075 0.0375-0.1625 0.0625-0.25 0.0625-0.2875 0-0.525-0.2375-0.525-0.525 0-0.1875 0.1-0.3625 0.275-0.4625 0.5375-0.2875 1.125-0.5375 1.75-0.725l0.475-3.1c0.1375-0.9 0.9125-1.575 1.8375-1.575h4.375c0.925 0 1.7 0.675 1.8375 1.575l0.475 3.1z" fill="currentColor"></path>
+        </svg>
+      </button>
+    </Tip>
   );
 }

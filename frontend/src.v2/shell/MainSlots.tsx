@@ -1,5 +1,5 @@
 import { useI18n } from "../i18n";
-import { TemporaryChatIndicator, useTemporaryChatTitle } from "./TemporaryChat";
+import { TemporaryChatIndicator, TurnOffTemporaryChatButton, useTemporaryChatTitle } from "./TemporaryChat";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { createPortal } from "react-dom";
@@ -203,7 +203,7 @@ export const MainSlots = ({
     title={tr("搜索当前对话")}
     onClick={() => window.dispatchEvent(new Event("chat:request-search"))}
   ><Search size={16} /></button>;
-  const taskActions = !home && <>
+  const taskActions = temporaryTitle && !activeChatId ? <TurnOffTemporaryChatButton /> : !home && <>
     <Suspense fallback={null}>
       <LazyLocalEnvironmentActions />
       <LazyChatActionsButton />
