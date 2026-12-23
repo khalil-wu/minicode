@@ -17,6 +17,8 @@ prompt neither replaces the previous context nor contributes history.
 core/src/hook_runtime.rs (732–817) inspects input before publishing it.
 hooks/src/engine/mod.rs (228–255) and hooks/src/events/user_prompt_submit.rs
 (190–246) define the stable handler ID and blocked feedback entries.
+core/src/tasks/mod.rs (1286–1349) records an interruption marker even
+when a pending prompt still requires a hook and cannot enter history.
 
 Compaction restoration follows core/src/session/mod.rs (5206–5218,
 5822–5854), core/src/compact.rs (657–725), compact_retained_tool_outputs.rs,

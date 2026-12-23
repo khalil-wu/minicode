@@ -1026,7 +1026,10 @@ async def cleanup_failed_bootstrap(
         except Exception:
             pass
     if run_context is not None:
-        pending_tasks = list(run_context.lifecycle_cleanup_tasks)
+        # A cancelling stream retains its producer until this very cleanup
+        # returns. The producer cannot cancel or gather itself.
+        current = asyncio.current_task()
+        pending_tasks = [task for task in run_context.lifecycle_cleanup_tasks if task is not current]
         for pending in pending_tasks:
             if not pending.done():
                 pending.cancel()
