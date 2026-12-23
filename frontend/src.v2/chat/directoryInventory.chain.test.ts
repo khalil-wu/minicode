@@ -1,6 +1,8 @@
 /* @vitest-environment jsdom */
 import { beforeEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
+import { LS, readLS, writeLS } from "../stores/shared-helpers";
+import { sendClientCommand } from "../protocol/ws-outbox";
 import { handleSessionEvent, toConversationMeta } from "./sessionEvents";
 import { publishDirectoryPage } from "../protocol/conversation-directory";
 import { normalizeInboundServerEvent } from "../protocol/server-event-validation";
@@ -86,4 +88,38 @@ it.each(["session", "store", "revision"])("rejects a page from an obsolete %s", 
     inventory_instance_id: change === "store" ? "another-store" : "original-store", inventory_revision: change === "revision" ? 4 : 6 },
   change === "session" ? "another-session" : "original-session", {})).toBe(false);
   expect(useAppStore.getState().conversations).toBe(before);
+});
+
+it.each([false, true])("hydrates the temporary owner without replacing saved navigation (legacy directory %s)", legacy => {
+  const owner = { id: "private", title: "Temporary", ephemeral: true, revision: 3, has_unread_turn: true,
+    read_state: { firstUnread: null, revision: "ordinary" }, transcript: [{ id: "q", role: "user", content: "temporary input" }] };
+  writeLS(LS.conversation.activeId, "visible");
+  useAppStore.setState({ pendingConversationSwitchId: owner.id });
+  const switched = normalizeInboundServerEvent({ type: "conversation.switched", conversation_id: owner.id, conversation: owner });
+  expect(switched).not.toBeNull();
+  handleSessionEvent(switched!, buffers);
+  expect(readLS(LS.conversation.activeId)).toBe("visible");
+  expect(useAppStore.getState().conversationId).toBe(owner.id);
+  const live = useAppStore.getState().conversations.find(c => c.id === owner.id);
+  expect(live?.ephemeral).toBe(true);
+  expect(live?.readState).toBeUndefined();
+  expect(live?.hasUnreadTurn).toBeFalsy();
+  useAppStore.setState({ draft: "private follow-up", isStreaming: true });
+  const event = normalizeInboundServerEvent({ type: "conversation.list", inventory_instance_id: "original-store", inventory_revision: 6,
+    active_conversation_id: owner.id, active_conversation: { ...owner, title: "Active temporary", revision: 4 },
+    conversations: [{ id: "visible", title: "Visible", revision: 2 }, ...(legacy ? [{ id: owner.id, revision: 4, ephemeral: true, title: "Active temporary" }] : [])] });
+  expect(event).not.toBeNull();
+  handleSessionEvent(event!, buffers);
+  const state = useAppStore.getState();
+  expect(state.conversations.filter(c => c.id === owner.id)).toEqual([expect.objectContaining({ ephemeral: true, title: "Active temporary" })]);
+  expect(state).toMatchObject({ conversationId: owner.id, draft: "private follow-up", isStreaming: true });
+  expect(state.messages.map(message => message.content)).toContain("temporary input");
+  expect(readLS(LS.conversation.activeId)).toBe("visible");
+});
+
+it("never selects an unrelated temporary owner for fallback navigation", () => {
+  vi.mocked(sendClientCommand).mockClear();
+  handleSessionEvent({ type: "conversation.list", inventory_instance_id: "original-store", inventory_revision: 6,
+    active_conversation_id: null, conversations: [{ id: "temporary", ephemeral: true }, { id: "saved" }] }, buffers);
+  expect(sendClientCommand).toHaveBeenCalledWith({ type: "conversation.switch", conversation_id: "saved" });
 });

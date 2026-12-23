@@ -296,6 +296,7 @@ export const applyUserMessageQueueUpdate = (event: UserMessageQueueUpdatedEvent)
 
 export const toConversationMeta = (conversation: ConversationSummary) => ({
   id: conversation.id,
+  ...(conversation.ephemeral ? { ephemeral: true } : {}),
   title: maybeString(conversation.title) ?? "未命名",
   updatedAt: maybeString(conversation.updated_at) ?? new Date().toISOString(),
   createdAt: maybeString(conversation.created_at),
@@ -310,8 +311,8 @@ export const toConversationMeta = (conversation: ConversationSummary) => ({
   pinned: conversation.pinned,
   pinnedAt: conversation.pinned_at,
   resourceReferences: conversation.resource_references,
-  hasUnreadTurn: conversation.has_unread_turn,
-  readState: conversation.read_state ?? { firstUnread: conversation.has_unread_turn ? { type: "threadStart" as const } : null,
+  hasUnreadTurn: conversation.ephemeral ? false : conversation.has_unread_turn,
+  readState: conversation.ephemeral ? undefined : conversation.read_state ?? { firstUnread: conversation.has_unread_turn ? { type: "threadStart" as const } : null,
     revision: `initial:${conversation.id}` },
   projectId: conversation.project_id,
   memoryMode: maybeString(conversation.memory_mode),
@@ -683,7 +684,7 @@ const fallbackVisibleConversationId = (
     ? conversations.find((conversation) => conversation.id === currentConversationId)
     : undefined;
   if (isVisibleConversationMeta(current)) return currentConversationId || undefined;
-  return conversations.find(isVisibleConversationMeta)?.id;
+  return conversations.find(item => !item.ephemeral && isVisibleConversationMeta(item))?.id;
 };
 
 const conversationSnapshotIsStale = (conversation: ConversationSummary): boolean => {
@@ -1649,13 +1650,14 @@ export const handleSessionEvent = (
     case "conversation.list": {
       const ev = e as ConversationListEvent;
       if (ev.conversations) {
-        const incomingConversationMetas = ev.conversations
-          .map(toConversationMeta);
-        // The explicit active projection owns hydration even when ordinary
-        // discovery excludes an attached thread from the sidebar inventory.
-        if (ev.active_conversation?.attached_to_thread_id
-          && !incomingConversationMetas.some(item => item.id === ev.active_conversation?.id)) {
-          incomingConversationMetas.push(toConversationMeta(ev.active_conversation));
+        const incomingConversationMetas = ev.conversations.map(toConversationMeta);
+        // Attached and temporary owners can be absent from discovery. Older
+        // servers also sent a directory row for the active temporary chat.
+        const active = ev.active_conversation;
+        if (active?.ephemeral || active?.attached_to_thread_id) {
+          const index = incomingConversationMetas.findIndex(item => item.id === active.id);
+          if (index < 0) incomingConversationMetas.push(toConversationMeta(active));
+          else if (active.ephemeral) incomingConversationMetas[index] = toConversationMeta(active);
         }
         const requestedActiveConversationId = maybeString(ev.active_conversation_id);
         const storeState = useAppStore.getState();

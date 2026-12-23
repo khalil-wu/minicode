@@ -4,7 +4,8 @@ import { sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { desktop, runtime } from "../desktop/runtime";
 import { hasNativeLocalThreadReadState, nativeLocalThreadUnread } from "../desktop/nativeThreadReadState";
 
-export function canUpdateThreadReadState(conversation: { readState?: ThreadReadState; conversationType?: string; attachedToThreadId?: string }) {
+export function canUpdateThreadReadState(conversation: { readState?: ThreadReadState; conversationType?: string; attachedToThreadId?: string; ephemeral?: boolean }) {
+  if (conversation.ephemeral) return false;
   return hasNativeLocalThreadReadState()
     ? conversation.conversationType !== "side_chat" && !conversation.attachedToThreadId
     : conversation.readState !== undefined;
@@ -16,6 +17,7 @@ export const automaticReadHolds = new Set<string>();
 
 export function applyThreadReadState(conversationId: string, readState: ThreadReadState, expectedRevision?: string, metadataRevision?: number) {
   const target = useAppStore.getState().conversations.find(conversation => conversation.id === conversationId);
+  if (target?.ephemeral) return;
   const nativeLocal = hasNativeLocalThreadReadState() && target?.conversationType !== "side_chat" && !target?.attachedToThreadId;
   // Completion attention is produced by the existing turn owner; the saved
   // desktop owner owns its local persistence and cross-window projection.
@@ -39,17 +41,17 @@ export function applyThreadReadState(conversationId: string, readState: ThreadRe
 }
 
 export async function setThreadReadState(conversationId: string, unread: boolean, expectedRevision?: string) {
+  const target = useAppStore.getState().conversations.find(conversation => conversation.id === conversationId);
+  if (target?.ephemeral) throw new Error("Thread read state unavailable");
   if (unread) automaticReadHolds.add(conversationId);
   else automaticReadHolds.delete(conversationId);
   if (hasNativeLocalThreadReadState()) {
-    const target = useAppStore.getState().conversations.find(conversation => conversation.id === conversationId);
     if (target && !canUpdateThreadReadState(target)) throw new Error("Thread read state unavailable");
     const result = await desktop()!.threadReadState!.set(conversationId, unread);
     return { type: "command.result" as const, command: "thread/readState/update", level: result.status === "ok" ? "success" as const : "error" as const,
       message: result.status === "ok" ? "Read state updated." : "Thread read state unavailable", data: { has_unread_turn: unread, status: result.status } };
   }
   if (!expectedRevision) throw new Error("Thread read state unavailable");
-  const target = useAppStore.getState().conversations.find(conversation => conversation.id === conversationId);
   const result = runtime()?.remoteHost?.id && target?.conversationType !== "side_chat" && !target?.attachedToThreadId
     ? await sendClientCommandAwaitResult({ type: "thread/readState/update", threadId: conversationId,
       operation: { type: unread ? "unread" : "read" }, expectedRevision }, "thread/readState/update")

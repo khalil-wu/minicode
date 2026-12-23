@@ -268,6 +268,7 @@ export interface ConversationTranscriptMessage {
 
 export interface ConversationSummaryPayload {
   id: string;
+  ephemeral?: boolean;
   revision?: number;
   conversation_type?: "main" | "side_chat";
   thread_source?: string;

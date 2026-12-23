@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
-import { applyThreadReadState, automaticReadHolds, formatThreadReadStateError, setThreadReadState } from "./threadReadState";
+import { applyThreadReadState, automaticReadHolds, canUpdateThreadReadState, formatThreadReadStateError, setThreadReadState } from "./threadReadState";
 
 const { send } = vi.hoisted(() => ({ send: vi.fn() }));
 vi.mock("../protocol/ws-outbox", () => ({ sendClientCommandAwaitResult: send }));
@@ -57,4 +57,15 @@ it("maps readStateConflict using the provided translator while preserving non-co
     data: { reason: "readStateConflict" },
   }, translator)).toBe("ZH_CONFLICT");
   expect(formatThreadReadStateError({ message: "Network failed", data: {} }, translator)).toBe("Network failed");
+});
+
+it("does not persist or acknowledge a temporary thread's attention state", async () => {
+  const owner = { ...useAppStore.getState().conversations[0], ephemeral: true };
+  useAppStore.setState({ conversations: [owner] });
+  expect(canUpdateThreadReadState(owner)).toBe(false);
+  await expect(setThreadReadState("owner", true, unread.revision)).rejects.toThrow("Thread read state unavailable");
+  expect(send).not.toHaveBeenCalled();
+  applyThreadReadState("owner", { firstUnread: null, revision: "peer" });
+  expect(useAppStore.getState().conversations[0]).toBe(owner);
+  expect(automaticReadHolds.has("owner")).toBe(false);
 });
