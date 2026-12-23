@@ -19,6 +19,19 @@ function sourceFolderPath(folder) {
   return folder && decodeURIComponent(pathToFileURL(folder).pathname).replace(/^\/[A-Z]:/, drive => drive.toLowerCase());
 }
 
+// A new window can only reuse the caller's admitted directory as its backing
+// folder. The original workspace provider owns the descriptor and its roots.
+async function savedWorkspaceFile(root, file) {
+  const within = candidate => {
+    const relative = path.relative(root, candidate);
+    return relative && relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative)
+      && candidate.toLowerCase().endsWith(".code-workspace");
+  };
+  if (!root || !path.isAbsolute(file) || !within(file)) return;
+  const canonical = await fs.realpath(file);
+  if (within(canonical) && (await fs.stat(canonical)).isFile()) return canonical;
+}
+
 // Runs inside the pinned workbench. getResourceForCommand needs a live URI.
 // Passing plain JSON to revealInExplorer would select the active editor instead.
 async function revealInSourceExplorer(source, base, config, relative) {
@@ -69,9 +82,10 @@ async function installSourceWindows(source, base, bridge) {
     const provider = environmentService.options.workspaceProvider;
     const original = provider.open.bind(provider);
     provider.open = (workspace, options) => {
-      if (options?.reuse || options?.payload || workspace && !workspace.folderUri) return original(workspace, options);
-      const folder = workspace?.folderUri;
-      if (folder && (folder.query || folder.fragment || folder.scheme === "vscode-remote" && folder.authority !== environmentService.remoteAuthority)) {
+      if (options?.reuse || options?.payload || workspace && !workspace.folderUri && !workspace.workspaceUri) return original(workspace, options);
+      const resource = workspace?.folderUri ?? workspace?.workspaceUri;
+      if (workspace?.workspaceUri && (workspace.folderUri || resource.scheme !== "vscode-remote")) return Promise.resolve(false);
+      if (resource && (resource.query || resource.fragment || resource.scheme === "vscode-remote" && resource.authority !== environmentService.remoteAuthority)) {
         return Promise.resolve(false);
       }
       return bridge.openWindow(provider.createTargetUrl(workspace, options));
@@ -286,11 +300,11 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
           const parameters = [...target.searchParams.keys()];
           const folder = parameters.length === 1 && parameters[0] === "folder";
           const empty = parameters.length === 1 && parameters[0] === "ew" && target.searchParams.get("ew") === "true";
-          // Debug/profile payloads and saved-workspace operations
-          // retain their original semantics; never discard them into a folder
-          // or confuse an empty saved workspace with an original empty window.
+          const saved = newWindow && record.workspaceRoot && parameters.length === 1 && parameters[0] === "workspace";
+          // Reuse stays with WorkspaceProvider. Keep payloads and saved
+          // workspaces distinct from both directory and empty-window requests.
           if (target.origin !== source.origin || target.pathname !== source.pathname || target.username || target.password
-            || target.hash || (!folder && !empty)) {
+            || target.hash || (!folder && !empty && !saved)) {
             log("Code folder navigation has unsupported original URL options.");
             continue;
           }
@@ -304,7 +318,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
             if (!newWindow && record.workspaceRoot === "") continue;
             workspaceRoot = "";
           } else {
-            const requestedUrl = target.searchParams.get("folder");
+            const requestedUrl = target.searchParams.get(saved ? "workspace" : "folder");
             let requested;
             try {
               // Pinned WorkspaceProvider encodes vscode-remote folders as URI
@@ -318,6 +332,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
                   requested = fileURLToPath(folderUrl);
                 }
               } else {
+                if (saved) continue;
                 const folderUrl = new URL(requestedUrl);
                 if (folderUrl.protocol !== "file:" || folderUrl.host || folderUrl.username || folderUrl.password || folderUrl.search || folderUrl.hash) throw new Error("Invalid local folder URI.");
                 requested = fileURLToPath(folderUrl);
@@ -328,6 +343,13 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
             }
             if (!path.isAbsolute(requested) || /^[/\\]{2}/.test(requested) || /[\0-\x1f\x7f]/.test(requested)) {
               log("Code folder navigation does not identify a local directory.");
+              continue;
+            }
+            if (saved) {
+              const file = await savedWorkspaceFile(record.workspaceRoot, requested);
+              if (file && record.sourcePage === page && folderNavigationCurrent(owner, record, scope)) {
+                opened = await scope.openWindow?.(record.workspaceRoot, file) === true;
+              }
               continue;
             }
             workspaceRoot = await fs.realpath(requested);
@@ -1081,6 +1103,17 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       const url = new URL(`http://127.0.0.1:${port}/`);
       url.searchParams.set("tkn", record.token);
       if (!record.workspaceRoot) url.searchParams.set("ew", "true");
+      // Load the new window's first document with the pinned provider's own
+      // workspace query. Recheck after server startup and never replace a
+      // legacy draft admission or navigate a retained editor for this route.
+      const scope = record.folderNavigationScope;
+      const file = scope?.initialWorkspaceFile;
+      if (file) delete scope.initialWorkspaceFile;
+      if (file && scope.requestOwner && !record.migrationScope && scope.isCurrent()
+        && await savedWorkspaceFile(record.workspaceRoot, file) === file && owner.intent?.record === record
+        && scope === record.folderNavigationScope && !record.migrationScope && scope.isCurrent()) {
+        url.searchParams.set("workspace", sourceFolderPath(file));
+      }
       // Original WorkspaceProvider payload admission precedes BlockStartup.
       // Only URI/owner/attempt/fingerprint/epoch metadata is placed in the URL.
       if (record.migrationScope) url.searchParams.set("payload", JSON.stringify({ minicodeLegacyDraftRecovery: record.migrationScope }));
@@ -1089,7 +1122,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       catch { throw signal.aborted ? abortError() : new Error("Unable to load the Code OSS workbench."); }
       if (signal.aborted) throw abortError();
       if (record.serverExited) throw new Error("Code OSS server exited while loading the workbench.");
-      record.sourcePage = {};
+      record.sourcePage = { saved: url.searchParams.get("workspace") };
       await installSourcePage(owner, record);
       watchSourcePages(owner, record);
       if (signal.aborted) throw abortError();

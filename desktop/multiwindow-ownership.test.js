@@ -279,6 +279,54 @@ test("New Window routes an original Code provider request once without granting 
   assert.equal(manager.getMainWindows().length, 1);
 });
 
+test("New Window retains the saved workspace file only for its first matching admitted target", async t => {
+  const { manager, profile } = windowFixture(t);
+  const workspace = fs.realpathSync(fs.mkdtempSync(path.join(profile, "owner-")));
+  const other = fs.realpathSync(fs.mkdtempSync(path.join(profile, "other-")));
+  const file = path.join(workspace, "saved.code-workspace"); fs.writeFileSync(file, '{"folders":[]}');
+  const security = load("security.js"); security.init({ initialRoots: [workspace, other] });
+  const primary = await manager.createMainWindow();
+  const handlers = new Map();
+  const ipc = load("ipc-handlers.js", { "./security": security, electron: { ipcMain: {
+    on: (channel, handler) => handlers.set(channel, handler), handle: (channel, handler) => handlers.set(channel, handler),
+  } } });
+  const state = win => ({ workspaceRoot: workspace, sessionId: win === primary ? "source" : "target",
+    activeConversationId: win === primary ? "original" : "new", newProjectEnabled: true });
+  const menu = new Map([[primary, state(primary)]]);
+  ipc.init({ getWindowForSender: manager.getWindowForSender, getWindowRecord: manager.getWindowRecord,
+    getRuntimeConfig: () => ({}), getWindowMenuState: win => menu.get(win),
+    createNewWindow: manager.createNewWindow, focusMainWindow: manager.focusMainWindow,
+    vscodeWorkbenchHost: { show: (_win, request) => request.folderNavigation } });
+  ipc.registerIpcHandlers();
+  const sender = win => ({ sender: win.webContents, senderFrame: win.webContents.mainFrame });
+  const show = (win, workspaceRoot) => handlers.get("minicode:vscodeWorkbench:show")(sender(win), { workspaceRoot });
+  const source = await show(primary, workspace);
+  assert.equal(await source.openWindow(other, file), false);
+  for (const [root, session, sameDraft, accepted] of [[workspace, "target", true, true], [other, "target", true, false],
+    [workspace, "later", true, false], [workspace, "target", false, false]]) {
+    assert.equal(await source.openWindow(workspace, file), true);
+    const child = manager.getFocusedMainWindow();
+    assert.notEqual(child, primary);
+    const event = sender(child); handlers.get("minicode:runtime:get")(event);
+    assert.deepEqual({ ...event.returnValue.initialNavigation }, { conversationId: null, codeWorkspace: workspace });
+    handlers.get("minicode:window:initialNavigation:consume")(event);
+    menu.set(child, { workspaceRoot: "", sessionId: "target", activeConversationId: null, activeConversationDraftId: "fresh", newProjectEnabled: true });
+    assert.equal((await show(child, "")).initialWorkspaceFile, undefined);
+    if (!sameDraft) {
+      menu.get(child).activeConversationDraftId = "different";
+      assert.equal((await show(child, "")).initialWorkspaceFile, undefined);
+    }
+    menu.set(child, { ...state(child), workspaceRoot: root, sessionId: session });
+    const opened = await show(child, root);
+    assert.equal(opened.initialWorkspaceFile, accepted ? file : undefined);
+    assert.equal(opened.requestOwner.session_id, session);
+    menu.set(child, state(child));
+    assert.equal((await show(child, workspace)).initialWorkspaceFile, undefined);
+    assert.equal((await show(primary, workspace)).initialWorkspaceFile, undefined);
+    child.close();
+  }
+});
+
 test("a settings target window owns its connected runtime and only its scope intent without changing the source route", async t => {
   const { manager } = windowFixture(t);
   const primary = await manager.createNewWindow({ conversationId: "source-chat" });
