@@ -29,6 +29,8 @@ type SelectMenuProps = ({
   value: readonly string[];
   onValueChange: (value: string[]) => void;
 }) & {
+  /** A radio menu may also use the regular settings button (QyE3.vg). */
+  triggerChevron?: "regular" | "toolbar";
   selectedLabel?: string;
   selectedDescription?: string;
   optionActions?: Readonly<Record<string, () => void>>;
@@ -162,6 +164,7 @@ export const SelectMenu = (props: SelectMenuProps) => {
   const selectedText = selectedLabel ?? selected?.label;
   const itemRole = props.multiple ? "menuitemcheckbox" : search ? "option" : props.itemRole ?? "option";
   const radioMenu = itemRole === "menuitemradio";
+  const toolbarChevron = props.triggerChevron ? props.triggerChevron === "toolbar" : radioMenu;
   const commandMenu = radioMenu || itemRole === "menuitem";
   const popupRole = search ? "dialog" : multiple || commandMenu ? "menu" : "listbox";
   const optionSelector = multiple || commandMenu ? '[role^="menuitem"]' : '[role="option"]';
@@ -466,7 +469,7 @@ export const SelectMenu = (props: SelectMenuProps) => {
           <span className="mc-select-trigger-label">{selectedText || t("请选择")}</span>
           {selectedDescription && <span className="mc-select-trigger-description">{selectedDescription}</span>}
         </span>
-        {settingsSelect ? <MenuControlSourceIcon icon={radioMenu ? "toolbarChevron" : "chevronDown"} size={radioMenu ? 12 : 14} /> : <ChevronDown size={15} aria-hidden="true" />}
+        {settingsSelect ? <MenuControlSourceIcon icon={toolbarChevron ? "toolbarChevron" : "chevronDown"} size={toolbarChevron ? 12 : 14} /> : <ChevronDown size={15} aria-hidden="true" />}
       </button>
       {open && createPortal(
         <div

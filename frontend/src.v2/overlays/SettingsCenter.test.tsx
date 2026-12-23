@@ -3821,6 +3821,30 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     }
   });
 
+  it("reveals numbered commands from settings search and repeated desktop links without editing a preset", async () => {
+    desktopPreferences.value = { ...desktopPreferences.value, primaryNumberShortcutTarget: "tabs" };
+    useAppStore.setState({ settingsTab: "shortcuts" });
+    const { container } = render(<SettingsCenter />);
+    fireEvent.click(await screen.findByTestId("shortcuts-group-tab-thread"));
+    for (const [query, label, id] of [
+      ["按侧边栏中的位置打开聊天", "跳转到第 1–9 个聊天", "number-chats"],
+      ["聚焦第 8 个标签页", "聚焦第 8 个标签页", "focusTab8"],
+    ]) {
+      fireEvent.change(screen.getByRole("searchbox", { name: "搜索设置" }), { target: { value: query } });
+      fireEvent.click(screen.getByRole("button", { name: label + "，键盘快捷键" }));
+      expect(document.activeElement?.id).toBe("keyboard-shortcut-" + id);
+    }
+    for (const id of ["thread9", "number-recentChats", "recentThread6", "number-preference"]) {
+      fireEvent.click(screen.getByTestId("shortcuts-group-tab-thread"));
+      const hash = "#keyboard-shortcut-" + id;
+      act(() => { window.dispatchEvent(new CustomEvent("settings:deep-link", { detail: { section: "shortcuts", hash } })); });
+      expect(document.activeElement).toBe(container.querySelector(hash));
+      expect(container.querySelector('[data-shortcut-id="focusTab8"]')).toBeNull();
+    }
+    expect(desktopPreferences.update).not.toHaveBeenCalled();
+    expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
+  });
+
   it("uses native shortcut anchors for searches and repeated desktop routes without overwriting an edit", async () => {
     useAppStore.setState({ settingsTab: "shortcuts" });
     const { container } = render(<SettingsCenter />);

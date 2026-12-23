@@ -15,6 +15,7 @@ export type NumberShortcutId = NumberShortcutGroup["commandIds"][number];
 const numberGroups = new Map<string, NumberShortcutGroup>();
 for (const group of NUMBER_SHORTCUT_GROUPS) for (const id of group.commandIds) numberGroups.set(id, group);
 export const numberShortcutGroup = (command: string) => numberGroups.get(command);
+export const numberGroupSettingId = (group: NumberShortcutGroup) => "keyboard-shortcut-number-" + (group.id === "tabs" ? "preference" : group.id);
 
 export function numberShortcutBinding(group: NumberShortcutGroup, digit: number, primary: PrimaryNumberShortcutTarget,
   mac = typeof navigator !== "undefined" && navigator.platform.startsWith("Mac")): string {

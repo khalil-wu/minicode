@@ -10,6 +10,7 @@ import type {
 import type { ToolCallRecord } from "../lib/tool-call-reducer";
 import type { ShortcutActionId, ShortcutBindings } from "../lib/keyboard-shortcuts";
 import type { ShortcutBindingUpdate, ShortcutKeymap } from "../lib/shortcut-keymap";
+import type { NumberShortcutGroup } from "../lib/shortcut-navigation";
 import type { AppearanceColorRole, AppearanceColors, AppearanceVariant } from "../lib/appearance-colors";
 import type { AppearanceThemes, AppearanceThemeSelection } from "../lib/appearance-themes";
 import type { CodeThemeId } from "../lib/code-themes";
@@ -584,6 +585,7 @@ export interface UISlice {
   setFollowUpBehavior: (behavior: FollowUpBehavior) => void;
   setShortcutBinding: (action: ShortcutActionId, binding: string, index?: number) => ShortcutPersistResult;
   updateShortcutBinding: (action: ShortcutActionId, update: ShortcutBindingUpdate) => ShortcutPersistResult;
+  applyNumberShortcutPreset: (group: NumberShortcutGroup, saveTarget: () => Promise<void>) => Promise<void>;
   resetShortcutBindings: () => ShortcutPersistResult;
   setAppMode: (m: AppMode) => void;
   setWorkbenchLayout: (layout: "tabs" | "split") => void;

@@ -129,6 +129,8 @@
   padding: 12px 16px;
   border-bottom: 0;
 }
+.settings-shortcut-number-group { position: relative; }
+.settings-shortcuts .settings-shortcut-number-group:not(:last-child)::after,
 .settings-shortcuts .settings-shortcut-row:not(:last-child)::after {
   content: "";
   position: absolute;
@@ -143,6 +145,11 @@
 .settings-center-main[data-settings-panel="shortcuts"] .settings-shortcuts .settings-shortcut-row:not(:last-child)::after {
   inset: auto 0 0;
 }
+/* fwVb.eu → EjYe.H uses inset rules inside the expanded group. */
+.settings-center-main[data-settings-panel="shortcuts"] .settings-shortcuts .settings-shortcut-number-group .settings-shortcut-row::after {
+  inset-inline: 16px;
+}
+.settings-center-main[data-settings-panel="shortcuts"] .settings-shortcuts .settings-shortcut-number-group::after { inset-inline: 0; }
 .settings-center-main[data-settings-panel="shortcuts"] .settings-empty-inline {
   display: flex;
   align-items: center;
@@ -181,21 +188,22 @@
 .settings-shortcuts .settings-shortcut-capture-conflict { font-size: var(--text-2xs); line-height: 16px; color: var(--state-warning); }
 .settings-shortcuts .settings-shortcut-row-error { font-size: var(--text-2xs); line-height: 16px; color: var(--state-danger); }
 /* 323384.law0 uses General's QyE3.vg trigger. The popup already shares its menu class. */
-.settings-shortcut-send-row .settings-select .mc-select-trigger {
+:is(.settings-shortcut-send-row, .settings-shortcut-number-row) .settings-select .mc-select-trigger {
   font-weight: var(--font-ui-weight);
   background: light-dark(color-mix(in oklab, var(--codex-base-ink) 2%, transparent), color-mix(in oklab, var(--codex-base-ink) 3%, transparent));
 }
-.settings-shortcut-send-row .settings-select .mc-select-trigger > svg {
+:is(.settings-shortcut-send-row, .settings-shortcut-number-row) .settings-select .mc-select-trigger > svg {
   color: color-mix(in oklab, var(--codex-base-ink) 50%, transparent);
 }
-.settings-shortcut-send-row .settings-select .mc-select-trigger:hover:not(:disabled),
-.settings-shortcut-send-row .settings-select[data-open="true"] .mc-select-trigger,
+:is(.settings-shortcut-send-row, .settings-shortcut-number-row) .settings-select .mc-select-trigger:hover:not(:disabled),
+:is(.settings-shortcut-send-row, .settings-shortcut-number-row) .settings-select[data-open="true"] .mc-select-trigger,
 .settings-shortcuts :is(.settings-shortcut-binding, .settings-shortcut-delete, .settings-shortcut-cancel):hover:not(:disabled) {
   color: color-mix(in oklab, var(--codex-base-ink) 50%, transparent);
   background: light-dark(color-mix(in oklab, var(--codex-base-ink) 5%, transparent), color-mix(in oklab, var(--codex-base-ink) 8%, transparent));
 }
+.settings-shortcuts .settings-shortcut-number-row .settings-select .mc-select-trigger { color: var(--text-primary); }
 #root .settings-shortcuts :is(.settings-shortcut-binding, .settings-shortcut-delete, .settings-shortcut-cancel):focus-visible,
-#root :is(.settings-shortcut-send-row, .settings-shortcut-external-row) .settings-select .mc-select-trigger:focus-visible {
+#root :is(.settings-shortcut-send-row, .settings-shortcut-number-row, .settings-shortcut-external-row) .settings-select .mc-select-trigger:focus-visible {
   outline: 2px solid transparent;
   outline-offset: 2px;
   box-shadow: 0 0 0 2px var(--codex-ring-secondary);
@@ -227,7 +235,7 @@
 .settings-shortcut-reassignment dd { margin: 0; color: var(--text-primary); overflow-wrap: anywhere; }
 .settings-shortcut-reassignment-title kbd { font-family: var(--font-ui) !important; font-size: inherit; font-weight: inherit; line-height: 1; padding: 4px 8px; border: 0; border-radius: 6px; box-shadow: none; background: color-mix(in oklab, currentColor 10%, transparent); }
 .settings-shortcuts .settings-shortcut-external-select { width: fit-content; max-width: 100%; }
-.settings-shortcut-external-row .settings-shortcut-row-error { display: block; }
+:is(.settings-shortcut-external-row, .settings-shortcut-number-row) .settings-shortcut-row-error { display: block; }
 .settings-shortcuts .settings-shortcut-external-select .mc-select-trigger {
   grid-template-columns: minmax(0, 1fr) 12px;
   width: auto;
@@ -253,6 +261,8 @@
   flex: 0 0 18px;
   opacity: 1;
 }
+.mc-select-popover.settings-shortcut-number-menu[data-settings-select="true"] [role="menuitem"] .mc-select-check { display: none; }
+.settings-shortcut-number-menu [role="menuitem"] .mc-select-option-label { font-weight: var(--font-ui-weight); }
 @container keyboard-shortcuts (max-width: 576px) {
   .settings-shortcuts .settings-shortcut-row { flex-direction: column; align-items: stretch; gap: 8px; }
   .settings-shortcuts .settings-shortcut-bindings { width: 100%; }
