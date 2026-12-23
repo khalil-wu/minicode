@@ -2013,3 +2013,13 @@ class SessionLifecycle:
             finally:
                 self._session.artifact_store.clear()
                 self._session.run_manager.close_durable_queue()
+        # Reconnection keeps the session alive. Only final shutdown releases
+        # the in-process turns, after their last messages have been delivered.
+        from backend.agent.runtime import default_runtime_if_initialized
+
+        repo = self._session.conversation_repo
+        for owner in repo.live_ephemeral_ids():
+            if await to_thread_cancel_safe(repo.release_ephemeral, owner):
+                runtime = default_runtime_if_initialized()
+                if runtime is not None:
+                    runtime.release_ephemeral_runs(owner)

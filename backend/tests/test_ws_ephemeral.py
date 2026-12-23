@@ -1,11 +1,15 @@
 """Desktop turns use the same live-only thread contract as Codex session/session.rs."""
 import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from backend.agent.execution_journal import execution_journal_owner
 from backend.agent.runtime import default_runtime
 from backend.conversations.repository import ConversationRepository
+from backend.conversations.turn_environment_state import TurnEnvironmentState
 from backend.tests.test_user_input_presentation_chain import session_for
 
 
@@ -65,3 +69,36 @@ async def test_temporary_turns_keep_context_but_only_normal_turn_recovers(tmp_pa
         assert "regular-question" in replay and "temp-first" not in replay and temporary.id not in replay
     finally:
         await session.session_lifecycle.shutdown(reason="temporary-chat-test")
+    assert not repo.is_live_ephemeral(temporary.id)
+    assert runtime.get_run(first) is None and runtime.get_run(second) is None
+    assert runtime.get_run(ordinary) is not None
+
+
+def test_temporary_workspace_retains_outputs_without_prompt_or_persisted_turn_policy(tmp_path, monkeypatch):
+    trust = tmp_path / "trust.json"
+    monkeypatch.setattr("backend.workspace.trust.TRUSTED_WORKSPACES_FILE", trust)
+    repo = ConversationRepository(tmp_path / "conversations")
+    base = str(tmp_path / "tasks")
+    temporary = repo.create_conversation(projectless_base=base, initial_prompt="private testcase", ephemeral=True)
+    normal = repo.create_conversation(projectless_base=base, initial_prompt="normal testcase")
+    assert Path(temporary.execution_cwd).name == "new-chat"
+    assert Path(normal.execution_cwd).name == "normal-testcase"
+    assert "private-testcase" not in trust.read_text()
+    assert str(Path(temporary.execution_cwd).resolve()) in json.loads(trust.read_text())
+    output = Path(temporary.projectless_output_dir) / "deliverable.txt"
+    output.write_text("keep")
+    turns = TurnEnvironmentState(repo)
+    for n in (1, 2):
+        scope = SimpleNamespace(instruction_paths=lambda: ([f"/root{n}"], [], []),
+                                platform_os="macos", cwd_uri=f"file:///root{n}")
+        attachment = SimpleNamespace(permission_scope=scope, selection=SimpleNamespace(environment_id="local"),
+                                     config=SimpleNamespace(sandbox_mode="workspace-write"))
+        turns.save(temporary.id, str(n), SimpleNamespace(turn_environments=lambda: [attachment]))
+    assert not turns.path(temporary.id).exists()
+    turns.get(temporary.id, "1", "local")["writable_roots"].clear()
+    assert TurnEnvironmentState(repo).get(temporary.id, "1", "local")["writable_roots"] == ["/root1"]
+    assert turns.get(temporary.id, None, "local")["cwd_uri"] == "file:///root2"
+    assert TurnEnvironmentState(ConversationRepository(repo.storage_root)).get(temporary.id, None, "local") is None
+    assert repo.release_ephemeral(temporary.id)
+    assert turns.get(temporary.id, None, "local") is None
+    assert output.read_text() == "keep"
