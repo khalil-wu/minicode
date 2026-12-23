@@ -122,6 +122,7 @@ from .turn_bridge import (
     resolve_thread_policy,
     resolve_thread_sandbox_policy,
     run_thread_turn,
+    set_message_wire_defaults,
     thread_collaboration_prompt,
     thread_environment_requests,
     validate_and_normalize_additional_context,
@@ -1414,7 +1415,15 @@ def _extract_transcript_turns(
         *,
         started_at_ms: int | None,
         completed_at_ms: int | None,
+        text_block: Mapping[str, Any] | None = None,
     ) -> None:
+        if text_block is not None and ("startedAtMs" in text_block or "completedAtMs" in text_block):
+            # v2/item.rs:282–313. A recorded null means the lifecycle lacks
+            # that boundary. Only older, untimed blocks use the row fallback.
+            started_at_ms = _nonnegative_int(text_block.get("startedAtMs"))
+            completed_at_ms = _nonnegative_int(text_block.get("completedAtMs")) or None
+            item.update(startedAtMs=started_at_ms, completedAtMs=completed_at_ms)
+            set_message_wire_defaults(item)
         turn["items"].append(item)
         if item_indices is not None:
             item_indices.append(index)
@@ -1777,6 +1786,7 @@ def _extract_transcript_turns(
                         _append_item(
                             turn,
                             async_item,
+                            text_block=block,
                             started_at_ms=msg_started_ms,
                             completed_at_ms=msg_completed_ms,
                         )
@@ -1817,6 +1827,7 @@ def _extract_transcript_turns(
                         _append_item(
                             turn,
                             rebuilt,
+                            text_block=block,
                             started_at_ms=msg_started_ms,
                             completed_at_ms=msg_completed_ms,
                         )

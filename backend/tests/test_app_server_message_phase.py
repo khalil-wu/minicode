@@ -150,6 +150,8 @@ async def test_responses_message_phase_through_socket_and_cold_history(tmp_path,
         async with _desktop_socket(workspace, store) as (rpc, _, _):
             resumed = await rpc("thread/resume", threadId=tid)
             items = await rpc("thread/items/list", threadId=tid)
+            turns = await rpc("thread/turns/list", threadId=tid, itemsView="full")
+            timeline = await rpc("thread/timeline/list", threadId=tid)
             cold_exact = await rpc("thread/items/read", threadId=tid, turnId=turn_id,
                                    itemIds=["msg_progress", "msg_final"])
         assert len(endpoint.requests) == 1
@@ -168,7 +170,53 @@ async def test_responses_message_phase_through_socket_and_cold_history(tmp_path,
             assert "".join(delta for owner, delta in deltas if owner == item_id) == text
         for method, actual in history.items():
             assert actual == messages, method
-        assert ConversationRepository(store).get_conversation(tid).transcript[-1]["content"] == messages[-1][2]
+        # thread_history.rs:732–781 ties timing to each item ID across pages.
+        completed = [e["params"]["item"] for e in events if e.get("method") == "item/completed"
+                     and e["params"]["item"]["type"] == "agentMessage"]
+        assert all(0 < item["startedAtMs"] <= item["completedAtMs"] for item in completed)
+        for method, page in {
+            "thread/read": warm["thread"]["turns"][0]["items"],
+            "thread/resume": resumed["thread"]["turns"][0]["items"],
+            "thread/turns/list": turns["data"][0]["items"],
+            "thread/timeline/list": [row["item"] for row in timeline["data"] if row["type"] == "item"],
+            "thread/items/list": [row["item"] for row in items["data"]],
+            "thread/items/read": [row["item"] for row in exact["data"]],
+            "cold thread/items/read": [row["item"] for row in cold_exact["data"]],
+        }.items():
+            assert [item for item in page if item["type"] == "agentMessage"] == completed, method
+        for row in items["data"]:
+            assert row["turnId"] == turn_id
+            for field in ("startedAtMs", "completedAtMs"):
+                assert row[field] == row["item"][field]
+        assert exact == cold_exact == {"data": [row for row in items["data"] if row["item"]["type"] == "agentMessage"]}
+        stored = ConversationRepository(store).get_conversation(tid).transcript[-1]
+        assert stored["content"] == messages[-1][2]
+        assert stored["timestamp"] == completed[0]["startedAtMs"]
+
+
+def test_incomplete_and_async_text_blocks_do_not_borrow_assistant_row_times():
+    from backend.app_server.service import _transcript_to_turns_with_entries
+    from backend.conversations.public_projection import project_public_transcript_message
+
+    question = {"id": "continue", "question": "Proceed?"}
+    message = project_public_transcript_message({
+        "role": "assistant", "id": "carrier", "turn_id": "turn", "timestamp": 1700000000000,
+        "completed_at": 1700000000200, "terminal_status": "interrupted", "content": "",
+        "blocks": [
+            {"type": "text", "itemId": "async", "delivery": "async", "questions": [question],
+             "content": "Proceed?", "startedAtMs": None, "completedAtMs": 1700000000050},
+            {"type": "text", "itemId": "partial", "content": "Partial", "status": "partial",
+             "startedAtMs": 1700000000100, "completedAtMs": None},
+            {"type": "text", "itemId": "legacy", "content": "Legacy", "status": "partial",
+             "startedAtMs": -1, "completedAtMs": 0},
+        ],
+    })
+    [turn], entries = _transcript_to_turns_with_entries([message])
+    assert turn["items"] == [row["item"] for row in entries]
+    assert turn["items"][0]["questions"] == [question] and turn["items"][0]["delivery"] == "async"
+    for row, (start, end) in zip(entries, [(None, 1700000000050), (1700000000100, None), (None, None)], strict=True):
+        assert row["startedAtMs"] == row["item"]["startedAtMs"] == start
+        assert row["completedAtMs"] == row["item"]["completedAtMs"] == end
 
 
 @pytest.mark.asyncio

@@ -65,15 +65,17 @@ async def test_steer_after_shell_matches_the_live_item_order_on_cold_restart(tmp
             assert live[0]["clientId"] == live[2]["clientId"] == "same-client" and live[0]["id"] != live[2]["id"]
             assert live[1]["aggregatedOutput"] == "before_steer"
             [warm] = (await rpc("thread/read", threadId=tid, includeTurns=True))["thread"]["turns"]
-            assert warm["items"][:3] == live[:3]
-            assert [item["id"] for item in warm["items"]] == [item["id"] for item in live]
+            assert warm["items"] == live
+            assistant = next(msg for msg in ConversationRepository(store).get_conversation(tid).transcript
+                             if msg["role"] == "assistant")
+            assert assistant["timestamp"] == live[1]["startedAtMs"]
         async with _desktop_socket(workspace, store) as (rpc, receive, events):
             [cold] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
             assert cold == warm
             items = (await rpc("thread/items/list", threadId=tid))["data"]
             timeline = (await rpc("thread/timeline/list", threadId=tid))["data"]
             for rows in (items, timeline):
-                assert [x["item"]["id"] for x in rows if "item" in x] == [i["id"] for i in live]
+                assert [x["item"] for x in rows if "item" in x] == live
 
 
 @pytest.mark.asyncio

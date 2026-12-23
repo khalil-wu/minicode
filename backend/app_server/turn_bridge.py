@@ -4155,6 +4155,7 @@ async def run_thread_turn(
     turn_completed_items: list[dict[str, Any]] = []
     recovered_blocks: list[dict[str, Any]] = []
     recovered_content = ""
+    recovered_timestamp: int | str | None = None
     turn_started_at_ms = int(time.time() * 1000)
     turn_started_at_sec = turn_started_at_ms // 1000
     active_flags_count: dict[str, int] = {"waitingOnApproval": 0, "waitingOnUserInput": 0}
@@ -4501,10 +4502,17 @@ async def run_thread_turn(
                 })
             # Preserve first item position, as the source history creation ordinal does.
             item_order = {iid: index for index, iid in enumerate(item_started_at_ms)}
+            # thread_history.rs:732–781 attaches lifecycle times to the stable
+            # message ID. The enclosing assistant may span several messages.
+            message_completions = {item["id"]: item["completedAtMs"] for item in turn_completed_items
+                                   if item.get("type") == "agentMessage"}
             positioned_blocks: list[tuple[int, dict[str, Any]]] = []
             positioned_indices: list[int] = []
             for index, block in enumerate(blocks):
                 block_id = _turn_block_id(block)
+                if block["type"] == "text" and (block_id in item_order or block_id in message_completions):
+                    block["startedAtMs"] = item_started_at_ms.get(block_id)
+                    block["completedAtMs"] = message_completions.get(block_id)
                 if block_id in item_order:
                     positioned_indices.append(index)
                     positioned_blocks.append((item_order[block_id], block))
@@ -4513,12 +4521,14 @@ async def run_thread_turn(
             ):
                 blocks[index] = block
             blocks = _extend_recovered_history(recovered_blocks, blocks, item_id=_turn_block_id)
+            assistant_start = recovered_timestamp or next((item_started_at_ms[iid] for block in blocks
+                if block.get("type") != "user_input" and (iid := _turn_block_id(block)) in item_started_at_ms), None)
             assistant_msg: dict[str, Any] = {
                 "id": assistant_msg_id,
                 "role": "assistant",
                 "content": assistant_text,
                 "turn_id": turn_id,
-                "timestamp": next(iter(item_started_at_ms.values()), int(time.time() * 1000)),
+                "timestamp": assistant_start or int(time.time() * 1000),
                 "terminal_status": persisted_terminal_status,
             }
             if completed_at_ms is not None:
@@ -4677,6 +4687,7 @@ async def run_thread_turn(
                 assistant_msg_id = f"ast_{uuid.uuid4().hex}"
             elif previous is not None:
                 recovered_content = str(previous.get("content") or "")
+                recovered_timestamp = previous.get("timestamp")
                 recovered_blocks = [copy.deepcopy(b) for b in previous.get("blocks") or () if isinstance(b, dict)]
                 turn_tool_calls.extend(copy.deepcopy(_transcript_tool_calls(previous)))
                 if previous.get("thinking"):
