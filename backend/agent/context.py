@@ -4850,9 +4850,27 @@ class ContextBuilder:
     def reconcile_dangling_tool_calls(self) -> int:
         """Keep tool messages valid for OpenAI-compatible providers.
 
-        Delegates to :class:`ConversationHistory`; returns the number of
-        placeholders inserted.
+        Record known cancellations before ConversationHistory supplies
+        placeholders for tools whose outcome is still unknown.
         """
+        pending = getattr(self._tool_execution_context, "cancelled_tool_results", None)
+        if pending:
+            # A second cancellation can unwind the batch before the tool's
+            # result reaches it. Never replace an already committed result.
+            for message in reversed(self._history[:]):
+                if message.role == "tool" and message.content_kind != "code_mode.notify":
+                    pending.pop(message.tool_call_id, None)
+                elif message.role == "assistant" and message.tool_calls:
+                    recorded = False
+                    for call in message.tool_calls:
+                        result = pending.pop(call.id, None)
+                        if result is not None:
+                            self.append_tool_result(call.id, call.name, result)
+                            recorded = True
+                    if recorded:
+                        self.settle_streamed_tool_message(message)
+                if not pending:
+                    break
         return self._history_store.repair()
 
     def append_system_note(self, content: str) -> None:

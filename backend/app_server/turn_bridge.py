@@ -3548,9 +3548,11 @@ def _create_app_server_dynamic_tool(
             )
 
         async def execute(self, args: dict[str, Any], context: Any = None) -> ToolResult:
-            cancel_message = "dynamic tool call was cancelled before receiving a response"
-            if active_turn.cancel_event.is_set():
-                return ToolResult(
+            call_id = str(getattr(context, "tool_call_id", "") or f"dyn_{uuid.uuid4().hex[:12]}")
+
+            def cancelled_result(*, dispatched: bool) -> ToolResult:
+                cancel_message = "dynamic tool call was cancelled before receiving a response"
+                result = ToolResult(
                     cancel_message,
                     is_error=True,
                     status="cancelled",
@@ -3560,7 +3562,16 @@ def _create_app_server_dynamic_tool(
                         "dynamic_tool_identity": dict(identity_payload),
                     },
                 )
-            call_id = str(getattr(context, "tool_call_id", "") or f"dyn_{uuid.uuid4().hex[:12]}")
+                # dynamic.rs finishes a dispatched call on cancellation. The
+                # registry can cancel this coroutine before it returns a value.
+                pending = getattr(context, "cancelled_tool_results", None)
+                if (dispatched and supported_result_format is not None and active_turn.cancel_event.is_set()
+                        and pending is not None and context.result_sink is None):
+                    pending[call_id] = result
+                return result
+
+            if active_turn.cancel_event.is_set():
+                return cancelled_result(dispatched=False)
             req_params: dict[str, Any] = {
                 "threadId": thread_id,
                 "turnId": turn_id,
@@ -3589,18 +3600,10 @@ def _create_app_server_dynamic_tool(
                 if cancel_task in done and req_task not in done:
                     req_task.cancel()
                     await asyncio.gather(req_task, return_exceptions=True)
-                    return ToolResult(
-                        cancel_message,
-                        is_error=True,
-                        status="cancelled",
-                        native_tool_output=cancel_message,
-                        runtime_metadata={
-                            "dynamic_content_items": [],
-                            "dynamic_tool_identity": dict(identity_payload),
-                        },
-                    )
+                    return cancelled_result(dispatched=True)
                 response = req_task.result()
             except asyncio.CancelledError:
+                cancelled_result(dispatched=True)
                 req_task.cancel()
                 await asyncio.gather(req_task, return_exceptions=True)
                 raise

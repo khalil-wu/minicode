@@ -199,6 +199,9 @@ class ToolExecutionContext:
     named_turn_environments: dict[str, TurnEnvironment] = field(default_factory=dict, repr=False)
     environment_hook_manager: Any | None = field(default=None, repr=False)
     environment_bindings: ToolEnvironmentBindings | None = field(default=None, repr=False)
+    # A handler can observe a definitive cancellation while its caller is
+    # draining the task. Share the result across this turn's call contexts.
+    cancelled_tool_results: dict[str, ToolResult] = field(default_factory=dict, repr=False)
 
     def source_for_call(self, call_id: str) -> ToolCallSource:
         return self.call_sources.get(call_id, DIRECT_TOOL_SOURCE)
