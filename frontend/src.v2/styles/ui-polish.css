@@ -562,11 +562,15 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   background: transparent !important;
 }
 .mc-sidebar-right-tab-frame .mc-sidebar-tab-icon > svg { width: 16px !important; height: 16px !important; }
-.mc-sidebar-right-tab-frame .mc-sidebar-right-tab-close {
+/* Keep centering independent of the shared icon button's :active transform.
+   Only standalone close controls float over the tab. Audio actions use flex. */
+.mc-sidebar-right-tab-frame > .mc-sidebar-right-tab-close {
   position: absolute;
   inset-inline-end: 7px;
   top: 50%;
-  transform: translateY(-50%);
+  translate: 0 -50%;
+}
+.mc-sidebar-right-tab-frame .mc-sidebar-right-tab-close {
   z-index: 30;
   display: flex;
   align-items: center;
