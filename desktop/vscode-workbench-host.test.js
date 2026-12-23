@@ -158,6 +158,112 @@ function commitOriginalPage(view, query) {
   view.webContents.emit("did-navigate", {}, view.url, 200, "OK");
 }
 
+async function retainedSavedWorkspace(t, options = {}) {
+  const f = await setup(t, { folderNavigationNext: nextRestoredNavigation, ...options });
+  const session = { ownerId: "stable-window", isCurrent: () => true };
+  const task = { folderNavigation: { ...session, requestOwner: { session_id: "s", conversation_id: "task" } } };
+  const draft = { folderNavigation: { ...session, draftOwner: { session_id: "s", draft_id: "draft" } } };
+  const original = await f.show(f.workspaceA, task);
+  const [source] = f.views;
+  commitOriginalPage(source, "?workspace=/test.code-workspace");
+  await new Promise(setImmediate);
+  const welcome = async () => {
+    await f.show("", draft);
+    await f.views[1].navigate({ folder: recentFolderPath(f.workspaceA) });
+    return f.owner.sent.pop().payload;
+  };
+  return { ...f, task, original, source, welcome };
+}
+
+test("a selected recent folder returns its saved workspace to the actual folder after admission", async t => {
+  const started = deferred(), loaded = deferred();
+  let opens = 0;
+  const f = await retainedSavedWorkspace(t, {
+    startupFacade(view) {
+      if (new URL(view.url).searchParams.has("folder")) { started.resolve(); return loaded.promise; }
+      return [];
+    },
+    executeJavaScript(view, script) {
+      if (script.includes("_minicode.checkWindowClose")) return true;
+      if (!script.includes("_files.windowOpen")) return;
+      opens++;
+      assert.equal(view, f.source);
+      assert.ok(script.includes(JSON.stringify(recentFolderPath(f.workspaceA))));
+      assert.ok(script.includes(JSON.stringify(new URL(view.url).host)));
+      assert.match(script, /forceReuseWindow: true/);
+      setImmediate(() => commitOriginalPage(view, "?" + new URLSearchParams({ folder: recentFolderPath(f.workspaceA) })));
+      return true;
+    },
+  });
+  const request = await f.welcome();
+  assert.deepEqual(f.host.claimWorkspaceFolderRequest(f.owner, request.requestId), request);
+  f.host.hide(f.owner);
+  const showing = f.show(f.workspaceA, f.task);
+  await Promise.race([started.promise, showing.then(() => assert.fail("show returned before original folder startup"))]);
+  assert.equal(opens, 1);
+  assert.equal(f.source.visible, false);
+  loaded.resolve([]);
+  const folder = await showing;
+  assert.equal(folder.visible, true);
+  assert.equal(folder.serverPid, f.original.serverPid);
+  assert.equal(new URL(f.source.url).searchParams.get("folder"), recentFolderPath(f.workspaceA));
+  assert.equal(await f.host.finishWorkspaceFolderRequest(f.owner, request.requestId), true);
+  await f.show(f.workspaceA, f.task);
+  assert.equal(opens, 1);
+});
+
+test("a selected recent folder rejects a late approval and preserves an actual renderer veto", async t => {
+  const started = deferred(), close = deferred();
+  let attempts = 0;
+  const f = await retainedSavedWorkspace(t, { executeJavaScript(view, script) {
+    if (script.includes("_minicode.checkWindowClose")) {
+      if (attempts++) return true;
+      started.resolve(); return close.promise;
+    }
+    if (script.includes("_files.windowOpen")) {
+      setImmediate(() => view.webContents.emit("will-prevent-unload", {}));
+      return true;
+    }
+  } });
+  const first = await f.welcome();
+  f.host.claimWorkspaceFolderRequest(f.owner, first.requestId);
+  const old = f.show(f.workspaceA, f.task);
+  await started.promise;
+  f.host.hide(f.owner);
+  close.resolve(true);
+  await old;
+  assert.equal(f.source.scripts.some(s => s.includes("_files.windowOpen")), false);
+  await f.host.finishWorkspaceFolderRequest(f.owner, first.requestId);
+  const second = await f.welcome();
+  f.host.claimWorkspaceFolderRequest(f.owner, second.requestId);
+  const state = await f.show(f.workspaceA, f.task);
+  assert.equal(f.source.scripts.filter(s => s.includes("_files.windowOpen")).length, 1);
+  assert.equal(state.visible, true);
+  assert.equal(new URL(f.source.url).searchParams.get("workspace"), "/test.code-workspace");
+  assert.equal(f.source.webContents.listenerCount("will-prevent-unload"), 0);
+});
+
+test("a selected recent folder never reloads on ordinary task reuse, cancellation, session change or source veto", async t => {
+  const f = await retainedSavedWorkspace(t, { executeJavaScript(_view, script) {
+    if (script.includes("_minicode.checkWindowClose")) return false;
+  } });
+  await f.show(f.workspaceA, f.task);
+  const cancelled = await f.welcome();
+  f.host.claimWorkspaceFolderRequest(f.owner, cancelled.requestId);
+  await f.host.finishWorkspaceFolderRequest(f.owner, cancelled.requestId);
+  await f.show(f.workspaceA, f.task);
+  const foreign = await f.welcome();
+  f.host.claimWorkspaceFolderRequest(f.owner, foreign.requestId);
+  await f.show(f.workspaceA, { folderNavigation: { ...f.task.folderNavigation, requestOwner: { session_id: "other", conversation_id: "task" } } });
+  assert.equal(f.source.scripts.filter(s => s.includes("_minicode.checkWindowClose")).length, 0);
+  const vetoed = await f.welcome();
+  f.host.claimWorkspaceFolderRequest(f.owner, vetoed.requestId);
+  await f.show(f.workspaceA, f.task);
+  assert.equal(f.source.scripts.filter(s => s.includes("_minicode.checkWindowClose")).length, 1);
+  assert.equal(f.source.scripts.some(s => s.includes("_files.windowOpen")), false);
+  assert.equal(new URL(f.source.url).searchParams.get("workspace"), "/test.code-workspace");
+});
+
 test("saved workspace returns to its own original empty window or folder without replacing the owner", async t => {
   const f = await setup(t, { folderNavigationInstall });
   for (const root of ["", f.workspaceA]) {

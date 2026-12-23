@@ -733,6 +733,54 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     } catch { throw new Error("Unable to await the original Code workbench startup."); }
   }
 
+  async function restoreSelectedFolder(owner, record, intent, pending) {
+    const { sourcePage: page, folderNavigationScope: scope, contents } = record;
+    const request = pending?.request;
+    if (!pending?.claimed || request.workspaceRoot !== record.workspaceRoot || !record.workspaceRoot
+      || !page?.ready || !page.saved || !scope?.requestOwner
+      || scope.requestOwner.session_id !== (request.draftOwner ?? request.requestOwner)?.session_id) return;
+    // Re-presenting the same conversation keeps its workspace. Only a claimed
+    // folder selection that has passed workspace.set and show() may replace it.
+    const current = () => ownsChrome(owner, record, contents, intent) && scope.isCurrent()
+      && record.sourcePage === page && !record.pendingUnload && !owner.unloadCommit;
+    if (!current() || await sourceCommand(owner, record, "_minicode.checkWindowClose") !== true || !current()) return;
+    const authority = record.folderNavigationConfiguration.remoteAuthority;
+    const folder = sourceFolderPath(record.workspaceRoot);
+    const script = `(async () => {
+      const base = document.getElementById('vscode-workbench-web-base-url').getAttribute('data-settings');
+      const config = JSON.parse(document.getElementById('vscode-workbench-web-configuration').getAttribute('data-settings'));
+      const authority = ${JSON.stringify(authority)}, path = ${JSON.stringify(folder)};
+      if (location.host !== authority || config.remoteAuthority !== authority || config.folderUri?.path !== path) return false;
+      const source = await import(base + '/' + ${JSON.stringify(record.facadeModule)});
+      const recent = await source.commands.executeCommand('_workbench.getRecentlyOpened');
+      const entry = recent.workspaces.find(({ folderUri: uri, remoteAuthority }) => remoteAuthority === authority
+        && uri?.scheme === 'vscode-remote' && uri.authority === authority && uri.path === path && !uri.query && !uri.fragment);
+      if (!entry) return false;
+      await source.commands.executeCommand('_files.windowOpen', [{ folderUri: entry.folderUri }], { forceReuseWindow: true });
+      return true;
+    })()`;
+    // _files.windowOpen dispatches BrowserHostService.doOpen without waiting
+    // for navigation. Wait for the actual commit or the original unload veto.
+    const committed = await new Promise(resolve => {
+      const finish = result => {
+        clearTimeout(timer);
+        contents.removeListener("did-navigate", navigated);
+        contents.removeListener("will-prevent-unload", cancelled);
+        contents.removeListener("destroyed", cancelled);
+        owner.controller.signal.removeEventListener("abort", cancelled);
+        resolve(result);
+      };
+      const navigated = () => finish(true), cancelled = () => finish(false);
+      const timer = setTimeout(cancelled, Math.max(shutdownTimeoutMs, 5000));
+      contents.once("did-navigate", navigated);
+      contents.once("will-prevent-unload", cancelled);
+      contents.once("destroyed", cancelled);
+      owner.controller.signal.addEventListener("abort", cancelled, { once: true });
+      void executeOriginalContents(contents, script).then(opened => { if (!opened) cancelled(); }, cancelled);
+    });
+    if (committed) await record.promise;
+  }
+
   async function installSourcePage(owner, record) {
     const page = record.sourcePage;
     const current = () => record.sourcePage === page && !owner.controller.signal.aborted
@@ -1068,6 +1116,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     if (typeof workspaceRoot !== "string" || (workspaceRoot !== "" && !path.isAbsolute(workspaceRoot))) throw new TypeError("Code workspace must be an absolute directory or the original empty window.");
     const owner = ownerFor(win, windowKey);
     const previous = owner.active;
+    const selection = previous?.folderNavigationPending;
     const intent = { bounds: normalizeBounds(bounds), chromeEpoch: crypto.randomUUID() };
     const staleResult = (record, reused) => {
       if (migration) throw new Error("The Code draft migration owner is no longer active.");
@@ -1122,6 +1171,10 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     record.resizeEpoch = -1;
     await record.promise;
     if (owner.intent !== intent) return staleResult(record, reused);
+    if (reused && selection && previous !== record) {
+      await restoreSelectedFolder(owner, record, intent, selection);
+      if (owner.intent !== intent) return staleResult(record, reused);
+    }
     if (migration && record.status === "ready") {
       if (!record.migrationReady || !record.migrationActive || record.admissionCurrent && !record.admissionCurrent()) {
         throw new Error("The Code draft migration owner is no longer active.");
