@@ -1786,7 +1786,10 @@ async function setup(t, options = {}) {
       this.webContents.focus = () => { this.focused = true; this.focusCalls = (this.focusCalls || 0) + 1; contents.emit("focus"); };
       views.push(this);
     }
-    setVisible(value) { this.visible = value; }
+    setVisible(value) {
+      if (!value && !("boundsAtFirstHide" in this)) this.boundsAtFirstHide = this.bounds;
+      this.visible = value;
+    }
     setBounds(value) { this.bounds = value; }
   }
   const runtime = { sourceRoot, nodeExecutable: process.execPath };
@@ -1825,6 +1828,31 @@ async function setup(t, options = {}) {
   };
   return { root, runtime, stateRoot, workspaceA, workspaceB, host, owner, views, processes, logs, show, newHost, newOwner, recordFor };
 }
+
+test("the original layout measures the latest native bounds before startup without showing or focusing the view", async t => {
+  const preparing = deferred(), start = deferred(), loading = deferred(), loaded = deferred();
+  const initial = { x: 0, y: 0, width: 0, height: 0 };
+  const f = await setup(t, { host: { getRuntime: async () => {
+    preparing.resolve(); await start.promise; return f.runtime;
+  } }, afterLoad: async view => { loading.resolve(view); await loaded.promise; } });
+  const showing = f.show(f.workspaceA, { bounds: initial });
+  await preparing.promise;
+  f.host.resize(f.owner, bounds);
+  start.resolve();
+  const view = await loading.promise;
+  try {
+    assert.deepEqual(view.boundsAtFirstHide, bounds, "Electron defers resizes of hidden views");
+    assert.equal(view.visible, false);
+    f.host.resize(f.owner, { ...bounds, width: 760 });
+    f.host.resize(f.owner, { ...bounds, presentation: { id: "expired", epoch: 1 } });
+    assert.equal(view.visible, false);
+    assert.equal(view.focusCalls, undefined);
+  } finally {
+    loaded.resolve(); await showing;
+  }
+  assert.equal(view.visible, true);
+  assert.equal(view.bounds.width, 760);
+});
 
 test("Code inherits the window zoom at creation and resynchronizes only the current view on resize and reuse", async t => {
   let factor = 1.2;

@@ -19,6 +19,15 @@ does not implement an editor, extension catalog, extension manager or extension
 host. Host tests exercise a loopback process fixture; those tests alone do not
 validate the original workbench, pixel parity or complete desktop capabilities.
 
+The initial workspace dimensions in src/vs/workbench/browser/layout.ts come
+from getClientArea in src/vs/base/browser/dom.ts. For a zero viewport it
+falls back to DEFAULT_WORKSPACE_WINDOW_SIZE in src/vs/platform/window/common/
+window.ts. LayoutStateModel.load uses this first measurement for new sidebar,
+auxiliary bar and panel sizes. The host supplies the current native bounds
+before hiding the unattached view because Electron on macOS defers resizes
+while hidden. The normal presentation still applies the latest bounds after
+startup. Stored layout and default sizing remain with the original workbench.
+
 Child startup uses the pinned source out/bootstrap-fork.js with
 VSCODE_ESM_ENTRYPOINT=server-main and VSCODE_PARENT_PID bound to the current
 Electron main process. The original src/bootstrap-fork.ts:176-190,228-233
