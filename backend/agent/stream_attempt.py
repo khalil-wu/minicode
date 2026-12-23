@@ -79,6 +79,7 @@ class StreamTextState:
     process_text_source: str = "model_preamble"
     _sanitizer_owner: StreamEvent | None = field(default=None, repr=False)
     _completed_provider_item_ids: set[str] = field(default_factory=set, repr=False)
+    closed_response_messages: list[dict[str, Any]] = field(default_factory=list, repr=False)
     _completed_unphased_boundary: bool = False
     _close_active_before_next_delta: bool = False
     _ordered_text: list[str] = field(default_factory=list, repr=False)
@@ -561,6 +562,7 @@ class StreamTextState:
     def reset_for_retry(self) -> None:
         self._sanitizer_owner = None
         self._completed_provider_item_ids.clear()
+        self.closed_response_messages.clear()
         self._completed_unphased_boundary = False
         self._close_active_before_next_delta = False
         self._ordered_text.clear()

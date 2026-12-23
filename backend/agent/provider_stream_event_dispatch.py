@@ -192,6 +192,8 @@ async def dispatch_provider_event(
             else:
                 yield projected
         if event.lifecycle == "item_completed":
+            if stream_state.responses_transport and stream_text.project_commentary_as_message:
+                stream_text.closed_response_messages.extend(event.provider_items)
             async for projected in finish_provider_text_item(
                 stream_state=stream_state, stream_text=stream_text,
                 visible_text_sanitizer=visible_text_sanitizer,
