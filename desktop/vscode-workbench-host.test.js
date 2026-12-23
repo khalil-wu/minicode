@@ -856,6 +856,67 @@ test("Open Folder in New Window publishes the admitted recent folder to its open
   assert.equal(posted.length, 0); f.host.hide(f.owner); await show(); assert.equal(posted.length, 0);
 });
 
+test("Open Workspace in New Window shares the admitted descriptor before its folder using each window's own URI", async t => {
+  const posted = [];
+  let recorded = true;
+  const f = await setup(t, { executeJavaScript(view, script) {
+    if (script.includes("_workbench.addToRecentlyOpened")) { posted.push([view, script]); return true; }
+    if (!script.includes("_workbench.getRecentlyOpened")) return;
+    const authority = new URL(view.url).host;
+    const uri = path => ({ scheme: "vscode-remote", authority, path });
+    const folderUri = uri(view === f.views[0] ? folder : "/unrelated");
+    const workspaces = [{ remoteAuthority: authority, folderUri }];
+    if (view !== f.views[0]) workspaces.unshift({ remoteAuthority: authority,
+      workspace: { configPath: uri(recorded ? saved : "/other.code-workspace") } });
+    return { workspaces };
+  } });
+  const file = path.join(f.workspaceA, "new + 雪 %23 #.code-workspace");
+  const folder = recentFolderPath(f.workspaceA), saved = recentFolderPath(file);
+  await fs.writeFile(file, '{ "folders": [] }');
+  const scope = { isCurrent: () => true, isOrdinary: () => true };
+  await f.show(f.workspaceA, { folderNavigation: { ...scope, ownerId: "stable-window",
+    requestOwner: { session_id: "first", conversation_id: "original" } } });
+  const child = f.newOwner(), taken = [];
+  const show = async () => {
+    await f.host.show(child, { workspaceRoot: f.workspaceA, windowKey: "child", bounds,
+      folderNavigation: { ...scope, ownerId: "child", initialWorkspaceFile: file,
+        requestOwner: { session_id: "second", conversation_id: "new" },
+        takeHistoryOpener: actual => { taken.push(actual); return f.owner; } } });
+    await new Promise(setImmediate);
+  };
+  await show();
+  assert.equal(recentFolderPath(taken[0]), saved);
+  const [opener, receiver] = f.views;
+  assert.deepEqual(posted.map(([view, script]) => [view === opener ? "source" : "child",
+    script.includes('"workspace", ' + JSON.stringify(saved))]), [["child", false], ["child", true], ["source", true]]);
+  assert.ok(posted[0][1].includes('"folder", ' + JSON.stringify(folder)));
+  assert.ok(posted.every(([view, script]) => !script.includes("/unrelated") && script.includes(new URL(view.url).host)));
+
+  const host = new URL(receiver.url).host, commands = new Map(), entries = [];
+  const configuration = { scheme: "vscode-remote", authority: host, path: saved };
+  const layout = { contextService: { getWorkspace: () => ({ configuration, folders: [] }) },
+    environmentService: { remoteAuthority: host, userRoamingDataHome: { with: uri => uri } } };
+  const source = { IWorkbenchLayoutService: {}, CommandsRegistry: { registerCommand(id, handler) {
+    commands.set(id, handler); return { dispose: () => commands.delete(id) };
+  } }, commands: { executeCommand(id, entry) {
+    if (id !== "_workbench.addToRecentlyOpened") return commands.get(id)({ get: () => layout });
+    entries.unshift([entry.type, entry.uri.path, entry.uri.authority]);
+  } } };
+  const post = script => runInNewContext(script.replace(/const source = await import[^;]+;/, ""), {
+    source, location: { host }, document: { getElementById: () => ({ getAttribute: () => "/" }) },
+    crypto: { randomUUID: () => "history" },
+  });
+  for (const [, script] of posted.slice(0, 2)) assert.equal(await post(script), true);
+  configuration.authority = "foreign";
+  assert.equal(await post(posted[1][1]), false);
+  configuration.authority = host; configuration.path = "/other.code-workspace";
+  assert.equal(await post(posted[1][1]), false);
+  assert.deepEqual(entries, [["workspace", saved, host], ["folder", folder, host]]);
+  assert.equal(commands.size, 0);
+  posted.length = 0; recorded = false;
+  await show(); assert.equal(posted.length, 0, "the original workbench did not record the descriptor");
+});
+
 test("the linked Code Welcome windows remove only shared local rows and stop when the presentation changes", async t => {
   const removals = [], held = deferred(), started = deferred();
   const histories = new Map();

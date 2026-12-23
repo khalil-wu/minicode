@@ -506,6 +506,17 @@ prepends the opened folder and notifies its own Welcome page. The child keeps
 its other local entries to itself. Changes outside these active presentations
 and folder additions from other routes still need independent verification.
 
+WindowsMainService.open in src/vs/platform/windows/electron-main/windowsMainService.ts
+also submits saved workspaces to WorkspacesHistoryMainService.addRecentlyOpened
+in src/vs/platform/workspaces/electron-main/workspacesHistoryMainService.ts.
+On workbench.action.openWorkspaceInNewWindow the one-shot opener requires
+the requested descriptor to match the original page after admission. A removed
+descriptor falling back to its folder cannot publish that folder or a workspace.
+Each local workbench checks its own live configuration URI before adding a
+recent entry. Its original _workbench.addToRecentlyOpened derives the workspace
+identifier for that authority. An empty or multi-root workspace uses its
+configuration URI and never contributes its member folders individually.
+
 When a claimed folder selection returns to a retained local view that still
 displays a saved workspace, the host waits for the existing workspace.set
 and show admission, then checks the original shutdown veto. The retained
