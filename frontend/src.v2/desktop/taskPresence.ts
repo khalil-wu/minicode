@@ -38,11 +38,14 @@ function buildUsageLimits(state: AppStore): DesktopTaskPresenceUsageLimit[] {
   return limits;
 }
 
+function visibleInTaskPresence(conversation: AppStore["conversations"][number]): boolean {
+  return !conversation.ephemeral && !conversation.archived && !conversation.attachedToThreadId && conversation.conversationType !== "side_chat";
+}
+
 export function buildTaskPresenceSnapshot(state: AppStore): DesktopTaskPresence {
   const activeIds = new Set(state.isConnected ? state.runtimeSession?.active_stream_conversation_ids ?? [] : []);
   const runningChild = state.isConnected && state.runtimeSession?.active_subagents?.some(agent => agent.status === "running");
-  const conversations = state.conversations.filter(conversation => !conversation.archived
-    && !conversation.attachedToThreadId && conversation.conversationType !== "side_chat");
+  const conversations = state.conversations.filter(visibleInTaskPresence);
   const pins = new Map(state.pinnedConversationIds.map((id, index) => [id, index]));
   const pinned = conversations.filter(conversation => conversation.pinned).sort((left, right) =>
     state.pinnedConversationSortMode === "updated_at" ? right.updatedAt.localeCompare(left.updatedAt)
@@ -81,9 +84,7 @@ export function startTaskPresenceMirror(): () => void {
   const syncKnownTitles = (conversations: AppStore["conversations"], notifyDiffs: boolean) => {
     const nextIds = new Set<string>();
     for (const conversation of conversations) {
-      if (conversation.archived || conversation.attachedToThreadId || conversation.conversationType === "side_chat") {
-        continue;
-      }
+      if (!visibleInTaskPresence(conversation)) continue;
       const nextTitle = conversation.title.trim() || translateApp("新聊天");
       nextIds.add(conversation.id);
       const prevTitle = knownTitles.get(conversation.id);

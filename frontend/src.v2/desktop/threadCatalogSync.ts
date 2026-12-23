@@ -199,6 +199,7 @@ export function mapCatalogRowToConversationMeta(raw: Record<string, unknown>): C
   const metadata = raw.metadata && typeof raw.metadata === "object"
     ? (raw.metadata as Record<string, unknown>)
     : {};
+  if (raw.ephemeral === true || metadata.ephemeral === true) return null;
   const workspaceRoot = String(raw.workspaceRoot ?? raw.workspace_root ?? metadata.workspaceRoot ?? "").trim() || undefined;
   const projectId = String(raw.projectId ?? raw.project_id ?? metadata.projectId ?? "").trim() || null;
   const gitBranch = String(raw.branch ?? raw.gitBranch ?? metadata.gitBranch ?? "").trim() || undefined;
@@ -362,7 +363,7 @@ export function startThreadCatalogSync(options?: { debounceMs?: number }): () =>
     const host = currentCatalogHost();
     const pinnedIds = new Set(state.pinnedConversationIds);
     const threads = state.conversations
-      .filter((item) => item.id && !item.attachedToThreadId && item.conversationType !== "side_chat")
+      .filter((item) => item.id && !item.ephemeral && !item.attachedToThreadId && item.conversationType !== "side_chat")
       .map((item) => mapConversationMetaToCatalogEntry(item, pinnedIds));
     const currentIds = new Set(threads.map((item) => String(item.threadId)));
     const previousIds = syncedThreadIdsByHost.get(host.hostId);
