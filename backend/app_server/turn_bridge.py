@@ -7651,6 +7651,10 @@ async def run_thread_turn(
                         status = "failed"
                         error_payload = error_payload or recoverable_error_payload
                     recoverable_error_payload = None
+                elif etype == "system_notice" and data.get("level") == "warning":
+                    message = data.get("message") or data.get("content")
+                    if message:
+                        await _notify_turn("warning", {"threadId": thread_id, "message": str(message)})
                 elif etype == "error":
                     from backend.conversations.public_projection import build_structured_turn_error
 

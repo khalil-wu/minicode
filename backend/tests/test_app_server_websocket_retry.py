@@ -1,16 +1,39 @@
 """Codex 37103d7f responses_retry.rs and responses_websocket.rs on real sockets."""
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager
 import json
+import socket
 from types import SimpleNamespace
 
 import pytest
+import uvicorn
+from starlette.applications import Starlette
+from starlette.responses import Response
+from starlette.routing import Route, WebSocketRoute
 from websockets.asyncio.server import serve
 
 from backend.tests.test_app_server_message_phase import (
     _desktop_socket, _messages, _responses, _write_phase_settings,
 )
 from backend.tests.test_app_server_prompt_and_shell_lifecycle import _isolate_settings_env
+
+
+def _write_websocket_settings(settings, workspace, port):
+    _write_phase_settings(settings, workspace, SimpleNamespace(url=f"http://127.0.0.1:{port}"))
+    config = json.loads(settings.read_text())
+    config["model_providers"]["phase_fixture"]["supports_websockets"] = True
+    config["agent"]["stream_max_attempts"] = 2
+    settings.write_text(json.dumps(config))
+
+
+async def _run_turn(rpc, receive, tid, text="Begin sampling."):
+    result = await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": text}])
+    while (end := await receive()).get("method") != "turn/completed":
+        pass
+    assert end["params"]["turn"]["id"] == result["turn"]["id"]
+    return end["params"]["turn"]
 
 
 @pytest.mark.asyncio
@@ -49,18 +72,11 @@ async def test_reconnect_keeps_only_finished_websocket_messages(tmp_path, monkey
                 return
 
     async with serve(respond, "127.0.0.1", 0) as server:
-        endpoint = SimpleNamespace(url=f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}")
-        _write_phase_settings(settings, workspace, endpoint)
-        config = json.loads(settings.read_text())
-        config["model_providers"]["phase_fixture"]["supports_websockets"] = True
-        config["agent"]["stream_max_attempts"] = 2
-        settings.write_text(json.dumps(config))
+        _write_websocket_settings(settings, workspace, server.sockets[0].getsockname()[1])
         async with _desktop_socket(workspace, store) as (rpc, receive, events):
             tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
-            result = await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Begin sampling."}])
-            while (end := await receive()).get("method") != "turn/completed":
-                pass
-            assert end["params"]["turn"]["status"] == "completed"
+            turn = await _run_turn(rpc, receive, tid)
+            assert turn["status"] == "completed"
             assert len(requests) == failures + 1
             for index, request in enumerate(requests[1:], 1):
                 assert "previous_response_id" not in request
@@ -70,7 +86,7 @@ async def test_reconnect_keeps_only_finished_websocket_messages(tmp_path, monkey
             reason = ("WebSocket protocol error: Connection reset without closing handshake" if reset else
                       "websocket closed by server before response.completed")
             assert errors == ([] if failures == 1 else [{
-                "threadId": tid, "turnId": result["turn"]["id"], "willRetry": True,
+                "threadId": tid, "turnId": turn["id"], "willRetry": True,
                 "error": {"message": "Reconnecting... 2/2", "misalignment": None,
                           "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": None}},
                           "additionalDetails": f"stream disconnected before completion: {reason}"},
@@ -82,3 +98,79 @@ async def test_reconnect_keeps_only_finished_websocket_messages(tmp_path, monkey
         async with _desktop_socket(workspace, store) as (rpc, _, _events):
             [turn] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
             assert _messages(turn["items"]) == expected
+
+
+@asynccontextmanager
+async def _fallback_server(settings, workspace, *, sse_failures):
+    requests = []
+
+    def generate(kind, body):
+        requests.append((kind, body))
+        index = len(requests)
+        frames = _responses([(f"msg_{index}", "final_answer", f"Message {index}.")])
+        for frame in frames:
+            if "response" in frame:
+                frame["response"]["id"] = f"resp_{index}"
+        frames[-1]["response"]["usage"] = {"input_tokens": 20, "output_tokens": 3, "total_tokens": 23}
+        return frames[:-1] if index <= 3 + sse_failures else frames
+
+    async def websocket(ws):
+        await ws.accept()
+        body = await ws.receive_json()
+        if body.get("generate") is False:
+            await ws.send_json({"type": "response.completed", "response": {
+                "id": "warmup", "status": "completed", "output": [],
+            }})
+            body = await ws.receive_json()
+        for frame in generate("ws", body):
+            await ws.send_json(frame)
+        await ws.close()
+
+    async def http(request):
+        frames = generate("sse", await request.json())
+        return Response("".join(f"data: {json.dumps(f)}\n\n" for f in frames), media_type="text/event-stream")
+
+    app = Starlette(routes=[Route("/v1/responses", http, methods=["POST"]), WebSocketRoute("/v1/responses", websocket)])
+    server = uvicorn.Server(uvicorn.Config(app, lifespan="off", log_level="error"))
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        _write_websocket_settings(settings, workspace, listener.getsockname()[1])
+        task = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            async with asyncio.timeout(5):
+                while not server.started:
+                    await asyncio.sleep(.01)
+            yield requests
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(task, 5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sse_failures", [0, 1, 3])
+async def test_websocket_exhaustion_warns_once_and_restarts_sse_retry_budget(tmp_path, monkeypatch, sse_failures):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    async with _fallback_server(settings, workspace, sse_failures=sse_failures) as requests:
+        async with _desktop_socket(workspace, tmp_path / "store") as (rpc, receive, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            turn = await _run_turn(rpc, receive, tid)
+            assert turn["status"] == ("failed" if sse_failures == 3 else "completed")
+            assert [kind for kind, _ in requests] == ["ws"] * 3 + ["sse"] * min(sse_failures + 1, 3)
+            for index, (_, body) in enumerate(requests):
+                assert [i["id"] for i in body["input"] if i.get("role") == "assistant"] == [
+                    f"msg_{n + 1}" for n in range(index)]
+            notices = [e for e in events if e.get("method") in {"error", "warning"}]
+            assert [e["method"] for e in notices] == ["error", "warning"] + ["error"] * sse_failures
+            assert notices[0]["params"]["error"]["message"] == "Reconnecting... 2/2"
+            assert notices[1]["params"] == {"threadId": tid, "message": (
+                "Falling back from WebSockets to HTTPS transport. stream disconnected before completion: "
+                "websocket closed by server before response.completed")}
+            for n, entry in enumerate(notices[2:4], 1):
+                assert entry["params"]["willRetry"] is True
+                assert entry["params"]["error"]["message"] == f"Reconnecting... {n}/2"
+            if sse_failures == 3:
+                assert notices[-1]["params"]["willRetry"] is False
+                assert notices[-1]["params"]["error"] == turn["error"]
+            assert sum(e.get("method") == "thread/tokenUsage/updated" for e in events) == int(sse_failures < 3)
