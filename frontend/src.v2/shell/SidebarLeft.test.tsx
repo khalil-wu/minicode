@@ -966,6 +966,44 @@ describe("SidebarLeft session status", () => {
     expect(sendClientCommandAwaitResult).not.toHaveBeenCalled();
   });
 
+  it("plays New chat once per visible keyboard focus, cancelling on blur or reduced motion", () => {
+    useAppStore.setState({ reducedMotion: false });
+    render(<SidebarLeft />);
+    const button = within(screen.getByRole("navigation", { name: "工作区导航" })).getByRole("button", { name: "新聊天", exact: true });
+    const pencil = () => button.querySelector('animateTransform[type="translate"]');
+    const matches = vi.spyOn(button, "matches");
+    const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    fireEvent.pointerEnter(button, { pointerType: "mouse" });
+    matches.mockReturnValueOnce(false);
+    fireEvent.focus(button);
+    expect(pencil()).toBeNull();
+    fireEvent.blur(button);
+    const focus = () => {
+      matches.mockReturnValueOnce(true);
+      fireEvent.focus(button);
+    };
+    focus();
+    expect(matches).toHaveBeenCalledWith(":focus-visible");
+    expect(pencil()).toBeTruthy();
+    fireEvent.blur(button);
+    expect(pencil()).toBeNull();
+    focus();
+    fireEvent(pencil()!, new Event("endEvent"));
+    expect(pencil()).toBeNull();
+    fireEvent.blur(button);
+    focus();
+    expect(pencil()).toBeTruthy();
+    act(() => useAppStore.setState({ reducedMotion: true }));
+    expect(pencil()).toBeNull();
+    fireEvent.blur(button);
+    focus();
+    expect(pencil()).toBeNull();
+    act(() => useAppStore.setState({ reducedMotion: false }));
+    expect(pencil()).toBeNull();
+    matches.mockRestore();
+    canvas.mockRestore();
+  });
+
   it.each(["cowork", "code"] as const)("keeps a projectless chat projectless in %s despite its execution directory", (appMode) => {
     const executionCwd = "C:/MiniCode/data/tasks/projectless-owner";
     useAppStore.setState({
