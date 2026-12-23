@@ -1188,6 +1188,8 @@ export type VSCodeWorkspaceFolderRequest = {
   & ({ requestOwner: WorkspaceRequestOwner; draftOwner?: never }
   | { requestOwner?: never; draftOwner: { session_id: string; draft_id: string } });
 
+export type VSCodeFolderSelection = { requestId: string } | { initialDraft: { session_id: string; draft_id: string } };
+
 export interface VSCodeDraftMigrationCandidate {
   path: string;
   legacyPath: string;
@@ -1882,7 +1884,7 @@ export interface MiniCodeDesktop {
     onStatus(callback: (payload: UpdateStatus) => void): (() => void) | void;
   };
   pickDirectory(): Promise<string | null>;
-  pickWorkspaceDirectory(): Promise<string | null>;
+  pickWorkspaceDirectory(selection?: VSCodeFolderSelection & { workspaceRoot: string }): Promise<string | null>;
   workspaceDirectoryEntries(directoryPath: string | null, directoriesOnly: boolean): Promise<RemoteDirectoryEntries>;
   trustWorkspace(path: string): Promise<string | null>;
   openExternal(target: string): Promise<boolean>;

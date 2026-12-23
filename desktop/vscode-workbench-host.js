@@ -309,6 +309,23 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     return pending.request;
   }
 
+  // A trust dialog can occlude the page without ending its claimed request.
+  // A hidden task, a new presentation or a finished request cannot confirm it.
+  function getWorkspaceFolderSelectionOwner(win, requestId) {
+    const owner = owners.get(win), record = owner?.intent?.record, pending = record?.folderNavigationPending;
+    // The initial workspace.set can reach the trust dialog before the new
+    // window's empty page has finished starting. Its draft already owns it.
+    if (requestId === undefined) {
+      const scope = record?.folderNavigationScope;
+      return scope?.draftOwner && !record.workspaceRoot && !record.pendingUnload && !record.serverExited
+        && !owner.disposed && !owner.unloadCommit && (record.status === "starting" || record.status === "ready")
+        && scope.isCurrent() ? scope.draftOwner : null;
+    }
+    if (!pending?.claimed || pending.request.requestId !== requestId || !pending.request.workspaceRoot || pending.welcomeWorkspace
+      || record.serverExited || !folderOwnerCurrent(owner, record, pending.scope) || !localSource(record)) return null;
+    return pending.request;
+  }
+
   async function installFolderNavigation(owner, record) {
     const page = record.sourcePage;
     // WorkspaceProvider.open writes location.href for reuse. Electron's
@@ -1855,7 +1872,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
 
   return { show, hide, resize, openFile, getState, hasReadySources, checkWindowClose, closeWindowSources, restoreAfterCloseCancelled,
     getShellState, setShellState,
-    claimWorkspaceFolderRequest, finishWorkspaceFolderRequest,
+    claimWorkspaceFolderRequest, getWorkspaceFolderSelectionOwner, finishWorkspaceFolderRequest,
     updateMigrationScope, restoreLegacyDraft, getMigrationState,
     ackMigrationEvents, setMigrationOwner, dispose, disposeAll, getActiveWebContents, focus, setInputSurface, getInputSurface };
 }

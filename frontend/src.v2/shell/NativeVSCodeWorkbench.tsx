@@ -271,7 +271,8 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
           // Reuse the only workspace.set/trust/conversation.switched consumer.
           // The source view remains alive until that real owner presents its
           // next workspace; cancellation keeps its original edits and history.
-          await activateWorkspaceFolder(admitted.workspaceRoot, "code", undefined, false, () => owned(admitted));
+          await activateWorkspaceFolder(admitted.workspaceRoot, "code", undefined, false, () => owned(admitted),
+            { requestId: admitted.requestId });
         } finally {
           try { await api.finishWorkspaceFolderRequest(request.requestId); }
           finally { if (folderRequest.current === request.requestId) folderRequest.current = null; }

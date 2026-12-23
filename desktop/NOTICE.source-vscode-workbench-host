@@ -364,6 +364,14 @@ draft. Only that window's existing workspace.set and trust dialog may open
 the requested directory. Each window retains its own editor profile, server
 and unsaved buffers. Raw window.open requests are still denied by Electron.
 
+The original workbench/services/dialogs/electron-browser/fileDialogService.ts
+also uses the simplified picker for vscode-remote. That selection cannot grant
+MiniCode desktop access. After an explicit trust choice, if the existing
+desktop trust consumer cannot restore the directory, the same native project
+picker confirms the exact directory for the current request or initial draft.
+Cancellation or a changed owner or selection leaves the ledger untouched.
+Original workbench workspace trust remains independent.
+
 For a folder or saved workspace that already has an active local Code window,
 the host follows src/vs/platform/windows/electron-main/windowsMainService.ts
 doOpen and doOpenFilesInExistingWindow, including the forceNewWindow case.

@@ -772,8 +772,9 @@ describe("useDesktopEvents open actions", () => {
       expect(activateWorkspaceFolder).toHaveBeenCalledTimes(target ? 1 : 0);
       expect(useAppStore.getState()).toMatchObject({ appMode: "code", workingDirectory: "", draft: before.draft });
       if (target) {
-        const [root, mode, , retried, current] = vi.mocked(activateWorkspaceFolder).mock.calls[0];
+        const [root, mode, , retried, current, source] = vi.mocked(activateWorkspaceFolder).mock.calls[0];
         expect([root, mode, retried]).toEqual([target, "code", false]);
+        expect(source).toEqual({ initialDraft: { session_id: session, draft_id: "window-draft" } });
         expect(current?.()).toBe(true);
         act(() => useAppStore.setState({ activeConversationDraftId: "other" }));
         expect(current?.()).toBe(false);

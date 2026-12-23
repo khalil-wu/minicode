@@ -37,6 +37,7 @@ const {
   assertReadablePath,
   assertTrustedPath,
   assertMutableTrustedPath,
+  isSafeWorkspacePath,
   isWithinTrustedWorkspace,
   isReadablePath,
   rememberTrustedWorkspaceRoot,
@@ -1941,17 +1942,53 @@ function registerIpcHandlers() {
     return path.resolve(result.filePaths[0]);
   }));
 
-  ipcMain.handle("minicode:workspace:pickDirectory", withMainSender("minicode:workspace:pickDirectory", async (event) => {
+  // Code's original simplified dialog supplies a directory, never a desktop
+  // grant. Only the requesting window can confirm that exact folder once.
+  const promptedCodeRequests = new WeakSet();
+  function codeFolderSelection(owner, selection) {
+    const record = getWindowRecord(owner), host = ctx.vscodeWorkbenchHost;
+    const root = selection?.workspaceRoot;
+    if (!host || record.remoteHostId || typeof root !== "string" || !path.isAbsolute(root) || !isSafeWorkspacePath(root)) return;
+    const current = () => {
+      if (owner.isDestroyed() || getWindowRecord(owner) !== record || record.remoteHostId) return;
+      const source = host.getWorkspaceFolderSelectionOwner(owner, selection.requestId);
+      if (!source) return;
+      if (selection.requestId && !selection.initialDraft) {
+        if (source.windowKey === record.windowOwnerId && source.workspaceRoot === root) return source;
+      } else if (selection.initialDraft && selection.requestId === undefined) {
+        const initial = record.initialSavedWorkspace;
+        if (initial?.root === root && initial.file === null && initial.draft === source
+          && selection.initialDraft.session_id === source.session_id && selection.initialDraft.draft_id === source.draft_id) return initial;
+      }
+    };
+    const request = current(), presentation = host.getState(owner).presentationId;
+    if (!request || !presentation || promptedCodeRequests.has(request)) return;
+    promptedCodeRequests.add(request);
+    return () => current() === request && host.getState(owner).presentationId === presentation;
+  }
+
+  ipcMain.handle("minicode:workspace:pickDirectory", withMainSender("minicode:workspace:pickDirectory", async (event, selection) => {
     const owner = getWin(event);
+    const current = selection === undefined ? undefined : codeFolderSelection(owner, selection);
+    if (selection !== undefined && !current) return "";
+    const frame = event.senderFrame;
     const result = await dialog.showOpenDialog(owner, {
-      title: "新建或选择项目文件夹",
-      buttonLabel: "选择项目",
+      title: current ? "是否信任此文件夹？" : "新建或选择项目文件夹",
+      buttonLabel: current ? "信任此文件夹" : "选择项目",
+      ...(current ? { defaultPath: selection.workspaceRoot } : {}),
       properties: ["openDirectory"],
     });
     if (result.canceled || result.filePaths.length === 0) {
-      return "";
+      return current ? null : "";
     }
     const selected = path.resolve(result.filePaths[0]);
+    if (current) {
+      if (!current() || owner.webContents.mainFrame !== frame || result.filePaths.length !== 1) return "";
+      try {
+        if (!isSamePath(fs.realpathSync.native(selected), selection.workspaceRoot)) return "";
+      } catch { return ""; }
+      return rememberTrustedWorkspaceRoot(selection.workspaceRoot);
+    }
     if (typeof setLastPickedWorkspaceRoot === "function") {
       setLastPickedWorkspaceRoot(selected);
     }

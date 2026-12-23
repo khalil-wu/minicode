@@ -644,7 +644,8 @@ const runtimeConfig = {
       },
     },
     pickDirectory: () => ipcRenderer.invoke("minicode:pickDirectory"),
-    pickWorkspaceDirectory: () => ipcRenderer.invoke("minicode:workspace:pickDirectory"),
+    pickWorkspaceDirectory: selection => selection === undefined ? ipcRenderer.invoke("minicode:workspace:pickDirectory")
+      : ipcRenderer.invoke("minicode:workspace:pickDirectory", selection),
     workspaceDirectoryEntries: (directoryPath, directoriesOnly) => ipcRenderer.invoke("minicode:workspace:directoryEntries", directoryPath, directoriesOnly),
     attachments: {
       pickFiles: pickerTitle => ipcRenderer.invoke("minicode:attachments:pickFiles", pickerTitle),
