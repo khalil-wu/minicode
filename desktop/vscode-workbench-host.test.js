@@ -201,6 +201,57 @@ test("the empty Welcome page receives only the previous workbench's own recent f
   assert.equal(f.owner.sent.length, 0);
 });
 
+async function showWelcomeWithPendingHistory(t, initialBounds) {
+  const history = deferred();
+  const f = await setup(t, { folderNavigationNext: nextRestoredNavigation, executeJavaScript(_view, script) {
+    if (script.includes("_workbench.getRecentlyOpened")) return history.promise;
+  } });
+  const scope = { ownerId: "stable-window", isCurrent: () => true };
+  await f.show(f.workspaceA, { folderNavigation: { ...scope, requestOwner: { session_id: "session", conversation_id: "task" } } });
+  const empty = await f.show("", { bounds: initialBounds,
+    folderNavigation: { ...scope, draftOwner: { session_id: "session", draft_id: "empty" } } });
+  const [source, welcome] = f.views;
+  assert.equal(source.scripts.filter(script => script.includes("_workbench.getRecentlyOpened")).length, 1);
+  const authority = new URL(source.url).host;
+  const folder = recentFolderPath(f.workspaceA);
+  const finish = async () => {
+    history.resolve({ workspaces: [{ remoteAuthority: authority, folderUri: { scheme: "vscode-remote", authority, path: folder } }] });
+    await new Promise(setImmediate);
+  };
+  const additions = () => welcome.scripts.filter(script => script.includes("_workbench.addToRecentlyOpened")).length;
+  return { ...f, empty, welcome, folder, finish, additions };
+}
+
+for (const when of ["before showing Welcome", "while reading history"]) {
+  test(`a renderer overlay ${when} preserves the previous folder without admitting navigation`, async t => {
+    const covered = { ...bounds, width: 0, height: 0 };
+    const f = await showWelcomeWithPendingHistory(t, when === "before showing Welcome" ? covered : bounds);
+    if (f.empty.visible) f.host.resize(f.owner, covered);
+    assert.equal(f.welcome.visible, false);
+    await f.welcome.navigate({ folder: f.folder });
+    assert.equal(f.owner.sent.length, 0);
+    await f.finish();
+    assert.equal(f.additions(), 1);
+    assert.equal(f.welcome.visible, false);
+    f.host.resize(f.owner, bounds);
+    f.host.resize(f.owner, covered);
+    f.host.resize(f.owner, bounds);
+    await new Promise(setImmediate);
+    assert.equal(f.additions(), 1);
+    assert.equal(f.host.getState(f.owner).serverPid, f.empty.serverPid);
+    await f.welcome.navigate({ folder: f.folder });
+    assert.equal(f.owner.sent.length, 1);
+    assert.equal(f.owner.sent[0].payload.workspaceRoot, f.workspaceA);
+  });
+}
+
+test("retiring an occluded Welcome page discards the in-flight history lookup", async t => {
+  const f = await showWelcomeWithPendingHistory(t, { ...bounds, width: 0, height: 0 });
+  f.host.hide(f.owner);
+  await f.finish();
+  assert.equal(f.additions(), 0);
+});
+
 test("removed, foreign, disconnected and stale source history cannot populate the current empty window", async t => {
   const pending = deferred(), started = deferred();
   let recent;

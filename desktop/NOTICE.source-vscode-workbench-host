@@ -395,8 +395,11 @@ and passes only its own matching folder to _workbench.addToRecentlyOpened
 environment service supplies a live URI using URI.with in src/vs/base/common/
 uri.ts. Its current remote authority preserves the original WorkspaceProvider
 path encoding. The upstream gettingStarted.ts list, open and removal actions,
-storage notification and persistence stay in charge. No folder or trust is
-granted by listing a history entry. This covers the immediately preceding
+storage notification and persistence stay in charge. A temporary renderer
+overlay keeps the current draft and its history lookup alive, even at zero
+view size. Hiding the task retires the lookup. Navigation and claims still
+require a visible view. No folder or trust is granted by listing a history
+entry. This covers the immediately preceding
 folder on return to an empty draft. It does not synchronize recent files or
 unrelated folder profiles across windows.
 

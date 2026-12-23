@@ -127,12 +127,16 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
   const shellStates = new WeakMap();
   const folderNavigationKey = "__minicodeWorkspaceFolderNavigation";
 
-  function folderNavigationCurrent(owner, record, scope = record.folderNavigationScope) {
+  function folderOwnerCurrent(owner, record, scope) {
     return !!scope && scope === record.folderNavigationScope && !owner.disposed && !owner.controller.signal.aborted
-      && owner.active === record && record.visible && record.status === "ready" && !record.pendingUnload
+      && owner.active === record && record.status === "ready" && !record.pendingUnload
       && !owner.unloadCommit && !owner.win.isDestroyed?.() && !owner.win.webContents?.isDestroyed?.()
       && owner.records.get(record.workspaceRoot) === record && record.contents && !record.contents.isDestroyed()
       && scope.isCurrent();
+  }
+
+  function folderNavigationCurrent(owner, record, scope) {
+    return record.visible && folderOwnerCurrent(owner, record, scope);
   }
 
   function assignFolderNavigationScope(owner, record, navigation) {
@@ -618,7 +622,10 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       const url = new URL(source.contents.getURL()), expected = source.folderNavigationConfiguration;
       return url.origin === expected.origin && url.pathname === expected.pathname && !url.username && !url.password;
     };
-    const current = () => owner.intent === intent && folderNavigationCurrent(owner, record, scope)
+    // A renderer overlay can cover Welcome during show() or the history read.
+    // Its draft still owns the history. hide() retires the intent, and actual
+    // folder navigation still requires the source to be visible.
+    const current = () => owner.intent === intent && folderOwnerCurrent(owner, record, scope)
       && owner.records.get(previous.workspaceRoot) === previous && previous.status === "ready" && !previous.contents.isDestroyed()
       && local(previous) && local(record);
     if (!current()) return;
