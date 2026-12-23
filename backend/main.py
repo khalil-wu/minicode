@@ -384,7 +384,8 @@ async def _api_v1_path_alias(request: Request, call_next):
     if sandbox_host or sandbox_origin:
         if not (sandbox_host and request.method == "GET"
                 and re.fullmatch(r"/mcp-app/frame/[A-Za-z0-9_-]+(?:/legacy\.js)?", path)):
-            return Response("MCP App origin cannot access the host runtime", status_code=403)
+            return Response("MCP App origin cannot access the host runtime", status_code=403,
+                            headers={"Cache-Control": "no-store"})
     is_embedded_asset_authorized = (
         _is_artifact_asset_token_authorized(request)
         or _is_attachment_asset_token_authorized(request)
@@ -399,14 +400,21 @@ async def _api_v1_path_alias(request: Request, call_next):
         and not is_embedded_asset_authorized
         and not _is_runtime_authorized(request)
     ):
-        return Response("Unauthorized", status_code=401)
+        return Response("Unauthorized", status_code=401, headers={"Cache-Control": "no-store"})
     if path.startswith("/api/v1/"):
         rewritten = "/api/" + path[len("/api/v1/"):]
         request.scope["path"] = rewritten
         raw_path = request.scope.get("raw_path")
         if isinstance(raw_path, bytes) and raw_path.startswith(b"/api/v1/"):
             request.scope["raw_path"] = b"/api/" + raw_path[len(b"/api/v1/"):]
-    return await call_next(request)
+    response = await call_next(request)
+    # Chromium's HTTP cache records the full URL even for empty responses.
+    # Workspace reads carry live owner ids, including temporary chats that
+    # have no persistent thread. Cover failed reads and the v1 alias too.
+    if (request.method in {"GET", "HEAD"} and request.scope["path"].startswith("/api/workspace/")
+            and ("conversation_id" in request.query_params or "session_id" in request.query_params)):
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 app.add_middleware(
