@@ -105,7 +105,7 @@ export function ComposerSlashInlineCard({
   const effortLevel = useAppStore((s) => s.effortLevel);
   const contextUsage = useAppStore((s) => s.contextUsage);
   const mcpServers = useAppStore((s) => s.mcpServers);
-  const serviceTier = useServiceTier(conversationId);
+  const serviceTier = useServiceTier(conversationId, activeDraftId);
   const [draftMemorySettings, setDraftMemorySettings] = useState<MemorySettings>(() => readDraftMemorySettings(activeDraftId));
   const [pendingMemoryUpdate, setPendingMemoryUpdate] = useState<{ conversationId: string; generateMemories: boolean } | null>(null);
   const [memorySaving, setMemorySaving] = useState(false);

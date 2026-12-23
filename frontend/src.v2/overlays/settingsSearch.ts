@@ -44,6 +44,13 @@ export const EXTERNAL_BROWSER_SHORTCUT_SETTING = {
 } as const satisfies SettingsOption;
 
 // Source ID from SN7i.b -> pO0d.GC -> AWNZ.ic; never derive this from a title.
+// T2DM.w, 950469.a065d71f99.js. The same entry anchors the row and search.
+export const SPEED_SETTING = {
+  tab: "general", settingId: "general-speed", titleId: "settings.agent.speed.label", title: "速度", enTitle: "Speed",
+  descriptionId: "settings.agent.speed.description", description: "选择 MiniCode 在聊天、子智能体和压缩中的运行速度",
+  enDescription: "Choose how quickly MiniCode runs across chats, subagents, and compaction", keywords: "",
+} as const satisfies SettingsOption;
+
 export const AVAILABLE_REASONING_SETTING_ID = "general-available-reasoning-efforts";
 // iV9M.cp and iV9M.dT identify the rows rendered by ZjnI via pO0d.GC.
 export const NOTIFICATION_SETTINGS = {
@@ -134,7 +141,10 @@ export function translateSettingsOptionTitle(option: SettingsOption, { t, locale
 }
 
 export function translateSettingsOptionDescription(option: SettingsOption, { t, locale, formatMessage }: SettingsLanguage) {
-  if (option.descriptionId) return formatMessage({ id: option.descriptionId, defaultMessage: locale === "zh-CN" ? option.description : option.enDescription });
+  if (option.descriptionId) {
+    const text = formatMessage({ id: option.descriptionId, defaultMessage: locale === "zh-CN" ? option.description : option.enDescription });
+    return option.settingId === SPEED_SETTING.settingId ? text.replaceAll("ChatGPT", "MiniCode") : text;
+  }
   return option.enDescription !== undefined ? (locale === "en-US" ? option.enDescription : option.description) : t(option.description as TranslationKey);
 }
 
@@ -143,6 +153,7 @@ export function translateSettingsOptionKeywords(option: SettingsOption, { t }: S
 }
 
 export const SETTINGS_OPTIONS: SettingsOption[] = [
+  SPEED_SETTING,
   ...options("appearance", [["编辑器", "配置编辑器与预览标签。", "workbench.editor workbench.editor.enablePreview editor preview tabs", { enTitle: "Editor", enDescription: "Configure editors and preview tabs." }]]),
   ...options("general", [
     ["默认权限", "默认情况下，MiniCode 可以读取和编辑其工作空间中的文件。需要时，它可以请求额外访问权限。", "default permissions workspace read edit 权限 默认"],

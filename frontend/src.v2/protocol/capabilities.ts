@@ -54,6 +54,7 @@ export interface AgentProviderCapabilities {
     service_tiers?: ModelServiceTier[]; default_service_tier?: string | null }[];
   service_tiers?: ModelServiceTier[];
   default_service_tier?: string | null;
+  service_tier?: string | null;
   wire_api?: unknown;
   provider_id?: unknown;
   base_url?: unknown;

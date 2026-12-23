@@ -15,14 +15,19 @@ import { ShieldAlert, X } from "../lib/icons";
 import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
 import { formatShortcutForDisplay, SHORTCUT_DEFINITIONS, shortcutFromEvent, shortcutsEqual, toElectronAccelerator, translateShortcutLabel } from "../lib/keyboard-shortcuts";
 import { composerSubmitDisabled, composerSubmitUsesShiftEnter } from "../lib/shortcut-keymap";
-import { applyServiceTierSetting, useServiceTier, type ServiceTierValue } from "../composer/serviceTierState";
+import { normalizeServiceTier, selectedServiceTier, serviceTierOptions } from "../composer/serviceTierState";
+import { ServiceTierIcon } from "../composer/ServiceTierIcon";
+import { managedSources, readSettingsAgentConfig, updateSettingsAgentConfig, type AgentConfigSnapshot } from "../protocol/agent-config-settings";
+import { currentSettingsHost } from "../protocol/settings-host";
+import { invalidateConversationDraftSelection } from "../stores/conversation-drafts";
+import { useSettingsServiceTiers } from "./useSettingsServiceTiers";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchDraftModelSelection, fetchWithTimeout } from "../protocol/api";
 import reasoningEffortOptions from "../../../desktop/reasoning-effort-options.json";
 import { orderReasoningEfforts, reasoningEffortEnabled, reasoningEffortLabel } from "../lib/reasoning-effort-label";
 import "./GeneralTab.css";
 import { setPluginsFeatureEnabled, usePluginsFeature } from "../hooks/usePluginsFeature";
 import { openFeedbackDiagnosticsModal } from "../lib/feedback-diagnostics-navigation";
-import { AVAILABLE_REASONING_SETTING_ID } from "./settingsSearch";
+import { AVAILABLE_REASONING_SETTING_ID, SPEED_SETTING, translateSettingsOptionDescription } from "./settingsSearch";
 
 // These source permission descriptions name the current app literally. Keep
 // their original catalogs and rich links; adapt only this consumer's app name.
@@ -83,7 +88,6 @@ const TERMINAL_LOCATION_CHOICES = [
   { id: "right", label: "右侧" },
 ] as const;
 
-type AgentSpeedChoice = "standard" | "fast" | "flex";
 type AgentEnvChoice = "windows-native" | "wsl";
 
 const SegmentedPreference = <T extends string,>({ label, value, choices, onSelect, disabled = false }: {
@@ -468,6 +472,7 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
           disabled={!active || Boolean(preferences.localHistoryCompressionLocked) || Boolean(pendingKeys?.has("localHistoryCompression"))}
           onClick={() => void update({ localHistoryCompression: !preferences.localHistoryCompression })}><span /></button>
       </SettingsRow>
+      <SpeedPreference active={active} />
       <ReasoningEffortVisibility active={active} />
       <SettingsRow title={formatMessage({ id: "settings.openSourceLicenses.rowLabel" })} description={formatMessage({ id: "settings.openSourceLicenses.rowDescription" }) }>
         <button type="button" className="settings-action-button" onClick={onOpenLicenses}>{formatMessage({ id: "settings.openSourceLicenses.view" })}</button>
@@ -581,64 +586,93 @@ const ManualUpdateCheckRow = ({ active }: { active: boolean }) => {
   );
 };
 
+// 950469.sy places speed directly before the reasoning effort picker.
+const SpeedPreference = ({ active }: { active: boolean }) => {
+  const tiers = useSettingsServiceTiers();
+  return tiers.length > 0 ? <DefaultSpeed active={active} tiers={tiers} /> : null;
+};
+
+// 950469.si/so → Mwih.k → WbLf.D. Settings writes the active user profile,
+// independent of the conversation's turn or an explicitly edited draft.
+const DefaultSpeed = ({ active, tiers }: { active: boolean; tiers: ReturnType<typeof useSettingsServiceTiers> }) => {
+  const language = useI18n();
+  const { locale, formatMessage } = language;
+  const host = currentSettingsHost().id;
+  const [snapshot, setSnapshot] = useState<AgentConfigSnapshot>();
+  const [saving, setSaving] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const generation = useRef(0);
+  useEffect(() => {
+    if (!active) return;
+    const request = ++generation.current;
+    setSnapshot(undefined);
+    setLoadFailed(false);
+    setSaving(false);
+    void readSettingsAgentConfig(host, null).then(result => {
+      if (generation.current === request) setSnapshot(result);
+    }, reason => {
+      if (generation.current !== request) return;
+      setLoadFailed(true);
+      pushToast(reason instanceof Error ? reason.message : String(reason), "error");
+    });
+    return () => { generation.current++; };
+  }, [active, host, retry]);
+  const user = snapshot?.scopes.find(scope => scope.id === "user");
+  const origin = snapshot?.origins.service_tier;
+  const locked = !user?.path || user.readonly || Boolean(user.disabled_reason) || (origin && managedSources.has(origin.source.type));
+  const current = selectedServiceTier(tiers, normalizeServiceTier(snapshot?.effective.service_tier))?.id ?? "";
+  const choices = serviceTierOptions(tiers, locale);
+  const descriptions = Object.fromEntries(choices.map(option => [option.value ?? "", option.iconKind === "fast"
+    ? formatMessage({ id: "settings.agent.speed.fast.description" }) : option.description]));
+  const save = async (value: string) => {
+    if (!active || saving || !user || locked || (value && !tiers.some(tier => tier.id === value))) return;
+    const request = generation.current;
+    setSaving(true);
+    try {
+      // 509236.defaultTurnConfig.writeServiceTier upserts "default" for Standard.
+      const next = await updateSettingsAgentConfig(host, { workspace_root: null, scope_id: user.id,
+        expected_version: user.version, service_tier: value || "default" });
+      if (host === currentSettingsHost().id && useAppStore.getState().activeConversationDraftId) {
+        void invalidateConversationDraftSelection();
+      }
+      if (generation.current === request) setSnapshot(next);
+    } catch (reason) {
+      if (generation.current !== request) return;
+      pushToast(reason instanceof Error ? reason.message : String(reason), "error");
+      setRetry(n => n + 1);
+    } finally {
+      if (generation.current === request) setSaving(false);
+    }
+  };
+  const label = formatMessage({ id: SPEED_SETTING.titleId });
+  return <SettingsRow title={label} description={translateSettingsOptionDescription(SPEED_SETTING, language)} searchAnchor={SPEED_SETTING.settingId}>
+    {loadFailed ? <button type="button" className="settings-action-button" onClick={() => setRetry(n => n + 1)}>{language.t("重试")}</button> :
+      <SelectMenu ariaLabel={label} className="settings-select settings-select-regular" align="end" itemRole="menuitem"
+        menuWidth={240} sideOffset={5} popoverClassName="settings-speed-menu" triggerChevron="regular"
+        value={current} onValueChange={value => void save(value)} disabled={!active || saving || locked}
+        optionDescriptions={descriptions} renderOptionIcon={value => {
+          const kind = choices.find(option => option.value === value)?.iconKind;
+          return kind ? <ServiceTierIcon kind={kind} /> : null;
+        }}>
+        {choices.map(option => <option key={option.value ?? ""} value={option.value ?? ""} title={descriptions[option.value ?? ""]}>{option.label}</option>)}
+      </SelectMenu>}
+  </SettingsRow>;
+};
+
 const GeneralExperiencePreferences = ({ active }: { active: boolean }) => {
   const { locale } = useI18n();
   const isEn = locale === "en-US";
-  const conversationId = useAppStore((s) => s.conversationId);
   const workbenchPreferences = useAppStore((s) => s.workbenchPreferences);
   const setWorkbenchPreferences = useAppStore((s) => s.setWorkbenchPreferences);
-  const activeTier = useServiceTier(conversationId);
   const [wslSummary, setWslSummary] = useState("");
   const isWinPlatform = isDesktop()
     ? desktop()?.platformInfo?.platform === "win32"
     : /win/i.test(navigator.platform || "");
 
-  const currentSpeed: AgentSpeedChoice = activeTier === "fast"
-    ? "fast"
-    : activeTier === "flex"
-      ? "flex"
-      : "standard";
-
-  const handleSpeedChange = (nextSpeed: AgentSpeedChoice) => {
-    const tier: ServiceTierValue = nextSpeed === "standard" ? "" : nextSpeed;
-    void applyServiceTierSetting(tier, conversationId);
-  };
-
   return (
     <SettingsGroup title={isEn ? "Agent experience" : "智能体体验偏好"}>
-      <SettingsRow
-        title={isEn ? "Speed" : "响应速度档位"}
-        description={isEn
-          ? "Choose the default speed tier for chats, subagents, and context compaction."
-          : "统一配置聊天、子智能体与上下文压缩的默认响应速度档位。"}
-      >
-        <div
-          className="settings-segmented settings-general-segmented"
-          role="radiogroup"
-          aria-label={isEn ? "Speed" : "响应速度档位"}
-          data-testid="general-speed-segmented"
-        >
-          {([
-            { id: "standard", label: isEn ? "Standard" : "标准" },
-            { id: "fast", label: isEn ? "Fast" : "快速" },
-            { id: "flex", label: isEn ? "Flex" : "弹性" },
-          ] as const).map((choice) => (
-            <button
-              key={choice.id}
-              type="button"
-              role="radio"
-              className="settings-segment"
-              data-value={choice.id}
-              data-active={currentSpeed === choice.id}
-              aria-checked={currentSpeed === choice.id}
-              disabled={!active}
-              onClick={() => handleSpeedChange(choice.id)}
-            >
-              {choice.label}
-            </button>
-          ))}
-        </div>
-      </SettingsRow>
+      {!isDesktop() && <SpeedPreference active={active} />}
       <SettingsRow
         title={isEn ? "Show educational tips" : "显示教学提示"}
         description={isEn ? "Show feature tips above the composer while drafting prompts." : "在输入提示词时显示快捷功能提示条。"}

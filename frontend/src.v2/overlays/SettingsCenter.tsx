@@ -26,7 +26,8 @@ import {
 import { GeneralTab as GeneralTabComponent } from "./GeneralTab";
 import { FeatureFlagsTab as FeatureFlagsTabComponent } from "./FeatureFlagsTab";
 import { PluginsTab as PluginsTabComponent, PluginSettingsToolbar } from "./PluginsTab";
-import { AVAILABLE_REASONING_SETTING_ID, EXTERNAL_BROWSER_SHORTCUT_SETTING, SETTINGS_OPTIONS, STORAGE_SETTINGS, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionKeywords, translateSettingsOptionTitle } from "./settingsSearch";
+import { useSettingsServiceTiers } from "./useSettingsServiceTiers";
+import { SPEED_SETTING, AVAILABLE_REASONING_SETTING_ID, EXTERNAL_BROWSER_SHORTCUT_SETTING, SETTINGS_OPTIONS, STORAGE_SETTINGS, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionKeywords, translateSettingsOptionTitle } from "./settingsSearch";
 import { orderReasoningEfforts } from "../lib/reasoning-effort-label";
 import { SETTINGS_SHORTCUT_DEFINITIONS, shortcutSettingsCopy } from "../lib/shortcut-sections";
 import { NUMBER_SHORTCUT_GROUPS, numberGroupSettingId } from "../lib/shortcut-navigation";
@@ -238,6 +239,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
   const conversationId = useAppStore((s) => s.conversationId);
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const shortcutBindings = useAppStore((s) => s.shortcutBindings);
+  const speedAvailable = useSettingsServiceTiers().length > 0;
   const availableModelOptions = useAppStore((s) => s.availableModelOptions);
   const reducedMotion = useAppStore((s) => s.reducedMotion);
   const appMode = useAppStore((s) => s.appMode);
@@ -800,6 +802,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
       if (option.tab === "personalization"
         && !isPersonalizationMemorySearchSettingAvailable(option.settingId, personalizationMemorySearchReady[settingsHostId] === true)) return false;
       if (isRemoteSettingsHost && option.settingId === STORAGE_SETTINGS.cleanup.settingId) return false;
+      if (option.settingId === SPEED_SETTING.settingId && !speedAvailable) return false;
       if (option.settingId === AVAILABLE_REASONING_SETTING_ID
         && !orderReasoningEfforts(availableModelOptions.flatMap(model => model.reasoningEffortLevels)).some(level => level !== "persistent")) return false;
       if (option.tab === "appshots" && option.title === "可见时使用 Mini" && appshots.state?.quickChatEnabled !== true) return false;
@@ -834,7 +837,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
           };
         })
       : []),
-  ], [availableTabIds, language, tr, locale, isRemoteSettingsHost, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible, hasExternalShortcut, supportsTranslucency, availableModelOptions, personalizationMemorySearchReady, settingsHostId]);
+  ], [availableTabIds, language, tr, locale, isRemoteSettingsHost, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible, hasExternalShortcut, supportsTranslucency, availableModelOptions, speedAvailable, personalizationMemorySearchReady, settingsHostId]);
   const matchingOptions = rankSettingsSearchResults(
     availableTabs.map(tab => ({ tab: tab.id, label: tab.label })), searchableOptions, settingsQuery, locale,
   );

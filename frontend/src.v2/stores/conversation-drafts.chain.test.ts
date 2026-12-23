@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAppStore, waitComposerDraftRecovery } from "./index";
 import { activeDraftStorageKey, discardConversationDraftsForOwner, getDraftExtendedOptions, invalidateConversationDraftSelection,
   startExtendedConversationDraft } from "./conversation-drafts";
-import { applyServiceTierSetting, getServiceTier, resetServiceTierStateForTests } from "../composer/serviceTierState";
+import { applyServiceTierSetting, getComposerServiceTier, getServiceTier, resetServiceTierStateForTests } from "../composer/serviceTierState";
 import { emptyConversationWorkbenchState } from "./ui-slice";
 import type { AppStore } from "./types";
 import { collectComposerDrafts, deleteConversationComposerDrafts, emptyComposerDraft, flushComposerDrafts,
@@ -93,6 +93,17 @@ const expectWaiterReleased = (stopState: ReturnType<typeof vi.fn>) => {
   expect(wire.stops).toHaveLength(1); expect(wire.stops[0]).toHaveBeenCalledTimes(1);
   expect(stopState).toHaveBeenCalledTimes(1);
 };
+
+it("inherits refreshed draft speed but preserves an explicit Standard override", async () => {
+  const id = currentDraft();
+  vi.mocked(fetchDraftModelSelection).mockResolvedValue({ ...selection(root), service_tier: "priority" });
+  expect(await invalidateConversationDraftSelection(id)).toBe(true);
+  expect(getComposerServiceTier(null, id)).toBe("priority");
+  expect(getDraftExtendedOptions(id)?.serviceTier).toBeUndefined();
+  expect((await applyServiceTierSetting(null)).ok).toBe(true);
+  expect(await invalidateConversationDraftSelection(id)).toBe(true);
+  expect(getComposerServiceTier(null, id)).toBe("");
+});
 
 it.each(["EnterpriseCapacity", null])("materializes the draft speed selection (%s) with a scoped config write after model selection", async tier => {
   resetServiceTierStateForTests();

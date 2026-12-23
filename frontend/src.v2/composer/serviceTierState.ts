@@ -113,10 +113,17 @@ const subscribe = (listener: () => void) => {
 };
 
 export const getComposerServiceTier = (conversationId: string | null | undefined, draftId?: string | null): ServiceTierValue =>
-  draftId ? getDraftExtendedOptions(draftId)?.serviceTier ?? "" : getServiceTier(conversationId);
+  draftId ? getDraftExtendedOptions(draftId)?.serviceTier
+    ?? normalizeServiceTier(useAppStore.getState().conversationDrafts[draftId]?.modelProjection?.service_tier)
+    : getServiceTier(conversationId);
 
-export const useServiceTier = (conversationId: string | null | undefined, draftId?: string | null): ServiceTierValue =>
-  useSyncExternalStore(subscribe, () => getComposerServiceTier(conversationId, draftId), () => "");
+export const useServiceTier = (conversationId: string | null | undefined, draftId?: string | null): ServiceTierValue => {
+  // Draft projections refresh independently of explicit per-draft choices.
+  const inherited = useAppStore(state => draftId ? state.conversationDrafts[draftId]?.modelProjection?.service_tier : undefined);
+  const explicit = useSyncExternalStore(subscribe,
+    () => draftId ? getDraftExtendedOptions(draftId)?.serviceTier : getServiceTier(conversationId), () => "");
+  return explicit ?? normalizeServiceTier(inherited);
+};
 
 export const applyServiceTierSetting = async (
   nextTier: ServiceTierValue | null,

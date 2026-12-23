@@ -1,6 +1,8 @@
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "./api";
 import { settingsRequest } from "./settings-host";
 
+export const managedSources = new Set(["policy", "mdm", "session_flags", "legacy_managed_config_file", "legacy_managed_config_mdm", "enterprise_managed"]);
+
 export type AgentConfigFields = {
   approval_policy: string | Record<string, unknown>;
   sandbox_mode: string;
@@ -8,6 +10,7 @@ export type AgentConfigFields = {
   web_search: string;
   model_verbosity: string | null;
   model_reasoning_summary: string;
+  service_tier?: string | null;
 };
 export type ConfigSource = { type: string; display: string; file?: string | null; profile?: string | null };
 export type ConfigOrigin = { source: ConfigSource; version: string };

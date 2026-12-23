@@ -3,7 +3,8 @@ import { createPortal } from "react-dom";
 import { animate, AnimatePresence, motion, useMotionValue, useTransform } from "motion/react";
 import { useI18n } from "../i18n";
 import { ChevronDown, ChevronRight, RefreshCw, SlidersHorizontal, Zap } from "../lib/icons";
-import { BoltFillIcon, CheckmarkLarge } from "../lib/codex-source-icons";
+import { ServiceTierIcon } from "./ServiceTierIcon";
+import { CheckmarkLarge } from "../lib/codex-source-icons";
 import { ContextMenu } from "../components/ContextMenu";
 import { OfficialAccountIcon } from "../components/OfficialAccountIcon";
 import { useAppStore } from "../stores";
@@ -497,16 +498,6 @@ export function ModelPickerMenu({
     data-source-code-theme={sourceThemeStyle ? "true" : undefined} style={{ ...sourceThemeStyle, display: "contents" }}>
     {menu}
   </div>, document.body) : menu;
-}
-
-function ServiceTierIcon({ kind }: { kind: "standard" | "fast" | "ultrafast" }) {
-  if (kind === "fast") return <BoltFillIcon size={16} aria-hidden="true" />;
-  if (kind === "ultrafast") return <svg width={16} height={16} viewBox="-1 -1 22 22" fill="none" aria-hidden="true" data-source-icon="ultrafast-kQ0u">
-    <path d="M12.496 1.55042C13.3266 0.810781 14.6664 1.57948 14.3945 2.70277L13.3867 6.86097H18.0634C19.0535 6.86124 19.5922 8.01841 18.955 8.77601L11.248 17.9284C11.0114 18.2091 10.5914 18.2449 10.3105 18.0084C10.0297 17.7718 9.99389 17.3518 10.2304 17.0709L17.7089 8.19105H15.206C15.199 8.46403 15.1069 8.74127 14.9043 8.98206L7.24312 18.0797C6.45061 19.0208 4.92981 18.25 5.21968 17.0543L6.1689 13.1383H1.7607C0.663874 13.1383 0.0668853 11.8562 0.773392 11.0172L8.43453 1.91956C9.22701 0.978906 10.7474 1.74955 10.458 2.94495L9.50874 6.86097H12.0175L12.956 2.98987L12.7773 3.17933C12.5246 3.44588 12.1034 3.45737 11.8369 3.20472C11.5706 2.95204 11.5599 2.53172 11.8125 2.26527L12.4169 1.62659L12.496 1.55042Z" fill="currentColor" />
-  </svg>;
-  return <svg width={16} height={16} viewBox="0 0 16 16" fill="none" aria-hidden="true" data-source-icon="bolt-light-16">
-    <path d="M8.3375 1.7125c0.7-0.7 1.9125-0.0375 1.675 0.95l-0.6875 2.8375h3.275c0.975 0 1.5 1.1375 0.875 1.8875l-5.75 6.825c-0.6875 0.8125-1.9875 0.15-1.7375-0.875l0.6875-2.8375h-3.2625c-0.9875 0-1.5125-1.1375-0.8875-1.8875l5.75-6.825 0.0625-0.075zM3.325 9.2875c-0.05 0.0625 0 0.1625 0.0875 0.1625h3.6125c0.5 0 0.8625 0.475 0.75 0.9625l-0.7125 2.9625 5.6125-6.6625c0.05-0.0625 0-0.1625-0.075-0.1625h-3.625c-0.5 0-0.8625-0.475-0.75-0.9625l0.7125-2.9625-5.6125 6.6625z" fill="currentColor" />
-  </svg>;
 }
 
 function EffortControl({ options, selected, active, disabled = false, onSelect, onConfirm, modelLabel }: {

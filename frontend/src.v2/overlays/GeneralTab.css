@@ -11,6 +11,7 @@
 
 .settings-general-groups,
 .settings-send-shortcut-menu,
+.settings-speed-menu,
 .settings-shortcut-external-menu,
 .settings-notification-menu {
   --general-select-hover: light-dark(color-mix(in oklab, var(--codex-base-ink) 5%, transparent), color-mix(in oklab, var(--codex-base-ink) 8%, transparent));
@@ -38,7 +39,7 @@
 }
 
 /* MrQ5.Content uses m-px at the end edge and a 5px visible gap (Lhpx.ot). */
-.mc-select-popover:is(.settings-send-shortcut-menu, .settings-shortcut-external-menu, .settings-notification-menu)[data-settings-select="true"] {
+.mc-select-popover:is(.settings-send-shortcut-menu, .settings-speed-menu, .settings-shortcut-external-menu, .settings-notification-menu)[data-settings-select="true"] {
   --codex-background-secondary-soft-alpha: var(--general-select-hover);
   --menu-surface: var(--codex-base-surface);
   --settings-menu-ring: 0 0 0 .5px color-mix(in oklab, var(--codex-base-ink) 8%, transparent);
@@ -47,6 +48,13 @@
   padding: 6px;
   outline: none;
 }
+
+/* 950469.so keeps the icon on the label line only. */
+#general-speed .mc-select-trigger .mc-select-option-icon { display: none; }
+.settings-speed-menu .mc-select-option-content { display: grid; grid-template-columns: auto 1fr; gap: 2px 4px; }
+.settings-speed-menu .mc-select-option-copy { display: contents; }
+.settings-speed-menu .mc-select-option-copy small,
+.settings-speed-menu .mc-select-option-icon:empty + .mc-select-option-copy .mc-select-option-label { grid-column: 1 / -1; }
 
 .settings-general-groups .settings-row-control [role="alert"] {
   margin: 0;
