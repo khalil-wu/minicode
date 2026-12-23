@@ -180,7 +180,7 @@ def terminal_owner(tmp_path):
     journal = runtime.execution_journal(execution_journal_owner("conversation", "interrupt-test", "thread"))
     recorder = QueryJournalRecorder(journal, metadata, state, builder, kernel, "thread")
     ctx = SimpleNamespace(state=state, context_builder=builder, run_context=run, turn_kernel=kernel,
-        metadata=metadata, session_id="window", user_message=state.user_message)
+        metadata=metadata, session_id="window", user_message=state.user_message, checkpoint_restored=False)
     transaction = QueryTerminalTransaction(ctx, recorder)
     yield SimpleNamespace(runtime=runtime, manager=manager, run=run, context=tool_context,
         journal=journal, transaction=transaction, ctx=ctx)
