@@ -63,18 +63,20 @@ async function revealInSourceExplorer(source, base, config, relative) {
 
 // BrowserWorkspacesService serializes a live URI via toString(). Rebuild that
 // value in the receiving workbench, whose local server has its own authority.
-async function addRecentSource(source, base, remoteAuthority, type, resourcePath, newWindow, expectedFolder) {
+async function addRecentSource(source, base, remoteAuthority, type, resourcePath, newWindow, expectedFolder, expectedWorkspace) {
   const { CommandsRegistry } = source.CommandsRegistry ? source : await import(base + "/out/vs/platform/commands/common/commands.js");
   const { IWorkbenchLayoutService } = source.IWorkbenchLayoutService ? source : await import(base + "/out/vs/workbench/services/layout/browser/layoutService.js");
   const id = "_minicode.resolveRecentFolder." + crypto.randomUUID();
   const resolver = CommandsRegistry.registerCommand(id, accessor => {
     const { contextService, environmentService, editorService } = accessor.get(IWorkbenchLayoutService);
     const workspace = contextService.getWorkspace();
-    if (workspace.configuration || environmentService.remoteAuthority !== remoteAuthority
-      || location.host !== remoteAuthority) return;
-    const folder = workspace.folders[0]?.uri;
-    if (expectedFolder ? workspace.folders.length !== 1 || folder?.scheme !== "vscode-remote"
-      || folder.authority !== remoteAuthority || folder.path !== expectedFolder : workspace.folders.length) return;
+    if (environmentService.remoteAuthority !== remoteAuthority || location.host !== remoteAuthority) return;
+    const matches = (uri, path) => uri?.scheme === "vscode-remote" && uri.authority === remoteAuthority
+      && uri.path === path && !uri.query && !uri.fragment;
+    if (expectedWorkspace) {
+      if (!matches(workspace.configuration, expectedWorkspace)) return;
+    } else if (workspace.configuration || (expectedFolder
+      ? workspace.folders.length !== 1 || !matches(workspace.folders[0].uri, expectedFolder) : workspace.folders.length)) return;
     // GettingStartedPage.buildRecentlyOpenedList captures the initial rows
     // in its formatter listener. Late extension formatters can replay those
     // rows after the opener's entries arrive. Refresh from the page's own
@@ -792,7 +794,8 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
   }
 
   async function postRecentWorkspace(owner, record, type, resource, newWindow) {
-    const args = [record.folderNavigationConfiguration.remoteAuthority, type, resource, newWindow, sourceFolderPath(record.workspaceRoot)];
+    const args = [record.folderNavigationConfiguration.remoteAuthority, type, resource, newWindow,
+      sourceFolderPath(record.workspaceRoot), record.sourcePage.saved ?? null];
     const script = `(async () => {
       const base = document.getElementById('vscode-workbench-web-base-url').getAttribute('data-settings');
       const source = await import(base + '/' + ${JSON.stringify(record.facadeModule)});
@@ -804,8 +807,9 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
   async function restoreRecentWorkspace(owner, previous, record, intent) {
     const scope = record.folderNavigationScope;
     if (!scope?.draftOwner && !(record.workspaceRoot && scope?.requestOwner && scope.takeHistoryOpener)) return;
-    const opener = scope.takeHistoryOpener?.();
-    if (record.workspaceRoot && !opener) return;
+    const to = record.sourcePage;
+    const opener = scope.takeHistoryOpener?.(to.saved ? localSourcePath(to.saved) : undefined);
+    if ((record.workspaceRoot || to.saved) && !opener) return;
     const origin = opener ? owners.get(opener) : owner;
     if (opener) {
       if (!origin || origin === owner || !origin.active) return;
@@ -815,11 +819,11 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     // A renderer overlay can cover Welcome during show() or the history read.
     // Its draft still owns the history. hide() retires the intent, and actual
     // folder navigation still requires the source to be visible.
-    const from = previous.sourcePage, to = record.sourcePage;
+    const from = previous.sourcePage;
     const current = () => owner.intent === intent && folderOwnerCurrent(owner, record, scope)
       && (!opener || origin.intent?.record === previous && folderOwnerCurrent(origin, previous, originScope)
         && originScope.isOrdinary?.() && scope.isOrdinary?.())
-      && previous.sourcePage === from && record.sourcePage === to && from.ready && to.ready && !to.saved
+      && previous.sourcePage === from && record.sourcePage === to && from.ready && to.ready
       && origin.records.get(previous.workspaceRoot) === previous && previous.status === "ready" && !previous.contents.isDestroyed()
       && localSource(previous) && localSource(record);
     if (!current()) return;
@@ -829,12 +833,13 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     const recent = await sourceCommand(origin, previous, "_workbench.getRecentlyOpened");
     if (!current() || !Array.isArray(recent?.workspaces)) return;
     const entries = recentWorkspaces(previous, recent);
-    const opened = sourceFolderPath(record.workspaceRoot);
+    const opened = to.saved || sourceFolderPath(record.workspaceRoot);
+    const openedType = to.saved ? "workspace" : "folder";
     if (opened) {
-      // Only publish a folder recorded by the receiving workbench itself,
+      // Only publish the exact target recorded by the receiving workbench,
       // after its own workspace.set, trust prompt and original startup.
       const own = await sourceCommand(owner, record, "_workbench.getRecentlyOpened");
-      if (!current() || !Array.isArray(own?.workspaces) || recentWorkspaces(record, own).get(opened) !== "folder") return;
+      if (!current() || !Array.isArray(own?.workspaces) || recentWorkspaces(record, own).get(opened) !== openedType) return;
       entries.delete(opened);
     }
     const link = (resource, type) => {
@@ -854,9 +859,9 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       if (opener && added === true && current()) link(resource, type);
       newWindow = false;
     }
-    if (opened && current() && await postRecentWorkspace(owner, record, "folder", opened, newWindow)
-      && current() && !from.saved && await postRecentWorkspace(origin, previous, "folder", opened, false)
-      && current()) link(opened, "folder");
+    if (opened && current() && await postRecentWorkspace(owner, record, openedType, opened, newWindow)
+      && current() && await postRecentWorkspace(origin, previous, openedType, opened, false)
+      && current()) link(opened, openedType);
   }
 
   async function waitForOriginalStartup(owner, record) {

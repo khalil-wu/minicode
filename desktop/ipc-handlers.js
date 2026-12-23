@@ -2327,9 +2327,9 @@ function registerIpcHandlers() {
       if (!isCurrent() || file && (!workspaceRoot || target !== workspaceRoot)) return false;
       // No task, draft or directory grant is transferred. The new renderer
       // uses its own connected session for workspace.set and trust decisions.
-      const presentationId = !file && ordinary() ? ctx.vscodeWorkbenchHost.getState?.(win)?.presentationId : undefined;
+      const presentationId = ordinary() ? ctx.vscodeWorkbenchHost.getState?.(win)?.presentationId : undefined;
       const opened = await ctx.createNewWindow({ initialCodeWorkspace: target, ...(file ? { initialCodeWorkspaceFile: file } : {}),
-        ...(presentationId ? { initialCodeOpener: { instanceId: record.windowInstanceId, presentationId } } : {}) });
+        ...(presentationId ? { initialCodeOpener: { instanceId: record.windowInstanceId, presentationId, file } } : {}) });
       return ctx.focusMainWindow(opened);
     };
     // New Window gets one chance to consult the originating workbench's
@@ -2345,10 +2345,13 @@ function registerIpcHandlers() {
         source = undefined;
       } else if (source.root !== workspaceRoot || !(source.root ? requestOwner : draftOwner)) delete record.initialCodeOpener;
     }
-    const takeHistoryOpener = () => {
+    const takeHistoryOpener = file => {
       if (!source || record.initialCodeOpener !== source) return;
       delete record.initialCodeOpener;
       if (!isCurrent() || !ordinary()) return;
+      // A removed descriptor can fall back to its folder. That is a different
+      // target and must not publish a workspace on behalf of this request.
+      if (source.file !== file && (!source.file || !file || path.relative(source.file, file))) return;
       const opener = ctx.getWindowByInstanceId?.(source.instanceId);
       if (opener && opener !== win && ctx.getWindowMenuState?.(opener)?.activeConversationEphemeral === false
         && ctx.vscodeWorkbenchHost.getState(opener).presentationId === source.presentationId) return opener;

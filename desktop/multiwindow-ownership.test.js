@@ -489,12 +489,13 @@ test("New Window retains the saved workspace file only for its first matching ad
     on: (channel, handler) => handlers.set(channel, handler), handle: (channel, handler) => handlers.set(channel, handler),
   } } });
   const state = win => ({ workspaceRoot: workspace, sessionId: win === primary ? "source" : "target",
-    activeConversationId: win === primary ? "original" : "new", newProjectEnabled: true });
+    activeConversationId: win === primary ? "original" : "new", newProjectEnabled: true, activeConversationEphemeral: false });
   const menu = new Map([[primary, state(primary)]]);
   ipc.init({ getWindowForSender: manager.getWindowForSender, getWindowRecord: manager.getWindowRecord,
     getRuntimeConfig: () => ({}), getWindowMenuState: win => menu.get(win),
     createNewWindow: manager.createNewWindow, focusMainWindow: manager.focusMainWindow,
-    vscodeWorkbenchHost: { show: (_win, request) => request.folderNavigation } });
+    getWindowByInstanceId: manager.getWindowByInstanceId,
+    vscodeWorkbenchHost: { getState: () => ({ presentationId: "live" }), show: (_win, request) => request.folderNavigation } });
   ipc.registerIpcHandlers();
   const sender = win => ({ sender: win.webContents, senderFrame: win.webContents.mainFrame });
   const show = (win, workspaceRoot) => handlers.get("minicode:vscodeWorkbench:show")(sender(win), { workspaceRoot });
@@ -508,8 +509,10 @@ test("New Window retains the saved workspace file only for its first matching ad
     const event = sender(child); handlers.get("minicode:runtime:get")(event);
     assert.deepEqual({ ...event.returnValue.initialNavigation }, { conversationId: null, codeWorkspace: workspace });
     handlers.get("minicode:window:initialNavigation:consume")(event);
-    menu.set(child, { workspaceRoot: "", sessionId: "target", activeConversationId: null, activeConversationDraftId: "fresh", newProjectEnabled: true });
-    assert.equal((await show(child, "")).initialWorkspaceFile, undefined);
+    menu.set(child, { ...state(child), workspaceRoot: "", activeConversationId: null, activeConversationDraftId: "fresh" });
+    const waiting = await show(child, "");
+    assert.equal(waiting.initialWorkspaceFile, undefined);
+    assert.equal(waiting.takeHistoryOpener?.(), undefined);
     if (!sameDraft) {
       menu.get(child).activeConversationDraftId = "different";
       assert.equal((await show(child, "")).initialWorkspaceFile, undefined);
@@ -518,9 +521,20 @@ test("New Window retains the saved workspace file only for its first matching ad
     const opened = await show(child, root);
     assert.equal(opened.initialWorkspaceFile, accepted ? file : undefined);
     assert.equal(opened.requestOwner.session_id, session);
+    assert.equal(opened.takeHistoryOpener?.(file), accepted ? primary : undefined);
+    assert.equal(opened.takeHistoryOpener?.(file), undefined);
     menu.set(child, state(child));
     assert.equal((await show(child, workspace)).initialWorkspaceFile, undefined);
     assert.equal((await show(primary, workspace)).initialWorkspaceFile, undefined);
+    child.close();
+  }
+  for (const target of [undefined, path.join(workspace, "other.code-workspace")]) {
+    await source.openWindow(workspace, file);
+    const child = manager.getFocusedMainWindow();
+    menu.set(child, state(child));
+    const opened = await show(child, workspace);
+    assert.equal(opened.takeHistoryOpener(target), undefined, "missing or redirected descriptors must not publish history");
+    assert.equal(opened.takeHistoryOpener(file), undefined);
     child.close();
   }
 });
