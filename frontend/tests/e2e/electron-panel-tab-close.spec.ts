@@ -71,6 +71,30 @@ test("pressing the upper half of a sidebar close button keeps the icon and hit t
       await expect(tabs).toHaveCount(active ? 1 : 2);
       if (!active) await expect(selected).toHaveAttribute("id", activeId!);
     }
+    // After a drag, the visible order no longer matches the browser's creation order.
+    const keys = () => tabs.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-workspace-tab-key")));
+    await composer.press("ControlOrMeta+t");
+    await expect(tabs).toHaveCount(2);
+    await expect(page.getByRole("textbox", { name: "搜索或输入网址" })).toBeFocused();
+    const [first, second] = await keys();
+    const from = (await tabs.last().boundingBox())!;
+    const to = (await tabs.first().boundingBox())!;
+    await page.mouse.move(from.x + 18, from.y + 13);
+    await page.mouse.down();
+    await page.mouse.move(to.x + 8, to.y + 13, { steps: 12 });
+    await page.mouse.up();
+    await expect.poll(keys).toEqual([second, first]);
+    for (const label of ["在右侧新建标签页", "复制标签页"]) {
+      const before = await keys();
+      await tabs.first().click({ button: "right" });
+      await page.getByRole("menuitem", { name: label, exact: true }).click();
+      await expect(tabs).toHaveCount(before.length + 1);
+      await expect(tabs.nth(1).getByRole("tab")).toHaveAttribute("aria-selected", "true");
+      const after = await keys();
+      expect(before).not.toContain(after[1]);
+      expect(after.filter((_, index) => index !== 1)).toEqual(before);
+      await expect(page.getByRole("textbox", { name: "搜索或输入网址" })).toBeFocused();
+    }
     await expect(composer).toHaveText("Unsent draft");
   } finally {
     await app?.close();

@@ -296,6 +296,43 @@ describe("BrowserPanel", () => {
     expect(runtimeMocks.navigate).not.toHaveBeenCalled();
   });
 
+  it("does not expose a temporary, closable tab before the saved page is restored", async () => {
+    const listing = pending<ReturnType<typeof page>[]>();
+    runtimeMocks.list.mockReturnValueOnce(listing.promise);
+    const changed = vi.fn();
+    render(<BrowserPanel externalTabs onTabsChanged={changed} />);
+    expect(changed.mock.calls.every(([tabs]) => tabs.length === 0)).toBe(true);
+    await act(async () => listing.resolve([page("saved", "Saved", "https://preview.example", true)]));
+    expect(changed.mock.calls.at(-1)![0]).toMatchObject([{ id: "saved", active: true }]);
+    expect(changed.mock.calls.flatMap(([tabs]) => tabs).every(tab => tab.id === "saved")).toBe(true);
+  });
+
+  it.each(["newTabRight", "duplicate"] as const)("inserts %s next to the chosen page without stealing a later focus change", async command => {
+    useAppStore.setState({ rightPanelOpen: true, rightStackTab: "browser" });
+    runtimeMocks.list.mockResolvedValueOnce([
+      page("source", "Source", "https://preview.example/source"),
+      page("end", "End", "https://preview.example/end", true),
+    ]);
+    const ref = createRef<BrowserPanelHandle>();
+    const changed = vi.fn();
+    render(<><textarea aria-label="Draft" /><BrowserPanel ref={ref} externalTabs onTabsChanged={changed} /></>);
+    await waitFor(() => expect(runtimeMocks.activate).toHaveBeenCalledWith("conv-browser", "end"));
+    const draft = screen.getByRole("textbox", { name: "Draft" });
+    act(() => draft.focus());
+    act(() => { ref.current![command]!("source"); });
+    const tabs = changed.mock.calls.at(-1)![0];
+    expect(tabs).toMatchObject([{ id: "source", active: false },
+      { url: command === "duplicate" ? "https://preview.example/source" : "", active: true }, { id: "end", active: false }]);
+    if (command === "newTabRight") {
+      expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "搜索或输入网址" }));
+      act(() => draft.focus());
+      await act(() => new Promise<void>(resolve => window.setTimeout(resolve, 0)));
+      expect(document.activeElement).toBe(draft);
+    }
+    act(() => { ref.current![command]!("gone"); });
+    expect(changed.mock.calls.at(-1)![0]).toHaveLength(3);
+  });
+
   it.each(["keyboard", "pointer"])("replaces only the local blank when accepting an open-tab suggestion by %s", async method => {
     useAppStore.setState({ rightPanelOpen: true, rightStackTab: "browser", draft: "Unsent test draft" });
     runtimeMocks.list.mockResolvedValueOnce([

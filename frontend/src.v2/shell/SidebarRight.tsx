@@ -1673,6 +1673,16 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
           label: isEn ? "Rename…" : "重命名…",
           onClick: renameTab,
         };
+        const insertBrowserTab = (command: "duplicate" | "newTabRight") => {
+          if (!frame.nativeId || tabScopeKeyRef.current !== tabScopeKey) return;
+          const id = browserPanelRef.current?.[command]?.(frame.nativeId);
+          if (!id) return;
+          // The strip may interleave manually ordered browser, file and terminal tabs.
+          const keys = orderedTabs.map(tab => tab.key);
+          keys.splice(keys.indexOf(frame.key) + 1, 0, "browser:" + id);
+          setTabOrderByScope(previous => setScopedTabOrder(previous, tabScopeKey, keys));
+          activateTab("browser");
+        };
         const browserMenuItems = isBrowserTab && frame.nativeId ? [
           ...(browserTabInfo?.url ? [{
             label: isEn ? "Copy URL" : "复制网址",
@@ -1680,11 +1690,11 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
           }] : []),
           {
             label: isEn ? "Duplicate tab" : "复制标签页",
-            onClick: () => { browserPanelRef.current?.duplicate?.(frame.nativeId!); },
+            onClick: () => insertBrowserTab("duplicate"),
           },
           {
             label: isEn ? "New tab to the right" : "在右侧新建标签页",
-            onClick: () => { browserPanelRef.current?.newTabRight?.(frame.nativeId!); },
+            onClick: () => insertBrowserTab("newTabRight"),
           },
           ...(browserTabInfo?.url ? [{
             label: isEn ? "Open in external browser" : "在外部浏览器打开",
