@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { Tip } from "../components/Tooltip";
 import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
 import "./ShortcutsTab.css";
-import { SETTINGS_SHORTCUT_DEFINITIONS, shortcutSettingsCopy, SHORTCUT_SECTIONS, type ShortcutSection } from "../lib/shortcut-sections";
+import { SETTINGS_SHORTCUT_DEFINITIONS, shortcutSettingsCopy, SHORTCUT_SECTIONS, usesSourceShortcutCopy, type ShortcutSection } from "../lib/shortcut-sections";
 import { DEFAULT_SHORTCUT_BINDINGS, allowsShortcutSequences, canShortcutsCoexist, findShortcutConflicts, formatShortcutForDisplay, hasNumberShortcutConflicts, isCodeShortcut, isDesktopOnlyShortcut, shortcutFromEvent, shortcutsEqual, toElectronAccelerator, translateShortcutLabel, type ShortcutActionId } from "../lib/keyboard-shortcuts";
 import { useAppStore } from "../stores";
 import { composerSubmitDisabled, composerSubmitUsesShiftEnter, shortcutKeymapActions, type ShortcutBindingUpdate } from "../lib/shortcut-keymap";
@@ -621,7 +621,7 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost, readOnl
     const actionBindings = visibleBindings(shortcut.id);
     if (readOnly) return <ShortcutSummary key={shortcut.id} action={shortcut.id} label={shortcut.label}
       description={shortcut.description} keys={actionBindings.map(formatShortcutForDisplay)} />;
-    const sourceLabels = customSend || shortcut.section === "browser";
+    const sourceLabels = customSend || usesSourceShortcutCopy(shortcut);
     const clearLabel = sourceLabels
       ? formatMessage({ id: "settings.hotkeySetter.clearAriaLabel", defaultMessage: locale === "zh-CN" ? "清除“{hotkeyName}”的快捷键" : "Clear shortcut for {hotkeyName}" }, { hotkeyName: shortcut.label })
       : tr("删除 {v0} 快捷键", { v0: shortcut.label });

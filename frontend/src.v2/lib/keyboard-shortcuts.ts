@@ -49,7 +49,7 @@ export const SHORTCUT_DEFINITIONS = [
   { id: "closeOtherTabs", group: "panels", label: "关闭其他标签页", description: "关闭除当前标签页外的全部打开标签页。", action: "Close other tabs", defaultBinding: "Mod+Alt+W" },
   { id: "reopenClosedTab", group: "panels", label: "重新打开已关闭的标签页", description: "恢复最近关闭的编辑器标签页。", action: "Reopen closed tab", defaultBinding: "Mod+Shift+T" },
   { id: "editorNavigateBack", group: "navigation", nativeId: "file.navigateBack", label: "编辑器位置后退", description: "在编辑器光标历史栈中后退到上一位置。", action: "Editor navigate back", defaultBinding: "Ctrl+Alt+Minus" },
-  { id: "editorNavigateForward", group: "navigation", nativeId: "file.navigateForward", label: "编辑器位置前进", description: "在编辑器光标历史栈中前进到下一位置。", action: "Editor navigate forward", defaultBinding: "Ctrl+Alt+Shift+Minus" },
+  { id: "editorNavigateForward", group: "navigation", nativeId: "file.navigateForward", label: "编辑器位置前进", description: "在编辑器光标历史栈中前进到下一位置。", action: "Editor navigate forward", defaultBinding: "Ctrl+Shift+Minus" },
   { id: "focusMainChat", group: "navigation", label: "聚焦主聊天输入框", description: "将焦点快速切回主聊天输入框。", action: "Focus main chat", defaultBinding: "Alt+L" },
   { id: "focusSideChat", group: "navigation", label: "聚焦侧边聊天输入框", description: "打开并将焦点切到侧边聊天输入框。", action: "Focus side chat", defaultBinding: "" },
   { id: "toggleChatFocus", group: "navigation", label: "切换主/侧聊天焦点", description: "在主聊天输入框与已打开的侧边聊天输入框之间切换焦点。", action: "Switch chat focus", defaultBinding: "Ctrl+Slash" },
@@ -267,6 +267,8 @@ export const getDefaultShortcutBindings = (): ShortcutBindings => Object.fromEnt
     definition.id === "redoAppAction"
       ? isMacNavigatorPlatform() ? ["Mod+Shift+Z"] : ["Mod+Y", "Mod+Shift+Z"]
       : definition.id === "findPrevious" ? [defaultFindPreviousBinding()]
+      // 897228, file.navigateBack uses Control (not Command) on macOS.
+      : definition.id === "editorNavigateBack" && isMacNavigatorPlatform() ? ["Ctrl+Minus"]
       : definition.id === "browserBack" ? [defaultBrowserBackBinding()]
       : definition.id === "browserForward" ? [defaultBrowserForwardBinding()]
       : [...(definition.defaultBinding ? [definition.defaultBinding] : []), ...(SECONDARY_SHORTCUTS[definition.id] || [])]]),

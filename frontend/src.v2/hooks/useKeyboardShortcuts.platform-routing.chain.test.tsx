@@ -51,6 +51,38 @@ afterEach(() => {
 });
 
 describe("platform shortcut routing through actual menu and recorder inputs", () => {
+  it("dispatches macOS file navigation once, preserving zoom, composition and recording", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    const execute = vi.fn(async () => true);
+    window.__MINICODE_RUNTIME__ = { desktop: { menu: { execute } } } as never;
+    useAppStore.setState({ settingsOpen: false, shortcutBindings: getDefaultShortcutBindings() });
+    const back = vi.fn(), forward = vi.fn();
+    window.addEventListener("editor:navigate-back", back);
+    window.addEventListener("editor:navigate-forward", forward);
+    try {
+      render(<><input aria-label="Editor" /><ShortcutHarness /></>);
+      const input = screen.getByRole("textbox", { name: "Editor" });
+      const minus = { key: "-", code: "Minus", ctrlKey: true };
+      expect(fireEvent.keyDown(input, { ...minus, isComposing: true })).toBe(true);
+      input.dataset.shortcutRecording = "true";
+      expect(fireEvent.keyDown(input, minus)).toBe(true);
+      delete input.dataset.shortcutRecording;
+      expect(fireEvent.keyDown(input, minus)).toBe(false);
+      expect(fireEvent.keyDown(input, { ...minus, key: "_", shiftKey: true })).toBe(false);
+      await waitFor(() => expect(forward).toHaveBeenCalledTimes(1));
+      expect(back).toHaveBeenCalledTimes(1);
+      expect(execute).not.toHaveBeenCalled();
+      expect(fireEvent.keyDown(input, { ...minus, ctrlKey: false, metaKey: true })).toBe(false);
+      expect(execute).toHaveBeenCalledExactlyOnceWith("zoomOut");
+      act(() => { useAppStore.getState().updateShortcutBinding("editorNavigateBack", { type: "clear" }); });
+      expect(fireEvent.keyDown(input, minus)).toBe(true);
+      expect(useAppStore.getState().draft).toBe("Keep the unsent draft");
+    } finally {
+      window.removeEventListener("editor:navigate-back", back);
+      window.removeEventListener("editor:navigate-forward", forward);
+    }
+  });
+
   it("lets macOS Control+P reach the language list while Command+P opens Files", async () => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
     const change = vi.fn();

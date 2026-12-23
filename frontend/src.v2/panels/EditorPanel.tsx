@@ -123,6 +123,7 @@ import { registerWorkspaceEditorSurface, retainsWorkspaceBufferEditModel } from 
 import { miniCodeCodeEditingOptions } from "./monacoEditorFeatures";
 import { codeFontFamily, THEME_FONTS_READY } from "../lib/theme-fonts";
 import "./EditorChrome.css";
+import { shortcutBindingAllowedInContext } from "../lib/shortcut-context";
 import { EditorNavigation, editorHistoryShortcuts } from "./editorNavigation";
 import { formatEditorModel } from "./editorNativeServices";
 import {
@@ -989,7 +990,8 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
 
   const [cursor, setCursor] = useState({ line: 1, column: 1 });
   const navigation = useMemo(() => new EditorNavigation(), [workingDirectory]);
-  const historyShortcuts = editorHistoryShortcuts(navigator.platform);
+  const shortcutKeymap = useAppStore(s => s.shortcutKeymap);
+  const historyShortcuts = editorHistoryShortcuts(navigator.platform, shortcutBindings, shortcutKeymap);
   const historyBackShortcut = formatShortcutForDisplay(historyShortcuts.back);
   const historyForwardShortcut = formatShortcutForDisplay(historyShortcuts.forward);
   const navigating = useRef(false);
@@ -4721,8 +4723,10 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         </aside>
         <div className="mc-editor-document" onKeyDown={(event) => {
           if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.key === "Process") return;
-          const direction = matchesShortcut(event.nativeEvent, historyShortcuts.back) ? -1
-            : matchesShortcut(event.nativeEvent, historyShortcuts.forward) ? 1 : 0;
+          const matchesHistory = (keys: string[], action: "editorNavigateBack" | "editorNavigateForward") =>
+            keys.some(key => matchesShortcut(event.nativeEvent, key) && shortcutBindingAllowedInContext(event.nativeEvent, key, action));
+          const direction = matchesHistory(historyShortcuts.back, "editorNavigateBack") ? -1
+            : matchesHistory(historyShortcuts.forward, "editorNavigateForward") ? 1 : 0;
           if (!direction || navigation.index + direction < 0 || navigation.index + direction >= navigation.entries.length) return;
           event.preventDefault(); event.stopPropagation(); navigateHistory(direction);
         }} onKeyDownCapture={(event) => {
@@ -5029,8 +5033,8 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         <div ref={isCodeWorkbench ? undefined : toolbarRef} className="mc-editor-toolbar" data-compact={compactToolbar ? (veryCompactToolbar ? "tight" : "true") : undefined}>
           {!isCodeWorkbench && !veryCompactToolbar && (
             <div className="mc-editor-actions" role="toolbar" aria-label={tr("代码导航")}>
-              <button type="button" aria-label={tr("返回上一位置")} title={`${tr("返回上一位置")} · ${historyBackShortcut}`} disabled={navigation.index <= 0} onClick={() => navigateHistory(-1)}><ArrowLeft size={14} /></button>
-              <button type="button" aria-label={tr("前进到下一位置")} title={`${tr("前进到下一位置")} · ${historyForwardShortcut}`} disabled={navigation.index >= navigation.entries.length - 1} onClick={() => navigateHistory(1)}><ArrowRight size={14} /></button>
+              <button type="button" aria-label={tr("返回上一位置")} title={historyBackShortcut ? `${tr("返回上一位置")} · ${historyBackShortcut}` : tr("返回上一位置")} disabled={navigation.index <= 0} onClick={() => navigateHistory(-1)}><ArrowLeft size={14} /></button>
+              <button type="button" aria-label={tr("前进到下一位置")} title={historyForwardShortcut ? `${tr("前进到下一位置")} · ${historyForwardShortcut}` : tr("前进到下一位置")} disabled={navigation.index >= navigation.entries.length - 1} onClick={() => navigateHistory(1)}><ArrowRight size={14} /></button>
             </div>
           )}
           <EditorBreadcrumbs path={activeTab!.path} displayPath={activeDisplayPath} workspaceRoot={workingDirectory}

@@ -1,13 +1,20 @@
+import { shortcutPrefixesConflict, type ShortcutBindings } from "../lib/keyboard-shortcuts";
+import type { ShortcutKeymap } from "../lib/shortcut-keymap";
 import { editorPathComparisonKey, normalizeEditorPath } from "../stores/shared-helpers";
 
 export interface EditorLocation { path: string; line: number; column: number }
 
-// Workbench history keys differ from the editor's native word-navigation keys.
-export const editorHistoryShortcuts = (platform: string) => platform.startsWith("Mac")
-  ? { back: "Ctrl+Minus", forward: "Ctrl+Shift+Minus" }
-  : platform.startsWith("Win")
-    ? { back: "Alt+ArrowLeft", forward: "Alt+ArrowRight" }
-    : { back: "Ctrl+Alt+Minus", forward: "Ctrl+Shift+Minus" };
+// The Windows workbench also owns Alt+Arrow when no custom command claims it.
+// On other platforms the app and the editor share the same defaults.
+export function editorHistoryShortcuts(platform: string, bindings: ShortcutBindings, keymap: ShortcutKeymap) {
+  const keys = (action: "editorNavigateBack" | "editorNavigateForward", windowsKey: string) => {
+    const current = bindings[action];
+    if (!platform.startsWith("Win") || !current.length || keymap.some(entry => entry.command === action
+      || entry.key && shortcutPrefixesConflict(entry.key, windowsKey))) return current;
+    return [windowsKey, ...current];
+  };
+  return { back: keys("editorNavigateBack", "Alt+ArrowLeft"), forward: keys("editorNavigateForward", "Alt+ArrowRight") };
+}
 
 export class EditorNavigation {
   entries: EditorLocation[] = [];
