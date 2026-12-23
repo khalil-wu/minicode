@@ -16,3 +16,18 @@ it.each([[false, true, false], [true, true, true], [true, false, true]])(
     expect(localStorage.getItem("minicode.summary-pinned")).toBe(pinned ? "1" : "0");
   },
 );
+
+it.each([true, false])("seeds the selected draft's browser layout before the first sidebar render (open=%s)", async (open) => {
+  vi.resetModules();
+  const { draftWindowOwnerId } = await import("./draft-window-owner");
+  const owner = draftWindowOwnerId();
+  localStorage.setItem("minicode.layout.right-open", open ? "0" : "1");
+  localStorage.setItem("minicode.summary-pinned", "1");
+  localStorage.setItem(`minicode.conversationDraft.active:${owner}`, "selected");
+  const layout = { rightPanelOpen: open, rightPanelExpanded: open, rightStackTab: "browser", rightStackTabLocked: true };
+  const key = JSON.stringify([owner, `client-draft:${owner}:selected`]);
+  localStorage.setItem(`minicode.browserWorkbench:${key}`, JSON.stringify({ tabs: [], activeId: "", layout }));
+  const { useAppStore, waitComposerDraftRecovery } = await import(".");
+  await waitComposerDraftRecovery();
+  expect(useAppStore.getInitialState()).toMatchObject({ ...layout, contextCardCollapsed: open });
+});

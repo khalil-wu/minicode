@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { subscribeWithSelector } from "zustand/middleware";
 import type { AppMode, AppStore } from "./types";
 import { changedTranscriptOwner, conversationTranscriptMembership } from "./conversation-transcript-cache";
+import { browserOwnerId, browserWorkbenchLayout, readBrowserWorkbench } from "./browser-workbench";
 import { activeDraftStorageKey, conversationDraftTargetKey, draftSelectionView, newConversationDraftContext } from "./conversation-drafts";
 
 import { createUISlice, currentAppModeActionRevision } from "./ui-slice";
@@ -48,6 +49,11 @@ export const useAppStore = create<AppStore>()(
       ...createInspectorSlice(...a),
       ...createEditorSlice(...a),
     };
+    // SidebarRight remembers the first selected panel as an open tab. Seed it
+    // from the same window and draft before the desktop effects subscribe.
+    const owner = browserOwnerId(state);
+    const layout = owner ? readBrowserWorkbench(owner)?.layout : undefined;
+    if (layout) Object.assign(state, browserWorkbenchLayout(layout));
     return { ...state, contextCardCollapsed: state.rightPanelOpen || !state.contextCardPinned };
   }),
 );
