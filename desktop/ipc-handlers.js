@@ -2361,8 +2361,12 @@ function registerIpcHandlers() {
     // checks for every subsequent source change.
     const rememberWorkspace = file => {
       if (!isCurrent()) return;
-      if (file && workspaceRoot && requestOwner && ordinary()) {
-        record.codeWorkspace = { root: workspaceRoot, file, conversationId: requestOwner.conversation_id };
+      // Only a folder admitted through its own new-window request gets a
+      // folder slot. Keep it on subsequent shows for that same conversation.
+      const folder = initialWorkspaceFile === null || (record.codeWorkspace?.file === null
+        && record.codeWorkspace.root === workspaceRoot && record.codeWorkspace.conversationId === requestOwner?.conversation_id);
+      if ((file || folder) && workspaceRoot && requestOwner && ordinary()) {
+        record.codeWorkspace = { root: workspaceRoot, file: file ?? null, conversationId: requestOwner.conversation_id };
       } else if (file && draftOwner && ordinary()) {
         record.codeWorkspace = { root: "", file, draftId: draftOwner.draft_id };
       } else delete record.codeWorkspace;

@@ -273,7 +273,11 @@ function readWindowState(windowOwnerId = "primary", restoreWorkspace = false) {
     // arguments. A folder requires independent admission. An empty draft
     // can only resume its own entry in the original workbench's history.
     const target = raw?.codeWorkspace;
-    if (restoreWorkspace && typeof target?.file === "string" && path.isAbsolute(target.file)
+    if (restoreWorkspace && target?.file === null && /^secondary-[1-9]\d*$/.test(windowOwnerId)
+      && typeof target.root === "string" && path.isAbsolute(target.root) && !/^[/\\]{2}|[\0-\x1f\x7f]/.test(target.root)
+      && target.draftId === undefined && typeof target.conversationId === "string" && target.conversationId) {
+      state.codeWorkspace = { root: target.root, file: null, conversationId: target.conversationId };
+    } else if (restoreWorkspace && typeof target?.file === "string" && path.isAbsolute(target.file)
       && !/^[/\\]{2}|[\0-\x1f\x7f]/.test(target.file) && target.file.toLowerCase().endsWith(".code-workspace")) {
       if (typeof target.root === "string" && path.isAbsolute(target.root) && target.draftId === undefined
         && typeof target.conversationId === "string" && target.conversationId) {
@@ -469,13 +473,13 @@ function revealMainWindow(win) {
   return true;
 }
 
-function nextWindowOwnerId(codeRoot, workspaceFile) {
+function nextWindowOwnerId(reopen) {
   const owners = new Set(Array.from(mainWindows.values(), (record) => record.windowOwnerId));
-  if (!workspaceFile && !owners.has("primary")) return "primary";
+  if (!reopen && !owners.has("primary")) return "primary";
 
   // WindowsStateHandler matches a saved workspace by identity. Our local
   // workbench's authority and browser storage also depend on its window
-  // owner. Keep that owner available for the same descriptor on reopen.
+  // owner. A single folder and a descriptor in that folder are distinct.
   // Only select a free slot here. Admission and the new session stay separate.
   let entries = [];
   try { entries = fs.readdirSync(path.dirname(getWindowStateFilePath()), { withFileTypes: true }); }
@@ -485,7 +489,7 @@ function nextWindowOwnerId(codeRoot, workspaceFile) {
     if (!owner || owners.has(owner)) continue;
     const saved = readWindowState(owner, true).codeWorkspace;
     if (!saved?.root) continue;
-    if (workspaceFile && saved.root === codeRoot && saved.file === workspaceFile) return owner;
+    if (reopen && saved.root === reopen.root && saved.file === reopen.file) return owner;
     owners.add(owner);
   }
   if (!owners.has("primary")) return "primary";
@@ -499,9 +503,12 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
   initialWorkspaceRoot = "", initialSettingsTarget, initialCodeWorkspace, initialCodeWorkspaceFile, initialCodeOpener, deferShow = false, startupBackend = null } = {}) {
   const { app } = require("electron");
   const target = getFrontendTarget();
-  const reopenFile = !remoteHostId && !popout && !detached && !initialSettingsTarget && !restoreLastConversation && !conversationId
-    && initialCodeOpener?.file === initialCodeWorkspaceFile ? initialCodeWorkspaceFile : undefined;
-  const windowOwnerId = requestedOwnerId ?? nextWindowOwnerId(initialCodeWorkspace, reopenFile);
+  // Only the live ordinary Code opener can request a matching free slot.
+  // A null file identifies a folder. Missing fields in old state do not.
+  const reopen = !remoteHostId && !popout && !detached && !initialSettingsTarget && !restoreLastConversation && !conversationId
+    && initialCodeWorkspace && initialCodeOpener && initialCodeOpener.file === initialCodeWorkspaceFile
+    ? { root: initialCodeWorkspace, file: initialCodeWorkspaceFile ?? null } : undefined;
+  const windowOwnerId = requestedOwnerId ?? nextWindowOwnerId(reopen);
   const windowInstanceId = crypto.randomUUID();
   const windowBindingToken = crypto.randomBytes(32).toString("hex");
   const savedWindowState = readWindowState(windowOwnerId, restoreLastConversation && !remoteHostId && !popout && !detached
@@ -568,8 +575,8 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
       initialSavedWorkspace: savedWindowState.codeWorkspace } : {}),
     // Keep a saved-workspace target on this window instance only. The renderer
     // requests its own folder admission through the existing initial route.
-    ...(initialCodeWorkspaceFile && initialNavigation?.codeWorkspace && !remoteHostId
-      ? { initialSavedWorkspace: { root: initialNavigation.codeWorkspace, file: initialCodeWorkspaceFile } } : {}),
+    ...((initialCodeWorkspaceFile || reopen) && initialNavigation?.codeWorkspace && !remoteHostId
+      ? { initialSavedWorkspace: { root: initialNavigation.codeWorkspace, file: initialCodeWorkspaceFile ?? null } } : {}),
     ...(initialCodeOpener && typeof initialNavigation?.codeWorkspace === "string" && !remoteHostId
       ? { initialCodeOpener: { ...initialCodeOpener, root: initialNavigation.codeWorkspace } } : {}),
     pendingProviderSettings: settingsTab === "provider",

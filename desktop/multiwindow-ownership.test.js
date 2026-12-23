@@ -359,6 +359,82 @@ test("a Code folder opener is consumed only after the new window admits the orig
   }
 });
 
+test("a reopened Code folder reuses only its free ordinary window, separately from a saved workspace at the same root", async t => {
+  const { manager, profile } = windowFixture(t);
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(profile, "folder-")));
+  const other = fs.realpathSync(fs.mkdtempSync(path.join(profile, "other-")));
+  const file = path.join(root, "project.code-workspace"); fs.writeFileSync(file, '{"folders":[]}');
+  const security = load("security.js"); security.init({ initialRoots: [root, other] });
+  const primary = await manager.createMainWindow(), handlers = new Map();
+  const ipc = load("ipc-handlers.js", { "./security": security, electron: { ipcMain: {
+    on: (key, listener) => handlers.set(key, listener), handle: (key, listener) => handlers.set(key, listener),
+  } } });
+  const state = { workspaceRoot: root, activeConversationId: "source", newProjectEnabled: true,
+    sessionId: "source", activeConversationEphemeral: false };
+  const menu = new Map([[primary, state]]);
+  ipc.init({ getWindowForSender: manager.getWindowForSender, getWindowRecord: manager.getWindowRecord,
+    getRuntimeConfig: () => ({}), getWindowMenuState: win => menu.get(win),
+    createNewWindow: manager.createNewWindow, focusMainWindow: manager.focusMainWindow,
+    getWindowByInstanceId: manager.getWindowByInstanceId, vscodeWorkbenchHost: {
+      getState: () => ({ presentationId: "live" }), show: (_win, request) => request.folderNavigation,
+    } });
+  ipc.registerIpcHandlers();
+  const record = manager.getWindowRecord;
+  const event = win => ({ sender: win.webContents, senderFrame: win.webContents.mainFrame });
+  const show = win => handlers.get("minicode:vscodeWorkbench:show")(event(win), { workspaceRoot: menu.get(win).workspaceRoot });
+  const source = await show(primary);
+  source.rememberWorkspace(undefined);
+  const open = async (folder, descriptor) => {
+    assert.equal(await source.openWindow(folder, descriptor), true);
+    const child = manager.getFocusedMainWindow();
+    assert.deepEqual({ ...record(child).initialNavigation }, { conversationId: null, codeWorkspace: folder });
+    handlers.get("minicode:window:initialNavigation:consume")(event(child));
+    return child;
+  };
+  const admit = async (win, descriptor) => {
+    menu.set(win, { ...state, activeConversationId: "new", sessionId: "fresh" });
+    const scope = await show(win);
+    assert.equal(scope.initialWorkspaceFile, descriptor);
+    assert.equal(scope.takeHistoryOpener(descriptor), primary);
+    scope.rememberWorkspace(descriptor);
+    win.close();
+  };
+  const first = await open(root), workspace = await open(root, file);
+  const { windowOwnerId: folderOwner, windowInstanceId: originalInstance } = record(first);
+  const workspaceOwner = record(workspace).windowOwnerId;
+  await admit(first);
+  await admit(workspace, file);
+  assert.equal(manager.readWindowState(folderOwner).codeWorkspace, undefined);
+  assert.equal(record(primary).codeWorkspace, undefined);
+  const unrelated = await manager.createNewWindow({ initialCodeWorkspace: "" });
+  assert.ok(![folderOwner, workspaceOwner].includes(record(unrelated).windowOwnerId));
+  const unverified = await manager.createNewWindow({ initialCodeWorkspace: root });
+  assert.notEqual(record(unverified).windowOwnerId, folderOwner);
+  const different = await open(other);
+  assert.notEqual(record(different).windowOwnerId, folderOwner);
+  const pending = await open(root);
+  assert.equal(record(pending).windowOwnerId, folderOwner);
+  menu.set(pending, { ...state, workspaceRoot: "", sessionId: "pending", activeConversationId: null, activeConversationDraftId: "draft" });
+  (await show(pending)).rememberWorkspace(undefined);
+  manager.persistWindowState(pending);
+  pending.close();
+  const reopened = await open(root), active = await open(root), reopenedWorkspace = await open(root, file);
+  assert.equal(record(reopened).windowOwnerId, folderOwner);
+  assert.notEqual(record(reopened).windowInstanceId, originalInstance);
+  assert.equal(record(reopened).codeWorkspace, undefined);
+  assert.notEqual(record(active).windowOwnerId, folderOwner);
+  assert.equal(record(reopenedWorkspace).windowOwnerId, workspaceOwner);
+  await admit(reopened);
+  await admit(reopenedWorkspace, file);
+  for (const ephemeral of [true, undefined]) {
+    const privateWindow = await open(other), privateOwner = record(privateWindow).windowOwnerId;
+    menu.set(privateWindow, { ...state, workspaceRoot: other, activeConversationEphemeral: ephemeral });
+    (await show(privateWindow)).rememberWorkspace(undefined);
+    privateWindow.close();
+    assert.equal(manager.readWindowState(privateOwner, true).codeWorkspace, undefined);
+  }
+});
+
 test("cold Code startup restores only the last window's admitted workspace and conversation", async t => {
   const { manager, profile } = windowFixture(t);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(profile, "owner-")));
