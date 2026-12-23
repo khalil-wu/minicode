@@ -195,6 +195,53 @@ const RAW_MIGRATIONS = [
       END;
     `,
   },
+  {
+    id: "20261206_004_fts5_rowid_triggers",
+    version: 4,
+    predecessorId: "20261205_003_fts5_chat_search",
+    sql: `
+      DROP TRIGGER IF EXISTS trg_catalog_fts_ai;
+      DROP TRIGGER IF EXISTS trg_catalog_fts_ad;
+      DROP TRIGGER IF EXISTS trg_catalog_fts_au;
+      DROP TRIGGER IF EXISTS trg_summary_fts_ai;
+      DROP TRIGGER IF EXISTS trg_summary_fts_ad;
+      DROP TRIGGER IF EXISTS trg_summary_fts_au;
+
+      DELETE FROM local_thread_catalog_fts;
+      INSERT INTO local_thread_catalog_fts(rowid, host_id, thread_id, title, preview, branch, workspace_root)
+      SELECT rowid, host_id, thread_id, title, preview, branch, workspace_root FROM local_thread_catalog;
+
+      DELETE FROM thread_turn_summaries_fts;
+      INSERT INTO thread_turn_summaries_fts(rowid, host_id, thread_id, turn_id, summary_text)
+      SELECT rowid, host_id, thread_id, turn_id, summary_text FROM thread_turn_summaries;
+
+      CREATE TRIGGER trg_catalog_fts_ai AFTER INSERT ON local_thread_catalog BEGIN
+        INSERT INTO local_thread_catalog_fts(rowid, host_id, thread_id, title, preview, branch, workspace_root)
+        VALUES (new.rowid, new.host_id, new.thread_id, new.title, new.preview, new.branch, new.workspace_root);
+      END;
+      CREATE TRIGGER trg_catalog_fts_ad AFTER DELETE ON local_thread_catalog BEGIN
+        DELETE FROM local_thread_catalog_fts WHERE rowid = old.rowid;
+      END;
+      CREATE TRIGGER trg_catalog_fts_au AFTER UPDATE ON local_thread_catalog BEGIN
+        DELETE FROM local_thread_catalog_fts WHERE rowid = old.rowid;
+        INSERT INTO local_thread_catalog_fts(rowid, host_id, thread_id, title, preview, branch, workspace_root)
+        VALUES (new.rowid, new.host_id, new.thread_id, new.title, new.preview, new.branch, new.workspace_root);
+      END;
+
+      CREATE TRIGGER trg_summary_fts_ai AFTER INSERT ON thread_turn_summaries BEGIN
+        INSERT INTO thread_turn_summaries_fts(rowid, host_id, thread_id, turn_id, summary_text)
+        VALUES (new.rowid, new.host_id, new.thread_id, new.turn_id, new.summary_text);
+      END;
+      CREATE TRIGGER trg_summary_fts_ad AFTER DELETE ON thread_turn_summaries BEGIN
+        DELETE FROM thread_turn_summaries_fts WHERE rowid = old.rowid;
+      END;
+      CREATE TRIGGER trg_summary_fts_au AFTER UPDATE ON thread_turn_summaries BEGIN
+        DELETE FROM thread_turn_summaries_fts WHERE rowid = old.rowid;
+        INSERT INTO thread_turn_summaries_fts(rowid, host_id, thread_id, turn_id, summary_text)
+        VALUES (new.rowid, new.host_id, new.thread_id, new.turn_id, new.summary_text);
+      END;
+    `,
+  },
 ];
 
 const SCHEMA_MIGRATIONS = RAW_MIGRATIONS.map((migration) => ({
