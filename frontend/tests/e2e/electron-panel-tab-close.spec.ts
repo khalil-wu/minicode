@@ -77,10 +77,13 @@ test("pressing the upper half of a sidebar close button keeps the icon and hit t
     await expect(tabs).toHaveCount(2);
     await expect(page.getByRole("textbox", { name: "搜索或输入网址" })).toBeFocused();
     const [first, second] = await keys();
-    const from = (await tabs.last().boundingBox())!;
+    // Address focus precedes the width animation. Resolve a stable hit on
+    // the new tab so the pointer cannot land on its expanding neighbour.
+    const dragSource = tabs.last().getByRole("tab");
+    await dragSource.hover({ position: { x: 18, y: 13 } });
     const to = (await tabs.first().boundingBox())!;
-    await page.mouse.move(from.x + 18, from.y + 13);
     await page.mouse.down();
+    expect(await dragSource.evaluate(button => button.matches(":active"))).toBe(true);
     await page.mouse.move(to.x + 8, to.y + 13, { steps: 12 });
     await page.mouse.up();
     await expect.poll(keys).toEqual([second, first]);
