@@ -187,3 +187,11 @@ binding. 944155.e46d171c5f.js BHFl registers the same IDs by position.
 MiniCode looks up the resolved command for hints and key handling. The
 old modifier-only label helper had no remaining production callers.
 Search and editable-field protections remain with the existing owners.
+
+Tab selection, Codex Desktop 26.1209.32027
+619901.eS sends the AGyq.CX command index to 448563.33b4b6548c.js
+WwnD.Sb. It selects the trailing position for index 8 and mirrors the
+logical order in RTL. 819786 uses the same positions for held-key labels.
+MiniCode applies this to its current tab strip. Window menu and command
+menu selections no longer activate a second, unrelated overview entry.
+The renderer relay still indexes its explicit workspace descriptor list.

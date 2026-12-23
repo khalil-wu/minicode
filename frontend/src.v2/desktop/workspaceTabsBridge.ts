@@ -280,21 +280,21 @@ export function focusWorkspaceTabByIndex(indexOneBased: number): boolean {
   if (!Number.isInteger(indexOneBased) || indexOneBased < 1 || indexOneBased > 9) {
     return false;
   }
-  const state = useAppStore.getState();
-  const tabs = buildWorkspaceTabDescriptors(state);
-  const target = tabs[indexOneBased - 1];
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent("select-numbered-tab", {
-      detail: {
-        index: indexOneBased - 1,
-        conversationId: state.conversationId,
-      },
-    }));
-  }
+  const target = listFocusableWorkspaceTabs()[indexOneBased - 1];
   if (!target) return false;
   target.activate();
   closeWorkspaceTabsOverview();
   return true;
+}
+
+// The renderer relay addresses listFocusableWorkspaceTabs by exact index.
+// Menu commands belong to the visible tab strip, whose ninth slot means last.
+export function selectNumberedTab(indexOneBased: number): void {
+  if (!Number.isInteger(indexOneBased) || indexOneBased < 1 || indexOneBased > 9) return;
+  window.dispatchEvent(new CustomEvent("select-numbered-tab", {
+    detail: { index: indexOneBased - 1, conversationId: useAppStore.getState().conversationId },
+  }));
+  closeWorkspaceTabsOverview();
 }
 
 const FOCUS_TAB_DEDUP_WINDOW_MS = 50;
@@ -313,7 +313,7 @@ export function attachWorkspaceTabsBridge(): () => void {
     }
     lastFocusIndex = idx;
     lastFocusTime = now;
-    focusWorkspaceTabByIndex(idx);
+    selectNumberedTab(idx);
   };
 
   const onOpenReviewTab = () => {

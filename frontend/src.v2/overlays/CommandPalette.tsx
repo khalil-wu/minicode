@@ -17,7 +17,7 @@ import { openArtifactEditor } from "../lib/artifact-editor-navigation";
 import { copyConversationSessionId } from "../lib/thread-actions";
 import { CAPTURE_APPSHOT_EVENT } from "../desktop/AppshotsBridge";
 import {
-  focusWorkspaceTabByIndex,
+  selectNumberedTab,
   openWorkspaceReviewTab,
   toggleWorkspaceReviewTab,
   toggleWorkspaceTabsOverview,
@@ -816,7 +816,7 @@ const CommandPaletteActions = ({
         hint: slotHint(command),
         group: "工作区" as const,
         run: () => {
-          focusWorkspaceTabByIndex(idx);
+          selectNumberedTab(idx);
         },
       };
     }),

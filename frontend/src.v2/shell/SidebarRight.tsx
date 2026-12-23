@@ -98,6 +98,15 @@ interface SidebarRightProps {
   titlebar?: HTMLElement | null;
 }
 
+// Codex 448563.WwnD.Sb indexes from the leading edge. Slot nine is
+// always the trailing tab, even if fewer or more than nine are open.
+function tabAtShortcut<T>(tabs: readonly T[], index: number, strip?: HTMLElement | null): T | undefined {
+  if (!Number.isInteger(index) || index < 0 || index > 8) return;
+  const position = index === 8 ? tabs.length - 1 : index;
+  const rtl = getComputedStyle(strip ?? document.documentElement).direction === "rtl";
+  return tabs[rtl ? tabs.length - 1 - position : position];
+}
+
 // Codex 40556 ZU27 / fOao: dispose the closed tab's content, including pending reads.
 const disposePreviewTab = () => {
   const state = useAppStore.getState();
@@ -978,7 +987,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
         return;
       }
       const numbered = event.type === "select-numbered-tab" ? (event as CustomEvent<{ index: number; conversationId: string | null; surface?: "sidebar" }>).detail : null;
-      if (numbered && numbered.conversationId !== state.conversationId) return;
+      if (numbered && (numbered.conversationId !== state.conversationId || state.pendingConversationSwitchId || !workspaceVisible)) return;
       // Native commands target Window, so an earlier sidebar listener can run
       // before the dock's capture listener. Leave the focused dock its action.
       if (!numbered && !state.dockCollapsed && document.activeElement?.closest('.mc-bottom-drawer[data-open="true"]')) return;
@@ -986,7 +995,11 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
       const editorFocused = workspaceVisible && numbered?.surface !== "sidebar" && state.appMode === "code" && !inSidebar
         && state.panelSlots.find(slot => slot.focused)?.kind === "editor";
       if (editorFocused && state.activeTabPath) {
-        if (numbered) { const tab = state.editorTabs[numbered.index]; if (tab) state.setActiveTab(tab.path); return; }
+        if (numbered) {
+          const tab = tabAtShortcut(state.editorTabs, numbered.index);
+          if (tab) state.setActiveTab(tab.path);
+          return;
+        }
         if (event.type === "close-tab") window.dispatchEvent(new Event("editor:close-tab"));
         else {
           const index = state.editorTabs.findIndex(tab => tab.path === state.activeTabPath);
@@ -996,7 +1009,14 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
         return;
       }
       if (workspaceVisible && state.rightPanelOpen && orderedTabs.length > 0) {
-        if (numbered) { const tab = orderedTabs[numbered.index]; if (tab) activateSharedTab(tab.key); return; }
+        if (numbered) {
+          const tab = tabAtShortcut(orderedTabs, numbered.index, tabListRef.current);
+          if (tab) {
+            cancelTabFocus();
+            activateSharedTab(tab.key);
+          }
+          return;
+        }
         const index = orderedTabs.findIndex(tab => tab.panel.id === state.rightStackTab
           && (!tab.nativeId || nativeTabActive(tab)));
         if (event.type === "close-tab") {
