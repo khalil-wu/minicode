@@ -552,6 +552,16 @@ BrowserHostService with forceReuseWindow. The same local source handles
 storage flush, beforeunload, navigation and restored editors. Ordinary task
 presentation and cancelled selections do not issue this command.
 
+When Welcome copies an active saved workspace from the same local window,
+the still-current draft can select that exact original entry through
+GettingStartedPage.buildRecentlyOpenedList, BrowserHostService.openWindow
+and WorkspaceProvider. The host rechecks the live recent entry, canonical
+descriptor and retained source document before the existing folder request and
+workspace.set admission. show() then presents that document without reloading
+the workspace URL. The source retains its working-copy model and backups.
+Cancellation leaves both views intact. Independently opened workspaces and
+cold projectless restoration continue to use the original provider.
+
 After renderer occlusion ends, queued file intents await the same geometry
 consumer used by the existing observer/rAF and startup restoration. The resize
 IPC synchronously applies host.resize and returns host.getState; its actual

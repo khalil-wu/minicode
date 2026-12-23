@@ -590,6 +590,104 @@ test("Open Recent in a saved workspace focuses the existing backing folder befor
   assert.equal(win.sent.length, 0);
 });
 
+async function welcomeWithRetainedDescriptor(t) {
+  let ownerCurrent = true, allowed = true, recent = true, didNavigate = 0;
+  const f = await setup(t, { folderNavigationNext: nextRestoredNavigation,
+    executeJavaScript(view, script) {
+      if (script.includes("_minicode.checkWindowClose")) return allowed;
+      if (script.includes("_workbench.addToRecentlyOpened")) return true;
+      if (script.includes("_workbench.getRecentlyOpened")) {
+        const authority = new URL(view.url).host;
+        return { workspaces: recent ? [{ remoteAuthority: authority, workspace: { configPath: {
+          scheme: "vscode-remote", authority, path: saved,
+        } } }] : [] };
+      }
+      if (script.includes("_files.windowOpen")) didNavigate++;
+    },
+  });
+  const file = path.join(f.workspaceA, "saved + 雪 %23.code-workspace"), saved = recentFolderPath(file);
+  await fs.writeFile(file, '{"folders":[]}');
+  const scope = { ownerId: "stable-window", isCurrent: () => ownerCurrent, isOrdinary: () => true,
+    openWindow: () => assert.fail("a Welcome reuse cannot open another window") };
+  const task = { ...scope, requestOwner: { session_id: "session", conversation_id: "original" } };
+  const draft = { ...scope, draftOwner: { session_id: "session", draft_id: "welcome" } };
+  const original = await f.show(f.workspaceA, { folderNavigation: { ...task, initialWorkspaceFile: file } });
+  const originalURL = f.views[0].url;
+  const empty = await f.show("", { folderNavigation: draft });
+  const [source, welcome] = f.views;
+  await new Promise(setImmediate);
+  const request = () => welcome.navigate({ workspace: saved }, { focusOnly: true });
+  const pick = async () => {
+    await request();
+    const sent = f.owner.sent.at(-1);
+    assert.ok(sent, "the copied Welcome row should select the retained workspace");
+    assert.equal(sent.channel, "minicode:vscodeWorkbench:workspaceFolderRequest");
+    return sent.payload;
+  };
+  return { ...f, pick, request, empty, source, welcome, original, originalURL, file, saved, task, draft,
+    countOpens: () => didNavigate, setCurrent: value => { ownerCurrent = value; },
+    setAllowed: value => { allowed = value; }, setRecent: value => { recent = value; } };
+}
+
+test("a retained Workspace row in Welcome reuses the admitted original document after folder activation", async t => {
+  const f = await welcomeWithRetainedDescriptor(t);
+  const req = await f.pick();
+  assert.equal(req.workspaceRoot, f.workspaceA);
+  assert.equal(req.sourceWorkspaceRoot, "");
+  assert.equal(req.serverPid, f.empty.serverPid);
+  assert.deepEqual(req.draftOwner, f.draft.draftOwner);
+  assert.deepEqual(await f.host.claimWorkspaceFolderRequest(f.owner, req.requestId), req);
+  f.host.hide(f.owner);
+  const activated = await f.show(f.workspaceA, { folderNavigation: { ...f.task,
+    requestOwner: { ...f.task.requestOwner, conversation_id: "workspace-set-result" } } });
+  assert.equal(activated.serverPid, f.original.serverPid);
+  assert.equal(f.source.url, f.originalURL);
+  assert.equal(f.countOpens(), 0, "the dirty native editor must retain its original document");
+  assert.equal(f.source.visible, true);
+  assert.equal(f.welcome.visible, false);
+  assert.equal(await f.host.finishWorkspaceFolderRequest(f.owner, req.requestId), true);
+  assert.ok(f.welcome.scripts.at(-1).endsWith("?.finish(1, true)"));
+});
+
+test("cancelling a retained Welcome descriptor leaves both views unchanged and lets the same owner retry", async t => {
+  const f = await welcomeWithRetainedDescriptor(t);
+  const initialURL = f.welcome.url;
+  const request = await f.pick();
+  f.setAllowed(false);
+  assert.equal(await f.host.claimWorkspaceFolderRequest(f.owner, request.requestId), null);
+  assert.equal(await f.host.finishWorkspaceFolderRequest(f.owner, request.requestId), true);
+  assert.ok(f.welcome.scripts.at(-1).endsWith("?.finish(1, true)"));
+  assert.equal(f.welcome.url, initialURL);
+  assert.equal(f.source.url, f.originalURL);
+  assert.equal(f.welcome.visible, true);
+  assert.equal(f.source.visible, false);
+  f.setAllowed(true);
+  const retry = await f.pick();
+  assert.notEqual(retry.requestId, request.requestId);
+  assert.deepEqual(await f.host.claimWorkspaceFolderRequest(f.owner, retry.requestId), retry);
+  assert.equal(await f.host.finishWorkspaceFolderRequest(f.owner, retry.requestId), true);
+});
+
+test("a copied Welcome descriptor requires the current draft, its original recent entry and the original retained page", async t => {
+  const f = await welcomeWithRetainedDescriptor(t);
+  for (const [revoke, restore] of [[() => f.setCurrent(false), () => f.setCurrent(true)],
+    [() => f.setRecent(false), () => f.setRecent(true)],
+    [() => f.host.resize(f.owner, { ...bounds, width: 0, height: 0 }), () => f.host.resize(f.owner, bounds)]]) {
+    revoke(); await f.request(); restore();
+    assert.equal(f.owner.sent.length, 0);
+  }
+  const req = await f.pick();
+  commitOriginalPage(f.source, "?workspace=/different.code-workspace");
+  await new Promise(setImmediate);
+  assert.equal(await f.host.claimWorkspaceFolderRequest(f.owner, req.requestId), null);
+  assert.equal(await f.host.finishWorkspaceFolderRequest(f.owner, req.requestId), true);
+  const changed = f.owner.sent.length;
+  await f.request();
+  assert.equal(f.owner.sent.length, changed);
+  assert.equal(f.welcome.visible, true);
+  assert.equal(f.source.visible, false);
+});
+
 test("cold Code remembers the committed saved workspace and clears it on return to the folder", async t => {
   const f = await setup(t, { folderNavigationInstall });
   const updates = [];

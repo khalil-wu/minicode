@@ -117,7 +117,7 @@ async function installSourceWindows(source, base, bridge, workspaceRoot) {
         // replace the current document and its open, possibly dirty editors.
         const backingFolder = provider.workspace?.workspaceUri && workspace?.folderUri?.scheme === "vscode-remote"
           && resource.path === workspaceRoot;
-        if (workspaceRoot && (workspace?.workspaceUri || backingFolder) && !unsupported
+        if ((workspace?.workspaceUri || backingFolder) && !unsupported
           && await bridge.openWindow(provider.createTargetUrl(workspace, options), true)) return true;
         return original(workspace, options);
       }
@@ -257,6 +257,15 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       && typeof navigation.isCurrent === "function" ? { ...navigation } : undefined;
   }
 
+  function welcomeWorkspaceCurrent(owner, record, scope, welcome) {
+    const source = welcome?.source, draft = scope?.draftOwner;
+    return !!source && !!draft && welcome === record.sourcePage?.welcomeWorkspace && draft.session_id === welcome.sessionId
+      && draft.draft_id === welcome.draftId && scope.isOrdinary?.() && folderNavigationCurrent(owner, record, scope)
+      && owner.records.get(source.workspaceRoot) === source && source.sourcePage === welcome.page
+      && source.folderNavigationScope?.requestOwner?.session_id === draft.session_id
+      && source.status === "ready" && !source.serverExited && !source.pendingUnload && !source.contents.isDestroyed() && localSource(source);
+  }
+
   async function finishWorkspaceFolderRequest(win, requestId) {
     const owner = owners.get(win);
     if (!owner || typeof requestId !== "string") return false;
@@ -265,7 +274,10 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       if (pending?.request.requestId !== requestId) continue;
       record.folderNavigationPending = null;
       if (record.contents && !record.contents.isDestroyed()) {
-        await executeOriginalContents(record.contents, `window[${JSON.stringify(folderNavigationKey)}]?.finish(${JSON.stringify(pending.sequence)})`);
+        // The retained workspace selection consumes the original reuse even
+        // when cancelled. It must never fall back to a second profile.
+        const result = pending.welcomeWorkspace ? ", true" : "";
+        await executeOriginalContents(record.contents, `window[${JSON.stringify(folderNavigationKey)}]?.finish(${JSON.stringify(pending.sequence)}${result})`);
       }
       return true;
     }
@@ -277,6 +289,15 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     if (!owner || !pending || pending.claimed || pending.request.requestId !== requestId
       || !folderNavigationCurrent(owner, record, pending.scope)) return null;
     pending.claimed = true;
+    if (pending.welcomeWorkspace) {
+      const welcome = pending.welcomeWorkspace;
+      const current = () => record.folderNavigationPending === pending && welcomeWorkspaceCurrent(owner, record, pending.scope, welcome);
+      if (!current()) return null;
+      return savedWorkspaceFile(welcome.source.workspaceRoot, localSourcePath(welcome.page.saved)).catch(() => undefined).then(async file => {
+        if (!file || sourceFolderPath(file) !== welcome.page.saved || !current()) return null;
+        return await sourceCommand(owner, record, "_minicode.checkWindowClose") === true && current() ? pending.request : null;
+      });
+    }
     if (pending.request.kind === "empty") {
       // Navigation API cancellation precedes the source beforeunload. Reuse
       // its actual working-copy/backup veto before selecting the empty owner;
@@ -361,13 +382,13 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
         if (!value || !Number.isSafeInteger(value.sequence)) throw new Error("Invalid original Code folder navigation.");
         const newWindow = value.newWindow === true, focusOnly = value.focusOnly === true;
         const scope = record.folderNavigationScope;
-        let delivered = false, opened = false, restoringFolder = false;
+        let delivered = false, opened = false, originalRestore = false;
         try {
           const target = new URL(value.url), source = record.folderNavigationConfiguration;
           const parameters = [...target.searchParams.keys()];
           const folder = parameters.length === 1 && parameters[0] === "folder";
           const empty = parameters.length === 1 && parameters[0] === "ew" && target.searchParams.get("ew") === "true";
-          const saved = (newWindow || focusOnly) && record.workspaceRoot && parameters.length === 1 && parameters[0] === "workspace";
+          const saved = (focusOnly || newWindow && record.workspaceRoot) && parameters.length === 1 && parameters[0] === "workspace";
           const backingFolder = focusOnly && !newWindow && page.saved && folder && record.workspaceRoot
             && target.searchParams.get("folder") === sourceFolderPath(record.workspaceRoot);
           if (focusOnly && !saved && !backingFolder) continue;
@@ -378,14 +399,15 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
             log("Code folder navigation has unsupported original URL options.");
             continue;
           }
-          // A claimed folder selection already checked for a native owner.
-          // Its retained source is still hidden while show() awaits navigation.
-          if (backingFolder && owner.intent?.record === record && owner.intent.restoringFolder?.()) {
-            restoringFolder = true;
+          // These original restores already have an admitted owner. The
+          // source stays hidden while show() awaits its navigation.
+          if ((backingFolder || focusOnly && saved && !record.workspaceRoot)
+            && owner.intent?.record === record && owner.intent.restoringWorkspace?.()) {
+            originalRestore = true;
             continue;
           }
           if (!folderNavigationCurrent(owner, record, scope)) continue;
-          let workspaceRoot;
+          let workspaceRoot, welcomeWorkspace;
           const actual = new URL(contents.getURL());
           if (!record.child?.pid || record.serverExited || actual.hostname !== "127.0.0.1"
             || actual.username || actual.password || actual.origin !== source.origin || actual.pathname !== source.pathname || actual.host !== source.remoteAuthority) {
@@ -418,7 +440,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
               log("Code folder navigation does not identify a local directory.");
               continue;
             }
-            if (saved) {
+            if (saved && record.workspaceRoot) {
               const file = await savedWorkspaceFile(record.workspaceRoot, requested);
               if (file && record.sourcePage === page && folderNavigationCurrent(owner, record, scope)) {
                 opened = focusExistingWorkspace(scope, record.workspaceRoot, file)
@@ -426,27 +448,42 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
               }
               continue;
             }
-            workspaceRoot = await fs.realpath(requested);
-            if (!(await fs.stat(workspaceRoot)).isDirectory() || record.sourcePage !== page || !folderNavigationCurrent(owner, record, scope)) continue;
-            if (focusExistingWorkspace(scope, workspaceRoot)) { opened = true; continue; }
+            if (saved) {
+              const welcome = page.welcomeWorkspace;
+              const current = () => welcomeWorkspaceCurrent(owner, record, scope, welcome);
+              const resource = sourceFolderPath(requested);
+              if (!current() || welcome.page.saved !== resource) continue;
+              const recent = await sourceCommand(owner, record, "_workbench.getRecentlyOpened");
+              if (!current() || !Array.isArray(recent?.workspaces) || recentWorkspaces(record, recent).get(resource) !== "workspace") continue;
+              // This exact Welcome entry came from the retained document. Use
+              // its admitted root for the existing workspace.set consumer.
+              workspaceRoot = welcome.source.workspaceRoot;
+              if (await savedWorkspaceFile(workspaceRoot, requested).catch(() => undefined) !== requested || !current()) continue;
+              welcomeWorkspace = welcome;
+            } else {
+              workspaceRoot = await fs.realpath(requested);
+              if (!(await fs.stat(workspaceRoot)).isDirectory() || record.sourcePage !== page || !folderNavigationCurrent(owner, record, scope)) continue;
+              if (focusExistingWorkspace(scope, workspaceRoot)) { opened = true; continue; }
+            }
           }
           if (newWindow) {
             opened = await scope.openWindow?.(workspaceRoot) === true;
             continue;
           }
+          if (record.folderNavigationPending) { opened = !!welcomeWorkspace; continue; }
           const request = { requestId: crypto.randomUUID(), windowKey: owner.windowKey,
             sourceWorkspaceRoot: record.workspaceRoot, workspaceRoot, serverPid: record.child?.pid ?? null,
             ...(empty ? { kind: "empty" } : {}),
             ...(scope.requestOwner ? { requestOwner: { session_id: scope.requestOwner.session_id, conversation_id: scope.requestOwner.conversation_id } }
               : { draftOwner: { session_id: scope.draftOwner.session_id, draft_id: scope.draftOwner.draft_id } }) };
-          record.folderNavigationPending = { request, sequence: value.sequence, scope, claimed: false };
+          record.folderNavigationPending = { request, sequence: value.sequence, scope, claimed: false, welcomeWorkspace };
           owner.win.webContents.send("minicode:vscodeWorkbench:workspaceFolderRequest", request);
           delivered = true;
         } catch { log("Unable to admit the original Code folder navigation."); }
         finally {
           if (!delivered && record.sourcePage === page && !contents.isDestroyed()) {
             // A stale lookup must not redirect a successor's source document.
-            if (focusOnly && !restoringFolder && !folderNavigationCurrent(owner, record, scope)) opened = true;
+            if (focusOnly && !originalRestore && !folderNavigationCurrent(owner, record, scope)) opened = true;
             const result = newWindow || focusOnly ? `, ${opened}` : "";
             await executeOriginalContents(contents, `window[${JSON.stringify(folderNavigationKey)}]?.finish(${value.sequence}${result})`);
           }
@@ -886,6 +923,10 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       if (!opener && resource !== (type === "workspace" ? from.saved : folderPath)) continue;
       if (!current()) return;
       const added = await postRecentWorkspace(owner, record, type, resource, newWindow);
+      if (!opener && type === "workspace" && added === true && current() && scope.isOrdinary?.()) {
+        const { session_id: sessionId, draft_id: draftId } = scope.draftOwner;
+        to.welcomeWorkspace = { source: previous, page: from, sessionId, draftId };
+      }
       if (opener && added === true && current()) link(resource, type);
       newWindow = false;
     }
@@ -914,7 +955,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
   async function restoreSelectedFolder(owner, record, intent, pending) {
     const { sourcePage: page, folderNavigationScope: scope, contents } = record;
     const request = pending?.request;
-    if (!pending?.claimed || request.workspaceRoot !== record.workspaceRoot || !record.workspaceRoot
+    if (!pending?.claimed || pending.welcomeWorkspace || request.workspaceRoot !== record.workspaceRoot || !record.workspaceRoot
       || !page?.ready || !page.saved || !scope?.requestOwner
       || scope.requestOwner.session_id !== (request.draftOwner ?? request.requestOwner)?.session_id) return;
     // Re-presenting the same conversation keeps its workspace. Only a claimed
@@ -922,9 +963,9 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     const current = () => ownsChrome(owner, record, contents, intent) && scope.isCurrent()
       && record.sourcePage === page && !record.pendingUnload && !owner.unloadCommit;
     if (!current() || await sourceCommand(owner, record, "_minicode.checkWindowClose") !== true || !current()) return;
-    intent.restoringFolder = current;
+    intent.restoringWorkspace = current;
     try { await reopenRecent(owner, record, sourceFolderPath(record.workspaceRoot), false); }
-    finally { delete intent.restoringFolder; }
+    finally { delete intent.restoringWorkspace; }
   }
 
   async function restoreDraftWorkspace(owner, record, intent, file) {
@@ -946,7 +987,9 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     })) return;
     if (await fs.realpath(file).catch(() => undefined) !== file || !(await fs.stat(file).catch(() => null))?.isFile() || !current()) return;
     if (await sourceCommand(owner, record, "_minicode.checkWindowClose") !== true || !current()) return;
-    await reopenRecent(owner, record, resource, true);
+    intent.restoringWorkspace = current;
+    try { await reopenRecent(owner, record, resource, true); }
+    finally { delete intent.restoringWorkspace; }
   }
 
   async function reopenRecent(owner, record, resource, workspace) {
