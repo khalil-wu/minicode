@@ -1,5 +1,5 @@
 import { useI18n } from "../i18n";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { Tip } from "../components/Tooltip";
 import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
@@ -16,7 +16,7 @@ import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { desktop, isDesktop } from "../desktop/runtime";
 import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import type { SendShortcut } from "../stores/types";
-import type { ExternalBrowserLinkShortcut, PrimaryNumberShortcutTarget } from "../lib/shortcut-navigation";
+import { NUMBER_SHORTCUT_GROUPS, numberShortcutBinding, numberShortcutGroup, type ExternalBrowserLinkShortcut, type PrimaryNumberShortcutTarget } from "../lib/shortcut-navigation";
 
 type ShortcutGroupFilter = "all" | ShortcutSection;
 type NumberShortcutPreset = PrimaryNumberShortcutTarget | "recentChats";
@@ -71,6 +71,34 @@ function ShortcutSummary({ action, label, description, keys }: {
     <div className="mc-shortcuts-help-keys">
       {keys.length ? <div>{keys.map(key => <kbd key={key} className="mc-kbd">{key}</kbd>)}</div> : <span>{tr("未分配")}</span>}
     </div>
+  </div>;
+}
+
+// fwVb.eu keeps the group title and inline shortcuts outside the settings editor.
+function NumberShortcutRow({ title, description, label, unavailable, defaultExpanded, children }: {
+  title: string; description: string; label: string; unavailable: string[]; defaultExpanded: boolean; children: ReactNode;
+}) {
+  const { formatMessage, locale } = useI18n();
+  const id = useId();
+  const [expanded, setExpanded] = useState(defaultExpanded);
+  return <div className="mc-shortcuts-help-number">
+    <div className="mc-shortcuts-help-row">
+      <div className="mc-shortcuts-help-copy">
+        <div className="mc-shortcuts-help-label" id={id + "-label"}>{title}</div>
+        <div className="mc-shortcuts-help-description" id={id + "-description"}>{description}
+          {unavailable.length > 0 && <div>{formatMessage({ id: "settings.keyboardShortcuts.numberGroups.unavailable" },
+            { keys: new Intl.ListFormat(locale).format(unavailable) })}</div>}
+        </div>
+      </div>
+      <div className="mc-shortcuts-help-keys">
+        <button type="button" aria-labelledby={id + "-label"} aria-describedby={id + "-description"}
+          aria-controls={expanded ? id : undefined} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          <kbd className="mc-kbd">{label}</kbd>
+          <SettingsHotkeySourceIcon icon={expanded ? "down" : "right"} size={12} />
+        </button>
+      </div>
+    </div>
+    {expanded && <div id={id}>{children}</div>}
   </div>;
 }
 
@@ -264,13 +292,14 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost, readOnl
   const showDictationModePreference = !readOnly && !byKeystrokes && (!trimmedQuery || [copy.dictationMode, copy.dictationModeDescription].some(matchesText));
   const showNumberPreference = !readOnly && showPreference(copy.number, copy.numberDescription, copy.tabs, copy.chats, copy.recentChats);
   const showExternalPreference = showPreference(externalTitle, externalDescription, selectedExternal?.label ?? "");
-  const shortcuts = sectionShortcuts.filter(shortcut => {
+  const matchesShortcutRow = (shortcut: typeof sectionShortcuts[number]) => {
     if (!trimmedQuery) return true;
     if (byKeystrokes) return visibleBindings(shortcut.id).some(binding => matchesLabel(formatShortcutForDisplay(binding), trimmedQuery));
     // Match fields independently. Also retain direct lookup of a displayed accelerator in settings.
     return [shortcut.commandId, shortcut.label, shortcut.description].some(matchesText)
       || (!readOnly && visibleBindings(shortcut.id).some(binding => formatShortcutForDisplay(binding).toLowerCase() === trimmedQuery.toLowerCase()));
-  });
+  };
+  const shortcuts = sectionShortcuts.filter(matchesShortcutRow);
 
   const persistFailedMessage = tr("无法保存快捷键更改，请检查存储空间后重试。");
   const applyShortcutUpdate = (action: ShortcutActionId, updateSpec: ShortcutBindingUpdate): boolean => {
@@ -664,7 +693,34 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost, readOnl
     : <div className="settings-empty-inline">{formatMessage({ id: "settings.keyboardShortcuts.noMatches" })}</div>;
   const results = sections.map(({ id, label }) => {
     if (effectiveGroupFilter !== "all" && id !== effectiveGroupFilter) return null;
-    const rows = shortcuts.filter(shortcut => shortcut.section === id);
+    const rows = shortcuts.filter(shortcut => shortcut.section === id).map(renderShortcut);
+    if (id === "navigation" && readOnly && desktopEnv) {
+      const primary = preferences?.primaryNumberShortcutTarget ?? "tabs";
+      const commands = sectionShortcuts.filter(row => !!numberShortcutGroup(row.id));
+      const groupRows = NUMBER_SHORTCUT_GROUPS.flatMap(group => {
+        const members = commands.filter(row => numberShortcutGroup(row.id) === group);
+        if (!members.length) return [];
+        const matching = members.filter(matchesShortcutRow);
+        const title = formatMessage({ id: "settings.keyboardShortcuts.numberGroups." + group.id });
+        const description = formatMessage({ id: "settings.keyboardShortcuts.numberGroups." + group.id + ".description" });
+        if (!matching.length && (byKeystrokes || ![title, description].some(matchesText))) return [];
+        const expanded = !!trimmedQuery && !!matching.length;
+        const unavailable = group.commandIds.flatMap((command, i) => customized.includes(command) || bindings[command].length
+          ? [] : [formatShortcutForDisplay(numberShortcutBinding(group, i + 1, primary))]);
+        const label = group.commandIds.some(command => customized.includes(command))
+          ? formatMessage({ id: "settings.keyboardShortcuts.numberGroups.custom" })
+          : formatShortcutForDisplay(numberShortcutBinding(group, 1, primary)) + "–" + group.commandIds.length;
+        return [<NumberShortcutRow key={expanded ? group.id + "-search" : group.id} defaultExpanded={expanded}
+          title={title} description={description} label={label} unavailable={unavailable}>
+          {(matching.length ? matching : members).map(renderShortcut)}
+        </NumberShortcutRow>];
+      });
+      if (commands.length) {
+        const visible = shortcuts.filter(row => row.section === id);
+        const index = visible.filter(row => row.rank < commands[0].rank).length;
+        rows.splice(index, visible.filter(row => !!numberShortcutGroup(row.id)).length, ...groupRows);
+      }
+    }
     const first = id === "thread" && sendPreference;
     const last = id === "browser" ? externalPreference : id === "navigation" ? numberPreference : id === "voice" ? dictationPreference : null;
     const empty = !first && !rows.length && !last;
@@ -673,7 +729,7 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost, readOnl
       {readOnly ? <h3>{label}</h3> : <h2 className="settings-group-title">{label}</h2>}
       <div className={readOnly ? "mc-shortcuts-help-card" : "settings-card settings-shortcuts-card"}>
         {first}
-        {rows.map(renderShortcut)}
+        {rows}
         {last}
         {empty && noMatches}
       </div>

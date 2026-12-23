@@ -11,7 +11,7 @@ import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { NATIVE_MENU_SHORTCUT_ACTIONS, allowsShortcutSequences, isCodeShortcut, isModifierOnlyShortcutEvent, matchesShortcut, matchesShiftedShortcutVariant, shortcutChords, type ShortcutActionId } from "../lib/keyboard-shortcuts";
 import { buildInterruptCommand } from "../lib/interrupt-command";
 import { dictationController } from "../composer/dictation-controller";
-import { numberedShortcut } from "../lib/shortcut-navigation";
+import { NUMBER_SHORTCUT_GROUPS, numberShortcutGroup, numberedShortcut } from "../lib/shortcut-navigation";
 import { SHORTCUT_DEFINITIONS } from "../lib/keyboard-shortcuts";
 import { queueHistoryShortcutIsStandard, routeQueuedMessageHistory } from "../composer/queued-message-undo";
 import { canExecuteThreadAction, captureThreadActionOwner, executeThreadAction, THREAD_ACTION_IDS, type ThreadActionId } from "../lib/thread-actions";
@@ -228,13 +228,23 @@ export const useKeyboardShortcuts = () => {
         return;
       }
 
-      const numbered = numberedShortcut(e, s.primaryNumberShortcutTarget);
-      if (!completedAction && numbered && !SHORTCUT_DEFINITIONS.some(shortcut => match(shortcut.id))) {
-        e.preventDefault();
-        window.dispatchEvent(new CustomEvent(numbered.target === "tabs" ? "select-numbered-tab" : "select-numbered-chat", {
-          detail: { index: numbered.index, conversationId: s.conversationId },
-        }));
-        return;
+      // A saved position command can have arbitrary keys or a sequence. Only
+      // unedited slots follow the platform modifiers and the shared preference.
+      const customPosition = s.shortcutKeymap.find(({ command }) => numberShortcutGroup(command)?.target && match(command));
+      const customTarget = customPosition && numberShortcutGroup(customPosition.command)?.target;
+      const numbered = customPosition && customTarget
+        ? { target: customTarget, index: Number(customPosition.command.slice(-1)) - 1 }
+        : !completedAction && numberedShortcut(e, s.primaryNumberShortcutTarget);
+      if (numbered) {
+        const slot = NUMBER_SHORTCUT_GROUPS.find(group => group.target === numbered.target)!.commandIds[numbered.index];
+        if (customTarget || (!s.shortcutKeymap.some(entry => entry.command === slot)
+          && !SHORTCUT_DEFINITIONS.some(shortcut => !numberShortcutGroup(shortcut.id)?.target && match(shortcut.id)))) {
+          e.preventDefault();
+          window.dispatchEvent(new CustomEvent(numbered.target === "tabs" ? "select-numbered-tab" : "select-numbered-chat", {
+            detail: { index: numbered.index, conversationId: s.conversationId },
+          }));
+          return;
+        }
       }
 
       if (threadAction) {

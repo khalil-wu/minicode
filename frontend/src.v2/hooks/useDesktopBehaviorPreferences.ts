@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect } from "react";
+import { resolveShortcutKeymap } from "../lib/shortcut-keymap";
 import { useDesktopPreferences } from "./useDesktopPreferences";
 import { useAppStore } from "../stores";
 import { desktop, isDesktop } from "../desktop/runtime";
@@ -37,7 +38,11 @@ export function useDesktopBehaviorPreferences() {
         || state.primaryNumberShortcutTarget !== preferences.primaryNumberShortcutTarget) {
         useAppStore.setState({ defaultTerminalLocation: preferences.defaultTerminalLocation,
           composerPlainTextMode: preferences.composerPlainTextMode,
-          primaryNumberShortcutTarget: preferences.primaryNumberShortcutTarget });
+          ...(state.primaryNumberShortcutTarget !== preferences.primaryNumberShortcutTarget && preferences.primaryNumberShortcutTarget
+            ? { primaryNumberShortcutTarget: preferences.primaryNumberShortcutTarget,
+                shortcutBindings: resolveShortcutKeymap(state.shortcutKeymap, preferences.primaryNumberShortcutTarget) }
+            : {}),
+        });
       }
     }
     if (preferences) {

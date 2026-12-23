@@ -142,3 +142,18 @@ The settings controls use 396814.aIiU labels for the source titles above.
 See output/parity-1223/panels/granted-nav-* for recording, restart, clear,
 second restart, restore and IPC evidence. The app dispatches the editor
 events through extendedShortcutActions, independently of menu zoom.
+
+Numbered navigation and shortcut help, Codex Desktop 26.1209.32027
+897228.632c8444fa.js AGyq.u_ supplies the ordered command IDs and bmeX.R
+resolves primary and secondary modifiers. 251775.aad25624c3.js resolves
+saved keys and disables a default claimed by another command's first chord.
+323384.df36200833.js fwVb.em/eu groups the navigation rows, filters members,
+and renders the disclosure (Awc / INk) with an unavailable-keys message.
+Titles and shared descriptions come from 284258.097e849663.js and installed
+zh-CN messages. The archive and its declarations remain unchanged.
+MiniCode keeps the existing select-numbered-tab and select-numbered-chat
+consumers. Its desktop preference and local keymap remain separate stores.
+The installed dialog and styles ran with a controlled command subset and
+both primary targets under output/parity-1223/panels/numbers-01 and -02.
+The three single-chord searches match the original row text and geometry.
+Other navigation commands still differ in labels and defaults.

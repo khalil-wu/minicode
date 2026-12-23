@@ -1,8 +1,9 @@
 import {
-  DEFAULT_SHORTCUT_BINDINGS, SHORTCUT_DEFINITIONS, matchesShortcut, shortcutActionsShareBinding, shortcutChords,
+  DEFAULT_SHORTCUT_BINDINGS, SHORTCUT_DEFINITIONS, matchesShortcut, shortcutActionsShareBinding, shortcutChords, shortcutDefaultsForTarget,
   shortcutPrefixesConflict, shortcutsEqual,
   type ShortcutActionId, type ShortcutBindings,
 } from "./keyboard-shortcuts";
+import { numberShortcutGroup, type PrimaryNumberShortcutTarget } from "./shortcut-navigation";
 
 export type ShortcutKeymap = { command: ShortcutActionId; key: string | null; explicit?: boolean }[];
 export type ShortcutBindingUpdate =
@@ -16,7 +17,7 @@ const DEFAULT_ALIAS_ACTIONS = new Set<ShortcutActionId>([
   "editorNavigateBack", "editorNavigateForward", "composerSubmitInBackground",
 ]);
 const shadowableDefault = (action: ShortcutActionId) =>
-  DEFAULT_SHORTCUT_BINDINGS[action].length > 1 || DEFAULT_ALIAS_ACTIONS.has(action);
+  DEFAULT_SHORTCUT_BINDINGS[action].length > 1 || DEFAULT_ALIAS_ACTIONS.has(action) || !!numberShortcutGroup(action);
 const deduplicate = (bindings: string[]) => bindings.filter((binding, index) =>
   bindings.findIndex(other => shortcutsEqual(binding, other)) === index);
 const entriesFor = (keymap: ShortcutKeymap, action: ShortcutActionId) => keymap.filter(entry => entry.command === action);
@@ -53,11 +54,12 @@ export function composerSubmitShortcutOverride(event: KeyboardEvent, keymap: Sho
 }
 
 /** Custom entries retain their provenance; only implicit default aliases yield to custom chords. */
-export function resolveShortcutKeymap(keymap: ShortcutKeymap): ShortcutBindings {
+export function resolveShortcutKeymap(keymap: ShortcutKeymap, target: PrimaryNumberShortcutTarget = "tabs"): ShortcutBindings {
+  const preset = shortcutDefaultsForTarget(target);
   return Object.fromEntries(SHORTCUT_DEFINITIONS.map(definition => {
     const custom = entriesFor(keymap, definition.id);
     if (custom.length) return [definition.id, custom.some(entry => entry.key === null) ? [] : custom.map(entry => entry.key!)];
-    const defaults = DEFAULT_SHORTCUT_BINDINGS[definition.id];
+    const defaults = preset[definition.id];
     return [definition.id, !shadowableDefault(definition.id) ? [...defaults] : defaults.filter(binding =>
       !keymap.some(entry => entry.command !== definition.id && entry.key !== null
         && !shortcutActionsShareBinding(entry.command, definition.id)
@@ -91,8 +93,10 @@ export function shortcutKeymapFromSavedBindings(saved: Record<string, unknown>):
 }
 
 /** Set/replace/append/remove/reset update the target and displaced owners in one saved keymap. */
-export function updateShortcutKeymap(keymap: ShortcutKeymap, action: ShortcutActionId, update: ShortcutBindingUpdate): ShortcutKeymap {
-  const bindings = resolveShortcutKeymap(keymap);
+export function updateShortcutKeymap(keymap: ShortcutKeymap, action: ShortcutActionId, update: ShortcutBindingUpdate,
+  target: PrimaryNumberShortcutTarget = "tabs"): ShortcutKeymap {
+  const bindings = resolveShortcutKeymap(keymap, target);
+  const preset = shortcutDefaultsForTarget(target);
   const current = bindings[action];
   let next = keymap;
   let released = current;
@@ -130,19 +134,19 @@ export function updateShortcutKeymap(keymap: ShortcutKeymap, action: ShortcutAct
       if (shortcutActionsShareBinding(action, definition.id)
         || !bindings[definition.id].some(binding => shortcutPrefixesConflict(binding, assigned!))) continue;
       const custom = entriesFor(keymap, definition.id);
-      if (!custom.length && (DEFAULT_ALIAS_ACTIONS.has(definition.id) || DEFAULT_SHORTCUT_BINDINGS[definition.id].length > 1)) continue;
+      if (!custom.length && shadowableDefault(definition.id)) continue;
       const remaining = bindings[definition.id].filter(binding => !shortcutPrefixesConflict(binding, assigned!));
-      next = remaining.length > 0 || DEFAULT_SHORTCUT_BINDINGS[definition.id].some(binding => shortcutPrefixesConflict(binding, assigned!))
+      next = remaining.length > 0 || preset[definition.id].some(binding => shortcutPrefixesConflict(binding, assigned!))
         ? replaceEntries(next, definition.id, remaining) : next.filter(entry => entry.command !== definition.id);
     }
   }
   for (const binding of released) {
     if (assigned !== null && shortcutPrefixesConflict(binding, assigned)
-      || DEFAULT_SHORTCUT_BINDINGS[action].some(defaultBinding => shortcutPrefixesConflict(binding, defaultBinding))) continue;
+      || preset[action].some(defaultBinding => shortcutPrefixesConflict(binding, defaultBinding))) continue;
     for (const definition of SHORTCUT_DEFINITIONS) {
       const custom = entriesFor(next, definition.id);
       if (definition.id !== action && custom.length === 1 && custom[0].key === null && custom[0].explicit !== true
-        && DEFAULT_SHORTCUT_BINDINGS[definition.id].some(defaultBinding => shortcutPrefixesConflict(binding, defaultBinding))) {
+        && preset[definition.id].some(defaultBinding => shortcutPrefixesConflict(binding, defaultBinding))) {
         next = next.filter(entry => entry.command !== definition.id);
       }
     }

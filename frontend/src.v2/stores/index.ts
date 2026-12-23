@@ -447,7 +447,7 @@ if (typeof window !== "undefined") {
     if (event.storageArea !== localStorage) return;
     if (event.key === null || event.key === LS.shortcutBindings) {
       const shortcutKeymap = initialShortcutKeymap();
-      useAppStore.setState({ shortcutKeymap, shortcutBindings: resolveShortcutKeymap(shortcutKeymap) });
+      useAppStore.setState({ shortcutKeymap, shortcutBindings: resolveShortcutKeymap(shortcutKeymap, useAppStore.getState().primaryNumberShortcutTarget) });
     }
     if (event.key === null || event.key === "minicode.workbench.preferences") {
       const rawStored = safeJsonParse<unknown>(readLS("minicode.workbench.preferences") ?? "{}", {});

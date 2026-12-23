@@ -1,5 +1,14 @@
 import type { Translate, TranslationKey } from "../i18n";
-import { numberedShortcut, type PrimaryNumberShortcutTarget } from "./shortcut-navigation";
+import sourceDefaults from "../i18n/source-message-defaults.json";
+import sourceChinese from "../i18n/source-message-seed.zh-CN.json";
+import { NUMBER_SHORTCUT_GROUPS, numberShortcutBinding, numberShortcutGroup, numberedShortcut, type PrimaryNumberShortcutTarget } from "./shortcut-navigation";
+
+const numberCommands = NUMBER_SHORTCUT_GROUPS.flatMap(group => group.commandIds.map((id, index) => {
+  const title = `codex.command.${id}` as const;
+  const description = `codex.commandDescription.${group.description}` as const;
+  return { id, group: "navigation", label: sourceChinese[title], description: sourceChinese[description],
+    action: sourceDefaults[title], defaultBinding: numberShortcutBinding(group, index + 1, "tabs") } as const;
+}));
 
 export const SHORTCUT_DEFINITIONS = [
   { id: "undoAppAction", group: "app", label: "撤销上一操作", description: "撤销最近的应用操作", action: "Undo last action", defaultBinding: "Mod+Z" },
@@ -18,12 +27,7 @@ export const SHORTCUT_DEFINITIONS = [
   { id: "searchChatsPrevious", group: "navigation", label: "切换聊天（上一条）…", description: "打开聊天切换器并逆向循环。", action: "Switch chat (previous)…", defaultBinding: "" },
   { id: "previousRecentThread", group: "navigation", label: "上一个最近访问聊天", description: "按最近访问（MRU）顺序切换到上一个聊天。", action: "Previous recent chat", defaultBinding: "" },
   { id: "nextRecentThread", group: "navigation", label: "下一个最近访问聊天", description: "按最近访问（MRU）顺序切换到下一个聊天。", action: "Next recent chat", defaultBinding: "" },
-  { id: "recentThread1", group: "navigation", label: "最近访问聊天 1", description: "直达第 1 个最近访问的聊天。", action: "Recent chat 1", defaultBinding: "Mod+Alt+Digit1" },
-  { id: "recentThread2", group: "navigation", label: "最近访问聊天 2", description: "直达第 2 个最近访问的聊天。", action: "Recent chat 2", defaultBinding: "Mod+Alt+Digit2" },
-  { id: "recentThread3", group: "navigation", label: "最近访问聊天 3", description: "直达第 3 个最近访问的聊天。", action: "Recent chat 3", defaultBinding: "Mod+Alt+Digit3" },
-  { id: "recentThread4", group: "navigation", label: "最近访问聊天 4", description: "直达第 4 个最近访问的聊天。", action: "Recent chat 4", defaultBinding: "Mod+Alt+Digit4" },
-  { id: "recentThread5", group: "navigation", label: "最近访问聊天 5", description: "直达第 5 个最近访问的聊天。", action: "Recent chat 5", defaultBinding: "Mod+Alt+Digit5" },
-  { id: "recentThread6", group: "navigation", label: "最近访问聊天 6", description: "直达第 6 个最近访问的聊天。", action: "Recent chat 6", defaultBinding: "Mod+Alt+Digit6" },
+  ...numberCommands,
   { id: "newProjectlessTask", group: "thread", label: "新建独立聊天", description: "在项目外开始新聊天", action: "New standalone chat", defaultBinding: "Mod+Alt+O" },
   { id: "copyLastCodeBlock", group: "thread", label: "复制最后一个代码块", description: "复制当前聊天中助手提供的最后一个代码块", action: "Copy last code block", defaultBinding: "Mod+Shift+Semicolon" },
   { id: "copyConversationPath", group: "thread", label: "复制对话路径", description: "复制当前对话的完整路径标识。", action: "Copy conversation path", defaultBinding: "Mod+Alt+Shift+C" },
@@ -171,12 +175,6 @@ const COMPOSER_SHORTCUT_EN_DESCRIPTIONS: Partial<Record<ShortcutActionId, string
   searchChatsPrevious: "Open chat switcher and cycle backwards.",
   previousRecentThread: "Switch to the previous recently visited chat (MRU).",
   nextRecentThread: "Switch to the next recently visited chat (MRU).",
-  recentThread1: "Jump to the 1st most recently visited chat.",
-  recentThread2: "Jump to the 2nd most recently visited chat.",
-  recentThread3: "Jump to the 3rd most recently visited chat.",
-  recentThread4: "Jump to the 4th most recently visited chat.",
-  recentThread5: "Jump to the 5th most recently visited chat.",
-  recentThread6: "Jump to the 6th most recently visited chat.",
   copyConversationPath: "Copy the full path identifier of the current conversation.",
   stepWorkspaceLayout: "Cycle between full view, split view, hidden tabs, and side tabs.",
   showWorkspaceTabView: "Enter or exit full workspace tab view.",
@@ -233,7 +231,7 @@ export const translateShortcutLabel = (
   tr: Translate,
   locale?: string,
 ): string => {
-  if (definition.id in COMPOSER_SHORTCUT_EN_DESCRIPTIONS) {
+  if (numberShortcutGroup(definition.id) || definition.id in COMPOSER_SHORTCUT_EN_DESCRIPTIONS) {
     return locale === "en-US" ? definition.action : definition.label;
   }
   return tr(definition.label as TranslationKey);
@@ -244,6 +242,8 @@ export const translateShortcutDescription = (
   tr: Translate,
   locale?: string,
 ): string => {
+  const numberGroup = numberShortcutGroup(definition.id);
+  if (numberGroup) return locale === "en-US" ? sourceDefaults[`codex.commandDescription.${numberGroup.description}`] : definition.description;
   const enDesc = COMPOSER_SHORTCUT_EN_DESCRIPTIONS[definition.id];
   if (enDesc) {
     return locale === "en-US" ? enDesc : definition.description;
@@ -276,6 +276,14 @@ export const getDefaultShortcutBindings = (): ShortcutBindings => Object.fromEnt
 
 export const DEFAULT_SHORTCUT_BINDINGS = getDefaultShortcutBindings();
 
+export function shortcutDefaultsForTarget(target: PrimaryNumberShortcutTarget): ShortcutBindings {
+  const defaults = { ...DEFAULT_SHORTCUT_BINDINGS };
+  for (const group of NUMBER_SHORTCUT_GROUPS) group.commandIds.forEach((command, index) => {
+    defaults[command] = [numberShortcutBinding(group, index + 1, target)];
+  });
+  return defaults;
+}
+
 export const isCodeShortcut = (action: ShortcutActionId): boolean => {
   const definition = SHORTCUT_DEFINITIONS.find(definition => definition.id === action)!;
   return "codeOnly" in definition && definition.codeOnly;
@@ -292,7 +300,7 @@ export const DESKTOP_ONLY_SHORTCUT_ACTIONS = new Set<ShortcutActionId>([
 ]);
 
 export const isDesktopOnlyShortcut = (action: ShortcutActionId): boolean =>
-  DESKTOP_ONLY_SHORTCUT_ACTIONS.has(action);
+  DESKTOP_ONLY_SHORTCUT_ACTIONS.has(action) || !!numberShortcutGroup(action)?.target;
 
 const ELECTRON_KEYS: Record<string, string> = {
   Backquote: "`", Backslash: "\\", BracketLeft: "[", BracketRight: "]", Comma: ",", Equal: "=", Minus: "-", Period: ".",

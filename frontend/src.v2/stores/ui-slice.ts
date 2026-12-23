@@ -590,12 +590,12 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
       : current[index] ? { type: "remove", accelerator: current[index] } : { type: "clear" });
   },
   updateShortcutBinding: (action, update) => {
-    const shortcutKeymap = updateShortcutKeymap(get().shortcutKeymap, action, update);
+    const shortcutKeymap = updateShortcutKeymap(get().shortcutKeymap, action, update, get().primaryNumberShortcutTarget);
     const persisted = tryWriteLS(LS.shortcutBindings, JSON.stringify(shortcutKeymap));
     if (!persisted.ok) {
       return { ok: false, error: persisted.error instanceof Error ? persisted.error.message : String(persisted.error) };
     }
-    set({ shortcutKeymap, shortcutBindings: resolveShortcutKeymap(shortcutKeymap) });
+    set({ shortcutKeymap, shortcutBindings: resolveShortcutKeymap(shortcutKeymap, get().primaryNumberShortcutTarget) });
     return { ok: true };
   },
   resetShortcutBindings: () => {
@@ -603,7 +603,7 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
     if (!persisted.ok) {
       return { ok: false, error: persisted.error instanceof Error ? persisted.error.message : String(persisted.error) };
     }
-    set({ shortcutKeymap: [], shortcutBindings: resolveShortcutKeymap([]) });
+    set({ shortcutKeymap: [], shortcutBindings: resolveShortcutKeymap([], get().primaryNumberShortcutTarget) });
     return { ok: true };
   },
   setAppMode: (m) => {
