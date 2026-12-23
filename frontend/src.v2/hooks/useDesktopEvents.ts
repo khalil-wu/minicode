@@ -413,7 +413,9 @@ export const useDesktopEvents = () => {
       // A conversation id can arrive before its metadata. Only a known
       // ordinary owner can opt into desktop workspace restoration.
       const ephemeral = isEphemeralConversation(state);
-      const knownOwner = ephemeral || state.conversations.some(item => item.id === state.conversationId);
+      const knownOwner = ephemeral || (state.conversationId
+        ? state.conversations.some(item => item.id === state.conversationId)
+        : state.activeConversationDraftId && state.conversationDrafts[state.activeConversationDraftId]);
       const menuState = {
         terminalEnabled: workspaceVisible && state.isConnected && Boolean(state.conversationId) && !state.pendingConversationSwitchId,
         bottomPanelToggleEnabled: workspaceVisible && showBottomPanelEnabled && state.showBottomPanel,

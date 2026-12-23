@@ -451,6 +451,74 @@ test("cold Code remembers the committed saved workspace and clears it on return 
   assert.equal(new URL(f.views[1].url).searchParams.get("workspace"), recentFolderPath(file));
 });
 
+test("cold Code reopens the projectless draft's own recent workspace through the original provider", async t => {
+  const updates = [], opened = [];
+  const f = await setup(t, { executeJavaScript(view, script) {
+    if (script.includes("_minicode.checkWindowClose")) return true;
+    const authority = new URL(view.url).host;
+    if (script.includes("_files.windowOpen")) {
+      assert.ok(script.includes(JSON.stringify(authority)) && script.includes(JSON.stringify(recentFolderPath(file))));
+      assert.match(script, /workspaceUri:/);
+      assert.match(script, /forceReuseWindow: true/);
+      opened.push(view);
+      setImmediate(() => commitOriginalPage(view, "?" + new URLSearchParams({ workspace: recentFolderPath(file) })));
+      return true;
+    }
+    if (script.includes("_workbench.getRecentlyOpened")) return { workspaces: [
+      { remoteAuthority: authority, workspace: { configPath: { scheme: "vscode-remote", authority, path: recentFolderPath(file) } } },
+    ] };
+  } });
+  const scope = { ownerId: "stable-window", draftOwner: { session_id: "session", draft_id: "draft" },
+    isCurrent: () => true, rememberWorkspace: file => updates.push(file) };
+  const file = path.join(f.workspaceA, "workspace 雪 + %23 #.code-workspace");
+  await fs.writeFile(file, '{ "folders": [] }');
+  await f.show("", { folderNavigation: scope });
+  commitOriginalPage(f.views[0], "?" + new URLSearchParams({ workspace: recentFolderPath(file) }));
+  await new Promise(setImmediate);
+  assert.equal(updates.at(-1), file);
+  await f.host.dispose(f.owner);
+  const next = f.newHost(), owner = f.newOwner();
+  const show = nav => next.show(owner, { workspaceRoot: "", windowKey: scope.ownerId, bounds, folderNavigation: nav });
+  const state = await show({ ...scope, initialWorkspaceFile: file });
+  assert.equal(state.workspaceRoot, "");
+  assert.equal(opened.length, 1);
+  const view = f.views[1];
+  assert.equal(opened[0], view);
+  assert.equal(new URL(view.url).searchParams.get("workspace"), recentFolderPath(file));
+  assert.equal(owner.sent.length, 0);
+  assert.equal(updates.at(-1), file);
+  await show(scope);
+  assert.equal(opened.length, 1);
+  commitOriginalPage(view, "?ew=true");
+  await new Promise(setImmediate);
+  assert.equal(updates.at(-1), undefined);
+});
+
+for (const failure of ["missing", "foreign authority", "stale draft", "removed", "veto"]) {
+  test("projectless restoration keeps the original empty window on " + failure, async t => {
+    let current = true;
+    const f = await setup(t, { executeJavaScript(view, script) {
+      if (script.includes("_minicode.checkWindowClose")) return failure !== "veto";
+      if (script.includes("_workbench.getRecentlyOpened")) {
+        const authority = new URL(view.url).host;
+        const configPath = { scheme: "vscode-remote", authority, path: recentFolderPath(file) };
+        if (failure === "foreign authority") configPath.authority = "foreign";
+        if (failure === "stale draft") current = false;
+        return { workspaces: failure === "removed" ? [] : [{ remoteAuthority: authority, workspace: { configPath } }] };
+      }
+    } });
+    const file = path.join(f.workspaceA, "draft.code-workspace");
+    if (failure !== "missing") await fs.writeFile(file, '{"folders":[]}');
+    const folderNavigation = { ownerId: "stable-window", draftOwner: { session_id: "session", draft_id: "draft" },
+      initialWorkspaceFile: file, isCurrent: () => current };
+    const state = await f.show("", { folderNavigation });
+    assert.equal(state.visible, true);
+    assert.equal(new URL(f.views[0].url).searchParams.get("ew"), "true");
+    assert.equal(f.views[0].scripts.some(s => s.includes("_files.windowOpen")), false);
+    assert.equal(f.owner.sent.length, 0);
+  });
+}
+
 test("New Window loads the admitted saved workspace once via the original provider's startup URL", async t => {
   const f = await setup(t, { folderNavigationInstall });
   const file = path.join(f.workspaceA, "new + 雪 %23 #.code-workspace");

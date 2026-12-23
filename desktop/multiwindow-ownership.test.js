@@ -353,6 +353,51 @@ test("cold Code startup restores only the last window's admitted workspace and c
   }
 });
 
+test("cold Code restores a projectless workspace only for the original ordinary composer draft", async t => {
+  const { manager, profile } = windowFixture(t);
+  const file = path.join(profile, "工作区 + %.code-workspace");
+  fs.writeFileSync(file, '{"folders":[]}');
+  const handlers = new Map();
+  const ipc = load("ipc-handlers.js", { electron: { ipcMain: {
+    on: (channel, handler) => handlers.set(channel, handler), handle: (channel, handler) => handlers.set(channel, handler),
+  } } });
+  const menu = { sessionId: "first", activeConversationId: null, activeConversationDraftId: "draft", activeConversationEphemeral: false,
+    workspaceRoot: "", newProjectEnabled: true };
+  ipc.init({ getWindowForSender: manager.getWindowForSender, getWindowRecord: manager.getWindowRecord,
+    getWindowMenuState: () => menu, setApplicationMenuState: (_win, state) => Object.assign(menu, state),
+    vscodeWorkbenchHost: { show: (_win, request) => request.folderNavigation } });
+  ipc.registerIpcHandlers();
+  const event = win => ({ sender: win.webContents, senderFrame: win.webContents.mainFrame });
+  const show = win => handlers.get("minicode:vscodeWorkbench:show")(event(win), { workspaceRoot: "", initialWorkspaceFile: file });
+  const first = await manager.createMainWindow();
+  const navigation = await show(first);
+  assert.equal(navigation.initialWorkspaceFile, undefined);
+  navigation.rememberWorkspace(file);
+  first.close();
+  const statePath = path.join(profile, "window-state.json");
+  const saved = fs.readFileSync(statePath, "utf8");
+  assert.deepEqual(JSON.parse(saved).codeWorkspace, { root: "", file, draftId: "draft" });
+  assert.equal(manager.readWindowState().codeWorkspace, undefined);
+  menu.sessionId = "renewed";
+  for (const [draft, privacy, expected] of [["other", false], ["draft", true], ["draft", undefined], ["draft", false, file]]) {
+    Object.assign(menu, { activeConversationDraftId: draft, activeConversationEphemeral: privacy });
+    fs.writeFileSync(statePath, saved);
+    const win = await manager.createMainWindow();
+    const scope = await show(win);
+    assert.equal(scope.initialWorkspaceFile, expected);
+    assert.equal(scope.requestOwner, undefined);
+    assert.equal((await show(win)).initialWorkspaceFile, undefined);
+    scope.rememberWorkspace(file);
+    if (privacy === false) {
+      handlers.get("minicode:menu:setState")(event(win), { ...menu, activeConversationEphemeral: true, terminalEnabled: false,
+        bottomPanelToggleEnabled: false, editorFocused: false, imagePreviewOpen: false, shortcutRecording: false,
+        accelerators: {}, acceleratorBindings: {}, shortcutOverrides: [] });
+    }
+    win.close();
+    assert.equal(JSON.parse(fs.readFileSync(statePath, "utf8")).codeWorkspace, undefined);
+  }
+});
+
 test("New Window retains the saved workspace file only for its first matching admitted target", async t => {
   const { manager, profile } = windowFixture(t);
   const workspace = fs.realpathSync(fs.mkdtempSync(path.join(profile, "owner-")));
