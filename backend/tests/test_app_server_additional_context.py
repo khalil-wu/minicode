@@ -5,6 +5,8 @@ import asyncio
 from copy import deepcopy
 import hashlib
 import json
+import shlex
+import sys
 from uuid import UUID
 
 import pytest
@@ -163,6 +165,74 @@ def _input_text(item):
 
 def _client_items(request):
     return [item for item in request.body["input"] if "CLIENT_PRIVATE" in _input_text(item)]
+
+
+async def _install_prompt_hook(settings, workspace, rpc):
+    script = workspace / "submit.py"
+    script.write_text(
+        "import json, sys\n"
+        "blocked = json.load(sys.stdin)['prompt'].startswith('blocked')\n"
+        "print(json.dumps({'decision': 'block', 'reason': 'Fixture stopped a request'} if blocked else {}))\n"
+    )
+    command = shlex.join([sys.executable, str(script)])
+    config = json.loads(settings.read_text())
+    config["features"]["hooks"] = True
+    settings.write_text(json.dumps(config))
+    hooks_file = settings.with_name("hooks.json")
+    hooks_file.write_text(json.dumps({"hooks": {"UserPromptSubmit": [{
+        "hooks": [{"type": "command", "command": command}],
+    }]}}))
+    found = await rpc("hooks/list", cwds=[str(workspace)])
+    [entry] = [h for h in found["data"][0]["hooks"] if h.get("command") == command]
+    assert entry["sourcePath"] == str(hooks_file.resolve())
+    config["hooks"] = {"state": {entry["key"]: {"enabled": True, "trusted_hash": entry["currentHash"]}}}
+    settings.write_text(json.dumps(config))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prior", [False, True])
+async def test_rejected_submission_leaves_previous_context_active_on_cold_resume(tmp_path, monkeypatch, prior):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    old = {"guide": {"kind": "application", "value": "CLIENT_PRIVATE_accepted"}}
+    new = {"guide": {"kind": "application", "value": "CLIENT_PRIVATE_rejected"},
+           "src": {"kind": "untrusted", "value": "CLIENT_PRIVATE_external"}}
+
+    async def respond(request, reader, writer):
+        await send_sse(writer, _responses([(f"answer-{request.index}", "final_answer", "Done.")]))
+
+    async with http_endpoint(respond) as endpoint:
+        _settings(settings, workspace, endpoint, True)
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            await _install_prompt_hook(settings, workspace, rpc)
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            if prior:
+                await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "accepted"}], additionalContext=old)
+                await _completed(receive)
+            mark = len(events)
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "blocked question"}],
+                      additionalContext=new)
+            while (await receive()).get("method") != "turn/completed":
+                pass
+            runs = [e["params"]["run"] for e in events[mark:] if e.get("method") == "hook/completed"]
+            assert [run["status"] for run in runs] == ["blocked"], events[mark:]
+            assert len(endpoint.requests) == int(prior)
+            saved = ConversationRepository(store).get_conversation(tid).context_snapshot
+            assert "CLIENT_PRIVATE_rejected" not in json.dumps(saved)
+            assert "CLIENT_PRIVATE_external" not in json.dumps(saved)
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            await rpc("thread/resume", threadId=tid)
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "after"}])
+            await _completed(receive)
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "retry"}], additionalContext=new)
+            await _completed(receive)
+            assert "CLIENT_PRIVATE" not in json.dumps(events)
+        after, retried = map(_client_items, endpoint.requests[-2:])
+        assert after == (_client_items(endpoint.requests[0]) if prior else [])
+        assert [_input_text(item) for item in retried[len(after):]] == [
+            "<guide>CLIENT_PRIVATE_rejected</guide>", "CLIENT_PRIVATE_external",
+        ]
 
 
 @pytest.mark.asyncio

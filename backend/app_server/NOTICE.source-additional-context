@@ -11,6 +11,10 @@ bounded rendering, stable hashes, active item IDs and history restoration.
 core/src/session/mod.rs, core/src/context_manager/history.rs and
 protocol/src/protocol.rs define the history truncation token override.
 
+core/src/session/turn.rs (1188–1316) and core/src/tasks/admission.rs
+(88–166) record submitted context with its admitted input. A blocked
+prompt neither replaces the previous context nor contributes history.
+
 Compaction restoration follows core/src/session/mod.rs (5206–5218,
 5822–5854), core/src/compact.rs (657–725), compact_retained_tool_outputs.rs,
 compact_remote_v2.rs (625–693) and compact_remote_v2_installation.rs

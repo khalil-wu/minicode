@@ -5311,9 +5311,14 @@ async def run_thread_turn(
                 workspace_root=cwd, skill_manager=turn_skill_manager,
                 memory_manager=run_memory_manager,
             )
-        context_builder.append_client_additional_context(additional_context_items,
-            untrusted_as_tool_output=config.feature_flags.enabled("untrusted_as_tool_output", True),
-            truncation_policy=getattr(model_execution.model_info, "truncation_policy", None))
+        # Only context-only and tool output submissions have no user admission
+        # boundary. For all other submissions the SDK records context immediately
+        # before the accepted input, after UserPromptSubmit and session prewarm.
+        if tool_output_spec is not None or not (prompt.strip() or attachments or selected_skills):
+            context_builder.append_client_additional_context(additional_context_items,
+                untrusted_as_tool_output=config.feature_flags.enabled("untrusted_as_tool_output", True),
+                truncation_policy=getattr(model_execution.model_info, "truncation_policy", None))
+            additional_context_items = None
         if tool_output_spec is not None:
             tool_out_msg = build_turn_tool_output_message(tool_output_spec)
             context_builder._history_store.append(tool_out_msg, raw_content=tool_out_msg.content)
@@ -5966,6 +5971,7 @@ async def run_thread_turn(
             agent_runtime=runtime,
             execution_journal=journal,
             turn_input_queue=active_turn.turn_input_queue,
+            submitted_additional_context=additional_context_items,
             acknowledge_consumed_turn_input=_on_steer_consumed,
             retain_completed_query=lambda _terminal: (
                 active_turn.accepting_steer and not active_turn.finalizing
@@ -7754,7 +7760,7 @@ async def run_thread_turn(
             for item in next_steer.preceding_response_items:
                 context_builder.append_injected_response(item)
             next_cmd_map = raw_next_data if isinstance(raw_next_data, Mapping) else {}
-            context_builder.append_client_additional_context(next_cmd_map.get("additional_context"))
+            run_context.submitted_additional_context = next_cmd_map.get("additional_context")
             next_resp_meta = next_cmd_map.get("responsesapi_client_metadata")
             if isinstance(next_resp_meta, Mapping) and next_resp_meta:
                 merged_meta = dict(turn_base_metadata.get("_source_responses_metadata") or {})
@@ -7928,6 +7934,9 @@ async def run_thread_turn(
                         and not init_state.get("attachments") and not init_state.get("selected_skills")
                     ):
                         try:
+                            live_cb.append_client_additional_context(init_state.get("additional_context"),
+                                untrusted_as_tool_output=config.feature_flags.enabled("untrusted_as_tool_output", True),
+                                truncation_policy=getattr(model_execution.model_info, "truncation_policy", None))
                             live_cb.append_user(init_prompt, is_user_input=True)
                             init_already_recorded = True
                         except Exception:

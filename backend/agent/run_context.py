@@ -191,6 +191,9 @@ class RunContext:
     conversation_revision: int | None = None
     close_turn_inputs: Callable[[], None] | None = None
     initial_scheduled_input: ScheduledInputCommand | RealtimeDelegationCommand | None = None
+    # Private to the initial submission. Never serialize it as query metadata
+    # or deliver it to a model until UserPromptSubmit accepts the input.
+    submitted_additional_context: dict[str, dict[str, str]] | list[dict[str, str]] | None = field(default=None, repr=False)
     persist_consumed_turn_input: Callable[..., Any] | None = None
     acknowledge_consumed_turn_input: Callable[..., Any] | None = None
     staged_pending_turn_inputs: list[Any] = field(default_factory=list)
