@@ -90,3 +90,43 @@ No separate declaration appeared in the extracted factories.
 Mounted desktop components and MiniCode production renderer captures,
 including viewport edge placement, are kept in output/ui-1223/ordinary/
 under box-* and menuboxes-light-1 in the UI worktree.
+
+Conversation organization and icons in Codex Desktop 26.1209.32027
+
+The installed webview.asar was read without modifying it. No separate
+license text appeared in these factories. Original references follow.
+
+/webview/assets/async/832892.4a1e44060a.js
+- qZgX.Li assembles the sidebar organization and action groups.
+- xthX.iD derives eligible project destinations and removal. A target is
+  text only. The other items reserve its leading space when needed.
+- CjgN.Rc provides section selection, removal and creation in that order.
+/webview/assets/async/448563.33b4b6548c.js
+- OtLV.D.removeFromNamedProject supplies the project name placeholder.
+- r4QU.W scopes custom sections to an eligible account.
+/webview/assets/async/514917.aa0116348a.js
+- QEW4.dk, gT, Nb and r9 supply labels and icons for actions and submenus.
+/webview/assets/async/897228.632c8444fa.js
+- bpnf._q, Hisn.S, QVSm.A and rA0j.A select compact icons, leading checks
+  and a 20-unit chevron in a 16px slot.
+/webview/assets/9e999ec9564d.css
+- color-text-menu-danger and color-background-menu-danger-hover in the
+  desktop context, including the brand-red-500 and red-200 values.
+
+bVeK exports and 16px drawing factories, in /webview/assets/async/
+68172.a123182c33.js
+  Npl Q2Lg.h, xX1 U7xc.v, WHt ThRG.G, WLq rWcG.c, gYX HXmp.c,
+  xFs yB1w.J, bxT Cl0n.T, kaj MPVJ.u
+754301.797f1fb9d5.js
+  P0k xeVr.F, ASU EK5N.y, X9D Szsk.B, EjW V1pg.K, R3B d0Hr.r, cSG D8DZ.c
+
+ConversationMenuIcons reuses matching project paths for rename, pin,
+archive, section, create, fork and the checkmark. Remaining glyphs use
+verbatim paths from the corresponding bVeK factory's createElement output.
+The preloaded English and Chinese messages use the installed source keys,
+including project and section name placeholders. The application keeps its
+own connection-based section availability and existing local handlers.
+
+Local evidence in output/ui-1223/ordinary/ includes menu-factory-icons.json,
+menu-source.json, signals-*, compare-* and hidpi-*. Real isolated backend
+interactions and storage verification are in output/ui-1223/catalog-live-main/.

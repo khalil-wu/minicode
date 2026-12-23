@@ -1083,7 +1083,7 @@ describe('ConversationsTab project navigation', () => {
     render(<ConversationsTab conversationId="conv-free" onSetConfirmDialog={vi.fn()} />)
     const row = screen.getByRole('button', { name: 'Loose chat' }).closest('[data-session-row="true"]') as HTMLElement
     fireEvent.contextMenu(row)
-    const moveMenu = await screen.findByRole('menuitem', { name: '项目' })
+    const moveMenu = await screen.findByRole('menuitem', { name: '移至项目' })
     fireEvent.mouseEnter(moveMenu)
     fireEvent.click(moveMenu)
     const targetOption = await screen.findByRole('menuitem', { name: 'TargetProject' })
@@ -1100,7 +1100,7 @@ describe('ConversationsTab project navigation', () => {
 
     // Confirm -> sends conversation.project.set
     fireEvent.contextMenu(row)
-    const moveMenu2 = await screen.findByRole('menuitem', { name: '项目' })
+    const moveMenu2 = await screen.findByRole('menuitem', { name: '移至项目' })
     fireEvent.mouseEnter(moveMenu2)
     fireEvent.click(moveMenu2)
     const targetOption2 = await screen.findByRole('menuitem', { name: 'TargetProject' })

@@ -515,8 +515,11 @@ it("creates a row's new section after its current projected section", async () =
   act(() => window.dispatchEvent(new CustomEvent(SIDEBAR_SECTIONS_EVENT, { detail: [current] })));
   const group = await screen.findByRole("region", { name: "Current section" });
   fireEvent.contextMenu(within(group).getByRole("button", { name: "Direct source task" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "分区", exact: true }));
-  expect(screen.getByRole("menuitemcheckbox", { name: "Current section" }).getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(screen.getByRole("menuitem", { name: "移至分区", exact: true }));
+  const currentItem = screen.getByRole("menuitemcheckbox", { name: "Current section" });
+  expect(currentItem.getAttribute("aria-checked")).toBe("true");
+  expect(currentItem.querySelector(".mc-menu-leading-icon svg")?.getAttribute("viewBox")).toBe("0 0 17 17");
+  expect(currentItem.querySelectorAll("svg")).toHaveLength(1);
   expect(screen.getByRole("menuitem", { name: "从“Current section”中移除" })).toBeTruthy();
   fireEvent.click(screen.getByRole("menuitem", { name: "新建分区…" }));
   await saveSectionName("Fresh group");
@@ -533,7 +536,7 @@ it("does not create a row section on a different session after its name prompt",
   const group = await screen.findByRole("region", { name: "Source section" });
   const row = within(group).getByText("Direct source task").closest<HTMLElement>('[data-session-row="true"]')!;
   fireEvent.contextMenu(row);
-  fireEvent.click(screen.getByRole("menuitem", { name: "分区", exact: true }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "移至分区", exact: true }));
   fireEvent.click(screen.getByRole("menuitem", { name: "新建分区…" }));
   await screen.findByRole("dialog", { name: "新建分区" });
 
@@ -594,7 +597,7 @@ it("records row create Undo and redoes one create with members through the actua
     const group = await screen.findByRole("region", { name: "Source section" });
     const row = within(group).getByText("Direct source task").closest<HTMLElement>('[data-session-row="true"]')!;
     fireEvent.contextMenu(row);
-    fireEvent.click(screen.getByRole("menuitem", { name: "分区", exact: true }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "移至分区", exact: true }));
     fireEvent.click(screen.getByRole("menuitem", { name: "新建分区…" }));
     await saveSectionName("Created section");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
