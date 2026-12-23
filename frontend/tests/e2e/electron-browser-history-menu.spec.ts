@@ -1,0 +1,84 @@
+import { _electron, expect, test, type ElectronApplication } from "@playwright/test";
+import { createRequire } from "node:module";
+import { createServer } from "node:net";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { electronFrontendEnv, pythonExecutable } from "./electron-fixtures";
+
+const root = path.resolve(import.meta.dirname, "../../..");
+const electron = createRequire(path.join(root, "desktop/package.json"))("electron") as string;
+
+test("browser history menus open from their triggers and keep settings active", async ({}) => {
+  test.setTimeout(60_000);
+  const profile = await mkdtemp(path.join(tmpdir(), "minicode-browser-history-"));
+  const workspace = path.join(profile, "workspace");
+  let app: ElectronApplication | undefined;
+  try {
+    await mkdir(workspace);
+    await writeFile(path.join(profile, "desktop-preferences.json"), JSON.stringify({
+      localeOverride: "zh-CN", defaultTaskDirectory: workspace, confirmBeforeClose: "never", miniQuickChatEnabled: false,
+    }));
+    await writeFile(path.join(profile, "browser-history.json"), JSON.stringify([
+      { id: "fixture-agent", url: "http://127.0.0.1/agent", title: "Agent fixture visit", visitTime: Date.now(), source: "agent" },
+      { id: "fixture-other", url: "http://127.0.0.1/other", title: "Other fixture visit", visitTime: Date.now() - 1000, source: "other" },
+    ]));
+    const socket = createServer();
+    await new Promise<void>(resolve => socket.listen(0, "127.0.0.1", resolve));
+    const port = (socket.address() as { port: number }).port;
+    await new Promise<void>(resolve => socket.close(() => resolve()));
+    const { ELECTRON_RUN_AS_NODE: _nodeMode, ...environment } = process.env;
+    app = await _electron.launch({ executablePath: electron, cwd: path.join(root, "desktop"),
+      args: [path.join(import.meta.dirname, "fixtures/offscreen-desktop.cjs")],
+      env: { ...environment, ...electronFrontendEnv(), MINICODE_PYTHON: pythonExecutable(),
+        MINICODE_USER_DATA_DIR: profile, MINICODE_BACKEND_PORT: String(port), MINICODE_CONFIG_DIR: path.join(profile, "config"),
+        MINICODE_SYSTEM_CONFIG_FILE: path.join(profile, "system.toml"), MINICODE_REQUIREMENTS_FILE: path.join(profile, "requirements.toml"),
+        MINICODE_MANAGED_SETTINGS_DIR: path.join(profile, "managed"), LLM_PROVIDER: "custom", CUSTOM_API_KEY: "", CUSTOM_BASE_URL: "", CUSTOM_MODEL: "",
+      } });
+    const page = await app.firstWindow();
+    await page.waitForFunction(() => (window as any).__zustandStore?.getState().isConnected);
+    await page.keyboard.press("ControlOrMeta+,");
+    await page.locator('button[data-settings-panel="browser"]').click();
+    await page.getByRole("button", { name: "管理浏览历史" }).click();
+    const history = page.locator(".settings-browser-history");
+    const filter = history.getByRole("button", { name: "筛选浏览历史" });
+    const menu = page.getByRole("menu");
+    const agent = history.getByRole("button", { name: /^Agent fixture visit/ });
+    const other = history.getByRole("button", { name: /^Other fixture visit/ });
+    await expect(agent).toBeVisible();
+    await expect(other).toBeVisible();
+    await filter.click();
+    await expect(menu.getByRole("menuitemradio", { name: "全部" })).toHaveAttribute("aria-checked", "true");
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+    await expect(filter).toBeFocused();
+    await expect(history).toBeVisible();
+    await filter.press("Enter");
+    await menu.getByRole("menuitemradio", { name: "Agent" }).click();
+    await expect(agent).toBeVisible();
+    await expect(other).toBeHidden();
+    await filter.click();
+    await expect(menu.getByRole("menuitemradio", { name: "Agent" })).toHaveAttribute("aria-checked", "true");
+    await menu.getByRole("menuitemradio", { name: "其他" }).click();
+    await expect(agent).toBeHidden();
+    await expect(other).toBeVisible();
+    const actions = history.getByRole("button", { name: /页面操作.*Other fixture visit/ });
+    await actions.click();
+    await expect(menu.getByRole("menuitem", { name: "打开页面" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(actions).toBeFocused();
+    await expect(history).toBeVisible();
+    await actions.click();
+    await menu.getByRole("menuitem", { name: "从历史记录中移除" }).click();
+    await expect(other).toBeHidden();
+    await filter.click();
+    await menu.getByRole("menuitemradio", { name: "全部" }).click();
+    await expect(agent).toBeVisible();
+    await expect(other).toBeHidden();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("button", { name: "管理浏览历史" })).toBeVisible();
+  } finally {
+    await app?.close();
+    await rm(profile, { recursive: true, force: true });
+  }
+});
