@@ -1860,6 +1860,12 @@ class HookManager:
             hook_fields.setdefault("AGENT_TYPE", str(metadata.get("agent_type") or ""))
             hook_fields.setdefault("TURN_ID", str(getattr(tool_context, "turn_id", "") or metadata.get("turn_id") or ""))
             run_context = getattr(tool_context, "run_context", None)
+            if event == HookEvent.USER_PROMPT_SUBMIT and getattr(run_context, "app_server_message_phases", False):
+                # hook_runtime.rs::inspect_pending_input and session/mod.rs::hook_transcript_path
+                # expose the same materialized thread log as the Interrupt hook.
+                # Ephemeral threads have no journal and never borrow a caller path.
+                journal = run_context.execution_journal
+                hook_fields["TRANSCRIPT_PATH"] = str(journal.path) if journal is not None else ""
             model_snapshot = getattr(tool_context, "model_execution", None)
             if model_snapshot is None and run_context is not None:
                 model_snapshot = run_context.active_model_execution or run_context.model_execution

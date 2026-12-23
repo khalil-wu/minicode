@@ -167,7 +167,7 @@ def _client_items(request):
     return [item for item in request.body["input"] if "CLIENT_PRIVATE" in _input_text(item)]
 
 
-async def _install_prompt_hook(settings, workspace, rpc, *, gate_block=False):
+async def _install_prompt_hook(settings, workspace, rpc, *, gate_block=False, inspect_transcript=False):
     script = workspace / "submit.py"
     gate = (
         "from pathlib import Path\n"
@@ -178,9 +178,18 @@ async def _install_prompt_hook(settings, workspace, rpc, *, gate_block=False):
         "    while not Path(__file__).with_suffix('.ready').exists() and time.monotonic() < deadline:\n"
         "        time.sleep(.01)\n"
     ) if gate_block else ""
+    inspect = (
+        "from pathlib import Path\n"
+        "path = data['transcript_path']\n"
+        "rows = Path(path).read_text(encoding='utf-8').splitlines() if path else []\n"
+        "with Path(__file__).with_suffix('.events').open('a', encoding='utf-8') as f:\n"
+        "    print(json.dumps({'path': path, 'rows': [json.loads(row) for row in rows]}), file=f)\n"
+    ) if inspect_transcript else ""
     script.write_text(
         "import json, sys\n"
-        "blocked = json.load(sys.stdin)['prompt'].startswith('blocked')\n"
+        "data = json.load(sys.stdin)\n"
+        "blocked = data['prompt'].startswith('blocked')\n"
+        f"{inspect}"
         f"{gate}"
         "print(json.dumps({'decision': 'block', 'reason': 'Fixture stopped a request'} if blocked else {}))\n"
     )
@@ -197,6 +206,43 @@ async def _install_prompt_hook(settings, workspace, rpc, *, gate_block=False):
     assert entry["sourcePath"] == str(hooks_file.resolve())
     config["hooks"] = {"state": {entry["key"]: {"enabled": True, "trusted_hash": entry["currentHash"]}}}
     settings.write_text(json.dumps(config))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ephemeral", [False, True])
+async def test_prompt_hook_reads_only_its_persisted_thread_before_acceptance(tmp_path, monkeypatch, ephemeral):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+
+    async def respond(request, reader, writer):
+        await send_sse(writer, _responses([(f"answer-{request.index}", "final_answer", "First saved reply.")]))
+
+    async with http_endpoint(respond) as endpoint:
+        _settings(settings, workspace, endpoint, True)
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            await _install_prompt_hook(settings, workspace, rpc, inspect_transcript=True)
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture",
+                             ephemeral=ephemeral))["thread"]["id"]
+            for text in ("First saved prompt.", "blocked never admitted.", "Next saved prompt."):
+                await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": text}])
+                await _completed(receive)
+            other = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            await rpc("turn/start", threadId=other, input=[{"type": "text", "text": "Separate prompt."}])
+            await _completed(receive)
+        first, blocked, last, separate = [json.loads(line) for line in (workspace / "submit.events").read_text().splitlines()]
+        assert separate["path"] and separate["rows"] and "First saved" not in str(separate)
+        assert "Separate prompt." not in str(separate)
+        if ephemeral:
+            assert first == blocked == last == {"path": None, "rows": []}
+            return
+        assert first["path"] == blocked["path"] == last["path"] and first["path"] != separate["path"]
+        assert first["rows"] and "First saved prompt." not in str(first)
+        for observed in (blocked, last):
+            assert "First saved prompt." in str(observed) and "First saved reply." in str(observed)
+            assert "blocked never admitted." not in str(observed) and "Next saved prompt." not in str(observed)
+        lifecycle = [e for e in events if e.get("method", "").startswith(("turn/", "item/", "hook/"))]
+        assert first["path"] not in str(lifecycle) and first["path"] not in str([req.body for req in endpoint.requests])
 
 
 @pytest.mark.asyncio
