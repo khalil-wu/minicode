@@ -16,9 +16,13 @@ icon above it, and puts the description in the dialog header.
 
 webview/assets/async/509236.8d4d50043d.js
 oZuj.E supplies the outline badge with 8px inline and 4px block padding.
+vCkR.h uses the default pxje and sY79 artwork when a skill has no matching
+icon. SkillDetailsArtwork.tsx retains their shared 24px paths and separate
+light and dark palettes.
 
 webview/assets/async/182679.594c9523ce.js
 R9U2.l and xqfF.c supply the dialog frame, controls and heading layout.
+FovA.a selects the card summary for an installed skill in the catalog.
 fbbA.l, af8M.p and R9U2.D render the switch, zeOu.rZ menu artwork and
 HXYy close artwork. The existing settings controls and close glyph are
 reused locally.
@@ -28,6 +32,7 @@ QzPM.P renders the settings icon beside the wrapping title.
 
 webview/assets/async/399202.20552bd498.js
 FGVx and qMUW use HucD.R without a disabled badge for public previews.
+FGVx also passes the public summary to the detail header when available.
 
 webview/assets/async/583343.660593ad3d.js
 jLR1 passes the plugin skill name directly as modalTitle.

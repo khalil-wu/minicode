@@ -464,7 +464,7 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
       </div>
     </div>}
     {active && detail && <SkillDetailsDialog skill={{ name: detail.skill.name, display_name: detail.skill.title,
-      description: detail.skill.description, path: detail.skill.path || "", enabled: false }} workspaceRoot="" pending={Boolean(operation)} readOnly presentation="catalog"
+      description: detail.skill.description, short_description: detail.skill.shortDescription, path: detail.skill.path || "", enabled: false }} workspaceRoot="" pending={Boolean(operation)} readOnly presentation="catalog"
       canOpen={false} canReveal={false} onOpen={() => {}} onReveal={() => {}} onToggle={() => {}} onTry={() => {}} onClose={() => setDetail(null)}
       publicPreview={{ name: detail.skill.name, iconAsset: detail.skill.iconAsset, installed: Boolean(detailInstalled), onInstall: () => void mutate("install", detail.skill.name) }} />}
     <div>

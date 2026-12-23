@@ -27,7 +27,7 @@ vi.mock("./ToastContainer", () => ({ pushToast: vi.fn() }));
 vi.mock("./DialogService", () => ({ showAlert: vi.fn(), showConfirm: vi.fn(async () => true), showPrompt: vi.fn(async () => "C:/skills/local") }));
 
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
-const catalog = { skills: [{ name: "remote-review", title: "Remote Review", description: "Review repositories", installed: false }], source_status: { openai_skills: { ok: true } } };
+const catalog = { skills: [{ name: "remote-review", title: "Remote Review", description: "Review repositories", shortDescription: "Review code", installed: false }], source_status: { openai_skills: { ok: true } } };
 
 const docs = { name: "docs", display_name: "文档处理", description: "处理文档", source_level: "user", path: "C:/skills/docs/SKILL.md", default_prompt: "Use the document workflow" };
 const internal = { name: "internal", display_name: "内部技能", description: "模型调用", source_level: "builtin", user_invocable: false, path: "C:/skills/internal/SKILL.md" };
@@ -185,6 +185,7 @@ describe("Plugins and skills workspace", () => {
     const detail = screen.getByRole("dialog", { name: "Remote Review" });
     expect(await within(detail).findByText("Read the real review instructions.")).toBeTruthy();
     const title = within(detail).getByRole("heading", { level: 2, name: "Remote Review" });
+    expect(within(detail).getByText("Review code")).toBeTruthy();
     expect(within(title).getByText("Skill")).toBeTruthy();
     expect(within(title).queryByText("已禁用")).toBeNull();
     expect(within(detail).queryByRole("switch")).toBeNull();
@@ -501,6 +502,20 @@ describe("Plugins and skills workspace", () => {
     expect(useAppStore.getState().conversationWorkbenchStates["catalog-owner"].draft).toBe("Keep draft");
     expect(vi.mocked(sendClientCommand).mock.calls.some(([command]) => command.type === "user_message")).toBe(false);
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("keeps the card summary as the catalog description when the full instructions arrive", async () => {
+    const originalFetch = fetch;
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (new URL(String(input)).pathname !== "/api/skills/settings") return originalFetch(input, init);
+      const payload = settingsPayload();
+      return Promise.resolve(json({ ...payload, skills: [{ ...docs, enabled: true, short_description: "文档摘要" }] }));
+    }));
+    render(<SkillsMarketplace />);
+    await openSkill("docs");
+    const detail = screen.getByRole("dialog", { name: "文档处理" });
+    await within(detail).findByText("Full original Skill instructions.");
+    expect(screen.getByRole("dialog", { name: "文档处理", description: "文档摘要" })).toBe(detail);
   });
 
   it("localizes the disabled badge without changing the catalog heading's accessible name", async () => {
