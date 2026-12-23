@@ -241,7 +241,7 @@ async def refresh_run_environment_capabilities(run_context, *, permission_contex
             config_stack=run_context.plugin_capability_config, force_reload=True)
     elif previous is not None and previous.thread_id == conversation_id and previous.turn_id == turn_id:
         host_skills = previous.skill_manager
-    elif context is not None and context._skill_snapshot_turn_id == turn_id:
+    elif context is not None and turn_id and context._skill_snapshot_turn_id == turn_id:
         # A reused SDK/fork owner can retain an earlier turn's host source.
         # The current query already captured its own fresh host inventory.
         host_skills = context.skill_manager
@@ -279,3 +279,21 @@ async def refresh_run_environment_capabilities(run_context, *, permission_contex
     if previous is not None:
         run_context.environment_retirement_tasks.add(previous.retire(run_context))
     return prepared
+
+
+async def prepare_environment_companions(run_context, registry, agent_session, *, config_stack, trace=None):
+    """Bind companions only after capturing the selected environments' network policies."""
+    from backend.mcp.artifact_template_picker import register_artifact_template_picker
+    from backend.mcp.cua_repl import register_cua_companion
+    from backend.mcp.node_repl import register_node_companion
+    from backend.network.runtime import prepare_environment_network_step
+
+    run_context.network_step = await prepare_environment_network_step(
+        environment_manager=run_context.environment_manager, snapshot=run_context.turn_environments,
+        config_stack=config_stack, exec_policy_sources=run_context.exec_policy_owner.sources)
+    if trace is not None:
+        trace.mark("prepare_environment_network_step")
+    execution = run_context.model_execution
+    await register_node_companion(run_context, registry, agent_session, execution=execution)
+    await register_artifact_template_picker(run_context, registry, execution=execution)
+    await register_cua_companion(run_context, agent_session, execution=execution)

@@ -38,6 +38,123 @@ class TurnIterationPreparation:
     terminal: bool = False
 
 
+class ModelToolSchemas:
+    """One permission-aware schema projection for startup and model iterations."""
+
+    def __init__(self) -> None:
+        self._base_schema_key: tuple[Any, ...] | None = None
+        self._base_schema_permission: Any = None
+        self._base_schemas: list[dict[str, Any]] = []
+
+    def derive(self, *, tool_context, tool_registry, state, permission_checker, workspace_root, llm,
+            code_mode_only, base_policy, mcp_version, mcp_instructions,
+            previous_tool_schema_state=None) -> TurnToolSchemaDerivation:
+        run_context = tool_context.run_context
+        snapshot = run_context.model_execution
+        active_policy = effective_toolset_policy(
+            realtime_service=active_realtime_service(tool_context),
+            model_execution=snapshot,
+            multi_agent_version=run_context.multi_agent_version,
+            base_policy=base_policy,
+            tool_registry=tool_registry,
+            disabled_tools=state.disabled_tools,
+            requires_explicit_workspace=bool(
+                tool_context.run_context
+                and tool_context.run_context.requires_explicit_workspace
+            ),
+            workspace_root=workspace_root,
+            permission_mode=str(tool_context.permission.mode or ""),
+            is_subagent=run_context.is_subagent or run_context.session_source == "subagent",
+            hosted_web_search=(
+                callable(getattr(llm, "supports_hosted_web_search", None))
+                and llm.supports_hosted_web_search()
+            ),
+            hosted_cached_search=(callable(getattr(llm, "hosted_web_search_supports_cached", None))
+                and llm.hosted_web_search_supports_cached()),
+            supports_search_tool=(snapshot.model_info.supports_search_tool if snapshot is not None and snapshot.model_info is not None
+                else snapshot.config.llm.supports_search_tool if snapshot is not None
+                else getattr(getattr(llm, "_settings", None), "supports_search_tool", False)),
+            tool_mode=requested_tool_mode(
+                default_code_mode_only=code_mode_only,
+                model_execution=run_context.model_execution,
+                llm=llm,
+            ),
+        )
+        loaded_deferred_tools = frozenset(
+            str(name).strip()
+            for name in getattr(state, "loaded_deferred_tools", set())
+            if str(name).strip()
+        )
+        if active_policy is not None and loaded_deferred_tools:
+            get_tool_spec = getattr(tool_registry, "get_tool_spec", None)
+            if callable(get_tool_spec):
+                loaded_deferred_tools = frozenset(
+                    name
+                    for name in loaded_deferred_tools
+                    if active_policy.is_available(get_tool_spec(name))
+                )
+        if loaded_deferred_tools:
+            base_policy = active_policy or ToolsetPolicy.default()
+            active_policy = replace(
+                base_policy,
+                enabled_tools=frozenset(base_policy.enabled_tools) | frozenset(
+                    tool_registry.get_tool_spec(name).policy_identity or name
+                    for name in loaded_deferred_tools
+                ),
+            )
+        from backend.tools.environment_policy import policy_for_environment_snapshot
+
+        features = run_context.model_execution.config.feature_flags if run_context.model_execution is not None else None
+        active_policy = policy_for_environment_snapshot(active_policy, run_context.turn_environments,
+            stable_environment_tools=features.enabled("stable_environment_tools", default=False) if features is not None else False)
+        active_policy = replace(active_policy, model_messages=(snapshot.model_info.model_messages
+            if snapshot is not None and snapshot.model_info is not None else None))
+        mcp_manager = run_context.mcp_manager
+        if not active_policy.code_mode_only and (mcp_manager is None or not mcp_manager.has_enabled_servers()):
+            active_policy = active_policy.with_disabled_tools({"list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"})
+        permission_decisions: dict[str, Any] = {}
+        # The execution boundary reads the policy from metadata as well as
+        # the schema builder.  Publish the *final* policy after deferred tools
+        # have been activated; writing the pre-activation value here would let
+        # a valid tool_search result render in the next schema while a direct
+        # model tool call is still rejected by the runtime guard.
+        tool_context.metadata[ACTIVE_TOOLSET_POLICY_METADATA_KEY] = active_policy
+        run_context.toolset_policy = active_policy
+        schema_key = (
+            tool_registry.schema_source,
+            tool_registry.version,
+            mcp_version,
+            active_policy.cache_key(),
+            id(permission_checker),
+        )
+        # Both projections describe one synchronous preparation boundary.
+        # Reuse its permission decisions without retaining them across steps.
+        if (schema_key != self._base_schema_key
+                or tool_context.permission is not self._base_schema_permission):
+            self._base_schemas = tool_registry.get_schemas(
+                permission_checker=permission_checker,
+                permission_context=tool_context.permission,
+                toolset_policy=active_policy,
+                mcp_registry_version=mcp_version,
+                permission_decisions=permission_decisions,
+            )
+            self._base_schema_key = schema_key
+            self._base_schema_permission = tool_context.permission
+        base_schemas = self._base_schemas
+        schema_state = derive_turn_tool_schema_state(
+            base_tool_schemas=base_schemas,
+            mcp_instructions=mcp_instructions,
+            tool_registry=tool_registry,
+            permission_checker=permission_checker,
+            permission_context=tool_context.permission,
+            toolset_policy=active_policy,
+            mcp_registry_version=mcp_version,
+            previous=previous_tool_schema_state,
+            permission_decisions=permission_decisions,
+        )
+        return schema_state
+
+
 class TurnIterationRuntime:
     """Own the mutable capability boundary at the start of every iteration.
 
@@ -85,9 +202,7 @@ class TurnIterationRuntime:
         self.agent_session = agent_session
         self.code_mode_only = code_mode_only
         self.llm_request_metadata = dict(llm_request_metadata) if llm_request_metadata is not None else None
-        self._base_schema_key: tuple[Any, ...] | None = None
-        self._base_schema_permission: Any = None
-        self._base_schemas: list[dict[str, Any]] = []
+        self._model_schemas = ModelToolSchemas()
 
     def sync_active_session_model(self, snapshot: Any) -> Any:
         """Capture the selection before context preparation and provider I/O."""
@@ -256,21 +371,10 @@ class TurnIterationRuntime:
                     if updated_hooks is not None:
                         run_context.hook_manager = updated_hooks
                         self.context.bind_hook_manager(updated_hooks)
-                from backend.network.runtime import prepare_environment_network_step
+                from backend.agent.environment_runtime import prepare_environment_companions
 
-                run_context.network_step = await prepare_environment_network_step(
-                    environment_manager=run_context.environment_manager, snapshot=run_context.turn_environments,
-                    config_stack=effective_config_stack, exec_policy_sources=run_context.exec_policy_owner.sources)
-                trace.mark("prepare_environment_network_step")
-                from backend.mcp.node_repl import register_node_companion
-
-                await register_node_companion(run_context, self.base_tool_registry, self.agent_session, execution=snapshot)
-                from backend.mcp.artifact_template_picker import register_artifact_template_picker
-
-                await register_artifact_template_picker(run_context, self.base_tool_registry, execution=snapshot)
-                from backend.mcp.cua_repl import register_cua_companion
-
-                await register_cua_companion(run_context, self.agent_session, execution=snapshot)
+                await prepare_environment_companions(run_context, self.base_tool_registry, self.agent_session,
+                    config_stack=effective_config_stack, trace=trace)
                 trace.mark("register_cua_companion")
                 run_context.environment_prepared_turn_id = prepared_turn
             else:
@@ -426,108 +530,13 @@ class TurnIterationRuntime:
         base_policy = self.active_toolset_policy_factory(
             permission_context=self.tool_context.permission,
         )
-        requested_policy = base_policy
-        active_policy = effective_toolset_policy(
-            realtime_service=active_realtime_service(self.tool_context),
-            model_execution=snapshot,
-            multi_agent_version=run_context.multi_agent_version,
-            base_policy=base_policy,
-            tool_registry=self.tool_registry,
-            disabled_tools=self.state.disabled_tools,
-            requires_explicit_workspace=bool(
-                self.tool_context.run_context
-                and self.tool_context.run_context.requires_explicit_workspace
-            ),
-            workspace_root=self.workspace_root,
-            permission_mode=str(self.tool_context.permission.mode or ""),
-            is_subagent=run_context.is_subagent or run_context.session_source == "subagent",
-            hosted_web_search=(
-                callable(getattr(self.llm, "supports_hosted_web_search", None))
-                and self.llm.supports_hosted_web_search()
-            ),
-            hosted_cached_search=(callable(getattr(self.llm, "hosted_web_search_supports_cached", None))
-                and self.llm.hosted_web_search_supports_cached()),
-            supports_search_tool=(snapshot.model_info.supports_search_tool if snapshot is not None and snapshot.model_info is not None
-                else snapshot.config.llm.supports_search_tool if snapshot is not None
-                else getattr(getattr(self.llm, "_settings", None), "supports_search_tool", False)),
-            tool_mode=requested_tool_mode(
-                default_code_mode_only=self.code_mode_only,
-                model_execution=run_context.model_execution,
-                llm=self.llm,
-            ),
+        schema_state = self._model_schemas.derive(
+            tool_context=self.tool_context, tool_registry=self.tool_registry, state=self.state,
+            permission_checker=self.permission_checker, workspace_root=self.workspace_root, llm=self.llm,
+            code_mode_only=self.code_mode_only, base_policy=base_policy, mcp_version=mcp_version,
+            mcp_instructions=mcp_instructions, previous_tool_schema_state=previous_tool_schema_state,
         )
-        loaded_deferred_tools = frozenset(
-            str(name).strip()
-            for name in getattr(self.state, "loaded_deferred_tools", set())
-            if str(name).strip()
-        )
-        if active_policy is not None and loaded_deferred_tools:
-            get_tool_spec = getattr(self.tool_registry, "get_tool_spec", None)
-            if callable(get_tool_spec):
-                loaded_deferred_tools = frozenset(
-                    name
-                    for name in loaded_deferred_tools
-                    if active_policy.is_available(get_tool_spec(name))
-                )
-        if loaded_deferred_tools:
-            base_policy = active_policy or ToolsetPolicy.default()
-            active_policy = replace(
-                base_policy,
-                enabled_tools=frozenset(base_policy.enabled_tools) | frozenset(
-                    self.tool_registry.get_tool_spec(name).policy_identity or name
-                    for name in loaded_deferred_tools
-                ),
-            )
-        from backend.tools.environment_policy import policy_for_environment_snapshot
-
-        features = run_context.model_execution.config.feature_flags if run_context.model_execution is not None else None
-        active_policy = policy_for_environment_snapshot(active_policy, run_context.turn_environments,
-            stable_environment_tools=features.enabled("stable_environment_tools", default=False) if features is not None else False)
-        active_policy = replace(active_policy, model_messages=(snapshot.model_info.model_messages
-            if snapshot is not None and snapshot.model_info is not None else None))
-        mcp_manager = run_context.mcp_manager
-        if not active_policy.code_mode_only and (mcp_manager is None or not mcp_manager.has_enabled_servers()):
-            active_policy = active_policy.with_disabled_tools({"list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"})
-        permission_decisions: dict[str, Any] = {}
-        # The execution boundary reads the policy from metadata as well as
-        # the schema builder.  Publish the *final* policy after deferred tools
-        # have been activated; writing the pre-activation value here would let
-        # a valid tool_search result render in the next schema while a direct
-        # model tool call is still rejected by the runtime guard.
-        self.tool_context.metadata[ACTIVE_TOOLSET_POLICY_METADATA_KEY] = active_policy
-        run_context.toolset_policy = active_policy
-        schema_key = (
-            self.tool_registry.schema_source,
-            self.tool_registry.version,
-            mcp_version,
-            active_policy.cache_key(),
-            id(self.permission_checker),
-        )
-        # Both projections describe one synchronous preparation boundary.
-        # Reuse its permission decisions without retaining them across steps.
-        if (schema_key != self._base_schema_key
-                or self.tool_context.permission is not self._base_schema_permission):
-            self._base_schemas = self.tool_registry.get_schemas(
-                permission_checker=self.permission_checker,
-                permission_context=self.tool_context.permission,
-                toolset_policy=active_policy,
-                mcp_registry_version=mcp_version,
-                permission_decisions=permission_decisions,
-            )
-            self._base_schema_key = schema_key
-            self._base_schema_permission = self.tool_context.permission
-        base_schemas = self._base_schemas
-        schema_state = derive_turn_tool_schema_state(
-            base_tool_schemas=base_schemas,
-            mcp_instructions=mcp_instructions,
-            tool_registry=self.tool_registry,
-            permission_checker=self.permission_checker,
-            permission_context=self.tool_context.permission,
-            toolset_policy=active_policy,
-            mcp_registry_version=mcp_version,
-            previous=previous_tool_schema_state,
-            permission_decisions=permission_decisions,
-        )
+        active_policy = run_context.toolset_policy
         trace.mark("derive_tool_schemas")
         active_capabilities = capabilities_for_adapter(self.llm)
         dedicated_image_model = is_gpt_image_model(active_capabilities.model) or (

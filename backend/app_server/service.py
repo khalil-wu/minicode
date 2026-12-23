@@ -6748,6 +6748,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
         # notifications carry the user's selected tier, even if unsupported.
         if owner.last_thread_settings is None:
             owner.last_thread_settings = settings
+            if (not callable(self.llm_factory) and cfg.llm.wire_api == "responses"
+                    and cfg.llm.responses_websocket and settings["model"]
+                    and settings["modelProvider"] == cfg.llm.provider
+                    and not self._active_turn_ids_for(record.id)):
+                owner.startup_prewarm = asyncio.create_task(
+                    self._prewarm_thread(record, cfg, Path(settings["cwd"]).resolve(), owner),
+                    name=f"thread-startup-prewarm:{record.id}",
+                )
         thread["environments"] = copy.deepcopy(settings["environments"])
         thread["status"] = copy.deepcopy(self._thread_status_cache.get(record.id, {"type": "idle"}))
         if record.ephemeral:
@@ -7333,7 +7341,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
     @staticmethod
     async def _close_thread_runtime(runtime: Any) -> None:
-        for name in ("responses_session", "realtime_runtime", "thread_environments"):
+        await runtime.finish_startup_prewarm(cancel=True)
+        for name in ("responses_session", "realtime_runtime", "mcp_connections",
+                     "node_repl_companions", "cua_repl_companions", "thread_environments"):
             resource = getattr(runtime, name, None)
             if not callable(getattr(resource, "aclose", None)):
                 continue
@@ -9321,9 +9331,100 @@ class AppServerService(AppServerExtendedHandlersMixin):
         session.after_response(_launch)
         return {}
 
-    async def _capture_local_compaction_step(self, record, cwd: Path, permission, run, turn_id: str,
+    async def _prewarm_thread(self, record, config, cwd: Path, owner) -> None:
+        """Start the optional Responses prefix once per loaded thread, before the first submit."""
+        from backend.app_server.turn_bridge import ThreadModelResources, thread_model_config
+
+        resources = ThreadModelResources()
+        try:
+            async with asyncio.timeout(10):
+                selection = record.model_selection or {}
+                stored = (record.context_snapshot or {}).get("app_server_settings") or {}
+                config = thread_model_config(config, selected_model=selection.get("model") or config.llm.model,
+                    selected_provider=selection.get("provider") or config.llm.provider,
+                    selected_effort=selection.get("reasoning_effort") or "", effective_summary=stored.get("summary"),
+                    effective_service_tier=stored.get("service_tier"))
+                execution = await resources.capture(self, config, cwd)
+                if (not execution.llm.supports_session_prewarm or execution.provider != config.llm.provider
+                        or execution.model != config.llm.model):
+                    return
+                await resources.bind_transport(owner)
+                task = await self._schedule_thread_prefix(record, execution, cwd, owner)
+                if task is not None:
+                    await task
+        except Exception as exc:
+            # The regular turn owns errors, retries and transport fallback.
+            logger.info("Thread startup prewarm unavailable (%s)", type(exc).__name__)
+        finally:
+            if (close := resources.release()) is not None:
+                await close()
+
+    async def _schedule_thread_prefix(self, record, execution, cwd: Path, owner):
+        from contextlib import AsyncExitStack
+        from backend.agent.environment_runtime import prepare_environment_companions
+        from backend.agent.loop_components import capture_mcp_catalog
+        from backend.agent.loop_session import active_toolset_policy_for_context
+        from backend.agent.prompting import PromptBuilderV2
+        from backend.agent.run_context import RunContext
+        from backend.agent.token_budget_activation import register_context_window_tools
+        from backend.agent.turn_iteration_runtime import ModelToolSchemas
+        from backend.app_server.turn_bridge import _dynamic_tool_declaration, build_thread_permission_context
+        from backend.artifact.store import ArtifactStore
+        from backend.llm.base import LLMMessage
+        from backend.permissions.checker import PermissionChecker
+        from backend.permissions.context import ToolExecutionContext
+        from backend.services.tool_registry_factory import build_tool_registry
+        from backend.tools.plugin_install import plugin_install_declarations
+
+        config, adapter, tid = execution.config, execution.llm, record.id
+        checker = PermissionChecker(config.permissions, cwd)
+        permission = build_thread_permission_context(record, {}, permission_checker=checker, cwd=cwd, thread_id=tid)
+        builder = build_restored_context_builder(record, llm=adapter, workspace_root=cwd,
+            config=config, restore_history=False)
+        run = RunContext(model_execution=execution, active_model_execution=execution,
+            context_builder=builder, environment_thread_runtime=owner, conversation_repository=self.repository)
+        async with AsyncExitStack() as stack:
+            artifacts = ArtifactStore()
+            stack.push_async_callback(artifacts.aclose)
+            stack.callback(owner.release_turn, asyncio.current_task())
+            stack.push_async_callback(run.close_environment_snapshots)
+            registry = build_tool_registry(artifacts, workspace_root=cwd, config=config,
+                llm_provider=adapter, mcp_manager=self.mcp_manager)
+            for spec in (record.context_snapshot or {}).get("app_server_dynamic_tools") or ():
+                tool = _dynamic_tool_declaration(spec)()
+                if registry.get_tool(tool.name) is None:
+                    registry.register(tool, owner="app_server_dynamic")
+            state = await self._capture_thread_step(record, cwd, permission, run, "",
+                registry=registry, artifact_store=artifacts)
+            await prepare_environment_companions(run, registry, None, config_stack=config.config_layer_stack)
+            register_context_window_tools(registry, builder._context_window_config,
+                model_messages=config.llm.model_messages)
+            mcp_version, mcp_instructions = await capture_mcp_catalog(registry, run)
+            registry = registry.fork()
+            for tool in await plugin_install_declarations(run, execution, cwd, approvals_available=True):
+                registry.register(tool, owner="plugin-install-suggestions")
+            context = ToolExecutionContext(permission=permission, permission_checker=checker, run_context=run,
+                model_execution=execution, workspace_root=cwd, conversation_id=tid, llm=adapter, tool_registry=registry)
+            schemas = ModelToolSchemas().derive(tool_context=context, tool_registry=registry, state=state,
+                permission_checker=checker, workspace_root=cwd, llm=adapter, code_mode_only=config.agent.code_mode_only,
+                base_policy=active_toolset_policy_for_context(permission_context=permission),
+                mcp_version=mcp_version, mcp_instructions=mcp_instructions)
+            model_messages, has_model = builder._captured_prompt_model_messages()
+            prompt = PromptBuilderV2().build(state=state, model_slug=execution.model,
+                base_instructions=builder._base_instructions, personality=builder._role_personality,
+                captured_model_messages=model_messages, has_captured_model=has_model, include_host_context=False,
+                update_plan_enabled=builder._prompt_config_flag("update_plan_enabled", state)).stable
+            # An ephemeral fork shares the parent's cache route, not its thread identity.
+            session_id = (record.parent_conversation_id if record.ephemeral and record.branch_kind == "fork"
+                          and record.parent_conversation_id else tid)
+            metadata = {"session_id": session_id, "thread_id": tid, "conversation_id": tid, "turn_id": "",
+                "query_source": "user", "_source_hosted_web_search_tool": run.toolset_policy.hosted_web_search_tool}
+            return adapter.schedule_session_prewarm([LLMMessage(role="system", content=prompt)],
+                schemas.tool_schemas, metadata)
+
+    async def _capture_thread_step(self, record, cwd: Path, permission, run, turn_id: str,
             *, registry, artifact_store):
-        """Capture the receiving thread's step before starting a local summary."""
+        """Capture the receiving thread's model, executor and tools for startup or compaction."""
         from backend.agent.environment_runtime import refresh_run_environment_capabilities
         from backend.agent.loop_bootstrap import execution_policy_load
         from backend.agent.state import AgentState
@@ -9573,7 +9674,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 compact_state = None
                 if not capabilities_for_adapter(llm_adapter).native_compaction:
                     compact_run.model_execution = compact_run.active_model_execution = execution
-                    compact_state = await self._capture_local_compaction_step(
+                    compact_state = await self._capture_thread_step(
                         record, cwd, perm_ctx, compact_run, compact_turn_id,
                         registry=compact_tool_registry, artifact_store=compact_artifact_store,
                     )

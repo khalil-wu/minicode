@@ -277,9 +277,15 @@ async def prepare_plugin_install_tools(
     approval_handler,
     presentation: ToolSuggestPresentation = "list_tool",
 ):
+    return await plugin_install_declarations(owner, snapshot, workspace_root,
+        approvals_available=approval_handler is not None, presentation=presentation)
+
+
+async def plugin_install_declarations(owner, snapshot, workspace_root, *, approvals_available: bool,
+        presentation: ToolSuggestPresentation = "list_tool"):
     from backend.plugins.install_suggestions import discover_install_candidates
 
-    if (approval_handler is None or owner.is_subagent or snapshot is None
+    if (not approvals_available or owner.is_subagent or snapshot is None
             or not all(snapshot.config.feature_flags.enabled(name) for name in ("apps", "plugins", "tool_suggest"))):
         owner.plugin_install_tools = None
         return ()

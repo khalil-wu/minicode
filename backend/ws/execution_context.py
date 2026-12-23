@@ -123,6 +123,7 @@ class ConversationThreadRuntime:
     model_context_preparation: asyncio.Task[Any] | None = None
     model_config: Any | None = None
     responses_session: ResponsesWebSocketSession | None = None
+    startup_prewarm: asyncio.Task[None] | None = None
     realtime_runtime: Any | None = None
     async_compaction: AsyncCompaction = field(default_factory=AsyncCompaction)
     goal_wall_clock: GoalWallClockAccounting = field(default_factory=GoalWallClockAccounting)
@@ -132,6 +133,20 @@ class ConversationThreadRuntime:
     last_thread_settings: dict[str, Any] | None = None
     _turn_borrowers: dict[asyncio.Task[Any], set[asyncio.Task[Any]]] = field(default_factory=dict, repr=False)
     _active_turn_tasks: set[asyncio.Task[Any]] = field(default_factory=set, repr=False)
+
+    async def finish_startup_prewarm(self, *, cancel: bool = False) -> None:
+        task = self.startup_prewarm
+        if task is None or task is asyncio.current_task():
+            return
+        if cancel and not task.done():
+            task.cancel()
+        try:
+            # Foreground cancellation also cancels setup and waits for its
+            # adapter to return or discard its socket before the next turn.
+            await asyncio.gather(task, return_exceptions=True)
+        finally:
+            if task.done() and self.startup_prewarm is task:
+                self.startup_prewarm = None
 
     def capture_memory_settings(self, settings: MemorySettings) -> MemorySettings:
         from dataclasses import replace
@@ -205,6 +220,7 @@ class ConversationThreadRuntime:
                 errors.append(exc)
                 return False
 
+        await _run_step(self.finish_startup_prewarm(cancel=True))
         await _run_step(self.async_compaction.aclose())
         if self.realtime_runtime is not None:
             await _run_step(self.realtime_runtime.aclose())

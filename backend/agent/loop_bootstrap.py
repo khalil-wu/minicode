@@ -752,21 +752,11 @@ async def _bootstrap_agent_loop_impl(
         thread_runtime.exec_policy_owner = owner
     run_context.exec_policy_owner = owner
     if run_context.turn_environments is not None:
-        from backend.network.runtime import prepare_environment_network_step
+        from backend.agent.environment_runtime import prepare_environment_companions
 
         trace.mark("bootstrap.companions.start")
-        run_context.network_step = await prepare_environment_network_step(
-            environment_manager=run_context.environment_manager, snapshot=run_context.turn_environments,
-            config_stack=turn_config_stack, exec_policy_sources=owner.sources)
-        from backend.mcp.node_repl import register_node_companion
-
-        await register_node_companion(run_context, request.tool_registry, agent_session, execution=run_context.model_execution)
-        from backend.mcp.artifact_template_picker import register_artifact_template_picker
-
-        await register_artifact_template_picker(run_context, request.tool_registry, execution=run_context.model_execution)
-        from backend.mcp.cua_repl import register_cua_companion
-
-        await register_cua_companion(run_context, agent_session, execution=run_context.model_execution)
+        await prepare_environment_companions(run_context, request.tool_registry, agent_session,
+            config_stack=turn_config_stack)
         trace.mark("bootstrap.companions.done")
         # Capabilities, network step and companions are ready for this turn;
         # the iteration boundary reuses them instead of rebuilding the surface.

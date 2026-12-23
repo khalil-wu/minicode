@@ -2750,7 +2750,7 @@ class OpenAIAdapter(LLMAdapter):
         return (owner[0], owner[1], owner[3]) if owner is not None else None
 
     def session_prewarm_needed(self, metadata):
-        if self._closed or not self.supports_session_prewarm:
+        if self._closed or not self.supports_session_prewarm or self._responses_websocket.session.startup_prewarm_attempted:
             return False
         from websockets.protocol import State
 
@@ -2883,7 +2883,12 @@ class OpenAIAdapter(LLMAdapter):
             finally:
                 await _close_async_iterator(stream)
                 await request.aclose()
-        return self._schedule_session_warmup(metadata, "prompt", warm_session)
+        task = self._schedule_session_warmup(metadata, "prompt", warm_session)
+        if task is not None and self._responses_websocket.session.owner:
+            # The first real request must proceed directly even when the
+            # optional startup request failed or the peer dropped its socket.
+            self._responses_websocket.session.startup_prewarm_attempted = True
+        return task
 
     async def transcribe_audio(self, content: bytes, *, filename: str, model: str, language: str = "", prompt: str = "") -> str:
         headers = {key: value for key, value in self._images_headers().items() if key.lower() != "content-type"}
