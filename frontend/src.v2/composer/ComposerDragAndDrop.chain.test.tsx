@@ -56,6 +56,9 @@ beforeEach(() => useAppStore.setState({ composerPlainTextMode: true }));
 vi.mock("./RichComposerEditor", async () => ({ RichComposerEditor: (await import("../../test/literal-composer-editor")).LiteralComposerEditor }));
 
 import { Composer } from "./Composer";
+import { MINICODE_THREAD_DRAG_MIME } from "./pastedText";
+import { dispatchQueuedMessageHistory, resetQueuedMessageHistoryForTests, waitForQueuedMessageHistory } from "./queued-message-undo";
+import { addThreadReference, getThreadReferences, removeSubmittedThreadReferences, removeThreadReference, resetThreadReferencesForTests, subscribeThreadReferences } from "../lib/thread-references";
 
 beforeEach(() => {
   localStorage.clear();
@@ -153,6 +156,78 @@ describe.each([false, true])("real composer file drop (minimal=%s)", (minimal) =
 });
 
 describe("composer drag lifecycle", () => {
+  const batch = (...threads: unknown[]) => ({ types: [MINICODE_THREAD_DRAG_MIME],
+    getData: () => JSON.stringify({ kind: "thread", threads }) });
+  const local = (threadId: string) => ({ threadId, hostId: "local", title: threadId.toUpperCase() });
+  const ids = (key = "drop-owner") => getThreadReferences(key).map(item => item.threadId);
+  afterEach(() => {
+    resetQueuedMessageHistoryForTests();
+    resetThreadReferencesForTests();
+    useAppStore.setState({ pendingConversationSwitchId: null });
+  });
+
+  it("delivers a selection once in list order, excluding self, existing and repeated threads", async () => {
+    addThreadReference("drop-owner", { ...local("previous"), source: "picker" });
+    const { composer } = renderComposer();
+    const dataTransfer = batch(local("drop-owner"), local("two"), local("previous"), local("two"), local("four"));
+    const notify = vi.fn();
+    const stop = subscribeThreadReferences(notify);
+    try {
+      fireEvent.dragOver(composer, { dataTransfer });
+      fireEvent.drop(composer, { dataTransfer });
+      expect(ids()).toEqual(["previous", "two", "four"]);
+      const beforeUndo = getThreadReferences("drop-owner").slice(1);
+      expect(notify).toHaveBeenCalledOnce();
+      expect(mocks.pushToast).toHaveBeenCalledOnce();
+      fireEvent.drop(composer, { dataTransfer });
+      expect(notify).toHaveBeenCalledOnce();
+      expect(mocks.pushToast).toHaveBeenCalledOnce();
+      act(() => useAppStore.setState({ conversationId: "next-owner", draft: "new draft" }));
+      await act(async () => { expect(dispatchQueuedMessageHistory("undo")).toBe(true); await waitForQueuedMessageHistory(); });
+      expect(ids()).toEqual(["previous"]);
+      expect(ids("next-owner")).toEqual([]);
+      await act(async () => { expect(dispatchQueuedMessageHistory("redo")).toBe(true); await waitForQueuedMessageHistory(); });
+      expect(ids()).toEqual(["previous", "two", "four"]);
+      expect(useAppStore.getState()).toMatchObject({ conversationId: "next-owner", draft: "new draft" });
+      expect(notify).toHaveBeenCalledTimes(3);
+      expect(removeSubmittedThreadReferences("drop-owner", beforeUndo)).toBe(0);
+    } finally { stop(); }
+  });
+
+  it("does not remove a replacement reference or resurrect a previously deleted one on batch undo and redo", async () => {
+    const { composer } = renderComposer();
+    fireEvent.drop(composer, { dataTransfer: batch(local("one"), local("two"), local("three")) });
+    act(() => {
+      removeThreadReference("drop-owner", "one");
+      removeThreadReference("drop-owner", "three");
+      addThreadReference("drop-owner", { ...local("one"), title: "Newer", source: "picker" });
+    });
+    await act(async () => { expect(dispatchQueuedMessageHistory("undo")).toBe(true); await waitForQueuedMessageHistory(); });
+    expect(getThreadReferences("drop-owner")).toMatchObject([{ threadId: "one", title: "Newer" }]);
+    await act(async () => { expect(dispatchQueuedMessageHistory("redo")).toBe(true); await waitForQueuedMessageHistory(); });
+    expect(ids()).toEqual(["one", "two"]);
+    act(() => resetThreadReferencesForTests());
+    expect(dispatchQueuedMessageHistory("undo")).toBe(false);
+  });
+
+  it("rejects mixed hosts, malformed selections and owner switches between hover and drop atomically", () => {
+    const { composer } = renderComposer();
+    for (const bad of [null, {}, { threadId: "anonymous" }, local(" "), { ...local("foreign"), hostId: "remote" }]) {
+      fireEvent.drop(composer, { dataTransfer: batch(local("one"), bad) });
+    }
+    const dataTransfer = batch(local("two"), local("three"));
+    fireEvent.dragOver(composer, { dataTransfer });
+    act(() => useAppStore.setState({ conversationId: "next-owner" }));
+    fireEvent.dragOver(composer, { dataTransfer });
+    fireEvent.drop(composer, { dataTransfer });
+    act(() => useAppStore.setState({ pendingConversationSwitchId: "pending" }));
+    fireEvent.drop(composer, { dataTransfer: batch(local("four"), local("five")) });
+    expect(ids()).toEqual([]);
+    expect(ids("next-owner")).toEqual([]);
+    expect(dispatchQueuedMessageHistory("undo")).toBe(false);
+    expect(mocks.pushToast).not.toHaveBeenCalled();
+  });
+
   it("leaves ordinary text drag and drop available to the browser", () => {
     const { input, composer } = renderComposer();
     const dataTransfer = { types: ["text/plain"], files: [], getData: () => "dragged text" };

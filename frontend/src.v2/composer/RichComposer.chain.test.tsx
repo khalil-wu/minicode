@@ -223,6 +223,34 @@ it("keeps pasted self links as editable links and resolves their titles only on 
   expect(mocks.send.mock.calls[0][0].backendContent).toBe("[Local title](" + chatLink + ") [Local title](" + chatLink + ") [聊天对话串](" + chatLink + "?hostId=second)");
 });
 
+it("sends one ordered selection, retaining it on failure and removing only submitted references on retry", async () => {
+  useAppStore.setState({ draft: "review" });
+  mocks.send.mockResolvedValueOnce(false);
+  render(<Composer />);
+  const input = screen.getByRole("textbox");
+  const drop = (...ids: string[]) => fireEvent.drop(input.closest(".composer-container")!, { dataTransfer: {
+    types: [MINICODE_THREAD_DRAG_MIME], getData: () => JSON.stringify({ kind: "thread",
+      threads: ids.map(threadId => ({ threadId, hostId: "local", title: threadId })) }),
+  } });
+  drop("rich-owner", "second", "third", "second", "fourth");
+  fireEvent.keyDown(input, { key: "Enter", keyCode: 13 });
+  await waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
+  const content = String(mocks.send.mock.calls[0][0].backendContent);
+  expect(content.split("[thread:").slice(1).map(ref => ref.split(" host=")[0])).toEqual(["second", "third", "fourth"]);
+  await waitFor(() => expect(useAppStore.getState().draft).toBe("review"));
+  expect(getThreadReferences("rich-owner").map(ref => ref.threadId)).toEqual(["second", "third", "fourth"]);
+  let accept!: () => void;
+  mocks.send.mockImplementationOnce(options => new Promise(resolve => {
+    accept = () => { (options.onSubmitted as () => void)(); resolve(true); };
+  }));
+  fireEvent.keyDown(input, { key: "Enter", keyCode: 13 });
+  await waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(2));
+  expect(mocks.send.mock.calls[1][0].backendContent).toEqual(content);
+  drop("second", "newer");
+  await act(async () => accept());
+  await waitFor(() => expect(getThreadReferences("rich-owner").map(ref => ref.threadId)).toEqual(["second", "newer"]));
+});
+
 it("excludes a dropped chat by both host and thread and retains one remote reference on a failed send", async () => {
   useAppStore.setState({ draft: "review" });
   mocks.send.mockResolvedValueOnce(false);
