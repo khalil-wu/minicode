@@ -13,6 +13,10 @@ Original consumers:
   TitleBarLeadingActionsGroup and original context-key toggled state.
 - src/vs/workbench/browser/parts/titlebar/media/titlebarpart.css:
   titlebar native-controls reservation and the original draggable region.
+- src/vs/base/browser/ui/menu/menubar.ts and menubar.css:
+  MenuBar.updateOverflowAction owns the overflow-menu-only state. At that
+  point the macOS embedder applies the original right toolbar's min-content
+  sizing to the left group so the window controls and menu clear Go Back.
 - src/vs/workbench/electron-browser/parts/titlebar/titlebarPart.ts:
   the native titlebar consumes the actual source height and theme.
 - src/vs/platform/window/common/window.ts:

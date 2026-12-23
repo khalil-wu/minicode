@@ -18,7 +18,11 @@ async function installSourceChrome(source, initial) {
   const style = document.createElement("style");
   // Same container and native-controls reservation as titlebarpart.css. The
   // actual parent owns macOS traffic lights; the web workbench owns all actions.
-  style.textContent = ".monaco-workbench.web.mac .part.titlebar .titlebar-left .window-controls-container { width: var(--minicode-native-controls-inset, 0px); }";
+  // Mirror the right toolbar's min-content floor only after VS Code has
+  // collapsed the menu. An expanded menu must still shrink to trigger overflow.
+  style.textContent =
+    ".monaco-workbench.web.mac .part.titlebar .titlebar-left .window-controls-container { width: var(--minicode-native-controls-inset, 0px); }" +
+    ".monaco-workbench.web.mac .part.titlebar > .titlebar-container.has-center > .titlebar-left:has(> .menubar.overflow-menu-only) { min-width: min-content; }";
   document.head.appendChild(style);
   const dispose = () => {
     enabled?.reset(); chatVisible?.reset();

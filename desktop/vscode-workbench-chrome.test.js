@@ -44,7 +44,7 @@ async function sourceFixture(t, layout = {}) {
   const install = dom.window.eval(`(${installSourceChrome.toString()})`);
   await install(source, state);
   const bridge = dom.window.__minicodeSourceChrome;
-  return { bridge, state, themes, layouts, layoutService, commands, menuItems, source, apply,
+  return { bridge, state, themes, layouts, layoutService, commands, menuItems, source, apply, root,
     theme: (nextType, colors) => { apply(nextType, colors); for (const listener of themes) listener(); } };
 }
 
@@ -154,6 +154,32 @@ test("only the main editor sees the parent chat at its right edge, without resiz
   f.bridge.dispose();
   assert.equal(editor.layoutService, service);
   assert.equal(calls.at(-1).chat, false);
+});
+
+test("the macOS Code titlebar reserves the overflow menu only while it shares the row with navigation", async t => {
+  const { root, bridge } = await sourceFixture(t);
+  root.classList.add("web", "mac");
+  root.querySelector(".titlebar").innerHTML =
+    '<div class="titlebar-container has-center"><div class="titlebar-left">' +
+    '<div class="window-controls-container"></div><div class="menubar"></div></div></div>';
+  const left = root.querySelector(".titlebar-left");
+  const menu = left.querySelector(".menubar");
+  const minimum = () => root.ownerDocument.defaultView.getComputedStyle(left).minWidth;
+  const original = minimum();
+  menu.classList.add("overflow-menu-only");
+  assert.equal(minimum(), "min-content");
+  menu.classList.remove("overflow-menu-only");
+  assert.equal(minimum(), original, "expanded menus retain VS Code's overflow sizing");
+  menu.classList.add("overflow-menu-only");
+  left.parentElement.classList.remove("has-center");
+  assert.equal(minimum(), original);
+  left.parentElement.classList.add("has-center");
+  root.classList.remove("mac");
+  assert.equal(minimum(), original);
+  root.classList.add("mac");
+  assert.equal(minimum(), "min-content");
+  bridge.dispose();
+  assert.equal(minimum(), original);
 });
 
 test("source titlebar keeps one mode menu and a distinct chat toggle through locale and visibility changes", async t => {
