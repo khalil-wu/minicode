@@ -43,6 +43,7 @@ test("pressing the upper half of a sidebar close button keeps the icon and hit t
     const selected = tabs.locator('button[role="tab"][aria-selected="true"]');
     const activeId = await selected.getAttribute("id");
     for (const active of [false, true]) {
+      await composer.focus();
       const tab = tabs.and(page.locator(active ? '[data-active="true"]' : '[data-active="false"]')).last();
       await tab.hover();
       const close = tab.locator("[data-panel-tab-close]");
@@ -51,6 +52,7 @@ test("pressing the upper half of a sidebar close button keeps the icon and hit t
       const x = bounds.x + bounds.width / 2;
       const y = bounds.y + bounds.height / 4;
       await page.mouse.move(x, y);
+      const hoverBackground = await close.evaluate(button => getComputedStyle(button).backgroundColor);
       await page.mouse.down();
       try {
         const held = await close.evaluate((button, { x, y }) => {
@@ -62,6 +64,9 @@ test("pressing the upper half of a sidebar close button keeps the icon and hit t
         expect(held.button).toBeCloseTo(bounds.y + bounds.height / 2, 1);
         expect(held.icon).toBeCloseTo(held.tab, 1);
         expect(held.hit).toBe(true);
+        await expect(composer).toBeFocused();
+        await expect(close).toHaveAttribute("tabindex", "-1");
+        expect(await close.evaluate(button => getComputedStyle(button).backgroundColor)).not.toBe(hoverBackground);
       } finally { await page.mouse.up(); }
       await expect(tabs).toHaveCount(active ? 1 : 2);
       if (!active) await expect(selected).toHaveAttribute("id", activeId!);
