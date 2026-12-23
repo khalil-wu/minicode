@@ -190,3 +190,17 @@ hint processes the click. Moving from the title onto that rail cancels
 the separate in-page session preview. Source component measurements and
 production interactions are in output/ui-1223/ordinary/ and archive-title/
 in the UI worktree. No separate license notice appeared in the factories.
+
+Top-level thread insets, Codex Desktop 26.1209.32027, read-only webview.asar
+
+/webview/assets/async/925098.0c15dd9d53.js, xefq functions mG, pQ and D8ee.s
+/webview/assets/async/30084.4465d3da80.js, wJKF.pW, qK2L.X and XepY.R
+/webview/assets/async/510451.b4b4995802.js, oprL and cSic.y
+/webview/assets/9e999ec9564d.css, padding-row-x, padding-row-cell-x
+
+Pinned and custom sections use the same ungrouped thread row as Recents in
+mG. At desktop scale the section and the thread each have 8px of leading
+padding. The custom section selector targets only direct thread children
+of its sortable items. A project in the section can contain a separate
+nested list. Local measurements of the mounted list and production renderer
+are in output/ui-1223/ordinary/listbefore-* and listafter-*.
