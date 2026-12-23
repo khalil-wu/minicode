@@ -1042,12 +1042,23 @@ class JsonRpcSession:
             )
             return
 
-        if method in self._experimental_methods and not self.experimental_api:
+        # common.rs:917–930 inspects the nested deferral flags, while
+        # thread/items/read as a whole requires the experimental capability.
+        experimental_reason = method if method in self._experimental_methods else None
+        if not self.experimental_api and method in {"thread/items/list", "thread/items/read"}:
+            from .thread_items import validate_params
+
+            try:
+                experimental_reason = validate_params(method, params) or experimental_reason
+            except JsonRpcError as exc:
+                await self._send_response(req_id, error=exc)
+                return
+        if experimental_reason and not self.experimental_api:
             await self._send_response(
                 req_id,
                 error=JsonRpcError(
                     INVALID_REQUEST,
-                    f"{method} requires experimentalApi capability",
+                    f"{experimental_reason} requires experimentalApi capability",
                 ),
             )
             return

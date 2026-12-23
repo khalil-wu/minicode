@@ -341,44 +341,17 @@ class AppServerExtendedHandlersMixin:
         return {"data": page, "nextCursor": next_cursor, "backwardsCursor": backwards_cursor}
 
     async def handle_thread_items_read(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        """Read specific turn items by (threadId, turnId, itemIds)."""
-        from backend.app_server import service as _svc
-
-        tid = _non_empty_str(params.get("threadId"), "threadId")
-        turn_id = _non_empty_str(params.get("turnId"), "turnId")
-        raw_ids = params.get("itemIds")
-        if (
-            not isinstance(raw_ids, list)
-            or len(raw_ids) < 1
-            or len(raw_ids) > 100
-            or not all(isinstance(x, str) and x.strip() for x in raw_ids)
-        ):
-            raise JsonRpcError(
-                INVALID_PARAMS,
-                "itemIds must contain between 1 and 100 non-empty strings",
-            )
-        requested_ids = {item.strip() for item in raw_ids}
-
-        record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
-        if record is None:
-            raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
-        turns, entries = _svc._thread_history_page(record, active_turn_ids=self._active_turn_ids_for(tid))
-        if not _svc._thread_history_start(record) and turn_id not in {t["id"] for t in turns}:
-            raise JsonRpcError(INVALID_PARAMS, f"Turn not found: {turn_id}")
-
         # v2/thread.rs:1919–1933,1986–1992 returns the same ThreadItemEntry
         # as thread/items/list, with the full output and recorded times.
-        items = [
-            entry
-            for entry in entries
-            if entry["turnId"] == turn_id and str(entry["item"].get("id") or "") in requested_ids
-        ]
-        return {"data": items}
+        rows, _ = await self._item_history("thread/items/read", params)
+        requested = set(params["itemIds"])
+        return {"data": [row for row in rows if row["turnId"] == params["turnId"] and row["item"]["id"] in requested]}
 
     async def handle_thread_timeline_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         """List the most recent page of persisted ordinary and voice history."""
         from backend.app_server import service as _svc
-        from backend.app_server.thread_timeline import page_limit, timeline_page
+        from backend.app_server.thread_items import has_paginated_history, page_limit
+        from backend.app_server.thread_timeline import timeline_page
         from backend.conversations.models import CONVERSATION_ID_PATTERN
 
         tid = _svc._ensure_valid_relation_thread_id_format(_non_empty_str(params.get("threadId"), "threadId"), label="thread id")
@@ -388,7 +361,7 @@ class AppServerExtendedHandlersMixin:
         if record is not None and getattr(record, "archived", False):
             raise JsonRpcError(INVALID_REQUEST, f"thread {tid} is archived")
         active = self._active_turn_ids_for(tid)
-        if record is None or (not record.transcript and not active and not record.parent_conversation_id):
+        if not has_paginated_history(record, active):
             raise JsonRpcError(METHOD_NOT_FOUND, "thread/timeline/list is not supported yet")
         return timeline_page(record, active_turn_ids=active, cursor=params.get("cursor"), limit=limit)
 
