@@ -33,3 +33,11 @@ MiniCode retains the live conversation in its repository and applies its
 normal projection and revision checks without persisting the thread,
 execution log, run checkpoint, metrics or main run. An ephemeral fork
 inherits the source's provider session route and owns a new thread ID.
+
+Persistence requirements for ephemeral sessions follow core/src/thread_manager.rs
+(1267–1281, 1315–1330), app-server-protocol/src/protocol/v2/thread.rs
+(949–1041), and these files in app-server/src/request_processors:
+thread_processor.rs (1834–1870, 2221–2242), thread_delete.rs (85–97),
+thread_goal_processor.rs (323–339, 390–401), thread_queue_processor.rs
+(77–108, 135–148, 255–270), thread_attachments.rs (59–68, 104–136,
+277–286) and thread_read_state.rs (159–175).
