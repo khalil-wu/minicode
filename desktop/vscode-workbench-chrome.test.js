@@ -178,8 +178,64 @@ test("the macOS Code titlebar reserves the overflow menu only while it shares th
   assert.equal(minimum(), original);
   root.classList.add("mac");
   assert.equal(minimum(), "min-content");
+  menu.remove();
+  assert.equal(minimum(), "min-content", "the native window controls also need space without a menu");
   bridge.dispose();
   assert.equal(minimum(), original);
+});
+
+test("narrow title actions use the source toolbar's overflow and follow navigation and toolbar replacement", async t => {
+  const f = await sourceFixture(t);
+  const { root, bridge } = f;
+  const dom = root.ownerDocument.defaultView;
+  const observers = new Set();
+  dom.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; this.targets = []; observers.add(this); }
+    observe(node) { this.targets.push(node); }
+    disconnect() { observers.delete(this); }
+  };
+  const rootContainer = root.querySelector(".titlebar");
+  rootContainer.innerHTML = '<div></div><div style="margin:0 10px"><div class="command-center-center" style="margin:0 6px"></div></div><div></div>';
+  const [leftContent, centerContent, actionToolBarElement] = rootContainer.children;
+  const picker = centerContent.firstChild;
+  let width = 268;
+  rootContainer.getBoundingClientRect = () => ({ height: 35, right: width });
+  leftContent.getBoundingClientRect = () => ({ right: 124 });
+  picker.getBoundingClientRect = () => ({ left: 192, height: 24, width: 2 });
+  const makeBar = () => ({ options: {}, widths: [], relayout() { this.widths.push(this.options.responsiveBehavior.getAvailableWidth()); } });
+  const bar = makeBar();
+  const title = f.layoutService.titleBarPartView = { rootContainer, leftContent, centerContent, actionToolBarElement, actionToolBar: bar };
+  bridge.drain();
+  bridge.drain();
+  const behavior = bar.options.responsiveBehavior;
+  assert.equal(behavior.enabled, true);
+  assert.equal(behavior.kind, "all");
+  assert.equal(behavior.reserveMinWidth, false);
+  assert(behavior.overflowsLast({ id: "_minicode.shell.chat" }));
+  assert(!behavior.overflowsLast({ id: "workbench.action.togglePanel" }));
+  assert.deepEqual(bar.widths, [36], "polling does not refit a stable toolbar");
+  assert.equal(observers.size, 1);
+  const [observer] = observers;
+  assert.deepEqual(observer.targets, [rootContainer, leftContent]);
+  width = 480;
+  observer.callback();
+  assert.deepEqual(bar.widths, [36, 248]);
+  picker.remove();
+  await Promise.resolve();
+  assert.deepEqual(bar.widths, [36, 248, 336]);
+  const next = title.actionToolBar = makeBar();
+  actionToolBarElement.appendChild(root.ownerDocument.createElement("div"));
+  await Promise.resolve();
+  assert(!observers.has(observer));
+  assert.equal(observers.size, 1);
+  assert.equal(bar.options.responsiveBehavior, undefined);
+  assert.deepEqual(next.widths, [336]);
+  bridge.dispose();
+  centerContent.appendChild(picker);
+  await Promise.resolve();
+  assert.equal(observers.size, 0);
+  assert.deepEqual(next.widths, [336, Infinity], "all actions restored before releasing the live toolbar");
+  assert.equal(next.options.responsiveBehavior, undefined);
 });
 
 test("source titlebar keeps one mode menu and a distinct chat toggle through locale and visibility changes", async t => {

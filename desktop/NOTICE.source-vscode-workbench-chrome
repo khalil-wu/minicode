@@ -14,9 +14,23 @@ Original consumers:
 - src/vs/workbench/browser/parts/titlebar/media/titlebarpart.css:
   titlebar native-controls reservation and the original draggable region.
 - src/vs/base/browser/ui/menu/menubar.ts and menubar.css:
-  MenuBar.updateOverflowAction owns the overflow-menu-only state. At that
-  point the macOS embedder applies the original right toolbar's min-content
-  sizing to the left group so the window controls and menu clear Go Back.
+  MenuBar.updateOverflowAction owns the overflow-menu-only state. When the
+  menu is absent or collapsed, the macOS embedder applies the original right
+  toolbar's min-content sizing to the left so the controls clear Go Back.
+- src/vs/base/browser/ui/toolbar/toolbar.ts and
+  src/vs/workbench/browser/parts/auxiliarybar/auxiliaryBarPart.ts:
+  ToolBar.relayout and getToolbarResponsiveBehavior provide responsive
+  overflow, 22px action widths, priority, focus and separator handling.
+  The host installs the options on the existing title actions toolbar and
+  prioritizes the adjacent chat toggle. The live toolbar retains the same
+  actions, menus, user-hidden items, context and command execution.
+- src/vs/workbench/contrib/browserView/electron-browser/features/browserNavigationFeatures.ts
+  and src/vs/workbench/browser/parts/titlebar/commandCenterControl.ts:
+  Like the flexible URL bar, the center changes width with the toolbar.
+  The available width comes from the root and command center bounds, leaving
+  its original margins, navigation and a square target for the quick picker.
+  The host observes the embedded title region and follows the source's
+  toolbar recreation. The pinned title part and toolbar options are internal.
 - src/vs/workbench/electron-browser/parts/titlebar/titlebarPart.ts:
   the native titlebar consumes the actual source height and theme.
 - src/vs/platform/window/common/window.ts:
