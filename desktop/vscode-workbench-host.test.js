@@ -391,6 +391,39 @@ test("New Window uses the current provider's target without reusing or unloading
   assert.ok(source.scripts.some(script => script.includes("finish(2, true)")));
 });
 
+test("Code opens an already active folder in its owning window without replacing either working copy", async t => {
+  const f = await setup(t, { folderNavigationNext: nextRestoredNavigation });
+  const opened = [], focused = [];
+  let live = true, ordinary = true, senderOrdinary = true;
+  const folderNavigation = { ownerId: "stable-window", requestOwner: { session_id: "first", conversation_id: "active" },
+    isCurrent: () => live, isOrdinary: () => ordinary, focusWindow: () => { focused.push(f.owner); return true; } };
+  await f.show(f.workspaceA, { folderNavigation });
+  const second = f.newOwner();
+  await f.host.show(second, { workspaceRoot: "", bounds, windowKey: "second", folderNavigation: {
+    ownerId: "second", draftOwner: { session_id: "two", draft_id: "empty" }, isCurrent: () => true, isOrdinary: () => senderOrdinary,
+    openWindow: async target => { opened.push(target); return true; },
+  } });
+  const [editor, welcome] = f.views;
+  editor.unsavedMarker = "original, unsaved";
+  const open = newWindow => welcome.navigate({ folder: recentFolderPath(f.workspaceA) }, { newWindow });
+  await open(true); await open(false);
+  assert.deepEqual(focused, [f.owner, f.owner]); assert.deepEqual(opened, []);
+  assert.deepEqual(second.sent, []); assert.equal(editor.unsavedMarker, "original, unsaved");
+  assert.equal(welcome.visible, true); assert.equal(editor.visible, true);
+  assert.ok(welcome.scripts.some(script => script.includes("finish(1, true)")));
+  assert.ok(welcome.scripts.some(script => script.includes("finish(2)")));
+  for (const state of ["inactive", "private owner", "private sender", "descriptor", "hidden"]) {
+    live = state !== "inactive"; ordinary = state !== "private owner"; senderOrdinary = state !== "private sender";
+    if (state === "descriptor") { commitOriginalPage(editor, "?workspace=/another.code-workspace"); await new Promise(setImmediate); }
+    if (state === "hidden") {
+      commitOriginalPage(editor, "?" + new URLSearchParams({ folder: recentFolderPath(f.workspaceA) }));
+      await new Promise(setImmediate); f.host.hide(f.owner);
+    }
+    await open(true);
+    assert.equal(focused.length, 2); assert.equal(opened.pop(), f.workspaceA);
+  }
+});
+
 test("New Window opens a saved workspace under its existing folder without unloading the source", async t => {
   const opened = [];
   const f = await setup(t, { folderNavigationNext: nextRestoredNavigation });
@@ -422,6 +455,26 @@ test("New Window opens a saved workspace under its existing folder without unloa
   await source.navigate({ workspace });
   assert.deepEqual(opened, [[f.workspaceA, saved]]);
   assert.equal(f.owner.sent.length, 0);
+});
+
+test("an already open local workspace descriptor is focused only when its original location matches", async t => {
+  const f = await setup(t, { folderNavigationNext: nextRestoredNavigation });
+  const saved = path.join(f.workspaceA, "test + 雪 %23 #.code-workspace");
+  await fs.writeFile(saved, "{}");
+  const opened = []; let focused = 0;
+  const scope = { ownerId: "stable-window", requestOwner: { session_id: "one", conversation_id: "active" },
+    isCurrent: () => true, isOrdinary: () => true };
+  await f.show(f.workspaceA, { folderNavigation: { ...scope, initialWorkspaceFile: saved, focusWindow: () => { focused++; return true; } } });
+  await f.host.show(f.newOwner(), { workspaceRoot: f.workspaceA, bounds, windowKey: "second", folderNavigation: {
+    ...scope, ownerId: "second", requestOwner: { session_id: "two", conversation_id: "second" },
+    openWindow: async (...args) => { opened.push(args); return true; },
+  } });
+  const [editor, picker] = f.views, workspace = recentFolderPath(saved);
+  await picker.navigate({ workspace }, { newWindow: true });
+  assert.equal(focused, 1); assert.deepEqual(opened, []);
+  commitOriginalPage(editor, "?workspace=/different.code-workspace"); await new Promise(setImmediate);
+  await picker.navigate({ workspace }, { newWindow: true });
+  assert.equal(focused, 1); assert.deepEqual(opened, [[f.workspaceA, saved]]);
 });
 
 test("cold Code remembers the committed saved workspace and clears it on return to the folder", async t => {
