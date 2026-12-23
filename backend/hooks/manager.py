@@ -1751,7 +1751,9 @@ class HookManager:
                 row_status = "blocked"
             entries_out: list[dict[str, str]] = []
             err_text = str(summary_row.get("error") or summary_row.get("stderr") or "").strip()
-            if err_text:
+            if event == HookEvent.USER_PROMPT_SUBMIT and row_status == "blocked" and err_text:
+                entries_out.append({"kind": "feedback", "text": err_text})
+            elif err_text:
                 entries_out.append({"kind": "error" if row_status == "failed" else "warning", "text": err_text})
             elif reduction.feedback and row_status == "blocked":
                 entries_out.append({"kind": "feedback", "text": str(reduction.feedback)})

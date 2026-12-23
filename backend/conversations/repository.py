@@ -1373,7 +1373,7 @@ class ConversationRepository:
             return True
 
     def append_transcript_message(
-        self, conversation_id: str, message: dict[str, Any]
+        self, conversation_id: str, message: dict[str, Any], *, before_message_id: str | None = None,
     ) -> ConversationRecord | None:
         with self._store_lock(conversation_id):
             record = self._load_record_for_mutation(conversation_id, copy_history=False)
@@ -1401,6 +1401,14 @@ class ConversationRepository:
             if replace_index >= 0:
                 merge_message_delegations(record.transcript[replace_index], next_message)
                 record.transcript[replace_index] = next_message
+            elif before_message_id:
+                # A prompt hook can finish after the turn's crash-recovery
+                # placeholder. Insert its accepted user ahead of that row in
+                # one locked mutation, leaving concurrent transcript work intact.
+                replace_index = next((i for i, row in enumerate(record.transcript)
+                    if row.get("id") == before_message_id and row.get("turn_id") == next_message.get("turn_id")
+                    and row.get("role") == "assistant"), len(record.transcript))
+                record.transcript.insert(replace_index, next_message)
             else:
                 record.transcript.append(next_message)
             record.message_count = len(record.transcript)

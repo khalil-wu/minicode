@@ -167,11 +167,21 @@ def _client_items(request):
     return [item for item in request.body["input"] if "CLIENT_PRIVATE" in _input_text(item)]
 
 
-async def _install_prompt_hook(settings, workspace, rpc):
+async def _install_prompt_hook(settings, workspace, rpc, *, gate_block=False):
     script = workspace / "submit.py"
+    gate = (
+        "from pathlib import Path\n"
+        "import time\n"
+        "if blocked:\n"
+        "    Path(__file__).with_suffix('.waiting').touch()\n"
+        "    deadline = time.monotonic() + 12\n"
+        "    while not Path(__file__).with_suffix('.ready').exists() and time.monotonic() < deadline:\n"
+        "        time.sleep(.01)\n"
+    ) if gate_block else ""
     script.write_text(
         "import json, sys\n"
         "blocked = json.load(sys.stdin)['prompt'].startswith('blocked')\n"
+        f"{gate}"
         "print(json.dumps({'decision': 'block', 'reason': 'Fixture stopped a request'} if blocked else {}))\n"
     )
     command = shlex.join([sys.executable, str(script)])
@@ -210,29 +220,108 @@ async def test_rejected_submission_leaves_previous_context_active_on_cold_resume
             if prior:
                 await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "accepted"}], additionalContext=old)
                 await _completed(receive)
+            before = await rpc("thread/read", threadId=tid, includeTurns=True)
             mark = len(events)
             await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "blocked question"}],
                       additionalContext=new)
-            while (await receive()).get("method") != "turn/completed":
-                pass
-            runs = [e["params"]["run"] for e in events[mark:] if e.get("method") == "hook/completed"]
-            assert [run["status"] for run in runs] == ["blocked"], events[mark:]
+            await _completed(receive)
+            blocked = [e for e in events[mark:] if e.get("method")]
+            assert [e["method"] for e in blocked] == [
+                "thread/status/changed", "turn/started", "hook/started", "hook/completed",
+                "thread/status/changed", "turn/completed",
+            ]
+            assert blocked[4]["params"]["status"] == {"type": "idle"}
+            assert blocked[-1]["params"]["turn"]["error"] is None
+            run = blocked[3]["params"]["run"]
+            assert run["status"] == "blocked"
+            assert run["entries"] == [{"kind": "feedback", "text": "Fixture stopped a request"}]
+            assert run["id"] == blocked[2]["params"]["run"]["id"] == f"user-prompt-submit:0:{run['sourcePath']}"
             assert len(endpoint.requests) == int(prior)
             saved = ConversationRepository(store).get_conversation(tid).context_snapshot
             assert "CLIENT_PRIVATE_rejected" not in json.dumps(saved)
             assert "CLIENT_PRIVATE_external" not in json.dumps(saved)
+            result = await rpc("thread/read", threadId=tid, includeTurns=True)
+            assert result["readState"] == before["readState"]
+            warm = result["thread"]["turns"]
+            assert len(warm) == 1 + int(prior)
+            assert warm[-1]["items"] == [] and warm[-1]["status"] == "completed" and warm[-1]["error"] is None
+            assert "blocked question" not in json.dumps(events)
         async with _desktop_socket(workspace, store) as (rpc, receive, events):
-            await rpc("thread/resume", threadId=tid)
+            assert (await rpc("thread/resume", threadId=tid))["thread"]["turns"] == warm
             await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "after"}])
             await _completed(receive)
+            methods = [e.get("method") for e in events]
+            assert methods.index("hook/completed") < methods.index("item/started")
             await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "retry"}], additionalContext=new)
             await _completed(receive)
             assert "CLIENT_PRIVATE" not in json.dumps(events)
+            turns = (await rpc("thread/read", threadId=tid, includeTurns=True))["thread"]["turns"]
+            assert turns[:-2] == warm
+            for turn in turns[-2:]:
+                assert [item["type"] for item in turn["items"]] == ["userMessage", "agentMessage"]
+                assert turn["status"] == "completed"
         after, retried = map(_client_items, endpoint.requests[-2:])
+        assert "blocked question" not in json.dumps([req.body for req in endpoint.requests])
         assert after == (_client_items(endpoint.requests[0]) if prior else [])
         assert [_input_text(item) for item in retried[len(after):]] == [
             "<guide>CLIENT_PRIVATE_rejected</guide>", "CLIENT_PRIVATE_external",
         ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("followup", [False, True])
+async def test_rejected_steer_does_not_drop_later_input_or_terminate_as_error(tmp_path, monkeypatch, followup):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    async def respond(request, reader, writer):
+        if request.index == 1:
+            waiting.set()
+        await send_sse(writer, _responses([(f"answer-{request.index}", "final_answer", "Done.")]),
+                       gate=release if request.index == 1 else None, reader=reader)
+
+    async with http_endpoint(respond) as endpoint:
+        _settings(settings, workspace, endpoint, True)
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            await _install_prompt_hook(settings, workspace, rpc, gate_block=followup)
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            turn = await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "accepted"}])
+            try:
+                await asyncio.wait_for(waiting.wait(), 10)
+                await rpc("turn/steer", threadId=tid, expectedTurnId=turn["turn"]["id"],
+                          input=[{"type": "text", "text": "blocked steer"}],
+                          additionalContext={"src": {"kind": "untrusted", "value": "CLIENT_PRIVATE_rejected"}})
+                if followup:
+                    async with asyncio.timeout(10):
+                        while not (workspace / "submit.waiting").exists():
+                            await asyncio.sleep(.01)
+                    await rpc("turn/steer", threadId=tid, expectedTurnId=turn["turn"]["id"],
+                              input=[{"type": "text", "text": "accepted after block"}])
+            finally:
+                (workspace / "submit.ready").touch()
+                release.set()
+            await _completed(receive)
+            runs = [e["params"]["run"] for e in events if e.get("method") == "hook/completed"]
+            assert [run["status"] for run in runs] == ["completed", "blocked"] + (["completed"] if followup else [])
+            assert len({run["id"] for run in runs}) == 1
+            assert not any(e.get("method") == "error" for e in events)
+            [warm] = (await rpc("thread/read", threadId=tid, includeTurns=True))["thread"]["turns"]
+            assert warm["status"] == "completed" and warm["error"] is None
+            expected = ["accepted", "accepted after block"] if followup else ["accepted"]
+            assert [item["content"][0]["text"] for item in warm["items"] if item["type"] == "userMessage"] == expected
+            assert "blocked steer" not in json.dumps(events)
+            assert len(endpoint.requests) == 1 + int(followup)
+            if followup:
+                assert "accepted after block" in json.dumps(endpoint.requests[1].body)
+                assert not _client_items(endpoint.requests[1])
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            assert (await rpc("thread/resume", threadId=tid))["thread"]["turns"] == [warm]
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "next"}])
+            await _completed(receive)
+        assert "blocked steer" not in json.dumps(endpoint.requests[-1].body)
+        assert not _client_items(endpoint.requests[-1])
 
 
 @pytest.mark.asyncio
