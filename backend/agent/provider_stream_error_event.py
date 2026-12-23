@@ -27,6 +27,7 @@ from backend.agent.provider_attempt import provider_progress_id
 from backend.agent.provider_stream_control import (
     ProviderRetryReset,
     reset_for_provider_retry,
+    wait_for_provider_retry,
 )
 from backend.agent.recovery_controller import RecoveryProfile
 from backend.agent.response_utils import append_assistant_history
@@ -538,7 +539,9 @@ async def handle_provider_error_event(
             # false and stacks a MiniCode-specific policy on top of provider
             # SDK behavior.
             wait_seconds, deadline_capped = budget_runtime.bounded_provider_timeout(retry_delay)
-            await sleep_or_cancel(wait_seconds, cancel_event)
+            if await wait_for_provider_retry(sleep_or_cancel, wait_seconds, cancel_event, turn_kernel, stream_state):
+                yield ProviderErrorEventResult("rebuild_context", stream_attempt, None, stream_recovery_attempted)
+                return
             if deadline_capped:
                 raise PhaseDeadlineExceeded
             if switched_transport and getattr(stream_text, "project_commentary_as_message", False):

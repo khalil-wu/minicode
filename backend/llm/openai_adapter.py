@@ -2736,8 +2736,14 @@ class OpenAIAdapter(LLMAdapter):
         return True
 
     @property
+    def responses_stream_transport(self) -> str | None:
+        if self._settings.wire_api != "responses":
+            return None
+        return "websocket" if self._settings.responses_websocket and not self._responses_websocket.http_only else "http"
+
+    @property
     def supports_session_prewarm(self) -> bool:
-        return self._settings.wire_api == "responses" and self._settings.responses_websocket and not self._responses_websocket.http_only
+        return self.responses_stream_transport == "websocket"
 
     @staticmethod
     def _warmup_key(owner):

@@ -276,6 +276,7 @@ async def dispatch_provider_event(
                 # delta already in flight must honor the same step token as
                 # the stream wait. Without it, consume steer after the round.
                 getattr(tool_context, "step_preempt_event", None) is not None
+                and stream_state.responses_transport != "websocket"
                 and text_projection is not None and text_projection.steer_eligible
                 and not stream_state.committed_tool_ids
             ),

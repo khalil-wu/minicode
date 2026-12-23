@@ -18,6 +18,7 @@ from backend.agent.provider_attempt import provider_progress_id
 from backend.agent.provider_stream_control import (
     ProviderRetryReset,
     reset_for_provider_retry,
+    wait_for_provider_retry,
 )
 from backend.agent.provider_stream_failures import (
     recover_provider_failure,
@@ -48,7 +49,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True, slots=True)
 class ProviderTransportFailureResult:
-    action: Literal["retry", "finish"]
+    action: Literal["retry", "rebuild_context", "finish"]
     stream_attempt: int
     retry_budget_boundary: Any | None
     usage: UsageInfo
@@ -286,8 +287,8 @@ async def handle_provider_transport_failure(
                 message="Provider rate limit reached; retrying after the requested delay.",
             )
         wait_seconds, deadline_capped = budget_runtime.bounded_provider_timeout(retry_delay)
-        await sleep_or_cancel(wait_seconds, cancel_event)
-        if deadline_capped:
+        steered = await wait_for_provider_retry(sleep_or_cancel, wait_seconds, cancel_event, turn_kernel, stream_state)
+        if deadline_capped and not steered:
             raise PhaseDeadlineExceeded
         retry_reset = None
         async for reset_update in reset_for_provider_retry(
@@ -302,7 +303,7 @@ async def handle_provider_transport_failure(
         if retry_reset is None:
             raise RuntimeError("provider retry reset returned without a result")
         yield ProviderTransportFailureResult(
-            action="retry",
+            action="rebuild_context" if steered else "retry",
             stream_attempt=new_attempt,
             retry_budget_boundary=None,
             usage=retry_reset.usage,
