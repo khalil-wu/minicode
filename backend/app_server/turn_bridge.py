@@ -1173,29 +1173,23 @@ def _decode_dynamic_tool_result(
         if not isinstance(raw_items, list):
             return invalid
         fields = {"inputText": "text", "inputImage": "imageUrl", "inputAudio": "audioUrl"}
-        canonical = []
+        items = []
         for item in raw_items:
             kind = item.get("type") if isinstance(item, Mapping) else None
             if not isinstance(kind, str) or kind not in fields or not isinstance(item.get(fields[kind]), str):
                 return invalid
-            canonical.append({"type": kind, fields[kind]: item[fields[kind]]})
-        if any(item.get("imageUrl", "")[:6].lower().startswith(("http:", "https:")) for item in canonical):
-            return failure("remote image URLs are not supported; use an inline data URL instead")
-        if any(item["type"] == "inputAudio" and item["audioUrl"][:5].lower() != "data:" for item in canonical):
-            return failure("audio URLs must use an inline data URL")
-        return _DecodedDynamicToolResult(success, canonical)
-    if raw_items is None:
-        raw_items = response.get("content_items")
-    items = _normalize_dynamic_content_items(raw_items)
+            items.append({"type": kind, fields[kind]: item[fields[kind]]})
+    else:
+        if raw_items is None:
+            raw_items = response.get("content_items")
+        items = _normalize_dynamic_content_items(raw_items)
     # Codex dynamic_tools.rs checks the complete reply for remote images
     # before validating audio, even when audio appears first in the array.
     if any(item["type"] == "inputImage" and item["imageUrl"][:6].lower().startswith(("http:", "https:"))
            for item in items):
-        return _DecodedDynamicToolResult(False, [{"type": "inputText",
-            "text": "remote image URLs are not supported; use an inline data URL instead"}])
+        return failure("remote image URLs are not supported; use an inline data URL instead")
     if any(item["type"] == "inputAudio" and item["audioUrl"][:5].lower() != "data:" for item in items):
-        return _DecodedDynamicToolResult(False, [{"type": "inputText",
-            "text": "audio URLs must use an inline data URL"}])
+        return failure("audio URLs must use an inline data URL")
     return _DecodedDynamicToolResult(success, items)
 
 
