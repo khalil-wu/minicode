@@ -2322,14 +2322,29 @@ function registerIpcHandlers() {
           && current.activeConversationDraftId === draftOwner.draft_id);
     };
     if ((!requestOwner && !draftOwner) || !isCurrent()) return undefined;
-    const openWindow = async target => {
-      if (!isCurrent()) return false;
+    const openWindow = async (target, file) => {
+      if (!isCurrent() || file && (!workspaceRoot || target !== workspaceRoot)) return false;
       // No task, draft or directory grant is transferred. The new renderer
       // uses its own connected session for workspace.set and trust decisions.
-      const opened = await ctx.createNewWindow({ initialCodeWorkspace: target });
+      const opened = await ctx.createNewWindow({ initialCodeWorkspace: target, ...(file ? { initialCodeWorkspaceFile: file } : {}) });
       return ctx.focusMainWindow(opened);
     };
-    return { ownerId: windowKey, ...(requestOwner ? { requestOwner } : { draftOwner }), isCurrent, openWindow };
+    // Bind the one-shot target to this window's initial projectless draft.
+    // A changed draft, session or first admitted directory retires it.
+    const pending = record.initialSavedWorkspace;
+    let initialWorkspaceFile;
+    if (pending) {
+      if (draftOwner && (!pending.draft || pending.draft.session_id === draftOwner.session_id && pending.draft.draft_id === draftOwner.draft_id)) {
+        pending.draft = draftOwner;
+      } else {
+        delete record.initialSavedWorkspace;
+        if (workspaceRoot === pending.root && (!pending.draft || pending.draft.session_id === requestOwner?.session_id)) {
+          initialWorkspaceFile = pending.file;
+        }
+      }
+    }
+    return { ownerId: windowKey, ...(requestOwner ? { requestOwner } : { draftOwner }), isCurrent, openWindow,
+      ...(initialWorkspaceFile ? { initialWorkspaceFile } : {}) };
   }
 
   ipcMain.handle("minicode:vscodeWorkbench:show", withMainSender("minicode:vscodeWorkbench:show", async (event, payload = {}) => {

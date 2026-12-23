@@ -353,6 +353,19 @@ draft. Only that window's existing workspace.set and trust dialog may open
 the requested directory. Each window retains its own editor profile, server
 and unsaved buffers. Raw window.open requests are still denied by Electron.
 
+The original workbench.action.openWorkspaceInNewWindow in src/vs/workbench/
+browser/actions/workspaceCommands.ts calls pickWorkspaceAndOpen with
+forceNewWindow. For a saved local workspace inside the current admitted
+directory the provider still builds the workspace query. The main process
+checks the file and its canonical directory boundary, then keeps the file
+only on the new window instance through its initial folder admission. The
+new source rechecks the file and owner after its own server starts. The
+workspace query goes on its first document, using webClientServer.ts's
+existing redirect and WorkspaceProvider.create. Payloads and legacy draft
+recovery stay separate. No roots are parsed by MiniCode or added to its
+trusted folders by opening a descriptor. The original source keeps its
+document, shutdown lifecycle and working copies.
+
 MiniCode renderer dialogs yield the source view through its existing zero-area
 geometry consumer. The task intent, source process and original draft admission
 remain active while covered; actual mode/window/task hiding still clears intent

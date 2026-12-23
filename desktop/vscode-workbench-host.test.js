@@ -391,6 +391,78 @@ test("New Window uses the current provider's target without reusing or unloading
   assert.ok(source.scripts.some(script => script.includes("finish(2, true)")));
 });
 
+test("New Window opens a saved workspace under its existing folder without unloading the source", async t => {
+  const opened = [];
+  const f = await setup(t, { folderNavigationNext: nextRestoredNavigation });
+  const saved = path.join(f.workspaceA, "test + 雪 %23 #.code-workspace");
+  await fs.writeFile(saved, '{ // no roots\n "folders": [] }');
+  const navigation = { ownerId: "stable-window", requestOwner: { session_id: "session", conversation_id: "task" },
+    isCurrent: () => true, openWindow: async (...args) => { opened.push(args); return true; } };
+  await f.show(f.workspaceA, { folderNavigation: navigation });
+  const source = f.views[0], url = source.url;
+  const workspace = recentFolderPath(saved);
+  await source.navigate({ workspace }, { newWindow: true });
+  assert.deepEqual(opened, [[f.workspaceA, saved]]);
+  assert.equal(f.owner.sent.length, 0);
+  assert.equal(source.visible, true);
+  assert.equal(source.url, url);
+  assert.ok(source.scripts.some(script => script.includes("finish(1, true)")));
+  assert.ok(!source.scripts.some(script => script.includes("_minicode.checkWindowClose")));
+  assert.deepEqual(source.openHandler({ url }), { action: "deny" });
+
+  const outside = path.join(f.workspaceB, "other.code-workspace"), link = path.join(f.workspaceA, "alias.code-workspace");
+  await fs.writeFile(outside, "{}"); await fs.symlink(outside, link);
+  const directory = path.join(f.workspaceA, "folder.code-workspace"); await fs.mkdir(directory);
+  const text = path.join(f.workspaceA, "notes.txt"); await fs.writeFile(text, "{}");
+  for (const file of [outside, link, directory, text, saved + ".missing.code-workspace"]) {
+    await source.navigate({ workspace: recentFolderPath(file) }, { newWindow: true });
+  }
+  await source.navigate({ workspace: pathToFileURL(saved).href }, { newWindow: true });
+  await source.navigate({ workspace, payload: "[]" }, { newWindow: true });
+  await source.navigate({ workspace });
+  assert.deepEqual(opened, [[f.workspaceA, saved]]);
+  assert.equal(f.owner.sent.length, 0);
+});
+
+test("New Window loads the admitted saved workspace once via the original provider's startup URL", async t => {
+  const f = await setup(t, { folderNavigationInstall });
+  const file = path.join(f.workspaceA, "new + 雪 %23 #.code-workspace");
+  await fs.writeFile(file, '{ "folders": [{ "path": "one" }, { "path": "two" }] }');
+  const scope = { ownerId: "stable-window", requestOwner: { session_id: "secondary", conversation_id: "other" }, isCurrent: () => true };
+  const target = await f.show(f.workspaceA, { folderNavigation: { ...scope, initialWorkspaceFile: file } });
+  assert.equal(target.workspaceRoot, f.workspaceA);
+  const view = f.views[0], url = new URL(view.url);
+  assert.equal(url.searchParams.get("workspace"), recentFolderPath(file));
+  assert.equal(url.searchParams.has("payload"), false);
+  assert.equal(url.searchParams.has("ew"), false);
+  const folder = "?" + new URLSearchParams({ folder: recentFolderPath(f.workspaceA) });
+  view.navigate({ destination: { url: new URL(folder, view.url).href }, cancelable: true,
+    preventDefault() { assert.fail("return to the current owner should retain the original provider's veto"); } });
+  commitOriginalPage(view, folder);
+  await f.show(f.workspaceA, { folderNavigation: scope });
+  assert.equal(f.views.length, 1);
+  assert.equal(new URL(view.url).search, folder);
+});
+
+test("New Window discards a stale or redirected workspace file and preserves original migration admission", async t => {
+  const f = await setup(t, { executeJavaScript: () => true });
+  f.runtime.migrationReady = true;
+  const file = path.join(f.workspaceA, "saved.code-workspace"); await fs.writeFile(file, "{}");
+  const migration = draftAdmission(f.workspaceA);
+  const scope = { ownerId: migration.ownerId, requestOwner: migration.requestOwner, initialWorkspaceFile: file };
+  await f.show(f.workspaceA, { folderNavigation: { ...scope, isCurrent: () => false } });
+  assert.equal(new URL(f.views[0].url).searchParams.has("workspace"), false);
+  const other = path.join(f.workspaceB, "alias.code-workspace"); await fs.symlink(file, other);
+  await f.show(f.workspaceB, { folderNavigation: { ...scope, initialWorkspaceFile: other, isCurrent: () => true } });
+  assert.equal(new URL(f.views[1].url).searchParams.has("workspace"), false);
+  const third = path.join(f.root, "third"); await fs.mkdir(third);
+  const saved = path.join(third, "draft.code-workspace"); await fs.writeFile(saved, "{}");
+  await f.show(third, { folderNavigation: { ...scope, initialWorkspaceFile: saved, isCurrent: () => true }, migration: draftAdmission(third) });
+  const url = new URL(f.views[2].url);
+  assert.equal(url.searchParams.has("workspace"), false);
+  assert.equal(JSON.parse(url.searchParams.get("payload")).minicodeLegacyDraftRecovery.candidates[0].attemptId, "source-attempt");
+});
+
 test("New Window rejects changed owners, covered sources, invalid folders and failed launches", async t => {
   let current = true;
   const opened = [];
