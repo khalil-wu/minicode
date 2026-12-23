@@ -218,6 +218,7 @@ it("matches loaded chat titles in search, auto-expands matching chats only, and 
       { id: "chat-zircon", title: "Zircon investigation", workspaceRoot: "C:/alpha", projectId: "C:/alpha", updatedAt: "2026-11-25T00:00:00Z" },
       { id: "chat-other", title: "Unrelated note", workspaceRoot: "C:/alpha", projectId: "C:/alpha", updatedAt: "2026-11-25T00:00:00Z" },
       { id: "chat-archived", title: "Zircon archived", workspaceRoot: "C:/beta", projectId: "C:/beta", archived: true, updatedAt: "2026-11-25T00:00:00Z" },
+      { id: "private", title: "Zircon temporary", workspaceRoot: "C:/beta", ephemeral: true, updatedAt: "today" },
       { id: "chat-side", title: "Zircon side thread", workspaceRoot: "C:/beta", projectId: "C:/beta", attachedToThreadId: "parent-1", updatedAt: "2026-11-25T00:00:00Z" },
     ],
   });
@@ -233,6 +234,7 @@ it("matches loaded chat titles in search, auto-expands matching chats only, and 
   expect(screen.queryByRole("button", { name: "Unrelated note" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Zircon archived" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Zircon side thread" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Zircon temporary" })).toBeNull();
 
   // Secondary source folder path still matches project without forcing expansion.
   fireEvent.change(search, { target: { value: "alpha-extra" } });

@@ -40,6 +40,7 @@ it("loads all archived pages before confirming bulk deletion, including threads 
   readArchive.mockImplementation(async (_url: URL, init: RequestInit) => {
     const query = JSON.parse(String(init.body));
     return { ok: true, json: async () => ({ data: query.cursor ? [
+      { id: "private", title: "Never archived", archived: true, ephemeral: true, revision: 1 },
       { id: "archive-unloaded", title: "Previously unloaded", archived: true, updated_at: "2026-11-07T08:00:00Z", revision: 1 },
     ] : [{ id: "archive-A", title: "First archive", archived: true, updated_at: "2026-11-07T08:00:00Z", revision: 1 }],
     next_cursor: query.cursor ? null : "archive-next", backwards_cursor: null,

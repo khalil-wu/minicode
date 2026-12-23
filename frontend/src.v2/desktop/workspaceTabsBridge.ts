@@ -210,7 +210,7 @@ export function buildWorkspaceTabDescriptors(
   });
 
   // 4. Conversations (up to 4 unarchived, or active draft fallback)
-  const visibleConversations = state.conversations.filter((c) => !c.archived).slice(0, 4);
+  const visibleConversations = state.conversations.filter((c) => !c.ephemeral && !c.archived).slice(0, 4);
   if (visibleConversations.length > 0) {
     for (const conv of visibleConversations) {
       items.push({
@@ -226,7 +226,7 @@ export function buildWorkspaceTabDescriptors(
         },
       });
     }
-  } else {
+  } else if (!activeConv?.ephemeral) {
     items.push({
       id: "conversation:active",
       index: items.length + 1,

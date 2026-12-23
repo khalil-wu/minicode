@@ -81,6 +81,7 @@ describe('ConversationsTab project navigation', () => {
     const request = vi.fn()
     useAppStore.setState({ requestConversationSwitch: request, recentWorkspaces: [], draft: 'Keep numeric navigation draft',
       conversations: [
+        { id: 'private', title: 'Temporary recent', updatedAt: '2026-09-01', ephemeral: true },
         { id: 'older', title: 'Older', updatedAt: '2026-08-01' },
         { id: 'pinned', title: 'Pinned', updatedAt: '2026-08-02', pinned: true },
         { id: 'latest', title: 'Latest', updatedAt: '2026-08-15' },
@@ -88,6 +89,7 @@ describe('ConversationsTab project navigation', () => {
     try {
       render(<ConversationsTab conversationId="conv-represented" onSetConfirmDialog={vi.fn()} />)
       act(() => window.dispatchEvent(new CustomEvent('select-numbered-chat', { detail: { index: 1, conversationId: 'conv-represented' } })))
+      expect(screen.queryByText('Temporary recent')).toBeNull()
       expect(request).toHaveBeenCalledExactlyOnceWith('latest')
       expect(useAppStore.getState().draft).toBe('Keep numeric navigation draft')
       act(() => window.dispatchEvent(new CustomEvent('select-numbered-chat', { detail: { index: 0, conversationId: 'retired-owner' } })))

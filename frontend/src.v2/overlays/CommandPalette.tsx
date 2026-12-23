@@ -487,7 +487,7 @@ const CommandPaletteActions = ({
   const trimmedQuery = query.trim().toLowerCase();
   const currentHostId = currentSearchHost().hostId;
   const conversationCandidates = conversations.filter(
-    (c) => !c.archived && !c.attachedToThreadId && c.conversationType !== "side_chat",
+    (c) => !c.ephemeral && !c.archived && !c.attachedToThreadId && c.conversationType !== "side_chat",
   );
   const metadataMatches = trimmedQuery && globalSearchEnabled
     ? conversationCandidates.filter((c) =>
@@ -497,9 +497,9 @@ const CommandPaletteActions = ({
   const contentMatches = new Map<string, ConversationSearchResult>(
     bodySearch.results
       .filter((result) => {
-        if (result.conversation.archived || result.conversation.conversation_type === "side_chat") return false;
+        if (result.conversation.ephemeral || result.conversation.archived || result.conversation.conversation_type === "side_chat") return false;
         const resultHostId = result.host_id?.trim() || currentHostId;
-        if (resultHostId === currentHostId && conversations.some(c => c.id === result.conversation.id && c.archived)) {
+        if (resultHostId === currentHostId && conversations.some(c => c.id === result.conversation.id && (c.ephemeral || c.archived))) {
           return false;
         }
         return true;

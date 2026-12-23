@@ -138,6 +138,21 @@ describe("CommandPalette pending user action guard", () => {
     localStorage.removeItem("minicode.commandPalette.recentSearches");
   });
 
+  it("excludes temporary titles and stale body hits without hiding another host's chat", async () => {
+    useAppStore.setState({ conversationId: "active-owner", runtimeSession: null, isConnected: true,
+      conversations: [{ id: "private", title: "Temporary needle", ephemeral: true, updatedAt: "2026-10-23" }] });
+    bodySearchRequest.mockResolvedValueOnce({ data: [
+      { conversation: { id: "private", title: "Stale local" }, message_id: "msg", snippet: "local needle" },
+      { conversation: { id: "private", title: "Shared remote" }, host_id: "ssh-lab", message_id: "msg", snippet: "remote needle" },
+      { conversation: { id: "hidden", title: "Other temporary", ephemeral: true }, message_id: "msg", snippet: "needle" },
+    ], next_cursor: null });
+    render(<CommandPalette />);
+    expect(screen.queryByText("Temporary needle")).toBeNull();
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "needle" } });
+    expect(await screen.findByRole("option", { name: /Shared remote/ })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: /Temporary needle|Stale local|local needle|Other temporary/ })).toBeNull();
+  });
+
   it("merges body-only results with immediate metadata matches and reveals the producing message without overwriting drafts", async () => {
     bodySearchRequest.mockResolvedValueOnce({ data: [{ conversation: { id: "body-owner", title: "Stored conversation", updated_at: "2026-10-23", archived: false },
       message_id: "old-body-message", snippet: "an earlier needle in the conversation" }], next_cursor: null });

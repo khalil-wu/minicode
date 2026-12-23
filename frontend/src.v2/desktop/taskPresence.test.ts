@@ -264,3 +264,13 @@ it("does not restore marked temporary catalog records into the local store or cr
     ["local", "ordinary"], ["ssh-saved", "private"],
   ]);
 });
+
+it("excludes temporary conversations from workspace overview shortcuts and preview fallback", async () => {
+  const { listFocusableWorkspaceTabs } = await import("./workspaceTabsBridge");
+  const owner = { id: "private", title: "Temporary", ephemeral: true, updatedAt: "today" };
+  const getChats = () => listFocusableWorkspaceTabs().filter(item => item.kind === "conversation");
+  useAppStore.setState(state => ({ conversationId: owner.id, conversations: [owner, ...state.conversations] }));
+  expect(getChats().map(item => item.conversationId)).toEqual(["original", "hidden"]);
+  useAppStore.setState({ conversations: [owner] });
+  expect(getChats()).toEqual([]);
+});

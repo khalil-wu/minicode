@@ -79,7 +79,7 @@ export const MainSlots = ({
   const [codeChatHistoryOpen, setCodeChatHistoryOpen] = useState(false);
   const codeChatHistoryAnchorRef = useRef<HTMLButtonElement>(null);
   const codeChatHistoryItems = useMemo<ContextMenuItem[]>(() => {
-    const activeList = conversations.filter((item) => !item.archived);
+    const activeList = conversations.filter((item) => !item.ephemeral && !item.archived);
     if (activeList.length === 0) {
       return [{ label: isEn ? "No recent chats" : "暂无历史对话", disabled: true, onClick: () => {} }];
     }

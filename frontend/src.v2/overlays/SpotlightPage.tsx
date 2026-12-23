@@ -311,8 +311,10 @@ export function SpotlightPage({
   const chatItems = useMemo<SpotlightItem[]>(() => {
     const items: SpotlightItem[] = [];
     const seen = new Set<string>();
+    const temporaryIds = new Set(conversations.filter(item => item.ephemeral).map(item => item.id));
     for (const hit of chatSearch.results) {
       const targetHostId = hit.host_id?.trim() || currentHostId;
+      if (hit.conversation.ephemeral || (targetHostId === currentHostId && temporaryIds.has(hit.conversation.id))) continue;
       const compositeKey = searchResultCompositeKey(hit, currentHostId);
       if (seen.has(compositeKey)) continue;
       seen.add(compositeKey);
@@ -338,6 +340,7 @@ export function SpotlightPage({
       });
     }
     for (const conv of conversations) {
+      if (conv.ephemeral) continue;
       const compositeKey = `${currentHostId}:${conv.id}`;
       if (seen.has(compositeKey)) continue;
       const label = conv.title || conv.id;
