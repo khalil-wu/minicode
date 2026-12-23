@@ -83,7 +83,10 @@ def test_reusing_state_starts_with_a_fresh_query_budget(query_factory):
 
 @pytest.mark.parametrize("rewrite_prefix", [False, True])
 @pytest.mark.parametrize("commit_fails", [False, True])
-def test_admission_capture_reuses_rollback_history_and_keeps_current_metadata(query_factory, monkeypatch, rewrite_prefix, commit_fails):
+@pytest.mark.parametrize("refresh_permissions", [False, True])
+def test_admission_capture_reuses_rollback_history_and_keeps_current_metadata(
+    query_factory, monkeypatch, rewrite_prefix, commit_fails, refresh_permissions,
+):
     from backend.agent import context as context_module
 
     session, submission = query_factory
@@ -118,15 +121,31 @@ def test_admission_capture_reuses_rollback_history_and_keeps_current_metadata(qu
         assert captured["history"][-1]["accepted_input"]["message_id"] == "new-input"
         capture_sizes.append(len(visited))
         captures.append(captured)
-        assert history_start == 1000 and history_end == 1001
+        if refresh_permissions:
+            # This restored window has no retained policy. Normal admission
+            # must refresh it immediately before the user, in the same delta.
+            assert history_start == 1000 and history_end == 1002
+            policy, user = captured["history"][history_start:]
+            assert policy["role"] == "developer" and policy["content_kind"] == "permissions.instructions"
+            assert policy["content"].startswith("<permissions instructions>")
+            assert user["role"] == "user"
+        else:
+            assert history_start == 1000 and history_end == 1001
         if commit_fails:
             raise OSError("controlled admission failure")
 
     async def scenario():
-        request = submission(owner, "unique admitted input")
+        text = "unique admitted input"
+        state = None if refresh_permissions else AgentState(
+            user_message=text, max_iterations=3, prompt_context={"include_permissions_instructions": False},
+        )
+        request = submission(owner, text, state)
         request.runtime.metadata.update(user_message_id="new-input", commit_turn_admission=commit)
         events = [event async for event in QueryEngine().submit(request)]
-        assert capture_sizes == [1001 if rewrite_prefix else 1]
+        if refresh_permissions:
+            assert capture_sizes == [1002 if rewrite_prefix else 2]
+        else:
+            assert capture_sizes == [1001 if rewrite_prefix else 1]
         assert len(captures) == 1
         if commit_fails:
             assert provider.calls == 0
