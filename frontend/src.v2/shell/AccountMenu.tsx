@@ -10,6 +10,7 @@ import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
 import { openPreferredWebLink } from "../lib/open-preferred-target";
 import { resolveWebLinkClickDisposition } from "../lib/shortcut-navigation";
 import { pushToast } from "../overlays/ToastContainer";
+import { companionShortcut } from "../pets/companionShortcut";
 import { SourcePetIcon } from "../pets/SourcePetIcon";
 import { useAppStore } from "../stores";
 import "./AccountMenu.css";
@@ -112,7 +113,7 @@ export function ProfileAccountMenu({
         ? { id: "codex.profileFooter.hidePet", defaultMessage: "Hide Pet" }
         : { id: "codex.profileFooter.showPet", defaultMessage: "Show Pet" }),
       icon: <SourcePetIcon active={effectivePetState.miniOpen} />,
-      shortcut: effectivePetState.miniOpen ? undefined : formatShortcutForDisplay(["Alt+Space"]),
+      shortcut: effectivePetState.miniOpen ? undefined : companionShortcut(effectivePetState),
       onClick: () => {
         void resolvedPets.update({ petVisible: !effectivePetState.miniOpen }).catch(error => pushToast(String(error), "error"));
       },

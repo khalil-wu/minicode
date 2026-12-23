@@ -144,6 +144,19 @@ it("shows and hides the pet from actual native window state rather than the save
   expect(useAppStore.getState()).toMatchObject({ conversationId: "original-owner", draft: "Original chat draft", leftSidebarWidth: 0 });
 });
 
+it("updates the companion menu shortcut on assignment, registration failure and clear", async () => {
+  state = { ...state, openAvatarOverlayShortcut: null, openAvatarOverlayShortcutActive: false };
+  render(<NavigationRail />); openProfile();
+  const item = await screen.findByRole("menuitem", { name: "显示智能伙伴" });
+  expect(item.querySelector(".mc-menu-shortcut")).toBeNull();
+  act(() => publish({ ...state, openAvatarOverlayShortcut: "CommandOrControl+Shift+Y", openAvatarOverlayShortcutActive: true }));
+  expect(item.textContent).toContain(formatShortcutForDisplay("Mod+Shift+Y"));
+  act(() => publish({ ...state, openAvatarOverlayShortcutActive: false }));
+  expect(item.querySelector(".mc-menu-shortcut")).toBeNull();
+  act(() => publish({ ...state, openAvatarOverlayShortcut: null }));
+  expect(item.querySelector(".mc-menu-shortcut")).toBeNull();
+});
+
 it("lets actual pet state events win over a late initial read and keeps updates subscribed while the menu is closed", async () => {
   let finish!: (next: DesktopPetState) => void;
   fixture.getState.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
