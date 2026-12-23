@@ -596,6 +596,9 @@ def _project_block(value: Any) -> dict[str, Any] | None:
         streaming = value.get("isStreaming", value.get("is_streaming"))
         if isinstance(streaming, bool):
             block["isStreaming"] = streaming
+        for key in ("startedAtMs", "completedAtMs"):
+            if key in value:
+                block[key] = _nonnegative_int(value[key])
         provider_raw = value.get("providerRaw", value.get("provider_raw"))
         safe_provider_raw = provider_raw_for_projection(
             dict(provider_raw) if isinstance(provider_raw, Mapping) else None

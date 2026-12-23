@@ -163,10 +163,10 @@ def test_recovery_keeps_completed_dynamic_tool_before_answer(recovered):
     assert recovered["terminal"]["items"] == [answer]
     [user, original_tool] = recovered["start"]["read"]["thread"]["turns"][0]["items"]
     assert user["type"] == "userMessage" and original_tool == tool
-    final = {key: answer[key] for key in ("id", "type", "phase", "text")}
+    assert 0 < answer["startedAtMs"] <= answer["completedAtMs"]
     for phase in ("start", "warm", "cold"):
         views = recovered[phase]
-        expected = [user, tool] if phase == "start" else [user, tool, final]
+        expected = [user, tool] if phase == "start" else [user, tool, answer]
         for turns in (views["read"]["thread"]["turns"], views["resume"]["thread"]["turns"], views["turns"]["data"]):
             [turn] = turns
             assert turn["id"] == recovered["turnId"]
@@ -177,11 +177,12 @@ def test_recovery_keeps_completed_dynamic_tool_before_answer(recovered):
         assert [item["id"] for item in timeline] == [item["id"] for item in expected], phase
         assert timeline[1] == tool
         if phase != "start":
-            assert {key: timeline[2][key] for key in final} == final
+            assert timeline[2] == answer
     original = recovered["before"]["transcript"][-1]
     for phase in ("beforeReply", "after"):
         message = recovered[phase]["transcript"][-1]
         assert message["id"] == original["id"]
+        assert message["timestamp"] == original["timestamp"]
         assert message["tool_calls"] == original["tool_calls"]
         assert message["blocks"][0] == original["blocks"][0]
 

@@ -366,12 +366,10 @@ class AppServerExtendedHandlersMixin:
         if not _svc._thread_history_start(record) and turn_id not in {t["id"] for t in turns}:
             raise JsonRpcError(INVALID_PARAMS, f"Turn not found: {turn_id}")
 
+        # v2/thread.rs:1919–1933,1986–1992 returns the same ThreadItemEntry
+        # as thread/items/list, with the full output and recorded times.
         items = [
-            {
-                "turnId": entry["turnId"],
-                "itemId": str(entry["item"].get("id") or ""),
-                "item": entry["item"],
-            }
+            entry
             for entry in entries
             if entry["turnId"] == turn_id and str(entry["item"].get("id") or "") in requested_ids
         ]
