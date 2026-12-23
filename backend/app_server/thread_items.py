@@ -124,7 +124,7 @@ def is_local_thread(tid: str) -> bool:
 
 def has_paginated_history(record: Any, active: tuple[str, ...]) -> bool:
     """An initialized rollout remains queryable after reverting all its turns."""
-    if record is None:
+    if record is None or getattr(record, "ephemeral", False):
         return False
     if record.transcript or active or getattr(record, "parent_conversation_id", None):
         return True

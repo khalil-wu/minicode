@@ -175,6 +175,10 @@ class ConversationRepository:
         self._summary_index: dict[str, ConversationSummary] = {}
         self._summary_index_stamps: dict[str, tuple[tuple[int, int], ...]] = {}
         self._record_cache: OrderedDict[str, ConversationRecord] = OrderedDict()
+        # Codex session/session.rs:1192,1311. Live ephemeral threads have no
+        # backing generations, directory entry or state DB. They must outlive
+        # eviction of the ordinary disk cache while this owner is alive.
+        self._ephemeral_records: dict[str, ConversationRecord] = {}
         self._record_cache_stamps: dict[str, tuple[tuple[int, int], ...]] = {}
         self._manifest_cache: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
         self._generation_metadata_cache: OrderedDict[tuple[str, int], tuple[tuple[int, int], dict[str, Any]]] = OrderedDict()
@@ -416,11 +420,20 @@ class ConversationRepository:
                 from backend.conversations.thread_resources import set_worktree_reference
                 set_worktree_reference(record, worktree_path, workspace_root)
             self._commit_record(record)
-            if sidebar_section_id is not None:
+            if sidebar_section_id is not None and not ephemeral:
                 self.thread_sections.move("thread:" + record.id, sidebar_section_id)
             self._cache_record(record)
-            self._prepend_sidebar_occurrence(record)
+            if not ephemeral:
+                self._prepend_sidebar_occurrence(record)
             return record
+
+    def is_live_ephemeral(self, conversation_id: str) -> bool:
+        return conversation_id in self._ephemeral_records
+
+    def release_ephemeral(self, conversation_id: str) -> bool:
+        """Release just this owner's live state without touching any saved data."""
+        with self._store_lock(conversation_id):
+            return self._ephemeral_records.pop(conversation_id, None) is not None
 
     def get_conversation(self, conversation_id: str) -> ConversationRecord | None:
         with self._store_lock(conversation_id):
@@ -433,6 +446,9 @@ class ConversationRepository:
             return copy.deepcopy(record) if record is not None else None
 
     def get_conversation_summary(self, conversation_id: str) -> ConversationSummary | None:
+        live = self._ephemeral_records.get(conversation_id)
+        if live is not None:
+            return copy.deepcopy(live.to_summary())
         # Lock-free cache hit: writers publish the index entry before its stamp,
         # so a matching stamp read before the entry proves the entry is current.
         # The cross-process lock costs ~4ms on Windows and runtime snapshots
@@ -469,7 +485,7 @@ class ConversationRepository:
         )
 
         record = self.get_conversation(conversation_id)
-        if record is None or not any(
+        if record is None or record.ephemeral or not any(
             key in record.context_snapshot for key in (PLAN_SLUG_KEY, PLAN_FILE_REFERENCE_KEY, PLAN_RECOVERY_STATUS_KEY)
         ):
             return record
@@ -758,6 +774,8 @@ class ConversationRepository:
             source = self._load_record_for_mutation(conversation_id)
             if source is None:
                 return None
+            if source.ephemeral:
+                raise ValueError(f"no rollout found for thread id {conversation_id}")
             if idempotency_key:
                 existing = self._load_record(clone_id)
                 if existing is not None:
@@ -796,7 +814,7 @@ class ConversationRepository:
             clone.fork_id = f"fork_{uuid.uuid4().hex[:16]}"
             clone.branch_kind = branch_kind
             clone.history_base = None
-            if shallow:
+            if shallow and not ephemeral:
                 clone.history_base = self._build_shallow_history_base(
                     source,
                     kept_transcript=clone.transcript,
@@ -875,6 +893,16 @@ class ConversationRepository:
                     clone.transcript,
                     memory_settings=clone_memory_settings,
                 )
+            if ephemeral:
+                # Keep the inherited model context, but give the fork no
+                # ownership of its parent's durable plan or session files.
+                from backend.agent.plans import PLAN_FILE_REFERENCE_KEY, PLAN_RECOVERY_STATUS_KEY, PLAN_SLUG_KEY
+
+                clone.memory_mode = "disabled"
+                for key in (PLAN_FILE_REFERENCE_KEY, PLAN_RECOVERY_STATUS_KEY, PLAN_SLUG_KEY):
+                    clone.context_snapshot.pop(key, None)
+                self._commit_record(clone)
+                return clone
             # Claude Code forks never share a plan slug/file with the source.
             # Copy the plan before committing the clone so a filesystem error
             # cannot leave a half-created conversation that points at the
@@ -1198,6 +1226,8 @@ class ConversationRepository:
             return copy.deepcopy(record)
 
     def delete_conversation(self, conversation_id: str, *, lifecycle_lock: FileLock | None = None) -> bool:
+        if self.is_live_ephemeral(conversation_id):
+            return self.release_ephemeral(conversation_id)
         with self.conversation_lifecycle(conversation_id, lock=lifecycle_lock), self._store_lock(conversation_id):
             self.ensure_no_attached_threads(conversation_id)
             self.ensure_no_lineage_referents(conversation_id)
@@ -3037,6 +3067,8 @@ class ConversationRepository:
         partial: bool = False,
     ) -> dict[str, Any] | None:
         """Publish metadata/deltas and return the log-owned cumulative projection."""
+        if record.ephemeral or self.is_live_ephemeral(record.id):
+            return self._commit_record(record, normalized_prefix=transcript_from, read_receipt_update=read_receipt_update)
         manifest = self._read_manifest(record.id, log_errors=False)
         if manifest is None or record.revision != self._manifest_revision(manifest):
             return self._commit_record(record, read_receipt_update=read_receipt_update)
@@ -3110,6 +3142,8 @@ class ConversationRepository:
         return None
 
     def _cache_record(self, record: ConversationRecord, *, copy_record: bool = True) -> None:
+        if record.ephemeral:
+            return
         # Prepare clones and disk stamps outside _process_lock so copying a
         # multi-megabyte conversation never stalls concurrent readers/writers.
         cached_record = copy.deepcopy(record) if copy_record else record
@@ -3313,6 +3347,31 @@ class ConversationRepository:
         )
         record.message_count = len(record.transcript)
         manifest = self._read_manifest(record.id, log_errors=False)
+        live = self._ephemeral_records.get(record.id)
+        if record.ephemeral or live is not None:
+            # The same public projection and revision fence apply in memory.
+            # A detached save cannot convert an existing record's lifetime.
+            revision = live.revision if live is not None else 0
+            if (manifest is not None or not record.ephemeral or record.revision != revision
+                    or live is None and (self._meta_path_for(record.id).exists() or self._legacy_path_for(record.id).exists())):
+                raise ConversationWriteConflict(record.id, expected=record.revision,
+                                                current=self._manifest_revision(manifest) if manifest else revision)
+            record.revision = revision + 1
+            if live is None or record.transcript != live.transcript:
+                from backend.conversations.search import extract_first_user_text
+
+                record.content_revision = record.revision
+                record.content_updated_at = record.updated_at
+                record.first_user_text = extract_first_user_text(record.transcript)
+            else:
+                record.content_revision = live.content_revision
+                record.content_updated_at = live.content_updated_at
+                record.first_user_text = live.first_user_text
+            if read_receipt_update is None and live is not None:
+                read_receipt_update = stored_read_receipt(live)
+            bind_read_receipt(record, read_receipt_update)
+            self._ephemeral_records[record.id] = copy.deepcopy(record)
+            return None
         if manifest is not None and self._manifest_is_deleted(manifest):
             raise ConversationWriteConflict(
                 record.id,
@@ -4185,6 +4244,9 @@ class ConversationRepository:
             return record
 
     def _load_record(self, conversation_id: str) -> ConversationRecord | None:
+        live = self._ephemeral_records.get(conversation_id)
+        if live is not None:
+            return copy.deepcopy(live)
         if self._manifest_path_for(conversation_id).exists():
             return self._load_committed_record(conversation_id)
         return self._load_legacy_record(conversation_id)

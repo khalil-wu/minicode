@@ -189,6 +189,7 @@ class TurnKernel:
             budget=budget,
             run_id=str(metadata.get("run_id", "") or "") or None,
             mailbox_epoch=int(metadata.get("mailbox_epoch") or 0),
+            ephemeral=metadata.get("ephemeral") is True,
         )
         # An explicitly supplied host turn remains authoritative. Otherwise
         # the issuing run owns the turn; a UI message is only its projection.
@@ -559,7 +560,7 @@ class TurnKernel:
                 context_builder.reconcile_dangling_tool_calls()
             except Exception as exc:
                 logger.warning("Suspend-path tool trajectory reconcile failed: %s", exc)
-            if session_id:
+            if session_id and not self.run_record._ephemeral:
                 self._save_checkpoint(
                     session_id=session_id,
                     user_message=user_message,
@@ -1135,7 +1136,7 @@ class TurnKernel:
         context_builder: ContextBuilder,
         defer_completed_clear: bool = False,
     ) -> str:
-        if not session_id:
+        if not session_id or self.run_record._ephemeral:
             self.metadata["checkpoint_status"] = "none"
             return "none"
         reason = state.stopped_reason
