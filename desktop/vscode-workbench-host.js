@@ -52,6 +52,30 @@ async function addRecentSourceFolder(source, base, remoteAuthority, folderPath) 
   if (uri) await source.commands.executeCommand("_workbench.addToRecentlyOpened", { type: "folder", uri, remoteAuthority });
 }
 
+// BrowserHostService awaits IWorkspaceProvider.open and owns the Retry dialog.
+// Preserve its original URL producer and reuse path. Only the supported new
+// window requests go to the desktop window manager. Raw popups stay denied.
+async function installSourceWindows(source, base, bridge) {
+  const { CommandsRegistry } = source.CommandsRegistry ? source : await import(base + "/out/vs/platform/commands/common/commands.js");
+  const { IWorkbenchLayoutService } = source.IWorkbenchLayoutService ? source : await import(base + "/out/vs/workbench/services/layout/browser/layoutService.js");
+  const id = "_minicode.installSourceWindows." + crypto.randomUUID();
+  const install = CommandsRegistry.registerCommand(id, accessor => {
+    const { environmentService } = accessor.get(IWorkbenchLayoutService);
+    const provider = environmentService.options.workspaceProvider;
+    const original = provider.open.bind(provider);
+    provider.open = (workspace, options) => {
+      if (options?.reuse || options?.payload || workspace && !workspace.folderUri) return original(workspace, options);
+      const folder = workspace?.folderUri;
+      if (folder && (folder.query || folder.fragment || folder.scheme === "vscode-remote" && folder.authority !== environmentService.remoteAuthority)) {
+        return Promise.resolve(false);
+      }
+      return bridge.openWindow(provider.createTargetUrl(workspace, options));
+    };
+  });
+  try { await source.commands.executeCommand(id); }
+  finally { install.dispose(); }
+}
+
 function normalizeBounds(value) {
   if (!value || !["x", "y", "width", "height"].every(key => Number.isFinite(value[key]))) {
     throw new TypeError("Code workbench bounds must contain finite x, y, width and height.");
@@ -192,10 +216,24 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       if (!window.navigation?.addEventListener) throw new Error('Navigation API unavailable');
       const config = JSON.parse(document.getElementById('vscode-workbench-web-configuration').getAttribute('data-settings'));
       const location = new URL(window.location.href);
-      let sequence = 0, pending = null, queued = null, waiting = null;
+      let sequence = 0, pending = null, waiting = null;
+      const queued = [], windows = new Map();
+      const send = value => {
+        if (waiting) { const resolve = waiting; waiting = null; resolve(value); } else queued.push(value);
+      };
       const bridge = {
-        next() { if (queued) { const value = queued; queued = null; return Promise.resolve(value); } return new Promise(resolve => { waiting = resolve; }); },
-        finish(value) { if (value === pending) pending = null; },
+        next() { return queued.length ? Promise.resolve(queued.shift()) : new Promise(resolve => { waiting = resolve; }); },
+        openWindow(url) {
+          return new Promise(resolve => {
+            windows.set(++sequence, resolve);
+            send({ sequence, url, newWindow: true });
+          });
+        },
+        finish(value, opened = false) {
+          if (value === pending) pending = null;
+          windows.get(value)?.(opened);
+          windows.delete(value);
+        },
       };
       window.navigation.addEventListener('navigate', event => {
         const target = new URL(event.destination.url);
@@ -208,8 +246,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
         event.preventDefault();
         if (pending !== null) return;
         pending = ++sequence;
-        const value = { sequence: pending, url: target.href };
-        if (waiting) { const resolve = waiting; waiting = null; resolve(value); } else queued = value;
+        send({ sequence: pending, url: target.href });
       });
       window[key] = bridge;
       return { origin: location.origin, pathname: location.pathname, remoteAuthority: config.remoteAuthority };
@@ -225,7 +262,8 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       while (!owner.disposed && record.contents === contents && !contents.isDestroyed()) {
         const value = await executeOriginalContents(contents, `window[${JSON.stringify(folderNavigationKey)}].next()`);
         if (!value || !Number.isSafeInteger(value.sequence)) throw new Error("Invalid original Code folder navigation.");
-        let delivered = false;
+        const newWindow = value.newWindow === true;
+        let delivered = false, opened = false;
         try {
           const scope = record.folderNavigationScope;
           if (!folderNavigationCurrent(owner, record, scope)) continue;
@@ -233,7 +271,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
           const parameters = [...target.searchParams.keys()];
           const folder = parameters.length === 1 && parameters[0] === "folder";
           const empty = parameters.length === 1 && parameters[0] === "ew" && target.searchParams.get("ew") === "true";
-          // Debug/profile payloads and saved-workspace/new-window operations
+          // Debug/profile payloads and saved-workspace operations
           // retain their original semantics; never discard them into a folder
           // or confuse an empty saved workspace with an original empty window.
           if (target.origin !== source.origin || target.pathname !== source.pathname || target.username || target.password
@@ -248,7 +286,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
             throw new Error("The original local server authority changed.");
           }
           if (empty) {
-            if (record.workspaceRoot === "") continue;
+            if (!newWindow && record.workspaceRoot === "") continue;
             workspaceRoot = "";
           } else {
             const requestedUrl = target.searchParams.get("folder");
@@ -280,6 +318,10 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
             workspaceRoot = await fs.realpath(requested);
             if (!(await fs.stat(workspaceRoot)).isDirectory() || !folderNavigationCurrent(owner, record, scope)) continue;
           }
+          if (newWindow) {
+            opened = await scope.openWindow?.(workspaceRoot) === true;
+            continue;
+          }
           const request = { requestId: crypto.randomUUID(), windowKey: owner.windowKey,
             sourceWorkspaceRoot: record.workspaceRoot, workspaceRoot, serverPid: record.child?.pid ?? null,
             ...(empty ? { kind: "empty" } : {}),
@@ -291,7 +333,8 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
         } catch { log("Unable to admit the original Code folder navigation."); }
         finally {
           if (!delivered && !contents.isDestroyed()) {
-            await executeOriginalContents(contents, `window[${JSON.stringify(folderNavigationKey)}]?.finish(${JSON.stringify(value.sequence)})`);
+            const result = newWindow ? `, ${opened}` : "";
+            await executeOriginalContents(contents, `window[${JSON.stringify(folderNavigationKey)}]?.finish(${value.sequence}${result})`);
           }
         }
       }
@@ -1006,6 +1049,17 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       }
     }
     if (!owner.disposed && owner.intent === intent) {
+      // A restored empty renderer can connect after startup. Install once
+      // when an actual local owner presents this source, including on reuse.
+      if (record.folderNavigationScope?.openWindow) {
+        record.windowProvider ??= executeOriginalContents(record.contents, `(async () => {
+          const base = document.getElementById('vscode-workbench-web-base-url').getAttribute('data-settings');
+          const source = await import(base + '/' + ${JSON.stringify(record.facadeModule)});
+          await (${installSourceWindows.toString()})(source, base, window[${JSON.stringify(folderNavigationKey)}]);
+        })()`).catch(() => log("The original Code new window provider is unavailable."));
+        await record.windowProvider;
+        if (owner.disposed || owner.intent !== intent) return staleResult(record, reused);
+      }
       if (record.chrome) await setShellState(win, owner.shellState ?? { chatOpen: true, labels: { mode: "Switch mode", chat: "Toggle MiniCode chat" } });
       if (!owner.disposed && owner.intent === intent) {
         present(owner, record, intent.bounds, true);

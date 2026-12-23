@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { useDesktopEvents } from "./useDesktopEvents";
-import { openWorkspaceFolder } from "../workspace/openWorkspaceFolder";
+import { activateEmptyWorkspace, activateWorkspaceFolder, openWorkspaceFolder } from "../workspace/openWorkspaceFolder";
 import { __resetOpenWebInBrowserForTests, isBackgroundBrowserPage, openWebInBrowser, subscribeBrowserRequests } from "../chat/openWebInBrowser";
 import { readBrowserWorkbench, writeBrowserWorkbench } from "../stores/browser-workbench";
 import type { EmbeddedBrowserState } from "../desktop/runtime";
@@ -51,6 +51,8 @@ vi.mock("../desktop/runtime", async load => ({
 }));
 
 vi.mock("../workspace/openWorkspaceFolder", () => ({
+  activateEmptyWorkspace: vi.fn(),
+  activateWorkspaceFolder: vi.fn(async () => null),
   openWorkspaceFolder: vi.fn(async () => null),
 }));
 vi.mock("../protocol/api", async load => ({ ...await load<typeof import("../protocol/api")>(),
@@ -603,6 +605,47 @@ describe("useDesktopEvents open actions", () => {
     act(() => useAppStore.setState({ shortcutKeymap: [{ command: "terminal", key: DEFAULT_SHORTCUT_BINDINGS.terminal[0] }] }));
     expect(useAppStore.getState().shortcutBindings).toBe(resolved);
     expect(setState).toHaveBeenLastCalledWith(expect.objectContaining({ shortcutOverrides: ["terminal"] }));
+  });
+
+  it.each(["", "C:/Code + 未信任"])("opens a Code window once after connecting and recovering its own drafts (%s)", async target => {
+    const before = useAppStore.getState();
+    let session = "new-session";
+    bindWorkspaceOwnerRuntime(() => ({ session_id: session, conversation_id: "", workspace_root: "" }));
+    vi.mocked(activateEmptyWorkspace).mockReset().mockImplementation(current => {
+      if (!current()) return null;
+      useAppStore.setState({ activeConversationDraftId: "window-draft", appMode: "code", workingDirectory: "" });
+      return "window-draft";
+    });
+    vi.mocked(activateWorkspaceFolder).mockClear();
+    window.__MINICODE_RUNTIME__ = { windowOwnerId: "secondary-1", initialNavigation: { conversationId: null, codeWorkspace: target } };
+    useAppStore.setState({ activeConversationDraftId: null, conversationId: null, composerDraftsReady: false, isConnected: false });
+    const view = render(<Harness />);
+    try {
+      act(() => useAppStore.setState({ isConnected: true }));
+      expect(activateEmptyWorkspace).not.toHaveBeenCalled();
+      act(() => useAppStore.setState({ composerDraftsReady: true }));
+      await waitFor(() => expect(activateEmptyWorkspace).toHaveBeenCalledOnce());
+      expect(activateWorkspaceFolder).toHaveBeenCalledTimes(target ? 1 : 0);
+      expect(useAppStore.getState()).toMatchObject({ appMode: "code", workingDirectory: "", draft: before.draft });
+      if (target) {
+        const [root, mode, , retried, current] = vi.mocked(activateWorkspaceFolder).mock.calls[0];
+        expect([root, mode, retried]).toEqual([target, "code", false]);
+        expect(current?.()).toBe(true);
+        act(() => useAppStore.setState({ activeConversationDraftId: "other" }));
+        expect(current?.()).toBe(false);
+        act(() => useAppStore.setState({ activeConversationDraftId: "window-draft" }));
+        session = "different-session";
+        expect(current?.()).toBe(false);
+      }
+      act(() => useAppStore.setState({ isConnected: false }));
+      act(() => useAppStore.setState({ isConnected: true }));
+      expect(activateEmptyWorkspace).toHaveBeenCalledOnce();
+      expect(activateWorkspaceFolder).toHaveBeenCalledTimes(target ? 1 : 0);
+    } finally {
+      view.unmount();
+      bindWorkspaceOwnerRuntime(() => undefined);
+      useAppStore.setState(before);
+    }
   });
 
   it("binds only an empty Popout's initial project without borrowing another window's conversation or draft", () => {

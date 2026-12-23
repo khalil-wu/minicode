@@ -3,7 +3,7 @@ import { useAppStore } from "../stores";
 import { desktop, desktopNotificationConversationVisible, isDesktop, onEmbeddedBrowserEvent, openManagedSettingsTarget, runtime, type BrowserAttachImagePayload, type DesktopHelpTraceState, type ManagedSettingsTarget, type RegionScreenshotSelectionPayload } from "../desktop/runtime";
 import { uploadComposerFiles } from "../composer/uploads";
 import { discardClosedBrowserPresentation, discardInactiveBrowserPresentation, focusBrowserAddressBar, openNewBrowserTab, openWebInBrowser, presentExistingBrowserPage, projectBrowserRequestEvent } from "../chat/openWebInBrowser";
-import { openWorkspaceFolder } from "../workspace/openWorkspaceFolder";
+import { activateEmptyWorkspace, activateWorkspaceFolder, openWorkspaceFolder } from "../workspace/openWorkspaceFolder";
 import { openSettings, publishConnectorOAuthCallback, publishMcpAppDeepLink, publishPluginDeepLink, publishSettingsDeepLink, publishThreadAccessDeepLink } from "../lib/settings-navigation";
 import { openFeedbackDiagnosticsModal, type FeedbackCategory } from "../lib/feedback-diagnostics-navigation";
 import { openMcpAppPanel, useMcpAppSurfaces } from "../chat/mcp-apps/app-surfaces";
@@ -82,6 +82,7 @@ export const useDesktopEvents = () => {
   const pendingReads = useRef(new Set<string>());
   const nativeFocused = useRef(false);
   const initialSettingsTargetOpened = useRef(false);
+  const initialCodeWorkspaceOpened = useRef(false);
   const { preferences: sharedDesktopPreferences } = useDesktopPreferences();
   useDesktopTerminalMirror();
   useEffect(() => {
@@ -142,6 +143,28 @@ export const useDesktopEvents = () => {
     return useAppStore.subscribe((state, previous) => {
       if (state.isConnected && !previous.isConnected && !state.conversationId) state.setWorkingDirectory(navigation.workspaceRoot!);
     });
+  }, []);
+  useEffect(() => {
+    const target = window.__MINICODE_RUNTIME__?.initialNavigation?.codeWorkspace;
+    if (typeof target !== "string") return;
+    const open = () => {
+      const state = useAppStore.getState(), session = workspaceSessionId();
+      if (initialCodeWorkspaceOpened.current || !session || !state.isConnected || !state.composerDraftsReady) return;
+      initialCodeWorkspaceOpened.current = true;
+      // The source requested a separate Code window. Keep any trust prompt,
+      // cancellation and later retry on this window's own projectless draft.
+      const current = () => {
+        const next = useAppStore.getState();
+        return next.isConnected && workspaceSessionId() === session && next.composerDraftsReady
+          && !next.conversationId && !next.pendingConversationSwitchId && !next.pendingConversationCreateId;
+      };
+      const draft = activateEmptyWorkspace(current);
+      if (!target || !draft) return;
+      void activateWorkspaceFolder(target, "code", undefined, false, () => current()
+        && useAppStore.getState().activeConversationDraftId === draft && useAppStore.getState().appMode === "code");
+    };
+    open();
+    return useAppStore.subscribe(open);
   }, []);
   useEffect(() => {
     const target = window.__MINICODE_RUNTIME__?.initialNavigation?.settingsTarget;
