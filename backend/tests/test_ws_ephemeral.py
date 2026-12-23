@@ -11,7 +11,30 @@ from backend.agent.runtime import default_runtime
 from backend.conversations.repository import ConversationRepository
 from backend.conversations.turn_environment_state import TurnEnvironmentState
 from backend.tests.test_user_input_presentation_chain import session_for
+from backend.ws.handlers.misc import handle_agent_resume
 from backend.ws.payload_contracts import validate_session_projection_payload
+
+
+@pytest.mark.asyncio
+async def test_temporary_resume_never_reads_saved_checkpoints(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("backend.ws.handler.CONVERSATION_DATA_DIR", tmp_path / "conversations")
+    session, normal, _ = session_for(tmp_path, monkeypatch)
+    session.conversation_runtime._conversation_repo = session.conversation_repo
+    owner = session.conversation_repo.create_conversation(execution_cwd=normal.execution_cwd, ephemeral=True)
+    session.active_conversation_id = owner.id
+    session.session_lifecycle.workspace_root = Path(owner.execution_cwd)
+    monkeypatch.setattr("backend.services.checkpoint_service.prepare_run_checkpoint_resume",
+                        lambda **_: pytest.fail("temporary chat consulted checkpoint storage"))
+    try:
+        assert await handle_agent_resume(session, {"conversation_id": owner.id})
+        await session.event_outbox.drain_delivery()
+        results = [e for e in session.ws.messages if e["type"] == "checkpoint.run.resume"]
+        assert len(results) == 1, session.ws.messages
+        result = results[0]
+        assert result["conversation_id"] == owner.id and result["resumed"] is False
+    finally:
+        await session.session_lifecycle.shutdown(reason="temporary-resume-test")
 
 
 @pytest.mark.asyncio
