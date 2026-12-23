@@ -28,7 +28,7 @@ import { LanguageProvider } from "../i18n";
 import { canonicalLocale, findLocaleCatalog } from "../i18n/locale";
 import type { ComputerUseSettingsSnapshot } from "../protocol/computer-use-settings";
 import { handleCommandCatalogEvent } from "../chat/commandCatalogEvents";
-import type { AppshotState, AppshotsComposerApi } from "../desktop/runtime";
+import type { DesktopPetState, AppshotState, AppshotsComposerApi } from "../desktop/runtime";
 import { emptyComposerDraft } from "../stores/composer-drafts";
 
 const settingsSidebarPointer = (target: Element | Window, type: string, clientX: number, pointerId = 1) => {
@@ -49,6 +49,7 @@ const settingsNativeOverride = vi.hoisted(() => ({
   api: null as null | { listHosts: () => Promise<Array<{ id: string; displayName: string; kind: "local" | "ssh" | "wsl" }>>; request: (hostId: string, action: string, payload?: unknown) => Promise<unknown> },
 }));
 const pluginsFeature = vi.hoisted(() => ({ enabled: true as boolean | undefined }));
+const companionNative = vi.hoisted(() => ({ api: null as null | Record<string, unknown> }));
 const appshotsNative = vi.hoisted(() => ({ api: null as Pick<AppshotsComposerApi, "get" | "onStateChanged"> | null }));
 const memoryFixture = vi.hoisted(() => ({ value: { feature_enabled: true, memories: { generate_memories: true, use_memories: true, disable_on_external_context: false }, path: "/config/settings.json", feature_locked: false, locked_fields: [] as string[] }, calls: [] as Array<{ url: string; body: Record<string, boolean> }> }));
 const computerUseFixture = vi.hoisted(() => ({ sessionId: null as string | null, data: null as ComputerUseSettingsSnapshot | null }));
@@ -144,6 +145,7 @@ vi.mock("../desktop/runtime", async importOriginal => ({
       : desktopModeMock() ? { platformInfo: { platform: "linux" }, preferences: { getOpenSourceLicenses: licensesRequest, previewNotificationSound: notificationSoundPreview }, windowControls: windowControlsMock, connections: { open: connectionsOpenMock, onChanged: () => () => {} } } : null;
     const notificationHost = notificationPermissionFixture.status && base ? { ...base, platformInfo: { platform: "darwin" },
       notificationPermissionsSupported: true, getNotificationPermissionStatus: notificationPermissionFixture.query } : base;
+    if (companionNative.api) return { ...notificationHost, pets: companionNative.api };
     if (!settingsNativeOverride.api) return notificationHost;
     return { ...(notificationHost ?? { platformInfo: { platform: "linux" }, preferences: { getOpenSourceLicenses: licensesRequest }, windowControls: windowControlsMock, connections: { open: connectionsOpenMock, onChanged: () => () => {} } }), settings: settingsNativeOverride.api };
   },
@@ -3578,6 +3580,86 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     expect(document.activeElement).toBe(search);
     expect(within(nav).getByRole("button", { name: title }).getAttribute("aria-current")).toBe("page");
     expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
+  });
+
+  it.each([false, true])("routes companion search to the live recorder, rows and size dialog (interrupted: %s)", async interrupted => {
+    desktopModeMock.mockReturnValue(true);
+    const subscribers = new Set<(s: DesktopPetState) => void>();
+    const data: DesktopPetState = {
+      selectedPetId: "codex", size: 112, petVisible: true, miniOpen: false, petVisibility: "always-visible",
+      openAvatarOverlayShortcut: null, petDirectory: "/test/pets", reducedMotion: true, mutedConversationIds: [], issues: [],
+      pets: [{ id: "codex", assetRef: "codex", displayName: "Codex", description: "Original", spriteVersionNumber: 2, updatedAt: 0 }],
+      activity: { running: false, waiting: false, failed: false, review: false, tasks: [] },
+    };
+    let resolvePage!: (snapshot: DesktopPetState) => void;
+    const pendingPage = new Promise<DesktopPetState>(resolve => { resolvePage = resolve; });
+    const api = { getState: vi.fn(async () => useAppStore.getState().settingsTab === "pets" ? pendingPage : data),
+      getSprite: vi.fn(async () => "data:image/webp;base64,fixture"),
+      onStateChanged: (fn: (s: DesktopPetState) => void) => { subscribers.add(fn); return () => subscribers.delete(fn); },
+      update: vi.fn(), setOpenAvatarOverlayShortcut: vi.fn() };
+    companionNative.api = api;
+    try {
+      const view = render(<SettingsCenter />);
+      const nav = within(screen.getByRole("navigation", { name: "设置" }));
+      const search = nav.getByRole("searchbox", { name: "搜索设置" });
+      const query = (value: string) => fireEvent.change(search, { target: { value } });
+      const result = (title: string) => nav.findByRole("button", { name: title + "，迷你界面和智能伙伴" });
+      query("显示迷你界面");
+      fireEvent.click(await result("显示迷你界面"));
+      const shortcut = await screen.findByTestId("pet-overlay-shortcut-record");
+      expect(shortcut).toHaveProperty("disabled", true);
+      if (interrupted) {
+        fireEvent.pointerDown(search);
+        search.focus();
+      }
+      await act(async () => resolvePage(data));
+      if (interrupted) {
+        expect(shortcut).toHaveProperty("disabled", false);
+        expect(document.activeElement).toBe(search);
+        fireEvent.click(await result("显示迷你界面"));
+      }
+      await waitFor(() => expect(document.activeElement).toBe(shortcut));
+      for (const [text, title, id] of [
+        ["按需显示", "可见性", "pets-visibility"], ["始终可见", "可见性", "pets-visibility"],
+        ["创建智能伙伴", "创建智能伙伴", "pets-create-mini"], ["我的智能伙伴", "我的智能伙伴", "pets-collection"],
+        ["显示迷你界面", "显示迷你界面", "pets-mini-shortcut"],
+      ]) {
+        query(text);
+        fireEvent.click(await result(title));
+        await waitFor(() => expect(document.activeElement?.id).toBe(id));
+      }
+      act(() => useAppStore.getState().setSettingsTab("general"));
+      let resolveReload!: (snapshot: DesktopPetState) => void;
+      api.getState.mockImplementationOnce(() => new Promise(resolve => { resolveReload = resolve; }));
+      query("创建智能伙伴");
+      fireEvent.click(await result("创建智能伙伴"));
+      const create = await screen.findByRole("button", { name: "创建智能伙伴" });
+      expect(create).toHaveProperty("disabled", true);
+      expect(document.activeElement).not.toBe(create);
+      await act(async () => resolveReload(data));
+      await waitFor(() => expect(document.activeElement).toBe(create));
+      expect(api.update).not.toHaveBeenCalled();
+      expect(api.setOpenAvatarOverlayShortcut).not.toHaveBeenCalled();
+      query("智能伙伴大小");
+      const size = await result("智能伙伴大小");
+      for (let i = 0; i < 2; i++) {
+        if (interrupted && i === 1) act(() => useAppStore.getState().setSettingsTab("general"));
+        fireEvent.click(size);
+        const dialog = await screen.findByRole("dialog", { name: "自定义智能伙伴" });
+        expect(within(dialog).getByRole("slider")).toHaveProperty("value", "112");
+        fireEvent.keyDown(dialog, { key: "Escape", isComposing: true });
+        expect(dialog.isConnected).toBe(true);
+        fireEvent.keyDown(dialog, { key: "Escape" });
+        expect(dialog.isConnected).toBe(false);
+        expect(useAppStore.getState().settingsTab).toBe("pets");
+      }
+      act(() => subscribers.forEach(fn => fn({ ...data, selectedPetId: null })));
+      await waitFor(() => expect(size.isConnected).toBe(false));
+      query("可见性");
+      expect(await result("可见性")).toBeTruthy();
+      view.unmount();
+      expect(subscribers.size).toBe(0);
+    } finally { companionNative.api = null; }
   });
 
   it("keeps the compact Mini & Pets icon in search even when the page is selected", () => {

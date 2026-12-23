@@ -82,6 +82,7 @@
   "codex.command.composer.togglePlanMode": "Toggle plan mode",
   "codex.command.copyLastCodeBlock": "Copy last code block",
   "codex.command.file.goToDefinition": "Go to definition",
+  "codex.command.showMiniOverlay": "Show Mini",
   "codex.command.temporaryChat": "New Temporary Chat",
   "codex.commandDescription.temporaryChat": "Start a chat that won't appear in history",
   "codex.command.forkThread": "Branch chat",
