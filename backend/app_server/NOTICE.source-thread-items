@@ -62,6 +62,9 @@ For WebSocket reconnects see codex-api/src/endpoint/responses_websocket.rs
 An incoming close frame and a connection reset carry different diagnostics.
 The first WebSocket retry is silent in release builds. Only closed items
 remain after interruption, including when no retry notice is sent.
+On transport fallback, core/src/responses_retry.rs (120–139) waits out
+Retry-After before warning subscribers. app-server/src/bespoke_event_handling.rs
+(281–290) sends the warning with the thread ID and message only.
 
 Retryable Responses streams follow codex-api/src/sse/responses.rs (436–492,
 601–624), core/src/session/turn.rs (3133–3170, 3198–3289, 3514–3519,

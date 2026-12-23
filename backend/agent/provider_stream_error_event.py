@@ -539,6 +539,13 @@ async def handle_provider_error_event(
             await sleep_or_cancel(wait_seconds, cancel_event)
             if deadline_capped:
                 raise PhaseDeadlineExceeded
+            if switched_transport and getattr(stream_text, "project_commentary_as_message", False):
+                # responses_retry.rs:120–139 waits out Retry-After before
+                # reporting a transport switch. It is not another retry.
+                message = f"Falling back from WebSockets to HTTPS transport. {disconnect_detail or terminal_diagnostic}"
+                yield AgentEvent(type="system_notice", data={
+                    "level": "warning", "message": message, "content": message,
+                })
             yield ProviderErrorEventResult(
                 action="retry",
                 stream_attempt=new_attempt,
