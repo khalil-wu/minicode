@@ -2361,3 +2361,17 @@ describe("protocol-synced network, elicitation, patch, and private session event
     }
   });
 });
+
+it("validates a temporary projection independent of the persisted thread directory", () => {
+  const owner = { id: "temporary", ephemeral: true };
+  const list = { type: "conversation.list", conversations: [], active_conversation_id: owner.id, active_conversation: owner };
+  expect(normalizeInboundServerEvent(list)).toMatchObject(list);
+  const legacy = { ...list, conversations: [owner] };
+  expect(normalizeInboundServerEvent(legacy)).toMatchObject(legacy);
+  for (const invalid of [{ ...owner, id: "other" }, { ...owner, ephemeral: false }, { ...owner, ephemeral: "true" }]) {
+    expect(normalizeInboundServerEvent({ ...list, active_conversation: invalid })).toBeNull();
+  }
+  expect(normalizeInboundServerEvent({ ...list, conversations: [{ ...owner, ephemeral: 1 }] })).toBeNull();
+  expect(normalizeInboundServerEvent({ type: "conversation.switched", conversation_id: owner.id,
+    conversation: { ...owner, ephemeral: "false" } })).toBeNull();
+});

@@ -1190,7 +1190,7 @@ const isConversationSummaryPayload = (
     && !["main", "side_chat"].includes(String(value.conversation_type))) return false;
   if ("memory_mode" in value && value.memory_mode !== undefined && value.memory_mode !== null
     && !["enabled", "disabled", "polluted"].includes(String(value.memory_mode))) return false;
-  for (const field of ["memory_polluted", "archived", "git_isolated"]) {
+  for (const field of ["memory_polluted", "archived", "git_isolated", "ephemeral"]) {
     if (field in value && typeof value[field] !== "boolean") return false;
   }
   for (const field of ["revision", "message_count", "parent_message_index"]) {
@@ -1907,7 +1907,8 @@ const hasValidSemanticPayload = (
       && (activeId === null || activeId === undefined || isBoundedString(activeId, 1_024))
       && (activeConversation === null || activeConversation === undefined || isConversationRecordPayload(activeConversation))
       && (!activeId || conversationIds.includes(String(activeId))
-        || isRecord(activeConversation) && isBoundedString(activeConversation.attached_to_thread_id, 1_024))
+        || isRecord(activeConversation) && (activeConversation.ephemeral === true
+          || isBoundedString(activeConversation.attached_to_thread_id, 1_024)))
       && (!activeConversation || !activeId || String(activeConversation.id) === String(activeId))
       && (!('session' in value) || value.session === null || value.session === undefined || isRuntimeSessionSnapshot(value.session))
       && (sidebarOrder === undefined || isRecord(sidebarOrder)
