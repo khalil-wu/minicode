@@ -684,6 +684,46 @@ describe("SidebarRight activity", () => {
     expect(useAppStore.getState().draft).toBe("Keep numbered tab draft");
   });
 
+  it.each([2, 10])("selects the trailing tab of %i from either direction and never activates an unrelated overview card", async count => {
+    const { selectNumberedTab, attachWorkspaceTabsBridge } = await import("../desktop/workspaceTabsBridge");
+    browserFixtureCount = count;
+    const open = vi.fn();
+    const original = useAppStore.getState().requestConversationSwitch;
+    useAppStore.setState({ conversationId: "slots", rightStackTab: "browser", appMode: "cowork", settingsOpen: false,
+      skillsMarketplaceOpen: false, projectsOpen: false, pendingConversationSwitchId: null, requestConversationSwitch: open });
+    const detach = attachWorkspaceTabsBridge();
+    try {
+      render(<SidebarRight />);
+      const first = await screen.findByRole("tab", { name: "浏览器", exact: true });
+      const last = await screen.findByRole("tab", { name: "浏览器 " + count, exact: true });
+      const strip = first.closest<HTMLElement>('[role="tablist"]')!;
+      const clicked = vi.fn();
+      last.addEventListener("click", clicked);
+      act(() => {
+        window.dispatchEvent(new CustomEvent("focus-tab", { detail: { index: 9 } }));
+        window.dispatchEvent(new Event("focus-tab-9"));
+      });
+      await waitFor(() => expect(last.getAttribute("aria-selected")).toBe("true"));
+      expect(clicked).toHaveBeenCalledTimes(1);
+      act(() => selectNumberedTab(1));
+      await waitFor(() => expect(first.getAttribute("aria-selected")).toBe("true"));
+      if (count === 2) {
+        act(() => selectNumberedTab(3));
+        expect(first.getAttribute("aria-selected")).toBe("true");
+      }
+      strip.style.direction = "rtl";
+      act(() => selectNumberedTab(1));
+      await waitFor(() => expect(last.getAttribute("aria-selected")).toBe("true"));
+      act(() => selectNumberedTab(9));
+      await waitFor(() => expect(first.getAttribute("aria-selected")).toBe("true"));
+      expect(open).not.toHaveBeenCalled();
+      expect(useAppStore.getState()).toMatchObject({ rightStackTab: "browser", appMode: "cowork", conversationId: "slots" });
+    } finally {
+      detach();
+      useAppStore.setState({ requestConversationSwitch: original });
+    }
+  });
+
   it("routes numbered selection to the focused code editor tabs without replacing unsaved buffers", async () => {
     await waitEditorDraftRecovery();
     const tabs = ["first", "second"].map(name => ({ id: name, path: `C:/NumberedEditor/${name}.ts`, content: `${name} unsaved`, original: `${name} disk`, loading: false, error: null }));
@@ -692,6 +732,12 @@ describe("SidebarRight activity", () => {
       panelSlots: [{ id: "chat", kind: "chat" }, { id: "code", kind: "editor", focused: true }], draft: "Keep code chat draft" });
     render(<SidebarRight />);
     fireEvent(window, new CustomEvent("select-numbered-tab", { detail: { index: 1, conversationId: "editor-owner" } }));
+    expect(useAppStore.getState().activeTabPath).toBe(tabs[1].path);
+    act(() => useAppStore.setState({ pendingConversationSwitchId: "next" }));
+    fireEvent(window, new CustomEvent("select-numbered-tab", { detail: { index: 0, conversationId: "editor-owner" } }));
+    expect(useAppStore.getState().activeTabPath).toBe(tabs[1].path);
+    act(() => useAppStore.setState({ pendingConversationSwitchId: null, activeTabPath: tabs[0].path }));
+    fireEvent(window, new CustomEvent("select-numbered-tab", { detail: { index: 8, conversationId: "editor-owner" } }));
     expect(useAppStore.getState().activeTabPath).toBe(tabs[1].path);
     expect(useAppStore.getState().editorTabs).toMatchObject(tabs);
     expect(useAppStore.getState()).toMatchObject({ appMode: "code", conversationId: "editor-owner", draft: "Keep code chat draft" });
