@@ -51,6 +51,7 @@ import { SidebarLeft } from "./SidebarLeft";
 import type { DesktopWindowState } from "../desktop/runtime";
 import { useAppStore } from "../stores";
 import { closeAutomations, getAutomationsPageState } from "../lib/automations-navigation";
+import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
 
 const header = (overrides = {}) => <HeaderBar
   leftPanelAvailable leftPanelOpen rightPanelAvailable rightPanelOpen
@@ -302,6 +303,86 @@ describe("desktop chrome uses the existing workbench command and owner chain", (
     expect(state.messages[0].id).toBe("message-A");
     expect(send).not.toHaveBeenCalled();
     expect(awaitResult).not.toHaveBeenCalled();
+  });
+
+  it("groups history before New chat while collapsed and keeps focus on the sidebar toggle", () => {
+    const onToggleLeftPanel = vi.fn();
+    const options = { nativeTitlebar: true, onToggleLeftPanel };
+    const view = render(header(options));
+    const buttons = () => Array.from(view.container.querySelectorAll<HTMLButtonElement>(".mc-header-start button"));
+    const labels = () => buttons().map(button => button.getAttribute("aria-label"));
+    const toggle = buttons()[0];
+    expect(labels()).toEqual(["收起左侧栏", "后退", "前进"]);
+    expect(toggle.hasAttribute("data-standalone")).toBe(true);
+    act(() => toggle.focus());
+    fireEvent.click(toggle);
+    expect(onToggleLeftPanel).toHaveBeenCalledOnce();
+    view.rerender(header({ ...options, leftPanelOpen: false }));
+    expect(labels()).toEqual(["打开左侧栏", "后退", "前进", "新聊天"]);
+    expect(buttons().some(button => button.hasAttribute("data-standalone"))).toBe(false);
+    expect(document.activeElement).toBe(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    const newChat = vi.fn();
+    window.addEventListener("new-conversation", newChat);
+    try {
+      fireEvent.click(buttons()[3]);
+      expect(newChat).toHaveBeenCalledOnce();
+    } finally {
+      window.removeEventListener("new-conversation", newChat);
+    }
+    view.rerender(header(options));
+    expect(labels()).toEqual(["收起左侧栏", "后退", "前进"]);
+    expect(useAppStore.getState().draft).toBe("unfinished");
+  });
+
+  it("shows the first configured shortcut on native titlebar hover or focus, including disabled history", async () => {
+    // jsdom does not update :focus-within reliably when the lazy tooltip activates.
+    const focusByKeyboard = async (button: HTMLElement) => {
+      const anchor = button.parentElement!;
+      for (const el of [button, anchor]) {
+        const matches = el.matches.bind(el);
+        vi.spyOn(el, "matches").mockImplementation(selector => selector === ":focus-visible"
+          ? el === document.activeElement : selector === ":focus-within" ? el.contains(document.activeElement) : matches(selector));
+      }
+      await act(async () => { button.focus(); });
+    };
+    const original = useAppStore.getState().shortcutBindings;
+    const bindings = { ...original, leftSidebar: ["Mod+Shift+S", "Mod+B"], newConversation: ["Ctrl+Alt+N"] };
+    useAppStore.setState({ shortcutBindings: bindings });
+    const view = render(header({ nativeTitlebar: true, leftPanelOpen: false }));
+    try {
+      const toggle = screen.getByRole("button", { name: "打开左侧栏" });
+      expect(toggle.hasAttribute("title")).toBe(false);
+      await focusByKeyboard(toggle);
+      const hint = await screen.findByRole("tooltip");
+      expect(toggle.getAttribute("aria-describedby")).toBe(hint.id);
+      expect(hint.textContent).toBe("显示/隐藏侧边栏" + formatShortcutForDisplay("Mod+Shift+S"));
+      act(() => useAppStore.setState({ shortcutBindings: { ...bindings, leftSidebar: [] } }));
+      expect(hint.textContent).toBe("显示/隐藏侧边栏");
+      expect(hint.querySelector("kbd")).toBeNull();
+      fireEvent.keyDown(toggle, { key: "Escape" });
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      expect(document.activeElement).toBe(toggle);
+      const back = screen.getByRole("button", { name: "后退" }) as HTMLButtonElement;
+      expect(back.disabled).toBe(true);
+      fireEvent.pointerMove(back, { pointerType: "mouse" });
+      const backHint = await screen.findByRole("tooltip");
+      expect(backHint.textContent).toBe("返回" + formatShortcutForDisplay(bindings.navigateBack[0]));
+      expect(backHint.querySelector("kbd span span")?.textContent).toBe("[");
+      fireEvent.pointerLeave(back);
+      const newChat = screen.getByRole("button", { name: "新聊天" });
+      await focusByKeyboard(newChat);
+      expect((await screen.findByRole("tooltip")).textContent).toBe("新聊天" + formatShortcutForDisplay("Ctrl+Alt+N"));
+      fireEvent.pointerDown(newChat, { button: 0 });
+      expect(screen.getByRole("tooltip").textContent).toBe("新聊天" + formatShortcutForDisplay("Ctrl+Alt+N"));
+      fireEvent.pointerUp(newChat, { button: 0 });
+      fireEvent.click(newChat);
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      view.rerender(header({ nativeTitlebar: false }));
+      expect(screen.getByRole("button", { name: "后退" }).title).toBe("后退");
+    } finally {
+      act(() => useAppStore.setState({ shortcutBindings: original }));
+    }
   });
 
   it("records only canonical conversations and blocks history navigation during a pending switch", () => {
