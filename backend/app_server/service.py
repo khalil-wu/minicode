@@ -136,8 +136,6 @@ from .turn_bridge import (
 
 _THREAD_TURNS_DEFAULT_LIMIT = 25
 _THREAD_TURNS_MAX_LIMIT = 100
-_THREAD_ITEMS_DEFAULT_LIMIT = 50
-_THREAD_ITEMS_MAX_LIMIT = 200
 _THREAD_OCCURRENCES_DEFAULT_LIMIT = 50
 _THREAD_OCCURRENCES_MAX_LIMIT = 200
 _TURN_ITEMS_VIEWS = frozenset({"summary", "full", "notLoaded"})
@@ -241,29 +239,6 @@ def _parse_page_limit(raw: Any, *, default: int, maximum: int) -> int:
     if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
         raise JsonRpcError(INVALID_PARAMS, f"Invalid limit: {raw!r}")
     return max(1, min(maximum, raw))
-
-
-def _parse_defer_output(raw: Any) -> dict[str, bool] | None:
-    if raw is None:
-        return None
-    if not isinstance(raw, Mapping):
-        raise JsonRpcError(INVALID_PARAMS, "deferOutput must be an object")
-    command_execution = raw.get("commandExecution", False)
-    if command_execution is None:
-        command_execution = False
-    if not isinstance(command_execution, bool):
-        raise JsonRpcError(INVALID_PARAMS, "deferOutput.commandExecution must be a boolean")
-    mcp_tool_call = raw.get("mcpToolCall", False)
-    if mcp_tool_call is None:
-        mcp_tool_call = False
-    if not isinstance(mcp_tool_call, bool):
-        raise JsonRpcError(INVALID_PARAMS, "deferOutput.mcpToolCall must be a boolean")
-    if not command_execution and not mcp_tool_call:
-        return None
-    return {
-        "commandExecution": command_execution,
-        "mcpToolCall": mcp_tool_call,
-    }
 
 
 def _is_plain_mcp_output_text(block: Any) -> str | None:
@@ -1066,7 +1041,10 @@ def _thread_pagination_cursors(
     tid: str,
     turns: list[dict[str, Any]],
     entries: list[dict[str, Any]],
+    start: int,
 ) -> tuple[str | None, str | None]:
+    from .thread_items import item_cursor
+
     turns_backwards_cursor = (
         _encode_pagination_cursor({
             "v": 1,
@@ -1078,19 +1056,7 @@ def _thread_pagination_cursors(
         if turns
         else None
     )
-    items_backwards_cursor = (
-        _encode_pagination_cursor({
-            "v": 1,
-            "kind": "items",
-            "threadId": tid,
-            "turnIdFilter": None,
-            "turnId": entries[-1]["turnId"],
-            "itemId": entries[-1]["item"]["id"],
-            "includeAnchor": True,
-        })
-        if entries
-        else None
-    )
+    items_backwards_cursor = item_cursor(tid, start + len(entries) - 1, include_anchor=True) if entries else None
     return turns_backwards_cursor, items_backwards_cursor
 
 
@@ -7141,7 +7107,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 recovered_turn_payload = copy.deepcopy(recovery_result.get("turn"))
         active_ids = self._active_turn_ids_for(record.id)
         turns, entries = _thread_history_page(record, active_turn_ids=active_ids)
-        turns_cursor, items_cursor = _thread_pagination_cursors(record.id, turns, entries)
+        turns_cursor, items_cursor = _thread_pagination_cursors(record.id, turns, entries, _thread_history_start(record))
         initial_turns_page: dict[str, Any] | None = None
         if initial_page_opts is not None:
             cursor_anchor = (
@@ -7449,6 +7415,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
         updated.transcript = kept_transcript
         if snapshot_override is not None:
             updated.context_snapshot = snapshot_override
+        if dropped_transcript and not kept_transcript:
+            # thread_history/read.rs:204–231 checks saved history mode even
+            # when no turns survive the cut. Do not retain their payloads.
+            updated.context_snapshot.setdefault("app_server_meta", {})["history_mode"] = "paginated"
         updated.last_published_turn = str(slices[cut_idx - 1].get("id") or "") if cut_idx > 0 else ""
 
         # Recompute memory pollution from retained transcript (aligning WS rollback & Codex).
@@ -7614,7 +7584,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             cut_idx=cut_idx,
         )
         turns, entries = _thread_history_page(saved)
-        turns_backwards_cursor, items_backwards_cursor = _thread_pagination_cursors(tid, turns, entries)
+        turns_backwards_cursor, items_backwards_cursor = _thread_pagination_cursors(tid, turns, entries, _thread_history_start(saved))
         await self._broadcast_notification("thread/reverted", {"threadId": tid}, trigger_session=session)
         thread_payload = self._serialize_thread_for_service(saved, include_turns=False, active_turn_ids=())
         thread_payload["turns"] = []
@@ -8871,150 +8841,34 @@ class AppServerService(AppServerExtendedHandlersMixin):
             ],
         }
 
+    async def _item_history(self, method: str, params: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
+        from .thread_items import has_paginated_history, is_local_thread, validate_params
+
+        validate_params(method, params)
+        if method == "thread/items/read":
+            if not 1 <= len(params["itemIds"]) <= 100:
+                raise JsonRpcError(INVALID_REQUEST, "itemIds must contain 1 to 100 IDs")
+        elif isinstance(params.get("cursor"), Mapping) and not params.get("turnId"):
+            raise JsonRpcError(INVALID_PARAMS, "turnId is required when cursor is an item anchor")
+        tid = params["threadId"]
+        record = await to_thread_cancel_safe(self.repository.get_conversation, tid) if is_local_thread(tid) else None
+        active = self._active_turn_ids_for(tid)
+        if not has_paginated_history(record, active):
+            raise JsonRpcError(METHOD_NOT_FOUND, f"{method} is not supported yet")
+        _, entries = _thread_history_page(record, active_turn_ids=active)
+        return entries, _thread_history_start(record)
+
     async def handle_thread_items_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        tid = str(params.get("threadId") or "").strip()
-        if not tid:
-            raise JsonRpcError(INVALID_PARAMS, "threadId is required")
-        sort_dir = _parse_sort_direction(params, default="asc")
-        page_size = _parse_page_limit(
-            params.get("limit"),
-            default=_THREAD_ITEMS_DEFAULT_LIMIT,
-            maximum=_THREAD_ITEMS_MAX_LIMIT,
-        )
+        from .thread_items import item_page
 
-        has_turn_id = "turnId" in params and params["turnId"] is not None
-        turn_id_filter: str | None = None
-        if has_turn_id:
-            if not isinstance(params["turnId"], str) or not params["turnId"].strip():
-                raise JsonRpcError(INVALID_PARAMS, "turnId cannot be empty")
-            turn_id_filter = params["turnId"].strip()
-
-        raw_defer_output = _parse_defer_output(params.get("deferOutput"))
-        defer_output = raw_defer_output if turn_id_filter is not None else None
-
-        raw_cursor = params.get("cursor")
-        raw_anchor = params.get("anchor")
-        if raw_cursor is not None and raw_anchor is not None:
-            raise JsonRpcError(INVALID_PARAMS, "Cannot specify both cursor and anchor")
-        anchor_obj = raw_cursor if isinstance(raw_cursor, dict) else raw_anchor
-        cursor_str = raw_cursor if raw_cursor is not None and not isinstance(raw_cursor, dict) else None
-
-        anchor_item_id: str | None = None
-        opaque_cursor: dict[str, Any] | None = None
-        if anchor_obj is not None:
-            if not isinstance(anchor_obj, dict) or anchor_obj.get("type") != "item":
-                raise JsonRpcError(INVALID_PARAMS, "Invalid item anchor")
-            raw_item_id = anchor_obj.get("itemId")
-            if not isinstance(raw_item_id, str) or not raw_item_id.strip():
-                raise JsonRpcError(INVALID_PARAMS, "Item anchor requires itemId")
-            if not turn_id_filter:
-                raise JsonRpcError(INVALID_PARAMS, "turnId is required when cursor is an item anchor")
-            anchor_item_id = raw_item_id.strip()
-        elif cursor_str is not None:
-            opaque_cursor = _decode_pagination_cursor(cursor_str, expected_kind="items", thread_id=tid)
-            if (opaque_cursor.get("turnIdFilter") or None) != turn_id_filter:
-                raise JsonRpcError(INVALID_PARAMS, "Invalid items cursor: turnId mismatch")
-
-        record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
-        if record is None:
-            raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
-        turns, entries = _thread_history_page(record, active_turn_ids=self._active_turn_ids_for(tid))
-        if (
-            turn_id_filter is not None
-            and not _thread_history_start(record)
-            and turn_id_filter not in {t["id"] for t in turns}
-        ):
-            raise JsonRpcError(INVALID_PARAMS, f"Turn not found: {turn_id_filter}")
-
-        scoped_entries = [
-            entry for entry in entries
-            if turn_id_filter is None or entry["turnId"] == turn_id_filter
-        ]
-        if not scoped_entries:
-            if anchor_item_id is not None:
-                raise JsonRpcError(INVALID_PARAMS, f"Anchor item not found in turn {turn_id_filter}: {anchor_item_id}")
-            if opaque_cursor is not None:
-                raise JsonRpcError(INVALID_PARAMS, "Invalid items cursor: anchor item is no longer present")
-            return {"data": [], "nextCursor": None, "backwardsCursor": None}
-
-        anchor_idx: int | None = None
-        include_anchor = False
-        if anchor_item_id is not None:
-            anchor_idx = next(
-                (i for i, e in enumerate(scoped_entries) if e["item"].get("id") == anchor_item_id),
-                None,
-            )
-            if anchor_idx is None:
-                raise JsonRpcError(INVALID_PARAMS, f"Anchor item not found in turn {turn_id_filter}: {anchor_item_id}")
-            include_anchor = False
-        elif opaque_cursor is not None:
-            cursor_tid = str(opaque_cursor.get("turnId") or "")
-            cursor_iid = str(opaque_cursor.get("itemId") or "")
-            anchor_idx = next(
-                (
-                    i
-                    for i, e in enumerate(scoped_entries)
-                    if e["turnId"] == cursor_tid and e["item"].get("id") == cursor_iid
-                ),
-                None,
-            )
-            if anchor_idx is None:
-                raise JsonRpcError(INVALID_PARAMS, "Invalid items cursor: anchor item is no longer present")
-            include_anchor = bool(opaque_cursor.get("includeAnchor", False))
-
-        keyed_entries = list(enumerate(scoped_entries))
-        if sort_dir == "asc":
-            if anchor_idx is not None:
-                keyed_entries = [
-                    (i, e) for i, e in keyed_entries if (i >= anchor_idx if include_anchor else i > anchor_idx)
-                ]
-        else:
-            keyed_entries.reverse()
-            if anchor_idx is not None:
-                keyed_entries = [
-                    (i, e) for i, e in keyed_entries if (i <= anchor_idx if include_anchor else i < anchor_idx)
-                ]
-
-        more_available = len(keyed_entries) > page_size
-        page_pairs = keyed_entries[:page_size]
-        backwards_cursor = (
-            _encode_pagination_cursor({
-                "v": 1,
-                "kind": "items",
-                "threadId": tid,
-                "turnIdFilter": turn_id_filter,
-                "turnId": page_pairs[0][1]["turnId"],
-                "itemId": page_pairs[0][1]["item"]["id"],
-                "includeAnchor": True,
-            })
-            if page_pairs
-            else None
-        )
-        next_cursor = (
-            _encode_pagination_cursor({
-                "v": 1,
-                "kind": "items",
-                "threadId": tid,
-                "turnIdFilter": turn_id_filter,
-                "turnId": page_pairs[-1][1]["turnId"],
-                "itemId": page_pairs[-1][1]["item"]["id"],
-                "includeAnchor": False,
-            })
-            if more_available and page_pairs
-            else None
-        )
-        response_entries: list[dict[str, Any]] = []
-        for _, entry in page_pairs:
-            copied_entry = copy.deepcopy(entry)
-            if defer_output is not None and copied_entry.get("completedAtMs") is not None:
-                if _defer_item_output(copied_entry["item"], defer_output):
-                    copied_entry["outputDeferred"] = True
-            response_entries.append(copied_entry)
-        return {
-            "data": response_entries,
-            "nextCursor": next_cursor,
-            "backwardsCursor": backwards_cursor,
-        }
+        entries, start = await self._item_history("thread/items/list", params)
+        page = item_page(params, entries, start)
+        options = params.get("deferOutput") if params.get("turnId") is not None else None
+        if options:
+            for entry in page["data"]:
+                if entry["completedAtMs"] is not None and _defer_item_output(entry["item"], options):
+                    entry["outputDeferred"] = True
+        return page
 
     async def handle_thread_name_set(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         from backend.agent.side_conversation import is_temporary_side_chat_record

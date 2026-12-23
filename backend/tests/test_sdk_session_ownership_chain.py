@@ -1280,7 +1280,7 @@ def test_app_server_fork_turn_cutoff_isolates_history_tools_and_compaction(monke
 
 def test_app_server_turns_and_items_pagination_filtering_and_payload_bounds(monkeypatch, tmp_path) -> None:
     import json
-    from backend.app_server.protocol import INVALID_PARAMS, JsonRpcError
+    from backend.app_server.protocol import INVALID_PARAMS, INVALID_REQUEST, JsonRpcError
     from backend.app_server.service import AppServerService
     from backend.app_server.turn_bridge import ActiveTurn
     from backend.conversations.repository import ConversationRepository
@@ -1380,13 +1380,21 @@ def test_app_server_turns_and_items_pagination_filtering_and_payload_bounds(monk
             all_items = await service.handle_thread_items_list({"threadId": tid, "limit": 200}, rpc)
             assert len(json.dumps(ip1)) < len(json.dumps(all_items))
 
-            # Reject unknown turnId, anchor without turnId, tampered/cross-thread/cross-turn cursors.
+            # segment_paging.rs:347–354 filters by verbatim turn ID. An unknown
+            # turn matches nothing. Anchors must still belong to the given turn.
+            missing = await service.handle_thread_items_list({"threadId": tid, "turnId": "missing-turn"}, rpc)
+            assert missing == {"data": [], "nextCursor": None, "backwardsCursor": None}
+            repo.append_transcript_message(other_tid, {
+                "id": "other-user", "role": "user", "turn_id": "other-turn", "content": "Other thread",
+            })
+            for cursor_tid, cursor in ((tid, "not-valid-base64"), (other_tid, ip1["nextCursor"])):
+                with pytest.raises(JsonRpcError) as exc:
+                    await service.handle_thread_items_list({"threadId": cursor_tid, "cursor": cursor}, rpc)
+                assert exc.value.code == INVALID_REQUEST
+                assert exc.value.message == f"invalid cursor: {cursor}"
             for bad_call in (
-                service.handle_thread_items_list({"threadId": tid, "turnId": "missing-turn"}, rpc),
                 service.handle_thread_items_list({"threadId": tid, "cursor": {"type": "item", "itemId": "usr-2"}}, rpc),
                 service.handle_thread_items_list({"threadId": tid, "turnId": "turn-2", "cursor": {"type": "item", "itemId": "usr-1"}}, rpc),
-                service.handle_thread_items_list({"threadId": tid, "cursor": "not-valid-base64"}, rpc),
-                service.handle_thread_items_list({"threadId": other_tid, "cursor": ip1["nextCursor"]}, rpc),
                 service.handle_thread_turns_list({"threadId": other_tid, "cursor": p1["nextCursor"]}, rpc),
                 service.handle_thread_turns_list({"threadId": tid, "cursor": "tampered"}, rpc),
             ):

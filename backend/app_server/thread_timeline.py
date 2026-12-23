@@ -34,20 +34,6 @@ def _parse_cursor(raw: Any, thread_id: str) -> tuple[int, int, str] | None:
     return position, kind, identity
 
 
-def page_limit(value: Any) -> int:
-    if value is None:
-        return 25
-    if type(value) is not int or not 0 <= value < 2**32:
-        if isinstance(value, bool):
-            reason = f"type: boolean `{str(value).lower()}`"
-        elif isinstance(value, int):
-            reason = f"value: integer `{value}`"
-        else:
-            reason = "type"
-        raise JsonRpcError(INVALID_REQUEST, f"Invalid request: invalid {reason}, expected u32")
-    return min(max(value, 1), 100)
-
-
 def _timeline(record: Any, active_turn_ids: tuple[str, ...]) -> list[dict[str, Any]]:
     from .service import _dynamic_tool_identity_map_from_record, _extract_transcript_turns, _thread_history_start
     from .turn_bridge import set_message_wire_defaults
