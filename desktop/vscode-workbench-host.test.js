@@ -343,6 +343,49 @@ test("Close Workspace claims the original source veto and retains both original 
 
 const recentFolderPath = root => decodeURIComponent(pathToFileURL(root).pathname).replace(/^\/[A-Z]:/, drive => drive.toLowerCase());
 
+test("saved workspace history retains only the active descriptor and folder in source order", async t => {
+  let workspaces = [];
+  const f = await setup(t, { executeJavaScript(_view, script) {
+    if (script.includes("_workbench.getRecentlyOpened")) return { workspaces };
+  } });
+  const navigation = { ownerId: "stable-window", isCurrent: () => true };
+  const active = { folderNavigation: { ...navigation, requestOwner: { session_id: "session", conversation_id: "task" } } };
+  const empty = { folderNavigation: { ...navigation, draftOwner: { session_id: "session", draft_id: "draft" } } };
+  await f.show(f.workspaceA, active);
+  const [source] = f.views;
+  const authority = new URL(source.url).host;
+  const saved = recentFolderPath(path.join(f.workspaceA, "test + 雪 %23.code-workspace"));
+  const uri = { scheme: "vscode-remote", authority, path: saved };
+  const workspace = (configPath = uri) => ({ remoteAuthority: authority, workspace: { id: "original-workspace", configPath } });
+  const folder = { remoteAuthority: authority, folderUri: { ...uri, path: recentFolderPath(f.workspaceA) } };
+  commitOriginalPage(source, "?" + new URLSearchParams({ workspace: saved }));
+  await new Promise(setImmediate);
+  const updates = async history => {
+    workspaces = history;
+    await f.show("", empty);
+    await new Promise(setImmediate);
+    const scripts = f.views[1].scripts.splice(0).filter(script => script.includes("_workbench.addToRecentlyOpened"));
+    await f.show(f.workspaceA, active);
+    return scripts;
+  };
+  const unrelated = workspace({ ...uri, path: "/other.code-workspace" });
+  for (const history of [[], [unrelated], [workspace({ ...uri, query: "payload" })], [workspace({ ...uri, fragment: "panel" })],
+    [workspace({ ...uri, scheme: "file" })], [workspace({ ...uri, authority: "foreign" })], [{ ...workspace(), remoteAuthority: "foreign" }]]) {
+    assert.deepEqual(await updates(history), []);
+  }
+  const scripts = await updates([unrelated, workspace(), folder]);
+  assert.equal(scripts.length, 2);
+  assert.ok(scripts[0].includes('"folder", ' + JSON.stringify(folder.folderUri.path)));
+  assert.ok(scripts[1].includes('"workspace", ' + JSON.stringify(saved)));
+  for (const script of scripts) {
+    assert.ok(!script.includes("/other.code-workspace") && !script.includes(authority));
+    assert.ok(script.includes(JSON.stringify(new URL(f.views[1].url).host)));
+  }
+  const only = (await updates([workspace()])).join("\n");
+  assert.ok(only.includes(JSON.stringify(saved)) && !only.includes(JSON.stringify(folder.folderUri.path)));
+  assert.equal(f.owner.sent.length, 0);
+});
+
 test("the empty Welcome page receives only the previous workbench's own recent folder under its current authority", async t => {
   const f = await setup(t, { executeJavaScript(view, script) {
     if (!script.includes("_workbench.getRecentlyOpened")) return;

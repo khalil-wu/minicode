@@ -405,11 +405,11 @@ run beforeunload or present its original browser prompt. That prompt/Cancel UI
 and full pixel parity remain OPEN.
 
 BrowserWorkspacesService in the pinned src/vs/workbench/services/workspaces/
-browser/workspacesService.ts records an opened folder at application scope.
+browser/workspacesService.ts records folders and saved workspaces at application scope.
 The separate source authorities used for backup recovery have isolated browser
 storage. When returning to an empty draft in the same window and session,
-restoreRecentFolder checks the previous source's _workbench.getRecentlyOpened
-and passes only its own matching folder to _workbench.addToRecentlyOpened
+restoreRecentWorkspace checks the previous source's _workbench.getRecentlyOpened
+and passes only its own matching folder and active saved workspace to _workbench.addToRecentlyOpened
 (src/vs/workbench/browser/actions/workspaceCommands.ts). The receiving layout's
 environment service supplies a live URI using URI.with in src/vs/base/common/
 uri.ts. Its current remote authority preserves the original WorkspaceProvider
@@ -418,9 +418,10 @@ storage notification and persistence stay in charge. A temporary renderer
 overlay keeps the current draft and its history lookup alive, even at zero
 view size. Hiding the task retires the lookup. Navigation and claims still
 require a visible view. No folder or trust is granted by listing a history
-entry. This covers the immediately preceding
-folder on return to an empty draft. It does not synchronize recent files or
-unrelated folder profiles across windows.
+entry. The source service prepends each entry, so the host replays its matched
+entries in reverse order. The receiving service derives the workspace id from
+the live configPath URI. Recent files, unrelated workspaces and other windows'
+profiles stay separate.
 
 After renderer occlusion ends, queued file intents await the same geometry
 consumer used by the existing observer/rAF and startup restoration. The resize
