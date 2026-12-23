@@ -410,7 +410,12 @@ function BrowserHistorySettings({ active, onBack, onClear }: { active: boolean; 
   const clearTriggerRef = useRef<HTMLButtonElement>(null);
   const restoreClearFocusRef = useRef(false);
   const [expandedDays, setExpandedDays] = useState<Set<string> | null>(null);
-  const [menu, setMenu] = useState<{ position: { x: number; y: number }; visit?: BrowserHistoryVisit } | null>(null);
+  const [menu, setMenu] = useState<{ anchor: HTMLButtonElement; gesture: "pointer" | "keyboard"; visit?: BrowserHistoryVisit } | null>(null);
+  const openMenu = (event: React.MouseEvent<HTMLButtonElement>, visit?: BrowserHistoryVisit) => {
+    const anchor = event.currentTarget;
+    const gesture = event.detail === 0 ? "keyboard" : "pointer";
+    setMenu(current => current?.anchor === anchor ? null : { anchor, gesture, visit });
+  };
   useEffect(() => {
     if (!clearingData && restoreClearFocusRef.current) {
       restoreClearFocusRef.current = false;
@@ -448,7 +453,7 @@ function BrowserHistorySettings({ active, onBack, onClear }: { active: boolean; 
     <BrowserSettingsBreadcrumb current={t("浏览历史")} onBack={onBack} />
     <header className="settings-page-heading"><div className="settings-page-heading-copy"><h2>{t("浏览历史")}</h2></div></header>
     <div className="settings-search settings-browser-history-search"><Search size={16} aria-hidden="true" /><input aria-label={t("搜索浏览历史")} placeholder={t("搜索浏览历史")} value={query} onChange={(event) => setQuery(event.target.value)} />
-      <button type="button" className="settings-browser-history-filter" disabled={removing} aria-label={t("筛选浏览历史")} aria-haspopup="menu" aria-expanded={Boolean(menu && !menu.visit)} onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); setMenu({ position: { x: rect.right - 220, y: rect.bottom + 6 } }); }}><ListFilter size={16} />{source !== "all" && <span>{source === "agent" ? "Agent" : t("其他")}</span>}</button>
+      <button type="button" className="settings-browser-history-filter" disabled={removing} aria-label={t("筛选浏览历史")} aria-haspopup="menu" aria-expanded={Boolean(menu && !menu.visit)} onClick={event => openMenu(event)}><ListFilter size={16} />{source !== "all" && <span>{source === "agent" ? "Agent" : t("其他")}</span>}</button>
     </div>
     <div className="settings-browser-history-section-heading"><h3>{t("全部历史记录")}</h3><div>
       {selected.size > 0 && <button type="button" className="settings-action-button" disabled={removing} onClick={() => void removeEntries([...selected])}>{t("移除所选")}</button>}
@@ -474,14 +479,16 @@ function BrowserHistorySettings({ active, onBack, onClear }: { active: boolean; 
         <div className="settings-browser-history-row-trailing">
         {visit.source === "agent" && <span className="settings-state-pill">Agent</span>}
         <time dateTime={new Date(visit.visitTime).toISOString()}>{new Date(visit.visitTime).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" })}</time>
-        <button type="button" disabled={removing} className="settings-browser-history-actions" aria-label={t("页面操作：{title}", { title: visit.title || visit.url })} aria-haspopup="menu" aria-expanded={menu?.visit?.id === visit.id} onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); setMenu({ position: { x: rect.right - 220, y: rect.bottom + 6 }, visit }); }}><MoreHorizontal size={16} /></button>
+        <button type="button" disabled={removing} className="settings-browser-history-actions" aria-label={t("页面操作：{title}", { title: visit.title || visit.url })} aria-haspopup="menu" aria-expanded={menu?.visit?.id === visit.id} onClick={event => openMenu(event, visit)}><MoreHorizontal size={16} /></button>
         </div>
       </div>)}</div></div>; })}
     </div>}
-    {menu && <ContextMenu position={menu.position} onClose={() => setMenu(null)} items={menu.visit ? [
+    {menu && <ContextMenu key={menu.visit?.id ?? "source"} anchor={menu.anchor} compactDropdown={menu.gesture} focusFirst={menu.gesture === "keyboard"}
+      position={{ x: 0, y: 0 }} onClose={() => setMenu(null)} items={menu.visit ? [
       { label: t("打开页面"), icon: <Globe2 size={15} />, onClick: () => openVisit(menu.visit!) },
       { label: t("从历史记录移除"), icon: <Trash2 size={15} />, onClick: () => void removeEntries([menu.visit!.id]) },
-    ] : (["all", "agent", "other"] as const).map((value) => ({ label: value === "agent" ? "Agent" : value === "other" ? t("其他") : t("全部"), checked: source === value, onClick: () => { setSource(value); setSelected(new Set()); setExpandedDays(null); } }))} />}
+    ] : (["all", "agent", "other"] as const).map((value) => ({ label: value === "agent" ? "Agent" : value === "other" ? t("其他") : t("全部"), checkType: "radio", checked: source === value,
+      onClick: () => { if (value !== source) { setSource(value); setSelected(new Set()); setExpandedDays(null); } } }))} />}
   </section>;
 }
 
