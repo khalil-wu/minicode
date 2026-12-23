@@ -107,6 +107,22 @@
   padding: 8px 16px;
 }
 .mc-shortcuts-help-row:not([data-shortcut-id]) { gap: 24px; padding-block: 12px; }
+.mc-shortcuts-help-number { position: relative; }
+.mc-shortcuts-help-number > .mc-shortcuts-help-row button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  height: 28px;
+  padding: 0 8px;
+  background: transparent;
+  color: var(--app-color-text-foreground-tertiary, color-mix(in oklab, var(--text-primary) 50%, transparent));
+  cursor: var(--cursor-interaction, default);
+}
+.mc-shortcuts-help-number > .mc-shortcuts-help-row button:hover { background: var(--surface-hover); }
+.mc-shortcuts-help-number > .mc-shortcuts-help-row button:focus-visible { outline: 2px solid var(--color-ring, var(--accent)); }
+.mc-shortcuts-help-number:not(:last-child)::after,
 .mc-shortcuts-help-row:not(:last-child)::after {
   content: "";
   position: absolute;

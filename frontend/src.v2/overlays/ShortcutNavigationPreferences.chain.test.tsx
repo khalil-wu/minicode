@@ -182,9 +182,16 @@ it("resets numeric routing before bindings and the external modifier through the
     for (const listener of native.listeners) listener(preferences as never);
     return preferences;
   });
-  act(() => useAppStore.setState({ shortcutBindings: { ...DEFAULT_SHORTCUT_BINDINGS, commandPalette: ["Mod+Alt+Q"] } }));
+  act(() => useAppStore.setState({ shortcutKeymap: [{ command: "commandPalette", key: "Mod+Alt+Q" }],
+    shortcutBindings: { ...DEFAULT_SHORTCUT_BINDINGS, commandPalette: ["Mod+Alt+Q"] } }));
+  const resolved: string[][] = [];
   const stop = useAppStore.subscribe((state, previous) => {
-    if (state.shortcutBindings !== previous.shortcutBindings) order.push("bindings");
+    // Switching targets recomputes defaults. Only the saved keymap changing
+    // represents a binding reset. Also check each intermediate resolved state.
+    if (state.shortcutKeymap !== previous.shortcutKeymap) order.push("bindings");
+    if (state.shortcutBindings !== previous.shortcutBindings) resolved.push([
+      state.shortcutBindings.commandPalette[0], state.shortcutBindings.thread1[0], state.shortcutBindings.focusTab1[0],
+    ]);
   });
   vi.mocked(showConfirm).mockImplementationOnce(async (options) => {
     const failure = await options.onConfirm?.();
@@ -202,6 +209,11 @@ it("resets numeric routing before bindings and the external modifier through the
   }));
   await waitFor(() => expect(native.set).toHaveBeenCalledTimes(2));
   expect(order).toEqual(["primaryNumberShortcutTarget", "bindings", "externalBrowserLinkShortcut"]);
+  expect(resolved).toEqual([
+    ["Mod+Alt+Q", "Mod+Digit1", "Alt+Digit1"],
+    ["Mod+Alt+Q", "Alt+Digit1", "Mod+Digit1"],
+    [DEFAULT_SHORTCUT_BINDINGS.commandPalette[0], "Alt+Digit1", "Mod+Digit1"],
+  ]);
   expect(native.set.mock.calls.map(([patch]) => patch)).toEqual([{ primaryNumberShortcutTarget: "tabs" }, { externalBrowserLinkShortcut: "primary" }]);
   expect(useAppStore.getState()).toMatchObject({ primaryNumberShortcutTarget: "tabs", shortcutBindings: DEFAULT_SHORTCUT_BINDINGS, draft: "Keep keyboard draft" });
   expect(within(host).queryByRole("button", { name: "全部恢复默认" })).toBeNull();
@@ -226,6 +238,72 @@ it("ignores repeat capture and retires editing on blur or page hide without chan
   expect(screen.queryByRole("textbox", { name: "编辑 新聊天" })).toBeNull();
   expect(useAppStore.getState().shortcutBindings.newConversation).toEqual(before);
   expect(useAppStore.getState().draft).toBe("Keep keyboard draft");
+});
+
+it("shows three independent desktop help groups and filters their children without editing any settings", async () => {
+  useAppStore.setState({ shortcutKeymap: [] });
+  const { container } = render(<><Behavior /><ShortcutsTab readOnly /></>);
+  fireEvent.click(screen.getByRole("button", { name: "导航" }));
+  const labels = ["切换到第 1–9 个标签页", "跳转到第 1–9 个聊天", "跳转到最近的聊天 1–6"];
+  await screen.findByRole("button", { name: labels[0] });
+  const groups = () => [...container.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")];
+  expect(groups().map(button => button.textContent)).toEqual(["Ctrl+1–9", "Alt+1–9", "Ctrl+Alt+1–6"]);
+  for (const [i, name] of labels.entries()) {
+    const button = screen.getByRole("button", { name, expanded: false });
+    fireEvent.click(button);
+    const content = document.getElementById(button.getAttribute("aria-controls")!)!;
+    expect(content.querySelectorAll("[data-shortcut-id]")).toHaveLength(i === 2 ? 6 : 9);
+    expect(content.querySelector("button, input, select")).toBeNull();
+    fireEvent.click(button);
+    expect(button.hasAttribute("aria-controls")).toBe(false);
+  }
+  const search = screen.getByRole("textbox", { name: "搜索键盘快捷键" });
+  const ids = () => [...container.querySelectorAll<HTMLElement>("[data-shortcut-id]")].map(row => row.dataset.shortcutId);
+  fireEvent.change(search, { target: { value: "按位置切换工作空间" } });
+  expect(groups()).toHaveLength(1);
+  expect(groups()[0].getAttribute("aria-expanded")).toBe("false");
+  fireEvent.change(search, { target: { value: "1" } });
+  expect(ids().filter(id => /^(focusTab|thread|recentThread)/.test(id!))).toEqual(["focusTab1", "thread1", "recentThread1"]);
+  fireEvent.click(screen.getByRole("button", { name: "按键搜索" }));
+  for (const [ctrlKey, altKey, id] of [[true, false, "focusTab1"], [false, true, "thread1"], [true, true, "recentThread1"]] as const) {
+    fireEvent.keyDown(search, { key: "1", code: "Digit1", ctrlKey, altKey });
+    expect(ids()).toEqual([id]);
+    expect(groups()).toHaveLength(1);
+    expect(groups()[0].getAttribute("aria-expanded")).toBe("true");
+  }
+  expect(native.set).not.toHaveBeenCalled();
+  expect(useAppStore.getState().shortcutKeymap).toEqual([]);
+});
+
+it("honors switched modifiers, individual number overrides, occupied slots and explicit clears across preference updates", async () => {
+  useAppStore.setState({ shortcutKeymap: [] });
+  native.get.mockResolvedValue({ primaryNumberShortcutTarget: "sidebar", externalBrowserLinkShortcut: "primary" });
+  const view = render(<><Keyboard /><ShortcutsTab readOnly /></>);
+  await waitFor(() => expect(useAppStore.getState().primaryNumberShortcutTarget).toBe("sidebar"));
+  expect(useAppStore.getState().shortcutBindings).toMatchObject({ focusTab2: ["Alt+Digit2"], thread2: ["Mod+Digit2"] });
+  const dispatch = vi.spyOn(window, "dispatchEvent");
+  const selected = () => dispatch.mock.calls.map(([e]) => e).filter(e => e.type.startsWith("select-numbered-"));
+  act(() => {
+    const store = useAppStore.getState();
+    expect(store.setShortcutBinding("focusTab2", "Alt+Shift+H").ok).toBe(true);
+    expect(store.setShortcutBinding("thread3", "").ok).toBe(true);
+    expect(store.setShortcutBinding("commandPalette", "Alt+Digit5").ok).toBe(true);
+  });
+  expect(screen.getByRole("button", { name: "切换到第 1–9 个标签页" }).textContent).toBe("自定义");
+  expect(screen.getByText("已被其他操作占用：Alt+5")).toBeTruthy();
+  fireEvent.keyDown(window, { key: "2", code: "Digit2", altKey: true });
+  fireEvent.keyDown(window, { key: "3", code: "Digit3", ctrlKey: true });
+  expect(selected()).toEqual([]);
+  fireEvent.keyDown(window, { key: "H", code: "KeyH", altKey: true, shiftKey: true });
+  expect(selected().map(e => e.type)).toEqual(["select-numbered-tab"]);
+  expect((selected()[0] as CustomEvent).detail.index).toBe(1);
+  act(() => { for (const listener of native.listeners) listener({ primaryNumberShortcutTarget: "tabs", externalBrowserLinkShortcut: "primary" } as never); });
+  await waitFor(() => expect(useAppStore.getState().primaryNumberShortcutTarget).toBe("tabs"));
+  expect(useAppStore.getState().shortcutBindings).toMatchObject({ focusTab2: ["Alt+Shift+H"], thread3: [], thread5: [], focusTab5: ["Mod+Digit5"] });
+  act(() => { useAppStore.getState().updateShortcutBinding("commandPalette", { type: "reset" }); });
+  expect(useAppStore.getState().shortcutBindings.thread5).toEqual(["Alt+Digit5"]);
+  view.unmount();
+  useAppStore.getState().resetShortcutBindings();
 });
 
 it("routes both key groups live and gives custom bindings priority without switching application modes", async () => {

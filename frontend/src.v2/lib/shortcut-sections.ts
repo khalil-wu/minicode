@@ -1,4 +1,5 @@
 import type { useI18n } from "../i18n";
+import { NUMBER_SHORTCUT_GROUPS, numberShortcutGroup } from "./shortcut-navigation";
 import { SHORTCUT_DEFINITIONS, translateShortcutDescription, translateShortcutLabel, type ShortcutActionId } from "./keyboard-shortcuts";
 
 // Codex 26.1209.32027, webview/assets/async/323384.df36200833.js, fwVb.
@@ -74,7 +75,7 @@ const numbered = (prefix: string, count: number) => Array.from({ length: count }
 const settings = ["settings", "keyboardShortcuts", "showKeyboardShortcuts"];
 const trailing: [ShortcutSection, string[]][] = [
   ["thread", ["approval.approve", "approval.decline"]],
-  ["navigation", [...numbered("focusTab", 9), ...numbered("thread", 9), ...numbered("recentThread", 6),
+  ["navigation", [...NUMBER_SHORTCUT_GROUPS.flatMap(group => [...group.commandIds]),
     "switchToMode1", "switchToMode3", "switchToMode2"]],
   ["coding", numbered("environmentAction", 9)],
   ["other", settings],
@@ -113,7 +114,7 @@ export const SETTINGS_SHORTCUT_DEFINITIONS = SHORTCUT_DEFINITIONS.map(definition
 });
 
 export const usesSourceShortcutCopy = (shortcut: { section: ShortcutSection; id: ShortcutActionId }) =>
-  shortcut.section === "browser" || shortcut.id === "temporaryChat" || shortcut.id === "forkThread"
+  !!numberShortcutGroup(shortcut.id) || shortcut.section === "browser" || shortcut.id === "temporaryChat" || shortcut.id === "forkThread"
     || shortcut.id === "composerSubmitInBackground" || shortcut.id === "gitOpenPullRequest"
     || shortcut.id === "editorNavigateBack" || shortcut.id === "editorNavigateForward";
 
@@ -123,7 +124,7 @@ export function shortcutSettingsCopy(shortcut: typeof SETTINGS_SHORTCUT_DEFINITI
     const titlePrefix = shortcut.id === "browserReload" || shortcut.id === "browserHardReload" ? "codex.commandMenuTitle." : "codex.command.";
     return {
       label: formatMessage({ id: titlePrefix + shortcut.commandId }),
-      description: formatMessage({ id: "codex.commandDescription." + shortcut.commandId }),
+      description: formatMessage({ id: "codex.commandDescription." + (numberShortcutGroup(shortcut.id)?.description ?? shortcut.commandId) }),
     };
   }
   const label = shortcut.id === "composerSubmit"

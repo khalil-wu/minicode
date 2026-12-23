@@ -2,6 +2,26 @@ export type LinkClickModifiers = Pick<MouseEvent, "ctrlKey" | "metaKey" | "altKe
 export type ExternalBrowserLinkShortcut = "unassigned" | "primary" | "alt" | "primaryShift";
 export type PrimaryNumberShortcutTarget = "tabs" | "sidebar";
 
+// 897228.AGyq.u_ and bmeX.R. Recent slots do not follow the primary target.
+const positions = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
+const recentPositions = [1, 2, 3, 4, 5, 6] as const;
+export const NUMBER_SHORTCUT_GROUPS = [
+  { id: "tabs", target: "tabs", description: "focusTab", commandIds: positions.map(i => `focusTab${i}` as const) },
+  { id: "chats", target: "sidebar", description: "threadSlot", commandIds: positions.map(i => `thread${i}` as const) },
+  { id: "recentChats", target: null, description: "recentThreadSlot", commandIds: recentPositions.map(i => `recentThread${i}` as const) },
+] as const;
+export type NumberShortcutGroup = typeof NUMBER_SHORTCUT_GROUPS[number];
+export type NumberShortcutId = NumberShortcutGroup["commandIds"][number];
+const numberGroups = new Map<string, NumberShortcutGroup>();
+for (const group of NUMBER_SHORTCUT_GROUPS) for (const id of group.commandIds) numberGroups.set(id, group);
+export const numberShortcutGroup = (command: string) => numberGroups.get(command);
+
+export function numberShortcutBinding(group: NumberShortcutGroup, digit: number, primary: PrimaryNumberShortcutTarget,
+  mac = typeof navigator !== "undefined" && navigator.platform.startsWith("Mac")): string {
+  const modifier = !group.target ? "Mod+Alt" : group.target === primary ? "Mod" : mac ? "Ctrl" : "Alt";
+  return modifier + "+Digit" + digit;
+}
+
 const APPLE_PLATFORM_RE = /Mac|iPhone|iPad|iPod/i;
 
 export function isPrimaryModifierClick(
