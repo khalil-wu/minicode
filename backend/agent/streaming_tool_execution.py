@@ -316,13 +316,19 @@ class StreamingToolExecution:
                 raise failure
             if result is not None:
                 if self.history_message is not None:
+                    # OutputItemDone owns the replayable items. A later
+                    # uncommitted delta must not become tool narration.
+                    interrupted = result.interrupted_desktop_response
+                    items = (result.recovery_error.provider_items if interrupted
+                             else result.stream_state.response_items)
                     self.owner.context_builder.append_assistant_tool_calls(
-                        [], content=scrub_thinking_tags(result.stream_text.full_text),
+                        [], content="" if interrupted else scrub_thinking_tags(result.stream_text.full_text),
                         phase=result.response_phase or "commentary",
-                        provider_items=self._committed_provider_items(result.stream_state.response_items), message=self.history_message,
+                        provider_items=self._committed_provider_items(items), message=self.history_message,
                     )
                     await self._record_provider_item()
-                if result.stream_text.agent_message_started and result.stream_text.active_agent_message_source == "commentary":
+                if (not result.interrupted_desktop_response and result.stream_text.agent_message_started
+                        and result.stream_text.active_agent_message_source == "commentary"):
                     completed = result.stream_text.complete_active_agent_message(
                         result.stream_text.active_agent_message_text, source="commentary",
                         status="partial" if result.action == "terminate" else "completed",

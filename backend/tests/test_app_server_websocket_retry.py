@@ -18,6 +18,9 @@ from backend.tests.test_app_server_message_phase import (
     _desktop_socket, _messages, _responses, _write_phase_settings,
 )
 from backend.tests.test_app_server_prompt_and_shell_lifecycle import _isolate_settings_env
+from backend.tests.test_app_server_provider_permission_tool_chain import (
+    _permission_socket, _provider_final, _provider_function_call,
+)
 
 
 def _write_websocket_settings(settings, workspace, port):
@@ -34,6 +37,80 @@ async def _run_turn(rpc, receive, tid, text="Begin sampling."):
         pass
     assert end["params"]["turn"]["id"] == result["turn"]["id"]
     return end["params"]["turn"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_commentary", [True, False])
+async def test_tool_results_and_closed_items_survive_disconnect_without_extra_user_input(
+    tmp_path, monkeypatch, with_commentary,
+):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = tmp_path / "store"
+    spec = {"name": "audit_echo", "description": "Echo the fixture input", "inputSchema": {
+        "type": "object", "properties": {"input": {"type": "string"}}, "required": ["input"],
+    }}
+    requests = []
+
+    async def respond(ws):
+        async for raw in ws:
+            body = json.loads(raw)
+            if body.get("generate") is False:
+                await ws.send(json.dumps({"type": "response.completed", "response": {
+                    "id": "warmup", "status": "completed", "output": [],
+                }}))
+                continue
+            requests.append(body)
+            n = len(requests)
+            if n > 2:
+                for frame in _provider_final(f"resp_{n}", "Recovered."):
+                    await ws.send(json.dumps(frame))
+                continue
+            call = _provider_function_call(f"resp_{n}", f"fc_{n}", f"call_{n}", "audit_echo", {"input": str(n)})
+            frames = [call[0]]
+            if with_commentary:
+                frames += _responses([(f"comment_{n}", "commentary", f"Before tool {n}.")])[1:-1]
+            frames.extend({**e, "output_index": int(with_commentary)} for e in call[1:-1])
+            delta = _responses([(f"draft_{n}", "commentary", "Unfinished draft.")])
+            frames.extend({**e, "output_index": int(with_commentary) + 1} for e in delta[1:-2])
+            for index, frame in enumerate(frames):
+                await ws.send(json.dumps({**frame, "sequence_number": index}))
+            await ws.close()
+            return
+
+    async with serve(respond, "127.0.0.1", 0) as server:
+        _write_websocket_settings(settings, workspace, server.sockets[0].getsockname()[1])
+        async with _permission_socket(workspace, store) as (rpc, receive, answer, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture",
+                             dynamicTools=[spec]))["thread"]["id"]
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Check the tool results."}])
+            calls = []
+            while (entry := await receive()).get("method") != "turn/completed":
+                if entry.get("method") == "item/tool/call":
+                    calls.append(entry["params"]["callId"])
+                    await answer(entry, {"success": True, "contentItems": [
+                        {"type": "inputText", "text": f"Result {entry['params']['arguments']['input']}"},
+                    ]})
+            assert entry["params"]["turn"]["status"] == "completed"
+            assert calls == ["call_1", "call_2"] and len(requests) == 3
+            errors = [e["params"]["error"]["message"] for e in events if e.get("method") == "error"]
+            assert errors == ["Reconnecting... 2/2"]
+            expected_items = []
+            for n, request in enumerate(requests[1:], 1):
+                if with_commentary:
+                    expected_items.append(("message", f"comment_{n}", None))
+                expected_items += [("function_call", f"fc_{n}", f"call_{n}"), ("function_call_output", None, f"call_{n}")]
+                items = request["input"]
+                begin = next(i for i, obj in enumerate(items) if "Check the tool results." in str(obj))
+                assert [(i["type"], i.get("id") if i.get("type") != "function_call_output" else None,
+                         i.get("call_id")) for i in items[begin + 1:]] == expected_items
+                assert items[-1]["output"] == f"Result {n}"
+        async with _desktop_socket(workspace, store) as (rpc, _, _events):
+            [turn] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
+            assert [i["id"] for i in turn["items"] if i["type"] == "dynamicToolCall"] == calls
+            assert [i["id"] for i in turn["items"] if i["type"] == "agentMessage"] == (
+                ["comment_1", "comment_2", "resp_3-final"] if with_commentary else ["resp_3-final"])
 
 
 @pytest.mark.asyncio

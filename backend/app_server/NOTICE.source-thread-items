@@ -80,6 +80,10 @@ Only completed items enter the next sampling request. Rate limits precede
 the reconnect notification. Failed model requests do not advance the
 desktop token count, even when an interim frame carried usage.
 
+Committed tool calls follow core/src/session/turn.rs (3198–3289, 3791–3809).
+Drain their results before the retry notification, preserving the original
+completed item order and leaving unfinished narration out of replay.
+
 Restored usage follows core/src/session/mod.rs (1812–1819, 1859–1866,
 2102–2107) and app-server/src/request_processors/token_usage_replay.rs
 (1–116), thread_processor.rs (4563–4628, 4827–4858, 4926–4939, 5737–5744,
