@@ -23,6 +23,7 @@ const {
   createWebMcpDisabledError,
 } = require("./browser-webmcp");
 const { canonicalJson, publicBrowserCommand } = require("./browser-command-capture");
+const { browserNumberShortcut } = require("./browser-shortcuts");
 const { isConnectorOAuthCallbackUrl } = require("./deep-link");
 const {
   isManagedBlockedUrl,
@@ -59,6 +60,7 @@ let getLocale = () => app.getLocale();
 let onDeepLink = null;
 let onOpenLinkInNewWindow = null;
 let getShortcutPreferences = require("./preferences").getPreferences;
+let getWindowMenuState = () => null;
 let appendDesktopLog = () => {};
 let onMenuStateChanged = () => {};
 let assessBrowserNavigationPolicy = null;
@@ -683,6 +685,7 @@ function init(deps = {}) {
   if (typeof deps.getMainWindows === "function") getMainWindows = deps.getMainWindows;
   if (typeof deps.getLocale === "function") getLocale = deps.getLocale;
   if (typeof deps.getShortcutPreferences === "function") getShortcutPreferences = deps.getShortcutPreferences;
+  if (typeof deps.getWindowMenuState === "function") getWindowMenuState = deps.getWindowMenuState;
   if (typeof deps.appendDesktopLog === "function") appendDesktopLog = deps.appendDesktopLog;
   if (typeof deps.onMenuStateChanged === "function") onMenuStateChanged = deps.onMenuStateChanged;
   if (typeof deps.onDeepLink === "function") onDeepLink = deps.onDeepLink;
@@ -4440,6 +4443,19 @@ function attachViewEvents(entry) {
     const mac = platform === "darwin";
     const primary = mac ? input.meta && !input.control && !input.alt : input.control && !input.meta && !input.alt;
     const secondary = mac ? input.control && !input.meta && !input.alt : input.alt && !input.control && !input.meta;
+    const state = getWindowMenuState(entry.window);
+    if (state?.shortcutRecording) return;
+    const bindings = state?.acceleratorBindings;
+    if (entry.presented && bindings && views.get(entry.key) === entry && !entry.window.isDestroyed()
+      && !entry.window.webContents.isDestroyed?.()) {
+      const numberedShortcut = browserNumberShortcut(input, bindings, mac);
+      if (numberedShortcut) {
+        event.preventDefault();
+        entry.window.webContents.focus?.();
+        emit(entry, "numbered-shortcut", { numberedShortcut });
+        return;
+      }
+    }
     // Codex 26.1212.21740 (early-bootstrap-916, runCommandInOwner): the address
     // command belongs to the shell. Focusing the window alone leaves the guest typing.
     if (entry.presented && primary && /^[a-z]$/i.test(input.key) && webContents.isFocused?.()
@@ -4464,7 +4480,9 @@ function attachViewEvents(entry) {
         ignoringAddressFallback = true;
       }
     }
-    if (entry.presented && /^[1-9]$/.test(input.key) && !input.shift && (primary || secondary)) {
+    // Before the first menu snapshot, only the persisted preset is available.
+    // An empty binding in an installed keymap is an explicit removal.
+    if (!bindings && entry.presented && /^[1-9]$/.test(input.key) && !input.shift && (primary || secondary)) {
       const aliases = primary ? primaryMenuAccelerators(input.key)
         : mac ? [`Control+${input.key}`, `Ctrl+${input.key}`] : [`Alt+${input.key}`];
       if (hasMenuAccelerator(Menu.getApplicationMenu(), aliases)) return;

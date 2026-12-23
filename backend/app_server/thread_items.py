@@ -123,7 +123,15 @@ def is_local_thread(tid: str) -> bool:
     raise JsonRpcError(INVALID_REQUEST, f"invalid thread id: {reason}")
 
 
-def has_paginated_history(record: Any, active: tuple[str, ...]) -> bool:
+def history_mode(record: Any) -> str:
+    """The persisted session policy is available on both records and list summaries."""
+    policy = getattr(record, "app_server_policy", None)
+    if policy is None:
+        policy = (getattr(record, "context_snapshot", None) or {}).get("app_server_policy")
+    return "legacy" if isinstance(policy, Mapping) and policy.get("history_mode") == "legacy" else "paginated"
+
+
+def has_materialized_history(record: Any, active: tuple[str, ...]) -> bool:
     """An initialized rollout remains queryable after reverting all its turns."""
     if record is None or getattr(record, "ephemeral", False):
         return False
@@ -131,6 +139,10 @@ def has_paginated_history(record: Any, active: tuple[str, ...]) -> bool:
         return True
     meta = (record.context_snapshot or {}).get("app_server_meta")
     return isinstance(meta, Mapping) and meta.get("history_mode") == "paginated"
+
+
+def has_paginated_history(record: Any, active: tuple[str, ...]) -> bool:
+    return has_materialized_history(record, active) and history_mode(record) == "paginated"
 
 
 def history_cursor(tid: str, ordinal: int, *, scope: str, include_anchor: bool) -> str:

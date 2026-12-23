@@ -1053,12 +1053,17 @@ class JsonRpcSession:
         # common.rs:917–930 and v2/thread.rs:428 inspect nested options
         # after decoding typed fields, before accessing thread state.
         experimental_reason = method if method in self._experimental_methods else None
-        if not self.experimental_api and method in {"thread/items/list", "thread/items/read", "thread/resume"}:
+        if not self.experimental_api and method in {"thread/items/list", "thread/items/read", "thread/resume", "thread/start"}:
             from .thread_items import validate_params
-            from .thread_turns import validate_resume_page
+            from .thread_turns import validate_resume_page, validate_start_history_mode
 
             try:
-                reason = validate_resume_page(params) if method == "thread/resume" else validate_params(method, params)
+                if method == "thread/start":
+                    reason = validate_start_history_mode(params)
+                elif method == "thread/resume":
+                    reason = validate_resume_page(params)
+                else:
+                    reason = validate_params(method, params)
                 experimental_reason = reason or experimental_reason
             except JsonRpcError as exc:
                 await self._send_response(req_id, error=exc)

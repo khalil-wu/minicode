@@ -84,6 +84,14 @@ Committed tool calls follow core/src/session/turn.rs (3198–3289, 3791–3809).
 Drain their results before the retry notification, preserving the original
 completed item order and leaving unfinished narration out of replay.
 
+History mode follows app-server-protocol/src/protocol/v2/thread.rs
+(117–119), v2/thread_data.rs (76–99), app-server/src/request_processors/
+thread_processor.rs (59–60, 926–936, 974–995, 1299–1309, 1596–1599,
+3370–3454, 4127–4138, 4507–4527, 4563–4575, 4820–4846, 5480–5496,
+6243–6405, 6789, 6979) and thread_status.rs (91–105). Local threads
+default to paginated history. Legacy turns use the turn ID cursor,
+preserve their mode on fork and omit paginated item and turn cursors.
+
 Restored usage follows core/src/session/mod.rs (1812–1819, 1859–1866,
 2102–2107) and app-server/src/request_processors/token_usage_replay.rs
 (1–116), thread_processor.rs (4563–4628, 4827–4858, 4926–4939, 5737–5744,

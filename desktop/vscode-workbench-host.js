@@ -210,6 +210,22 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     return record.visible && folderOwnerCurrent(owner, record, scope);
   }
 
+  // WindowsMainService.doOpen looks for an existing native folder or
+  // configPath before deciding whether another window is needed. A retained
+  // background task is not the workspace currently open in a window.
+  function focusExistingWorkspace(scope, root, file) {
+    if (!root || !scope.isOrdinary?.()) return false;
+    const saved = file && sourceFolderPath(file);
+    for (const owner of owners.values()) {
+      const record = owner.intent?.record, target = record?.folderNavigationScope;
+      if (!record?.sourcePage?.ready || record.workspaceRoot !== root
+        || (record.sourcePage.saved || undefined) !== saved || !folderOwnerCurrent(owner, record, target)
+        || !target.isOrdinary?.() || !localSource(record)) continue;
+      if (target.focusWindow?.() === true) return true;
+    }
+    return false;
+  }
+
   function assignFolderNavigationScope(owner, record, navigation) {
     if (record.folderNavigationPending) {
       void finishWorkspaceFolderRequest(owner.win, record.folderNavigationPending.request.requestId)
@@ -372,12 +388,14 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
             if (saved) {
               const file = await savedWorkspaceFile(record.workspaceRoot, requested);
               if (file && record.sourcePage === page && folderNavigationCurrent(owner, record, scope)) {
-                opened = await scope.openWindow?.(record.workspaceRoot, file) === true;
+                opened = focusExistingWorkspace(scope, record.workspaceRoot, file)
+                  || await scope.openWindow?.(record.workspaceRoot, file) === true;
               }
               continue;
             }
             workspaceRoot = await fs.realpath(requested);
             if (!(await fs.stat(workspaceRoot)).isDirectory() || record.sourcePage !== page || !folderNavigationCurrent(owner, record, scope)) continue;
+            if (focusExistingWorkspace(scope, workspaceRoot)) { opened = true; continue; }
           }
           if (newWindow) {
             opened = await scope.openWindow?.(workspaceRoot) === true;
