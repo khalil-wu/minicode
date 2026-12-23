@@ -8,7 +8,7 @@ import pytest
 
 from backend.agent.execution_journal import execution_journal_owner
 from backend.agent.runtime import default_runtime
-from backend.conversations.repository import ConversationRepository
+from backend.conversations.repository import ConversationLifecycleBusyError, ConversationRepository
 from backend.conversations.turn_environment_state import TurnEnvironmentState
 from backend.tests.test_user_input_presentation_chain import session_for
 from backend.ws.handlers.misc import handle_agent_resume
@@ -116,7 +116,7 @@ async def test_temporary_turns_keep_context_but_only_normal_turn_recovers(tmp_pa
             journal = runtime._journal_root / owner / "events.jsonl"
             assert journal.exists() == (record is normal)
             assert (runtime._swarm_store.get_agent_run(run) is None) == record.ephemeral
-        assert not list(repo.storage_root.glob(temporary.id + ".*"))
+        assert not list(repo.storage_root.glob(f"*{temporary.id}*"))
         replay = session.event_outbox.replay_path.read_text()
         assert "regular-question" in replay and "temp-first" not in replay and temporary.id not in replay
     finally:
@@ -124,6 +124,56 @@ async def test_temporary_turns_keep_context_but_only_normal_turn_recovers(tmp_pa
     assert not repo.is_live_ephemeral(temporary.id)
     assert runtime.get_run(first) is None and runtime.get_run(second) is None
     assert runtime.get_run(ordinary) is not None
+
+
+@pytest.mark.asyncio
+async def test_live_lifecycle_keeps_ownership_without_a_named_file(tmp_path):
+    repo = ConversationRepository(tmp_path)
+    other = ConversationRepository(tmp_path)
+    tid = repo.create_conversation(ephemeral=True).id
+    normal = repo.create_conversation()
+    with repo.conversation_lifecycle(tid) as owner:
+        with repo.conversation_lifecycle(tid, lock=owner) as same:
+            assert same is owner
+        with pytest.raises(ValueError):
+            with repo.conversation_lifecycle(normal.id, lock=owner):
+                pytest.fail("owner escaped its conversation")
+        with pytest.raises(ConversationLifecycleBusyError):
+            with other.conversation_lifecycle_shared(tid):
+                pytest.fail("foreign read entered an exclusive operation")
+        with pytest.raises(ConversationLifecycleBusyError):
+            other.delete_conversation(tid, lifecycle_lock=owner)
+        with pytest.raises(ConversationLifecycleBusyError):
+            await asyncio.to_thread(repo.delete_conversation, tid)
+        assert not list(tmp_path.glob(f"*{tid}*"))
+
+    entered = asyncio.Event()
+
+    async def read():
+        with repo.conversation_lifecycle_shared(tid):
+            entered.set()
+            await asyncio.Event().wait()
+
+    reader = asyncio.create_task(read())
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    with repo.conversation_lifecycle_shared(tid):
+        with pytest.raises(ConversationLifecycleBusyError):
+            with other.conversation_lifecycle_shared(tid):
+                pytest.fail("an unrelated repository borrowed a live reader's ownership")
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+        with pytest.raises(ConversationLifecycleBusyError):
+            await asyncio.to_thread(repo.delete_conversation, tid)
+        assert not list(tmp_path.glob(f"*{tid}*"))
+    with repo.conversation_lifecycle(tid) as last:
+        assert await asyncio.to_thread(repo.delete_conversation, tid, lifecycle_lock=last)
+    assert not repo.is_live_ephemeral(tid)
+    with pytest.raises(ConversationLifecycleBusyError):
+        with repo.conversation_lifecycle(tid, lock=last):
+            pytest.fail("expired owner reopened a released lifecycle")
+    assert not list(tmp_path.glob(f"*{tid}*"))
+    assert other.get_conversation(normal.id)
 
 
 def test_temporary_workspace_retains_outputs_without_prompt_or_persisted_turn_policy(tmp_path, monkeypatch):
