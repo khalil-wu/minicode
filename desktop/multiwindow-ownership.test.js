@@ -290,8 +290,9 @@ test("cold Code startup restores only the last window's admitted workspace and c
   const ipc = load("ipc-handlers.js", { "./security": security, electron: { ipcMain: {
     on: (channel, handler) => handlers.set(channel, handler), handle: (channel, handler) => handlers.set(channel, handler),
   } } });
-  const menu = { sessionId: "first", activeConversationId: "task", workspaceRoot: root, newProjectEnabled: true };
+  const menu = { sessionId: "first", activeConversationId: "task", activeConversationEphemeral: false, workspaceRoot: root, newProjectEnabled: true };
   ipc.init({ getWindowForSender: manager.getWindowForSender, getWindowRecord: manager.getWindowRecord,
+    setApplicationMenuState: (_win, state) => Object.assign(menu, state),
     getWindowMenuState: () => menu, getRuntimeConfig: () => ({}),
     vscodeWorkbenchHost: { show: (_win, request) => request.folderNavigation } });
   ipc.registerIpcHandlers();
@@ -310,6 +311,35 @@ test("cold Code startup restores only the last window's admitted workspace and c
   const explicit = await manager.createNewWindow();
   assert.equal((await show(explicit)).initialWorkspaceFile, undefined);
   explicit.destroy();
+  const restore = JSON.stringify(state());
+  const restoreState = () => fs.writeFileSync(path.join(profile, "window-state.json"), restore);
+  for (const temporary of [undefined, true]) {
+    menu.activeConversationEphemeral = temporary;
+    const win = await manager.createMainWindow();
+    const scope = await show(win);
+    assert.equal(scope.initialWorkspaceFile, undefined, "temporary and unknown owners never inherit a saved workspace");
+    scope.rememberWorkspace(file);
+    manager.persistWindowState(win);
+    assert.equal(state().codeWorkspace, undefined);
+    win.destroy();
+    restoreState();
+  }
+  menu.activeConversationEphemeral = false;
+  const late = await manager.createMainWindow();
+  const active = await show(late);
+  active.rememberWorkspace(file);
+  const update = value => handlers.get("minicode:menu:setState")({ sender: late.webContents, senderFrame: late.webContents.mainFrame },
+    { ...menu, activeConversationEphemeral: value, terminalEnabled: true, bottomPanelToggleEnabled: false, editorFocused: false,
+      imagePreviewOpen: false, shortcutRecording: false, accelerators: {}, acceleratorBindings: {}, shortcutOverrides: [] });
+  assert.throws(() => update("false"), /Native menu state/);
+  update(true);
+  manager.persistWindowState(late);
+  assert.equal(state().codeWorkspace, undefined, "late temporary ownership clears the previously eligible target");
+  active.rememberWorkspace(file);
+  late.close();
+  assert.equal(state().codeWorkspace, undefined, "a delayed original page cannot repopulate a temporary owner");
+  menu.activeConversationEphemeral = false;
+  restoreState();
   for (const [workspaceRoot, activeConversationId, expected] of [[root, "other"], [other, "task"], [root, "task", file]]) {
     Object.assign(menu, { workspaceRoot, activeConversationId });
     const win = await manager.createMainWindow();

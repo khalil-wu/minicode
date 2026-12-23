@@ -378,6 +378,9 @@ route, remote hosts, projectless drafts, a changed task and legacy migration
 do not inherit this target. Returning to a folder clears it. The stable Code
 server authority and partition retain the original editor and backup state.
 MiniCode neither reads nor recreates working-copy backups in this path.
+The existing native menu owner reports temporary chats using the composer
+draft and conversation metadata. Only known ordinary conversations may
+write or inherit the target. Temporary draft adoption remains in memory.
 
 MiniCode renderer dialogs yield the source view through its existing zero-area
 geometry consumer. The task intent, source process and original draft admission

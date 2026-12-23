@@ -512,6 +512,38 @@ describe("useDesktopEvents open actions", () => {
     expect(setState).toHaveBeenLastCalledWith(expect.objectContaining({ accelerators: expect.objectContaining({ terminal: null }) }));
   });
 
+  it("publishes temporary Code ownership through draft adoption and late conversation metadata", () => {
+    const setState = vi.fn(async (_state: { activeConversationEphemeral?: boolean }) => {});
+    window.__MINICODE_RUNTIME__ = { desktop: { menu: { setState },
+      windowControls: { getState: async () => ({ isFocused: false }), onStateChanged: () => () => {} },
+      onDeepLink: () => () => {}, hideNotifications: vi.fn(async () => 0),
+    } } as never;
+    const ordinary = { id: "native-current", title: "Ordinary", updatedAt: "today" };
+    const draft = { id: "private-draft", ephemeral: true, workspaceRoot: "/project", bindWorkspace: true,
+      appMode: "code", permissionMode: "confirm", permissionEdited: false, modelSelection: { mode: "default" },
+      selectionLoading: false, selectionError: null } as const;
+    useAppStore.setState({ conversationDrafts: {}, activeConversationDraftId: null, isConnected: true });
+    const view = render(<Harness />);
+    try {
+      const expectOwner = (temporary: boolean | undefined) => {
+        expect(setState.mock.lastCall?.[0].activeConversationEphemeral).toBe(temporary);
+      };
+      expectOwner(undefined);
+      act(() => useAppStore.setState({ conversations: [ordinary] }));
+      expectOwner(false);
+      act(() => useAppStore.setState({ conversations: [{ ...ordinary, ephemeral: true }] }));
+      expectOwner(true);
+      act(() => useAppStore.setState({ conversations: [ordinary], conversationDrafts: { [draft.id]: { ...draft, requestedConversationId: ordinary.id } } }));
+      expectOwner(true);
+      act(() => useAppStore.setState({ conversationDrafts: { [draft.id]: draft } }));
+      expectOwner(false);
+      act(() => useAppStore.setState({ activeConversationDraftId: draft.id, conversationId: null }));
+      expectOwner(true);
+      act(() => useAppStore.setState({ conversationDrafts: {}, conversationId: "unknown", activeConversationDraftId: null }));
+      expectOwner(undefined);
+    } finally { view.unmount(); }
+  });
+
   it("publishes the original workspace reader's session with task changes and reconnects, then clears it on unmount", () => {
     const setState = vi.fn(async () => {});
     let sessionId = "";

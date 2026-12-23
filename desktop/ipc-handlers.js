@@ -2334,7 +2334,7 @@ function registerIpcHandlers() {
     // checks for every subsequent source change.
     const rememberWorkspace = file => {
       if (!isCurrent()) return;
-      if (file && workspaceRoot && requestOwner) {
+      if (file && workspaceRoot && requestOwner && ctx.getWindowMenuState?.(win)?.activeConversationEphemeral === false) {
         record.codeWorkspace = { root: workspaceRoot, file, conversationId: requestOwner.conversation_id };
       } else delete record.codeWorkspace;
     };
@@ -2342,7 +2342,8 @@ function registerIpcHandlers() {
     let initialWorkspaceFile;
     if (pending?.conversationId) {
       delete record.initialSavedWorkspace;
-      if (workspaceRoot === pending.root && requestOwner?.conversation_id === pending.conversationId) initialWorkspaceFile = pending.file;
+      if (state.activeConversationEphemeral === false && workspaceRoot === pending.root
+        && requestOwner?.conversation_id === pending.conversationId) initialWorkspaceFile = pending.file;
     } else if (pending) {
       // Only a new window passes through an initial projectless draft.
       if (draftOwner && (!pending.draft || pending.draft.session_id === draftOwner.session_id && pending.draft.draft_id === draftOwner.draft_id)) {
@@ -3146,7 +3147,7 @@ function registerIpcHandlers() {
   }));
   ipcMain.handle("minicode:menu:setState", withMainSender("minicode:menu:setState", (event, state) => {
     const requiredBoolKeys = ["terminalEnabled", "bottomPanelToggleEnabled", "newProjectEnabled", "editorFocused", "imagePreviewOpen"];
-    const optionalBoolKeys = ["terminalFocused", "editableFocused", "textInputFocused"];
+    const optionalBoolKeys = ["terminalFocused", "editableFocused", "textInputFocused", "activeConversationEphemeral"];
     const allowedKeys = new Set([
       ...requiredBoolKeys,
       ...optionalBoolKeys,
@@ -3183,6 +3184,11 @@ function registerIpcHandlers() {
       throw new TypeError("Native menu state requires capability fields, the current accelerator map and its recording state.");
     }
     const win = getWin(event), result = setApplicationMenuState(win, state);
+    if (state.activeConversationEphemeral === true && state.activeConversationId) {
+      const record = getWindowRecord(win);
+      if (record.codeWorkspace?.conversationId === state.activeConversationId) delete record.codeWorkspace;
+      if (record.initialSavedWorkspace?.conversationId === state.activeConversationId) delete record.initialSavedWorkspace;
+    }
     // Reuse the original main menu/task consumer. Invalidate the retained
     // source epoch when its real session/conversation/workspace owner changes.
     ctx.vscodeWorkbenchHost?.setMigrationOwner?.(win, state);
