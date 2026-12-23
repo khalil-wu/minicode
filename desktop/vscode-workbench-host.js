@@ -430,14 +430,18 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     return owner.unloadCommit;
   }
 
-  function restoreAfterCloseCancelled(win) {
+  async function restoreAfterCloseCancelled(win) {
     const owner = owners.get(win), record = owner?.active;
-    if (!owner || owner.disposed || win.isDestroyed?.() || record?.status !== "closed"
+    if (!owner || owner.disposed || win.isDestroyed?.() || win.webContents?.isDestroyed?.() || record?.status !== "closed"
       || owner.intent?.record !== record) return;
     const scope = record.migrationScope;
     if (scope && (!record.migrationActive || record.admissionCurrent && !record.admissionCurrent())) return;
+    // This recovery bypasses the renderer show IPC. Recheck its original
+    // window/task or empty draft, then let the new source own fresh requests.
+    const folderNavigation = record.folderNavigationScope;
+    if (folderNavigation && !folderNavigation.isCurrent()) return;
     record.status = "starting";
-    return show(win, { workspaceRoot: record.workspaceRoot, bounds: record.bounds, windowKey: owner.windowKey,
+    return show(win, { workspaceRoot: record.workspaceRoot, bounds: record.bounds, windowKey: owner.windowKey, folderNavigation,
       ...(scope ? { migration: { ownerId: scope.windowKey, requestOwner: scope.requestOwner,
         candidates: scope.candidates.map(candidate => ({ ...candidate, allowFirstApply: false })) },
         admissionCurrent: record.admissionCurrent } : {}) });

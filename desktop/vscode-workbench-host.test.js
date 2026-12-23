@@ -500,16 +500,34 @@ test("the committed source close observes its real veto and leaves the ready sou
   assert.equal(f.host.getState(f.owner).status, "ready");
 });
 
+// The host reads the next navigation only after delivering or cancelling the
+// previous one. Wait for that acknowledgement even when no IPC is expected.
+function nextRestoredNavigation(view) {
+  view.consumed?.resolve();
+  const next = deferred();
+  view.navigate = params => {
+    const target = new URL(view.url);
+    target.search = new URLSearchParams(params).toString();
+    view.consumed = deferred();
+    next.resolve({ sequence: 1, url: target.href });
+    return view.consumed.promise;
+  };
+  return next.promise;
+}
+
 test("a later source veto preserves it and reopens an already closed active workspace with the same original profile and receipt metadata", async t => {
-  const f = await setup(t, { executeJavaScript() { return true; }, close(view, options) {
-    if (options.waitForBeforeUnload && view === f.views[1]) view.webContents.emit("will-prevent-unload", {});
-    else view.webContents.destroy();
-  } });
+  const f = await setup(t, { folderNavigationNext: nextRestoredNavigation,
+    executeJavaScript() { return true; }, close(view, options) {
+      if (options.waitForBeforeUnload && view === f.views[1]) view.webContents.emit("will-prevent-unload", {});
+      else view.webContents.destroy();
+    } });
   f.runtime.migrationReady = true;
   await f.show(f.workspaceA, { migration: draftAdmission(f.workspaceA) });
   const original = await f.recordFor(f.processes[0]);
   await f.show(f.workspaceB);
-  await f.show(f.workspaceA, { migration: draftAdmission(f.workspaceA) });
+  const migration = draftAdmission(f.workspaceA);
+  const folderNavigation = { ownerId: migration.ownerId, requestOwner: migration.requestOwner, isCurrent: () => true };
+  await f.show(f.workspaceA, { migration, folderNavigation });
   assert.equal(await f.host.closeWindowSources(f.owner), false);
   assert.equal(f.views[0].webContents.isDestroyed(), true);
   assert.equal(f.views[1].webContents.isDestroyed(), false);
@@ -528,6 +546,90 @@ test("a later source veto preserves it and reopens an already closed active work
   assert.equal(payload.candidates[0].allowFirstApply, false);
   assert.equal(payload.candidates[0].attemptId, "source-attempt");
   assert.equal(f.views[1].webContents.isDestroyed(), false);
+  await f.views[2].navigate({ ew: "true" });
+  assert.equal(f.owner.sent.length, 1);
+  const request = f.owner.sent[0].payload;
+  assert.equal(request.serverPid, restored.pid);
+  assert.deepEqual(request.requestOwner, migration.requestOwner);
+  assert.deepEqual(await f.host.claimWorkspaceFolderRequest(f.owner, request.requestId), request);
+  assert.equal(await f.host.finishWorkspaceFolderRequest(f.owner, request.requestId), true);
+});
+
+test("a cancelled close restores empty draft folder navigation once without replaying the old request", async t => {
+  const f = await setup(t, { folderNavigationNext: nextRestoredNavigation,
+    executeJavaScript(view, script) { return !(view === f.views[1] && script.includes('"commitOriginalState":true')); } });
+  let current = true;
+  const folderNavigation = { ownerId: "stable-window", draftOwner: { session_id: "session", draft_id: "empty-draft" }, isCurrent: () => current };
+  await f.show(""); await f.show(f.workspaceA); await f.show("", { folderNavigation });
+  const folder = pathToFileURL(f.workspaceB).href;
+  await f.views[0].navigate({ folder });
+  const old = f.owner.sent[0].payload;
+  assert.equal(await f.host.closeWindowSources(f.owner), false);
+  await Promise.all([f.host.restoreAfterCloseCancelled(f.owner), f.host.restoreAfterCloseCancelled(f.owner)]);
+  assert.equal(f.views.length, 3);
+  assert.equal(new URL(f.views[2].url).origin, new URL(f.views[0].url).origin);
+  assert.equal(f.host.claimWorkspaceFolderRequest(f.owner, old.requestId), null);
+  await f.views[2].navigate({ folder });
+  assert.equal(f.owner.sent.length, 2);
+  const request = f.owner.sent[1].payload;
+  assert.notEqual(request.requestId, old.requestId);
+  assert.notEqual(request.serverPid, old.serverPid);
+  assert.equal(request.workspaceRoot, f.workspaceB);
+  assert.deepEqual(request.draftOwner, folderNavigation.draftOwner);
+  assert.equal(await f.host.finishWorkspaceFolderRequest(f.owner, old.requestId), false);
+  current = false;
+  assert.equal(f.host.claimWorkspaceFolderRequest(f.owner, request.requestId), null);
+  assert.equal(await f.host.finishWorkspaceFolderRequest(f.owner, request.requestId), true);
+});
+
+test("a cancelled close leaves a revoked folder owner closed until the current owner requests a new view", async t => {
+  const f = await setup(t, { executeJavaScript() { return true; } });
+  let current = true;
+  const folderNavigation = { ownerId: "stable-window", requestOwner: { session_id: "session", conversation_id: "old" }, isCurrent: () => current };
+  await f.show(f.workspaceA, { folderNavigation });
+  assert.equal(await f.host.closeWindowSources(f.owner), true);
+  current = false;
+  await f.host.restoreAfterCloseCancelled(f.owner);
+  assert.equal(f.views.length, 1);
+  assert.equal(f.host.getState(f.owner).status, "closed");
+  assert.equal((await f.show(f.workspaceB)).workspaceRoot, f.workspaceB);
+});
+
+test("a cancelled close can retry the same profile after owner validation fails", async t => {
+  const f = await setup(t, { executeJavaScript() { return true; } });
+  let available = true;
+  const folderNavigation = { ownerId: "stable-window", draftOwner: { session_id: "session", draft_id: "draft" },
+    isCurrent() { if (!available) throw new Error("Window record unavailable"); return true; } };
+  await f.show("", { folderNavigation });
+  assert.equal(await f.host.closeWindowSources(f.owner), true);
+  available = false;
+  await assert.rejects(f.host.restoreAfterCloseCancelled(f.owner), /Window record unavailable/);
+  assert.equal(f.host.getState(f.owner).status, "closed");
+  assert.equal(f.views.length, 1);
+  available = true;
+  await f.host.restoreAfterCloseCancelled(f.owner);
+  assert.equal(f.host.getState(f.owner).status, "ready");
+  assert.equal(f.views.length, 2);
+  assert.equal(new URL(f.views[1].url).origin, new URL(f.views[0].url).origin);
+});
+
+test("a cancelled close superseded during startup cannot send a folder request for the former draft", async t => {
+  const started = deferred(), resume = deferred();
+  const f = await setup(t, { executeJavaScript() { return true; },
+    folderNavigationNext: nextRestoredNavigation,
+    startupFacade(view) { if (view === f.views[1]) { started.resolve(); return resume.promise; } } });
+  const folderNavigation = { ownerId: "stable-window", draftOwner: { session_id: "session", draft_id: "draft" }, isCurrent: () => true };
+  await f.show("", { folderNavigation });
+  assert.equal(await f.host.closeWindowSources(f.owner), true);
+  const restoring = f.host.restoreAfterCloseCancelled(f.owner);
+  await started.promise;
+  const selected = await f.show(f.workspaceB);
+  resume.resolve([]);
+  await restoring;
+  assert.equal(f.host.getState(f.owner).serverPid, selected.serverPid);
+  await f.views[1].navigate({ folder: pathToFileURL(f.workspaceA).href });
+  assert.equal(f.owner.sent.length, 0);
+  assert.ok(f.views[1].scripts.some(script => script.includes("finish(1)")));
 });
 
 test("a source that does not acknowledge real unload times out without destroying its view or forcing backup bypass", async t => {

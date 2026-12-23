@@ -217,7 +217,12 @@ A veto cancels through the existing close-cancelled/quit-reset owner. If another
 source already closed normally, its original stable origin, persistent partition,
 profile, port and receipt metadata reopen through the existing show owner, only
 when its visible intent remains current. First-body permission is disabled on
-reopen. Hidden workspaces without a visible intent remain hidden. The original
+reopen. This main-process reopen also rechecks the window and current task
+or empty draft from ipc-handlers.js sourceFolderNavigation. The replacement
+source uses the same verified owner for the original WorkspaceProvider's
+folder and ew=true actions. Pending requests, sequences and claims belong to
+the old contents and do not transfer to the new server process.
+Hidden workspaces without a visible intent remain hidden. The original
 parent will-prevent-unload hook also invokes this restoration if its final draft
 barrier vetoes after source drain; that hook does not reset the quit request.
 Source timeouts cancel the parent without forcing the source to close. An
