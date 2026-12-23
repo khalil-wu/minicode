@@ -124,7 +124,12 @@ async def settle_provider_stream(
     )
     from backend.llm.capabilities import capabilities_for_adapter
     source_responses = capabilities_for_adapter(getattr(context_builder, "_llm", None)).wire_api == "responses"
-    source_incomplete = source_responses and provider_raw_done.get("event_type") == "response.incomplete"
+    # codex-api/src/sse/responses.rs:474–540 maps interrupted to Completed
+    # with end_turn=false. Other incomplete reasons remain spending-only.
+    source_incomplete = (
+        source_responses and provider_raw_done.get("event_type") == "response.incomplete"
+        and finish_reason != "interrupted"
+    )
     if provider_done and not source_incomplete and not provider_stream_steered and not rebuild_context_and_retry:
         # A completed response owns the latest context sample even when its
         # spending exhausts the turn budget. Rejected prompts and transport

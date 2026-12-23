@@ -4223,7 +4223,9 @@ class OpenAIAdapter(LLMAdapter):
                         if call.name in runtime_tool_names else call for call in event.tool_calls])
                 if request is not None:
                     if event.type == StreamEventType.DONE:
-                        request.accepted = event.finish_reason == "completed" and bool(request.info.get("response_items_complete"))
+                        request.accepted = bool(request.info.get("response_items_complete")) and (
+                            event.finish_reason == "completed" or (request.drain_sent and event.finish_reason == "interrupted")
+                        )
                         summary = event.raw["request_summary"]
                         summary["transport"] = dict(request.info)
                         for key in ("input_items_logical_len", "input_items_sent_len"):
@@ -6054,6 +6056,17 @@ class OpenAIAdapter(LLMAdapter):
                     completed_response_provider_items = _responses_provider_items_from_response(
                         response_obj, include_messages=True, completed_messages=completed_messages,
                     )
+                    if websocket_request is not None and websocket_request.drain_sent:
+                        # A Lite steer may finish with stale or missing terminal
+                        # text. Only OutputItemDone committed a message. Keep
+                        # the same ordered items in history and the WS prefix.
+                        completed_response_provider_items = [
+                            item for item in completed_response_provider_items
+                            if item.get("type") != "message" or item.get("id") in completed_messages
+                        ]
+                        websocket_request.response = {"id": response_id, "output": completed_response_provider_items}
+                        completed_response_end_turn = False
+                        raw_done["steer_drain"] = True
                     if completed_response_end_turn is not False:
                         completed_response_provider_items = [
                             item for item in completed_response_provider_items
@@ -6099,6 +6112,8 @@ class OpenAIAdapter(LLMAdapter):
                     ):
                         full_reasoning_summary += recovered_event.content
                         yield recovered_event
+                    if raw_done.get("steer_drain"):
+                        break
                     for recovered_event in terminal_response_text_events(
                         response_obj,
                         recovered_from=event_type,
@@ -6368,9 +6383,11 @@ class OpenAIAdapter(LLMAdapter):
             # SSE-compatible gateways may omit terminal message items after
             # streaming their text. Such a response can finish the turn, but
             # cannot certify the server-side prefix for previous_response_id.
-            websocket_request.info["response_items_complete"] = isinstance(output, list) and full_text == "".join(
-                _responses_message_text_from_item(item)
-                for item in output if _get_attr_or_item(item, "type", "") == "message"
+            websocket_request.info["response_items_complete"] = isinstance(output, list) and (
+                websocket_request.drain_sent or full_text == "".join(
+                    _responses_message_text_from_item(item)
+                    for item in output if _get_attr_or_item(item, "type", "") == "message"
+                )
             )
         raw_done["request_summary"] = await asyncio.to_thread(
             build_responses_request_summary, wire_request_payload or kwargs)

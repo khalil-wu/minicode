@@ -18,7 +18,16 @@ def retain_provider_follow_up(
     turn_kernel: Any = None,
 ) -> Iterator[AgentEvent]:
     text = stream_text.full_text
-    if stream_text.final_candidate_item_id and stream_text.saw_final_answer_phase:
+    drained = stream_state.raw_done.get("steer_drain") and stream_text.project_commentary_as_message
+    if drained:
+        # The terminal response owns usage. Only completed items belong to
+        # history, even if the user already saw part of the next delta.
+        cancelled = stream_text.cancel_active_agent_message()
+        if cancelled is not None:
+            cancelled.data["finish_reason"] = "user_steer"
+            yield cancelled
+        text = ""
+    elif stream_text.final_candidate_item_id and stream_text.saw_final_answer_phase:
         yield AgentEvent.agent_message_completed(
             text=stream_text.final_candidate_text,
             item_id=stream_text.final_candidate_item_id,
@@ -30,8 +39,9 @@ def retain_provider_follow_up(
         completed = stream_text.complete_active_agent_message(text, source="commentary", status="completed")
         if completed is not None:
             yield completed
-    append_assistant_history(context_builder, text, phase=stream_state.response_phase,
-                             provider_items=stream_state.response_items, answer_source="retained")
+    if not drained or stream_state.response_items:
+        append_assistant_history(context_builder, text, phase=stream_state.response_phase,
+                                 provider_items=stream_state.response_items, answer_source="retained")
     state.mark_transition("provider_follow_up")
     stream_text.reset_for_retry()
     stream_text.saw_final_answer_phase = False

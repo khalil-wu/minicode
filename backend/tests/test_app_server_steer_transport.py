@@ -321,10 +321,16 @@ async def test_explicit_interrupt_wins_over_pending_websocket_steer_after_admiss
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stop,acknowledge", [(0, False), (1, True), (3, False), (5, False)])
+@pytest.mark.parametrize("stop,acknowledge,terminal", [
+    (0, False, "normal"), (1, True, "normal"), (3, False, "normal"), (5, False, "normal"),
+    (3, False, "empty"), (3, True, "terminal_only"), (3, False, "interrupted"),
+    (3, False, "partial"), (5, False, "interrupted"), (7, False, "commentary"),
+])
 async def test_lite_steer_waits_for_created_and_drains_once_without_requiring_ack(
-    tmp_path, monkeypatch, stop, acknowledge,
+    tmp_path, monkeypatch, stop, acknowledge, terminal,
 ):
+    from backend.conversations.repository import ConversationRepository
+
     settings = _isolate_settings_env(monkeypatch, tmp_path)
     workspace, store = tmp_path / "workspace", tmp_path / "store"
     workspace.mkdir()
@@ -345,9 +351,13 @@ async def test_lite_steer_waits_for_created_and_drains_once_without_requiring_ac
                     continue
                 requests.append((socket, body))
                 frames = _frames(len(requests))
+                if len(requests) == 1 and terminal == "commentary":
+                    frames = _responses([("prior-1", "commentary", "Progress."),
+                                         ("answer-1", "final_answer", "Answer 1.")])
+                    frames[-1]["response"]["usage"] = _frames(1)[-1]["response"]["usage"]
                 for frame in frames:
                     if "response" in frame:
-                        frame["response"]["model"] = "gpt-6-astra"
+                        frame["response"].update(model="gpt-6-astra", id=f"resp-{len(requests)}")
                 if len(requests) == 1:
                     for frame in frames[:stop]:
                         await socket.send(json.dumps(frame))
@@ -362,6 +372,16 @@ async def test_lite_steer_waits_for_created_and_drains_once_without_requiring_ac
                         pass
                     if acknowledge and interrupts:
                         await socket.send(json.dumps({"type": "response.interrupt.accepted", "response_id": "resp-1"}))
+                    if terminal != "normal":
+                        frames = frames[-1:]
+                        response = frames[0]["response"]
+                        if terminal in {"interrupted", "partial"}:
+                            frames[0]["type"] = "response.incomplete"
+                            response.update(status="incomplete", incomplete_details={"reason": "interrupted"})
+                        if terminal == "partial":
+                            response["output"][0]["status"] = "incomplete"
+                        elif terminal != "terminal_only":
+                            response["output"] = []
                     drained.set()
                     await asyncio.wait_for(finish.wait(), 5)
                 for frame in frames:
@@ -377,7 +397,8 @@ async def test_lite_steer_waits_for_created_and_drains_once_without_requiring_ac
             try:
                 await asyncio.wait_for(waiting.wait(), 8)
                 if stop >= 3:
-                    while not any(event.get("method") == "item/agentMessage/delta" for event in events):
+                    while not any(event.get("method") == "item/agentMessage/delta" and
+                                  event["params"]["itemId"] == "answer-1" for event in events):
                         await receive()
                 if stop == 5:
                     while not any(evt.get("method") == "item/completed" and
@@ -393,7 +414,9 @@ async def test_lite_steer_waits_for_created_and_drains_once_without_requiring_ac
                 send_created.set()
                 finish.set()
             warm = await _finish(rpc, receive, events, tid, turn_id)
-            assert [item.get("text") for item in warm["items"]] == [None, "Answer 1.", None, "Answer 2."]
+            retained = (["Answer 1."] if terminal == "normal" or stop == 5 else
+                        ["Progress."] if terminal == "commentary" else [])
+            assert [item.get("text") for item in warm["items"]] == [None, *retained, None, "Answer 2."]
             assert [e["params"]["tokenUsage"]["last"]["totalTokens"] for e in events
                     if e.get("method") == "thread/tokenUsage/updated"] == [18, 18]
         (socket1, first), (socket2, next_request) = requests
@@ -403,6 +426,13 @@ async def test_lite_steer_waits_for_created_and_drains_once_without_requiring_ac
             assert request["client_metadata"]["ws_request_header_x_openai_internal_codex_responses_lite"] == "true"
             assert "_responses_steer_wake" not in json.dumps(request)
         assert next_request["input"][-1]["content"][0]["text"] == "Second."
+        assert not any(item.get("role") == "assistant" for item in next_request["input"])
         async with _desktop_socket(workspace, store) as (rpc, receive, events):
             [cold] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
             assert cold == warm
+        snapshot = ConversationRepository(store).get_conversation(tid).context_snapshot
+        replies = [m for m in snapshot["history"] if m["role"] == "assistant"]
+        assert len(replies) == 1 + len(retained)
+        prior_ids = (["prior-1"] if terminal == "commentary" else ["answer-1"]) if retained else []
+        assert [item["id"] for m in replies for item in m["provider_items"]] == [*prior_ids, "answer-2"]
+        assert all(m["content"] != "Answe" for m in replies)
