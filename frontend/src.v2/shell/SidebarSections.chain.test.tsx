@@ -66,6 +66,37 @@ afterEach(() => {
   cleanup();
 });
 
+it.each(["section", "pinned"])("drags a compact %s thread preview and cancels without dispatching a move", async scope => {
+  if (scope === "pinned") {
+    mocks.sections = [];
+    useAppStore.setState(state => ({ conversations: state.conversations.map(chat => chat.id === "direct" ? { ...chat, pinned: true } : chat) }));
+  }
+  render(<ConversationsTab conversationId="project-0" onSetConfirmDialog={vi.fn()} />);
+  if (scope === "section") await screen.findByRole("region", { name: "Source section" });
+  const row = await screen.findByRole("button", { name: "Direct source task" });
+  const item = row.closest<HTMLElement>("[data-sidebar-sort-id]")!;
+  expect(item.dataset.sidebarSortScope).toBe(scope);
+  vi.spyOn(item, "getBoundingClientRect").mockReturnValue(new DOMRect(50, 254, 174, 30));
+  const pointer = (type: string, clientX: number, clientY: number) => Object.assign(
+    new MouseEvent(type, { bubbles: true, button: 0, clientX, clientY }), { isPrimary: true },
+  );
+  fireEvent(row, pointer("pointerdown", 82, 272));
+  fireEvent(document, pointer("pointermove", 92, 272));
+  fireEvent(document, pointer("pointermove", 540, 480));
+  const preview = document.querySelector<HTMLElement>(`[data-sidebar-sort-overlay="${scope}"]`)!;
+  expect(preview).toBeTruthy();
+  expect(preview.inert).toBe(true);
+  expect(preview.getAttribute("aria-hidden")).toBe("true");
+  expect(preview.textContent).toBe("Direct source task");
+  expect(preview.querySelector("button, [data-session-row]")).toBeNull();
+  expect(preview.querySelector("svg")?.getAttribute("viewBox")).toBe("0 0 16 16");
+  fireEvent.keyDown(document, { key: "Escape", code: "Escape" });
+  await waitFor(() => expect(preview.isConnected).toBe(false));
+  expect(row.isConnected).toBe(true);
+  expect(mocks.command).not.toHaveBeenCalled();
+  expect(useAppStore.getState().draft).toBe("Keep the active draft");
+});
+
 it("keeps the measured source section menu geometry and corner shape", () => {
   const shellCss = readFileSync(resolve(__dirname, "./shell.css"), "utf8");
   expect(shellCss).toMatch(/\.mc-sidebar-section-actions > \.mc-icon-button[\s\S]*?--mc-icon-button-size: 24px/);

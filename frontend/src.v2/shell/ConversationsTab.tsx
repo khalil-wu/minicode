@@ -39,6 +39,7 @@ import { useThreadPullRequestStatuses } from "./ThreadPullRequestBadge";
 import { PinnedConversationList } from "./PinnedConversationList";
 import { PinnedWorkspaceFiles } from "./WorkspaceFileTabs";
 import { SidebarSortableList, type SidebarDragBinding } from "./SidebarSortableList";
+import { SidebarThreadDragPreview } from "./SidebarDragOverlay";
 import { SidebarSortMenu, type SidebarOrganizeMode, type SidebarSortMode } from "./SidebarSortMenu";
 import { orderSidebarItems } from "./sidebarOrder";
 import {
@@ -1575,7 +1576,7 @@ export const ConversationsTab = memo(function ConversationsTab({
       ariaLabel={ariaLabel}
       disabled={sidebarSortMode !== "manual" || pendingSortMode !== null} renamingId={renaming}
       renderRow={(identifier, binding) => cloneElement(renderSessionRow(byId.get(identifier)!, scope), binding)}
-      renderOverlay={identifier => renderSessionRow(byId.get(identifier)!, `${scope}-overlay`)}
+      renderOverlay={identifier => <SidebarThreadDragPreview title={byId.get(identifier)!.title} />}
       onDragStart={() => setMenuFor(null)} onReorder={async (movedId, beforeId, visibleIds) => Boolean(await runMenuCommand({
         type: projectId === undefined ? "sidebar.recent.reorder" : "sidebar.project.thread.reorder",
         ...(projectId === undefined ? {} : { project_id: projectId }),
@@ -1943,9 +1944,11 @@ export const ConversationsTab = memo(function ConversationsTab({
           renderItem={(section, key, binding) => {
             if (key.startsWith("thread:")) {
               const item = filtered.find(conversation => conversation.id === key.slice(7));
-              return item ? cloneElement(renderSessionRow({ ...item, treeDepth: 0 }, `section-${section.id}`), {
+              if (!item) return null;
+              if (!binding) return <SidebarThreadDragPreview title={item.title} />;
+              return cloneElement(renderSessionRow({ ...item, treeDepth: 0 }, `section-${section.id}`), {
                 ...binding, onRemoveFromSection: () => moveToSection(item.id, null),
-              }) : null;
+              });
             }
             if (organizeMode === "list") return null;
             const match = allOrderedProjectGroups.find(item => item.projectKey === workspaceGroupIdentity(key.slice(8)));

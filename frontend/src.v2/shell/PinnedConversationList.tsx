@@ -2,6 +2,7 @@ import { cloneElement, type ReactElement } from "react";
 import type { TreeConversation } from "./ConversationsTab";
 import type { SessionRowProps } from "./SessionRow";
 import { SidebarSortableList, moveSidebarBefore } from "./SidebarSortableList";
+import { SidebarThreadDragPreview } from "./SidebarDragOverlay";
 
 export const movePinnedBefore = moveSidebarBefore;
 type Props = {
@@ -16,6 +17,6 @@ export const PinnedConversationList = ({ conversations, renderRow, onReorder, re
   const byId = new Map(conversations.map(conversation => [conversation.id, conversation]));
   return <SidebarSortableList identifiers={conversations.map(conversation => conversation.id)} scope="pinned" ariaLabel="已固定聊天"
     renderRow={(identifier, binding) => cloneElement(renderRow(byId.get(identifier)!, "pinned"), binding)}
-    renderOverlay={identifier => renderRow(byId.get(identifier)!, "pinned-overlay")}
+    renderOverlay={identifier => <SidebarThreadDragPreview title={byId.get(identifier)!.title} />}
     onReorder={onReorder} renamingId={renamingId} onDragStart={onDragStart} virtualize retainedIds={retainedIds} />;
 };
