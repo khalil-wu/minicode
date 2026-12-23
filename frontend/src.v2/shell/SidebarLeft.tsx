@@ -132,6 +132,8 @@ export const SidebarLeft = ({
     <aside
       ref={sidebarRef}
       className="mc-sidebar-left flex flex-col"
+      data-sidebar-navigation-root={skillsMarketplaceOpen ? "catalog" : "threads"}
+      data-sidebar-collapsed={isOpen ? undefined : ""}
       data-open={isOpen ? "true" : "false"}
       data-embedded={embedded ? "true" : "false"}
       aria-hidden={!isOpen}
@@ -179,7 +181,7 @@ export const SidebarLeft = ({
 
       <nav hidden={skillsMarketplaceOpen} className="mc-sidebar-nav" aria-label={tr("工作区导航")} style={skillsMarketplaceOpen ? { display: "none" } : { display: "grid" }}>
         <div className="mc-sidebar-primary-actions">
-          <SidebarAction icon={<SquarePen />} label={tr("新聊天")} onClick={startSession} />
+          <SidebarAction excludeFromNavigation icon={<SquarePen />} label={tr("新聊天")} onClick={startSession} />
         </div>
         {!withGlobalRail && <SidebarAction icon={<CalendarCheck />} label={tr("已安排")} onClick={openAutomationsPanel} />}
         {!withGlobalRail && <SidebarAction icon={<Plugin />} label={tr("插件")} active={skillsMarketplaceOpen} onClick={() => navigate(() => visitNavigationRoot("plugins"))} />}
@@ -321,16 +323,20 @@ const SidebarAction = ({
   icon,
   label,
   active = false,
+  excludeFromNavigation,
   onClick,
 }: {
   icon: ReactNode;
   label: string;
   active?: boolean;
+  excludeFromNavigation?: boolean;
   onClick: () => void;
 }) => (
   <button
     type="button"
     className="btn-ghost mc-sidebar-action"
+    data-sidebar-cycle-item={excludeFromNavigation ? undefined : ""}
+    aria-current={active ? "page" : undefined}
     data-active={active ? "true" : undefined}
     onClick={onClick}
   >

@@ -935,7 +935,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
         }
       }}
     >
-      <aside ref={sidebarRef} className="settings-workspace-sidebar">
+      <aside ref={sidebarRef} className="settings-workspace-sidebar" data-sidebar-navigation-root="settings">
         <nav className="settings-workspace-sidebar-content" aria-label={formatMessage({ id: "settings.nav.ariaLabel", defaultMessage: tr("设置") })}>
           <div className="settings-navigation-header">
             <div className="settings-navigation-heading">
@@ -993,6 +993,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
           }}>
             {matchingOptions.length > 0 && <div ref={searchResultsRef} id={searchResultsId} className="settings-search-results" aria-label={tr("设置选项结果")}>
               {matchingOptions.map((option, index) => <button key={searchResultKeys[index]} type="button"
+                data-sidebar-cycle-item=""
                 id={`${searchResultsId}-${index}`} aria-current={navigationTab === option.panelTab ? "page" : false}
                 aria-label={option.label === option.panelLabel ? option.label : formatMessage({
                   id: "settings.search.result.ariaLabel", defaultMessage: locale === "zh-CN" ? "{destination}，{panel}" : "{destination}, {panel}",
@@ -1019,6 +1020,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
                         type="button"
                         className="settings-center-tab"
                         data-settings-panel={tab.id}
+                        data-sidebar-cycle-item=""
                         key={tab.id}
                         ref={visibleSelection === tab.id ? activeTabButtonRef : undefined}
                         aria-label={tab.label}

@@ -75,6 +75,24 @@ describe("useKeyboardShortcuts modal routing", () => {
   });
 
   describe("settings page history", () => {
+    it("keeps repeated sidebar commands in Settings, yielding to nested dialogs and shortcut recording", () => {
+      const execute = vi.fn(async () => true);
+      window.__MINICODE_RUNTIME__ = { desktop: { menu: { execute } } } as never;
+      render(<><ShortcutHarness /><main className="settings-workspace">
+        <aside data-sidebar-navigation-root="settings"><button>Category</button></aside>
+      </main></>);
+      const category = screen.getByRole("button", { name: "Category" });
+      const press = () => fireEvent.keyDown(category, { key: "]", code: "BracketRight", ctrlKey: true, altKey: true, repeat: true });
+      expect(press()).toBe(false);
+      expect(execute).toHaveBeenCalledExactlyOnceWith("nextConversation");
+      const dialog = render(<div role="dialog" aria-modal="true" />);
+      expect(press()).toBe(true);
+      dialog.unmount();
+      category.dataset.shortcutRecording = "true";
+      expect(press()).toBe(true);
+      expect(execute).toHaveBeenCalledTimes(1);
+    });
+
     beforeEach(() => {
       useAppStore.setState({ appMode: "cowork", settingsOpen: true, shortcutsHelpOpen: false,
         skillsMarketplaceOpen: false, liveArtifactsOpen: false, agentEditorOpen: false, projectsOpen: false,
@@ -648,7 +666,7 @@ describe("useKeyboardShortcuts modal routing", () => {
     }
   });
 
-  it("W10CHK-09: dispatches all 15 non-desktop shortcut actions to their window events in Web mode", () => {
+  it("W10CHK-09: dispatches all 16 non-desktop shortcut actions to their window events in Web mode", () => {
     window.__MINICODE_RUNTIME__ = undefined;
     useAppStore.setState({
       appMode: "code",
@@ -689,6 +707,7 @@ describe("useKeyboardShortcuts modal routing", () => {
       { eventName: "navigate-back", keyInit: { key: "[", code: "BracketLeft", ...mod } },
       { eventName: "navigate-forward", keyInit: { key: "]", code: "BracketRight", ...mod } },
       { eventName: "previous-thread", keyInit: { key: "[", code: "BracketLeft", ...mod, altKey: true } },
+      { eventName: "next-thread", keyInit: { key: "]", code: "BracketRight", ...mod, altKey: true } },
       { eventName: "previous-tab", keyInit: { key: "[", code: "BracketLeft", ...mod, shiftKey: true } },
       { eventName: "next-tab", keyInit: { key: "]", code: "BracketRight", ...mod, shiftKey: true } },
     ];

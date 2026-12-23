@@ -480,6 +480,7 @@ const SessionRowComponent = ({
       ref={rowRef}
       className="session-row-hover"
       data-session-row="true"
+      data-sidebar-cycle-item={!deleting && !renaming && !c.archived ? "" : undefined}
       data-session-thread-id={!deleting && !renaming ? c.id : undefined}
       data-session-presentation={presentationId}
       data-active={active || undefined}
@@ -870,7 +871,7 @@ export function ArchivedSessionRow({ conversation, active, restoring, onOpen, on
 }) {
   const { formatMessage } = useI18n();
   const title = conversation.title.trim() || formatMessage({ id: "sidebarElectron.archivedTasks.untitled" });
-  return <div className="session-row-hover" data-session-row="true" data-session-presentation={`archived:${conversation.id}`}
+  return <div className="session-row-hover" data-session-row="true" data-sidebar-cycle-item="" data-session-presentation={`archived:${conversation.id}`}
     onFocus={handleRowFocus}
     data-active={active || undefined} data-preview-actions={restoring ? "visible" : "row-hover"}
     style={{ ...sessionRowStyle, paddingLeft: "var(--conversation-row-indent)", ...sessionActionStyle(onRestore ? 1 : 0) }}>

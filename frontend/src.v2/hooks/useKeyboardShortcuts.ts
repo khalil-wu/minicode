@@ -8,14 +8,15 @@ import { pushToast } from "../overlays/ToastContainer";
 import { translateApp } from "../i18n";
 import { openSettings } from "../lib/settings-navigation";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
-import { NATIVE_MENU_SHORTCUT_ACTIONS, allowsShortcutSequences, isCodeShortcut, isModifierOnlyShortcutEvent, matchesShortcut, matchesShiftedShortcutVariant, shortcutChords, type ShortcutActionId } from "../lib/keyboard-shortcuts";
+import { NATIVE_MENU_SHORTCUT_ACTIONS, allowsShortcutSequences, isCodeShortcut, isModifierOnlyShortcutEvent, matchesShortcut, shortcutChords, type ShortcutActionId } from "../lib/keyboard-shortcuts";
+import { dispatchSidebarAction, isSidebarAction } from "../lib/sidebar-navigation";
 import { buildInterruptCommand } from "../lib/interrupt-command";
 import { dictationController } from "../composer/dictation-controller";
 import { NUMBER_SHORTCUT_GROUPS } from "../lib/shortcut-navigation";
 import { SHORTCUT_DEFINITIONS } from "../lib/keyboard-shortcuts";
 import { queueHistoryShortcutIsStandard, routeQueuedMessageHistory } from "../composer/queued-message-undo";
 import { canExecuteThreadAction, captureThreadActionOwner, executeThreadAction, THREAD_ACTION_IDS, type ThreadActionId } from "../lib/thread-actions";
-import { canNavigateSettingsHistory, isEditorTextFocused, isModalTarget, isTerminalClearShortcut, isTopLevelModalOpen, isVisibleTerminalFocused, recordingShortcut, shortcutBindingAllowedInContext } from "../lib/shortcut-context";
+import { canNavigateSidebar, canNavigateSettingsHistory, isEditorTextFocused, isModalTarget, isTerminalClearShortcut, isTopLevelModalOpen, isVisibleTerminalFocused, recordingShortcut, shortcutBindingAllowedInContext } from "../lib/shortcut-context";
 import { cancelPendingCodeCopy } from "../chat/copyLastCodeBlock";
 import { focusBrowserAddressBar } from "../chat/openWebInBrowser";
 import { handoffConversationWorktree } from "../lib/handoff-worktree";
@@ -122,11 +123,12 @@ export const useKeyboardShortcuts = () => {
       if (capabilityFeatureEnabled(state.runtimeCapabilities, "global_search", true)) state.toggleQuickOpen();
     };
     const onKey = (e: KeyboardEvent, completedAction?: ShortcutActionId) => {
-      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat || recordingShortcut()) return;
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || recordingShortcut()) return;
       const s = useAppStore.getState();
       const match = (action: ShortcutActionId) => (s.appMode === "code" || !isCodeShortcut(action))
         && (completedAction !== undefined ? completedAction === action
           : s.shortcutBindings[action].some(binding => matchesShortcut(e, binding) && shortcutBindingAllowedInContext(e, binding, action)));
+      if (e.repeat && !match("previousConversation") && !match("nextConversation")) return;
       const editorFocused = isEditorTextFocused();
       // Monaco owns Code's chord prefix and Delete Line.
       if (!completedAction && s.appMode === "code" && editorFocused
@@ -165,6 +167,14 @@ export const useKeyboardShortcuts = () => {
       }
       const threadAction = THREAD_ACTION_IDS.find(match);
       const nativeAction = NATIVE_MENU_SHORTCUT_ACTIONS.find(match);
+      if (isSidebarAction(nativeAction)) {
+        if (!canNavigateSidebar(s, e.target)) return;
+        e.preventDefault();
+        const menu = window.__MINICODE_RUNTIME__?.desktop?.menu;
+        if (menu) void menu.execute(nativeAction);
+        else dispatchSidebarAction(nativeAction);
+        return;
+      }
       const settingsHistory = isHistoryAction(nativeAction) && canNavigateSettingsHistory(s, e.target);
       if (window.__MINICODE_RUNTIME__?.desktop?.menu && nativeAction) {
         if ((modalOpen || isModalTarget(e.target)) && !MODAL_SHORTCUT_ACTIONS.has(nativeAction) && !settingsHistory) {
@@ -431,20 +441,7 @@ export const useKeyboardShortcuts = () => {
       if (match("navigateForward")) return dispatchHistory(e, "navigateForward");
       if (match("previousTab")) { e.preventDefault(); window.dispatchEvent(new Event("previous-tab")); return; }
       if (match("nextTab")) { e.preventDefault(); window.dispatchEvent(new Event("next-tab")); return; }
-      if (match("previousConversation")) { e.preventDefault(); window.dispatchEvent(new Event("previous-thread")); return; }
       if (match("browserAddress")) { e.preventDefault(); focusBrowserAddressBar(); return; }
-      const reverseConversation = !completedAction && s.shortcutBindings.nextConversation.some(binding =>
-        matchesShiftedShortcutVariant(e, binding) && shortcutBindingAllowedInContext(e, binding, "nextConversation"));
-      if (match("nextConversation") || reverseConversation) {
-        e.preventDefault();
-        const conversations = s.conversations.filter((conversation) => !conversation.archived);
-        if (conversations.length < 2) return;
-        const index = conversations.findIndex((conversation) => conversation.id === s.conversationId);
-        const next = reverseConversation
-          ? conversations[(index - 1 + conversations.length) % conversations.length]
-          : conversations[(index + 1) % conversations.length];
-        if (next) s.requestConversationSwitch(next.id);
-      }
     };
     const onSequences = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || recordingShortcut()) { resetSequence(); return; }
@@ -453,7 +450,8 @@ export const useKeyboardShortcuts = () => {
       const owner = captureThreadActionOwner();
       const modalContext = isTopLevelModalOpen(state) || isModalTarget(event.target);
       const enabled = (action: ShortcutActionId) => action !== "composerSubmitInBackground" && (state.appMode === "code" || !isCodeShortcut(action))
-        && (!modalContext || MODAL_SHORTCUT_ACTIONS.has(action) || (isHistoryAction(action) && canNavigateSettingsHistory(state, event.target)))
+        && (!modalContext || MODAL_SHORTCUT_ACTIONS.has(action) || (isHistoryAction(action) && canNavigateSettingsHistory(state, event.target))
+          || (isSidebarAction(action) && canNavigateSidebar(state, event.target)))
         && (!THREAD_ACTION_IDS.includes(action as ThreadActionId)
           || owner !== null && !modalContext && canExecuteThreadAction(action as ThreadActionId, owner));
       const matchesNext = (candidate: { action: ShortcutActionId; chords: string[] }) => enabled(candidate.action)
