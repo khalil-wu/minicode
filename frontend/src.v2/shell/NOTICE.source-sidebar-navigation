@@ -37,3 +37,32 @@ The collapsed MiniCode sidebar remains mounted, inert and aria-hidden to
 assistive technology. Only its own collapsed marker permits traversal.
 Hidden ancestors, modal blockers and other inert subtrees still exclude it.
 No separate conversation ordering, switch command or history store is used.
+
+Primary sidebar rows, same 26.1218.42203 build
+
+946952.b43b24a148.js, BwGo.tw, tE, tj and tb
+  The New chat button uses sidebar-new-chat, is excluded from the cycle
+  and selects the unscoped home route. EF57.n in 182679.594c9523ce.js
+  checks the home path. v9N4.O in 841968.3e205eb833.js excludes custom
+  sections and pinned chat creation. JFmp.n and wEbs.q in 509236.8d4d50043d.js
+  read the selected project. MiniCode's project picker uses workingDirectory
+  for a draft and clears it for an unbound home. A pending switch gives
+  selection to the requested thread. SidebarLeft keeps the existing local
+  draft, account selection and workspace handling.
+
+509236.8d4d50043d.js, w3cH.j/c, mnoz.P/E, nJ1j.nP/nk, QdJC.v and QrQM.r
+  SidebarNewChatIcon transcribes the two static sidebar-new-chat paths.
+  The navigation list uses 30px rows with a 1px gap, 5px by 8px padding,
+  a 16px leading icon, an 8px content gap and a marquee for string labels.
+  Its focus ring is 2px inside the button. New chat uses the default
+  disableHoverBackground. A current page gets the secondary ghost fill.
+  The primary wrapper now spends its former 4px of bottom padding on the
+  button itself so the first conversation stays in place.
+
+../c1686baad7bb.css, 8ede4fdf3d50.css and 953835.37b8cf3858.js, iF8Z.N/e
+  The sidebar-navigation and sidebar-foreground classes, Navigation-bibgtK
+  and the default Codex palette supply the row tokens, ink and focus ring.
+  The same row geometry is used for MiniCode's catalog. The installed
+  application has separate route and feature gates for customization.
+  The local reference exercises isolated original components with explicit
+  active states. Full catalog routing and animated icon playback remain open.

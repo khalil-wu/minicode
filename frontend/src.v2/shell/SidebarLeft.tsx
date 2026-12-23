@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { BellBadge } from "../lib/codex-source-icons";
-import { Bell, CalendarCheck, Check, ChevronDown, Code2, Plugin, Search, Sparkles, SquarePen, X } from "../lib/icons";
+import { Bell, CalendarCheck, Check, ChevronDown, Code2, Plugin, Search, Sparkles, X } from "../lib/icons";
 import { CustomizeSkillsIcon } from "../lib/customize-source-icons";
 import { useAppStore } from "../stores";
 import { LEFT_SIDEBAR_DEFAULT_WIDTH, readLS, writeLS } from "../stores/shared-helpers";
@@ -19,6 +19,8 @@ import { BrandIcon } from "../components/BrandIcon";
 import { pluginAssetResourceUrlWithToken } from "../protocol/api";
 import { currentNewConversationOptions } from "../lib/new-conversation";
 import { visitNavigationRoot } from "../lib/page-navigation";
+import { SidebarMarqueeText } from "./SidebarMarqueeText";
+import { SidebarNewChatIcon } from "./SidebarNewChatIcon";
 import { SidebarSearchIcon } from "./SidebarSearchIcon";
 import { AccountRailAvatar, ProfileAccountMenu } from "./AccountMenu";
 import "./ShellMenus.css";
@@ -65,6 +67,9 @@ export const SidebarLeft = ({
   const appMode = useAppStore((s) => s.appMode);
   const conversationId = useAppStore((s) => s.conversationId);
   const workingDirectory = useAppStore((s) => s.workingDirectory);
+  const newChatActive = useAppStore(state => !state.conversationId && !state.pendingConversationSwitchId
+    && !state.workingDirectory && !state.skillsMarketplaceOpen
+    && (!state.activeConversationDraftId || state.conversationDrafts[state.activeConversationDraftId]?.sidebarSectionId == null));
   const startConversationDraft = useAppStore((s) => s.startConversationDraft);
   const toggleCommandPalette = useAppStore((s) => s.toggleCommandPalette);
   const skillsMarketplaceOpen = useAppStore((s) => s.skillsMarketplaceOpen);
@@ -181,7 +186,7 @@ export const SidebarLeft = ({
 
       <nav hidden={skillsMarketplaceOpen} className="mc-sidebar-nav" aria-label={tr("工作区导航")} style={skillsMarketplaceOpen ? { display: "none" } : { display: "grid" }}>
         <div className="mc-sidebar-primary-actions">
-          <SidebarAction excludeFromNavigation icon={<SquarePen />} label={tr("新聊天")} onClick={startSession} />
+          <SidebarAction excludeFromNavigation active={newChatActive} icon={<SidebarNewChatIcon />} label={tr("新聊天")} onClick={startSession} />
         </div>
         {!withGlobalRail && <SidebarAction icon={<CalendarCheck />} label={tr("已安排")} onClick={openAutomationsPanel} />}
         {!withGlobalRail && <SidebarAction icon={<Plugin />} label={tr("插件")} active={skillsMarketplaceOpen} onClick={() => navigate(() => visitNavigationRoot("plugins"))} />}
@@ -341,6 +346,6 @@ const SidebarAction = ({
     onClick={onClick}
   >
     <span className="mc-sidebar-action-icon" aria-hidden="true">{icon}</span>
-    <span className="truncate">{label}</span>
+    <SidebarMarqueeText>{label}</SidebarMarqueeText>
   </button>
 );

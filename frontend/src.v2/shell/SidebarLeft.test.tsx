@@ -967,7 +967,12 @@ describe("SidebarLeft session status", () => {
       conversations: [{ id: "conv-restored", title: "Projectless chat", updatedAt: "2026-05-24T00:00:00.000Z", executionCwd }],
     });
     render(<SidebarLeft />);
-    fireEvent.click(within(screen.getByRole("navigation", { name: "工作区导航" })).getByRole("button", { name: "新聊天", exact: true }));
+    const newChat = within(screen.getByRole("navigation", { name: "工作区导航" })).getByRole("button", { name: "新聊天", exact: true });
+    expect(newChat.hasAttribute("aria-current")).toBe(false);
+    expect(newChat.hasAttribute("data-sidebar-cycle-item")).toBe(false);
+    fireEvent.click(newChat);
+    expect(newChat.getAttribute("aria-current")).toBe("page");
+    expect(newChat.hasAttribute("data-sidebar-cycle-item")).toBe(false);
     const state = useAppStore.getState();
     expect(state.conversationDrafts[state.activeConversationDraftId!]).toMatchObject({ bindWorkspace: false, workspaceRoot: "" });
     expect(state.workingDirectory).toBe("");
@@ -984,9 +989,29 @@ describe("SidebarLeft session status", () => {
         projectId: "project:registered", workspaceRoot: "C:/project-source", worktreePath: "C:/worktrees/branch" }],
     });
     render(<SidebarLeft />);
-    fireEvent.click(within(screen.getByRole("navigation", { name: "工作区导航" })).getByRole("button", { name: "新聊天", exact: true }));
+    const newChat = within(screen.getByRole("navigation", { name: "工作区导航" })).getByRole("button", { name: "新聊天", exact: true });
+    fireEvent.click(newChat);
+    expect(newChat.hasAttribute("aria-current")).toBe(false);
     const state = useAppStore.getState();
     expect(state.conversationDrafts[state.activeConversationDraftId!]).toMatchObject({ bindWorkspace: true, workspaceRoot: "C:/project-source" });
+  });
+
+  it("tracks the ordinary empty home separately from a section draft or pending thread", () => {
+    useAppStore.setState({ conversationId: null, activeConversationDraftId: null, conversationDrafts: {},
+      homeConversationDraftIds: {}, workspaceComposerDrafts: {}, workingDirectory: "" });
+    render(<SidebarLeft withGlobalRail />);
+    const newChat = within(screen.getByRole("navigation", { name: "工作区导航" })).getByRole("button", { name: "新聊天", exact: true });
+    expect(newChat.getAttribute("aria-current")).toBe("page");
+    expect(newChat.querySelector("svg")?.getAttribute("viewBox")).toBe("0 0 20 20");
+    act(() => { useAppStore.getState().startConversationDraft({ bindWorkspace: false, sidebarSectionId: "section-a" }); });
+    expect(newChat.hasAttribute("aria-current")).toBe(false);
+    fireEvent.click(newChat);
+    expect(newChat.getAttribute("aria-current")).toBe("page");
+    act(() => useAppStore.setState({ pendingConversationSwitchId: "conv-restored" }));
+    expect(newChat.hasAttribute("aria-current")).toBe(false);
+    act(() => useAppStore.setState({ pendingConversationSwitchId: null }));
+    expect(newChat.getAttribute("aria-current")).toBe("page");
+    expect(sendClientCommand).not.toHaveBeenCalledWith(expect.objectContaining({ type: "conversation.create" }));
   });
 
   it.each([true, false])("reuses the actual unsent draft owner with bindWorkspace=%s", (bindWorkspace) => {
