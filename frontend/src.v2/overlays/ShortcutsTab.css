@@ -140,20 +140,26 @@
   line-height: 1.428571429;
   text-align: center;
 }
-.settings-shortcuts .settings-shortcut-copy { flex: 1; gap: 2px; }
-.settings-shortcuts .settings-shortcut-action { font-size: var(--text-chrome); font-weight: var(--fw-medium); line-height: 1.428571429; }
-.settings-shortcuts .settings-shortcut-description { color: var(--text-secondary); font-size: var(--text-2xs); font-weight: var(--font-ui-weight); line-height: 16px; }
 .settings-shortcuts .settings-shortcut-bindings { display: flex; flex-direction: column; gap: 0; width: 384px; max-width: 100%; flex: 0 0 auto; }
-.settings-shortcuts .settings-shortcut-slot { min-height: 32px; }
+.settings-shortcuts .settings-shortcut-slot { min-height: 32px; gap: 0; }
 .settings-shortcuts .settings-shortcut-key-value { display: flex; align-items: center; gap: 4px; min-width: 0; flex: 1; }
-.settings-shortcuts .settings-shortcut-slot kbd { font-family: var(--font-ui) !important; font-size: var(--text-chrome); font-weight: var(--font-ui-weight); line-height: 1; min-height: 0; padding: 4px 8px; border: 0; border-radius: 6px; box-shadow: none; background: color-mix(in oklab, currentColor 10%, transparent); color: var(--text-secondary); }
+.settings-shortcuts .settings-shortcut-slot kbd { font-family: var(--font-ui) !important; font-size: var(--text-xs); font-weight: var(--font-ui-weight); line-height: 1; min-height: 0; padding: 4px 8px; border: 0; border-radius: 8px; box-shadow: none; background: color-mix(in oklab, currentColor 10%, transparent); color: var(--text-secondary); }
 .settings-shortcuts .settings-shortcut-slot kbd[data-unassigned="true"] { padding: 0; line-height: 1.428571429; background: transparent; }
-.settings-shortcuts .settings-shortcut-binding { width: 26px; min-width: 26px; height: 26px; min-height: 26px; padding: 0; display: grid; place-items: center; border-radius: var(--radius-sm); }
-.settings-shortcuts .settings-shortcut-binding:hover { background: var(--surface-hover); }
-.settings-shortcuts .settings-shortcut-binding > svg { width: 16px; height: 16px; opacity: 1; }
-.settings-shortcuts .settings-shortcut-delete { width: 26px; height: 26px; }
-.settings-shortcuts .settings-shortcut-delete > svg { width: 16px; height: 16px; }
-.settings-shortcuts .settings-shortcut-delete:hover:not(:disabled) { color: var(--text-secondary); }
+.settings-shortcuts :is(.settings-shortcut-binding, .settings-shortcut-delete) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: color-mix(in oklab, var(--codex-base-ink) 50%, transparent);
+  cursor: default;
+}
+.settings-shortcuts :is(.settings-shortcut-binding, .settings-shortcut-delete) > svg { width: 16px; height: 16px; opacity: 1; }
 .settings-shortcuts .settings-shortcut-slot-actions { display: flex; flex: 0 0 auto; justify-content: flex-end; align-items: center; gap: 4px; margin-inline-start: 8px; }
 .settings-shortcuts .settings-shortcut-slot[data-capturing="true"] { flex-direction: column; align-items: stretch; gap: 4px; }
 .settings-shortcuts .settings-shortcut-capture-controls { display: flex; align-items: center; gap: 8px; }
@@ -170,26 +176,39 @@
 }
 .settings-shortcut-send-row .settings-select .mc-select-trigger:hover:not(:disabled),
 .settings-shortcut-send-row .settings-select[data-open="true"] .mc-select-trigger,
-.settings-shortcuts [data-shortcut-id="composerSubmit"] :is(.settings-shortcut-binding, .settings-shortcut-delete):hover:not(:disabled) {
+.settings-shortcuts :is(.settings-shortcut-binding, .settings-shortcut-delete, .settings-shortcut-cancel):hover:not(:disabled) {
+  color: color-mix(in oklab, var(--codex-base-ink) 50%, transparent);
   background: light-dark(color-mix(in oklab, var(--codex-base-ink) 5%, transparent), color-mix(in oklab, var(--codex-base-ink) 8%, transparent));
 }
+#root .settings-shortcuts :is(.settings-shortcut-binding, .settings-shortcut-delete, .settings-shortcut-cancel):focus-visible,
 #root :is(.settings-shortcut-send-row, .settings-shortcut-external-row) .settings-select .mc-select-trigger:focus-visible {
   outline: 2px solid transparent;
   outline-offset: 2px;
   box-shadow: 0 0 0 2px var(--codex-ring-secondary);
 }
 /* 396814.aIiU toolbar group and its focus/hover-only append affordance. */
-.settings-shortcut-send-edit { display: flex; flex-shrink: 0; align-items: center; }
-.settings-shortcut-send-edit:not(:hover):not(:focus-within) .settings-shortcut-append { visibility: hidden; }
-.settings-shortcuts [data-shortcut-id="composerSubmit"] .settings-shortcut-slot { gap: 0; }
-.settings-shortcuts [data-shortcut-id="composerSubmit"] :is(.settings-shortcut-binding, .settings-shortcut-delete) {
-  width: 28px;
-  height: 28px;
-  border-radius: 10px;
-  justify-content: center;
-  color: color-mix(in oklab, var(--codex-base-ink) 50%, transparent);
+.settings-shortcut-edit { display: flex; flex-shrink: 0; align-items: center; }
+.settings-shortcut-edit:not(:hover):not(:focus-within) .settings-shortcut-append { visibility: hidden; }
+.settings-shortcuts .settings-shortcut-slot[data-capturing="true"] { min-height: 28px; }
+#root .settings-shortcuts .settings-shortcut-capture {
+  min-height: 28px;
+  border: 1px solid var(--codex-ring-secondary);
+  background: transparent;
+  border-radius: 8px;
+  outline: none;
+  box-shadow: none;
 }
-.settings-shortcuts .settings-shortcut-cancel { border-color: transparent; background: transparent; }
+.settings-shortcuts .settings-shortcut-cancel {
+  min-width: auto;
+  height: 28px;
+  min-height: 28px;
+  border-radius: 10px;
+  padding: 0 8px;
+  font-weight: var(--font-ui-weight);
+  color: color-mix(in oklab, var(--codex-base-ink) 50%, transparent);
+  border: 1px solid transparent;
+  background: transparent;
+}
 .settings-shortcut-reassignment { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 16px; row-gap: 4px; margin: 8px 0 0; }
 .settings-shortcut-reassignment dd { margin: 0; color: var(--text-primary); overflow-wrap: anywhere; }
 .settings-shortcut-reassignment-title kbd { font-family: var(--font-ui) !important; font-size: inherit; font-weight: inherit; line-height: 1; padding: 4px 8px; border: 0; border-radius: 6px; box-shadow: none; background: color-mix(in oklab, currentColor 10%, transparent); }

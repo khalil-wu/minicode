@@ -108,6 +108,29 @@ it("restores the browser link trigger on Escape and ignores the checked choice",
   expect(useAppStore.getState().draft).toBe("Keep keyboard draft");
 });
 
+it("appends a browser binding with the dedicated button, preserves the native menu ID and cancels replacement", async () => {
+  const { container } = render(<ShortcutsTab />);
+  await screen.findByRole("button", { name: /^在默认浏览器中打开网页链接，当前：/ });
+  fireEvent.click(screen.getByTestId("shortcuts-group-tab-browser"));
+  const row = container.querySelector<HTMLElement>("#keyboard-shortcut-navigateBrowserBack");
+  expect(row?.dataset.shortcutId).toBe("browserBack");
+  expect(within(row!).getByText("在浏览器历史记录中返回上一页")).toBeTruthy();
+  const edit = within(row!).getByRole("button", { name: "更改“浏览器返回”的快捷键" });
+  act(() => edit.focus());
+  fireEvent.click(within(row!).getByRole("button", { name: "为“浏览器返回”创建新快捷键" }));
+  const input = within(row!).getByRole("textbox", { name: "为 浏览器返回 录入快捷键" });
+  expect(input).toHaveProperty("value", "按下快捷键");
+  expect(row!.querySelectorAll("kbd")).toHaveLength(1);
+  fireEvent.keyDown(input, { key: "Escape" });
+  expect(document.activeElement).toBe(edit);
+  fireEvent.click(edit);
+  expect(row!.querySelectorAll("kbd")).toHaveLength(0);
+  fireEvent.click(within(row!).getByRole("button", { name: "取消" }));
+  expect(useAppStore.getState().shortcutBindings.browserBack).toEqual(DEFAULT_SHORTCUT_BINDINGS.browserBack);
+  expect(useAppStore.getState().draft).toBe("Keep keyboard draft");
+  expect(native.set).not.toHaveBeenCalled();
+});
+
 it("ends the browser section with its modifier and retains a result when only that row matches", async () => {
   const view = render(<ShortcutsTab />);
   await screen.findByRole("button", { name: "在默认浏览器中打开网页链接，当前：Ctrl+单击" });
