@@ -155,6 +155,7 @@
       "embedded-browser-bridge.js",
       "browser-use-permissions.js",
       "browser-command-capture.js",
+      "browser-shortcuts.js",
       "browser-cdp-policy.js",
       "browser-webmcp.js",
       "browser-tab-lifecycle.js",

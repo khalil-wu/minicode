@@ -2328,6 +2328,7 @@ embeddedBrowserManager.init({
   pageSnapshotsFile: path.join(app.getPath("userData"), "browser-page-snapshots.json"),
   getLocale: () => desktopPreferences.getPreferences().localeOverride ?? app.getLocale(),
   getShortcutPreferences: desktopPreferences.getPreferences,
+  getWindowMenuState: win => applicationMenuStates.get(win),
   getWindowByInstanceId: windowManager.getWindowByInstanceId,
   getMainWindows: windowManager.getMainWindows,
   getManagedBlockedHosts: () => readManagedBlockedHosts(),

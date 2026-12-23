@@ -1,0 +1,20 @@
+Codex Desktop 26.1218.42203, installed application, read only
+app.asar/.vite/build/early-bootstrap-601-fa8b2e9b87ed57f8.js
+SHA-256 d5a31c265610dc11e9c56b8a42432ba98bf70acc170a6c258ebb24779853d83c
+
+The source archive and declarations remain unchanged. No separate license
+header appears on the functions below. browser-shortcuts.js ports the
+single-chord guest input conversion, modifier checks, safe typing exclusions,
+shifted aliases and bounded platform caches from sy, sq, sU, sH, sV, sz,
+mT, mE, m_, mO, mF and mL (634313, 640037, 957241 through 958950).
+The guest owner command list ehs and ehl (2408500), before-input-event
+(2677444) and the hidden thread menu (4627958) resolve focusTab1..9 and
+thread1..9 against the current keymap. Independently editable bindings
+override the primary modifier. The recentThread slots are separate.
+
+MiniCode already publishes each window's effective accelerators through
+useDesktopEvents -> minicode:menu:setState. Its existing numbered-shortcut
+event carries the browser tab and conversation to BrowserPanel, which checks
+the visible owner before forwarding to SidebarRight or ConversationsTab.
+Guest input goes through this route once, including when the same tab
+command is also installed on the native menu.
