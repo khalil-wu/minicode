@@ -141,6 +141,7 @@ def build_review_context(parent: Any, *, config: Any, llm: Any, workspace_root: 
         base_instructions=REVIEW_PROMPT, skill_manager=skill_manager,
         skill_config_stack=config.config_layer_stack,
         inherited_user_instructions=parent.export_inherited_user_instructions(),
+        client_supplies_worktree_preference=parent._client_supplies_worktree_preference,
     )
 
 
