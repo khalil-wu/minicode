@@ -7646,12 +7646,16 @@ async def run_thread_turn(
                         status_code=data.get("status_code") if isinstance(data.get("status_code"), int) else None,
                         request_id=str(data.get("request_id") or ""),
                         cf_ray=str(data.get("cf_ray") or ""),
+                        additional_details=str(data.get("additional_details") or ""),
                     )
                     # Source StreamError notifies the client without failing
                     # the turn. Keep its detail only if the SDK later seals
                     # this operation as failed; terminal errors remain final.
                     if bool(data.get("recoverable")):
                         recoverable_error_payload = event_error
+                        if data.get("error_type") == "response_stream_disconnected":
+                            started_messages.clear()
+                            message_text_by_id.clear()
                     else:
                         status = "failed"
                         error_payload = event_error

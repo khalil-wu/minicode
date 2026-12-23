@@ -17,7 +17,7 @@ from backend.agent.loop_runtime_helpers import epoch_ms
 from backend.agent.message import AgentEvent
 from backend.agent.model_request_hooks import ModelRequestHooks
 from backend.agent.provider_stream_event_dispatch import ProviderDispatchResult, dispatch_provider_event
-from backend.agent.provider_stream_error_event import ProviderErrorBranchResult, run_provider_error_branch
+from backend.agent.provider_stream_error_event import ProviderErrorBranchResult, desktop_response_failure, run_provider_error_branch
 from backend.agent.provider_stream_wait import ProviderWaitResult, wait_for_next_provider_event
 from backend.agent.provider_stream_settlement import ProviderStreamResult, record_provider_attempt_usage, settle_provider_eof, complete_provider_response
 from backend.agent.provider_stream_failures import ProviderExceptionBranchResult, run_stream_exception_branch, close_provider_stream, finalize_provider_stream_attempt, build_timeout_recovery_error
@@ -76,9 +76,11 @@ async def stream_provider_response(
     end_llm_span: Callable[[], None] | None = None
 
     def settle_attempt_usage(raw: dict[str, Any] | None = None, *, completed: bool | None = None) -> None:
+        # Codex responses.rs:436–492 only records completed/incomplete usage.
+        # Keep failed request diagnostics in the independent cost ledger.
         record_provider_attempt_usage(
             llm=llm, provider_attempt=provider_attempt, stream_state=stream_state,
-            context_builder=context_builder,
+            context_builder=None if desktop_response_failure(stream_text, raw) else context_builder,
             provider_raw_done=provider_raw_done, budget_runtime=budget_runtime, turn_usage=turn_usage,
             chain=chain, raw=raw, completed=(request_completed if completed is None else bool(completed)),
         )

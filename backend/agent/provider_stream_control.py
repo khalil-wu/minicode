@@ -223,13 +223,14 @@ async def reset_for_provider_retry(
     stream_text: Any,
     stream_state: Any,
     tool_tracker: Any,
+    retained_response: bool = False,
 ) -> AsyncIterator[AgentEvent | ProviderRetryReset]:
     """Discard speculative output before replaying on the same provider."""
 
     # A retry replaces the uncommitted attempt, including text items already
     # closed by a provider phase change. None of these items owns a tool effect.
     stream_text.cancel_active_agent_message()
-    for item_id in stream_text.emitted_agent_messages:
+    for item_id in (() if retained_response else stream_text.emitted_agent_messages):
         yield AgentEvent.agent_message_completed(
             "", item_id=item_id, source="cancelled", status="cancelled",
         )

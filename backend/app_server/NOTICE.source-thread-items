@@ -56,3 +56,11 @@ bespoke_event_handling.rs (1059–1083, 1651–1678) and app-server-protocol/
 src/protocol/v2/thread_data.rs (444–452). A closed message precedes the
 usage notification. Max-output truncation retains closed messages and
 charges spending without changing the last complete sample.
+
+Retryable Responses streams follow codex-api/src/sse/responses.rs (436–492,
+601–624), core/src/session/turn.rs (3133–3170, 3198–3289, 3514–3519,
+3804–3809), core/src/responses_retry.rs (120–176), core/src/session/mod.rs
+(5964–5981) and app-server/src/bespoke_event_handling.rs (1083–1103).
+Only completed items enter the next sampling request. Rate limits precede
+the reconnect notification. Failed model requests do not advance the
+desktop token count, even when an interim frame carried usage.

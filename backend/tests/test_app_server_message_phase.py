@@ -211,6 +211,76 @@ async def test_incomplete_response_keeps_only_closed_items_and_waits_for_user_re
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("termination,closed", [("response.failed", True), ("eof", True), ("eof", False)])
+async def test_responses_retry_retains_closed_messages_and_only_counts_completed_usage(
+    tmp_path, monkeypatch, termination, closed,
+):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = tmp_path / "store"
+    first = ("before-error", "final_answer", "Initial stream text.")
+    second = ("after-error", "final_answer", "Second attempt text.")
+    follow_up = ("after-restart", "final_answer", "Acknowledged.")
+    usage = {"input_tokens": 20, "output_tokens": 3, "total_tokens": 23}
+
+    async def respond(request, reader, writer):
+        frames = _responses([[first, second, follow_up][request.index - 1]])
+        frames[-1]["response"]["usage"] = usage
+        if request.index == 1:
+            if not closed:
+                assert frames.pop(-2)["type"] == "response.output_item.done"
+            if termination == "eof":
+                frames[-1]["type"] = "response.in_progress"
+                frames[-1]["response"]["status"] = "in_progress"
+            else:
+                frames[-1]["type"] = "response.failed"
+                frames[-1]["response"].update(status="failed", error={
+                    "message": "Fixture stream failure", "type": "server_error", "code": "server_error",
+                })
+        await send_sse(writer, frames)
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            start = await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Begin sampling."}])
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed" and end["params"]["turn"]["error"] is None
+            assert len(endpoint.requests) == 2
+            assert json.dumps(endpoint.requests[1].body["input"]).count(first[2]) == int(closed)
+            expected = [first, second] if closed else [second]
+            assert _messages(e["params"]["item"] for e in events if e.get("method") == "item/completed") == expected
+            signals = [e for e in events if e.get("method") in {
+                "thread/tokenUsage/updated", "account/rateLimits/updated", "error", "thread/status/changed",
+            }]
+            assert [e["method"] for e in signals] == [
+                "thread/status/changed", "account/rateLimits/updated", "error", "thread/tokenUsage/updated",
+                "account/rateLimits/updated", "thread/status/changed",
+            ]
+            detail = "stream closed before response.completed" if termination == "eof" else "Fixture stream failure"
+            assert signals[2]["params"] == {
+                "threadId": tid, "turnId": start["turn"]["id"], "willRetry": True,
+                "error": {"message": "Reconnecting... 1/5", "misalignment": None,
+                          "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": None}},
+                          "additionalDetails": f"stream disconnected before completion: {detail}"},
+            }
+            sample = signals[3]["params"]["tokenUsage"]
+            assert sample["total"] == sample["last"] and sample["total"]["totalTokens"] == 23
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            [turn] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
+            assert turn["status"] == "completed" and turn["error"] is None
+            assert _messages(turn["items"]) == expected
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Next question."}])
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed" and len(endpoint.requests) == 3
+            sent = json.dumps(endpoint.requests[2].body["input"])
+            assert sent.count(first[2]) == int(closed) and sent.count(second[2]) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("progress_phase,answer_phase", [
     ("commentary", "final_answer"),
     ("partial_answer", "final_answer"),

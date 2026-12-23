@@ -242,7 +242,7 @@ class StreamingToolExecution:
             async for event in events:
                 if isinstance(event, ProviderStreamResult):
                     result = event
-                elif isinstance(event, AgentEvent) and event.type == "token_count":
+                elif isinstance(event, AgentEvent) and event.type == "token_count" and self.started:
                     # session/turn.rs persists usage after pending tools drain,
                     # including tools that pause for user input or cancellation.
                     self._pending_token_count = True
