@@ -1441,6 +1441,9 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
   const hidden = (title, accelerator, click) => ({
     label: title, accelerator, acceleratorWorksWhenHidden: true, visible: false, click,
   });
+  // Codex Desktop 26.1218.42203 app.asar, early-bootstrap-601-fa8b2e9b87ed57f8.js
+  // previousThread / nextThread and native-menu-locales/zh-CN.json.
+  const sidebarItemModifier = process.platform === "darwin" ? "Command+Alt+" : "Ctrl+Alt+";
   const sidebarAccelerator = state?.editorFocused ? "Ctrl+B" : "Ctrl+Shift+S";
   const editorWorkspace = state?.bottomPanelToggleEnabled === true;
   const openAboutAction = () => {
@@ -1646,15 +1649,15 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
         },
         { type: "separator" },
         {
-          label: label("侧边栏中的上一项", "Previous Sidebar Item"), accelerator: "Ctrl+Alt+[",
+          label: label("上一个侧边栏项目", "Previous Sidebar Item"), accelerator: sidebarItemModifier + "[",
           click: () => send("minicode:menu:previous-thread"),
         },
-        hidden("Previous Sidebar Item", "Ctrl+Alt+Left", () => send("minicode:menu:previous-thread")),
+        hidden("Previous Sidebar Item", sidebarItemModifier + "Left", () => send("minicode:menu:previous-thread")),
         {
-          label: label("下一个侧边栏项目", "Next Sidebar Item"), accelerator: "Ctrl+Alt+]",
+          label: label("下一个侧边栏项目", "Next Sidebar Item"), accelerator: sidebarItemModifier + "]",
           click: () => send("minicode:menu:next-thread"),
         },
-        hidden("Next Sidebar Item", "Ctrl+Alt+Right", () => send("minicode:menu:next-thread")),
+        hidden("Next Sidebar Item", sidebarItemModifier + "Right", () => send("minicode:menu:next-thread")),
         { type: "separator" },
         {
           label: label("上一个标签页", "Previous Tab"), accelerator: "Ctrl+Shift+[",
@@ -1762,7 +1765,7 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
     ["browserReload", ["重新加载页面", "Reload Browser Page"]], ["browserHardReload", ["Force Reload Browser Page"]],
     ["browserBack", ["Browser Back"]], ["browserForward", ["Browser Forward"]], ["find", ["查找", "Find"]], ["findNext", ["Find Next"]], ["findPrevious", ["Find Previous"]],
     ["navigateBack", ["返回", "Back"]], ["navigateForward", ["前进", "Forward"]],
-    ["previousConversation", ["侧边栏中的上一项", "Previous Sidebar Item"]], ["nextConversation", ["下一个侧边栏项目", "Next Sidebar Item"]],
+    ["previousConversation", ["上一个侧边栏项目", "Previous Sidebar Item"]], ["nextConversation", ["下一个侧边栏项目", "Next Sidebar Item"]],
     ["previousTab", ["上一个标签页", "Previous Tab"]], ["nextTab", ["下一个标签页", "Next Tab"]],
     ["zoomIn", ["放大", "Zoom In"]], ["zoomOut", ["缩小", "Zoom Out"]], ["zoomReset", ["实际大小", "Actual Size"]],
     ["fullScreen", ["切换全屏", "Toggle Full Screen"]], ["commandPalette", ["Open command menu"]], ["globalSearch", ["Search Files…"]],
