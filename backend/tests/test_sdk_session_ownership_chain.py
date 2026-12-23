@@ -2510,11 +2510,13 @@ for line in sys.stdin:
     asyncio.run(scenario())
 
 
-def test_thread_loaded_list_pagination_limit_cursor_and_unsubscribe(tmp_path: Path) -> None:
-    from backend.app_server.protocol import INVALID_PARAMS, JsonRpcError
+def test_thread_loaded_list_pagination_limit_cursor_and_unsubscribe(tmp_path: Path, monkeypatch) -> None:
+    from backend.app_server.protocol import INVALID_REQUEST, JsonRpcError
     from backend.app_server.service import AppServerService
     from backend.conversations.repository import ConversationRepository
+    from backend.tests.test_app_server_prompt_and_shell_lifecycle import _isolate_settings_env
 
+    _isolate_settings_env(monkeypatch, tmp_path).write_text('{"thread_unload_delay_secs": 0}')
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     repo = ConversationRepository(base_dir=tmp_path / "repos")
@@ -2551,19 +2553,26 @@ def test_thread_loaded_list_pagination_limit_cursor_and_unsubscribe(tmp_path: Pa
 
         with pytest.raises(JsonRpcError) as bad_cursor:
             await service.handle_thread_loaded_list({"cursor": "missing-thread", "limit": 1}, rpc)
-        assert bad_cursor.value.code == INVALID_PARAMS
+        assert bad_cursor.value.code == INVALID_REQUEST
+        assert bad_cursor.value.message == "invalid cursor: missing-thread"
 
+        # thread_processor.rs:3090–3107 accepts zero as a one-row page.
+        assert await service.handle_thread_loaded_list({"limit": 0}, rpc) == p1
         with pytest.raises(JsonRpcError) as bad_limit:
-            await service.handle_thread_loaded_list({"limit": 0}, rpc)
-        assert bad_limit.value.code == INVALID_PARAMS
+            await service.handle_thread_loaded_list({"limit": -1}, rpc)
+        assert bad_limit.value.code == INVALID_REQUEST
 
-        await service.handle_thread_unsubscribe({"threadId": expected[1]}, rpc)
+        assert await service.handle_thread_unsubscribe({"threadId": expected[1]}, rpc) == {"status": "unsubscribed"}
+        assert await service.handle_thread_loaded_list({"limit": 1, "cursor": expected[0]}, rpc) == p2
+        await asyncio.wait_for(service._idle_unloads[expected[1]], 3)
         after_unsub = await service.handle_thread_loaded_list({"limit": 1, "cursor": expected[0]}, rpc)
         assert after_unsub == {"data": [expected[2]], "nextCursor": None}
 
+        assert await service.handle_thread_loaded_list({"cursor": expected[1], "limit": 1}, rpc) == after_unsub
         with pytest.raises(JsonRpcError) as unsub_cursor:
-            await service.handle_thread_loaded_list({"cursor": expected[1], "limit": 1}, rpc)
-        assert unsub_cursor.value.code == INVALID_PARAMS
+            await service.handle_thread_loaded_list({"cursor": expected[1] + "!", "limit": 1}, rpc)
+        assert unsub_cursor.value.code == INVALID_REQUEST
+        await service.shutdown()
 
     asyncio.run(scenario())
 

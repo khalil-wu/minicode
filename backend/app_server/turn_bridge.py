@@ -4192,6 +4192,14 @@ async def run_thread_turn(
             return bool(flags.get(key, default))
         return bool(default)
 
+    async def _notify_turn(method: str, payload: dict[str, Any]) -> None:
+        # thread_lifecycle.rs:567–598 takes a fresh subscriber snapshot for
+        # each event. Standalone SDK runners do not own a thread listener.
+        if thread_id in getattr(service, "_loaded_threads", ()):
+            await service._notify_thread_subscribers(thread_id, method, payload)
+        else:
+            await session.notify(method, payload)
+
     async def _safe_notify(method: str, payload: dict[str, Any]) -> None:
         outgoing = (
             without_notification_media(method, payload)
@@ -4199,10 +4207,7 @@ async def run_thread_turn(
             else payload
         )
         try:
-            if is_review_task and method in {"turn/started", "turn/completed", "item/started", "item/completed", "error"}:
-                await service._notify_thread_subscribers(thread_id, method, outgoing, trigger_session=session)
-            else:
-                await session.notify(method, outgoing)
+            await _notify_turn(method, outgoing)
         except Exception:
             pass
 
@@ -4270,7 +4275,7 @@ async def run_thread_turn(
                 if _turn_feature_enabled("omit_app_server_notification_media", False)
                 else payload
             )
-            await session.notify("item/started", outgoing)
+            await _notify_turn("item/started", outgoing)
 
     async def _emit_item_completed(
         item_payload: dict[str, Any], *, safe: bool = False, prepared_timing: bool = False,
@@ -4294,7 +4299,7 @@ async def run_thread_turn(
                 if _turn_feature_enabled("omit_app_server_notification_media", False)
                 else payload
             )
-            await session.notify("item/completed", outgoing)
+            await _notify_turn("item/completed", outgoing)
 
     async def _record_user_item(entry: dict[str, Any]) -> dict[str, Any]:
         # Codex 37103d7f core/src/session/mod.rs:5938-5961 and
@@ -6030,7 +6035,7 @@ async def run_thread_turn(
                     message_text_by_id.setdefault(msg_id, []).append(piece)
                     if record_final:
                         final_chunks.append(piece)
-                    await session.notify("item/agentMessage/delta", {
+                    await _notify_turn("item/agentMessage/delta", {
                         "threadId": thread_id,
                         "turnId": turn_id,
                         "itemId": msg_id,
@@ -6052,7 +6057,7 @@ async def run_thread_turn(
                         active_plan_chunks = []
                         await _emit_item_started({"id": pid, "type": "plan", "text": ""})
                     active_plan_chunks.append(piece)
-                    await session.notify("item/plan/delta", {
+                    await _notify_turn("item/plan/delta", {
                         "threadId": thread_id,
                         "turnId": turn_id,
                         "itemId": active_plan_item_id,
@@ -6376,7 +6381,7 @@ async def run_thread_turn(
             if payload is None:
                 return
             emitted_plan_event_ids.add(event_identity)
-            await session.notify("turn/plan/updated", payload)
+            await _notify_turn("turn/plan/updated", payload)
 
         async def _notify_turn_diff_updated(event_data: Mapping[str, Any]) -> None:
             if completed_emitted or active_turn.termination_reason == "deleted" or active_turn.cancel_event.is_set():
@@ -6392,7 +6397,7 @@ async def run_thread_turn(
             if payload is None:
                 return
             emitted_diff_event_ids.add(event_identity)
-            await session.notify("turn/diff/updated", payload)
+            await _notify_turn("turn/diff/updated", payload)
 
         async def _notify_guardian_assessment(event_data: Mapping[str, Any]) -> None:
             if completed_emitted or active_turn.termination_reason == "deleted":
@@ -6406,9 +6411,9 @@ async def run_thread_turn(
             if dedupe_key in emitted_guardian_keys:
                 return
             emitted_guardian_keys.add(dedupe_key)
-            await session.notify(method_name, payload)
+            await _notify_turn(method_name, payload)
             if strict_required:
-                await session.notify("autoApprovalReview/strictReviewRequired", {
+                await _notify_turn("autoApprovalReview/strictReviewRequired", {
                     "threadId": thread_id,
                     "turnId": payload["turnId"],
                     "startedAtMs": payload["startedAtMs"],
@@ -6424,7 +6429,7 @@ async def run_thread_turn(
             if dedupe_key in emitted_guardian_keys:
                 return
             emitted_guardian_keys.add(dedupe_key)
-            await session.notify("guardianWarning", {
+            await _notify_turn("guardianWarning", {
                 "threadId": thread_id,
                 "message": msg,
             })
@@ -6838,7 +6843,7 @@ async def run_thread_turn(
                             meta = pending_agent_message_meta.get(item_id, {})
                             if _agent_message_source(meta) in {"model_final", "reply", "partial"}:
                                 final_chunks.append(delta)
-                            await session.notify("item/agentMessage/delta", {
+                            await _notify_turn("item/agentMessage/delta", {
                                 "threadId": thread_id,
                                 "turnId": turn_id,
                                 "itemId": item_id,
@@ -6893,14 +6898,14 @@ async def run_thread_turn(
                             while len(active_reasoning_summaries) <= summary_index:
                                 part_idx = len(active_reasoning_summaries)
                                 active_reasoning_summaries.append("")
-                                await session.notify("item/reasoning/summaryPartAdded", {
+                                await _notify_turn("item/reasoning/summaryPartAdded", {
                                     "threadId": thread_id,
                                     "turnId": turn_id,
                                     "itemId": active_reasoning_item_id,
                                     "summaryIndex": part_idx,
                                 })
                             active_reasoning_summaries[summary_index] += delta
-                            await session.notify("item/reasoning/summaryTextDelta", {
+                            await _notify_turn("item/reasoning/summaryTextDelta", {
                                 "threadId": thread_id,
                                 "turnId": turn_id,
                                 "itemId": active_reasoning_item_id,
@@ -6911,7 +6916,7 @@ async def run_thread_turn(
                             while len(active_reasoning_chunks) <= content_index:
                                 active_reasoning_chunks.append("")
                             active_reasoning_chunks[content_index] += delta
-                            await session.notify("item/reasoning/textDelta", {
+                            await _notify_turn("item/reasoning/textDelta", {
                                 "threadId": thread_id,
                                 "turnId": turn_id,
                                 "itemId": active_reasoning_item_id,
@@ -7086,7 +7091,7 @@ async def run_thread_turn(
                         delta_tool_name = str(prior.get("name") or data.get("tool_name") or data.get("name") or "run_command")
                         delta_item_type = map_tool_name_to_v2_item_type(delta_tool_name)
                         if delta_item_type == "commandExecution":
-                            await session.notify("item/commandExecution/outputDelta", {
+                            await _notify_turn("item/commandExecution/outputDelta", {
                                 "threadId": thread_id,
                                 "turnId": turn_id,
                                 "itemId": call_id,
@@ -7101,7 +7106,7 @@ async def run_thread_turn(
                             elif delta:
                                 patch_changes = _patch_text_to_v2_changes(delta)
                             if patch_changes:
-                                await session.notify("item/fileChange/patchUpdated", {
+                                await _notify_turn("item/fileChange/patchUpdated", {
                                     "threadId": thread_id,
                                     "turnId": turn_id,
                                     "itemId": call_id,
@@ -7133,8 +7138,7 @@ async def run_thread_turn(
                             or tname == "monitor" and str(targs.get("action") or "").lower() == "write_stdin"
                         )
                         if tracked_entry is not None and accepted and sends_interaction and not prior.get("interaction_notified"):
-                            await service._notify_thread_subscribers(
-                                thread_id,
+                            await _notify_turn(
                                 "item/commandExecution/terminalInteraction",
                                 {
                                     "threadId": thread_id,
@@ -7143,7 +7147,6 @@ async def run_thread_turn(
                                     "processId": tracked_entry["process_id"],
                                     "stdin": str(targs.get("chars") or ""),
                                 },
-                                trigger_session=session,
                             )
                         if merged_command_id:
                             await service.sync_tracked_command_execution(
@@ -7554,7 +7557,7 @@ async def run_thread_turn(
                                 model_ctx_window = int(live_cb_for_window.token_budget.total)
                             elif getattr(model_execution, "model_info", None) is not None and getattr(model_execution.model_info, "context_window", None):
                                 model_ctx_window = int(model_execution.model_info.context_window)
-                        await session.notify("thread/tokenUsage/updated", {
+                        await _notify_turn("thread/tokenUsage/updated", {
                             "threadId": thread_id,
                             "turnId": turn_id,
                             "tokenUsage": {
@@ -7566,7 +7569,7 @@ async def run_thread_turn(
                     snapshot = data.get("rate_limits")
                     if isinstance(snapshot, Mapping):
                         from backend.llm.rate_limits import rate_limit_snapshot_for_api
-                        await session.notify("account/rateLimits/updated", {
+                        await _notify_turn("account/rateLimits/updated", {
                             "rateLimits": rate_limit_snapshot_for_api(dict(snapshot)),
                         })
                 elif etype == "token_count":
@@ -7576,12 +7579,12 @@ async def run_thread_turn(
                     if isinstance(info, Mapping):
                         canonical_usage = token_usage_info_for_api(info)
                         thread_total_usage = copy.deepcopy(canonical_usage["total"])
-                        await session.notify("thread/tokenUsage/updated", {
+                        await _notify_turn("thread/tokenUsage/updated", {
                             "threadId": thread_id, "turnId": turn_id,
                             "tokenUsage": canonical_usage,
                         })
                     if isinstance(snapshot, Mapping):
-                        await session.notify("account/rateLimits/updated", {
+                        await _notify_turn("account/rateLimits/updated", {
                             "rateLimits": rate_limit_snapshot_for_api(dict(snapshot)),
                         })
                 elif etype == "done":
@@ -7598,7 +7601,7 @@ async def run_thread_turn(
                             model_ctx_window = int(live_cb_for_window.token_budget.total)
                         elif getattr(model_execution, "model_info", None) is not None and getattr(model_execution.model_info, "context_window", None):
                             model_ctx_window = int(model_execution.model_info.context_window)
-                        await session.notify("thread/tokenUsage/updated", {
+                        await _notify_turn("thread/tokenUsage/updated", {
                             "threadId": thread_id,
                             "turnId": turn_id,
                             "tokenUsage": {
@@ -7652,7 +7655,7 @@ async def run_thread_turn(
                     else:
                         status = "failed"
                         error_payload = event_error
-                    await session.notify("error", {
+                    await _notify_turn("error", {
                         "threadId": thread_id,
                         "turnId": turn_id,
                         "willRetry": bool(data.get("recoverable")),
@@ -8285,8 +8288,7 @@ async def run_thread_turn(
                             else ""
                         )
                         if isinstance(after_rs, Mapping) and after_rev and after_rev != before_rev:
-                            await service._notify_thread_subscribers(
-                                thread_id,
+                            await service._broadcast_notification(
                                 "thread/readState/changed",
                                 {
                                     "threadId": thread_id,

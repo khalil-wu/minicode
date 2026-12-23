@@ -419,8 +419,7 @@ class AppServerExtendedHandlersMixin:
             "firstUnread": raw_rs.get("firstUnread"),
             "revision": raw_rs.get("revision"),
         }
-        await self._notify_thread_subscribers(
-            tid,
+        await self._broadcast_notification(
             "thread/readState/changed",
             {"threadId": tid, "readState": api_rs},
             trigger_session=_session,

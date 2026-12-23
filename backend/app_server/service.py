@@ -670,6 +670,26 @@ def _sandbox_mode_to_policy_wire(sandbox_mode: str) -> dict[str, Any]:
     return {"type": "workspaceWrite"}
 
 
+def _resume_overrides_differ(params: Mapping[str, Any], settings: Mapping[str, Any]) -> bool:
+    """Match thread_processor.rs::collect_resume_override_mismatches for idle rejoin."""
+    for key in ("model", "modelProvider", "cwd", "approvalPolicy", "approvalsReviewer", "personality"):
+        if params.get(key) is not None and params[key] != settings.get(key):
+            return True
+    if "serviceTier" in params and (params["serviceTier"] or "default") != settings.get("serviceTier"):
+        return True
+    if params.get("runtimeWorkspaceRoots") is not None:
+        roots = next((item["runtimeWorkspaceRoots"] for item in settings["environments"]
+                      if item["environmentId"] == "local"), [])
+        if params["runtimeWorkspaceRoots"] != roots:
+            return True
+    if params.get("sandbox") is not None:
+        requested = _sandbox_mode_to_policy_wire(params["sandbox"])["type"]
+        existing = settings["sandboxPolicy"]["type"]
+        if requested != existing and (requested, existing) != ("dangerFullAccess", "externalSandbox"):
+            return True
+    return any(params.get(key) is not None for key in ("permissions", "config", "baseInstructions", "developerInstructions"))
+
+
 def _thread_sandbox_policy_wire(record: Any, *, config: Any, cwd: str) -> dict[str, Any]:
     """Project the thread's accepted policy for v2 clients without changing its execution inputs."""
     _, _, mode = resolve_thread_policy(existing_record=record)
@@ -3595,7 +3615,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._command_executions: dict[str, dict[str, Any]] = {}
         self._command_finalize_locks: dict[str, asyncio.Lock] = {}
         self._active_turns: dict[tuple[str, str], ActiveTurn] = {}
-        self._loaded_threads: set[str] = set()
+        # Loaded thread ID -> delay captured by its listener, in seconds.
+        self._loaded_threads: dict[str, int] = {}
+        self._idle_unloads: dict[str, asyncio.Task[None]] = {}
         self._session_end_fired: set[str] = set()
         self._extra_skill_roots: list[str] = []
         self._owns_skill_roots = False
@@ -4890,11 +4912,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 if warm_task is not None and not warm_task.done():
                     warm_task.cancel()
         for tid in list(self._thread_subscribers):
-            subscribers = self._thread_subscribers.get(tid)
-            if subscribers is not None:
-                subscribers.discard(session)
-                if not subscribers:
-                    self._thread_subscribers.pop(tid, None)
+            self._unsubscribe_thread(tid, session)
         for sid in [k for k, v in list(self._mcp_event_streams.items()) if v.get("_session") is session]:
             self._mcp_event_streams.pop(sid, None)
         try:
@@ -4908,12 +4926,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
     def _subscribe_thread(self, tid: str, session: JsonRpcSession | None) -> None:
         if session is not None and tid:
+            self._cancel_idle_unload(tid)
             self._thread_subscribers.setdefault(tid, set()).add(session)
 
     def _unsubscribe_thread(self, tid: str, session: JsonRpcSession | None = None) -> None:
         if not tid:
             return
         if session is None:
+            self._cancel_idle_unload(tid)
             self._thread_subscribers.pop(tid, None)
             return
         subscribers = self._thread_subscribers.get(tid)
@@ -4921,6 +4941,62 @@ class AppServerService(AppServerExtendedHandlersMixin):
             subscribers.discard(session)
             if not subscribers:
                 self._thread_subscribers.pop(tid, None)
+                self._schedule_idle_unload(tid)
+
+    def _cancel_idle_unload(self, tid: str) -> None:
+        task = self._idle_unloads.pop(tid, None)
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
+
+    def _schedule_idle_unload(self, tid: str) -> None:
+        # thread_lifecycle.rs::UnloadingState counts from the later of the
+        # last subscriber leaving and the last active turn completing.
+        if self._draining or tid not in self._loaded_threads or self._thread_subscribers.get(tid):
+            return
+        if self._active_turn_ids_for(tid) or tid in self._idle_unloads:
+            return
+        delay = self._loaded_threads[tid]
+
+        async def wait_for_idle() -> None:
+            try:
+                await asyncio.sleep(delay)
+                async with self._thread_persistence_lock(tid):
+                    if self._idle_unloads.get(tid) is asyncio.current_task():
+                        await self._unload_idle_thread(tid)
+            finally:
+                if self._idle_unloads.get(tid) is asyncio.current_task():
+                    self._idle_unloads.pop(tid)
+
+        self._idle_unloads[tid] = asyncio.create_task(wait_for_idle())
+
+    async def _release_ephemeral_thread(self, tid: str) -> None:
+        if self.repository.is_live_ephemeral(tid):
+            from backend.agent.runtime import default_runtime_if_initialized
+
+            await to_thread_cancel_safe(self.repository.release_ephemeral, tid)
+            if runtime := default_runtime_if_initialized():
+                runtime.release_ephemeral_runs(tid)
+
+    async def _unload_idle_thread(self, tid: str) -> bool:
+        """Tear down only the idle owner, under the same lock as resume."""
+        if self._draining or tid not in self._loaded_threads or self._thread_subscribers.get(tid):
+            return False
+        store_id = self._store_id()
+        acquired, _ = _THREAD_COORDINATOR.try_begin_closing(store_id, tid, "unload")
+        if not acquired:
+            return False
+        try:
+            if self._active_turn_ids_for(tid):
+                return False
+            await self._run_thread_session_end_hooks(tid)
+            await self._close_and_drop_thread_runtime(tid)
+            await self._release_ephemeral_thread(tid)
+            self._loaded_threads.pop(tid, None)
+            await self._notify_thread_status_changed(tid, {"type": "notLoaded"}, force=True)
+            await self._broadcast_notification("thread/closed", {"threadId": tid})
+            return True
+        finally:
+            _THREAD_COORDINATOR.end_closing(store_id, tid, "unload")
 
     async def _notify_thread_subscribers(
         self,
@@ -4949,7 +5025,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
             except Exception:
                 self._unsubscribe_thread(tid, sess)
 
-        if targets:
+        if len(targets) == 1:
+            # Preserve cancellation raised during an item delivery. Gathering
+            # a single handler with return_exceptions would swallow it.
+            await _send_one(targets[0])
+        elif targets:
             await asyncio.gather(*(_send_one(sess) for sess in targets), return_exceptions=True)
 
     async def _notify_thread_status_changed(
@@ -4969,8 +5049,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
             self._thread_status_cache.pop(tid, None)
         else:
             self._thread_status_cache[tid] = normalized
-        await self._notify_thread_subscribers(
-            tid,
+        if normalized.get("type") == "active":
+            self._cancel_idle_unload(tid)
+        await self._broadcast_notification(
             "thread/status/changed",
             {"threadId": tid, "status": normalized},
             trigger_session=trigger_session,
@@ -5201,6 +5282,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
     async def shutdown(self) -> None:
         """Cancel any active turn tasks owned by this service session."""
         self._draining = True
+        timers = list(self._idle_unloads.values())
+        for tid in list(self._idle_unloads):
+            if _THREAD_COORDINATOR.closing_operation(self._store_id(), tid) != "unload":
+                self._cancel_idle_unload(tid)
+        if timers:
+            await asyncio.gather(*timers, return_exceptions=True)
         for _settings, catalog_runtime in self._model_list_runtimes.values():
             catalog_runtime.retire()
         self._model_list_runtimes.clear()
@@ -5225,12 +5312,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._active_turns.clear()
         for loaded_tid in list(self._loaded_threads):
             await self._run_thread_session_end_hooks(loaded_tid, reason="shutdown")
-            if self.repository.is_live_ephemeral(loaded_tid):
-                from backend.agent.runtime import default_runtime_if_initialized
-
-                await to_thread_cancel_safe(self.repository.release_ephemeral, loaded_tid)
-                if runtime := default_runtime_if_initialized():
-                    runtime.release_ephemeral_runs(loaded_tid)
+            await self._release_ephemeral_thread(loaded_tid)
         self._loaded_threads.clear()
         self._close_shared_ws_queues()
         if self.mcp_manager is not None:
@@ -6564,6 +6646,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if not _THREAD_COORDINATOR.unregister_turn(self._store_id(), *key, owner=active):
             return
         self._active_turns.pop(key)
+        self._schedule_idle_unload(active.thread_id)
         # Keep the runner owned during delivery without blocking the next turn.
         if active.task is not None and active.task not in self._spawned_tasks:
             self._spawned_tasks.add(active.task)
@@ -6666,8 +6749,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if owner.last_thread_settings is None:
             owner.last_thread_settings = settings
         thread["environments"] = copy.deepcopy(settings["environments"])
+        thread["status"] = copy.deepcopy(self._thread_status_cache.get(record.id, {"type": "idle"}))
         if record.ephemeral:
-            thread.update(path=None, status={"type": "idle"}, historyMode="paginated", name=None)
+            thread.update(path=None, historyMode="paginated", name=None)
         response = _build_thread_lifecycle_response(thread, config=cfg, record=record, settings_snap=settings, **options)
         if notify_started:
             await self._notify_thread_started(thread, session)
@@ -6781,7 +6865,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 has_local_environment=has_local_env,
             )
         instruction_sources = await self._start_thread_instructions(record, cfg, Path(cwd))
-        self._loaded_threads.add(record.id)
+        self._loaded_threads[record.id] = cfg.thread_unload_delay_secs
         self._session_end_fired.discard(record.id)
         self._subscribe_thread(record.id, session)
         thread = self._serialize_thread_for_service(record, include_turns=True)
@@ -6800,6 +6884,18 @@ class AppServerService(AppServerExtendedHandlersMixin):
         rejoining = bool(self._thread_subscribers.get(tid) or self._active_turn_ids_for(tid))
         if history_override is not None and (rejoining or tid in self._loaded_threads):
             raise JsonRpcError(INVALID_REQUEST, f"cannot resume thread {tid} with history while it is already running")
+        if not rejoining and tid in self._loaded_threads:
+            owner = self._thread_runtimes.get((self._store_id(), tid))
+            settings = getattr(owner, "last_thread_settings", None)
+            rejoining = True
+            if (settings is not None and self._thread_status_cache.get(tid, {}).get("type", "idle") == "idle"
+                    and _resume_overrides_differ(params, settings)):
+                self._cancel_idle_unload(tid)
+                if await self._unload_idle_thread(tid):
+                    record = await to_thread_cancel_safe(self.repository.get_conversation_for_resume, tid)
+                    if record is None:
+                        raise JsonRpcError(INVALID_REQUEST, f"no rollout found for thread id {tid}")
+                    rejoining = False
         raw_cwd = "" if rejoining else str(params.get("cwd") or "").strip()
         effective_cwd = Path(raw_cwd or record.execution_cwd or record.workspace_root or self.default_workspace)
         has_sandbox_param = (
@@ -6945,7 +7041,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         async with self._thread_persistence_lock(tid):
             await self._recover_thread_journal(tid)
             record, cfg, instruction_sources = await self._load_thread_for_resume(tid, params, history_override)
-            self._loaded_threads.add(record.id)
+            self._loaded_threads.setdefault(record.id, cfg.thread_unload_delay_secs)
             self._session_end_fired.discard(record.id)
             self._subscribe_thread(record.id, session)
         record = await self._reconcile_thread_command_executions(record) or record
@@ -7168,7 +7264,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if cloned is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
         instruction_sources = await self._start_thread_instructions(cloned, cfg, effective_cwd)
-        self._loaded_threads.add(cloned.id)
+        self._loaded_threads[cloned.id] = cfg.thread_unload_delay_secs
         self._session_end_fired.discard(cloned.id)
         self._subscribe_thread(cloned.id, session)
         thread = self._serialize_thread_for_service(cloned, include_turns=not exclude_turns)
@@ -7955,13 +8051,15 @@ class AppServerService(AppServerExtendedHandlersMixin):
             )
         }
         owner = self._thread_runtimes.get((self._store_id(), tid))
-        if owner is not None and owner.last_thread_settings is not None:
+        response["thread"]["status"] = (copy.deepcopy(self._thread_status_cache.get(tid, {"type": "idle"}))
+                                        if tid in self._loaded_threads else {"type": "notLoaded"})
+        response["thread"]["environments"] = None
+        if tid in self._loaded_threads and owner is not None and owner.last_thread_settings is not None:
             response["thread"]["environments"] = copy.deepcopy(owner.last_thread_settings["environments"])
         if record.ephemeral:
             # thread_processor.rs::load_live_thread_view has no persisted
             # preview, fork metadata or read receipt to overlay on the config.
-            response["thread"].update(preview="", forkedFromId=None, name=None, path=None, historyMode="paginated",
-                                      status=copy.deepcopy(self._thread_status_cache.get(tid, {"type": "idle"})))
+            response["thread"].update(preview="", forkedFromId=None, name=None, path=None, historyMode="paginated")
             response["readState"] = None
         snap = _thread_read_state_snapshot(record)
         if snap is not None:
@@ -9024,7 +9122,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     cwd=prior_cwd,
                     reason="other",
                 )
-                self._loaded_threads.discard(tid)
+                self._loaded_threads.pop(tid, None)
                 self._unsubscribe_thread(tid)
                 popped_rt = self._thread_runtimes.pop((store_id, tid), None)
                 if popped_rt is not None:
@@ -9128,82 +9226,36 @@ class AppServerService(AppServerExtendedHandlersMixin):
         return await self._fence_and_drain_for_lifecycle(tid, operation="delete", session=session)
 
     async def handle_thread_unsubscribe(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
-        tid = str(params.get("threadId") or "").strip()
-        subscribers = self._thread_subscribers.get(tid)
-        if self.repository.is_live_ephemeral(tid):
-            # Removing a listener keeps the only live owner of this context.
-            subscribed = session in (subscribers or ())
+        from .thread_items import is_local_thread, required_string
+
+        tid = required_string(params, "threadId")
+        if not is_local_thread(tid):
+            return {"status": "notLoaded"}
+        async with self._thread_persistence_lock(tid):
+            subscribed = session in self._thread_subscribers.get(tid, ())
             self._unsubscribe_thread(tid, session)
+            if tid not in self._loaded_threads:
+                return {"status": "notLoaded"}
             return {"status": "unsubscribed" if subscribed else "notSubscribed"}
-        will_unload = not subscribers or subscribers == {session}
-        if will_unload:
-            if tid in self._loaded_threads or bool(subscribers):
-                await self._run_thread_session_end_hooks(
-                    tid,
-                    session=session,
-                    reason="other",
-                )
-            rt = self._thread_runtimes.get((self._store_id(), tid))
-            realtime_rt = getattr(rt, "realtime_runtime", None) if rt is not None else None
-            if realtime_rt is not None:
-                try:
-                    await realtime_rt.aclose()
-                except Exception:
-                    pass
-                rt.realtime_runtime = None
-            await self._notify_thread_status_changed(
-                tid,
-                {"type": "notLoaded"},
-                trigger_session=session,
-                force=True,
-            )
-            await self._notify_thread_subscribers(
-                tid,
-                "thread/closed",
-                {"threadId": tid},
-                trigger_session=session,
-            )
-            self._loaded_threads.discard(tid)
-        self._unsubscribe_thread(tid, session)
-        return {"status": "unsubscribed"}
 
     async def handle_thread_loaded_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        raw_limit = params.get("limit") if isinstance(params, Mapping) else None
-        limit: int | None
-        if raw_limit is None:
-            limit = None
-        elif isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or raw_limit < 1:
-            raise JsonRpcError(INVALID_PARAMS, "limit must be a positive integer")
-        else:
-            limit = raw_limit
+        from bisect import bisect_right
+        from .thread_items import is_local_thread, page_limit, required_string
 
-        raw_cursor = params.get("cursor") if isinstance(params, Mapping) else None
-        cursor: str | None
-        if raw_cursor is None:
-            cursor = None
-        elif not isinstance(raw_cursor, str) or not raw_cursor.strip():
-            raise JsonRpcError(INVALID_PARAMS, "Invalid cursor")
-        else:
-            cursor = raw_cursor
-
+        cursor = required_string(params, "cursor") if params.get("cursor") is not None else None
         ids = sorted(self._loaded_threads)
-        if cursor is not None:
+        limit = page_limit(params.get("limit"), default=len(ids), maximum=None)
+        start = 0
+        if ids and cursor is not None:
             try:
-                start = ids.index(cursor) + 1
-            except ValueError as exc:
-                raise JsonRpcError(INVALID_PARAMS, f"Invalid cursor: {cursor}") from exc
-        else:
-            start = 0
-
-        if limit is None:
-            page = ids[start:]
-            next_cursor = None
-        else:
-            end = start + limit
-            page = ids[start:end]
-            next_cursor = page[-1] if (page and end < len(ids)) else None
-
-        return {"data": page, "nextCursor": next_cursor}
+                if not is_local_thread(cursor):
+                    cursor = str(uuid.UUID(cursor))
+            except (JsonRpcError, ValueError) as exc:
+                raise JsonRpcError(INVALID_REQUEST, f"invalid cursor: {cursor}") from exc
+            # A cursor remains usable if its thread was unloaded between pages.
+            start = bisect_right(ids, cursor)
+        page = ids[start:start + limit]
+        return {"data": page, "nextCursor": page[-1] if page and start + limit < len(ids) else None}
 
     async def _submit_thread_compact_start(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         """Codex thread_compact_start_inner acknowledges Op::Compact before the model responds."""
@@ -9706,7 +9758,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if closing is not None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread is closing ({closing}): {tid}")
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
-        if record is None or (record.ephemeral and tid not in self._loaded_threads):
+        if record is None or (tid not in self._loaded_threads and (record.ephemeral or session in self._sessions)):
             raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
         if getattr(record, "archived", False):
             raise JsonRpcError(INVALID_PARAMS, f"Thread is archived: {tid}")
@@ -10431,7 +10483,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             self._active_turns.pop((tid, turn_id), None)
             _THREAD_COORDINATOR.unregister_turn(self._store_id(), tid, turn_id)
             await self._close_and_drop_thread_runtime(tid)
-            self._loaded_threads.discard(tid)
+            self._loaded_threads.pop(tid, None)
+            self._cancel_idle_unload(tid)
 
             # Step 6: Announce ShutdownComplete only after cleanup & writer closure.
             shutdown_payload = {"threadId": tid, "turnId": turn_id, "reason": "suspended"}
@@ -10563,7 +10616,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
         key = (tid, turn_id)
         self._active_turns[key] = active
-        self._loaded_threads.add(tid)
+        self._loaded_threads.setdefault(tid, 60)
         self._session_end_fired.discard(tid)
         effective_session = session or next(iter(self._thread_subscribers.get(tid) or ()), None)
         if effective_session is None:
@@ -14980,7 +15033,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
         owner = self.thread_runtime(self._store_id(), tid)
         self._subscribe_thread(tid, session)
-        self._loaded_threads.add(tid)
+        self._loaded_threads.setdefault(tid, 60)
         self._realtime_sessions.pop(tid, None)
 
         async def _emit(payload: dict[str, Any]) -> None:
