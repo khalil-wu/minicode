@@ -8,3 +8,8 @@ Under codex-rs, core/src/session/mod.rs (4957–4961) and session/turn.rs
 or an open HTTP response and when the current WebSocket reply must finish.
 codex-api/src/endpoint/responses_websocket.rs (592–615, 1100–1146,
 1196–1224, 1310–1327) separates draining from explicit cancellation.
+
+core/src/tasks/admission.rs (94–159) and tasks/mod.rs (1285–1348) limit
+what is recorded on cancellation once the initial user input is claimed.
+core/src/session/turn.rs (3382–3453, 3477 onward) distinguishes the first
+text delta, a completed output item, and terminal token accounting.

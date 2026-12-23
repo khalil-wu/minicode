@@ -458,9 +458,26 @@ class TurnKernel:
             and bool(self.state.reply.strip())
         )
         _set_terminal_reason(self.state, "interrupted", status="cancelled")
+        native_interrupt = bool(
+            self.run_context.app_server_message_phases
+            and self.run_context.cancel_reason == "user_interrupted"
+            and getattr(getattr(context_builder, "_llm", None), "responses_stream_transport", None)
+        )
+        if native_interrupt and not final_answer_committed:
+            # Completed Responses messages can precede usage and the terminal
+            # event. A committed tool may already have recorded the same item.
+            closed = stream_text.closed_response_messages
+            if closed:
+                recorded = {
+                    item.get("id") for msg in context_builder._history if msg.role == "assistant"
+                    for item in msg.provider_items
+                }
+                missing = [item for item in closed if item.get("id") not in recorded]
+                if missing:
+                    context_builder.append_assistant("", provider_items=missing, answer_source="retained")
         cancelled_final_text = (
             scrub_text(stream_text.final_candidate_text)
-            if stream_text.saw_final_answer_phase
+            if not native_interrupt and stream_text.saw_final_answer_phase
             and stream_text.final_candidate_text.strip()
             else ""
         )
@@ -484,6 +501,8 @@ class TurnKernel:
                 else stream_text.cancel_active_agent_message()
             )
             if interrupted_item is not None:
+                if native_interrupt:
+                    interrupted_item.data["finish_reason"] = "turn_interrupted"
                 events.append(interrupted_item)
         try:
             context_builder.reconcile_dangling_tool_calls()

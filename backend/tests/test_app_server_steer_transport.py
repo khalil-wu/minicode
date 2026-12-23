@@ -30,6 +30,8 @@ def _frames(index):
         if "response" in frame:
             frame["response"].update(id=f"resp-{index}", model="gpt-5.5")
     frames[-1]["response"]["usage"] = {"input_tokens": 15, "output_tokens": 3, "total_tokens": 18}
+    # Some gateways echo an estimate before the stream has settled.
+    frames[0]["response"]["usage"] = {"input_tokens": 70, "output_tokens": 4, "total_tokens": 74}
     return frames
 
 
@@ -176,6 +178,7 @@ async def test_http_steer_waits_for_headers_then_interrupts_body_even_after_ws_f
             warm = await _finish(rpc, receive, events, tid, turn_id)
             assert [item.get("text") for item in warm["items"]] == [None, None, "Answer 2."]
             assert len(posts) == 2 and bool(upgrades) == fallback
+            assert sum(event.get("method") == "account/rateLimits/updated" for event in events) == 1
 
 
 @pytest.mark.asyncio
@@ -207,3 +210,111 @@ async def test_retry_wait_releases_its_watchers_and_prioritizes_explicit_interru
         assert await asyncio.wait_for(waiter, 2)
     assert queue.pending_count() == 1
     assert stopped.is_set() and not queue._steer_waiters
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("closed", [False, True])
+async def test_http_steer_only_replays_completed_messages(tmp_path, monkeypatch, closed):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    cancelled = asyncio.Event()
+
+    async def respond(request, reader, writer):
+        if request.index == 1:
+            frames = _frames(1)
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
+            for frame in frames[:5 if closed else 3]:
+                writer.write(("data: " + json.dumps(frame) + "\n\n").encode())
+            await writer.drain()
+            await reader.read()
+            cancelled.set()
+        else:
+            await send_sse(writer, _frames(request.index))
+
+    async with http_endpoint(respond) as endpoint:
+        _configure(settings, workspace, endpoint, websocket=False)
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            tid, turn_id = await _start(rpc, workspace)
+            while not any(evt.get("method") == "item/agentMessage/delta" for evt in events):
+                await receive()
+            if closed:
+                while not any(evt.get("method") == "item/completed" and
+                              evt["params"]["item"]["id"] == "answer-1" for evt in events):
+                    await receive()
+            await _follow(rpc, tid, turn_id)
+            await asyncio.wait_for(cancelled.wait(), 5)
+            warm = await _finish(rpc, receive, events, tid, turn_id)
+            assert [item.get("text") for item in warm["items"]] == [None, *(["Answer 1."] if closed else []), None, "Answer 2."]
+            assert len(endpoint.requests) == 2
+            items = endpoint.requests[1].body["input"]
+            assert [item["id"] for item in items if item.get("role") == "assistant"] == (["answer-1"] if closed else [])
+            assert [event["params"]["tokenUsage"]["last"]["totalTokens"] for event in events
+                    if event.get("method") == "thread/tokenUsage/updated"] == [18]
+            assert sum(event.get("method") == "account/rateLimits/updated" for event in events) == 2
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            [cold] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
+            assert cold == warm
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", [0, 3, 5])
+async def test_explicit_interrupt_wins_over_pending_websocket_steer_after_admission(tmp_path, monkeypatch, stop):
+    from backend.conversations.repository import ConversationRepository
+
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    waiting, cancelled = asyncio.Event(), asyncio.Event()
+    requests = []
+
+    async def respond(socket):
+        async for payload in socket:
+            body = json.loads(payload)
+            if body.get("generate") is False:
+                await socket.send(json.dumps({"type": "response.completed", "response": {
+                    "id": "warmup", "status": "completed", "output": []}}))
+                continue
+            requests.append(body)
+            for frame in _frames(1)[:stop]:
+                await socket.send(json.dumps(frame))
+            waiting.set()
+            await socket.wait_closed()
+            cancelled.set()
+            return
+
+    async with serve(respond, "127.0.0.1", 0) as provider:
+        endpoint = SimpleNamespace(url=f"http://127.0.0.1:{provider.sockets[0].getsockname()[1]}")
+        _configure(settings, workspace, endpoint, websocket=True)
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            tid, turn_id = await _start(rpc, workspace)
+            await asyncio.wait_for(waiting.wait(), 8)
+            if stop:
+                while not any(evt.get("method") == "item/agentMessage/delta" for evt in events):
+                    await receive()
+            if stop == 5:
+                while not any(evt.get("method") == "item/completed" and
+                              evt["params"]["item"]["id"] == "answer-1" for evt in events):
+                    await receive()
+            await _follow(rpc, tid, turn_id)
+            assert await asyncio.wait_for(rpc("turn/interrupt", threadId=tid, turnId=turn_id), 5) == {}
+            await asyncio.wait_for(cancelled.wait(), 3)
+            assert len(requests) == 1
+            [terminal] = [e["params"]["turn"] for e in events if e.get("method") == "turn/completed"]
+            assert terminal["id"] == turn_id and terminal["status"] == "interrupted"
+            [warm] = (await rpc("thread/read", threadId=tid, includeTurns=True))["thread"]["turns"]
+            assert [item.get("text") for item in warm["items"]] == ([None, "Answer 1."] if stop == 5 else [None])
+            assert not any(e.get("method") == "thread/tokenUsage/updated" for e in events)
+            assert sum(e.get("method") == "thread/readState/changed" for e in events) == int(stop == 5)
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            [cold] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
+            assert cold == warm
+        snapshot = ConversationRepository(store).get_conversation(tid).context_snapshot
+        assert "CLIENT_PRIVATE_first" in json.dumps(snapshot["history"])
+        assert "CLIENT_PRIVATE_second" not in json.dumps(snapshot["history"])
+        assert "Second." not in json.dumps(snapshot["history"])
+        assert snapshot["history"][-1]["content_kind"] == "generic.turn_aborted"
+        assistants = [item for item in snapshot["history"] if item.get("role") == "assistant"]
+        assert len(assistants) == int(stop == 5)
+        if assistants:
+            assert assistants[0]["provider_items"][0]["id"] == "answer-1"

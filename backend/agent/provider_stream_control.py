@@ -108,7 +108,7 @@ async def apply_provider_chunk_steer(
     ):
         yield projected
 
-    partial_text = scrub_thinking_tags(stream_text.full_text).strip()
+    native = stream_state.responses_transport == "http" and stream_text.project_commentary_as_message
     process_event = stream_text.flush_pending_process_text(
         None,
         source="commentary",
@@ -118,8 +118,16 @@ async def apply_provider_chunk_steer(
         yield process_event
     completed = stream_text.cancel_active_agent_message()
     if completed is not None:
+        if native:
+            completed.data["finish_reason"] = "user_steer"
         yield completed
-    if partial_text:
+    # OutputItemDone is the history boundary for Responses. A delta may
+    # already have been rendered when polling the HTTP body was stopped.
+    if native:
+        if stream_text.closed_response_messages:
+            append_assistant_history(context_builder, "", provider_items=stream_text.closed_response_messages,
+                                     answer_source="retained")
+    elif partial_text := scrub_thinking_tags(stream_text.full_text).strip():
         append_assistant_history(
             context_builder,
             partial_text,

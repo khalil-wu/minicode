@@ -5172,7 +5172,7 @@ class OpenAIAdapter(LLMAdapter):
                         )
                         return
                 response_usage = _get_attr_or_item(event_response_obj, "usage", None)
-                if response_usage is not None:
+                if response_usage is not None and event_type in {"response.completed", "response.incomplete", "response.failed"}:
                     usage = usage_info_from_openai(response_usage)
                     raw_done["usage"] = _raw_usage_metadata(response_usage)
                     yield StreamEvent(

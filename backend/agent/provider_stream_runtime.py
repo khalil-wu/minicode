@@ -171,6 +171,16 @@ async def stream_provider_response(
                 if wait_result is None:
                     if should_retry or retry_budget_boundary is not None or state.stopped_reason: break
                     raise RuntimeError("provider wait returned without a result")
+                if first_event and wait_result.event is not None and wait_result.event.type == StreamEventType.RATE_LIMITS:
+                    # The HTTP producer is now open. A steer queued during the
+                    # handshake wins before even the first header event is
+                    # consumed (session/turn.rs:3382–3453), including WS fallback.
+                    stream_state.responses_transport = getattr(llm, "responses_stream_transport", None)
+                    if stream_state.responses_transport == "http":
+                        with steer_wait_context(turn_kernel, stream_state, pending_tool_calls,
+                                                awaiting_trailing_tool_done, first_event=False) as steer:
+                            if steer is not None and steer.is_set():
+                                wait_result = ProviderWaitResult(action="steer")
                 if wait_result.finish_reason: finish_reason = wait_result.finish_reason
                 if wait_result.response_phase: provider_response_phase = wait_result.response_phase
                 if wait_result.action == "steer":

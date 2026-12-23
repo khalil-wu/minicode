@@ -4194,6 +4194,21 @@ async def run_thread_turn(
     is_plan_collaboration_mode = False
     active_feature_flags: Any = None
 
+    def _discard_open_response_message(msg_id: str) -> None:
+        started_messages.discard(msg_id)
+        plan_parsers_by_msg_id.pop(msg_id, None)
+        meta = pending_agent_message_meta.pop(msg_id, None)
+        chunks = message_text_by_id.pop(msg_id, None)
+        if chunks and _agent_message_source(meta) in {"model_final", "reply", "partial"}:
+            if final_chunks[-len(chunks):] == chunks:
+                del final_chunks[-len(chunks):]
+
+    def _discard_interrupted_response_messages() -> None:
+        if active_turn.interrupt_requested and getattr(getattr(context_builder, "_llm", None), "responses_stream_transport", None):
+            # The interrupted consumer may close before the final SDK event.
+            for msg_id in (started_messages | plan_parsers_by_msg_id.keys()) - completed_messages:
+                _discard_open_response_message(msg_id)
+
     def _turn_feature_enabled(key: str, default: bool = False) -> bool:
         flags = active_feature_flags
         checker = getattr(flags, "enabled", None)
@@ -6248,16 +6263,12 @@ async def run_thread_turn(
 
                 if msg_id in completed_messages:
                     return
-                if raw_item.get("status") == "cancelled" and event_data.get("finish_reason") == "provider_retry":
-                    # The retry replaces this open Responses item. Neither
+                if raw_item.get("status") == "cancelled" and event_data.get("finish_reason") in {
+                    "provider_retry", "user_steer", "turn_interrupted",
+                }:
+                    # The open Responses item has no OutputItemDone. Neither
                     # the transcript nor the terminal callback should seal it.
-                    started_messages.discard(msg_id)
-                    plan_parsers_by_msg_id.pop(msg_id, None)
-                    meta = pending_agent_message_meta.pop(msg_id, None)
-                    chunks = message_text_by_id.pop(msg_id, None)
-                    if chunks and _agent_message_source(meta) in {"model_final", "reply", "partial"}:
-                        if final_chunks[-len(chunks):] == chunks:
-                            del final_chunks[-len(chunks):]
+                    _discard_open_response_message(msg_id)
                     return
                 text_val = str(raw_item.get("text") or "")
                 if is_plan_collaboration_mode and not is_async_delivery:
@@ -7623,8 +7634,17 @@ async def run_thread_turn(
                         })
                 elif etype == "done":
                     usage = data.get("usage")
-                    if isinstance(usage, dict) and not turn_step_usage_emitted:
-                        last_breakdown = _build_token_usage_breakdown(usage)
+                    last_breakdown = (
+                        _build_token_usage_breakdown(usage)
+                        if isinstance(usage, dict) and not turn_step_usage_emitted else None
+                    )
+                    # An aborted SDK run can report an empty usage summary even
+                    # when the Responses stream never sent a terminal event.
+                    if last_breakdown is not None and not (
+                        active_turn.interrupt_requested
+                        and getattr(llm_adapter, "responses_stream_transport", None)
+                        and not any(last_breakdown.values())
+                    ):
                         thread_total_usage = _accumulate_token_usage(thread_total_usage, last_breakdown)
                         model_ctx_window: int | None = None
                         live_cb_for_window = getattr(sdk_session, "context_builder", None) if sdk_session is not None else context_builder
@@ -7765,6 +7785,7 @@ async def run_thread_turn(
             current_attachments = list(next_steer.attachments)
             current_selected_skills = list(next_steer.selected_skills)
 
+        _discard_interrupted_response_messages()
         for pending_msg_id, pending_parser in list(plan_parsers_by_msg_id.items()):
             plan_parsers_by_msg_id.pop(pending_msg_id, None)
             await _emit_plan_stream_events(pending_msg_id, pending_parser.finish(), record_final=True)
@@ -7821,6 +7842,7 @@ async def run_thread_turn(
             # Cancellation owns this outcome. Earlier provider errors are
             # already notified and are not an error attached to the abort.
             error_payload = None
+            _discard_interrupted_response_messages()
 
         async def _finish_retained_query() -> None:
             nonlocal status, done_status, done_reason, error_payload
@@ -8005,6 +8027,10 @@ async def run_thread_turn(
                 status == "interrupted"
                 and active_turn.termination_reason not in {"deleted", "archived"}
                 and active_turn.drained_pending_inputs
+                # tasks/admission.rs:94-101 returns before draining when the
+                # initial input was already claimed. An explicit interrupt
+                # ends that task without delivering queued user prompts.
+                and not (active_turn.interrupt_requested and active_turn.initial_input_state.get("already_recorded"))
             ):
                 # Codex admission.rs:80-133 parity: persist recordable pending inputs
                 # drained during interruption, excluding user prompts that still require
