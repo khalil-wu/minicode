@@ -14,6 +14,11 @@ const { sourceChromeInstallScript } = require("./vscode-workbench-chrome");
 const hash = value => crypto.createHash("sha256").update(value).digest("hex").slice(0, 24);
 const abortError = () => new Error("The Code workbench owner has closed.");
 
+// URI.toString normalizes the drive letter before storing a Windows path.
+function sourceFolderPath(folder) {
+  return folder && decodeURIComponent(pathToFileURL(folder).pathname).replace(/^\/[A-Z]:/, drive => drive.toLowerCase());
+}
+
 // Runs inside the pinned workbench. getResourceForCommand needs a live URI.
 // Passing plain JSON to revealInExplorer would select the active editor instead.
 async function revealInSourceExplorer(source, base, config, relative) {
@@ -96,18 +101,20 @@ function raceOwner(promise, signal) {
 function executeOriginalContents(contents, script) {
   if (!contents || contents.isDestroyed()) return Promise.reject(abortError());
   // Electron can leave an executeJavaScript promise pending when its renderer
-  // disappears. Only that actual source's destruction ends the wait; original
-  // fulfilled values and live-source failures retain their own result.
+  // disappears or a main-frame navigation commits a replacement document.
+  // A vetoed navigation still has its original live renderer and listeners.
   return new Promise((resolve, reject) => {
     let settled = false;
     const finish = (value, error, failed = false) => {
       if (settled) return;
       settled = true;
       contents.removeListener("destroyed", destroyed);
+      contents.removeListener("did-navigate", destroyed);
       if (failed) reject(error); else resolve(value);
     };
     const destroyed = () => finish(undefined, abortError(), true);
     contents.once("destroyed", destroyed);
+    contents.once("did-navigate", destroyed);
     try { Promise.resolve(contents.executeJavaScript(script)).then(value => finish(value), error => finish(undefined, error, true)); }
     catch (error) { finish(undefined, error, true); }
   });
@@ -206,6 +213,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
   }
 
   async function installFolderNavigation(owner, record) {
+    const page = record.sourcePage;
     // WorkspaceProvider.open writes location.href for reuse. Electron's
     // will-navigate follows renderer beforeunload, which already disposes the
     // original services. Navigation API cancellation precedes that lifecycle.
@@ -216,6 +224,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       if (!window.navigation?.addEventListener) throw new Error('Navigation API unavailable');
       const config = JSON.parse(document.getElementById('vscode-workbench-web-configuration').getAttribute('data-settings'));
       const location = new URL(window.location.href);
+      const backToOwner = ${JSON.stringify(page.saved ? sourceFolderPath(record.workspaceRoot) : null)};
       let sequence = 0, pending = null, waiting = null;
       const queued = [], windows = new Map();
       const send = value => {
@@ -243,6 +252,10 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
         const folder = parameters.length === 1 && parameters[0] === 'folder';
         const empty = parameters.length === 1 && parameters[0] === 'ew' && target.searchParams.get('ew') === 'true';
         if (!folder && !empty) return;
+        // Closing a workspace opened on an empty draft cannot select a
+        // different empty draft. The same holds for its own backing folder.
+        if (backToOwner !== null && !target.username && !target.password && !target.hash
+          && (backToOwner ? folder && target.searchParams.get('folder') === backToOwner : empty)) return;
         event.preventDefault();
         if (pending !== null) return;
         pending = ++sequence;
@@ -251,6 +264,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       window[key] = bridge;
       return { origin: location.origin, pathname: location.pathname, remoteAuthority: config.remoteAuthority };
     })()`);
+    if (record.sourcePage !== page) throw abortError();
     const actual = new URL(record.contents.getURL());
     if (configuration?.origin !== actual.origin || configuration.pathname !== actual.pathname
       || configuration.remoteAuthority !== actual.host || actual.hostname !== "127.0.0.1") {
@@ -259,8 +273,9 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     record.folderNavigationConfiguration = configuration;
     const contents = record.contents;
     const read = async () => {
-      while (!owner.disposed && record.contents === contents && !contents.isDestroyed()) {
+      while (!owner.disposed && record.sourcePage === page && record.contents === contents && !contents.isDestroyed()) {
         const value = await executeOriginalContents(contents, `window[${JSON.stringify(folderNavigationKey)}].next()`);
+        if (record.sourcePage !== page) return;
         if (!value || !Number.isSafeInteger(value.sequence)) throw new Error("Invalid original Code folder navigation.");
         const newWindow = value.newWindow === true;
         let delivered = false, opened = false;
@@ -316,7 +331,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
               continue;
             }
             workspaceRoot = await fs.realpath(requested);
-            if (!(await fs.stat(workspaceRoot)).isDirectory() || !folderNavigationCurrent(owner, record, scope)) continue;
+            if (!(await fs.stat(workspaceRoot)).isDirectory() || record.sourcePage !== page || !folderNavigationCurrent(owner, record, scope)) continue;
           }
           if (newWindow) {
             opened = await scope.openWindow?.(workspaceRoot) === true;
@@ -332,14 +347,14 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
           delivered = true;
         } catch { log("Unable to admit the original Code folder navigation."); }
         finally {
-          if (!delivered && !contents.isDestroyed()) {
+          if (!delivered && record.sourcePage === page && !contents.isDestroyed()) {
             const result = newWindow ? `, ${opened}` : "";
             await executeOriginalContents(contents, `window[${JSON.stringify(folderNavigationKey)}]?.finish(${value.sequence}${result})`);
           }
         }
       }
     };
-    void read().catch(() => { if (!owner.disposed && !contents.isDestroyed()) log("The original Code folder navigation stopped."); });
+    void read().catch(() => { if (!owner.disposed && record.sourcePage === page && !contents.isDestroyed()) log("The original Code folder navigation stopped."); });
   }
 
   function setInputSurface(win, surface) {
@@ -583,17 +598,19 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     // Other platforms retain their existing window-control owner. The source
     // facade is from this exact verified artifact, not a second module graph.
     if (process.platform !== "darwin" || !record.chromeReady) return;
+    const page = record.sourcePage;
     const value = await executeOriginalContents(record.contents,
       sourceChromeInstallScript(record.facadeModule, shellPresentation(owner, record)));
+    if (record.sourcePage !== page) throw abortError();
     if (!value || !Number.isFinite(value.height) || value.height <= 0 || value.height > 100) return;
     record.chrome = value;
     const contents = record.contents, serverPid = record.child?.pid;
     // Use the same owned-source promise/event boundary as folder navigation.
     // Shell clicks must not wait for the migration/presentation health poll.
     const read = async () => {
-      while (!owner.disposed && record.contents === contents && !contents.isDestroyed()) {
+      while (!owner.disposed && record.sourcePage === page && record.contents === contents && !contents.isDestroyed()) {
         const result = await executeOriginalContents(contents, "window.__minicodeSourceChrome?.next()");
-        if (!result) return;
+        if (!result || record.sourcePage !== page) return;
         const intent = owner.intent;
         // This stream belongs to the retained source. Each result belongs to
         // one presentation, including while a renderer menu covers the view.
@@ -607,7 +624,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
         }
       }
     };
-    void read().catch(() => { if (!owner.disposed && !contents.isDestroyed()) log("The original Code shell action stream stopped."); });
+    void read().catch(() => { if (!owner.disposed && record.sourcePage === page && !contents.isDestroyed()) log("The original Code shell action stream stopped."); });
   }
 
   function shellActions(owner, record, contents, result) {
@@ -676,8 +693,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     // folder actually present in the old source's history. Its files and any
     // other recent workspaces stay with that profile.
     const authority = previous.folderNavigationConfiguration.remoteAuthority;
-    // URI.toString normalizes a Windows drive letter before storage.
-    const folderPath = decodeURIComponent(pathToFileURL(previous.workspaceRoot).pathname).replace(/^\/[A-Z]:/, drive => drive.toLowerCase());
+    const folderPath = sourceFolderPath(previous.workspaceRoot);
     const recent = await sourceCommand(owner, previous, "_workbench.getRecentlyOpened");
     if (!current() || !recent?.workspaces?.some(({ folderUri, remoteAuthority }) => remoteAuthority === authority
       && folderUri?.scheme === "vscode-remote" && folderUri.authority === authority && folderUri.path === folderPath
@@ -705,6 +721,67 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       const marks = await raceOwner(executeOriginalContents(record.contents, script), owner.controller.signal);
       if (!Array.isArray(marks)) throw new Error("The original startup result is unavailable.");
     } catch { throw new Error("Unable to await the original Code workbench startup."); }
+  }
+
+  async function installSourcePage(owner, record) {
+    const page = record.sourcePage;
+    const current = () => record.sourcePage === page && !owner.controller.signal.aborted
+      && !record.serverExited && !record.contents.isDestroyed() && owner.records.get(record.workspaceRoot) === record;
+    await waitForOriginalStartup(owner, record);
+    if (!current()) throw abortError();
+    try { await installChrome(owner, record); }
+    catch {
+      if (!current()) throw abortError();
+      record.chrome = null;
+      log("The original Code chrome is unavailable; retaining its workbench with the existing shell header.");
+    }
+    if (!current()) throw abortError();
+    await installFolderNavigation(owner, record);
+    if (!current()) throw abortError();
+    page.ready = true;
+  }
+
+  function installWindowProvider(record) {
+    if (!record.sourcePage.ready || !record.folderNavigationScope?.openWindow) return;
+    return record.sourcePage.windowProvider ??= executeOriginalContents(record.contents, `(async () => {
+      const base = document.getElementById('vscode-workbench-web-base-url').getAttribute('data-settings');
+      const source = await import(base + '/' + ${JSON.stringify(record.facadeModule)});
+      await (${installSourceWindows.toString()})(source, base, window[${JSON.stringify(folderNavigationKey)}]);
+    })()`).catch(() => log("The original Code new window provider is unavailable."));
+  }
+
+  function watchSourcePages(owner, record) {
+    const { contents, folderNavigationConfiguration: source } = record;
+    // WorkspaceProvider.open reuses this WebContents by replacing its entire
+    // document. The original provider still handles workspace files, including
+    // their format, roots and Restricted Mode. No folder admission is implied.
+    contents.on("did-navigate", (_event, href, status) => {
+      const previous = record.sourcePage;
+      const page = record.sourcePage = {};
+      record.folderNavigationPending = null;
+      record.chrome = null;
+      if (owner.disposed || record.status !== "ready" || record.serverExited || record.pendingUnload
+        || !record.child?.pid || owner.records.get(record.workspaceRoot) !== record || status !== 200) return;
+      if (!URL.canParse(href) || contents.getURL() !== href) return;
+      const url = new URL(href);
+      if (url.origin !== source.origin || url.pathname !== source.pathname || url.host !== source.remoteAuthority
+        || url.username || url.password || url.hash || url.searchParams.size !== 1) return;
+      const saved = url.searchParams.get("workspace");
+      if (saved?.startsWith("/") && !/^[/\\]{2}/.test(saved) && !/[\0-\x1f\x7f]/.test(saved)
+        && saved.toLowerCase().endsWith(".code-workspace")) page.saved = saved;
+      else if (!previous.saved || !(record.workspaceRoot
+        ? url.searchParams.get("folder") === sourceFolderPath(record.workspaceRoot)
+        : url.searchParams.get("ew") === "true")) return;
+      record.promise = installSourcePage(owner, record).then(async () => {
+        if (record.sourcePage !== page || owner.disposed) return;
+        await installWindowProvider(record);
+        if (record.sourcePage !== page || !record.chrome || !ownsChrome(owner, record, contents, owner.intent)) return;
+        await setShellState(owner.win, owner.shellState);
+        if (record.sourcePage === page && ownsChrome(owner, record, contents, owner.intent)) publishChrome(owner, record);
+      }).catch(() => {
+        if (record.sourcePage === page && !owner.disposed && !contents.isDestroyed()) log("Unable to restore the original Code workspace controls.");
+      });
+    });
   }
 
   function cancelMigration(owner, record) {
@@ -954,14 +1031,9 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       catch { throw signal.aborted ? abortError() : new Error("Unable to load the Code OSS workbench."); }
       if (signal.aborted) throw abortError();
       if (record.serverExited) throw new Error("Code OSS server exited while loading the workbench.");
-      await waitForOriginalStartup(owner, record);
-      try { await installChrome(owner, record); }
-      catch {
-        if (signal.aborted || record.serverExited || record.contents.isDestroyed()) throw abortError();
-        record.chrome = null;
-        log("The original Code chrome is unavailable; retaining its workbench with the existing shell header.");
-      }
-      await installFolderNavigation(owner, record);
+      record.sourcePage = {};
+      await installSourcePage(owner, record);
+      watchSourcePages(owner, record);
       if (signal.aborted) throw abortError();
       if (record.serverExited) throw new Error("Code OSS server exited while loading the workbench.");
       record.status = "ready";
@@ -1051,13 +1123,9 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     if (!owner.disposed && owner.intent === intent) {
       // A restored empty renderer can connect after startup. Install once
       // when an actual local owner presents this source, including on reuse.
-      if (record.folderNavigationScope?.openWindow) {
-        record.windowProvider ??= executeOriginalContents(record.contents, `(async () => {
-          const base = document.getElementById('vscode-workbench-web-base-url').getAttribute('data-settings');
-          const source = await import(base + '/' + ${JSON.stringify(record.facadeModule)});
-          await (${installSourceWindows.toString()})(source, base, window[${JSON.stringify(folderNavigationKey)}]);
-        })()`).catch(() => log("The original Code new window provider is unavailable."));
-        await record.windowProvider;
+      const provider = installWindowProvider(record);
+      if (provider) {
+        await provider;
         if (owner.disposed || owner.intent !== intent) return staleResult(record, reused);
       }
       if (record.chrome) await setShellState(win, owner.shellState ?? { chatOpen: true, labels: { mode: "Switch mode", chat: "Toggle MiniCode chat" } });
