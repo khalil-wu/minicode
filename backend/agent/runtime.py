@@ -694,6 +694,15 @@ class AgentRuntime:
                 return subagent_id
         return ""
 
+    def _publish_run(self, record: AgentRunRecord, *, allow_takeover_terminal: bool = False) -> bool:
+        """Ephemeral turns share lease and registry ownership without a durable run row."""
+        if record._ephemeral:
+            return True
+        return self._swarm_store.upsert_agent_run(
+            record.to_dict(), expected_owner_token=self._runtime_owner_token,
+            allow_takeover_terminal=allow_takeover_terminal,
+        ) is not None
+
     def start_run(
         self,
         *,
@@ -705,6 +714,7 @@ class AgentRuntime:
         budget: TokenBudget | None = None,
         run_id: str | None = None,
         mailbox_epoch: int = 0,
+        ephemeral: bool = False,
     ) -> AgentRunRecord:
         if not self._refresh_runtime_lease():
             raise RuntimeError("Agent runtime lease was lost; refusing to start a new run.")
@@ -714,6 +724,8 @@ class AgentRuntime:
             persisted_existing = self._swarm_store.get_agent_run(resolved_run_id)
             if persisted_existing is not None:
                 existing = _agent_run_from_dict(persisted_existing)
+        if existing is not None and existing._ephemeral != ephemeral:
+            raise RuntimeError(f"Cannot change storage for existing agent run {resolved_run_id}.")
         if existing is not None and existing.status == "running":
             if (
                 existing.runtime_owner_token == self._runtime_owner_token
@@ -757,14 +769,10 @@ class AgentRuntime:
             agent_path=agent_path,
             mailbox_epoch=max(0, int(mailbox_epoch or 0)),
             _started_monotonic=monotonic(),
+            _ephemeral=ephemeral,
         )
         registration = self._registry.prepare_registration(record, kind="run")
-        persisted = self._swarm_store.upsert_agent_run(
-            record.to_dict(),
-            expected_owner_token=self._runtime_owner_token,
-            allow_takeover_terminal=True,
-        )
-        if persisted is None:
+        if not self._publish_run(record, allow_takeover_terminal=True):
             raise RuntimeError(f"Agent run {record.run_id} is owned by another runtime.")
         self._runs[record.run_id] = record
         self._registry.publish_registration(registration)
@@ -784,10 +792,7 @@ class AgentRuntime:
         if not self._owns_record(record) or not self._refresh_runtime_lease():
             return None
         candidate = replace(record).with_phase(phase, summary=summary)
-        if self._swarm_store.upsert_agent_run(
-            candidate.to_dict(),
-            expected_owner_token=self._runtime_owner_token,
-        ) is None:
+        if not self._publish_run(candidate):
             self._lease_lost = True
             return None
         self._runs[run_id] = candidate
@@ -890,10 +895,7 @@ class AgentRuntime:
         )
         candidate.terminal_intent_event_id = terminal_intent_event_id
         try:
-            persisted = self._swarm_store.upsert_agent_run(
-                candidate.to_dict(),
-                expected_owner_token=self._runtime_owner_token,
-            )
+            persisted = self._publish_run(candidate)
         except Exception as exc:
             self._lease_lost = True
             raise TerminalCommitError(
@@ -901,7 +903,7 @@ class AgentRuntime:
                 "persistence_error",
                 f"Durable terminal write failed for {run_id!r}",
             ) from exc
-        if persisted is None:
+        if not persisted:
             self._lease_lost = True
             raise TerminalCommitError(
                 run_id,
@@ -958,10 +960,7 @@ class AgentRuntime:
             terminal_reason=normalized_reason,
         )
         try:
-            persisted = self._swarm_store.upsert_agent_run(
-                candidate.to_dict(),
-                expected_owner_token=self._runtime_owner_token,
-            )
+            persisted = self._publish_run(candidate)
         except Exception as exc:
             self._lease_lost = True
             raise TerminalCommitError(
@@ -969,7 +968,7 @@ class AgentRuntime:
                 "persistence_error",
                 f"Durable suspend write failed for {run_id!r}",
             ) from exc
-        if persisted is None:
+        if not persisted:
             self._lease_lost = True
             raise TerminalCommitError(
                 run_id,
@@ -2445,9 +2444,7 @@ class AgentRuntime:
         if record is None or not record.cleanup_pending:
             return record
         candidate = replace(record, cleanup_pending=False, cleanup_completed_at=epoch_ms())
-        if self._swarm_store.upsert_agent_run(
-            candidate.to_dict(), expected_owner_token=self._runtime_owner_token
-        ) is None:
+        if not self._publish_run(candidate):
             self._lease_lost = True
             return None
         self._runs[run_id] = candidate
@@ -2926,6 +2923,14 @@ class AgentRuntime:
     def get_run(self, run_id: str) -> AgentRunRecord | None:
         return self._runs.get(str(run_id or "").strip())
 
+    def release_ephemeral_runs(self, conversation_id: str) -> None:
+        """Forget finished runs when their live-only conversation closes."""
+        for run_id, run in list(self._runs.items()):
+            if (run._ephemeral and run.conversation_id == conversation_id and run.status != "running"
+                    and not run.cleanup_pending):
+                self._runs.pop(run_id, None)
+                self._registry.discard(run_id, kind="run")
+
     @property
     def state_root(self) -> Path:
         return self._runtime_state_root
@@ -3057,10 +3062,7 @@ class AgentRuntime:
         if not self._owns_record(record) or not self._refresh_runtime_lease():
             return None
         candidate = replace(record, parent_run_id=str(parent_run_id or "").strip())
-        if self._swarm_store.upsert_agent_run(
-            candidate.to_dict(),
-            expected_owner_token=self._runtime_owner_token,
-        ) is None:
+        if not self._publish_run(candidate):
             self._lease_lost = True
             return None
         self._runs[clean_id] = candidate
@@ -4371,6 +4373,9 @@ class AgentRuntime:
             )
 
     def write_metric(self, event: str, payload: dict[str, Any]) -> None:
+        run_id = payload.get("run_id")
+        if run_id and (run := self.get_run(run_id)) is not None and run._ephemeral:
+            return
         try:
             event_name = str(event or "").strip()[:128] or "runtime_metric"
             metric = {

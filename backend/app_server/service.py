@@ -5225,6 +5225,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._active_turns.clear()
         for loaded_tid in list(self._loaded_threads):
             await self._run_thread_session_end_hooks(loaded_tid, reason="shutdown")
+            if self.repository.is_live_ephemeral(loaded_tid):
+                from backend.agent.runtime import default_runtime_if_initialized
+
+                await to_thread_cancel_safe(self.repository.release_ephemeral, loaded_tid)
+                if runtime := default_runtime_if_initialized():
+                    runtime.release_ephemeral_runs(loaded_tid)
         self._loaded_threads.clear()
         self._close_shared_ws_queues()
         if self.mcp_manager is not None:
@@ -6660,6 +6666,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if owner.last_thread_settings is None:
             owner.last_thread_settings = settings
         thread["environments"] = copy.deepcopy(settings["environments"])
+        if record.ephemeral:
+            thread.update(path=None, status={"type": "idle"}, historyMode="paginated", name=None)
         response = _build_thread_lifecycle_response(thread, config=cfg, record=record, settings_snap=settings, **options)
         if notify_started:
             await self._notify_thread_started(thread, session)
@@ -6785,8 +6793,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
     ) -> tuple[Any, Any, list[str]]:
         """Load the saved session and apply accepted changes under its persistence lock."""
         record = await to_thread_cancel_safe(self.repository.get_conversation_for_resume, tid)
-        if record is None:
-            raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+        if record is None or record.ephemeral:
+            raise JsonRpcError(INVALID_REQUEST, f"no rollout found for thread id {tid}")
         # Codex 37103d7f thread_processor.rs::resume_running_thread. Only
         # an unobserved idle thread can be rebuilt with new configuration.
         rejoining = bool(self._thread_subscribers.get(tid) or self._active_turn_ids_for(tid))
@@ -7026,8 +7034,15 @@ class AppServerService(AppServerExtendedHandlersMixin):
             fork_settings_updates["approvals_reviewer"] = raw_reviewer.strip()
 
         source = await to_thread_cancel_safe(self.repository.get_conversation, tid)
-        if source is None:
-            raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+        if source is None or source.ephemeral:
+            raise JsonRpcError(INVALID_REQUEST, f"no rollout found for thread id {tid}")
+        if ephemeral and defer_goal:
+            raise JsonRpcError(INVALID_REQUEST, "`deferGoalContinuation` cannot be combined with `ephemeral`")
+        if ephemeral and not exclude_turns:
+            from .thread_items import has_paginated_history
+
+            if has_paginated_history(source, self._active_turn_ids_for(tid)):
+                raise JsonRpcError(INVALID_REQUEST, "ephemeral paginated thread/fork requires `excludeTurns: true`")
 
         fork_dynamic_tools_override: list[dict[str, Any]] | None = None
         try:
@@ -7394,7 +7409,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
         if bool(getattr(record, "ephemeral", False)):
-            raise JsonRpcError(INVALID_REQUEST, f"Cannot revert an ephemeral thread: {tid}")
+            raise JsonRpcError(INVALID_REQUEST, "ephemeral threads do not support thread/revert")
         if self._active_turn_ids_for(tid):
             raise JsonRpcError(INVALID_REQUEST, f"Cannot revert thread while a turn is active: {tid}")
 
@@ -7905,7 +7920,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
     async def _recover_thread_journal(self, tid: str) -> None:
         """Replay unprojected execution-journal facts before exposing cold thread state."""
-        if not tid or self._active_turn_ids_for(tid):
+        if not tid or self._active_turn_ids_for(tid) or self.repository.is_live_ephemeral(tid):
             return
         try:
             from backend.services.conversation_projection_service import (
@@ -7926,8 +7941,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if include_turns:
             await self._recover_thread_journal(tid)
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
-        if record is None:
-            raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+        if record is None or (record.ephemeral and tid not in self._loaded_threads):
+            raise JsonRpcError(INVALID_REQUEST, f"thread not loaded: {tid}")
+        if record.ephemeral and include_turns:
+            raise JsonRpcError(INVALID_REQUEST, "ephemeral threads do not support includeTurns")
         if include_turns:
             record = await self._reconcile_thread_command_executions(record) or record
         response: dict[str, Any] = {
@@ -7940,6 +7957,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
         owner = self._thread_runtimes.get((self._store_id(), tid))
         if owner is not None and owner.last_thread_settings is not None:
             response["thread"]["environments"] = copy.deepcopy(owner.last_thread_settings["environments"])
+        if record.ephemeral:
+            # thread_processor.rs::load_live_thread_view has no persisted
+            # preview, fork metadata or read receipt to overlay on the config.
+            response["thread"].update(preview="", forkedFromId=None, name=None, path=None, historyMode="paginated",
+                                      status=copy.deepcopy(self._thread_status_cache.get(tid, {"type": "idle"})))
+            response["readState"] = None
         snap = _thread_read_state_snapshot(record)
         if snap is not None:
             response["readState"] = snap
@@ -7997,8 +8020,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
 
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
-        if record is None:
-            raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+        if record is None or record.ephemeral:
+            raise JsonRpcError(METHOD_NOT_FOUND, "thread/searchOccurrences is not supported yet")
         turns, _ = _thread_history_page(record, active_turn_ids=self._active_turn_ids_for(tid))
 
         history = TurnHistory(record, turns, _thread_history_start(record))
@@ -9094,6 +9117,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
     async def handle_thread_unsubscribe(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         tid = str(params.get("threadId") or "").strip()
         subscribers = self._thread_subscribers.get(tid)
+        if self.repository.is_live_ephemeral(tid):
+            # Removing a listener keeps the only live owner of this context.
+            subscribed = session in (subscribers or ())
+            self._unsubscribe_thread(tid, session)
+            return {"status": "unsubscribed" if subscribed else "notSubscribed"}
         will_unload = not subscribers or subscribers == {session}
         if will_unload:
             if tid in self._loaded_threads or bool(subscribers):
@@ -9665,8 +9693,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if closing is not None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread is closing ({closing}): {tid}")
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
-        if record is None:
-            raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+        if record is None or (record.ephemeral and tid not in self._loaded_threads):
+            raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
         if getattr(record, "archived", False):
             raise JsonRpcError(INVALID_PARAMS, f"Thread is archived: {tid}")
         environments, _ = self._resolve_environment_overrides(params)

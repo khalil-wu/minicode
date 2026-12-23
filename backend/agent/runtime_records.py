@@ -98,10 +98,12 @@ class AgentRunRecord:
     cleanup_reason: str = ""
     cleanup_requested_at: int | None = None
     cleanup_completed_at: int | None = None
+    _ephemeral: bool = field(default=False, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         result = asdict(self)
         result.pop("_started_monotonic")
+        result.pop("_ephemeral")
         if self.duration_ms is None:
             result.pop("duration_ms")
         return result

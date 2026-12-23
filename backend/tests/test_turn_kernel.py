@@ -556,7 +556,9 @@ def test_turn_kernel_finalizes_checkpoint_by_terminal_reason(
     state.conversation_id = "conv"
     state.stopped_reason = "timeout"
     context = SimpleNamespace(
-        export_snapshot=lambda **_kwargs: {"history": [{"role": "user"}]}
+        _history=[{"role": "user"}],
+        _sampled_through_timestamp_ms=0,
+        export_snapshot=lambda **_kwargs: {"history": [{"role": "user"}]},
     )
 
     assert kernel.finalize_checkpoint(

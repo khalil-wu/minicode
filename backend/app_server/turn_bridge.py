@@ -4647,11 +4647,12 @@ async def run_thread_turn(
                 recover_persisted_conversation_projections,
             )
 
-            await recover_persisted_conversation_projections(
-                repo,
-                conversation_id=thread_id,
-                runtime=getattr(service, "runtime", None),
-            )
+            if not repo.is_live_ephemeral(thread_id):
+                await recover_persisted_conversation_projections(
+                    repo,
+                    conversation_id=thread_id,
+                    runtime=getattr(service, "runtime", None),
+                )
         except Exception:
             logger.debug("Pre-turn journal recovery skipped for thread %s", thread_id, exc_info=True)
         record = await to_thread_cancel_safe(repo.get_conversation, thread_id)
@@ -5139,7 +5140,7 @@ async def run_thread_turn(
         runtime = default_runtime()
         store_id = await to_thread_cancel_safe(repo.store_instance_id)
         thread_runtime = service.thread_runtime(store_id, thread_id)
-        journal = runtime.execution_journal(
+        journal = None if record.ephemeral else runtime.execution_journal(
             execution_journal_owner("review", store_id, thread_id, turn_id)
             if is_review_task else execution_journal_owner("conversation", store_id, thread_id)
         )
@@ -6741,6 +6742,10 @@ async def run_thread_turn(
                 active_turn.initial_input_state["already_recorded"] = True
 
         turn_base_metadata: dict[str, Any] = {"report_turn_admission": _report_initial_admission}
+        if record.ephemeral and record.branch_kind == "fork" and record.parent_conversation_id and not is_review_task:
+            # session/session.rs:1055–1070,1953. The request reuses its
+            # source's cache route, while all thread and run IDs stay local.
+            turn_base_metadata["llm_request_metadata"] = {"session_id": record.parent_conversation_id}
         if is_goal_continuation:
             turn_base_metadata["_goal_continuation"] = goal_continuation_id
         if raw_client_msg_id:

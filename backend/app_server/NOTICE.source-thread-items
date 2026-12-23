@@ -25,3 +25,11 @@ Positions count the visible items expanded from the stored transcript,
 offset by its inherited boundary. Turn cursors also count turn starts and
 reserve a position for each segment's metadata. Compact storage omits
 internal rollout events, so numeric ordinals are local to each store.
+
+Ephemeral thread lifetime follows core/src/session/session.rs (1055–1070,
+1191–1195, 1310–1319, 1646–1652, 1953) and thread_processor.rs (1152–1181,
+1596–1609, 3181–3228, 3303–3333, 3905–3918, 5480–5489, 7035–7047).
+MiniCode retains the live conversation in its repository and applies its
+normal projection and revision checks without persisting the thread,
+execution log, run checkpoint, metrics or main run. An ephemeral fork
+inherits the source's provider session route and owns a new thread ID.
