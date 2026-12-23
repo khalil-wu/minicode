@@ -65,7 +65,14 @@ Primary sidebar rows, same 26.1218.42203 build
   The same row geometry is used for MiniCode's catalog. The installed
   application has separate route and feature gates for customization.
   The local reference exercises isolated original components with explicit
-  active states. Full catalog routing and animated icon playback remain open.
+  active states. Full catalog routing remains open.
+
+132535.69e8a9865e.js, xDDm, and 740350.314a92abc1.js, s43z and OkLC
+  The New chat icon plays once on focus-visible. Blur and completion
+  restore the static art. Reduced motion bypasses playback. The 40 frames
+  at 60 fps, two outlines, parent offset, pencil origin and eased rotations
+  come from the source animation data. MiniCode uses native SVG transforms
+  and the source player's 1px canvas conversion for the displayed ink.
 
 Compact catalog icons, same 26.1218.42203 build
 
