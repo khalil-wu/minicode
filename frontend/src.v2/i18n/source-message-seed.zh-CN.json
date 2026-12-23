@@ -1158,6 +1158,8 @@
   "skills.card.copiedSkillMarkdown": "已复制 SKILL.md",
   "skills.card.emptyContents": "暂无说明",
   "skills.card.revealInFileExplorer": "在文件资源管理器中显示",
+  "skills.card.revealInFileManager": "在文件管理器中显示",
+  "skills.card.revealInFinder": "在 Finder 中显示",
   "skills.scope.user": "用户",
   "space.teamHome.rename": "重命名 {name}",
   "space.welcome.demo.volume": "音量",

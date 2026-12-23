@@ -1158,6 +1158,8 @@
   "skills.card.copiedSkillMarkdown": "Copied SKILL.md",
   "skills.card.emptyContents": "No instructions available yet",
   "skills.card.revealInFileExplorer": "Reveal in File Explorer",
+  "skills.card.revealInFileManager": "Reveal in File Manager",
+  "skills.card.revealInFinder": "Reveal in Finder",
   "skills.scope.user": "User",
   "space.teamHome.rename": "Rename {name}",
   "space.welcome.demo.volume": "Volume",
