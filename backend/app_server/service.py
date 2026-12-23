@@ -88,6 +88,7 @@ from .fs_watch import FsWatchManager
 from .outgoing import OutgoingMessageQueue
 from .request_serialization import RequestSerializationQueues
 from .thread_turns import TurnHistory, record_turn_cut, validate_resume_page, validate_turn_list
+from .token_usage_replay import restored_token_usage, retain_token_counts
 from .remote_control import normalize_params as normalize_remote_control_params
 from .extended_handlers import AppServerExtendedHandlersMixin
 from .protocol import (
@@ -2360,18 +2361,20 @@ def _truncate_context_snapshot_for_fork(
     )
 
     raw_snapshot = getattr(source_record, "context_snapshot", None)
+
+    def finish(target: dict[str, Any]) -> dict[str, Any]:
+        carried = _carry_app_server_snapshot_keys(raw_snapshot, target)
+        if dropped_transcript or not kept_transcript:
+            retain_token_counts(carried, kept_turns)
+        return _prune_compaction_checkpoints(carried, kept_transcript)
+
     if not kept_transcript:
-        carried = _carry_app_server_snapshot_keys(raw_snapshot, {})
-        return _prune_compaction_checkpoints(carried, kept_transcript), True
+        return finish({}), True
 
     snapshot = copy.deepcopy(dict(raw_snapshot)) if isinstance(raw_snapshot, dict) else {}
     existing_history = snapshot.get("history")
     if not isinstance(existing_history, list) or not existing_history:
-        carried = _carry_app_server_snapshot_keys(
-            raw_snapshot,
-            _synthesize_clean_snapshot_from_transcript(kept_transcript, cwd=cwd),
-        )
-        return _prune_compaction_checkpoints(carried, kept_transcript), False
+        return finish(_synthesize_clean_snapshot_from_transcript(kept_transcript, cwd=cwd)), False
 
     dropped_has_compaction = any(_is_compaction_transcript_message(msg) for msg in dropped_transcript)
     last_kept_compact_idx = -1
@@ -2411,13 +2414,8 @@ def _truncate_context_snapshot_for_fork(
                 cwd=cwd,
             )
             if sliced_checkpoint is not None:
-                carried = _carry_app_server_snapshot_keys(raw_snapshot, sliced_checkpoint)
-                return _prune_compaction_checkpoints(carried, kept_transcript), clear_compaction
-        carried = _carry_app_server_snapshot_keys(
-            raw_snapshot,
-            _synthesize_clean_snapshot_from_transcript(kept_transcript, cwd=cwd),
-        )
-        return _prune_compaction_checkpoints(carried, kept_transcript), clear_compaction
+                return finish(sliced_checkpoint), clear_compaction
+        return finish(_synthesize_clean_snapshot_from_transcript(kept_transcript, cwd=cwd)), clear_compaction
 
     sliced = _slice_snapshot_to_boundary(
         snapshot,
@@ -2428,14 +2426,9 @@ def _truncate_context_snapshot_for_fork(
         cwd=cwd,
     )
     if sliced is None:
-        carried = _carry_app_server_snapshot_keys(
-            raw_snapshot,
-            _synthesize_clean_snapshot_from_transcript(kept_transcript, cwd=cwd),
-        )
-        return _prune_compaction_checkpoints(carried, kept_transcript), True
+        return finish(_synthesize_clean_snapshot_from_transcript(kept_transcript, cwd=cwd)), True
 
-    carried = _carry_app_server_snapshot_keys(raw_snapshot, sliced)
-    return _prune_compaction_checkpoints(carried, kept_transcript), False
+    return finish(sliced), False
 
 
 def _resolve_fs_path(raw: Any, default_root: Path) -> Path:
@@ -6721,7 +6714,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
     async def _thread_lifecycle_response(
         self, thread: dict[str, Any], record: Any, cfg: Any, session: JsonRpcSession, *,
-        notify_started: bool = False, **options: Any,
+        notify_started: bool = False, replay_usage: dict[str, Any] | None = None, **options: Any,
     ) -> dict[str, Any]:
         """session.rs::effective_thread_config_snapshot and thread_state.rs:183,267."""
         from backend.llm.model_request_policy import enabled_service_tier, resolve_model_request_policy
@@ -6754,6 +6747,16 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if record.ephemeral:
             thread.update(path=None, historyMode="paginated", name=None)
         response = _build_thread_lifecycle_response(thread, config=cfg, record=record, settings_snap=settings, **options)
+        if replay_usage is not None:
+            # Only the requesting window receives restored usage, immediately
+            # after its reply and before thread/started or the goal snapshot.
+            async def replay() -> None:
+                await session.notify("thread/tokenUsage/updated", replay_usage)
+
+            if hasattr(session, "after_response"):
+                session.after_response(replay)
+            else:
+                await replay()
         if notify_started:
             await self._notify_thread_started(thread, session)
         if warning is not None:
@@ -7042,6 +7045,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         async with self._thread_persistence_lock(tid):
             await self._recover_thread_journal(tid)
             record, cfg, instruction_sources = await self._load_thread_for_resume(tid, params, history_override)
+            cold = record.id not in self._loaded_threads
             self._loaded_threads.setdefault(record.id, cfg.thread_unload_delay_secs)
             self._session_end_fired.discard(record.id)
             self._subscribe_thread(record.id, session)
@@ -7060,8 +7064,15 @@ class AppServerService(AppServerExtendedHandlersMixin):
         thread = self._serialize_thread_for_service(record)
         if not exclude_turns:
             thread["turns"] = turns
+        replay_usage = None
+        if cold and not thread["forkedFromId"]:
+            visible = thread["turns"] or (initial_turns_page or {}).get("data", [])
+            replay_usage = restored_token_usage(record, visible, history=turns)
+        elif not cold and not exclude_turns:
+            replay_usage = restored_token_usage(record, thread["turns"])
         response = await self._thread_lifecycle_response(
             thread, record, cfg, session,
+            replay_usage=replay_usage,
             instruction_sources=instruction_sources,
             turns_backwards_cursor=turns_cursor,
             items_backwards_cursor=items_cursor,
@@ -7291,7 +7302,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 ),
                 **({"hidesParent": True} if hb.get("hides_parent") else {}),
             }
-        return await self._thread_lifecycle_response(thread, cloned, cfg, session,
+        replay_usage = restored_token_usage(cloned, thread["turns"], history=thread["turns"]) if thread["turns"] else None
+        return await self._thread_lifecycle_response(thread, cloned, cfg, session, replay_usage=replay_usage,
             notify_started=not attach_to_source, instruction_sources=instruction_sources)
 
     async def _close_and_drop_thread_runtime(self, tid: str) -> None:
