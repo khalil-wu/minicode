@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { BellBadge } from "../lib/codex-source-icons";
 import { Bell, CalendarCheck, Check, ChevronDown, Code2, Plugin, Search, Sparkles, X } from "../lib/icons";
-import { CustomizeSkillsIcon } from "../lib/customize-source-icons";
+import { CustomizePluginsIcon, CustomizeSkillsIcon } from "../lib/customize-source-icons";
 import { useAppStore } from "../stores";
 import { LEFT_SIDEBAR_DEFAULT_WIDTH, readLS, writeLS } from "../stores/shared-helpers";
 import { setCodeMainChatVisible } from "./code-main-chat";
@@ -304,7 +304,7 @@ function CatalogSidebar({ workspaceRoot, searchQuery, onNavigate }: { workspaceR
   }, [plugins, query, locale]);
   return <div className="mc-sidebar-catalog">
     <nav aria-label={tr("自定义导航")}>
-      <SidebarAction icon={<Plugin />} label={tr("插件")} active={tab === "plugins" && selectedPluginId === null} onClick={() => { useAppStore.setState({ skillsMarketplaceTab: "plugins", skillsMarketplaceSelectedPluginId: null, skillsMarketplaceSelectedCategoryId: null }); onNavigate?.(); }} />
+      <SidebarAction icon={<CustomizePluginsIcon />} label={tr("插件")} active={tab === "plugins" && selectedPluginId === null} onClick={() => { useAppStore.setState({ skillsMarketplaceTab: "plugins", skillsMarketplaceSelectedPluginId: null, skillsMarketplaceSelectedCategoryId: null }); onNavigate?.(); }} />
       <SidebarAction icon={<CustomizeSkillsIcon />} label={tr("技能")} active={tab === "skills"} onClick={() => { useAppStore.setState({ skillsMarketplaceTab: "skills", skillsMarketplaceSelectedPluginId: null, skillsMarketplaceSelectedCategoryId: null }); onNavigate?.(); }} />
     </nav>
     <section className="mc-sidebar-catalog-installed" aria-label={tr("已安装")}>
