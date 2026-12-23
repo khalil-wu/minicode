@@ -405,3 +405,24 @@ it("FE-CODE-SETTINGS-BACK-EXITS-WORKSPACE: keeps Code mode, collapsed left sideb
   expect(useAppStore.getState().appMode).toBe("cowork");
   expect(sendClientCommand).toHaveBeenCalledWith(expect.objectContaining({ type: "conversation.switch", conversation_id: "B" }));
 });
+
+it("uses the temporary indicator in native and document titles through pending switches and adoption", () => {
+  const { container } = render(<HeaderBar nativeTitlebar showConversationTitle leftPanelAvailable leftPanelOpen
+    rightPanelAvailable rightPanelOpen onToggleLeftPanel={() => {}} onToggleRightPanel={() => {}} />);
+  act(() => useAppStore.setState(state => ({ pendingConversationSwitchId: "temp", conversations: [
+    ...state.conversations, { id: "temp", title: "Private prompt", workspaceRoot: "C:/project", ephemeral: true },
+  ] })));
+  const indicator = () => container.querySelector(".mc-header-thread-title .mc-temporary-chat-indicator");
+  expect(indicator()?.textContent).toBe("临时聊天");
+  expect(indicator()?.querySelector("svg")?.getAttribute("viewBox")).toBe("0 0 20 20");
+  expect(container.querySelector(".mc-header-thread-project")).toBeNull();
+  expect(container.innerHTML).not.toContain("Private prompt");
+  expect(document.title).toBe("临时聊天 — MiniCode");
+  act(() => useAppStore.setState({ conversationId: "temp", pendingConversationSwitchId: null }));
+  expect(indicator()?.textContent).toBe("临时聊天");
+  expect(document.title).not.toContain("Private prompt");
+  act(() => useAppStore.setState({ pendingConversationSwitchId: "B" }));
+  expect(indicator()).toBeNull();
+  expect(container.querySelector(".mc-header-thread-title-text")?.textContent).toBe("B");
+  expect(document.title).toBe("B — project — MiniCode");
+});

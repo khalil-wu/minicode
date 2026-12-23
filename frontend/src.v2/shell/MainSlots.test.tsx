@@ -145,6 +145,17 @@ describe("MainSlots", () => {
     expect(screen.queryByRole("button", { name: /side panel/i })).toBeNull();
   });
 
+  it("omits the temporary prompt from both the workbench and Code tab titles", () => {
+    useAppStore.setState({ appMode: "cowork", conversationId: "private", conversations: [
+      { id: "private", title: "Private prompt", ephemeral: true },
+    ] });
+    const { container } = render(<MainSlots />);
+    expect(container.querySelector(".mc-workbench-toolbar .mc-temporary-chat-indicator")?.textContent).toBe("临时聊天");
+    expect(container.innerHTML).not.toContain("Private prompt");
+    act(() => useAppStore.setState({ appMode: "code", rightPanelOpen: true }));
+    expect(container.innerHTML).not.toContain("Private prompt");
+  });
+
   it("keeps the empty home canvas free of conversation-only controls", () => {
     useAppStore.setState({ conversationId: null, pendingConversationSwitchId: null });
     const { container } = render(<MainSlots />);

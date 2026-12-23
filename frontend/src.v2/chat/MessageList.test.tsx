@@ -2224,6 +2224,19 @@ describe("MessageList cell UI", () => {
     }
   });
 
+  it.each([
+    ["zh-CN", "临时聊天", "此聊天不会显示在你的对话历史记录中"],
+    ["en-US", "Temporary chat", "This chat won't appear in your conversation history"],
+  ] as const)("uses the temporary home message without the project heading in %s", async (locale, title, description) => {
+    const { LanguageProvider } = await import("../i18n");
+    useAppStore.setState({ conversations: [{ id: "conv-message-list-test", title: "Secret", ephemeral: true }],
+      messages: [], workingDirectory: "/work/MiniCode" });
+    const { container } = render(<LanguageProvider locale={locale}><MessageList /></LanguageProvider>);
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(title);
+    expect(screen.getByText(description).tagName).toBe("P");
+    expect(container.querySelector(".workbench-empty-mark, .workbench-empty-project")).toBeNull();
+  });
+
   it("AUDIT261204-W8VIS-04: renders symmetric zh-CN and tight en-US hero heading spacing without punctuation gap", async () => {
     const { LanguageProvider } = await import("../i18n");
     const { readFileSync } = await import("node:fs");
