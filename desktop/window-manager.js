@@ -298,6 +298,14 @@ function persistOneWindowState(win) {
   const record = getWindowRecord(win);
 
   try {
+    // A resize or cancelled close can precede the new session's admission.
+    // Keep an existing matching restore target on disk until that decision.
+    let codeWorkspace = record.codeWorkspace;
+    const pending = record.initialSavedWorkspace;
+    if (!codeWorkspace && pending?.root) {
+      const prior = readWindowState(record.windowOwnerId, true).codeWorkspace;
+      if (prior?.root === pending.root && prior.file === pending.file) codeWorkspace = prior;
+    }
     const isFullScreen = typeof win.isFullScreen === "function" ? win.isFullScreen() : false;
     const bounds = (win.isMaximized() || isFullScreen)
       ? win.getNormalBounds()
@@ -310,7 +318,7 @@ function persistOneWindowState(win) {
       height: bounds.height,
       isMaximized: win.isMaximized(),
       isFullScreen,
-      ...(record.codeWorkspace ? { codeWorkspace: record.codeWorkspace } : {}),
+      ...(codeWorkspace ? { codeWorkspace } : {}),
     };
     const statePath = getWindowStateFilePath(record.windowOwnerId);
     atomicWriteTextSync(statePath, JSON.stringify(payload, null, 2));
@@ -461,8 +469,25 @@ function revealMainWindow(win) {
   return true;
 }
 
-function nextWindowOwnerId() {
+function nextWindowOwnerId(codeRoot, workspaceFile) {
   const owners = new Set(Array.from(mainWindows.values(), (record) => record.windowOwnerId));
+  if (!workspaceFile && !owners.has("primary")) return "primary";
+
+  // WindowsStateHandler matches a saved workspace by identity. Our local
+  // workbench's authority and browser storage also depend on its window
+  // owner. Keep that owner available for the same descriptor on reopen.
+  // Only select a free slot here. Admission and the new session stay separate.
+  let entries = [];
+  try { entries = fs.readdirSync(path.dirname(getWindowStateFilePath()), { withFileTypes: true }); }
+  catch { /* A new profile may have no saved window states yet. */ }
+  for (const entry of entries) {
+    const owner = entry.isFile() && /^window-state-(secondary-[1-9]\d*)\.json$/.exec(entry.name)?.[1];
+    if (!owner || owners.has(owner)) continue;
+    const saved = readWindowState(owner, true).codeWorkspace;
+    if (!saved?.root) continue;
+    if (workspaceFile && saved.root === codeRoot && saved.file === workspaceFile) return owner;
+    owners.add(owner);
+  }
   if (!owners.has("primary")) return "primary";
   let slot = 1;
   while (owners.has(`secondary-${slot}`)) slot += 1;
@@ -474,7 +499,9 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
   initialWorkspaceRoot = "", initialSettingsTarget, initialCodeWorkspace, initialCodeWorkspaceFile, initialCodeOpener, deferShow = false, startupBackend = null } = {}) {
   const { app } = require("electron");
   const target = getFrontendTarget();
-  const windowOwnerId = requestedOwnerId ?? nextWindowOwnerId();
+  const reopenFile = !remoteHostId && !popout && !detached && !initialSettingsTarget && !restoreLastConversation && !conversationId
+    && initialCodeOpener?.file === initialCodeWorkspaceFile ? initialCodeWorkspaceFile : undefined;
+  const windowOwnerId = requestedOwnerId ?? nextWindowOwnerId(initialCodeWorkspace, reopenFile);
   const windowInstanceId = crypto.randomUUID();
   const windowBindingToken = crypto.randomBytes(32).toString("hex");
   const savedWindowState = readWindowState(windowOwnerId, restoreLastConversation && !remoteHostId && !popout && !detached

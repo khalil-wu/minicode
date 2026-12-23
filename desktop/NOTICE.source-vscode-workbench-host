@@ -417,6 +417,18 @@ The existing native menu owner reports temporary chats using the composer
 draft and conversation metadata. Only known ordinary owners may write or
 inherit the target. Temporary draft adoption remains in memory.
 
+For explicit reopen in a new local window, WindowsStateHandler matches
+saved workspaces by ID. The browser workbench derives this ID from the
+configuration URI, including its server authority, in src/vs/platform/
+workspaces/common/workspaceIdentifier.ts. BrowserWorkingCopyBackupService
+in src/vs/workbench/services/workingCopy/browser/workingCopyBackupService.ts
+uses this ID for the backup directory. MiniCode's window-manager.js keeps
+the free secondary owner for that admitted root and descriptor so the
+original server port and browser partition remain available. A new window
+uses a fresh instance and draft. It still requires workspace.set admission
+and file validation. A resize during admission preserves the existing
+matching target on disk. Active owners remain exclusive.
+
 An ordinary empty composer draft may also open a saved workspace through
 the original WorkspaceProvider. Restore the matching draft in its own
 empty profile first, without admitting any folder. Confirm its last target
