@@ -213,6 +213,7 @@ describe("Plugins and skills workspace", () => {
     await waitFor(() => expect(fetch).toHaveBeenCalledWith("http://test.local/api/skills/actual-directory", expect.objectContaining({ method: "DELETE" })));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.queryByRole("button", { name: "查看技能详情 docs" })).toBeNull();
+    expect(pushToast).toHaveBeenCalledWith("文档处理 技能已卸载", "success");
     expect(useAppStore.getState().marketplaceSkills[0].installed).toBe(false);
     expect(useAppStore.getState().availableSkills.map(skill => skill.name)).toEqual(["internal"]);
     expect(useAppStore.getState().draft).toBe("Keep draft");
@@ -471,12 +472,33 @@ describe("Plugins and skills workspace", () => {
     expect((within(detail).getByRole("button", { name: "立即试用" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(within(detail).getByRole("switch", { name: "启用 文档处理" }));
     await waitFor(() => expect((within(detail).getByRole("button", { name: "立即试用" }) as HTMLButtonElement).disabled).toBe(false));
+    expect(pushToast).toHaveBeenCalledWith("文档处理 技能已启用", "success");
     fireEvent.click(within(detail).getByRole("button", { name: "立即试用" }));
     expect(useAppStore.getState().selectedSkills).toMatchObject([{ name: "docs", path: docs.path }]);
     expect(useAppStore.getState().draft).toBe("Use the document workflow");
     expect(useAppStore.getState().conversationWorkbenchStates["catalog-owner"].draft).toBe("Keep draft");
     expect(vi.mocked(sendClientCommand).mock.calls.some(([command]) => command.type === "user_message")).toBe(false);
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each([true, false])("reports a disabled Skill only after verifying the refreshed inventory (applied=%s)", async applied => {
+    const originalFetch = fetch;
+    let finish!: () => void;
+    let committed = false;
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (new URL(String(input)).pathname !== "/api/skills/settings") return originalFetch(input, init);
+      if (init?.method === "PUT") { committed = true; return Promise.resolve(json({})); }
+      if (!committed) return originalFetch(input, init);
+      return new Promise<Response>(resolve => { finish = () => { docsEnabled = !applied; resolve(json(settingsPayload())); }; });
+    }));
+    render(<SkillsMarketplace />);
+    fireEvent.click((await screen.findAllByRole("switch", { name: "停用 文档处理" }))[0]);
+    await waitFor(() => expect(finish).toBeDefined());
+    expect(pushToast).not.toHaveBeenCalled();
+    await act(async () => finish());
+    if (applied) expect(pushToast).toHaveBeenCalledWith("文档处理 技能已禁用", "success");
+    else expect(pushToast).toHaveBeenCalledWith("技能设置已保存，但当前配置尚未生效。", "warning");
+    expect(pushToast).toHaveBeenCalledTimes(1);
   });
 
   it.each(["install", "import"] as const)("rebuilds both current consumers after a pending global %s and holds the button through its real read", async kind => {
