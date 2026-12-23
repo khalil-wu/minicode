@@ -18,6 +18,7 @@ import { publishReviewDeepLink, requestPullRequestSelection, toggleChangesPanel,
 import { parsePullRequestUrl } from "../lib/code-review-navigation";
 import { buildPullRequestIdentityKey, fetchWorkspacePullRequestDetail } from "../protocol/workspace-prs";
 import type { DiffReviewFile, GitDiffSource } from "../stores/types";
+import { isEphemeralConversation } from "../stores/composer-drafts";
 import { consumeDictationProviderSettings } from "../lib/dictation-preferences";
 import { pushToast } from "../overlays/ToastContainer";
 import { routeQueuedMessageHistory } from "../composer/queued-message-undo";
@@ -409,6 +410,10 @@ export const useDesktopEvents = () => {
       if (!desktopRuntime) return;
       const state = useAppStore.getState();
       const workspaceVisible = !isTopLevelModalOpen(state);
+      // A conversation id can arrive before its metadata. Only a known
+      // ordinary owner can opt into desktop workspace restoration.
+      const ephemeral = isEphemeralConversation(state);
+      const knownOwner = ephemeral || state.conversations.some(item => item.id === state.conversationId);
       const menuState = {
         terminalEnabled: workspaceVisible && state.isConnected && Boolean(state.conversationId) && !state.pendingConversationSwitchId,
         bottomPanelToggleEnabled: workspaceVisible && showBottomPanelEnabled && state.showBottomPanel,
@@ -424,6 +429,7 @@ export const useDesktopEvents = () => {
         shortcutRecording: recordingShortcut(),
         workspaceRoot: state.workingDirectory,
         activeConversationId: state.conversationId || null,
+        ...(knownOwner ? { activeConversationEphemeral: ephemeral } : {}),
         activeConversationDraftId: state.composerDraftsReady && state.isConnected && !state.conversationId ? state.activeConversationDraftId : null,
         sessionId: workspaceSessionId() || null,
       };
@@ -441,6 +447,7 @@ export const useDesktopEvents = () => {
       if (state.appMode !== previous.appMode || state.isConnected !== previous.isConnected
         || state.conversationId !== previous.conversationId || state.pendingConversationSwitchId !== previous.pendingConversationSwitchId
         || state.activeConversationDraftId !== previous.activeConversationDraftId || state.composerDraftsReady !== previous.composerDraftsReady
+        || state.conversations !== previous.conversations || state.conversationDrafts !== previous.conversationDrafts
         || state.workingDirectory !== previous.workingDirectory
         || state.settingsOpen !== previous.settingsOpen || state.modelsOpen !== previous.modelsOpen || state.skillsMarketplaceOpen !== previous.skillsMarketplaceOpen
         || state.projectsOpen !== previous.projectsOpen || state.commandPaletteOpen !== previous.commandPaletteOpen
