@@ -145,12 +145,14 @@ test("the installed original-navigation gate distinguishes ew from saved workspa
   // same-window navigation and a stale acknowledgement of that navigation.
   const first = bridge.openWindow(origin.origin + "/?ew=true");
   const second = bridge.openWindow(origin.origin + "/?folder=/workspace");
+  const focus = bridge.openWindow(origin.origin + "/?workspace=/saved.code-workspace", true);
   assert.equal(navigate("?ew=true"), 1);
-  const [one, two, reuse] = await Promise.all([bridge.next(), bridge.next(), bridge.next()]);
+  const [one, two, existing, reuse] = await Promise.all([bridge.next(), bridge.next(), bridge.next(), bridge.next()]);
   assert.equal(one.newWindow, true); assert.equal(two.newWindow, true); assert.equal(reuse.newWindow, undefined);
+  assert.equal(existing.focusOnly, true);
   bridge.finish(reuse.sequence); bridge.finish(folder.sequence);
-  bridge.finish(two.sequence, false); bridge.finish(one.sequence, true);
-  assert.deepEqual(await Promise.all([first, second]), [true, false]);
+  bridge.finish(two.sequence, false); bridge.finish(existing.sequence, true); bridge.finish(one.sequence, true);
+  assert.deepEqual(await Promise.all([first, second, focus]), [true, false, true]);
 });
 
 function commitOriginalPage(view, query) {
@@ -475,6 +477,68 @@ test("an already open local workspace descriptor is focused only when its origin
   commitOriginalPage(editor, "?workspace=/different.code-workspace"); await new Promise(setImmediate);
   await picker.navigate({ workspace }, { newWindow: true });
   assert.equal(focused, 1); assert.deepEqual(opened, [[f.workspaceA, saved]]);
+});
+
+test("Open Recent consults the native workspace owner before reusing the source document", async t => {
+  const f = await setup(t, { folderNavigationNext: nextRestoredNavigation });
+  const file = path.join(f.workspaceA, "saved + 雪 %23.code-workspace");
+  await fs.writeFile(file, '{"folders":[]}');
+  let focused = 0, replaced = 0, ordinary = true;
+  const scope = { ownerId: "stable-window", requestOwner: { session_id: "one", conversation_id: "first" },
+    isCurrent: () => true, isOrdinary: () => ordinary };
+  await f.show(f.workspaceA, { folderNavigation: { ...scope, initialWorkspaceFile: file, focusWindow: () => { focused++; return true; } } });
+  const win = f.newOwner();
+  await f.host.show(win, { workspaceRoot: f.workspaceA, bounds, windowKey: "second", folderNavigation: {
+    ...scope, ownerId: "second", requestOwner: { session_id: "two", conversation_id: "second" },
+    openWindow: () => assert.fail("a reuse request must not create a window"),
+  } });
+  const picker = f.views[1], host = new URL(picker.url).host;
+  const ws = { workspaceUri: { path: recentFolderPath(file), scheme: "vscode-remote", authority: host } };
+  const options = { reuse: true };
+  const provider = { open: async () => { replaced++; return true; }, createTargetUrl: entry => {
+    const url = new URL(picker.url); url.search = new URLSearchParams({ workspace: entry.workspaceUri.path }); return url.href;
+  } };
+  const queries = new Map();
+  const layout = { environmentService: { remoteAuthority: host, options: { workspaceProvider: provider } } };
+  const source = { IWorkbenchLayoutService: {}, CommandsRegistry: { registerCommand(id, handler) {
+    queries.set(id, handler); return { dispose: () => queries.delete(id) };
+  } }, commands: { executeCommand(id) { return queries.get(id)({ get: () => layout }); } } };
+  const bridge = { async openWindow(url, focusOnly) {
+    assert.equal(focusOnly, true);
+    await picker.navigate(Object.fromEntries(new URL(url).searchParams), { focusOnly });
+    const reply = picker.scripts.findLast(s => s.includes("?.finish("));
+    assert.ok(reply.includes("finish(" + picker.sequence + ", "));
+    return reply.endsWith(", true)");
+  } };
+  const install = picker.scripts.find(s => s.includes("async function installSourceWindows"));
+  await runInNewContext(install.replace(/const source = await import[^;]+;/, ""), {
+    source, window: { __minicodeWorkspaceFolderNavigation: bridge }, crypto: { randomUUID: () => "test" },
+    document: { getElementById: () => ({ getAttribute: () => "/" }) },
+  });
+  assert.equal(await provider.open(ws, options), true);
+  assert.equal(focused, 1); assert.equal(replaced, 0);
+  await provider.open(ws, { ...options, payload: [["profile", "other"]] });
+  await provider.open({ folderUri: ws.workspaceUri }, options);
+  await provider.open({ workspaceUri: { ...ws.workspaceUri, authority: "other" } }, options);
+  assert.equal(picker.sequence, 1); assert.equal(replaced, 3);
+  ordinary = false;
+  await provider.open(ws, options);
+  assert.equal(replaced, 4);
+  ordinary = true;
+  f.host.hide(f.owner);
+  await provider.open(ws, options);
+  assert.equal(replaced, 5); assert.equal(focused, 1);
+  const before = deferred(), release = deferred(), realpath = fs.realpath;
+  t.mock.method(fs, "realpath", async (name, ...rest) => {
+    if (path.relative(file, name) === "") { before.resolve(); await release.promise; }
+    return realpath(name, ...rest);
+  });
+  const stale = provider.open(ws, options);
+  await before.promise;
+  f.host.hide(win); release.resolve(); await stale;
+  assert.equal(replaced, 5, "a late response cannot navigate the hidden source");
+  assert.equal(focused, 1);
+  assert.equal(win.sent.length, 0);
 });
 
 test("cold Code remembers the committed saved workspace and clears it on return to the folder", async t => {

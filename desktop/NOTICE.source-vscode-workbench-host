@@ -372,6 +372,15 @@ then invokes its existing window-manager focusMainWindow. The original editor
 retains the model, dirty state and undo history. A hidden background task,
 remote or temporary owner and a descriptor's backing folder are distinct.
 
+BaseOpenRecentAction in src/vs/workbench/browser/actions/windowActions.ts
+passes the original workspace URI to BrowserHostService. Without a modifier
+shouldReuse normally selects the existing document. For a local workspace
+under the admitted directory the provider now consults the same native
+window lookup before the original WorkspaceProvider.open writes location.href.
+If there is no match the original reuse, veto and reload path is intact.
+A stale asynchronous lookup cannot redirect a hidden or switched source.
+Projectless draft restoration and payloads still use the original provider.
+
 The original workbench.action.openWorkspaceInNewWindow in src/vs/workbench/
 browser/actions/workspaceCommands.ts calls pickWorkspaceAndOpen with
 forceNewWindow. For a saved local workspace inside the current admitted
