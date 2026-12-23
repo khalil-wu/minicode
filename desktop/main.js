@@ -829,6 +829,19 @@ const realtimeVoiceManager = new RealtimeVoiceManager({
   },
 });
 
+async function releaseLocalEditorWindow(record, runtime) {
+  // A preloaded renderer may close before its managed sidecar finishes booting.
+  // Only this window can have no editor owner. Never swallow a release failure.
+  if (record.startupBackend) {
+    try { await record.startupBackend; }
+    catch {
+      if (!backendSidecar.getBackendProcess()) return;
+    }
+    record.startupBackend = null;
+  }
+  await releaseEditorWindow(runtime);
+}
+
 function releaseWindowResources(record, retry = false) {
   if (record.cleanupTask && !retry) return record.cleanupTask;
   const runtime = { ...record.runtime, windowOwnerId: record.windowOwnerId, windowInstanceId: record.windowInstanceId,
@@ -838,7 +851,7 @@ function releaseWindowResources(record, retry = false) {
   embeddedBrowserManager.releaseWindow(record.windowInstanceId);
   const cleanupTask = record.remoteHostId ? remoteDesktop.releaseWindow(record, retry) : Promise.all([
     ptyManager.releaseWindow(record.windowInstanceId),
-    releaseEditorWindow(runtime),
+    releaseLocalEditorWindow(record, runtime),
   ]);
   record.cleanupTask = cleanupTask;
   record.cleanupError = null;
@@ -2735,7 +2748,7 @@ async function attemptAppStartup(source = "startup") {
       return state;
     });
     mainWindowReady = MANAGE_BACKEND
-      ? windowManager.createMainWindow({ deferShow: true })
+      ? windowManager.createMainWindow({ deferShow: true, startupBackend: backendReadyPromise })
       : windowManager.createMainWindow();
     const [backendResult, appshotsResult, windowResult] = await Promise.allSettled([
       backendReadyPromise ?? Promise.resolve(),

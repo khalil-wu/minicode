@@ -163,3 +163,40 @@ test("prepareAutomaticRollback resets rollbackPreparationInProgress and restores
   assert.equal(context.rollbackPreparationInProgress, false);
   assert.deepEqual(events, ["stop-requested", "mini-prepare", "mini-cancel", "stop-reset"]);
 });
+
+test("preloaded windows skip only the editor release of a failed, retired startup backend", async () => {
+  const source = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
+  const release = source.slice(source.indexOf("async function releaseLocalEditorWindow"), source.indexOf("async function launchManagedBackend"));
+  const events = [];
+  let process = null;
+  const tasks = new Map();
+  const releaseWindow = vm.runInNewContext(release + "\nreleaseWindowResources;", {
+    windowCleanupTasks: tasks, EMBEDDED_BROWSER_TOKEN: "fixture", appendDesktopLog() {},
+    backendSidecar: { getBackendProcess: () => process },
+    embeddedBrowserBridge: { releaseWindow() { events.push("bridge"); } },
+    realtimeVoiceManager: { releaseWindow() { events.push("voice"); } },
+    embeddedBrowserManager: { releaseWindow() { events.push("browser"); } },
+    ptyManager: { async releaseWindow() { events.push("pty"); } },
+    async releaseEditorWindow() { events.push("editor"); throw new Error("editor failed to release"); },
+  });
+  let rejectLaunch;
+  const startupBackend = new Promise((_, reject) => { rejectLaunch = reject; });
+  const closing = releaseWindow({ startupBackend });
+  assert.deepEqual(events, ["bridge", "voice", "browser", "pty"]);
+  rejectLaunch(new Error("failed to start"));
+  await closing;
+  assert.equal(tasks.size, 0);
+  assert.equal(events.includes("editor"), false);
+
+  // Even without a live process, a ready or previously open window must report failures.
+  for (const record of [{ startupBackend: Promise.resolve() }, {}]) {
+    await assert.rejects(releaseWindow(record), /editor failed to release/);
+  }
+  process = {};
+  const partial = { startupBackend };
+  await assert.rejects(releaseWindow(partial), /editor failed to release/);
+  process = null;
+  await assert.rejects(releaseWindow(partial, true), /editor failed to release/);
+  assert.equal(tasks.size, 3);
+  assert.equal(events.filter(event => event === "editor").length, 4);
+});

@@ -439,19 +439,22 @@ function isTrustedRendererUrl(target, candidateUrl) {
   }
 }
 
-async function createMainWindow({ deferShow = false } = {}) {
+async function createMainWindow({ deferShow = false, startupBackend = null } = {}) {
   const existing = getMainWindow();
   if (existing) {
     focusMainWindow(existing);
     return existing;
   }
-  return createNewWindow({ restoreLastConversation: true, deferShow });
+  return createNewWindow({ restoreLastConversation: true, deferShow, startupBackend });
 }
 
 function revealMainWindow(win) {
   if (!win || win.isDestroyed?.()) return false;
   const record = mainWindows.get(win.webContents);
-  if (record) record.deferShow = false;
+  if (record) {
+    record.deferShow = false;
+    record.startupBackend = null;
+  }
   if (!record || record.readyToShow) {
     if (!win.isVisible?.()) win.show?.();
   }
@@ -468,7 +471,7 @@ function nextWindowOwnerId() {
 
 async function createNewWindow({ conversationId = null, restoreLastConversation = false, remoteHostId = null, runtime = null, settingsTab,
   windowOwnerId: requestedOwnerId, popout = false, detached = false, detachedKind = null, sourceWindowInstanceId = null, detachedTarget = null,
-  initialWorkspaceRoot = "", initialSettingsTarget, initialCodeWorkspace, initialCodeWorkspaceFile, initialCodeOpener, deferShow = false } = {}) {
+  initialWorkspaceRoot = "", initialSettingsTarget, initialCodeWorkspace, initialCodeWorkspaceFile, initialCodeOpener, deferShow = false, startupBackend = null } = {}) {
   const { app } = require("electron");
   const target = getFrontendTarget();
   const windowOwnerId = requestedOwnerId ?? nextWindowOwnerId();
@@ -548,7 +551,7 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
     detachedKind: detachedKind || null,
     sourceWindowInstanceId: sourceWindowInstanceId || null,
     detachedTarget: detachedTarget || null,
-    deferShow: Boolean(deferShow), readyToShow: false,
+    deferShow: Boolean(deferShow), readyToShow: false, startupBackend,
     nativeCloseAttempt: false, requestedReload: null, unloadIntent: null,
     closeDialogPending: false, closeDialogRequest: null,
     unsentReviewComments: { count: 0, conversationId: "", summary: "" } };
