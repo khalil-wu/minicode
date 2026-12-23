@@ -71,6 +71,10 @@
   & .mc-menu-item {
     border-radius: var(--radius-xl);
     corner-shape: inherit;
+    &[data-danger] {
+      --state-danger: light-dark(color-mix(in srgb, #ff002a 80%, #000), #ff8583);
+      --surface-hover: light-dark(color-mix(in srgb, #ff002a 5%, transparent), color-mix(in srgb, #fa423e 8%, transparent));
+    }
     &:not(:focus, [aria-expanded="true"]) { --surface-hover: transparent; }
   }
   & .mc-menu-shortcut {
@@ -80,5 +84,5 @@
     text-align: center;
     white-space: nowrap;
   }
-  & [data-menu-source-icon="submenu"] { opacity: .5; }
+  & [data-menu-source-icon="submenu"] { flex-shrink: 0; opacity: .5; }
 }

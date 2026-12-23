@@ -109,7 +109,7 @@ it("moves the pinned task to a real project then removes membership while preser
   publish({ revision: 2, pinned: true, pinned_at: "2026-10-14T02:00:00Z" });
   show();
   menuFor(screen.getByRole("region", { name: "已固定" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "项目", exact: true }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "移至项目", exact: true }));
   expect(screen.queryByRole("menuitem", { name: "A", exact: true })).toBeNull();
   fireEvent.click(screen.getByRole("menuitem", { name: "B", exact: true }));
   const confirmMove = await screen.findByRole("dialog", { name: "将对话移至项目？" });
@@ -121,7 +121,7 @@ it("moves the pinned task to a real project then removes membership while preser
   expect(within(screen.getByRole("region", { name: "工作区 A" })).queryByText("Actual task")).toBeNull();
   expect(useAppStore.getState().conversations.find(item => item.id === "task")?.executionCwd).toBe("C:/A");
   menuFor(target);
-  fireEvent.click(screen.getByRole("menuitem", { name: "项目", exact: true }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "移至项目", exact: true }));
   fireEvent.click(screen.getByRole("menuitem", { name: "从“B”中移除", exact: true }));
   await waitFor(() => expect(send).toHaveBeenCalledWith({ type: "conversation.project.set", conversation_id: "task", project_id: "" },
     "conversation.project.set", expect.anything()));
@@ -143,7 +143,7 @@ it.each(["pinned", "recent", "project"] as const)("uses the same legacy named-pr
     worktree_path: "C:/source-a/.minicode/worktrees/task", execution_cwd: "C:/source-a/.minicode/worktrees/task" });
   show();
   menuFor(screen.getByRole("region", { name: occurrence === "pinned" ? "已固定" : occurrence === "recent" ? "最近" : "工作区 Project A" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "项目", exact: true }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "移至项目", exact: true }));
   expect(screen.getByRole("menuitem", { name: "从“Project A”中移除", exact: true })).toBeTruthy();
   expect(screen.queryByRole("menuitem", { name: "Project A", exact: true })).toBeNull();
   expect(screen.queryByRole("menuitem", { name: /worktrees|source-a/ })).toBeNull();
@@ -164,8 +164,8 @@ it("keeps explicit removal from a named project authoritative even when its old 
   ] });
   publish({ revision: 2, project_id: "", workspace_root: "C:/source-a", execution_cwd: "C:/source-a/.minicode/worktrees/task" });
   show(); menuFor(screen.getByRole("region", { name: "最近" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "项目", exact: true }));
-  expect(screen.getByRole("menuitem", { name: "Project A", exact: true })).toBeTruthy();
+  fireEvent.click(screen.getByRole("menuitem", { name: "移至项目", exact: true }));
+  expect(screen.getByRole("menuitem", { name: "Project A", exact: true }).querySelector(".mc-menu-leading-icon")).toBeNull();
   expect(screen.getByRole("menuitem", { name: "Project B", exact: true })).toBeTruthy();
   expect(screen.queryByRole("menuitem", { name: /^从“/ })).toBeNull();
   expect(send).not.toHaveBeenCalled();

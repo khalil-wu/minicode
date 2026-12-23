@@ -230,6 +230,46 @@ describe("SessionRow hydration status", () => {
     expect(screen.queryByRole("menuitem", { name: "创建聊天分支" })).toBeNull();
   });
 
+  it("uses the desktop conversation glyphs and keeps move destinations scoped to the owner", () => {
+    const changeSection = vi.fn();
+    function MenuRow({ pinned }: { pinned: boolean }) {
+      const [open, setOpen] = useState<string | null>(null);
+      return <SessionRow {...callbacks} conversation={{ id: "thread", title: "Team chat", updatedAt: "today", pinned,
+        readState: { revision: "1", firstUnread: null }, workspaceRoot: "/test" }}
+        sessionStatus="idle" active={false} menuOpen={!!open} renaming={false} renameValue="" waitingLabel={null}
+        projectOptions={[{ id: "p", name: "Project name" }]}
+        sectionOptions={[{ id: "s", name: "Section name" }]} onNewSection={vi.fn()} onSectionChange={changeSection}
+        onFork={vi.fn()} onSetMenuFor={setOpen} />;
+    }
+    const view = render(<MenuRow pinned={false} />);
+    const owner = screen.getByRole("button", { name: "Team chat" });
+    fireEvent.contextMenu(owner, { clientX: 76, clientY: 270 });
+    const item = (name: string) => screen.getByRole("menuitem", { name, exact: true });
+    const icon = (name: string) => item(name).querySelector(".mc-menu-leading-icon svg");
+    const labels = ["重命名", "置顶", "标记为未读", "移至项目", "移至分区", "创建聊天分支", "复制", "归档", "永久删除"];
+    for (const name of labels) expect(icon(name)?.getAttribute("viewBox"), name).toBe("0 0 16 16");
+    for (const name of ["移至项目", "移至分区", "创建聊天分支", "复制"]) {
+      expect(item(name).querySelector(":scope > svg")?.getAttribute("viewBox")).toBe("0 0 20 20");
+    }
+    const pin = icon("置顶")?.innerHTML;
+    fireEvent.click(item("移至分区"));
+    const section = screen.getByRole("menuitemcheckbox", { name: "Section name", checked: false });
+    expect(section.querySelector(".mc-menu-leading-icon")?.childElementCount).toBe(0);
+    expect(icon("新建分区…")?.getAttribute("viewBox")).toBe("0 0 16 16");
+    fireEvent.click(section);
+    expect(changeSection).toHaveBeenCalledExactlyOnceWith("thread", "s");
+    expect(screen.queryByRole("menu")).toBeNull();
+    view.rerender(<MenuRow pinned />);
+    fireEvent.contextMenu(owner, { clientX: 76, clientY: 270 });
+    expect(icon("取消置顶")?.getAttribute("viewBox")).toBe("0 0 16 16");
+    expect(icon("取消置顶")?.innerHTML).not.toEqual(pin);
+    fireEvent.click(item("复制"));
+    for (const name of ["复制深度链接", "复制为 Markdown", "复制工作目录"]) {
+      expect(icon(name)?.innerHTML).toEqual(icon("复制")?.innerHTML);
+    }
+    expect(callbacks.onSwitch).not.toHaveBeenCalled();
+  });
+
   it("anchors the pointer menu and its Copy flyout without preselecting Rename", () => {
     function MenuRow() {
       const [open, setOpen] = useState<string | null>(null);
@@ -246,6 +286,8 @@ describe("SessionRow hydration status", () => {
       fireEvent.contextMenu(owner, { clientX: 76, clientY: 270 });
       const menu = screen.getByRole("menu", { name: "会话操作" });
       expect(document.activeElement).toBe(menu);
+      expect(screen.queryByRole("menuitem", { name: "移至项目" })).toBeNull();
+      expect(screen.queryByRole("menuitem", { name: "移至分区" })).toBeNull();
       expect(menu.dataset.side).toBe("right");
       expect(menu.style.left).toBe("76px");
       expect(menu.style.top).toBe("270px");
@@ -268,6 +310,17 @@ describe("SessionRow hydration status", () => {
       expect(flyout.style.margin).toBe("1px");
       expect(flyout.style.padding).toBe("6px");
       expect(document.activeElement).toBe(copy);
+      const originalRatio = Object.getOwnPropertyDescriptor(window, "devicePixelRatio")!;
+      Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 2 });
+      try {
+        fireEvent(window, new Event("resize"));
+        expect(flyout.style.left).toBe("0px");
+        expect(flyout.style.top).toBe("0px");
+        expect(flyout.style.translate).toBe("253px 406.5px");
+        expect(flyout.style.willChange).toBe("transform");
+      } finally {
+        Object.defineProperty(window, "devicePixelRatio", originalRatio);
+      }
       fireEvent.keyDown(copy, { key: "Escape" });
       expect(screen.queryByRole("menu")).toBeNull();
       expect(document.activeElement).toBe(owner);

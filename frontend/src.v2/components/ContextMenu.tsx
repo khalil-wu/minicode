@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent, MouseEvent as ReactMouseEvent, RefObject } from "react";
 import { createPortal } from "react-dom";
+import { ChevronRightCompact } from "../lib/codex-source-icons";
 import { MenuSourceIcon } from "../lib/menu-source-icons";
 import { SidebarSortSourceIcon } from "../lib/sidebar-sort-icons";
 import { Tip } from "./Tooltip";
@@ -32,6 +33,8 @@ export interface ContextMenuItem {
   tooltip?: string;
   checked?: boolean;
   checkType?: "radio" | "checkbox";
+  /** Hisn renders a checkbox in the icon slot, reserving it even when unchecked. */
+  leadingCheckIcon?: React.ReactNode;
   /** Keep a checkbox submenu open while its controlled state updates. */
   closeOnSelect?: boolean;
 }
@@ -297,7 +300,7 @@ function MenuSurface({ items, position, anchor, trigger, compactDropdown, pointA
   })();
   const submenuEntry = submenu ? entries.find(entry => entry.key === submenu.key) : undefined;
 
-  const reserveIcon = items.some(item => item.icon !== undefined);
+  const reserveIcon = items.some(item => item.icon !== undefined || item.leadingCheckIcon !== undefined);
   const clearHover = () => { if (hover.current) window.clearTimeout(hover.current.timer); hover.current = null; };
   const clearGrace = () => { if (grace.current) window.clearTimeout(grace.current.timer); grace.current = null; };
   const clearDisplacementShield = () => {
@@ -634,6 +637,9 @@ function MenuSurface({ items, position, anchor, trigger, compactDropdown, pointA
     }
   }, [items, submenu, loopTab]);
 
+  // GPqt / O5ge translate from a fixed origin at high density. A .5px
+  // CSS inset rounds to a different physical pixel during flyout paint.
+  const translateFlyout = pointAnchor && anchor && window.devicePixelRatio >= 1.5;
   return <>
     <div
       ref={ref}
@@ -668,7 +674,10 @@ function MenuSurface({ items, position, anchor, trigger, compactDropdown, pointA
           : side === "left" ? `${align === "end" ? "bottom" : "top"} right` : "top center",
         ...(compactDropdown && { padding: 6, maxWidth: "min(320px, calc(100vw - 16px))", maxHeight: "min(350px, calc(100dvh - 16px))" }),
         ...(pointAnchor && { padding: 6, margin: 1, translate: anchor ? undefined : adjusted.side === "left" ? "-2px" : "2px" }),
-        ...style, ...(maxHeight === undefined ? {} : { maxHeight: `min(${maxHeight}px, calc(100dvh - 16px))` }), left: adjusted.x, top: adjusted.y } as CSSProperties}
+        ...style, ...(maxHeight === undefined ? {} : { maxHeight: `min(${maxHeight}px, calc(100dvh - 16px))` }),
+        ...(translateFlyout
+          ? { left: 0, top: 0, translate: `${adjusted.x}px ${adjusted.y}px`, willChange: "transform" }
+          : { left: adjusted.x, top: adjusted.y }) } as CSSProperties & { "--mc-menu-origin": string }}
     >
       {entries.map(({ item, key: itemKey }, i) =>
         item.separator ? (
@@ -716,6 +725,7 @@ function MenuSurface({ items, position, anchor, trigger, compactDropdown, pointA
             aria-expanded={item.submenu ? submenu?.key === itemKey : undefined}
             title={item.tooltip}
             className="mc-menu-item"
+            data-danger={item.danger || undefined}
             disabled={item.disabled && !item.focusableWhenDisabled}
             onMouseEnter={item.disabled && item.focusableWhenDisabled ? event => enterItem(event, item, itemKey) : undefined}
             onMouseMove={event => enterItem(event, item, itemKey, true)}
@@ -793,7 +803,7 @@ function MenuSurface({ items, position, anchor, trigger, compactDropdown, pointA
           >
             <span className="mc-menu-content">
               {reserveIcon && <span aria-hidden="true" className="mc-menu-leading-icon shrink-0" style={{ display: "inline-flex", width: item.iconWidth ?? 16, alignItems: "center", justifyContent: "center" }}>
-                {item.icon}
+                {item.leadingCheckIcon !== undefined ? item.checked && item.leadingCheckIcon : item.icon}
               </span>}
               {item.description === undefined ? <span className="flex-fill truncate">{item.label}</span>
                 : <span className="flex-fill" style={{ minWidth: 0, display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
@@ -815,13 +825,14 @@ function MenuSurface({ items, position, anchor, trigger, compactDropdown, pointA
                 {item.shortcut}
               </span>
             )}
-            {(item.checkType === "radio" || item.checked) && (compactDropdown
+            {item.leadingCheckIcon === undefined && (item.checkType === "radio" || item.checked) && (compactDropdown
               ? <span className="mc-dropdown-check" aria-hidden="true">{item.checked && <SidebarSortSourceIcon kind="dropdown-check" />}</span>
               : <span className="shrink-0" style={{ display: "inline-flex", visibility: item.checked ? "visible" : "hidden" }}><SidebarSortSourceIcon kind="sort-check" /></span>)}
             {item.rightIcon && (item.rightIconTooltip
               ? <Tip content={item.rightIconTooltip}><span className="shrink-0" aria-hidden="true">{item.rightIcon}</span></Tip>
               : <span className="shrink-0" aria-hidden="true">{item.rightIcon}</span>)}
-            {item.submenu && (compactDropdown ? <SidebarSortSourceIcon kind="dropdown-chevron" /> : <MenuSourceIcon kind="submenu" />)}
+            {item.submenu && (pointAnchor ? <ChevronRightCompact size={16} data-menu-source-icon="submenu" data-rtl-flip="" />
+              : compactDropdown ? <SidebarSortSourceIcon kind="dropdown-chevron" /> : <MenuSourceIcon kind="submenu" />)}
           </button>
         ),
       )}
