@@ -1893,7 +1893,8 @@ class WebSocketSession(
                     self.active_conversation_id = owner = None
                     if self.ws_manager is not None and previous_active_id:
                         self.ws_manager.unobserve_conversation_stream(self, previous_active_id)
-                if active is not None and not active.get("attached_to_thread_id") and not any(item["id"] == owner for item in directory["conversations"]):
+                if (active is not None and not active.get("ephemeral") and not active.get("attached_to_thread_id")
+                        and not any(item["id"] == owner for item in directory["conversations"])):
                     from backend.conversations.models import ConversationSummary
 
                     directory["conversations"].append(ConversationSummary.from_dict(active).to_dict())
