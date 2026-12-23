@@ -41,3 +41,10 @@ thread_processor.rs (1834–1870, 2221–2242), thread_delete.rs (85–97),
 thread_goal_processor.rs (323–339, 390–401), thread_queue_processor.rs
 (77–108, 135–148, 255–270), thread_attachments.rs (59–68, 104–136,
 277–286) and thread_read_state.rs (159–175).
+
+Subscriber routing and idle teardown follow app-server/src/request_processors/
+thread_lifecycle.rs (32–101, 567–598, 614–746, 894–916), thread_processor.rs
+(132–252, 1152–1181, 3064–3113, 4759–4815), thread_read_state.rs (65–86)
+and app-server/src/thread_status.rs (225–248, 330–346). A live turn uses the
+current subscribers of its thread. Status, read state and closure events
+remain visible to other initialized connections.

@@ -180,6 +180,15 @@ async def _actual_scene(tmp_path, monkeypatch, reply, text, surface):
                 await service.shutdown()
                 service = AppServerService(repository=ConversationRepository(base_dir=tmp_path / "repository"),
                     default_workspace=workspace, llm_factory=lambda *args, **kwargs: adapter)
+                # Match the native unloaded view before comparing two loaded
+                # histories, including every dynamic tool and its result.
+                before_resume = await service.handle_thread_read({"threadId": thread, "includeTurns": True}, RPC())
+                warm = receipt["warmHistory"]["read"]
+                assert before_resume == {**warm, "thread": {
+                    **warm["thread"], "status": {"type": "notLoaded"}, "environments": None,
+                }}
+                receipt["beforeResume"] = before_resume
+                await service.handle_thread_resume({"threadId": thread}, RPC())
                 receipt["coldHistory"] = await history(service, thread)
                 await service.shutdown()
                 service = None

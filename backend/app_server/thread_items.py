@@ -28,15 +28,16 @@ def invalid_type(value: Any, expected: str) -> JsonRpcError:
     return JsonRpcError(INVALID_REQUEST, f"Invalid request: invalid type: {kind}, expected {expected}")
 
 
-def page_limit(value: Any) -> int:
-    # thread_processor.rs:3758–3763,6201–6213. Shared with turns and timeline.
+def page_limit(value: Any, *, default: int = 25, maximum: int | None = 100) -> int:
+    # thread_processor.rs:3064–3113,3758–3763,6201–6213. Loaded threads
+    # use the full collection as the default and have no page-size cap.
     if value is None:
-        return 25
+        return default
     if type(value) is not int:
         raise invalid_type(value, "u32")
     if not 0 <= value < 2**32:
         raise JsonRpcError(INVALID_REQUEST, f"Invalid request: invalid value: integer `{value}`, expected u32")
-    return min(max(value, 1), 100)
+    return min(max(value, 1), maximum) if maximum is not None else max(value, 1)
 
 
 def validate_page_order(params: Mapping[str, Any]) -> None:

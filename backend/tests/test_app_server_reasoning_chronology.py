@@ -184,12 +184,16 @@ async def test_real_responses_tool_chronology_survives_partial_and_cold_history(
 
     monkeypatch.setattr(ConversationRepository, "upsert_transcript_message", observed_upsert)
 
+    # These observations share one event log. Reuse that connection when
+    # resuming during the running turn so it receives each item exactly once.
+    peer = RPC()
+
     async def history(owner, thread_id):
         return {
-            "read": await owner.handle_thread_read({"threadId": thread_id, "includeTurns": True}, RPC()),
-            "resume": await owner.handle_thread_resume({"threadId": thread_id}, RPC()),
-            "turns": await owner.handle_thread_turns_list({"threadId": thread_id, "itemsView": "full"}, RPC()),
-            "items": await owner.handle_thread_items_list({"threadId": thread_id}, RPC()),
+            "read": await owner.handle_thread_read({"threadId": thread_id, "includeTurns": True}, peer),
+            "resume": await owner.handle_thread_resume({"threadId": thread_id}, peer),
+            "turns": await owner.handle_thread_turns_list({"threadId": thread_id, "itemsView": "full"}, peer),
+            "items": await owner.handle_thread_items_list({"threadId": thread_id}, peer),
         }
 
     task, service, adapter = None, None, None
@@ -200,10 +204,10 @@ async def test_real_responses_tool_chronology_survives_partial_and_cold_history(
             service = AppServerService(repository=repository, default_workspace=workspace,
                                        llm_factory=lambda *_args, **_kwargs: adapter)
             thread_id = (await service.handle_thread_start({"cwd": str(workspace), "approvalPolicy": "never",
-                                                           "sandbox": "danger-full-access"}, RPC()))["thread"]["id"]
+                                                           "sandbox": "danger-full-access"}, peer))["thread"]["id"]
             turn_id = (await service.handle_turn_start({"threadId": thread_id, "input": [
                 {"type": "text", "text": "Read fixture and reason after it"},
-            ]}, RPC()))["turn"]["id"]
+            ]}, peer))["turn"]["id"]
             active = service._active_turns[(thread_id, turn_id)]
             task = active.task
             await asyncio.wait_for(arrived.wait(), 15)

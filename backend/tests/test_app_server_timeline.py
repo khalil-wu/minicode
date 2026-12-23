@@ -86,6 +86,7 @@ async def test_timeline_realtime_session_state_at_page_start_uses_persisted_boun
             "blocks": [{"type": "realtime", "item": item}],
         })
     async with _server(tmp_path) as rpc:
+        await rpc.rpc(2, "thread/resume", {"threadId": tid})
         await _turn(rpc, 3, tid, "Ordinary input after voice")
         params = {"threadId": tid}
         method = "thread/timeline/list"
