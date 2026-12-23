@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from uuid import UUID
 
 import pytest
 
@@ -79,3 +80,89 @@ async def test_desktop_dynamic_request_and_result_follow_native_contract(tmp_pat
             assert not any(e.get("method") == "item/tool/call" for e in events)
             assert len(endpoint.requests) == 3
             assert [i for i in endpoint.requests[-1].body["input"] if i.get("type") == "function_call_output"] == [output]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["waiting", "disconnected", "sibling", "later_sibling"])
+async def test_interrupted_dynamic_request_retains_cancellation_and_ignores_late_result(tmp_path, monkeypatch, scenario):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    reason = "dynamic tool call was cancelled before receiving a response"
+    with_sibling = scenario in {"sibling", "later_sibling"}
+
+    async def respond(request, _, writer):
+        if request.index == 1:
+            frames = _provider_function_call("resp1", "fc_echo", "call_echo", SPEC["name"], ARGUMENTS)
+            if scenario == "disconnected":
+                frames.pop()
+            if with_sibling:
+                sibling = _provider_function_call("resp1", "fc_sibling", "call_sibling", SPEC["name"], {"input": "sibling"})
+                first, second = (sibling, frames) if scenario == "sibling" else (frames, sibling)
+                frames[-1]["response"]["output"] = [first[-2]["item"], second[-2]["item"]]
+                frames[1:-1] = first[1:-1] + [{**e, "output_index": 1} for e in second[1:-1]]
+                frames = [{**e, "sequence_number": i} for i, e in enumerate(frames)]
+        else:
+            frames = _provider_final(f"resp{request.index}", "Ready.")
+        await send_sse(writer, frames)
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        async with _permission_socket(workspace, store) as (rpc, receive, answer, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture",
+                             dynamicTools=[SPEC]))["thread"]["id"]
+            turn = (await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Start a call."}]))["turn"]
+            call = None
+            sibling_done = not with_sibling
+            while not call or not sibling_done:
+                entry = await receive()
+                if entry.get("method") == "item/tool/call":
+                    if entry["params"]["callId"] == "call_sibling":
+                        await answer(entry, {"success": True, "contentItems": [{"type": "inputText", "text": "OK"}]})
+                    else:
+                        call = entry
+                elif entry.get("method") == "item/completed" and entry["params"]["item"]["id"] == "call_sibling":
+                    sibling_done = True
+            await rpc("turn/interrupt", threadId=tid, turnId=turn["id"])
+            while not (ends := [event for event in events if event.get("method") == "turn/completed"]):
+                await receive()
+            [end] = ends
+            assert end["params"]["turn"]["status"] == "interrupted"
+            [closed] = [event for event in events if event.get("method") == "item/completed"
+                        and event["params"]["item"]["id"] == "call_echo"]
+            tool = closed["params"]["item"]
+            assert events.index(closed) < events.index(end)
+            assert tool["status"] == "failed" and tool["success"] is False and tool["contentItems"] == []
+            assert len(endpoint.requests) == 1
+            await answer(call, {"success": True, "contentItems": [{"type": "inputText", "text": "LATE_RESULT"}]})
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Continue."}])
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed"
+            assert sum(event.get("method") == "item/tool/call" for event in events) == 1 + int(with_sibling)
+            assert "LATE_RESULT" not in json.dumps(events)
+        async with _permission_socket(workspace, store) as (rpc, receive, _, events):
+            resumed = await rpc("thread/resume", threadId=tid)
+            assert [i for t in resumed["thread"]["turns"] for i in t["items"] if i["id"] == "call_echo"] == [tool]
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "After restart."}])
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed"
+            assert not any(event.get("method") == "item/tool/call" for event in events)
+        assert len(endpoint.requests) == 3
+        ids = []
+        for request in endpoint.requests[1:]:
+            items = request.body["input"]
+            assert "LATE_RESULT" not in json.dumps(items)
+            [call, output] = [item for item in items if item.get("call_id") == "call_echo"]
+            assert call["type"] == "function_call" and output["type"] == "function_call_output"
+            assert output["output"] == reason
+            assert output["id"].startswith("fco_") and UUID(output["id"][4:]).version == 7
+            if with_sibling:
+                outputs = [item for item in items if item.get("type") == "function_call_output"]
+                assert [item["call_id"] for item in outputs] == [item["call_id"] for item in items if item.get("type") == "function_call"]
+                assert outputs[0 if scenario == "sibling" else 1]["output"] == "OK"
+            [marker] = [item for item in items if "<turn_aborted>" in str(item)]
+            assert items.index(call) < items.index(output) < items.index(marker)
+            ids.append(output["id"])
+        assert ids[0] == ids[1]
