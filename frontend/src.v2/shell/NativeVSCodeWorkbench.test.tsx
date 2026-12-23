@@ -507,7 +507,7 @@ describe("complete source workbench presentation", () => {
     fixture.claimFolderRequest.mockResolvedValueOnce(request);
     act(() => fixture.folderRequestListener!(request));
     await waitFor(() => expect(fixture.finishFolderRequest).toHaveBeenCalledWith("restored"));
-    expect(fixture.activateFolder).toHaveBeenCalledExactlyOnceWith("/target", "code", undefined, false, expect.any(Function));
+    expect(fixture.activateFolder).toHaveBeenCalledExactlyOnceWith("/target", "code", undefined, false, expect.any(Function), { requestId: request.requestId });
     expect(fixture.activateFolder.mock.calls[0][4]()).toBe(true);
   });
 
@@ -547,7 +547,7 @@ describe("complete source workbench presentation", () => {
     render(<NativeVSCodeWorkbench workspaceRoot="" />);
     await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
     act(() => fixture.folderRequestListener!(request));
-    await waitFor(() => expect(fixture.activateFolder).toHaveBeenCalledWith("/target", "code", undefined, false, expect.any(Function)));
+    await waitFor(() => expect(fixture.activateFolder).toHaveBeenCalledWith("/target", "code", undefined, false, expect.any(Function), { requestId: request.requestId }));
     await waitFor(() => expect(fixture.finishFolderRequest).toHaveBeenCalledWith(request.requestId));
     expect(fixture.state.conversationId).toBeNull();
     expect(fixture.state.activeConversationDraftId).toBe("owned-draft");

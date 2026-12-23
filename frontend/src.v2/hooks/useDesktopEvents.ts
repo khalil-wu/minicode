@@ -163,8 +163,10 @@ export const useDesktopEvents = () => {
       };
       const draft = activateEmptyWorkspace(current);
       if (!target || !draft) return;
-      void activateWorkspaceFolder(target, "code", undefined, false, () => current()
-        && useAppStore.getState().activeConversationDraftId === draft && useAppStore.getState().appMode === "code");
+      const ownsDraft = () => current() && useAppStore.getState().activeConversationDraftId === draft
+        && useAppStore.getState().appMode === "code";
+      void activateWorkspaceFolder(target, "code", undefined, false, ownsDraft,
+        { initialDraft: { session_id: session, draft_id: draft } });
     };
     open();
     return useAppStore.subscribe(open);

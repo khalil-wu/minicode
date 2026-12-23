@@ -41,6 +41,7 @@ import { emptyComposerDraft, flushComposerDrafts, loadComposerDrafts, resetCompo
 
 let listener: ((request: VSCodeWorkspaceFolderRequest) => void) | undefined;
 const trust = vi.fn(async (path: string) => path);
+const confirmFolder = vi.fn<desktopRuntime.MiniCodeDesktop["pickWorkspaceDirectory"]>();
 const finish = vi.fn(async () => true);
 const hide = vi.fn(async () => ({}));
 const resize = vi.fn(async () => ({}));
@@ -69,6 +70,7 @@ beforeEach(async () => {
   vi.spyOn(desktopRuntime, "isDesktop").mockReturnValue(true);
   vi.spyOn(desktopRuntime, "desktop").mockReturnValue({
     trustWorkspace: trust,
+    pickWorkspaceDirectory: confirmFolder,
     platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
     vscodeWorkbench: { show, hide, resize, getState: async () => ({ status: "ready", visible: true, workspaceRoot: useAppStore.getState().workingDirectory, serverPid: 42 }),
       onWorkspaceFolderRequest: (callback: typeof listener) => { listener = callback; return () => { listener = undefined; }; },
@@ -262,6 +264,22 @@ describe("source workbench navigation through the production Frame and trust dia
     expect(useAppStore.getState().draft).toBe("preserved chat draft");
   });
 
+  it.each(["confirm", "cancel", "different", "stale"] as const)("keeps the native selection on its claimed Code request (%s)", async decision => {
+    trust.mockResolvedValueOnce("");
+    let close!: (path: string | null) => void;
+    confirmFolder.mockImplementationOnce(() => new Promise(resolve => { close = resolve; }));
+    await navigateToTrustDialog();
+    fireEvent.click(document.querySelector<HTMLButtonElement>('.mc-folder-trust-btn[data-primary="true"]')!);
+    await waitFor(() => expect(confirmFolder).toHaveBeenCalledExactlyOnceWith({ requestId: request.requestId, workspaceRoot: request.workspaceRoot }));
+    expect(trust).toHaveBeenCalledExactlyOnceWith(request.workspaceRoot);
+    expect(finish).not.toHaveBeenCalled();
+    if (decision === "stale") act(() => useAppStore.setState({ conversationId: "different-conversation" }));
+    await act(async () => close(decision === "cancel" ? null : decision === "different" ? "" : request.workspaceRoot));
+    await waitFor(() => expect(finish).toHaveBeenCalledExactlyOnceWith(request.requestId));
+    expect(sendClientCommandAwaitResult).toHaveBeenCalledTimes(decision === "confirm" ? 2 : 1);
+    expect(sendClientCommandAwaitResult).toHaveBeenLastCalledWith({ type: "workspace.set", path: request.workspaceRoot, permission_mode: "confirm" }, "workspace.set");
+  });
+
   it("keeps the selected isolated-worktree path in MiniCode trust UI and the retry chain", async () => {
     const workspacePath = "/Volumes/D/MiniCode-worktrees/parity-integrate-20261209/MiniCode/output/continuation-20261213/resume-code-renderer/run-01/workspace";
     claimedRequest = { ...request, workspaceRoot: workspacePath };
@@ -275,6 +293,7 @@ describe("source workbench navigation through the production Frame and trust dia
     fireEvent.click(document.querySelector<HTMLButtonElement>('.mc-folder-trust-btn[data-primary="true"]')!);
     await waitFor(() => expect(finish).toHaveBeenCalledWith(claimedRequest.requestId));
     expect(trust).toHaveBeenCalledExactlyOnceWith(workspacePath);
+    expect(confirmFolder).not.toHaveBeenCalled();
     expect(sendClientCommandAwaitResult).toHaveBeenNthCalledWith(2, {
       type: "workspace.set", path: workspacePath, permission_mode: "confirm",
     }, "workspace.set");
@@ -287,6 +306,7 @@ describe("source workbench navigation through the production Frame and trust dia
     fireEvent.click(buttons[decision === "cancel" ? 0 : 1]);
     await waitFor(() => expect(finish).toHaveBeenCalledWith(request.requestId));
     expect(trust).not.toHaveBeenCalled();
+    expect(confirmFolder).not.toHaveBeenCalled();
     expect(vi.mocked(sendClientCommandAwaitResult).mock.calls.filter(([command]) => command.type === "workspace.set")).toHaveLength(1);
     if (decision === "restricted") expect(sendClientCommandAwaitResult).toHaveBeenLastCalledWith({
       type: "conversation.permission_mode.set", mode: "plan", source: "frontend.ui", conversation_id: "owned-conversation",

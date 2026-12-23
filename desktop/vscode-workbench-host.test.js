@@ -1376,10 +1376,33 @@ test("original file-URI folder navigation is canonicalized and claimed once only
   assert.equal(f.owner.sent[0].channel, "minicode:vscodeWorkbench:workspaceFolderRequest");
   assert.equal(request.workspaceRoot, encodedWorkspace); assert.equal(request.sourceWorkspaceRoot, f.workspaceA);
   assert.equal(request.requestOwner.conversation_id, "source-task");
+  assert.equal(f.host.getWorkspaceFolderSelectionOwner(f.owner, request.requestId), null);
   assert.deepEqual(f.host.claimWorkspaceFolderRequest(f.owner, request.requestId), request);
   assert.equal(f.host.claimWorkspaceFolderRequest(f.owner, request.requestId), null);
+  f.host.resize(f.owner, { ...bounds, width: 0, height: 0 });
+  assert.equal(f.host.getWorkspaceFolderSelectionOwner(f.owner, request.requestId), request);
+  assert.equal(f.host.getWorkspaceFolderSelectionOwner({}, request.requestId), null);
+  assert.equal(f.host.getWorkspaceFolderSelectionOwner(f.owner, "different"), null);
+  current.value = false;
+  assert.equal(f.host.getWorkspaceFolderSelectionOwner(f.owner, request.requestId), null);
+  current.value = true;
   assert.equal(await f.host.finishWorkspaceFolderRequest(f.owner, request.requestId), true);
+  assert.equal(f.host.getWorkspaceFolderSelectionOwner(f.owner, request.requestId), null);
   assert.ok(source.scripts.some(script => script.includes("finish(1)")));
+});
+
+test("a starting window keeps its own draft for folder confirmation until its source is hidden or superseded", async t => {
+  const started = deferred(), ready = deferred();
+  const f = await setup(t, { startupFacade() { started.resolve(); return ready.promise; } });
+  const draftOwner = { session_id: "source-session", draft_id: "source-draft" };
+  const showing = f.show("", { folderNavigation: { ownerId: "stable-window", draftOwner, isCurrent: () => true } });
+  await started.promise;
+  assert.equal(f.host.getWorkspaceFolderSelectionOwner(f.owner), draftOwner);
+  assert.equal(f.host.getWorkspaceFolderSelectionOwner(f.owner, "unknown"), null);
+  ready.resolve([]); await showing;
+  assert.equal(f.host.getWorkspaceFolderSelectionOwner(f.owner), draftOwner);
+  f.host.hide(f.owner);
+  assert.equal(f.host.getWorkspaceFolderSelectionOwner(f.owner), null);
 });
 
 test("the pinned remote-authority folder producer preserves percent signs and spaces for a current empty draft", async t => {

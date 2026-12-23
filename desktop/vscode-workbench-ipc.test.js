@@ -16,12 +16,12 @@ function fixture(t) {
   fs.mkdirSync(workspace); fs.mkdirSync(outside);
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   security.init({ initialRoots: [workspace] });
-  const handlers = new Map(), calls = [];
+  const handlers = new Map(), calls = [], dialog = {};
   const moduleBox = { exports: {} };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "ipc-handlers.js"), "utf8"), {
     module: moduleBox, process, console,
     require(name) {
-      if (name === "electron") return { ipcMain: { on() {}, handle(channel, handler) { handlers.set(channel, handler); } } };
+      if (name === "electron") return { dialog, ipcMain: { on() {}, handle(channel, handler) { handlers.set(channel, handler); } } };
       return require(name);
     },
   });
@@ -55,8 +55,106 @@ function fixture(t) {
     getWindowRecord: () => record, getWindowMenuState: () => menuState, vscodeWorkbenchHost: host, getRemoteDesktop: () => ({ invokes: () => false }) });
   moduleBox.exports.registerIpcHandlers();
   const invoke = (action, payload, sender = event) => handlers.get(`minicode:vscodeWorkbench:${action}`)(sender, payload);
-  return { root, workspace, outside, win, event, record, nativeState, menuState, calls, invoke, host };
+  const pick = (options, sender = event) => handlers.get("minicode:workspace:pickDirectory")(sender, options);
+  const trust = target => handlers.get("minicode:workspace:trust")(event, target);
+  return { root, workspace, outside, win, event, record, nativeState, menuState, calls, invoke, host, dialog, pick, trust };
 }
+
+function folderPickerFixture(t) {
+  const f = fixture(t), ledger = path.join(f.root, "trusted-workspaces.json");
+  fs.writeFileSync(ledger, JSON.stringify({ version: 1, roots: [f.workspace] }));
+  security.init({ initialRoots: [f.workspace], trustedRootsFile: ledger });
+  const request = { requestId: "folder-1", workspaceRoot: f.outside, windowKey: f.record.windowOwnerId };
+  f.host.getWorkspaceFolderSelectionOwner = (win, id) => win === f.win && request.requestId === id ? request : null;
+  f.nativeState.presentationId = "original";
+  const options = { requestId: request.requestId, workspaceRoot: request.workspaceRoot };
+  let resolve;
+  const opened = [];
+  f.dialog.showOpenDialog = (win, config) => new Promise(done => {
+    opened.push({ win, config }); resolve = done;
+    setImmediate(() => done({ canceled: true, filePaths: [] }));
+  });
+  const close = (...filePaths) => resolve({ canceled: !filePaths.length, filePaths });
+  const roots = () => JSON.parse(fs.readFileSync(ledger, "utf8")).roots;
+  return { ...f, options, opened, close, roots };
+}
+
+test("Code folder selection binds one native confirmation to the active window and path without changing ordinary trust", async t => {
+  const f = folderPickerFixture(t);
+  assert.equal(await f.trust(f.outside), "");
+  assert.equal(f.opened.length, 0);
+  for (const options of [{}, null, { ...f.options, workspaceRoot: f.root }, { ...f.options, requestId: "expired" }]) {
+    assert.equal(await f.pick(options), "");
+  }
+  assert.throws(() => f.pick(f.options, { ...f.event, senderFrame: {} }), { code: "ERR_UNTRUSTED_IPC_SENDER" });
+  assert.equal(f.opened.length, 0);
+  const pending = f.pick(f.options);
+  assert.equal(f.opened[0].win, f.win);
+  assert.equal(f.opened[0].config.defaultPath, f.outside);
+  assert.deepEqual([...f.opened[0].config.properties], ["openDirectory"]);
+  assert.deepEqual(f.roots(), [f.workspace]);
+  assert.equal(await f.pick(f.options), "");
+  f.close(f.outside);
+  assert.equal(await pending, f.outside);
+  assert.deepEqual(f.roots(), [f.outside, f.workspace].sort());
+  assert.equal(await f.trust(f.outside), f.outside);
+  assert.equal(f.opened.length, 1);
+});
+
+test("Code folder selection rejects cancellation, a changed directory, an expired request and a replaced frame before writing trust", async t => {
+  for (const change of ["cancel", "different", "expired", "frame", "closed", "moved"]) {
+    const f = folderPickerFixture(t);
+    const pending = f.pick(f.options);
+    assert.equal(f.opened.length, 1);
+    if (change === "expired") f.host.getWorkspaceFolderSelectionOwner = () => null;
+    if (change === "frame") f.win.webContents.mainFrame = {};
+    if (change === "closed") f.win.isDestroyed = () => true;
+    if (change === "moved") {
+      fs.rmdirSync(f.outside);
+      fs.symlinkSync(f.root, f.outside, "dir");
+    }
+    if (change === "cancel") f.close();
+    else f.close(change === "different" ? f.root : f.outside);
+    assert.equal(await pending, change === "cancel" ? null : "", change);
+    assert.deepEqual(f.roots(), [f.workspace], change);
+    assert.equal(security.isWithinTrustedWorkspace(f.root), false, change);
+  }
+});
+
+test("Code folder selection on first open belongs to the new window's own live projectless draft, even during startup", async t => {
+  for (const change of ["session", "draft", "task", "pending", "presentation", "owner", "ok"]) {
+    const f = folderPickerFixture(t), draft = { session_id: f.menuState.sessionId, draft_id: "first-draft" };
+    Object.assign(f.menuState, { workspaceRoot: "", activeConversationId: null, activeConversationDraftId: draft.draft_id });
+    Object.assign(f.nativeState, { workspaceRoot: "", presentationId: "initial", visible: false, status: "starting" });
+    f.record.initialSavedWorkspace = { root: f.outside, file: null, draft };
+    await f.invoke("show", { workspaceRoot: "", bounds: { x: 0, y: 40, width: 800, height: 600 } });
+    const scope = f.calls.at(-1).payload.folderNavigation;
+    f.host.getWorkspaceFolderSelectionOwner = (win, id) => win === f.win && id === undefined && scope.isCurrent() ? scope.draftOwner : null;
+    const options = { initialDraft: { ...draft }, workspaceRoot: f.outside };
+    assert.equal(await f.pick({ ...options, initialDraft: { ...draft, draft_id: "other" } }), "");
+    const pending = f.pick(options);
+    assert.equal(f.opened.length, 1);
+    f.nativeState.status = "ready";
+    if (change === "session") f.menuState.sessionId = "other";
+    if (change === "draft") f.menuState.activeConversationDraftId = "other";
+    if (change === "task") f.menuState.activeConversationId = "other";
+    if (change === "pending") f.menuState.newProjectEnabled = false;
+    if (change === "presentation") f.nativeState.presentationId = "other";
+    if (change === "owner") f.record.initialSavedWorkspace = { ...f.record.initialSavedWorkspace };
+    f.close(f.outside);
+    assert.equal(await pending, change === "ok" ? f.outside : "", change);
+    assert.deepEqual(f.roots(), change === "ok" ? [f.outside, f.workspace].sort() : [f.workspace], change);
+  }
+});
+
+test("an ordinary project picker still admits its own selection without a Code request", async t => {
+  const f = folderPickerFixture(t);
+  const pending = f.pick();
+  assert.equal(f.opened[0].config.defaultPath, undefined);
+  f.close(f.outside);
+  assert.equal(await pending, f.outside);
+  assert.deepEqual(f.roots(), [f.outside, f.workspace].sort());
+});
 
 test("state IPC rereads the current source after the shell drain crosses a presentation change", async t => {
   const f = fixture(t);

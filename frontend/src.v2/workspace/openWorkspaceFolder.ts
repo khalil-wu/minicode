@@ -1,4 +1,4 @@
-import { desktop, isDesktop, pickWorkspaceDirectory } from "../desktop/runtime";
+import { desktop, isDesktop, pickWorkspaceDirectory, type VSCodeFolderSelection } from "../desktop/runtime";
 import { showPrompt } from "../overlays/DialogService";
 import { pushToast } from "../overlays/ToastContainer";
 import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
@@ -47,6 +47,7 @@ export const activateWorkspaceFolder = async (
   onActivated?: () => void,
   retriedAfterTrust = false,
   current: () => boolean = () => true,
+  sourceFolder?: VSCodeFolderSelection,
 ): Promise<string | null> => {
   try {
     if (!current()) return null;
@@ -59,14 +60,20 @@ export const activateWorkspaceFolder = async (
     if (!current()) return null;
     if (!commandResultSucceeded(result)) {
       if (result.data?.error_code === "workspace_untrusted") {
-        const trustHandler = desktop()?.trustWorkspace;
-        if (isDesktop() && typeof trustHandler === "function" && !retriedAfterTrust) {
+        const api = desktop();
+        if (isDesktop() && typeof api?.trustWorkspace === "function" && !retriedAfterTrust) {
           const decision = await showFolderTrustDialog({ folderPath: workspacePath });
           if (!current()) return null;
           if (decision === "trust") {
             if (!current()) return null;
-            const trusted = await trustHandler(workspacePath);
+            let trusted = await api.trustWorkspace(workspacePath);
             if (!current()) return null;
+            // A path from the original Code dialog can be outside every
+            // desktop grant. Ask for that folder only after explicit trust.
+            if (!trusted && sourceFolder && mode === "code") {
+              trusted = await api.pickWorkspaceDirectory({ ...sourceFolder, workspaceRoot: workspacePath });
+              if (!current() || trusted === null) return null;
+            }
             if (!trusted) {
               pushToast(translateApp("无法信任工作区 {path}：桌面端拒绝了授权请求。", { path: workspacePath }), "error", 5000);
               return null;
