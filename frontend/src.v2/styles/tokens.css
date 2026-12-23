@@ -25,6 +25,8 @@
   --codex-base-surface: #181818;
   --codex-base-ink: #ffffff;
   --codex-icon-primary: rgb(from var(--codex-base-ink) r g b / .904);
+  --codex-text-foreground-secondary: rgb(from var(--codex-base-ink) r g b / .71);
+  --codex-background-secondary-soft: rgb(from var(--codex-base-ink) r g b / .052);
   --codex-editor-find-match-background: rgb(14, 42, 69);
   --codex-background-secondary-soft-alpha: rgb(from var(--codex-base-ink) r g b / .078);
   --codex-ring-secondary: #0285ff;
@@ -532,6 +534,8 @@ html[data-desktop="true"] body {
   --codex-base-surface: #ffffff;
   --codex-base-ink: #1a1c1f;
   --codex-icon-primary: var(--codex-base-ink);
+  --codex-text-foreground-secondary: rgb(from var(--codex-base-ink) r g b / .695);
+  --codex-background-secondary-soft: rgb(from var(--codex-base-ink) r g b / .049);
   --codex-editor-find-match-background: rgb(226, 241, 255);
   --codex-background-secondary-soft-alpha: rgb(from var(--codex-base-ink) r g b / .053);
   --codex-ring-secondary: #0169cc;

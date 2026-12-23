@@ -271,3 +271,23 @@ format and native single-thread payload. Its strip uses the existing app
 undo history for a batch, separately from rich editor text history.
 Local evidence is under output/ui-1223/ordinary/mtarget-light-1 and
 output/ui-1223/ordinary/batch-parser.
+
+Shift selection and chat drag previews, Codex Desktop 26.1209.32027, read-only webview.asar
+
+/webview/assets/async/510451.b4b4995802.js, CwF3.p / Ry / Cp / CZ
+/webview/assets/async/448563.33b4b6548c.js, RFDv.oN / GV / iS and YaGx.Wl / z3
+/webview/assets/async/925098.0c15dd9d53.js, xefq.mG, e7Oy.y and l85e.Sx
+/webview/assets/async/373606.11c303ad4b.js, O2Pr.d
+/webview/assets/async/34134.f984b651b3.js, TjgH.E
+/webview/assets/async/68172.a123182c33.js, MR1J
+/webview/assets/9e999ec9564d.css
+
+Shift selects an ordered range within the clicked list. The current row
+keeps its active text and aria-current. O2Pr places its 1px separator
+inside the measured list item except on the last row. The preview starts
+with the picked row, shows up to two more cards and counts every selected
+thread. The existing composer drop path receives one payload in list order.
+MiniCode blocks a partial move in lists whose commands move one thread.
+Cross-list moves and the source bulk reorder controllers remain unverified.
+The UI worktree has local captures in output/ui-1223/ordinary/multi-final-*
+and isolated backend checks in output/ui-1223/multi-live-final/.

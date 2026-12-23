@@ -13,17 +13,43 @@
 .mc-pinned-drop-line::after { content: ""; position: absolute; top: -4px; left: 4px; width: 8px; height: 8px; border: 2px solid var(--sidebar-pin-drop-info); border-radius: 50%; background: var(--surface-sidebar); }
 .mc-pinned-drop-line-end { top: auto; bottom: 0; }
 .mc-pinned-drag-overlay { pointer-events: none; overflow: hidden; border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--surface-sidebar); opacity: .7; box-shadow: var(--shadow-strong); }
+[data-sidebar-drag-selection] [data-sidebar-sort-dragging] { opacity: 1; }
 .mc-sidebar-custom-section[data-section-drop-target="true"] { border-radius: 8px; outline: 1.5px solid var(--sidebar-pin-drop-info); outline-offset: -1px; background: var(--surface-hover); }
 .mc-sidebar-section-drop-zone { min-height: 8px; }
 
 /* l85e.Sx → oR2W.V → ciEU.j. The pointer is centered by the overlay modifier. */
-.mc-sidebar-sort-overlay[data-sidebar-thread-drag-overlay] {
+.mc-sidebar-thread-drag-stack,
+:not(.mc-sidebar-thread-drag-stack) > .mc-sidebar-sort-overlay[data-sidebar-thread-drag-overlay] {
   position: absolute;
   inset-inline-start: 50%;
   top: 50%;
   margin-inline-start: 12px;
   translate: 0 -50%;
   width: 100%;
+}
+.mc-sidebar-thread-drag-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mc-sidebar-thread-drag-count {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  font: var(--font-ui-weight) 16px/1.5 var(--font-ui);
+}
+.mc-sidebar-thread-drag-count > span {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--codex-background-secondary-soft);
+  color: var(--codex-text-foreground-secondary);
+  font-size: var(--text-sm);
+  line-height: 1;
+}
+.mc-sidebar-thread-drag-stack > .mc-sidebar-sort-overlay,
+.mc-sidebar-sort-overlay[data-sidebar-thread-drag-overlay] {
   border: 1px solid var(--codex-border-default);
   border-radius: var(--radius-lg);
   background: var(--codex-surface-secondary);

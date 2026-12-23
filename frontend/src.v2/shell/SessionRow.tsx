@@ -1,5 +1,5 @@
 import { useI18n } from "../i18n";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, FocusEvent, Ref, SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import type { DraggableAttributes } from "@dnd-kit/core";
@@ -14,7 +14,7 @@ import { ThreadPullRequestBadge, type LinkedPullRequest, type PullRequestProject
 import { IconAction, ConversationMenu } from "./sidebarComponents";
 import { canOpenThreadWindow, openThreadWindow, threadWindowModifier } from "./threadWindowActions";
 import { SidebarMarqueeText } from "./SidebarMarqueeText";
-import { writeThreadDragData } from "./sidebarThreadDrag";
+import { SidebarThreadSelection, writeThreadDragData } from "./sidebarThreadDrag";
 import { canUpdateThreadReadState } from "../chat/threadReadState";
 import {
   sessionRowStyle,
@@ -184,6 +184,7 @@ const SessionRowComponent = ({
   const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const c = conversation;
+  const selection = useContext(SidebarThreadSelection);
   const resolvedWaitingKind: SessionRowWaitingKind = waitingKind
     ?? (waitingLabel && /批准|approval|approve|permission/i.test(waitingLabel)
       ? "approval"
@@ -482,6 +483,7 @@ const SessionRowComponent = ({
       data-session-thread-id={!deleting && !renaming ? c.id : undefined}
       data-session-presentation={presentationId}
       data-active={active || undefined}
+      data-app-action-sidebar-thread-selected={active || selection.has(c.id)}
       data-unread={c.hasUnreadTurn && !active || undefined}
       data-preview-actions="row-hover"
       draggable={!isSortableRow && !renaming && !deleting ? true : undefined}

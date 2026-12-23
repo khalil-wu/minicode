@@ -1871,7 +1871,10 @@ html[data-reduced-motion="true"] .session-status-spinner {
   color: light-dark(#1a1c1f, #f3f4f6) !important;
 }
 #root .mc-sidebar-left .mc-sidebar-primary-actions { padding: 0 0 4px; }
-.mc-sidebar-left .mc-pinned-slot { padding-bottom: 1px; }
+/* O2Pr.d includes the separator in the pickup box except on the last row.
+   Keep the virtual slot height unchanged for the last row as well. */
+.mc-sidebar-left .mc-pinned-slot:not([data-sidebar-thread-gap]),
+.mc-sidebar-left [data-sidebar-thread-gap] > [data-sidebar-sort-id] { padding-bottom: 1px; }
 .mc-sidebar-left .mc-sidebar-sortable-list { margin-bottom: -1px; }
 .mc-sidebar-left .mc-workspace-group-body-inner { padding-bottom: 6px; }
 #root .mc-sidebar-left :is(.mc-sidebar-action, .mc-workspace-group-toggle),
@@ -1980,7 +1983,7 @@ html[data-reduced-motion="true"] .session-status-spinner {
   line-height: calc(20 / 14) !important;
   color: color-mix(in oklab, var(--text-primary) 80%, transparent);
 }
-:root :is(.mc-sidebar-left, .mc-sidebar-sort-overlay) .session-row-hover:is(:hover, [data-active]) {
+:root :is(.mc-sidebar-left, .mc-sidebar-sort-overlay) .session-row-hover:is(:hover, [data-active], [data-app-action-sidebar-thread-selected="true"]) {
   background: var(--codex-background-secondary-ghost-hover) !important;
 }
 :root :is(.mc-sidebar-left, .mc-sidebar-sort-overlay) .session-row-hover[data-active] { color: var(--text-primary); }

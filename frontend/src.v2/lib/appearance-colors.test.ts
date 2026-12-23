@@ -28,6 +28,8 @@ describe("Codex chrome color contracts", () => {
     expect(tokens["--editor-selection"]).toBe("rgb(11, 30, 50)");
     expect(tokens["--codex-editor-find-match-background"]).toBe("rgb(10, 28, 46)");
     expect(tokens["--codex-background-secondary-soft-alpha"]).toBe("rgba(208, 208, 208, 0.078)");
+    expect(tokens["--codex-background-secondary-soft"]).toBe("rgba(208, 208, 208, 0.052)");
+    expect(tokens["--codex-text-foreground-secondary"]).toBe("rgba(208, 208, 208, 0.71)");
     expect(tokens["--text-secondary"]).toBe("rgba(208, 208, 208, 0.65)");
     expect(tokens["--text-on-accent"]).toBe("rgb(255, 255, 255)");
     expect(tokens["--text-info"]).toBe("rgb(121, 163, 204)");
@@ -42,6 +44,8 @@ describe("Codex chrome color contracts", () => {
     expect(tokens["--accent-primary"]).toBe("#2468ac");
     expect(tokens["--codex-editor-find-match-background"]).toBe("rgb(198, 209, 219)");
     expect(tokens["--codex-background-secondary-soft-alpha"]).toBe("rgba(32, 33, 34, 0.053)");
+    expect(tokens["--codex-background-secondary-soft"]).toBe("rgba(32, 33, 34, 0.049)");
+    expect(tokens["--codex-text-foreground-secondary"]).toBe("rgba(32, 33, 34, 0.695)");
     expect(tokens["--text-info"]).toBe("#2468ac");
     expect(Object.keys(tokens).some(key => /font|--fs-|--fw-|line-height|syntax/.test(key))).toBe(false);
   });
@@ -60,6 +64,16 @@ describe("Codex chrome color contracts", () => {
     expect(tokens["--codex-background-secondary-ghost-hover"]).toBe(hover);
   });
 
+  it.each([
+    ["light", 20, "0.038", "0.641"], ["light", 80, "0.079", "0.847"],
+    ["dark", 20, "0.035", "0.623"], ["dark", 80, "0.069", "0.797"],
+  ] as const)("derives MR1J badge colors from custom %s ink at contrast %i", (variant, contrast, background, foreground) => {
+    const tokens = appearanceColorTokens({ ...defaultAppearanceColors[variant], ink: "#5588aa" }, variant,
+      { codeThemeId: "codex", ...defaultThemePreferences(variant), contrast });
+    expect(tokens["--codex-background-secondary-soft"]).toBe(`rgba(85, 136, 170, ${background})`);
+    expect(tokens["--codex-text-foreground-secondary"]).toBe(`rgba(85, 136, 170, ${foreground})`);
+  });
+
   it("keeps native white raw ink separate from the default dark foreground and its alpha roles", () => {
     const tokens = appearanceColorTokens(defaultAppearanceColors.dark, "dark", darkDefaults);
     expect(tokens["--codex-base-accent"]).toBe("#339cff");
@@ -70,6 +84,8 @@ describe("Codex chrome color contracts", () => {
     expect(tokens["--text-secondary"]).toBe("rgba(223, 223, 223, 0.65)");
     expect(tokens["--surface-selected"]).toBe("rgba(223, 223, 223, 0.05)");
     expect(tokens["--codex-background-secondary-soft-alpha"]).toBe("rgba(255, 255, 255, 0.078)");
+    expect(tokens["--codex-background-secondary-soft"]).toBe("rgba(255, 255, 255, 0.052)");
+    expect(tokens["--codex-text-foreground-secondary"]).toBe("rgba(255, 255, 255, 0.71)");
     expect(tokens["--app-color-simple-scrim"]).toBe("rgba(255, 255, 255, 0.104)");
     expect(tokens["--editor-foreground"]).toBe("#ffffff");
   });

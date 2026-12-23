@@ -159,8 +159,10 @@ export const SidebarSortableList = ({ identifiers: canonicalIds, scope, ariaLabe
         style={virtual ? { height: virtualizer.getTotalSize() } : undefined}
         onFocusCapture={event => setFocusedId((event.target as HTMLElement).closest<HTMLElement>("[data-sidebar-sort-id]")?.dataset.sidebarSortId ?? null)}
         onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocusedId(null); }}
+        data-sidebar-drag-selection={threadDrag.batch?.length}
         data-sidebar-list-dragging={activeId !== null || undefined} data-pinned-list-dragging={scope === "pinned" && activeId !== null || undefined}>
         {rows.map(({ identifier, index, start }) => <div key={identifier} className="mc-pinned-slot" data-index={index}
+          data-sidebar-thread-gap={scope !== "projects" && index + 1 < identifiers.length || undefined}
           ref={virtual ? virtualizer.measureElement : undefined}
           style={virtual ? { position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${start}px)` } : undefined}>
           {activeId && beforeId === identifier && <div className="mc-pinned-drop-line" aria-hidden="true" />}
@@ -174,7 +176,7 @@ export const SidebarSortableList = ({ identifiers: canonicalIds, scope, ariaLabe
         {activeId && beforeId === null && <div className="mc-pinned-drop-line mc-pinned-drop-line-end" aria-hidden="true" />}
       </div>
     </SortableContext>
-    <SidebarDragOverlay scope={scope} thread={scope === "pinned" || scope === "recent" || scope === "project"}>
+    <SidebarDragOverlay scope={scope} thread={scope === "pinned" || scope === "recent" || scope === "project"} batch={threadDrag.batch}>
       {activeId && canonicalIds.includes(activeId) && renderOverlay(activeId)}
     </SidebarDragOverlay>
   </DndContext>;

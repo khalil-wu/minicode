@@ -40,6 +40,7 @@ import { PinnedConversationList } from "./PinnedConversationList";
 import { PinnedWorkspaceFiles } from "./WorkspaceFileTabs";
 import { SidebarSortableList, type SidebarDragBinding } from "./SidebarSortableList";
 import { SidebarThreadDragPreview } from "./SidebarDragOverlay";
+import { SidebarThreadSelection, useSidebarThreadSelection } from "./sidebarThreadDrag";
 import { SidebarSortMenu, type SidebarOrganizeMode, type SidebarSortMode } from "./SidebarSortMenu";
 import { orderSidebarItems } from "./sidebarOrder";
 import {
@@ -1049,6 +1050,7 @@ export const ConversationsTab = memo(function ConversationsTab({
   // Prefer the row that opened the chat while it remains visible. A new or
   // restored chat starts in its project row or in Recents.
   const selectedConversationId = conversationIdRef.current;
+  const threadSelection = useSidebarThreadSelection(archivedPreviewId ? null : selectedConversationId, conversationsById);
   const visibleProject = !activityView && !listMode && allOrderedProjectGroups.some(({ projectKey, conversations: projectConversations }) =>
     (sectionProjectKeys.has(projectKey) || !projectsCollapsed)
     && !sections.some(section => collapsedGroups.has(`section:${section.id}`)
@@ -1886,10 +1888,12 @@ export const ConversationsTab = memo(function ConversationsTab({
           <X size={14} aria-hidden="true" />
         </button>
       </div>}
+      <SidebarThreadSelection.Provider value={threadSelection.selection}>
       <div
         ref={listRef}
         data-testid="conversation-list"
         data-sidebar-scroll
+        onClickCapture={threadSelection.onClickCapture}
         style={sessionListWrapStyle}
         onScroll={handleConversationListScroll}
       >
@@ -2131,6 +2135,7 @@ export const ConversationsTab = memo(function ConversationsTab({
           </>}
         </SidebarSectionFrame>}
       </div>
+      </SidebarThreadSelection.Provider>
       {workspaceMenu && workspaceMenuGroup && <ProjectContextMenu path={workspaceMenu.path} chats={workspaceMenuGroup.items} loadAllChats={() => loadProjectThreads(workspaceMenu.path)} position={workspaceMenu} anchor={workspaceMenu.anchor} onClose={() => setWorkspaceMenu(null)} />}
       {editingRemoteHost && (
         <Suspense fallback={null}>
