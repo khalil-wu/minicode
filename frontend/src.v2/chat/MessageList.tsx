@@ -502,7 +502,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
     }
   }
   const bookmarkedTurnIds = useThreadBookmarkStore((state) => (
-    conversationId ? state.byConversation[conversationId] : undefined
+    conversationId ? (temporaryChat ? state.temporaryByConversation : state.byConversation)[conversationId] : undefined
   ));
   const bookmarkedTurnKey = bookmarkedTurnIds?.join("\0") ?? "";
   const navigationItems = useMemo(() => {
@@ -1641,7 +1641,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
           <ThreadNavigation key={conversationId ?? ""} getScrollElement={getScrollElement} items={navigationItems}
             reducedMotion={reducedMotion}
             hasPartialCoverage={Boolean(historyPage?.hasMore)}
-            onBookmarkChange={conversationId ? (item, bookmarked) => { toggleThreadBookmark(conversationId, item.id, bookmarked); } : undefined}
+            onBookmarkChange={conversationId ? (item, bookmarked) => { toggleThreadBookmark(conversationId, item.id, bookmarked, temporaryChat); } : undefined}
             onRevealItem={revealNavigationItem} onBeforeScroll={() => {
               cancelBottomScroll();
               navigationHoldRef.current = true;

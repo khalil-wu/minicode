@@ -13,6 +13,7 @@ import { ImagePreviewWorkspace } from "../components/image-preview/ImagePreviewW
 import { ChatSearch } from "./ChatSearch";
 import { TranscriptSearchContext } from "./TranscriptSearchContext";
 import { MessageList, type MessageListHandle } from "./MessageList";
+import { resetThreadBookmarksForTests } from "./threadBookmarkStore";
 import { handleDiffEvent } from "./diffEvents";
 import { hydrateMessages } from "./transcriptHydration";
 import { projectMessagesToTurns, projectRecentMessagesToTurns } from "./chatSurfaceState";
@@ -177,6 +178,50 @@ describe("MessageList cell UI", () => {
       gitReviewRequest: null,
       workingDirectory: "",
     });
+  });
+
+  it("isolates temporary turn bookmarks across owner changes and later ordinary saves", async () => {
+    const saved = () => localStorage.getItem("minicode.thread.bookmarks.v1");
+    const originalRect = Element.prototype.getBoundingClientRect;
+    const bounds = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      if (this.hasAttribute("data-thread-user-message-navigation-content")) return new DOMRect(64, 0, 760, 480);
+      return originalRect.call(this);
+    });
+    const select = (owner: string, temporary: boolean, message: string) => act(() => useAppStore.setState({
+      conversationId: owner, conversations: [{ id: owner, title: "Fixture", ephemeral: temporary }],
+      messages: [{ ...conversationMessages[0], id: message }, conversationMessages[1]],
+    }));
+    const markButton = async () => {
+      const trigger = await screen.findByTestId("thread-topic-rail-trigger");
+      if (trigger.getAttribute("aria-expanded") !== "true") fireEvent.click(trigger);
+      return screen.getByTestId("thread-topic-rail").querySelector<HTMLButtonElement>(".thread-topic-rail-bookmark-btn")!;
+    };
+    resetThreadBookmarksForTests();
+    try {
+      select("shared-owner", false, "turn");
+      render(<MessageList />);
+      fireEvent.click(await markButton());
+      const original = saved();
+      expect(JSON.parse(original!)).toEqual({ "shared-owner": ["turn"] });
+      select("shared-owner", true, "turn");
+      expect((await markButton()).getAttribute("aria-pressed")).toBe("false");
+      fireEvent.click(await markButton());
+      expect((await markButton()).getAttribute("aria-pressed")).toBe("true");
+      select("private", true, "temporary-turn");
+      fireEvent.click(await markButton());
+      expect(saved()).toBe(original);
+      select("different", false, "saved-turn");
+      fireEvent.click(await markButton());
+      expect(JSON.parse(saved()!)).toEqual({ "shared-owner": ["turn"], different: ["saved-turn"] });
+      select("private", true, "temporary-turn");
+      expect((await markButton()).getAttribute("aria-pressed")).toBe("true");
+      fireEvent.click(await markButton());
+      expect((await markButton()).getAttribute("aria-pressed")).toBe("false");
+      expect(saved()).not.toContain("temporary-turn");
+    } finally {
+      bounds.mockRestore();
+      resetThreadBookmarksForTests();
+    }
   });
 
   it("previews cached target messages without switching the command owner or mixing drafts", async () => {
