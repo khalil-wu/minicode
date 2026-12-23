@@ -1265,6 +1265,9 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
         record.visible = false;
         void cleanupRecord(owner, record).catch(() => log("Code workbench renderer cleanup failed."));
       });
+      // LayoutStateModel.load reads the viewport for a new workspace. Electron
+      // defers hidden view resizes, so size it before hiding and attaching it.
+      if (owner.intent?.record === record) record.view.setBounds(owner.intent.bounds);
       record.view.setVisible(false);
       // The complete source workbench owns its keyboard bindings while focused.
       // Do not let MiniCode's application accelerators open retired Code UI.
