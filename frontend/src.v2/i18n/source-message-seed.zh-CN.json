@@ -82,6 +82,7 @@
   "codex.command.composer.togglePlanMode": "切换计划模式",
   "codex.command.copyLastCodeBlock": "复制最后一个代码块",
   "codex.command.file.goToDefinition": "转到定义",
+  "codex.command.showMiniOverlay": "显示迷你界面",
   "codex.command.temporaryChat": "新建临时聊天",
   "codex.commandDescription.temporaryChat": "开始聊天，此聊天不会显示在历史记录中",
   "codex.command.forkThread": "创建聊天分支",

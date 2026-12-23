@@ -8,7 +8,13 @@ import { useI18n } from "../i18n";
 import { SelectMenu } from "../components/SelectMenu";
 import { companionShortcut } from "../pets/companionShortcut";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { PET_SETTINGS } from "./settingsSearch";
 import "./SourcePetsTab.css";
+
+function petSearchEntry(entry: keyof typeof PET_SETTINGS) {
+  const id = PET_SETTINGS[entry].settingId;
+  return { id, "data-settings-search-entry": id };
+}
 
 const LEGACY_BUILTIN_COMPANION_TRANSLATIONS: Record<string, { name: string; legacyDescriptions: readonly string[]; officialDescription: string }> = {
   codex: {
@@ -77,7 +83,7 @@ export function SourcePetsTab({ active = true, onCreatePet, isCreatingPet = fals
   const isEn = locale === "en-US";
   const api = desktop()?.pets;
   const [state, setState] = useState<DesktopPetState>();
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
@@ -160,14 +166,22 @@ export function SourcePetsTab({ active = true, onCreatePet, isCreatingPet = fals
     subscriptionVersion.current += 1;
     setBusy(false);
     setShortcutBusy(false); setRecordingOverlayShortcut(false); setShortcutError("");
-    setCustomizing(false); setVisibilityError("");
+    setVisibilityError("");
     sizeWriteRevision.current += 1;
     sizePending.current = false;
     setSizeDraft(null); setSizeError(false);
-    if (!active || !api) return;
+    // Mark the next snapshot pending before reactivation. Otherwise a search
+    // focuses Create for one frame before the button gets disabled.
+    setLoading(true);
+    // A search can open the size dialog during layout on a cached page.
+    // Dismiss it when leaving, before the next visit's navigation runs.
+    if (!active || !api) {
+      setCustomizing(false);
+      return;
+    }
     let current = true;
     let receivedState = false;
-    setLoading(true); setError("");
+    setError("");
     const unsubscribe = api.onStateChanged(next => {
       if (!current) return;
       receivedState = true;
@@ -409,6 +423,7 @@ export function SourcePetsTab({ active = true, onCreatePet, isCreatingPet = fals
         type="button"
         className="settings-pets-shortcut-pill"
         data-testid="pet-overlay-shortcut-record"
+        {...petSearchEntry("shortcut")}
         data-shortcut-recording={recordingOverlayShortcut ? "true" : undefined}
         disabled={!state || shortcutBusy}
         aria-label={isEn ? `Companion shortcut ${displayedOverlayShortcut}` : `智能伙伴快捷键 ${displayedOverlayShortcut}`}
@@ -471,7 +486,7 @@ export function SourcePetsTab({ active = true, onCreatePet, isCreatingPet = fals
         {showMiniButton}
       </div>
     )}
-    {state?.petVisibility != null && <div className="settings-card" data-testid="pet-visibility-control">
+    {state?.petVisibility != null && <div className="settings-card" data-testid="pet-visibility-control" {...petSearchEntry("visibility")} tabIndex={-1}>
       <div className="settings-row">
         <div className="settings-row-copy">
           <div className="settings-row-title">{formatMessage({ id: "settings.pets.visibility" })}</div>
@@ -502,12 +517,12 @@ export function SourcePetsTab({ active = true, onCreatePet, isCreatingPet = fals
           <PetMiniBar />
         </div>
       </div>
-      <button type="button" className="settings-action-button settings-pets-pill-button settings-pet-customize" onClick={() => setCustomizing(true)}>{formatMessage({ id: "settings.pets.preview.customize" })}</button>
+      <button type="button" className="settings-action-button settings-pets-pill-button settings-pet-customize" {...petSearchEntry("size")} onClick={() => setCustomizing(true)}>{formatMessage({ id: "settings.pets.preview.customize" })}</button>
     </div>}
-    <section className="settings-group settings-pets-group">
+    <section className="settings-group settings-pets-group" {...petSearchEntry("collection")} tabIndex={-1}>
       <div className="settings-pets-heading"><h3 className="settings-group-title">{formatMessage({ id: "settings.mini.pets.title" })}</h3>
         <div className="settings-pets-actions"><button type="button" className="settings-icon-button" aria-label={formatMessage({ id: "settings.pets.refresh" })} title={formatMessage({ id: "settings.pets.refresh" })} disabled={busy || loading} onClick={() => void run(() => api.refresh())}><RefreshCw size={16} className={loading ? "animate-spin" : undefined} /></button>
-          <button type="button" className="settings-action-button settings-pets-pill-button" aria-label={formatMessage({ id: "settings.mini.pets.create.accessibleLabel" })} disabled={creating || isCreatingPet || busy || loading} onClick={() => void create()}>{creating || isCreatingPet ? t("正在创建…") : formatMessage({ id: "settings.mini.pets.create.title" })}</button>
+          <button type="button" className="settings-action-button settings-pets-pill-button" {...petSearchEntry("create")} aria-label={formatMessage({ id: "settings.mini.pets.create.accessibleLabel" })} disabled={creating || isCreatingPet || busy || loading} onClick={() => void create()}>{creating || isCreatingPet ? t("正在创建…") : formatMessage({ id: "settings.mini.pets.create.title" })}</button>
         </div>
       </div>
       {loading && !state && <p className="settings-page-note" role="status">{formatMessage({ id: "settings.pets.loadingCustom" })}</p>}

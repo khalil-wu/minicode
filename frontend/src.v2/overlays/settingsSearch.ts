@@ -51,6 +51,25 @@ export const SPEED_SETTING = {
   enDescription: "Choose how quickly MiniCode runs across chats, subagents, and compaction", keywords: "",
 } as const satisfies SettingsOption;
 
+// 193643.a83ed1265d.js, Hu5Z.B / Hu5Z.f. Mini mode registers the
+// collection, creator, shortcut, visibility choices and selected pet size.
+export const PET_SETTINGS = {
+  collection: { tab: "pets", settingId: "pets-collection", titleId: "settings.mini.pets.title",
+    title: "我的智能伙伴", enTitle: "My pets", description: "", enDescription: "", keywords: "" },
+  create: { tab: "pets", settingId: "pets-create-mini", titleId: "settings.mini.pets.create.accessibleLabel",
+    title: "创建智能伙伴", enTitle: "Create pet", description: "", enDescription: "", keywords: "" },
+  // openAvatarOverlay in 182679.594c9523ce.js uses the command title from 210604.3d30f3a878.js.
+  shortcut: { tab: "pets", settingId: "pets-mini-shortcut", titleId: "codex.command.showMiniOverlay",
+    title: "显示迷你界面", enTitle: "Show Mini", description: "", enDescription: "", keywords: "" },
+  visibility: { tab: "pets", settingId: "pets-visibility", titleId: "settings.pets.visibility",
+    title: "可见性", enTitle: "Visibility", descriptionId: "settings.pets.visibility.description",
+    description: "选择让 Mini 常驻桌面还是按需显示", enDescription: "Choose whether your Mini stays on your desktop or appears on demand", keywords: "",
+    choices: () => [{ value: "on-demand", labelId: "settings.pets.visibility.onDemand" },
+      { value: "always-visible", labelId: "settings.pets.visibility.alwaysVisible" }] },
+  size: { tab: "pets", settingId: "pets-size", titleId: "settings.pets.size", title: "智能伙伴大小", enTitle: "Pet size",
+    descriptionId: "settings.pets.size.description", description: "调整智能伙伴大小", enDescription: "Adjust the size of your pet", keywords: "" },
+} as const satisfies Record<string, SettingsOption>;
+
 export const AVAILABLE_REASONING_SETTING_ID = "general-available-reasoning-efforts";
 // iV9M.cp and iV9M.dT identify the rows rendered by ZjnI via pO0d.GC.
 export const NOTIFICATION_SETTINGS = {
@@ -293,7 +312,7 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
   ...options("advanced", [
     ["本地环境", "本地环境用于配置项目工作树的设置脚本和操作。", "environment setup cleanup actions 平台 工作树 设置脚本 清理脚本 操作"],
   ]),
-  ...options("pets", [["选择宠物", "Mini 管理聊天并显示需要关注的事项", "mini pets avatar sprite hatch 宠物 动画 自定义 大小"]]),
+  ...Object.values(PET_SETTINGS),
   ...options("import", [
     ["从其他 AI 应用导入", "将其他 AI 应用的设置、项目和聊天导入 MiniCode", "Claude Code Cursor 聊天 指令 设置 技能 插件 MCP agents hooks commands 记忆"],
     ["自动同步", "自动同步已连接来源中新增和更新的内容", "同步 导入 sync"],

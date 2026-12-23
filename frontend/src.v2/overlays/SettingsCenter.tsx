@@ -9,7 +9,7 @@ import {
 import { useAppStore } from "../stores";
 import { LeftSidebarResizeHandle, useLeftSidebarResize } from "../shell/useLeftSidebarResize";
 import { XmarkCircleFill } from "../lib/codex-source-icons";
-import { desktop, isDesktop, runtime } from "../desktop/runtime";
+import { desktop, isDesktop, runtime, type DesktopPetState } from "../desktop/runtime";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { openDictationProviderSettings } from "../lib/dictation-preferences";
@@ -27,7 +27,7 @@ import { GeneralTab as GeneralTabComponent } from "./GeneralTab";
 import { FeatureFlagsTab as FeatureFlagsTabComponent } from "./FeatureFlagsTab";
 import { PluginsTab as PluginsTabComponent, PluginSettingsToolbar } from "./PluginsTab";
 import { useSettingsServiceTiers } from "./useSettingsServiceTiers";
-import { SPEED_SETTING, AVAILABLE_REASONING_SETTING_ID, EXTERNAL_BROWSER_SHORTCUT_SETTING, SETTINGS_OPTIONS, STORAGE_SETTINGS, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionKeywords, translateSettingsOptionTitle } from "./settingsSearch";
+import { SPEED_SETTING, PET_SETTINGS, AVAILABLE_REASONING_SETTING_ID, EXTERNAL_BROWSER_SHORTCUT_SETTING, SETTINGS_OPTIONS, STORAGE_SETTINGS, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionKeywords, translateSettingsOptionTitle } from "./settingsSearch";
 import { orderReasoningEfforts } from "../lib/reasoning-effort-label";
 import { SETTINGS_SHORTCUT_DEFINITIONS, shortcutSettingsCopy } from "../lib/shortcut-sections";
 import { NUMBER_SHORTCUT_GROUPS, numberGroupSettingId } from "../lib/shortcut-navigation";
@@ -582,7 +582,12 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
       setSearchTarget(null);
       return;
     }
-    const pane = pageRef.current?.querySelector<HTMLElement>(`[data-settings-tab="${activeTab}"]`);
+    // The companion shortcut editor is portalled into the page subtitle.
+    const shortcutInSubtitle = searchTarget.settingId === PET_SETTINGS.shortcut.settingId;
+    const waitForEnabled = shortcutInSubtitle || searchTarget.settingId === PET_SETTINGS.create.settingId;
+    const pane = shortcutInSubtitle
+      ? pageRef.current?.querySelector<HTMLElement>(".settings-pets-subtitle-slot")
+      : pageRef.current?.querySelector<HTMLElement>(`[data-settings-tab="${activeTab}"]`);
     if (!pane || pane.hidden) return;
     let highlighted: Element | undefined;
     let clearHighlight: number;
@@ -604,6 +609,9 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
         pane.querySelector<HTMLButtonElement>('.settings-appearance-advanced-trigger[aria-expanded="false"]')?.click();
         return;
       }
+      // The IPC snapshot enables the recorder and Create button in place.
+      // A disabled button cannot receive focus. Keep waiting until it can.
+      if (waitForEnabled && target.matches(":disabled")) return;
       for (let disclosure = target.closest("details"); disclosure; disclosure = disclosure.parentElement?.closest("details") ?? null) {
         disclosure.open = true;
       }
@@ -613,6 +621,14 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
       const control = searchTarget.settingId ? target
         : target.matches("input, textarea, select, button") ? target : highlighted.querySelector<HTMLElement>("input, textarea, select, button") || target;
       control.focus({ preventScroll: true });
+      if (searchTarget.settingId === PET_SETTINGS.size.settingId) {
+        // PR6w.eW opens the size dialog for #pets-size. Consume the request
+        // once so dismissing it doesn't reopen the dialog on the next render.
+        observer.disconnect();
+        control.click();
+        setSearchTarget(null);
+        return;
+      }
       if (searchTarget.settingId) {
         // jxU8.P uses a discrete fill under reduced motion, not a shortened animation.
         const preference = target.ownerDocument.documentElement.dataset.reducedMotion;
@@ -639,7 +655,9 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
       resize.observe(pane);
       for (const event of ["wheel", "pointerdown", "keydown"]) document.addEventListener(event, stopTracking, { passive: true });
     }
-    observer.observe(pane, { childList: true, subtree: true });
+    observer.observe(pane, { childList: true, subtree: true,
+      ...(waitForEnabled ? { attributeFilter: ["disabled"] } : {}),
+    });
     locate();
     return () => {
       stopTracking();
@@ -795,9 +813,36 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
   const currentPlatform = isDesktop() ? desktop()?.platformInfo?.platform : undefined;
   const bottomPanelVisible = desktopPreferences?.showBottomPanel;
   const hasExternalShortcut = isDesktop() && desktopPreferences?.externalBrowserLinkShortcut != null;
+  const petApi = desktop()?.pets;
+  const searchPets = settingsOpen && availableTabIds.has("pets") && Boolean(settingsQuery.trim());
+  const [petOptions, setPetOptions] = useState({ size: false, visibility: false });
+  useEffect(() => {
+    if (!searchPets || !petApi) {
+      setPetOptions(prev => prev.size || prev.visibility ? { size: false, visibility: false } : prev);
+      return;
+    }
+    let current = true;
+    let received = false;
+    const update = (state: DesktopPetState) => {
+      if (!current) return;
+      received = true;
+      const size = state.pets.some(pet => pet.id === state.selectedPetId);
+      const visibility = state.petVisibility != null;
+      setPetOptions(prev => prev.size === size && prev.visibility === visibility ? prev : { size, visibility });
+    };
+    const unsubscribe = petApi.onStateChanged(update);
+    void petApi.getState().then(state => { if (!received) update(state); }).catch(() => {});
+    return () => { current = false; unsubscribe(); };
+  }, [searchPets, petApi]);
   const searchableOptions = useMemo(() => [...SETTINGS_OPTIONS
     .filter(option => {
       if (!availableTabIds.has(settingsPanelTab(option.tab))) return false;
+      if (option.tab === "pets") {
+        if (!petApi) return false;
+        if (option.settingId === PET_SETTINGS.shortcut.settingId) return Boolean(petApi.setOpenAvatarOverlayShortcut);
+        if (option.settingId === PET_SETTINGS.visibility.settingId) return petOptions.visibility;
+        if (option.settingId === PET_SETTINGS.size.settingId) return petOptions.size;
+      }
       if (option.settingId === EXTERNAL_BROWSER_SHORTCUT_SETTING.settingId && !hasExternalShortcut) return false;
       if (option.tab === "personalization"
         && !isPersonalizationMemorySearchSettingAvailable(option.settingId, personalizationMemorySearchReady[settingsHostId] === true)) return false;
@@ -837,7 +882,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
           };
         })
       : []),
-  ], [availableTabIds, language, tr, locale, isRemoteSettingsHost, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible, hasExternalShortcut, supportsTranslucency, availableModelOptions, speedAvailable, personalizationMemorySearchReady, settingsHostId]);
+  ], [availableTabIds, petApi, petOptions, language, tr, locale, isRemoteSettingsHost, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible, hasExternalShortcut, supportsTranslucency, availableModelOptions, speedAvailable, personalizationMemorySearchReady, settingsHostId]);
   const matchingOptions = rankSettingsSearchResults(
     availableTabs.map(tab => ({ tab: tab.id, label: tab.label })), searchableOptions, settingsQuery, locale,
   );
