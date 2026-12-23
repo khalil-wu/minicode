@@ -269,6 +269,47 @@ async def test_rejected_submission_leaves_previous_context_active_on_cold_resume
 
 
 @pytest.mark.asyncio
+async def test_interrupt_while_prompt_hook_waits_retains_only_abort_marker_on_resume(tmp_path, monkeypatch):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+
+    async def respond(request, reader, writer):
+        await send_sse(writer, _responses([("answer", "final_answer", "Done.")]))
+
+    async with http_endpoint(respond) as endpoint:
+        _settings(settings, workspace, endpoint, True)
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            await _install_prompt_hook(settings, workspace, rpc, gate_block=True)
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            turn = await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "blocked before delivery"}],
+                             additionalContext={"src": {"kind": "untrusted", "value": "CLIENT_PRIVATE_rejected"}})
+            try:
+                async with asyncio.timeout(10):
+                    while not (workspace / "submit.waiting").exists():
+                        await asyncio.sleep(.01)
+                [running] = (await rpc("thread/read", threadId=tid, includeTurns=True))["thread"]["turns"]
+                assert running["status"] == "inProgress" and running["items"] == []
+                await rpc("turn/interrupt", threadId=tid, turnId=turn["turn"]["id"])
+            finally:
+                (workspace / "submit.ready").touch()
+            [terminal] = [e["params"]["turn"] for e in events if e.get("method") == "turn/completed"]
+            assert terminal["status"] == "interrupted" and terminal["error"] is None
+            assert [e["method"] for e in events if e.get("method", "").startswith("hook/")] == ["hook/started"]
+            assert "blocked before delivery" not in json.dumps(events)
+            assert not endpoint.requests
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            [previous] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
+            assert previous["status"] == "interrupted" and previous["items"] == []
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Next question."}])
+            await _completed(receive)
+        [request] = endpoint.requests
+        wire = json.dumps(request.body["input"])
+        assert "blocked before delivery" not in wire and "CLIENT_PRIVATE" not in wire
+        assert wire.count("<turn_aborted>") == 1 and wire.index("<turn_aborted>") < wire.index("Next question.")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("followup", [False, True])
 async def test_rejected_steer_does_not_drop_later_input_or_terminate_as_error(tmp_path, monkeypatch, followup):
     settings = _isolate_settings_env(monkeypatch, tmp_path)

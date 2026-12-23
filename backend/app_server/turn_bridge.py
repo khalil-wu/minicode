@@ -6630,6 +6630,11 @@ async def run_thread_turn(
             run_obj = event_data.get("run")
             if not isinstance(run_obj, Mapping):
                 return
+            if (active_turn.cancel_event.is_set() and event_type == "hook.completed"
+                    and run_obj.get("eventName") == "userPromptSubmit" and run_obj.get("status") == "stopped"):
+                # Cancelling inspect_pending_input drops the pending hook
+                # future. There is no completed decision to project in v2.
+                return
             run_id = str(run_obj.get("id") or "")
             dedupe_key = (event_type, run_id)
             if run_id and dedupe_key in emitted_hook_keys:

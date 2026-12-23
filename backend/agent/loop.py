@@ -166,10 +166,16 @@ async def run_agent_loop(
                     bootstrap = bootstrap_update
                 else:
                     yield bootstrap_update
-    except BaseException:
+    except BaseException as exc:
         # Clean up any resources partially acquired during bootstrap so failing
         # or cancelled bootstrap never deadlocks session reuse.
         await cleanup_failed_bootstrap(context_builder, state, run_context)
+        if (isinstance(exc, asyncio.CancelledError) and run_context.cancel_reason == "user_interrupted"
+                and run_context.app_server_message_phases and turn_kernel is not None and context_builder is not None):
+            # tasks/mod.rs records the interruption even when cancellation
+            # interrupted a prompt hook before sampling could begin.
+            turn_kernel.interrupt(context_builder=context_builder, stream_text=StreamTextState(),
+                scrub_text=_scrub_thinking_tags)
         raise
     if bootstrap is None:
         raise RuntimeError("agent loop bootstrap returned without a result")
