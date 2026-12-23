@@ -2146,7 +2146,22 @@ def validate_and_normalize_permissions_profile(
     return copy.deepcopy(dict(raw_permissions))
 
 
-def validate_and_normalize_environments(raw_envs: Any) -> list[dict[str, Any]] | None:
+def _environment_path(value: str, env_id: str, label: str, *, allow_file_uri: bool) -> str:
+    """LegacyAppPathString::to_inferred_path_uri uses the input's native syntax."""
+    from backend.workspace.executor_paths import ExecutorPath
+
+    if allow_file_uri and value.startswith("file:"):
+        return ExecutorPath.parse(value).uri
+    windows = re.match(r"[a-zA-Z]:[\\/]|[\\/]{2}", value)
+    try:
+        return ExecutorPath.from_native(value, convention="windows" if windows else "posix").uri
+    except ValueError as exc:
+        raise ValueError(f"invalid {label} for environment `{env_id}`: path `{value}` "
+                         "does not use absolute POSIX or Windows path syntax") from exc
+
+
+def validate_and_normalize_environments(raw_envs: Any, *, allow_file_uris: bool = False) -> list[dict[str, Any]] | None:
+    """Codex request_processors.rs:645–696. Convert to executor URIs before storage."""
     if raw_envs is None:
         return None
     if not isinstance(raw_envs, list):
@@ -2158,17 +2173,21 @@ def validate_and_normalize_environments(raw_envs: Any) -> list[dict[str, Any]] |
         env_id = str(entry.get("environmentId") or entry.get("environment_id") or entry.get("id") or "").strip()
         if not env_id:
             raise ValueError("each environment selection requires environmentId")
+        if "cwd" not in entry and not allow_file_uris:
+            raise ValueError("Invalid request: missing field `cwd`")
         item: dict[str, Any] = {"environment_id": env_id}
         raw_cwd = entry.get("cwd")
-        if raw_cwd is not None:
-            if not isinstance(raw_cwd, str) or not raw_cwd.strip():
+        if raw_cwd is not None or not allow_file_uris:
+            if not isinstance(raw_cwd, str):
                 raise ValueError("environment cwd must be a non-empty string")
-            item["cwd"] = raw_cwd.strip()
-        raw_roots = entry.get("workspaceRoots") if "workspaceRoots" in entry else entry.get("workspace_roots")
+            item["cwd"] = _environment_path(raw_cwd, env_id, "cwd", allow_file_uri=allow_file_uris)
+        raw_roots = entry.get("runtimeWorkspaceRoots", entry.get("workspaceRoots", entry.get("workspace_roots")))
         if raw_roots is not None:
-            if not isinstance(raw_roots, list) or not all(isinstance(r, str) and r.strip() for r in raw_roots):
+            if not isinstance(raw_roots, list) or not all(isinstance(r, str) for r in raw_roots):
                 raise ValueError("environment workspaceRoots must be an array of non-empty strings")
-            item["workspace_roots"] = [r.strip() for r in raw_roots]
+            item["workspace_roots"] = list(dict.fromkeys(
+                _environment_path(root, env_id, "runtime workspace root", allow_file_uri=allow_file_uris)
+                for root in raw_roots))
         normalized.append(item)
     return normalized
 
@@ -2178,7 +2197,10 @@ def validate_and_normalize_runtime_workspace_roots(raw_roots: Any) -> list[str] 
         return None
     if not isinstance(raw_roots, list) or not all(isinstance(r, str) and r.strip() for r in raw_roots):
         raise ValueError("runtimeWorkspaceRoots must be an array of non-empty strings")
-    return [r.strip() for r in raw_roots]
+    for root in raw_roots:
+        if not Path(root).is_absolute():
+            raise ValueError(f"invalid runtimeWorkspaceRoots: path is not absolute: {root}")
+    return list(dict.fromkeys(raw_roots))
 
 
 def normalize_selected_service_tier(value: Any) -> str:
@@ -2246,29 +2268,29 @@ def parse_turn_environment_requests(
     if not isinstance(raw_envs, list):
         return ()
     parsed: list[TurnEnvironmentRequest] = []
-    for entry in raw_envs:
-        if not isinstance(entry, Mapping):
-            continue
-        env_id = str(entry.get("environment_id") or entry.get("environmentId") or "").strip()
-        if not env_id:
-            continue
-        env_cwd = str(entry.get("cwd") or default_cwd_uri).strip() or default_cwd_uri
-        raw_roots = entry.get("workspace_roots")
-        if raw_roots is None:
-            raw_roots = entry.get("workspaceRoots")
-        env_roots = (
-            tuple(str(r) for r in raw_roots if isinstance(r, str) and r.strip())
-            if isinstance(raw_roots, list)
-            else (env_cwd,)
-        )
+    # Earlier records may contain either URI-based or native selections.
+    for entry in validate_and_normalize_environments(raw_envs, allow_file_uris=True) or ():
+        env_cwd = entry.get("cwd", default_cwd_uri)
         parsed.append(
             TurnEnvironmentRequest(
-                environment_id=env_id,
+                environment_id=entry["environment_id"],
                 cwd=env_cwd,
-                workspace_roots=env_roots,
+                workspace_roots=tuple(entry.get("workspace_roots", [env_cwd])),
             )
         )
     return tuple(parsed)
+
+
+def thread_environment_requests(manager: Any, cwd_uri: str, stored: Mapping[str, Any]) -> tuple[Any, ...]:
+    """Use selected environments or the fallback workspace roots, preserving explicit empty lists."""
+    from backend.agent.environment_selection import default_thread_environment_requests
+
+    entries = stored.get("environments")
+    if isinstance(entries, list):
+        return parse_turn_environment_requests(entries, default_cwd_uri=cwd_uri)
+    fallback = stored.get("runtime_workspace_roots")
+    roots = (tuple(Path(p).as_uri() for p in fallback) if isinstance(fallback, list) else (cwd_uri,))
+    return default_thread_environment_requests(manager, cwd_uri, roots)
 
 
 def response_item_to_llm_message_and_v2(
@@ -4751,7 +4773,7 @@ async def run_thread_turn(
             params.get("permissions"),
             has_sandbox_policy=has_sandbox_param,
         )
-        environments_override = validate_and_normalize_environments(params.get("environments"))
+        environments_override = params.get("environments")
         runtime_ws_roots_override = validate_and_normalize_runtime_workspace_roots(params.get("runtimeWorkspaceRoots"))
         validated_settings = validate_turn_settings_fields(params)
         active_turn.output_schema = copy.deepcopy(output_schema)
@@ -4797,7 +4819,7 @@ async def run_thread_turn(
         # Codex 37103d7f turn_processor.rs::build_environment_override. A
         # cwd override selects the default environments unless the request
         # supplied its own selections, including an explicit empty list.
-        select_defaults = environments_override is None and bool(params.get("cwd"))
+        select_defaults = environments_override is None and (bool(params.get("cwd")) or runtime_ws_roots_override is not None)
         if select_defaults and runtime_ws_roots_override is None and isinstance(stored_settings_early.get("runtime_workspace_roots"), list):
             runtime_ws_roots_override = list(dict.fromkeys(
                 str(cwd) if root == str(previous_cwd) else root
@@ -5101,7 +5123,6 @@ async def run_thread_turn(
             collab_mode, collab_dev_inst = "default", None
         is_plan_collaboration_mode = collab_mode == "plan"
 
-        from backend.agent.environment_runtime import default_thread_environment_requests
         from backend.agent.environment_selection import TurnEnvironmentRequest
 
         runtime = default_runtime()
@@ -5119,17 +5140,9 @@ async def run_thread_turn(
         cwd_uri = cwd.expanduser().resolve().as_uri()
         raw_stored_envs = stored_settings_early.get("environments")
         turn_environment_requests: tuple[TurnEnvironmentRequest, ...] | None = None
-        if isinstance(raw_stored_envs, list):
-            turn_environment_requests = parse_turn_environment_requests(
-                raw_stored_envs,
-                default_cwd_uri=cwd_uri,
-            )
-        elif select_defaults and env_manager is not None:
-            roots = (
-                tuple(Path(root).expanduser().resolve().as_uri() for root in runtime_ws_roots_override)
-                if runtime_ws_roots_override is not None else (cwd_uri,)
-            )
-            turn_environment_requests = default_thread_environment_requests(env_manager, cwd_uri, roots)
+        if isinstance(raw_stored_envs, list) or (env_manager is not None and
+                (select_defaults or isinstance(effective_runtime_ws_roots, list))):
+            turn_environment_requests = thread_environment_requests(env_manager, cwd_uri, stored_settings_early)
 
         turn_skill_manager = await prepare_thread_skills(service, thread_runtime=thread_runtime,
             thread_id=thread_id, turn_id=turn_id, cwd=cwd, config=config, env_manager=env_manager,

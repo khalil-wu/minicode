@@ -150,15 +150,18 @@ async def test_manual_compaction_owns_its_turn_and_commits_only_on_success(tmp_p
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('developer', [False, True])
-@pytest.mark.parametrize('scope', ['trusted', 'untrusted', 'empty', 'no_env_block', 'no_permission_block', 'minimal'])
+@pytest.mark.parametrize('scope', ['trusted', 'untrusted', 'empty', 'cloud_empty', 'no_env_block', 'no_permission_block', 'minimal'])
 async def test_cold_back_to_back_compactions_capture_the_replacement_step(tmp_path, monkeypatch, developer, scope):
     """compact.rs:277-307,431-442. Each call summarizes the preceding window."""
+    from backend.tests.test_app_server_mcp_and_cloud_env_parity import _StubCloudProvider
+
     root = tmp_path / 'workspace'
     root.mkdir()
     (root / '.git').mkdir()
     agents = root / 'AGENTS.md'
     agents.write_text('ORIGINAL_GUIDELINE\n')
     has_project = scope in {'trusted', 'no_env_block', 'no_permission_block', 'minimal'}
+    empty = scope in {'empty', 'cloud_empty'}
     settings_file = _isolate_settings_env(monkeypatch, tmp_path)
     settings_file.write_text(json.dumps({'projects': {str(root): {
         'trust_level': 'untrusted' if scope == 'untrusted' else 'trusted'}},
@@ -177,18 +180,24 @@ async def test_cold_back_to_back_compactions_capture_the_replacement_step(tmp_pa
     for cold in (False, True):
         repo = ConversationRepository(path)
         service = AppServerService(repository=repo, default_workspace=root, llm_factory=lambda _: model,
-            model_runtime=runtime)
+            model_runtime=runtime, cloud_skill_provider=_StubCloudProvider() if scope == 'cloud_empty' else None)
         rpc = _RpcHarness(service)
         try:
             await rpc.init()
             request = {'cwd': str(root)} if not cold else {'threadId': tid}
             if not cold:
                 request.update(approvalPolicy='on-request', sandbox='read-only')
-                if scope == 'empty':
+                if empty:
                     request['environments'] = []
             if developer:
                 request['developerInstructions'] = 'DEV_NEW' if cold else 'DEV_ORIGINAL'
             thread = await rpc.rpc(2, 'thread/resume' if cold else 'thread/start', request)
+            if empty:
+                # thread_processor.rs:4385–4395 loads default environments on
+                # cold desktop resume. A cloud-only owner keeps its empty set.
+                local = cold and scope == 'empty'
+                assert thread['thread']['environments'] == ([{'environmentId': 'local', 'cwd': str(root),
+                    'runtimeWorkspaceRoots': [str(root)]}] if local else [])
             tid = thread['thread']['id']
             for number, text in enumerate([None, None, 'THIRD'] if cold else ['FIRST', 'SECOND'], 3):
                 mark = len(rpc.transport.all_messages)
@@ -214,6 +223,10 @@ async def test_cold_back_to_back_compactions_capture_the_replacement_step(tmp_pa
     assert original == [item.content for item in compact if item.content.startswith(('<skills_instructions>',
         '<permissions instructions>', '# AGENTS.md instructions', 'DEV_'))]
     assert sum('ORIGINAL_GUIDELINE' in part for part in original) == int(has_project)
+    if empty:
+        for messages in (previous, compact):
+            assert not any(f'<cwd>{root}</cwd>' in item.content or 'NEW_GUIDELINE' in item.content for item in messages)
+    has_project = has_project or scope == 'empty'
     for messages in [repeated, after]:
         first, second = [i for i, item in enumerate(messages) if item.is_user_input][:2]
         assert messages[first].content == 'FIRST' and messages[second].content == 'SECOND'
@@ -253,5 +266,7 @@ async def test_cold_back_to_back_compactions_capture_the_replacement_step(tmp_pa
                 assert max(skills, mode) < project
         assert ('### How to use skills' in parts[skills]) == developer
         assert parts[skills] in original
-        if scope == 'empty':
+        if scope == 'cloud_empty':
             assert not any(f'<cwd>{root}</cwd>' in part for part in parts)
+        if scope == 'empty':
+            assert sum(f'<cwd>{root}</cwd>' in part for part in parts) == 1
