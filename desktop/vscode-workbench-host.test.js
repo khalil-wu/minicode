@@ -179,13 +179,13 @@ async function retainedSavedWorkspace(t, options = {}) {
 
 test("a selected recent folder returns its saved workspace to the actual folder after admission", async t => {
   const started = deferred(), loaded = deferred();
-  let opens = 0;
+  let opens = 0, providerResult;
   const f = await retainedSavedWorkspace(t, {
     startupFacade(view) {
       if (new URL(view.url).searchParams.has("folder")) { started.resolve(); return loaded.promise; }
       return [];
     },
-    executeJavaScript(view, script) {
+    async executeJavaScript(view, script) {
       if (script.includes("_minicode.checkWindowClose")) return true;
       if (!script.includes("_files.windowOpen")) return;
       opens++;
@@ -193,6 +193,10 @@ test("a selected recent folder returns its saved workspace to the actual folder 
       assert.ok(script.includes(JSON.stringify(recentFolderPath(f.workspaceA))));
       assert.ok(script.includes(JSON.stringify(new URL(view.url).host)));
       assert.match(script, /forceReuseWindow: true/);
+      // The host already checked the single-folder window on the way from
+      // Welcome. Its own hidden reload must reach the original provider.
+      await view.navigate({ folder: recentFolderPath(f.workspaceA) }, { focusOnly: true });
+      providerResult = view.scripts.findLast(s => s.includes("?.finish("));
       setImmediate(() => commitOriginalPage(view, "?" + new URLSearchParams({ folder: recentFolderPath(f.workspaceA) })));
       return true;
     },
@@ -203,6 +207,7 @@ test("a selected recent folder returns its saved workspace to the actual folder 
   const showing = f.show(f.workspaceA, f.task);
   await Promise.race([started.promise, showing.then(() => assert.fail("show returned before original folder startup"))]);
   assert.equal(opens, 1);
+  assert.ok(providerResult.endsWith("?.finish(1, false)"));
   assert.equal(f.source.visible, false);
   loaded.resolve([]);
   const folder = await showing;
@@ -479,6 +484,33 @@ test("an already open local workspace descriptor is focused only when its origin
   assert.equal(focused, 1); assert.deepEqual(opened, [[f.workspaceA, saved]]);
 });
 
+async function currentWindowProvider(picker, current, onReplace) {
+  const host = new URL(picker.url).host;
+  const provider = { workspace: current, open: async () => { onReplace(); return true; }, createTargetUrl: entry => {
+    const url = new URL(picker.url); url.search = new URLSearchParams(entry.workspaceUri
+      ? { workspace: entry.workspaceUri.path } : { folder: entry.folderUri.path });
+    return url.href;
+  } };
+  const queries = new Map();
+  const layout = { environmentService: { remoteAuthority: host, options: { workspaceProvider: provider } } };
+  const source = { IWorkbenchLayoutService: {}, CommandsRegistry: { registerCommand(id, handler) {
+    queries.set(id, handler); return { dispose: () => queries.delete(id) };
+  } }, commands: { executeCommand(id) { return queries.get(id)({ get: () => layout }); } } };
+  const bridge = { async openWindow(url, focusOnly) {
+    assert.equal(focusOnly, true);
+    await picker.navigate(Object.fromEntries(new URL(url).searchParams), { focusOnly });
+    const reply = picker.scripts.findLast(s => s.includes("?.finish("));
+    assert.ok(reply.includes("finish(" + picker.sequence + ", "));
+    return reply.endsWith(", true)");
+  } };
+  const install = picker.scripts.findLast(s => s.includes("async function installSourceWindows"));
+  await runInNewContext(install.replace(/const source = await import[^;]+;/, ""), {
+    source, window: { __minicodeWorkspaceFolderNavigation: bridge }, crypto: { randomUUID: () => "test" },
+    document: { getElementById: () => ({ getAttribute: () => "/" }) },
+  });
+  return provider;
+}
+
 test("Open Recent consults the native workspace owner before reusing the source document", async t => {
   const f = await setup(t, { folderNavigationNext: nextRestoredNavigation });
   const file = path.join(f.workspaceA, "saved + 雪 %23.code-workspace");
@@ -495,26 +527,7 @@ test("Open Recent consults the native workspace owner before reusing the source 
   const picker = f.views[1], host = new URL(picker.url).host;
   const ws = { workspaceUri: { path: recentFolderPath(file), scheme: "vscode-remote", authority: host } };
   const options = { reuse: true };
-  const provider = { open: async () => { replaced++; return true; }, createTargetUrl: entry => {
-    const url = new URL(picker.url); url.search = new URLSearchParams({ workspace: entry.workspaceUri.path }); return url.href;
-  } };
-  const queries = new Map();
-  const layout = { environmentService: { remoteAuthority: host, options: { workspaceProvider: provider } } };
-  const source = { IWorkbenchLayoutService: {}, CommandsRegistry: { registerCommand(id, handler) {
-    queries.set(id, handler); return { dispose: () => queries.delete(id) };
-  } }, commands: { executeCommand(id) { return queries.get(id)({ get: () => layout }); } } };
-  const bridge = { async openWindow(url, focusOnly) {
-    assert.equal(focusOnly, true);
-    await picker.navigate(Object.fromEntries(new URL(url).searchParams), { focusOnly });
-    const reply = picker.scripts.findLast(s => s.includes("?.finish("));
-    assert.ok(reply.includes("finish(" + picker.sequence + ", "));
-    return reply.endsWith(", true)");
-  } };
-  const install = picker.scripts.find(s => s.includes("async function installSourceWindows"));
-  await runInNewContext(install.replace(/const source = await import[^;]+;/, ""), {
-    source, window: { __minicodeWorkspaceFolderNavigation: bridge }, crypto: { randomUUID: () => "test" },
-    document: { getElementById: () => ({ getAttribute: () => "/" }) },
-  });
+  const provider = await currentWindowProvider(picker, undefined, () => replaced++);
   assert.equal(await provider.open(ws, options), true);
   assert.equal(focused, 1); assert.equal(replaced, 0);
   await provider.open(ws, { ...options, payload: [["profile", "other"]] });
@@ -538,6 +551,42 @@ test("Open Recent consults the native workspace owner before reusing the source 
   f.host.hide(win); release.resolve(); await stale;
   assert.equal(replaced, 5, "a late response cannot navigate the hidden source");
   assert.equal(focused, 1);
+  assert.equal(win.sent.length, 0);
+});
+
+test("Open Recent in a saved workspace focuses the existing backing folder before reusing its own document", async t => {
+  const f = await setup(t, { folderNavigationNext: nextRestoredNavigation });
+  const file = path.join(f.workspaceA, "test.code-workspace");
+  await fs.writeFile(file, '{"folders":[]}');
+  let focused = 0, replaced = 0;
+  const scope = { ownerId: "stable-window", requestOwner: { session_id: "one", conversation_id: "first" },
+    isCurrent: () => true, isOrdinary: () => true, focusWindow: () => { focused++; return true; } };
+  await f.show(f.workspaceA, { folderNavigation: scope });
+  const win = f.newOwner();
+  await f.host.show(win, { workspaceRoot: f.workspaceA, bounds, windowKey: "second", folderNavigation: {
+    ...scope, ownerId: "second", requestOwner: { session_id: "two", conversation_id: "second" }, initialWorkspaceFile: file,
+    openWindow: () => assert.fail("a reuse request must not open a third window"),
+    focusWindow: () => assert.fail("the saved workspace is not a single-folder window"),
+  } });
+  const picker = f.views[1], authority = new URL(picker.url).host;
+  const uri = { scheme: "vscode-remote", authority, path: recentFolderPath(f.workspaceA) };
+  const provider = await currentWindowProvider(picker, { workspaceUri: { ...uri, path: recentFolderPath(file) } }, () => replaced++);
+  const open = (folderUri, options = {}) => provider.open({ folderUri }, { reuse: true, ...options });
+  assert.equal(await open(uri), true);
+  assert.equal(focused, 1); assert.equal(replaced, 0);
+  await open({ ...uri, path: recentFolderPath(f.workspaceB) });
+  await open({ ...uri, authority: "other" });
+  await open({ ...uri, scheme: "file" });
+  await open(uri, { payload: [["profile", "other"]] });
+  assert.equal(picker.sequence, 1); assert.equal(replaced, 4);
+  await picker.navigate({ folder: recentFolderPath(f.workspaceB) }, { focusOnly: true });
+  assert.equal(win.sent.length, 0);
+  await f.host.dispose(f.owner);
+  assert.equal(await open(uri), true);
+  assert.equal(focused, 1); assert.equal(replaced, 5, "the original provider can reuse the window after its peer closes");
+  f.host.hide(win);
+  await open(uri);
+  assert.equal(replaced, 5, "a retired source may not reload");
   assert.equal(win.sent.length, 0);
 });
 

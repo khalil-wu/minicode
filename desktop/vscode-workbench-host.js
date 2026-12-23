@@ -99,7 +99,7 @@ async function addRecentSource(source, base, remoteAuthority, type, resourcePath
 // BrowserHostService awaits IWorkspaceProvider.open and owns the Retry dialog.
 // Preserve its original URL producer and reuse path when the target is not
 // already open in a native Code window. Raw popups stay denied.
-async function installSourceWindows(source, base, bridge, hasWorkspaceRoot) {
+async function installSourceWindows(source, base, bridge, workspaceRoot) {
   const { CommandsRegistry } = source.CommandsRegistry ? source : await import(base + "/out/vs/platform/commands/common/commands.js");
   const { IWorkbenchLayoutService } = source.IWorkbenchLayoutService ? source : await import(base + "/out/vs/workbench/services/layout/browser/layoutService.js");
   const id = "_minicode.installSourceWindows." + crypto.randomUUID();
@@ -115,7 +115,9 @@ async function installSourceWindows(source, base, bridge, hasWorkspaceRoot) {
       if (options?.reuse) {
         // Open Recent normally requests reuse. Ask before location.href can
         // replace the current document and its open, possibly dirty editors.
-        if (hasWorkspaceRoot && workspace?.workspaceUri && !unsupported
+        const backingFolder = provider.workspace?.workspaceUri && workspace?.folderUri?.scheme === "vscode-remote"
+          && resource.path === workspaceRoot;
+        if (workspaceRoot && (workspace?.workspaceUri || backingFolder) && !unsupported
           && await bridge.openWindow(provider.createTargetUrl(workspace, options), true)) return true;
         return original(workspace, options);
       }
@@ -352,15 +354,16 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
         if (!value || !Number.isSafeInteger(value.sequence)) throw new Error("Invalid original Code folder navigation.");
         const newWindow = value.newWindow === true, focusOnly = value.focusOnly === true;
         const scope = record.folderNavigationScope;
-        let delivered = false, opened = false;
+        let delivered = false, opened = false, restoringFolder = false;
         try {
-          if (!folderNavigationCurrent(owner, record, scope)) continue;
           const target = new URL(value.url), source = record.folderNavigationConfiguration;
           const parameters = [...target.searchParams.keys()];
           const folder = parameters.length === 1 && parameters[0] === "folder";
           const empty = parameters.length === 1 && parameters[0] === "ew" && target.searchParams.get("ew") === "true";
           const saved = (newWindow || focusOnly) && record.workspaceRoot && parameters.length === 1 && parameters[0] === "workspace";
-          if (focusOnly && !saved) continue;
+          const backingFolder = focusOnly && !newWindow && page.saved && folder && record.workspaceRoot
+            && target.searchParams.get("folder") === sourceFolderPath(record.workspaceRoot);
+          if (focusOnly && !saved && !backingFolder) continue;
           // Reuse stays with WorkspaceProvider. Keep payloads and saved
           // workspaces distinct from both directory and empty-window requests.
           if (target.origin !== source.origin || target.pathname !== source.pathname || target.username || target.password
@@ -368,11 +371,22 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
             log("Code folder navigation has unsupported original URL options.");
             continue;
           }
+          // A claimed folder selection already checked for a native owner.
+          // Its retained source is still hidden while show() awaits navigation.
+          if (backingFolder && owner.intent?.record === record && owner.intent.restoringFolder?.()) {
+            restoringFolder = true;
+            continue;
+          }
+          if (!folderNavigationCurrent(owner, record, scope)) continue;
           let workspaceRoot;
           const actual = new URL(contents.getURL());
           if (!record.child?.pid || record.serverExited || actual.hostname !== "127.0.0.1"
             || actual.username || actual.password || actual.origin !== source.origin || actual.pathname !== source.pathname || actual.host !== source.remoteAuthority) {
             throw new Error("The original local server authority changed.");
+          }
+          if (backingFolder) {
+            opened = focusExistingWorkspace(scope, record.workspaceRoot);
+            continue;
           }
           if (empty) {
             if (!newWindow && record.workspaceRoot === "") continue;
@@ -425,7 +439,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
         finally {
           if (!delivered && record.sourcePage === page && !contents.isDestroyed()) {
             // A stale lookup must not redirect a successor's source document.
-            if (focusOnly && !folderNavigationCurrent(owner, record, scope)) opened = true;
+            if (focusOnly && !restoringFolder && !folderNavigationCurrent(owner, record, scope)) opened = true;
             const result = newWindow || focusOnly ? `, ${opened}` : "";
             await executeOriginalContents(contents, `window[${JSON.stringify(folderNavigationKey)}]?.finish(${value.sequence}${result})`);
           }
@@ -901,7 +915,9 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     const current = () => ownsChrome(owner, record, contents, intent) && scope.isCurrent()
       && record.sourcePage === page && !record.pendingUnload && !owner.unloadCommit;
     if (!current() || await sourceCommand(owner, record, "_minicode.checkWindowClose") !== true || !current()) return;
-    await reopenRecent(owner, record, sourceFolderPath(record.workspaceRoot), false);
+    intent.restoringFolder = current;
+    try { await reopenRecent(owner, record, sourceFolderPath(record.workspaceRoot), false); }
+    finally { delete intent.restoringFolder; }
   }
 
   async function restoreDraftWorkspace(owner, record, intent, file) {
@@ -991,7 +1007,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     return record.sourcePage.windowProvider ??= executeOriginalContents(record.contents, `(async () => {
       const base = document.getElementById('vscode-workbench-web-base-url').getAttribute('data-settings');
       const source = await import(base + '/' + ${JSON.stringify(record.facadeModule)});
-      await (${installSourceWindows.toString()})(source, base, window[${JSON.stringify(folderNavigationKey)}], ${Boolean(record.workspaceRoot)});
+      await (${installSourceWindows.toString()})(source, base, window[${JSON.stringify(folderNavigationKey)}], ${JSON.stringify(sourceFolderPath(record.workspaceRoot))});
     })()`).catch(() => log("The original Code new window provider is unavailable."));
   }
 
