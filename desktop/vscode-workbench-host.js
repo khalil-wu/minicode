@@ -6,7 +6,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const net = require("node:net");
-const { fileURLToPath } = require("node:url");
+const { fileURLToPath, pathToFileURL } = require("node:url");
 const { spawn: spawnProcess } = require("node:child_process");
 const { registerVSCodeWebviewProtocol } = require("./vscode-webview-protocol");
 const { sourceChromeInstallScript } = require("./vscode-workbench-chrome");
@@ -31,6 +31,25 @@ async function revealInSourceExplorer(source, base, config, relative) {
   try { resource = await source.commands.executeCommand(id); }
   finally { resolver.dispose(); }
   await source.commands.executeCommand("revealInExplorer", resource);
+}
+
+// BrowserWorkspacesService serializes a live URI via toString(). Rebuild that
+// value in the receiving workbench, whose local server has its own authority.
+async function addRecentSourceFolder(source, base, remoteAuthority, folderPath) {
+  const { CommandsRegistry } = source.CommandsRegistry ? source : await import(base + "/out/vs/platform/commands/common/commands.js");
+  const { IWorkbenchLayoutService } = source.IWorkbenchLayoutService ? source : await import(base + "/out/vs/workbench/services/layout/browser/layoutService.js");
+  const id = "_minicode.resolveRecentFolder." + crypto.randomUUID();
+  const resolver = CommandsRegistry.registerCommand(id, accessor => {
+    const { contextService, environmentService } = accessor.get(IWorkbenchLayoutService);
+    const workspace = contextService.getWorkspace();
+    if (workspace.configuration || workspace.folders.length || environmentService.remoteAuthority !== remoteAuthority
+      || location.host !== remoteAuthority) return;
+    return environmentService.userRoamingDataHome.with({ scheme: "vscode-remote", authority: remoteAuthority, path: folderPath, query: null, fragment: null });
+  });
+  let uri;
+  try { uri = await source.commands.executeCommand(id); }
+  finally { resolver.dispose(); }
+  if (uri) await source.commands.executeCommand("_workbench.addToRecentlyOpened", { type: "folder", uri, remoteAuthority });
 }
 
 function normalizeBounds(value) {
@@ -587,6 +606,36 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     catch { throw new Error("Unable to use the original Code draft recovery consumer."); }
   }
 
+  async function restoreRecentFolder(owner, previous, record, intent) {
+    const scope = record.folderNavigationScope;
+    if (record.workspaceRoot || !previous?.workspaceRoot || !scope?.draftOwner
+      || previous.folderNavigationScope?.requestOwner?.session_id !== scope.draftOwner.session_id) return;
+    const local = source => {
+      const url = new URL(source.contents.getURL()), expected = source.folderNavigationConfiguration;
+      return url.origin === expected.origin && url.pathname === expected.pathname && !url.username && !url.password;
+    };
+    const current = () => owner.intent === intent && folderNavigationCurrent(owner, record, scope)
+      && owner.records.get(previous.workspaceRoot) === previous && previous.status === "ready" && !previous.contents.isDestroyed()
+      && local(previous) && local(record);
+    if (!current()) return;
+    // The two source profiles cannot share browser storage. Carry only the
+    // folder actually present in the old source's history. Its files and any
+    // other recent workspaces stay with that profile.
+    const authority = previous.folderNavigationConfiguration.remoteAuthority;
+    // URI.toString normalizes a Windows drive letter before storage.
+    const folderPath = decodeURIComponent(pathToFileURL(previous.workspaceRoot).pathname).replace(/^\/[A-Z]:/, drive => drive.toLowerCase());
+    const recent = await sourceCommand(owner, previous, "_workbench.getRecentlyOpened");
+    if (!current() || !recent?.workspaces?.some(({ folderUri, remoteAuthority }) => remoteAuthority === authority
+      && folderUri?.scheme === "vscode-remote" && folderUri.authority === authority && folderUri.path === folderPath
+      && !folderUri.query && !folderUri.fragment)) return;
+    const script = `(async () => {
+      const base = document.getElementById('vscode-workbench-web-base-url').getAttribute('data-settings');
+      const source = await import(base + '/' + ${JSON.stringify(record.facadeModule)});
+      await (${addRecentSourceFolder.toString()})(source, base, ${JSON.stringify(record.folderNavigationConfiguration.remoteAuthority)}, ${JSON.stringify(folderPath)});
+    })()`;
+    await raceOwner(executeOriginalContents(record.contents, script), owner.controller.signal);
+  }
+
   async function waitForOriginalStartup(owner, record) {
     const script = `(async () => {
       const base = document.getElementById('vscode-workbench-web-base-url').getAttribute('data-settings');
@@ -882,6 +931,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
   async function show(win, { workspaceRoot, bounds, windowKey, migration, admissionCurrent, folderNavigation } = {}) {
     if (typeof workspaceRoot !== "string" || (workspaceRoot !== "" && !path.isAbsolute(workspaceRoot))) throw new TypeError("Code workspace must be an absolute directory or the original empty window.");
     const owner = ownerFor(win, windowKey);
+    const previous = owner.active;
     const intent = { bounds: normalizeBounds(bounds), chromeEpoch: crypto.randomUUID() };
     const staleResult = (record, reused) => {
       if (migration) throw new Error("The Code draft migration owner is no longer active.");
@@ -946,7 +996,10 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     }
     if (!owner.disposed && owner.intent === intent) {
       if (record.chrome) await setShellState(win, owner.shellState ?? { chatOpen: true, labels: { mode: "Switch mode", chat: "Toggle MiniCode chat" } });
-      if (!owner.disposed && owner.intent === intent) present(owner, record, intent.bounds, true);
+      if (!owner.disposed && owner.intent === intent) {
+        present(owner, record, intent.bounds, true);
+        void restoreRecentFolder(owner, previous, record, intent).catch(() => log("Unable to restore the previous Code folder in Welcome."));
+      }
     }
     return publicState(record, reused);
   }
