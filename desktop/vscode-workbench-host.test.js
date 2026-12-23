@@ -444,6 +444,38 @@ test("New Window loads the admitted saved workspace once via the original provid
   assert.equal(new URL(view.url).search, folder);
 });
 
+for (const phase of ["directory lookup", "server startup", "file validation", "changed conversation", "changed session", "removed file"]) {
+  test("New Window workspace survives only matching startup presentations during " + phase, async t => {
+    const entered = deferred(), release = deferred();
+    const f = await setup(t);
+    const file = path.join(f.workspaceA, "startup.code-workspace");
+    await fs.writeFile(file, '{ "folders": [] }');
+    const scope = { ownerId: "stable-window", requestOwner: { session_id: "session", conversation_id: "task" }, isCurrent: () => true };
+    const pause = async () => { entered.resolve(); await release.promise; };
+    const lookup = phase === "directory lookup" ? f.workspaceA : phase === "file validation" ? file : undefined;
+    const realpath = fs.realpath;
+    let held = false;
+    t.mock.method(fs, "realpath", async (name, ...rest) => {
+      if (!held && name === lookup) { held = true; await pause(); }
+      return realpath(name, ...rest);
+    });
+    const host = f.newHost({ getRuntime: async () => { if (!lookup) await pause(); return f.runtime; } });
+    const show = navigation => host.show(f.owner, { workspaceRoot: f.workspaceA, windowKey: scope.ownerId, bounds, folderNavigation: navigation });
+    const first = show({ ...scope, initialWorkspaceFile: file });
+    await entered.promise;
+    if (phase === "removed file") await fs.unlink(file);
+    const requestOwner = { ...scope.requestOwner };
+    if (phase === "changed conversation") requestOwner.conversation_id = "other";
+    if (phase === "changed session") requestOwner.session_id = "other";
+    const latest = phase === "removed file" ? first : show({ ...scope, requestOwner });
+    release.resolve();
+    await Promise.all([first, latest]);
+    assert.equal(f.views.length, 1);
+    assert.equal(new URL(f.views[0].url).searchParams.get("workspace"),
+      phase.startsWith("changed") || phase === "removed file" ? null : recentFolderPath(file));
+  });
+}
+
 test("New Window discards a stale or redirected workspace file and preserves original migration admission", async t => {
   const f = await setup(t, { executeJavaScript: () => true });
   f.runtime.migrationReady = true;

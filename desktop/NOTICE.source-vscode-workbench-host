@@ -359,8 +359,10 @@ forceNewWindow. For a saved local workspace inside the current admitted
 directory the provider still builds the workspace query. The main process
 checks the file and its canonical directory boundary, then keeps the file
 only on the new window instance through its initial folder admission. The
-new source rechecks the file and owner after its own server starts. The
-workspace query goes on its first document, using webClientServer.ts's
+new source rechecks the file and owner after its own server starts. Repeated
+show requests during startup keep this initial file only for the same window,
+directory, session and conversation. A removed file falls back to the already
+admitted directory. The workspace query goes on the first document, using webClientServer.ts's
 existing redirect and WorkspaceProvider.create. Payloads and legacy draft
 recovery stay separate. No roots are parsed by MiniCode or added to its
 trusted folders by opening a descriptor. The original source keeps its
