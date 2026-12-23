@@ -38,7 +38,7 @@ const create = () => {};
 async function open(locale: "zh-CN" | "en-US" = "zh-CN") {
   const view = render(<LanguageProvider locale={locale}><SourcePetsTab onCreatePet={create} /></LanguageProvider>);
   await screen.findByRole("button", { name: "Codex Original" });
-  fireEvent.click(screen.getByRole("button", { name: locale === "zh-CN" ? "自定义" : "Custom", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: locale === "zh-CN" ? "自定义" : "Customize", exact: true }));
   const dialog = screen.getByRole("dialog");
   const slider = within(dialog).getByRole("slider") as HTMLInputElement;
   const reset = within(dialog).getByRole("button", { name: locale === "zh-CN" ? "重置" : "Reset" }) as HTMLButtonElement;
@@ -89,7 +89,7 @@ it.each(["zh-CN", "en-US"] as const)("reports slider failure inside the %s dialo
   expect(slider.value).toBe("160"); expect(spriteWidth(view)).toBe("160px");
   await settle(0, true);
   const alert = within(dialog).getByRole("alert");
-  expect(alert.textContent).toBe(locale === "zh-CN" ? "无法保存虚拟宠物大小，请重试。" : "Could not save pet size. Try again.");
+  expect(alert.textContent).toBe(locale === "zh-CN" ? "未能保存智能伙伴的大小。请重试。" : "Could not save pet size. Try again.");
   expect(alert.className).toBe("settings-pet-size-error");
   expect(screen.getAllByRole("alert")).toEqual([alert]);
   expect(slider.disabled).toBe(false); expect(slider.value).toBe("112"); expect(spriteWidth(view)).toBe("112px"); expect(document.activeElement).toBe(slider);
@@ -102,7 +102,7 @@ it.each(["zh-CN", "en-US"] as const)("reports Reset failure inside the %s dialog
   persisted = { ...persisted, size: 180 };
   const { view, dialog, slider, reset } = await open(locale);
   fireEvent.click(reset); await settle(0, true);
-  expect(within(dialog).getByRole("alert").textContent).toBe(locale === "zh-CN" ? "无法保存虚拟宠物大小，请重试。" : "Could not save pet size. Try again.");
+  expect(within(dialog).getByRole("alert").textContent).toBe(locale === "zh-CN" ? "未能保存智能伙伴的大小。请重试。" : "Could not save pet size. Try again.");
   expect(slider.disabled).toBe(false); expect(slider.value).toBe("180"); expect(spriteWidth(view)).toBe("180px"); expect(reset.disabled).toBe(false);
   change(slider, 144); await settle(1); expect(persisted.size).toBe(144);
   expect(within(dialog).queryByRole("alert")).toBeNull(); expect(reset.disabled).toBe(false);
@@ -124,7 +124,7 @@ it("keeps newer selection and visibility broadcasts after a stale size reply", a
   expect(slider.value).toBe("160");
   await settle(0, false, stale);
   expect(screen.getByRole("button", { name: "Dewey Companion" }).getAttribute("aria-pressed")).toBe("true");
-  expect(screen.getByRole("button", { name: "隐藏 Mini" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "隐藏迷你界面" })).toBeTruthy();
   expect(slider.value).toBe("200"); expect(spriteWidth(view)).toBe("200px");
 });
 

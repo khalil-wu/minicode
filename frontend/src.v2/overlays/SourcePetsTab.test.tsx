@@ -52,21 +52,21 @@ it("connects the preview cards, Show/Hide Mini, Customize and Reset to their act
   expect(state.miniOpen).toBe(false);
   expect(screen.queryByRole("slider")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "自定义", exact: true }));
-  const dialog = screen.getByRole("dialog", { name: "自定义虚拟宠物" });
+  const dialog = screen.getByRole("dialog", { name: "自定义智能伙伴" });
   expect(screen.getByRole("button", { name: "重置" })).toHaveProperty("disabled", true);
-  fireEvent.change(screen.getByRole("slider", { name: "虚拟宠物大小" }), { target: { value: "180" } });
+  fireEvent.change(screen.getByRole("slider", { name: "智能伙伴大小" }), { target: { value: "180" } });
   await waitFor(() => expect(api.update).toHaveBeenCalledWith({ size: 180 }));
-  await waitFor(() => expect(screen.getByRole("slider", { name: "虚拟宠物大小" })).toHaveProperty("value", "180"));
+  await waitFor(() => expect(screen.getByRole("slider", { name: "智能伙伴大小" })).toHaveProperty("value", "180"));
   fireEvent.click(screen.getByRole("button", { name: "重置" }));
-  await waitFor(() => expect(screen.getByRole("slider", { name: "虚拟宠物大小" })).toHaveProperty("value", "112"));
+  await waitFor(() => expect(screen.getByRole("slider", { name: "智能伙伴大小" })).toHaveProperty("value", "112"));
   fireEvent.keyDown(dialog, { key: "Escape" });
   expect(screen.queryByRole("dialog")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "显示 Mini" }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "隐藏 Mini" })).toHaveProperty("disabled", false));
+  fireEvent.click(screen.getByRole("button", { name: "显示迷你界面" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "隐藏迷你界面" })).toHaveProperty("disabled", false));
   expect(api.toggleMini).toHaveBeenCalledExactlyOnceWith();
   expect(state).toMatchObject({ selectedPetId: "dewey", size: 112, miniOpen: true });
-  fireEvent.click(screen.getByRole("button", { name: "隐藏 Mini" }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "显示 Mini" })).toHaveProperty("disabled", false));
+  fireEvent.click(screen.getByRole("button", { name: "隐藏迷你界面" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "显示迷你界面" })).toHaveProperty("disabled", false));
   expect(api.toggleMini).toHaveBeenCalledTimes(2);
   expect(state).toMatchObject({ selectedPetId: "dewey", size: 112, miniOpen: false });
   expect(api.update).not.toHaveBeenCalledWith({ petVisible: true });
@@ -74,11 +74,11 @@ it("connects the preview cards, Show/Hide Mini, Customize and Reset to their act
   await waitFor(() => expect(screen.getByRole("button", { name: "打开文件夹" })).toHaveProperty("disabled", false));
   fireEvent.click(screen.getByRole("button", { name: "打开文件夹" }));
   await waitFor(() => expect(api.openFolder).toHaveBeenCalledOnce());
-  await waitFor(() => expect(screen.getByRole("button", { name: "刷新宠物" })).toHaveProperty("disabled", false));
-  fireEvent.click(screen.getByRole("button", { name: "刷新宠物" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "刷新" })).toHaveProperty("disabled", false));
+  fireEvent.click(screen.getByRole("button", { name: "刷新" }));
   await waitFor(() => expect(api.refresh).toHaveBeenCalledOnce());
-  await waitFor(() => expect(screen.getByRole("button", { name: "创建宠物" })).toHaveProperty("disabled", false));
-  fireEvent.click(screen.getByRole("button", { name: "创建宠物" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "创建智能伙伴" })).toHaveProperty("disabled", false));
+  fireEvent.click(screen.getByRole("button", { name: "创建智能伙伴" }));
   await waitFor(() => expect(create).toHaveBeenCalledOnce());
   expect(useAppStore.getState()).toMatchObject({ draft: "Keep original workspace draft", workingDirectory: "C:/original-workspace" });
 });
@@ -90,10 +90,10 @@ it("loads only the active page and applies real broadcasts from other windows", 
   await screen.findByRole("button", { name: "Codex The original Codex companion." });
   act(() => changed({ ...state, selectedPetId: "dewey", size: 200, miniOpen: true }));
   expect(screen.getByRole("button", { name: "Dewey A calm companion" }).getAttribute("aria-pressed")).toBe("true");
-  expect(screen.getByRole("button", { name: "隐藏 Mini" })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "显示 Mini" })).toBeNull();
+  expect(screen.getByRole("button", { name: "隐藏迷你界面" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "显示迷你界面" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "自定义", exact: true }));
-  expect(screen.getByRole("slider", { name: "虚拟宠物大小" })).toHaveProperty("value", "200");
+  expect(screen.getByRole("slider", { name: "智能伙伴大小" })).toHaveProperty("value", "200");
   view.rerender(<SourcePetsTab active={false} onCreatePet={vi.fn()} />);
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(api.onStateChanged.mock.results[0].value).toHaveBeenCalledOnce();
@@ -108,9 +108,9 @@ it("preserves an unsuccessful selection and reports actual preparation or manife
   fireEvent.click(screen.getByRole("button", { name: "Dewey A calm companion" }));
   expect(await screen.findByText(/Actual preference write error/)).toBeTruthy();
   expect(screen.getByRole("button", { name: "Codex The original Codex companion." }).getAttribute("aria-pressed")).toBe("true");
-  fireEvent.click(screen.getByRole("button", { name: "创建宠物" }));
+  fireEvent.click(screen.getByRole("button", { name: "创建智能伙伴" }));
   expect(await screen.findByText(/Reference image editing is unavailable/)).toBeTruthy();
-  expect(screen.queryByText("已创建宠物")).toBeNull();
+  expect(screen.queryByText("已创建智能伙伴")).toBeNull();
 });
 
 it("selects None independently of Mini visibility and keeps the existing size", async () => {
@@ -118,20 +118,20 @@ it("selects None independently of Mini visibility and keeps the existing size", 
   const view = render(<SourcePetsTab onCreatePet={vi.fn()} />);
   await screen.findByRole("button", { name: "Codex The original Codex companion." });
   expect(view.container.querySelector(".settings-pet-preview")).toBeTruthy();
-  fireEvent.click(await screen.findByRole("button", { name: "无 轻量级 Mini 小伙伴" }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "无 轻量级 Mini 小伙伴" }).getAttribute("aria-pressed")).toBe("true"));
+  fireEvent.click(await screen.findByRole("button", { name: "无 轻量级 Codex 小伙伴" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "无 轻量级 Codex 小伙伴" }).getAttribute("aria-pressed")).toBe("true"));
   expect(api.update).toHaveBeenCalledExactlyOnceWith({ selectedPetId: null });
   expect(state).toMatchObject({ selectedPetId: null, size: 180, petVisible: true, miniOpen: true });
   expect(view.container.querySelector(".settings-pet-preview")).toBeNull();
   expect(screen.queryByRole("button", { name: "自定义", exact: true })).toBeNull();
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(api.toggleMini).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "隐藏 Mini" }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "显示 Mini" })).toHaveProperty("disabled", false));
+  fireEvent.click(screen.getByRole("button", { name: "隐藏迷你界面" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "显示迷你界面" })).toHaveProperty("disabled", false));
   expect(api.toggleMini).toHaveBeenCalledOnce();
   expect(state).toMatchObject({ selectedPetId: null, size: 180, petVisible: true, miniOpen: false });
-  fireEvent.click(screen.getByRole("button", { name: "显示 Mini" }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "隐藏 Mini" })).toHaveProperty("disabled", false));
+  fireEvent.click(screen.getByRole("button", { name: "显示迷你界面" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "隐藏迷你界面" })).toHaveProperty("disabled", false));
   expect(api.toggleMini).toHaveBeenCalledTimes(2);
   expect(state).toMatchObject({ selectedPetId: null, size: 180, petVisible: true, miniOpen: true });
   expect(api.update).toHaveBeenCalledExactlyOnceWith({ selectedPetId: null });
@@ -149,19 +149,19 @@ it("keeps the toolbar visibility toggle synchronized with broadcasts before the 
   const toolbar = render(<div data-testid="pets-toolbar" />);
   const toolbarHost = screen.getByTestId("pets-toolbar");
   const view = render(<SourcePetsTab toolbarHost={toolbarHost} onCreatePet={vi.fn()} />);
-  expect(screen.getByRole("button", { name: "显示 Mini" })).toHaveProperty("disabled", true);
+  expect(screen.getByRole("button", { name: "显示迷你界面" })).toHaveProperty("disabled", true);
   act(() => { state = { ...state, selectedPetId: "dewey", size: 200, miniOpen: true }; changed(state); });
-  expect(toolbarHost.contains(screen.getByRole("button", { name: "隐藏 Mini" }))).toBe(true);
+  expect(toolbarHost.contains(screen.getByRole("button", { name: "隐藏迷你界面" }))).toBe(true);
   await act(async () => { resolveInitial(initialState); });
-  expect(screen.getByRole("button", { name: "隐藏 Mini" })).toHaveProperty("disabled", false);
-  expect(screen.queryByRole("button", { name: "显示 Mini" })).toBeNull();
+  expect(screen.getByRole("button", { name: "隐藏迷你界面" })).toHaveProperty("disabled", false);
+  expect(screen.queryByRole("button", { name: "显示迷你界面" })).toBeNull();
   expect(screen.getByRole("button", { name: "Dewey A calm companion" }).getAttribute("aria-pressed")).toBe("true");
   fireEvent.click(screen.getByRole("button", { name: "自定义", exact: true }));
-  expect(screen.getByRole("slider", { name: "虚拟宠物大小" })).toHaveProperty("value", "200");
+  expect(screen.getByRole("slider", { name: "智能伙伴大小" })).toHaveProperty("value", "200");
   act(() => { state = { ...state, miniOpen: false }; changed(state); });
-  expect(toolbarHost.contains(screen.getByRole("button", { name: "显示 Mini" }))).toBe(true);
+  expect(toolbarHost.contains(screen.getByRole("button", { name: "显示迷你界面" }))).toBe(true);
   act(() => { state = { ...state, miniOpen: true }; changed(state); });
-  expect(toolbarHost.contains(screen.getByRole("button", { name: "隐藏 Mini" }))).toBe(true);
+  expect(toolbarHost.contains(screen.getByRole("button", { name: "隐藏迷你界面" }))).toBe(true);
   expect(api.toggleMini).not.toHaveBeenCalled();
   expect(api.update).not.toHaveBeenCalled();
   view.unmount();
@@ -175,7 +175,7 @@ it("unmounts the customizer on an external None selection and restores a custom 
   const view = render(<SourcePetsTab onCreatePet={vi.fn()} />);
   await screen.findByRole("button", { name: "Codex The original Codex companion." });
   fireEvent.click(screen.getByRole("button", { name: "自定义", exact: true }));
-  expect(screen.getByRole("dialog", { name: "自定义虚拟宠物" })).toBeTruthy();
+  expect(screen.getByRole("dialog", { name: "自定义智能伙伴" })).toBeTruthy();
   expect(document.body.style.overflow).toBe("hidden");
   act(() => { state = { ...state, selectedPetId: null }; changed(state); });
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -193,14 +193,14 @@ it("unmounts the customizer on an external None selection and restores a custom 
   expect(screen.queryByRole("slider")).toBeNull();
   expect(state).toMatchObject({ selectedPetId: "custom-pet", size: 180, petVisible: true, miniOpen: true });
   fireEvent.click(screen.getByRole("button", { name: "自定义", exact: true }));
-  expect(screen.getByRole("slider", { name: "虚拟宠物大小" })).toHaveProperty("value", "180");
+  expect(screen.getByRole("slider", { name: "智能伙伴大小" })).toHaveProperty("value", "180");
 });
 
 it.each([{ size: 80, progress: "0%" }, { size: 224, progress: "100%" }])("keeps the accent-backed size range and reset at $size", async ({ size, progress }) => {
   render(<SourcePetsTab onCreatePet={vi.fn()} />);
   await screen.findByRole("button", { name: "Codex The original Codex companion." });
   fireEvent.click(screen.getByRole("button", { name: "自定义", exact: true }));
-  const slider = screen.getByRole("slider", { name: "虚拟宠物大小" }) as HTMLInputElement;
+  const slider = screen.getByRole("slider", { name: "智能伙伴大小" }) as HTMLInputElement;
   expect({ min: slider.min, max: slider.max, step: slider.step }).toEqual({ min: "80", max: "224", step: "1" });
   fireEvent.change(slider, { target: { value: String(size) } });
   await waitFor(() => expect(slider).toHaveProperty("value", String(size)));
@@ -219,19 +219,19 @@ it("keeps a newer visibility broadcast after an older toggle reply arrives", asy
   let resolveToggle!: (next: DesktopPetState) => void;
   api.toggleMini.mockReturnValueOnce(new Promise<DesktopPetState>(resolve => { resolveToggle = resolve; }));
   render(<SourcePetsTab onCreatePet={vi.fn()} />);
-  await waitFor(() => expect(screen.getByRole("button", { name: "显示 Mini" })).toHaveProperty("disabled", false));
-  fireEvent.click(screen.getByRole("button", { name: "显示 Mini" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "显示迷你界面" })).toHaveProperty("disabled", false));
+  fireEvent.click(screen.getByRole("button", { name: "显示迷你界面" }));
   const earlierReply = { ...state, miniOpen: true };
   act(() => { state = earlierReply; changed(state); });
-  expect(screen.getByRole("button", { name: "隐藏 Mini" })).toHaveProperty("disabled", true);
+  expect(screen.getByRole("button", { name: "隐藏迷你界面" })).toHaveProperty("disabled", true);
   act(() => { state = { ...state, miniOpen: false, selectedPetId: "dewey", size: 200 }; changed(state); });
-  expect(screen.getByRole("button", { name: "显示 Mini" })).toHaveProperty("disabled", true);
+  expect(screen.getByRole("button", { name: "显示迷你界面" })).toHaveProperty("disabled", true);
   await act(async () => { resolveToggle(earlierReply); });
-  expect(screen.getByRole("button", { name: "显示 Mini" })).toHaveProperty("disabled", false);
-  expect(screen.queryByRole("button", { name: "隐藏 Mini" })).toBeNull();
+  expect(screen.getByRole("button", { name: "显示迷你界面" })).toHaveProperty("disabled", false);
+  expect(screen.queryByRole("button", { name: "隐藏迷你界面" })).toBeNull();
   expect(screen.getByRole("button", { name: "Dewey A calm companion" }).getAttribute("aria-pressed")).toBe("true");
   fireEvent.click(screen.getByRole("button", { name: "自定义", exact: true }));
-  expect(screen.getByRole("slider", { name: "虚拟宠物大小" })).toHaveProperty("value", "200");
+  expect(screen.getByRole("slider", { name: "智能伙伴大小" })).toHaveProperty("value", "200");
   expect(api.update).not.toHaveBeenCalled();
 });
 
@@ -241,26 +241,26 @@ it("isolates toggle replies from a departed subscription and accepts the current
   api.toggleMini.mockReturnValueOnce(new Promise<DesktopPetState>(resolve => { resolveOld = resolve; }))
     .mockReturnValueOnce(new Promise<DesktopPetState>(resolve => { resolveCurrent = resolve; }));
   const view = render(<SourcePetsTab onCreatePet={vi.fn()} />);
-  await waitFor(() => expect(screen.getByRole("button", { name: "显示 Mini" })).toHaveProperty("disabled", false));
+  await waitFor(() => expect(screen.getByRole("button", { name: "显示迷你界面" })).toHaveProperty("disabled", false));
   const oldBroadcast = changed;
   const earlierReply = { ...state, miniOpen: true };
-  fireEvent.click(screen.getByRole("button", { name: "显示 Mini" }));
+  fireEvent.click(screen.getByRole("button", { name: "显示迷你界面" }));
   view.rerender(<SourcePetsTab active={false} onCreatePet={vi.fn()} />);
   expect(api.onStateChanged.mock.results[0].value).toHaveBeenCalledOnce();
   state = { ...state, selectedPetId: "dewey", size: 200 };
   view.rerender(<SourcePetsTab onCreatePet={vi.fn()} />);
-  await waitFor(() => expect(screen.getByRole("button", { name: "显示 Mini" })).toHaveProperty("disabled", false));
+  await waitFor(() => expect(screen.getByRole("button", { name: "显示迷你界面" })).toHaveProperty("disabled", false));
   expect(screen.getByRole("button", { name: "Dewey A calm companion" }).getAttribute("aria-pressed")).toBe("true");
-  fireEvent.click(screen.getByRole("button", { name: "显示 Mini" }));
+  fireEvent.click(screen.getByRole("button", { name: "显示迷你界面" }));
   act(() => oldBroadcast(earlierReply));
   await act(async () => { resolveOld(earlierReply); });
-  expect(screen.getByRole("button", { name: "显示 Mini" })).toHaveProperty("disabled", true);
+  expect(screen.getByRole("button", { name: "显示迷你界面" })).toHaveProperty("disabled", true);
   expect(screen.getByRole("button", { name: "Dewey A calm companion" }).getAttribute("aria-pressed")).toBe("true");
   await act(async () => { state = { ...state, miniOpen: true }; resolveCurrent(state); });
-  expect(screen.getByRole("button", { name: "隐藏 Mini" })).toHaveProperty("disabled", false);
+  expect(screen.getByRole("button", { name: "隐藏迷你界面" })).toHaveProperty("disabled", false);
   expect(screen.getByRole("button", { name: "Dewey A calm companion" }).getAttribute("aria-pressed")).toBe("true");
   fireEvent.click(screen.getByRole("button", { name: "自定义", exact: true }));
-  expect(screen.getByRole("slider", { name: "虚拟宠物大小" })).toHaveProperty("value", "200");
+  expect(screen.getByRole("slider", { name: "智能伙伴大小" })).toHaveProperty("value", "200");
   expect(api.toggleMini).toHaveBeenCalledTimes(2);
 });
 
@@ -270,23 +270,23 @@ it("ignores errors from a departed toggle and retires its current toggle on unmo
   api.toggleMini.mockReturnValueOnce(new Promise<DesktopPetState>((_resolve, reject) => { rejectOld = reject; }))
     .mockReturnValueOnce(new Promise<DesktopPetState>(resolve => { resolveCurrent = resolve; }));
   const view = render(<SourcePetsTab onCreatePet={vi.fn()} />);
-  await waitFor(() => expect(screen.getByRole("button", { name: "显示 Mini" })).toHaveProperty("disabled", false));
-  fireEvent.click(screen.getByRole("button", { name: "显示 Mini" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "显示迷你界面" })).toHaveProperty("disabled", false));
+  fireEvent.click(screen.getByRole("button", { name: "显示迷你界面" }));
   view.rerender(<SourcePetsTab active={false} onCreatePet={vi.fn()} />);
   state = { ...state, miniOpen: true, selectedPetId: "dewey", size: 200 };
   view.rerender(<SourcePetsTab onCreatePet={vi.fn()} />);
-  await waitFor(() => expect(screen.getByRole("button", { name: "隐藏 Mini" })).toHaveProperty("disabled", false));
+  await waitFor(() => expect(screen.getByRole("button", { name: "隐藏迷你界面" })).toHaveProperty("disabled", false));
   await act(async () => { rejectOld(new Error("Previous page toggle failed")); });
   expect(screen.queryByRole("alert")).toBeNull();
-  expect(screen.getByRole("button", { name: "隐藏 Mini" })).toHaveProperty("disabled", false);
+  expect(screen.getByRole("button", { name: "隐藏迷你界面" })).toHaveProperty("disabled", false);
   expect(screen.getByRole("button", { name: "Dewey A calm companion" }).getAttribute("aria-pressed")).toBe("true");
-  fireEvent.click(screen.getByRole("button", { name: "隐藏 Mini" }));
+  fireEvent.click(screen.getByRole("button", { name: "隐藏迷你界面" }));
   const currentBroadcast = changed;
   view.unmount();
   expect(api.onStateChanged.mock.results[1].value).toHaveBeenCalledOnce();
   await act(async () => { currentBroadcast(state); resolveCurrent({ ...state, miniOpen: false }); });
-  expect(screen.queryByRole("button", { name: "显示 Mini" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "隐藏 Mini" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "显示迷你界面" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "隐藏迷你界面" })).toBeNull();
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
@@ -329,21 +329,30 @@ it("SETTINGS-04: toggles Mini visibility mode, records/clears openAvatarOverlay 
   render(<SourcePetsTab onCreatePet={vi.fn()} />);
   await screen.findByRole("button", { name: "Codex The original Codex companion." });
   fireEvent.click(screen.getByRole("button", { name: "自定义", exact: true }));
-  expect(await screen.findByTestId("pet-visibility-control")).toBeTruthy();
+  const dialog = screen.getByRole("dialog", { name: "自定义智能伙伴" });
+  const visibility = await screen.findByTestId("pet-visibility-control");
+  expect(dialog.contains(visibility)).toBe(false);
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
 
   // 1. Visibility mode: always-visible -> on-demand
-  fireEvent.click(screen.getByRole("radio", { name: "按需唤出" }));
+  fireEvent.click(screen.getByRole("button", { name: /可见性.*始终可见/ }));
+  expect(screen.getByRole("menuitemradio", { name: /始终可见/ }).getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(screen.getByRole("menuitemradio", { name: /按需显示/ }));
   await waitFor(() => expect(api.update).toHaveBeenCalledWith({ petVisibility: "on-demand" }));
-  fireEvent.keyDown(screen.getByRole("dialog", { name: "自定义虚拟宠物" }), { key: "Escape" });
+  expect(await screen.findByRole("button", { name: /可见性.*按需显示/ })).toBeTruthy();
 
   // 2. Inline openAvatarOverlay shortcut recorder + active badge + clear
   const recordBtn = screen.getByTestId("pet-overlay-shortcut-record");
+  expect(recordBtn.textContent).toBe("未分配");
   fireEvent.click(recordBtn);
   fireEvent.keyDown(recordBtn, { code: "KeyM", key: "m", ctrlKey: true, shiftKey: true });
   await waitFor(() => expect(api.setOpenAvatarOverlayShortcut).toHaveBeenCalledWith(expect.stringMatching(/Shift\+M$/)));
   expect(await screen.findByText(/已生效/)).toBeTruthy();
   fireEvent.click(screen.getByTestId("pet-overlay-shortcut-clear"));
   await waitFor(() => expect(api.setOpenAvatarOverlayShortcut).toHaveBeenCalledWith(null));
+
+  await waitFor(() => expect(recordBtn.textContent).toBe("未分配"));
 
   // 3. Custom pet v1 upgrade button invokes updateCustomPet and updates feedback
   const upgradeBtn = screen.getByTestId("pet-upgrade-custom:pixel-cat");
@@ -400,4 +409,45 @@ it("W10FW9A-01: does not fake success when updateCustomPet returns requiresSprit
   );
   await waitFor(() => expect(screen.queryByTestId("pet-upgrade-regeneration-guide")).toBeNull());
   expect(screen.getByTestId("pet-upgrade-notice").textContent).toContain("已将 Legacy Cat 升级至 v2");
+});
+
+it("keeps visibility available without a pet and accepts a retry after a failed change", async () => {
+  state = { ...state, selectedPetId: null };
+  api.update.mockRejectedValueOnce(new Error("disk write failed"));
+  render(<SourcePetsTab onCreatePet={vi.fn()} />);
+  const trigger = await screen.findByRole("button", { name: /可见性.*始终可见/ });
+  expect(screen.queryByRole("button", { name: "自定义" })).toBeNull();
+  fireEvent.click(trigger);
+  const onDemand = () => screen.getByRole("menuitemradio", { name: /按需显示/ });
+  expect(onDemand().textContent).toContain("通过菜单显示");
+  fireEvent.keyDown(onDemand(), { key: "Escape" });
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(api.update).not.toHaveBeenCalled();
+  fireEvent.click(trigger);
+  fireEvent.click(onDemand());
+  expect((await screen.findByRole("alert")).textContent).toContain("未能保存 Mini 的可见性设置");
+  expect(trigger.textContent).toContain("始终可见");
+  fireEvent.click(trigger);
+  fireEvent.click(onDemand());
+  await waitFor(() => expect(trigger.textContent).toContain("按需显示"));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(state.selectedPetId).toBeNull();
+  expect(api.toggleMini).not.toHaveBeenCalled();
+});
+
+it("advertises only a working shortcut in the menu and the inline guidance", async () => {
+  render(<SourcePetsTab onCreatePet={vi.fn()} />);
+  const trigger = await screen.findByRole("button", { name: /可见性/ });
+  const editor = screen.getByTestId("pet-overlay-shortcut-record");
+  expect(editor.textContent).toBe("未分配");
+  act(() => changed({ ...state, openAvatarOverlayShortcut: "CommandOrControl+Shift+K", openAvatarOverlayShortcutActive: true }));
+  expect(editor.textContent).toMatch(/K$/);
+  fireEvent.click(trigger);
+  expect(screen.getByRole("menuitemradio", { name: /按需显示/ }).textContent).toContain(editor.textContent);
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+  act(() => changed({ ...state, openAvatarOverlayShortcut: "Alt+U", openAvatarOverlayShortcutError: "occupied" }));
+  expect(screen.getByRole("alert").textContent).toContain("occupied");
+  expect(screen.queryByText(/按下.*即可显示/)).toBeNull();
+  fireEvent.click(trigger);
+  expect(screen.getByRole("menuitemradio", { name: /按需显示/ }).textContent).toContain("通过菜单显示");
 });
