@@ -503,7 +503,11 @@ def test_real_native_rpc_cold_resume_retains_six_fields_and_usage_none_is_not_bi
                     started = await rpc.rpc(2, "thread/start", {"cwd": str(workspace), "approvalPolicy": "never", "sandbox": "danger-full-access"})
                     owner = started["thread"]["id"]
                 else:
-                    await rpc.rpc(2, "thread/resume", {"threadId": owner})
+                    resumed = await rpc.rpc(2, "thread/resume", {"threadId": owner})
+                    replay = await rpc.wait_for_notification("thread/tokenUsage/updated")
+                    assert replay["params"] == {"threadId": owner, "turnId": resumed["thread"]["turns"][-1]["id"],
+                                                 "tokenUsage": all_usage[-1]}
+                    assert not any(m.get("method") == "account/rateLimits/updated" for m in rpc.transport.all_messages)
                 before = len(rpc.transport.all_messages)
                 await rpc.rpc(3, "turn/start", {"threadId": owner, "input": [{"type": "text", "text": f"cold turn {index}"}]})
                 completed = await rpc.wait_for_notification("turn/completed", after_index=before)

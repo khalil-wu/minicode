@@ -64,3 +64,11 @@ Retryable Responses streams follow codex-api/src/sse/responses.rs (436–492,
 Only completed items enter the next sampling request. Rate limits precede
 the reconnect notification. Failed model requests do not advance the
 desktop token count, even when an interim frame carried usage.
+
+Restored usage follows core/src/session/mod.rs (1812–1819, 1859–1866,
+2102–2107) and app-server/src/request_processors/token_usage_replay.rs
+(1–116), thread_processor.rs (4563–4628, 4827–4858, 4926–4939, 5737–5744,
+5884–5933, 5974–6003), thread_lifecycle.rs (1144–1166, 1249–1275).
+MiniCode retains the final TokenCount for each sampled turn alongside
+the context snapshot. Fork and revert cuts restore only retained counts.
+The requesting connection receives the update after its JSON-RPC response.

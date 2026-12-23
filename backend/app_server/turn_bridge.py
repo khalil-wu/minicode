@@ -4130,6 +4130,7 @@ async def run_thread_turn(
     turn_compaction_checkpoints: list[dict[str, Any]] = []
     turn_dynamic_tool_calls: dict[str, dict[str, Any]] = {}
     thread_total_usage: dict[str, int] | None = None
+    latest_turn_count: dict[str, Any] | None = None
     turn_step_usage_emitted = False
     active_turn.session = session
 
@@ -4629,6 +4630,10 @@ async def run_thread_turn(
                     exported["app_server_dynamic_tool_calls"] = merged_dyn_calls
                 if thread_total_usage is not None:
                     exported["app_server_token_usage"] = copy.deepcopy(thread_total_usage)
+                if latest_turn_count is not None:
+                    # Only the last TokenCount per turn is needed for replay
+                    # and for restoring the preceding turn after a cut.
+                    exported.setdefault("app_server_token_counts", {})[turn_id] = latest_turn_count
                 if suspended_payload is not None:
                     exported["app_server_suspended_turn"] = copy.deepcopy(suspended_payload)
                 elif terminal_status in {"completed", "interrupted", "failed"}:
@@ -7577,6 +7582,7 @@ async def run_thread_turn(
                     info, snapshot = data.get("info"), data.get("rate_limits")
                     turn_step_usage_emitted = True
                     if isinstance(info, Mapping):
+                        latest_turn_count = copy.deepcopy(dict(info))
                         canonical_usage = token_usage_info_for_api(info)
                         thread_total_usage = copy.deepcopy(canonical_usage["total"])
                         await _notify_turn("thread/tokenUsage/updated", {
