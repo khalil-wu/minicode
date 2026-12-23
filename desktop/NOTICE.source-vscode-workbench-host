@@ -423,6 +423,16 @@ entries in reverse order. The receiving service derives the workspace id from
 the live configPath URI. Recent files, unrelated workspaces and other windows'
 profiles stay separate.
 
+When a claimed folder selection returns to a retained local view that still
+displays a saved workspace, the host waits for the existing workspace.set
+and show admission, then checks the original shutdown veto. The retained
+workbench supplies its own matching live folderUri via its history service.
+The original _files.windowOpen (src/vs/workbench/contrib/files/browser/
+fileActions.contribution.ts and fileCommands.ts) passes that folderUri to
+BrowserHostService with forceReuseWindow. The same local source handles
+storage flush, beforeunload, navigation and restored editors. Ordinary task
+presentation and cancelled selections do not issue this command.
+
 After renderer occlusion ends, queued file intents await the same geometry
 consumer used by the existing observer/rAF and startup restoration. The resize
 IPC synchronously applies host.resize and returns host.getState; its actual
