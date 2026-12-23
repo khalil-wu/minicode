@@ -1,7 +1,7 @@
 import type { HTMLAttributes } from "react";
 import { useI18n } from "../i18n";
 import { TerminalSquare } from "../lib/icons";
-import { PanelTabCloseIcon, PanelTabContent, PanelTabRename, type PanelTabRenameState } from "../shell/PanelTabContent";
+import { PanelTabCloseButton, PanelTabContent, PanelTabRename, type PanelTabRenameState } from "../shell/PanelTabContent";
 import type { TerminalSessionInfo } from "../stores/types";
 
 export type TerminalTabSummary = {
@@ -29,8 +29,8 @@ export function TerminalTab({ tab, selected, disabled = false, tabIdPrefix, pane
       title={`${title} - ${t(tab.status === "exited" ? "已退出" : "运行中")}`} aria-label={title} onClick={onActivate}>
       <PanelTabContent icon={<TerminalSquare size={16} />} title={title} />
     </button>
-    {!rename && <button type="button" data-panel-tab-close className="mc-sidebar-right-tab-close mc-icon-button mc-icon-button-compact"
+    {!rename && <PanelTabCloseButton
       title={t("删除终端 {v0}", { v0: tab.title })} aria-label={t("删除终端 {v0}", { v0: tab.title })}
-      disabled={disabled || tab.closing} aria-busy={tab.closing} onClick={event => { event.stopPropagation(); onClose(); }}><PanelTabCloseIcon /></button>}
+      disabled={disabled || tab.closing} aria-busy={tab.closing} onClose={onClose} />}
   </div>;
 }

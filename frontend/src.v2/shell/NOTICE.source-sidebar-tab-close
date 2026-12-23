@@ -31,3 +31,9 @@ Installed Codex Desktop 26.1218.42203, webview/assets/async/509236.8d4d50043d.js
   absolute end-1.75 top-1/2 -translate-y-1/2. Inline actions stay relative.
   webview/assets/c1686baad7bb.css uses the individual translate property
   for this offset, so changing transform during a press preserves alignment.
+  _B also sets tabindex=-1, stops pointerdown, prevents and stops mousedown
+  and invokes the owner on click. CcBj.C in 860372.ef7d37dcc3.js supplies
+  the ghost iconMd control. Its transparent border, full radius, tertiary
+  foreground and distinct secondary ghost hover/active backgrounds follow
+  the light and dark Codex presets (iF8Z.N and iF8Z.e). The mask artwork
+  is webview/assets/f8c9b0c83595.svg, identical to the YWua path above.

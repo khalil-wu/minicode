@@ -37,7 +37,7 @@ import { chatFileIcon } from "../lib/chat-file-icons";
 import { workspaceFileTabMenuItems } from "./WorkspaceFileTabs";
 import { ContextMenu } from "../components/ContextMenu";
 import { PanelTabStrip } from "./PanelTabStrip";
-import { PanelTabCloseIcon, PanelTabContent, PanelTabRename, type PanelTabRenameState } from "./PanelTabContent";
+import { PanelTabCloseButton, PanelTabContent, PanelTabRename, type PanelTabRenameState } from "./PanelTabContent";
 import { setCodeMainChatVisible } from "./code-main-chat";
 import { pickFilesBrowserDirectory, reuseCodeExplorerForFiles, shouldReuseCodeExplorerForFiles } from "./code-files-navigation";
 import { getActiveComposerPromptInput } from "../composer/composer-prompt-input";
@@ -1463,24 +1463,15 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
                   )} />
                 </button>
                 {!renameFor(key) && (
-                  <button
-                    type="button" data-panel-tab-close disabled={disabled}
+                  <PanelTabCloseButton disabled={disabled}
                     title={tr("关闭{label}标签页", { label })}
                     aria-label={tr("关闭{label}标签页", { label })}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      const isPinned = pinnedKeys.includes(key);
-                      if (isPinned) {
-                        void closeSharedTabs([key]);
-                        return;
-                      }
-                      if (isSideChatNative) void closeSideChatTab(nativeId!);
+                    onClose={() => {
+                      if (pinnedKeys.includes(key)) void closeSharedTabs([key]);
+                      else if (isSideChatNative) void closeSideChatTab(nativeId!);
                       else closeOpenTab(t.id);
                     }}
-                    className="mc-sidebar-right-tab-close mc-icon-button mc-icon-button-compact"
-                  >
-                    <PanelTabCloseIcon />
-                  </button>
+                  />
                 )}
               </div>
             ),
