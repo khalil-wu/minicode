@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { createPortal } from "react-dom";
+import { SkillDetailsDefaultIcon, SkillMoreIcon } from "./SkillDetailsArtwork";
 import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
 import { SkillIcon } from "../components/SkillIcon";
 import { ContextMenu } from "../components/ContextMenu";
@@ -11,15 +12,6 @@ import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } 
 import type { SkillInfo } from "../stores/types";
 import { copyText } from "../lib/clipboard";
 import "./SkillDetailsDialog.css";
-
-// webview.asar 182679.594c9523ce.js af8M.p → zeOu.rZ, 16px.
-function SkillMoreIcon() {
-  return <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-    <path d="M3.3375 6.8125c0.65 0 1.1875 0.525 1.1875 1.1875 0 0.6625-0.5375 1.1875-1.1875 1.1875-0.6625 0-1.2-0.525-1.2-1.1875 0-0.6625 0.5375-1.1875 1.2-1.1875z" />
-    <path d="M8 6.8125c0.6625 0 1.1875 0.525 1.1875 1.1875 0 0.6625-0.525 1.1875-1.1875 1.1875-0.6625 0-1.1875-0.525-1.1875-1.1875 0-0.6625 0.525-1.1875 1.1875-1.1875z" />
-    <path d="M12.6625 6.8125c0.6625 0 1.2 0.525 1.2 1.1875 0 0.6625-0.5375 1.1875-1.2 1.1875-0.65 0-1.1875-0.525-1.1875-1.1875 0-0.6625 0.5375-1.1875 1.1875-1.1875z" />
-  </svg>;
-}
 
 export type SettingsSkill = SkillInfo & { path: string; enabled: boolean; uninstall_name?: string | null;
   catalog_scope?: { workspace_root: string; group_id: string; group_name: string } };
@@ -111,13 +103,15 @@ export function SkillDetailsDialog({ skill, workspaceRoot, pending, readOnly = f
     reload,
   ]);
   const name = detail?.display_name || skill.display_name || skill.name;
-  const description = detail?.description || skill.description;
   // x944.C passes a plain title to QzPM.P in settings. Only standalone
   // catalog cards use HucD.R, and public previews have no installed state.
   const catalog = presentation === "catalog";
   const showSkillKind = catalog && !catalogPluginSkill;
+  const description = (catalog && skill.short_description) || detail?.description || skill.description;
+  const iconUrl = catalogPluginSkill?.iconUrl || skill.icon_large || skill.icon;
+  const iconAsset = catalogPluginSkill?.iconAsset || publicPreview?.iconAsset;
   const strippedContent = detail ? detail.content.replace(/^# [^\r\n]*(?:\r?\n|$)/, "") : "";
-  const includedFiles = presentation === "catalog" && Array.isArray(detail?.included_files)
+  const includedFiles = catalog && Array.isArray(detail?.included_files)
     ? detail.included_files.filter((item) => Boolean(item?.relative_path))
     : [];
   return createPortal(<div className="skill-details-backdrop" onClick={onClose}>
@@ -132,7 +126,9 @@ export function SkillDetailsDialog({ skill, workspaceRoot, pending, readOnly = f
       <header className="skill-details-toolbar">
         <div className="skill-details-heading">
           <span className="skill-details-icon" data-rounded={showSkillKind} aria-hidden="true">
-            <SkillIcon value={name} size={skill.icon_large ? 38 : 24} iconUrl={catalogPluginSkill?.iconUrl || skill.icon_large || skill.icon} iconAsset={catalogPluginSkill?.iconAsset || publicPreview?.iconAsset} />
+            {iconUrl || iconAsset
+              ? <SkillIcon value={name} size={skill.icon_large ? 38 : 24} iconUrl={iconUrl} iconAsset={iconAsset} />
+              : <SkillDetailsDefaultIcon />}
           </span>
           <div className="skill-details-heading-text">
             <h2 id={titleId} aria-label={name}>
