@@ -125,6 +125,61 @@ async def test_ephemeral_thread_reads_are_live_only(tmp_path, monkeypatch, fork)
 
 
 @pytest.mark.asyncio
+async def test_ephemeral_thread_cannot_enter_persistent_backends(tmp_path, monkeypatch):
+    _isolate_settings_env(monkeypatch, tmp_path)
+    async with _server(tmp_path) as rpc:
+        tid = (await rpc.rpc(2, "thread/start", {"cwd": str(tmp_path), "ephemeral": True}))["thread"]["id"]
+        await _turn(rpc, 3, tid, "Temporary conversation")
+        base = {"threadId": tid}
+        data = {"input": [{"type": "text", "text": "EPHEMERAL_QUEUED"}]}
+        attachment = {"attachmentType": "example", "identityKey": "placeholder"}
+        submission = {"queuedSubmissionId": "absent"}
+        unsupported = "ephemeral thread does not support "
+        queue = unsupported + f"queued submissions: {tid}"
+        goal = unsupported + f"goals: {tid}"
+        metadata = unsupported + f"metadata updates: {tid}"
+        for index, (method, fields, message) in enumerate([
+            ("thread/queue/add", data, "Invalid request: missing field `clientUserMessageId`"),
+            ("thread/queue/add", {**data, "clientUserMessageId": "test"}, queue),
+            ("thread/queue/list", {}, queue),
+            ("thread/queue/update", {**data, **submission}, queue),
+            ("thread/queue/delete", submission, queue),
+            ("thread/queue/reorder", {"queuedSubmissionIds": []}, queue),
+            ("thread/queue/start", {}, queue),
+            ("thread/goal/set", {"objective": "Temporary goal", "status": "paused"}, goal),
+            ("thread/goal/get", {}, goal),
+            ("thread/goal/clear", {}, goal),
+            ("thread/name/set", {"name": "Example"}, metadata),
+            ("thread/metadata/update", {"gitInfo": {"branch": "example"}}, metadata),
+            ("thread/memoryMode/set", {"mode": "enabled"}, metadata),
+            ("thread/section/move", {"sectionId": None}, unsupported + f"section moves: {tid}"),
+            ("thread/readState/update", {"operation": {"type": "read"}, "expectedRevision": "test"},
+             "thread read state unavailable"),
+            ("thread/archive", {}, f"no rollout found for thread id {tid}"),
+            ("thread/unarchive", {}, f"no archived rollout found for thread id {tid}"),
+            ("thread/delete", {}, f"thread is not persisted and cannot be deleted: {tid}"),
+        ], 4):
+            reply = await rpc.rpc_raw(index, method, {**base, **fields})
+            assert reply.get("error") == {"code": -32600, "message": message}, (method, reply)
+        for index, op in enumerate(("add", "remove"), 30):
+            reply = await rpc.rpc_raw(index, "thread/attachment/" + op, {**base, **attachment, "payload": {}})
+            assert reply["error"] == {"code": -32602, "message": f"thread not found: {tid}"}
+        assert await rpc.rpc(32, "thread/attachment/list", base) == {"data": [], "nextCursor": None}
+        assert (await rpc.rpc(33, "thread/loaded/list", {}))["data"] == [tid]
+        assert (await rpc.rpc(34, "thread/read", base))["thread"]["name"] is None
+        await _turn(rpc, 35, tid, "Still live")
+        assert not any(e.get("method") in {"thread/queue/changed", "thread/deleted", "thread/archived",
+            "thread/name/updated", "thread/section/changed", "thread/attachment/updated"} for e in rpc.transport.all_messages)
+        parent = (await rpc.rpc(36, "thread/start", {"cwd": str(tmp_path)}))["thread"]["id"]
+        stored = {"threadId": parent, "input": [{"type": "text", "text": "Keep persistent follow-up"}]}
+        await rpc.rpc(37, "thread/queue/add", {**stored, "clientUserMessageId": "durable"})
+    async with _server(tmp_path) as rpc:
+        page = await rpc.rpc(2, "thread/queue/list", {"threadId": parent})
+        assert [row["input"] for row in page["data"]] == [stored["input"]]
+    _assert_absent(tmp_path, tid, "EPHEMERAL_QUEUED")
+
+
+@pytest.mark.asyncio
 async def test_ephemeral_turns_keep_live_context_without_journal_or_runtime_files(tmp_path, monkeypatch):
     settings = _isolate_settings_env(monkeypatch, tmp_path)
     workspace = tmp_path / "workspace"

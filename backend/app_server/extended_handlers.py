@@ -701,10 +701,12 @@ class AppServerExtendedHandlersMixin:
 
     async def handle_thread_queue_add(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         """Add a queued follow-up submission matching common.rs thread/queue/add."""
-        tid = await self._require_existing_thread(params)
+        from .thread_items import required_string
+
+        client_msg_id = required_string(params, "clientUserMessageId")
+        tid = await self._require_existing_thread(params, persisted_for="queued submissions")
         await self._merge_shared_durable_queue_for_thread_async(tid)
         parts, text_val = self._normalize_queue_input(params)
-        client_msg_id = str(params.get("clientUserMessageId") or "").strip() or f"msg_{uuid.uuid4().hex[:12]}"
         metadata = params.get("responsesapiClientMetadata")
         if metadata is not None and not isinstance(metadata, Mapping):
             raise JsonRpcError(INVALID_PARAMS, "responsesapiClientMetadata must be an object")
@@ -733,7 +735,7 @@ class AppServerExtendedHandlersMixin:
 
     async def handle_thread_queue_update(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         """Update an existing queued submission in place, preserving metadata when omitted or empty."""
-        tid = await self._require_existing_thread(params)
+        tid = await self._require_existing_thread(params, persisted_for="queued submissions")
         await self._merge_shared_durable_queue_for_thread_async(tid)
         qid = _non_empty_str(params.get("queuedSubmissionId"), "queuedSubmissionId")
         parts, text_val = self._normalize_queue_input(params)
@@ -756,7 +758,7 @@ class AppServerExtendedHandlersMixin:
 
     async def handle_thread_queue_delete(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         """Delete a queued submission by queuedSubmissionId."""
-        tid = await self._require_existing_thread(params)
+        tid = await self._require_existing_thread(params, persisted_for="queued submissions")
         await self._merge_shared_durable_queue_for_thread_async(tid)
         qid = _non_empty_str(params.get("queuedSubmissionId"), "queuedSubmissionId")
         queue = self._queued_messages.get(tid, [])
@@ -774,7 +776,7 @@ class AppServerExtendedHandlersMixin:
 
     async def handle_thread_queue_reorder(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         """Reorder queued submissions strictly matching existing queued IDs."""
-        tid = await self._require_existing_thread(params)
+        tid = await self._require_existing_thread(params, persisted_for="queued submissions")
         await self._merge_shared_durable_queue_for_thread_async(tid)
         raw_ids = params.get("queuedSubmissionIds")
         if not isinstance(raw_ids, list) or not all(isinstance(x, str) and x.strip() for x in raw_ids):
@@ -793,7 +795,7 @@ class AppServerExtendedHandlersMixin:
 
     async def handle_thread_queue_start(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         """Pop the specified (or head) queued submission and start a turn immediately."""
-        tid = await self._require_existing_thread(params)
+        tid = await self._require_existing_thread(params, persisted_for="queued submissions")
         await self._merge_shared_durable_queue_for_thread_async(tid)
         queue = self._queued_messages.get(tid, [])
         if not queue:
@@ -2792,7 +2794,7 @@ class AppServerExtendedHandlersMixin:
 
     async def handle_thread_section_move(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         """Move a thread into/between thread sections via ThreadSectionStore."""
-        tid = await self._require_existing_thread(params)
+        tid = await self._require_existing_thread(params, persisted_for="section moves")
         if "sectionId" not in params:
             raise JsonRpcError(INVALID_PARAMS, "sectionId is required")
         raw_sid = params["sectionId"]
@@ -2916,6 +2918,8 @@ class AppServerExtendedHandlersMixin:
             default=50,
             maximum=self._MAX_THREAD_ATTACHMENT_LIST_PAGE_SIZE,
         )
+        if self.repository.is_live_ephemeral(tid):
+            return {"data": [], "nextCursor": None}
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         items = [
             self._format_api_thread_attachment(item, thread_id=tid)
@@ -2936,6 +2940,8 @@ class AppServerExtendedHandlersMixin:
             raise JsonRpcError(INVALID_PARAMS, "payload is required")
         payload = copy.deepcopy(params.get("payload"))
         self._validate_thread_attachment_payload(payload)
+        if self.repository.is_live_ephemeral(tid):
+            raise JsonRpcError(INVALID_PARAMS, f"thread not found: {tid}")
 
         def _insert_if_absent() -> tuple[str, dict[str, Any]]:
             storage_key = worktree_identity(identity_key) if attachment_type == "worktree" else identity_key
@@ -2995,6 +3001,8 @@ class AppServerExtendedHandlersMixin:
         attachment_type = _non_empty_str(params.get("attachmentType"), "attachmentType")
         identity_key = _non_empty_str(params.get("identityKey"), "identityKey")
         self._validate_thread_attachment_identity(attachment_type, identity_key)
+        if self.repository.is_live_ephemeral(tid):
+            raise JsonRpcError(INVALID_PARAMS, f"thread not found: {tid}")
 
         def _remove() -> dict[str, Any] | None:
             removed: dict[str, Any] | None = None

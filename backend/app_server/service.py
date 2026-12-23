@@ -8189,6 +8189,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+        self._require_thread_persistence(tid, "goals")
         return {"goal": self._serialize_thread_goal(getattr(record, "goal", None), thread_id=tid)}
 
     def _active_turn_for_thread(self, tid: str) -> ActiveTurn | None:
@@ -8210,6 +8211,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         session: JsonRpcSession | None,
     ) -> None:
         """Schedule post-turn queued follow-up dequeue or active goal auto-continuation."""
+        if self.repository.is_live_ephemeral(tid):
+            return
         existing = self._post_turn_dispatch_tasks.get(tid)
         if existing is not None and not existing.done():
             return
@@ -8318,6 +8321,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+        self._require_thread_persistence(tid, "goals")
         if getattr(record, "archived", False):
             raise JsonRpcError(
                 INVALID_REQUEST,
@@ -8457,6 +8461,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+        self._require_thread_persistence(tid, "goals")
         if getattr(record, "archived", False):
             raise JsonRpcError(
                 INVALID_REQUEST,
@@ -8545,6 +8550,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if not isinstance(raw_mode, str) or raw_mode.strip().lower() not in {"enabled", "disabled"}:
             raise JsonRpcError(INVALID_PARAMS, "mode must be 'enabled' or 'disabled'")
         normalized_mode = raw_mode.strip().lower()
+        self._require_thread_persistence(tid, "metadata updates")
         updated = await to_thread_cancel_safe(self.repository.update_memory_mode, tid, normalized_mode)
         if updated is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
@@ -8713,6 +8719,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         existing = await to_thread_cancel_safe(self.repository.get_conversation_summary, tid) if tid else None
         if is_temporary_side_chat_record(existing):
             raise JsonRpcError(INVALID_REQUEST, f"Cannot rename a temporary side conversation: {tid}")
+        self._require_thread_persistence(tid, "metadata updates")
         updated = await to_thread_cancel_safe(self.repository.rename_conversation, tid, name)
         if updated is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
@@ -9095,11 +9102,15 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
     async def handle_thread_archive(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         tid = str(params.get("threadId") or "").strip()
+        if self.repository.is_live_ephemeral(tid):
+            raise JsonRpcError(INVALID_REQUEST, f"no rollout found for thread id {tid}")
         self._cancel_post_turn_dispatch(tid)
         return await self._fence_and_drain_for_lifecycle(tid, operation="archive", session=session)
 
     async def handle_thread_unarchive(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         tid = str(params.get("threadId") or "").strip()
+        if self.repository.is_live_ephemeral(tid):
+            raise JsonRpcError(INVALID_REQUEST, f"no archived rollout found for thread id {tid}")
         updated = await to_thread_cancel_safe(self.repository.set_archived, tid, False)
         if updated is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
@@ -9112,6 +9123,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
     async def handle_thread_delete(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         tid = str(params.get("threadId") or "").strip()
+        if self.repository.is_live_ephemeral(tid):
+            raise JsonRpcError(INVALID_REQUEST, f"thread is not persisted and cannot be deleted: {tid}")
         return await self._fence_and_drain_for_lifecycle(tid, operation="delete", session=session)
 
     async def handle_thread_unsubscribe(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
@@ -12268,6 +12281,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 project_updated = True
                 new_project_id = clean_pid or None
 
+        self._require_thread_persistence(tid, "metadata updates")
         saved = await to_thread_cancel_safe(self.repository.save_conversation, updated)
         if project_updated:
             await self._broadcast_notification(
@@ -14419,13 +14433,19 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._terminate_exec_entry(entry)
         return {}
 
-    async def _require_existing_thread(self, params: Mapping[str, Any]) -> str:
+    def _require_thread_persistence(self, tid: str, operation: str) -> None:
+        if self.repository.is_live_ephemeral(tid):
+            raise JsonRpcError(INVALID_REQUEST, f"ephemeral thread does not support {operation}: {tid}")
+
+    async def _require_existing_thread(self, params: Mapping[str, Any], *, persisted_for: str = "") -> str:
         tid = str(params.get("threadId") or "").strip()
         if not tid:
             raise JsonRpcError(INVALID_PARAMS, "threadId is required")
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+        if persisted_for:
+            self._require_thread_persistence(tid, persisted_for)
         return tid
 
     async def handle_mcp_oauth_login(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
@@ -14595,7 +14615,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
     async def handle_thread_queue_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         from .extended_handlers import _paginate_slice, _parse_offset_cursor, _parse_page_limit as _parse_ext_limit
 
-        tid = await self._require_existing_thread(params)
+        tid = await self._require_existing_thread(params, persisted_for="queued submissions")
         await self._merge_shared_durable_queue_for_thread_async(tid)
         start = _parse_offset_cursor(params.get("cursor"))
         limit = _parse_ext_limit(params.get("limit"), default=50, maximum=200)
@@ -14609,7 +14629,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         }
 
     async def handle_thread_queue_enqueue(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
-        tid = await self._require_existing_thread(params)
+        tid = await self._require_existing_thread(params, persisted_for="queued submissions")
         await self._merge_shared_durable_queue_for_thread_async(tid)
         raw_text = params.get("text")
         raw_input = params.get("input")
@@ -14687,7 +14707,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         return response
 
     async def handle_thread_queue_cancel(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
-        tid = await self._require_existing_thread(params)
+        tid = await self._require_existing_thread(params, persisted_for="queued submissions")
         await self._merge_shared_durable_queue_for_thread_async(tid)
         item_id = str(params.get("itemId") or params.get("messageId") or "").strip()
         if not item_id:
@@ -14706,7 +14726,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         return {"threadId": tid, "cancelled": cancelled, "items": copy.deepcopy(self._queued_messages.get(tid, []))}
 
     async def handle_thread_queue_clear(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
-        tid = await self._require_existing_thread(params)
+        tid = await self._require_existing_thread(params, persisted_for="queued submissions")
         await self._merge_shared_durable_queue_for_thread_async(tid)
         cleared = len(self._queued_messages.pop(tid, []))
         if cleared:
