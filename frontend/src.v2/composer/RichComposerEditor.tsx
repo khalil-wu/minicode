@@ -121,7 +121,7 @@ interface Props {
   onFocusChange(focused: boolean): void;
   onChange(value: string, selection: ComposerSelection, document: RichComposerDocument): void;
   onSelectionChange(value: string, selection: ComposerSelection): void;
-  onKeyDown(event: KeyboardEvent): void;
+  onKeyDown(event: KeyboardEvent, inCodeBlock?: boolean): void;
   onPaste(event: ClipboardEvent): void;
   onDrop(event: DragEvent): void;
   onCompositionChange(composing: boolean): void;
@@ -622,7 +622,7 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
             || openTable(latest.current.referenceMentions !== false)(view.state, view.dispatch))) return true;
         if (!plainTextMode.current && event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey
           && latest.current.enterBehavior === "enter" && exitCode(view.state, view.dispatch)) return true;
-        latest.current.onKeyDown(event);
+        latest.current.onKeyDown(event, view.state.selection.$from.parent.type === schema.nodes.code_block);
         if (plainTextMode.current && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey
           && ["b", "i", "e"].includes(event.key.toLowerCase())) {
           event.preventDefault(); return true;

@@ -357,7 +357,20 @@ const loadConversationDraftPreferences = (id: string): Promise<DesktopPreference
   return request;
 };
 
-export const startConversationDraft = (options: ConversationDraftOptions = {}): string => {
+export const startConversationDraft = (options: ConversationDraftOptions = {}): string => openConversationDraft(options);
+
+// The first turn keeps the original draft's resource, command and browser owner.
+// Selecting the next home draft before the first await also tells the existing
+// materialization path not to navigate when the create receipt arrives.
+export function continueHomeAfterBackgroundSubmit(id: string): string | undefined {
+  const state = useAppStore.getState();
+  const submitted = state.conversationDrafts[id];
+  if (!submitted || state.activeConversationDraftId !== id || state.pendingConversationSwitchId || state.conversationId) return;
+  return openConversationDraft({ forceNew: true, bindWorkspace: submitted.bindWorkspace, workspaceRoot: submitted.workspaceRoot,
+    sidebarSectionId: submitted.sidebarSectionId, appMode: submitted.appMode, officialAccount: submitted.officialAccount }, submitted);
+}
+
+function openConversationDraft(options: ConversationDraftOptions, continued?: ConversationDraftContext): string {
   const state = useAppStore.getState();
   const currentIsProjectless = state.conversations.some(item => item.id === state.conversationId
     && item.executionCwd && !item.workspaceRoot && !item.worktreePath);
@@ -376,6 +389,13 @@ export const startConversationDraft = (options: ConversationDraftOptions = {}): 
   if (state.conversationId) state.snapshotAgentState(state.conversationId);
   state.snapshotWorkbenchState();
   const context = newConversationDraftContext(state, workspaceRoot, bindWorkspace, options);
+  if (continued) {
+    context.modelSelection = { ...continued.modelSelection };
+    context.modelProjection = continued.modelProjection;
+    context.permissionEdited = continued.permissionEdited;
+    const extended = getDraftExtendedOptions(continued.id);
+    if (extended) setDraftExtendedOptions(context.id, extended);
+  }
   if (!options.forceNew) {
     transferDiffComments(getDiffCommentScope(null, workspaceRoot), getDiffCommentScope(context.id, workspaceRoot));
     transferSelectionQuotes(selectionQuoteOwnerKey(null, null), selectionQuoteOwnerKey(null, context.id));
@@ -386,13 +406,13 @@ export const startConversationDraft = (options: ConversationDraftOptions = {}): 
     const body = options.forceNew ? emptyComposerDraft() : bodies[legacyKey] ?? (!current.conversationId && !current.activeConversationDraftId
       && workspaceRootsEqual(current.workingDirectory, workspaceRoot) ? composerDraftOf(current) : emptyComposerDraft());
     if (!options.forceNew) delete bodies[legacyKey];
-    bodies[context.id] = body;
+    bodies[context.id] = continued ? { ...body, agentMode: state.agentMode } : body;
     return { conversationDrafts: { ...current.conversationDrafts, [context.id]: context },
       workspaceComposerDrafts: bodies, homeConversationDraftIds: { ...current.homeConversationDraftIds, [key]: context.id } };
   });
   selectConversationDraft(context.id, { snapshotCurrent: false });
   return context.id;
-};
+}
 
 /** A confirmed server deletion also retires its pending local binding. */
 export const discardConversationDraftsForOwner = (owner: string) => {

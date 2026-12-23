@@ -4,7 +4,7 @@ import { useCachedOfficialAgentSelection } from "../hooks/useOfficialAgentSelect
 import { desktop, type EmbeddedBrowserState, type RemoteDesktopConnection } from "../desktop/runtime";
 import { apiBase, authHeaders } from "../protocol/api";
 import { buildApprovalResponseCommand } from "../protocol/prompt-responses";
-import { getDraftExtendedOptions, readSelectedLocalEnvironment } from "../stores/conversation-drafts";
+import { continueHomeAfterBackgroundSubmit, getDraftExtendedOptions, readSelectedLocalEnvironment } from "../stores/conversation-drafts";
 import {
   clearConsumedIncludeUncommitted,
   getDraftMemoryOverride,
@@ -1375,7 +1375,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     return runSubmission(() => submitCurrentDraft(behavior));
   };
 
-  const submitCurrentDraft = async (busyBehavior: FollowUpBehavior) => {
+  const submitCurrentDraft = async (busyBehavior: FollowUpBehavior, navigation: "foreground" | "background" = "foreground") => {
     const liveAtSubmit = useAppStore.getState();
     if (liveAtSubmit.pendingConversationSwitchId) return;
     if (sendState === "stop" && !draft.trim()) return;
@@ -1623,6 +1623,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     let admittedConversationId = conversationAtSend;
     const accepted: { result?: CommandResultEvent } = {};
     let draftClaim: ReturnType<typeof claimSubmittedDraft> | undefined;
+    let nextHomeId: string | undefined;
     let locallySubmitted = false;
     let explicitlyRejected = false;
     let failureReason: string | undefined;
@@ -1814,6 +1815,9 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         workspaceRoot: workspaceAtSend, userMessageId: submittedUserMessageId,
         selectedCommand: () => selectedSlashCommandRef.current });
       submittedDraftClaims.current.add(draftClaim);
+      if (navigation === "background" && capturedDraft.draftId) {
+        nextHomeId = continueHomeAfterBackgroundSubmit(capturedDraft.draftId);
+      }
     };
     const restoreDraft = () => {
       if (draftRestored) return true;
@@ -1848,6 +1852,20 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     };
     const preserveRejectedDraft = () => {
       if (!draftClaim || draftRetained) return;
+      // A failed create has no sidebar destination. Keep the rejected input
+      // accessible on its successor without overwriting the next message.
+      const live = useAppStore.getState();
+      const successor = nextHomeId && live.conversationDrafts[nextHomeId];
+      const submitted = capturedDraft.draftId && live.conversationDrafts[capturedDraft.draftId];
+      if (successor && submitted && !submitted.conversationId) {
+        const owner = successor.adopted && successor.conversationId
+          ? { kind: "conversation" as const, id: successor.conversationId, workspaceRoot: successor.executionCwd ?? workspaceAtSend }
+          : { kind: "draft" as const, id: successor.id, workspaceRoot: workspaceAtSend };
+        retainFailedComposerInput({ owner, message: { ...submittedUserMessage, failureMessage: failureReason || submitted.selectionError || undefined },
+          draft: capturedComposer, comments: submittedComments });
+        draftRetained = true;
+        return;
+      }
       if (restoreDraft()) { discardRetainedComposerInput(submittedUserMessageId); return; }
       if (capturedComposer.queuedEdit) return;
       const state = useAppStore.getState();
@@ -2605,11 +2623,20 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     return () => { active = false; };
   }, [envDetectedPlatformWin]);
 
-  const submitInBackgroundRef = useRef<() => void>(() => {});
-  submitInBackgroundRef.current = () => {
-    if (minimal || hasPendingApproval) return;
-    void runSubmission(() => submitCurrentDraft("queue"));
+  const submitInBackground = () => {
+    const state = useAppStore.getState();
+    const owner = state.activeConversationDraftId;
+    const context = owner ? state.conversationDrafts[owner] : undefined;
+    if (minimal || hasPendingApproval || planImplementation || sendState !== "idle" || !state.composerDraftsReady
+      || state.pendingConversationSwitchId || state.conversationId || owner !== activeDraftId || context?.materializing
+      || context?.conversationId || state.queuedEdit || state.isStreaming || state.goalMode || activeSlashCommand
+      || getDraftExtendedOptions(owner ?? PENDING_DRAFT_SLOT_ID)?.ephemeral
+      || ["checking", "recording", "transcribing"].includes(dictationController.getSnapshot().phase)) return false;
+    void runSubmission(() => submitCurrentDraft(state.followUpBehavior, "background"));
+    return true;
   };
+  const submitInBackgroundRef = useRef(submitInBackground);
+  submitInBackgroundRef.current = submitInBackground;
 
   useEffect(() => {
     const isEn = locale === "en-US";
@@ -3226,6 +3253,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         onContextSuggestionChange={handleContextSuggestionChange}
         selectionRequest={selectionRequest}
         onSubmit={submit}
+        onSubmitInBackground={submitInBackground}
         onAlternateSubmit={submitAlternateFollowUp}
         isResponseInProgress={isStreaming}
         menuOpen={Boolean(contextSuggestion) || Boolean(reviewOwner && !reviewOwner.dismissed) || slashPanelOpen || mentionPanelOpen || skillPanelOpen || historyOpen}
