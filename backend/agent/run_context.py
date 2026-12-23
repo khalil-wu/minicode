@@ -105,6 +105,7 @@ class RunContext:
     network_approval_service: Any | None = None
     session_source: str = "sdk"
     app_server_message_phases: bool = False
+    response_item_id_generator: Callable[[str], str] | None = None
     isolated: bool = False
     # Private response capture runs the canonical turn up to provider I/O.
     # Its owner drains the turn before publishing the captured response.

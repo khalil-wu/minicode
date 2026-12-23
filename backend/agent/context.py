@@ -5047,7 +5047,21 @@ class ContextBuilder:
             elif not is_user_input_result:
                 content = truncate_history_output(content, history_policy)
 
+        call_index = next((index for index in range(len(self._history) - 1, -1, -1)
+            if any(call.id == tool_call_id for call in self._history[index].tool_calls or [])), None)
         content_metadata: dict[str, Any] = {}
+        run = getattr(self._tool_execution_context, "run_context", None)
+        generate_id = getattr(run, "response_item_id_generator", None)
+        if generate_id is not None and tool_call_id and getattr(settings, "wire_api", None) == "responses":
+            # Session::assign_missing_response_item_id runs once on history
+            # admission. A reconnect or a cold replay must reuse that exact ID.
+            calls = self._history[call_index].provider_items if call_index is not None else []
+            prefix = "fco"
+            if result.tool_search_output is not None:
+                prefix = "tso"
+            elif any(item.get("type") == "custom_tool_call" and item.get("call_id") == tool_call_id for item in calls):
+                prefix = "ctco"
+            content_metadata["model_item_id"] = generate_id(prefix)
         if post_output is None and (
             tool_name in {"web_search", "web_fetch"}
             or result.result_kind in {"web", "search"}
@@ -5084,8 +5098,6 @@ class ContextBuilder:
         # Thread context can arrive while the tool runs (for example the
         # terminal Realtime tail). Keep its real result next to the call,
         # before that context, as the streamed-tool consumer already does.
-        call_index = next((index for index in range(len(self._history) - 2, -1, -1)
-            if any(call.id == tool_call_id for call in self._history[index].tool_calls or [])), None)
         if call_index is not None and any(message.role != "tool" for message in self._history[call_index + 1:-1]):
             self.settle_streamed_tool_message(self._history[call_index])
         self._compact_old_user_runtime_context_for_cache()

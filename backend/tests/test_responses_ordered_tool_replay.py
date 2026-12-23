@@ -7,12 +7,51 @@ import httpx
 import pytest
 
 from backend.agent.context import ContextBuilder
+from backend.agent.run_context import RunContext
 from backend.config import LLMSettings
 from backend.llm.base import LLMMessage, StreamEventType, ToolCallEvent
 from backend.llm.openai_adapter import OpenAIAdapter
+from backend.permissions.context import PermissionContext, ToolExecutionContext
 from backend.tests.guardian_http_fixture import http_endpoint, send_sse
 from backend.tests.test_committed_tool_scheduling import WorkTool, run_case
 from backend.tests.test_responses_websocket import function_call, terminal
+from backend.tools.base import ToolResult
+
+
+@pytest.mark.asyncio
+async def test_output_ids_belong_to_the_admitted_tool_variant_and_survive_snapshot_replay(tmp_path):
+    issued = []
+
+    def next_id(prefix):
+        issued.append(prefix)
+        return f"{prefix}_{len(issued)}"
+
+    settings = LLMSettings(api_key="fixture", wire_api="responses", supports_custom_tools=True)
+    adapter = OpenAIAdapter(settings)
+    try:
+        context = ContextBuilder(llm=adapter, workspace_root=tmp_path)
+        context.bind_tool_context(ToolExecutionContext(PermissionContext(),
+            run_context=RunContext(response_item_id_generator=next_id)))
+        context.append_user("Check the tool results.")
+        items = [function_call(), {"type": "custom_tool_call", "id": "ctc_2", "call_id": "call-2",
+            "name": "apply_patch", "input": "patch"}, {"type": "tool_search_call", "id": "tsc_3",
+            "call_id": "call-3", "execution": "client", "arguments": {"query": "inspect"}}]
+        calls = [ToolCallEvent(item["call_id"], item.get("name", "tool_search"), {}) for item in items]
+        context.append_assistant_tool_calls(calls, provider_items=items)
+        context.append_tool_result("call-1", "inspect", ToolResult("failed", is_error=True))
+        context.append_tool_result("call-2", "apply_patch", ToolResult("done"))
+        context.append_tool_result("call-3", "tool_search", ToolResult("", tool_search_output=[]))
+        restored = ContextBuilder(llm=adapter, workspace_root=tmp_path)
+        restored.load_snapshot(json.loads(json.dumps(context.export_snapshot())))
+        for builder in (context, restored):
+            outputs = [i for i in adapter._build_responses_input(builder._history) if i["type"].endswith("_output")]
+            assert [(o["type"], o["id"], o["call_id"]) for o in outputs] == [
+                ("function_call_output", "fco_1", "call-1"), ("custom_tool_call_output", "ctco_2", "call-2"),
+                ("tool_search_output", "tso_3", "call-3"),
+            ]
+        assert issued == ["fco", "ctco", "tso"]
+    finally:
+        await adapter.aclose()
 
 
 @pytest.mark.asyncio
@@ -62,6 +101,7 @@ async def test_tool_then_reasoning_keeps_provider_order_on_next_request_and_snap
         assert replay[:-1] == output
         assert replay[-1]["type"] == "function_call_output"
         assert replay[-1]["call_id"] == "call-1"
+        assert "id" not in replay[-1]  # The standalone SDK supplied no session ID generator.
         assert "inspect finished" in replay[-1]["output"]
 
 

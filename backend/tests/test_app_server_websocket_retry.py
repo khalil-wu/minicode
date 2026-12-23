@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 import json
 import socket
 from types import SimpleNamespace
+from uuid import UUID
 
 import pytest
 import uvicorn
@@ -51,12 +52,13 @@ async def test_tool_results_and_closed_items_survive_disconnect_without_extra_us
     spec = {"name": "audit_echo", "description": "Echo the fixture input", "inputSchema": {
         "type": "object", "properties": {"input": {"type": "string"}}, "required": ["input"],
     }}
-    requests = []
+    requests, warmups = [], []
 
     async def respond(ws):
         async for raw in ws:
             body = json.loads(raw)
             if body.get("generate") is False:
+                warmups.append(body)
                 await ws.send(json.dumps({"type": "response.completed", "response": {
                     "id": "warmup", "status": "completed", "output": [],
                 }}))
@@ -97,20 +99,30 @@ async def test_tool_results_and_closed_items_survive_disconnect_without_extra_us
             errors = [e["params"]["error"]["message"] for e in events if e.get("method") == "error"]
             assert errors == ["Reconnecting... 2/2"]
             expected_items = []
+            output_ids = []
             for n, request in enumerate(requests[1:], 1):
                 if with_commentary:
                     expected_items.append(("message", f"comment_{n}", None))
-                expected_items += [("function_call", f"fc_{n}", f"call_{n}"), ("function_call_output", None, f"call_{n}")]
                 items = request["input"]
+                output_id = items[-1]["id"]
+                assert output_id.startswith("fco_") and UUID(output_id[4:]).version == 7
+                assert output_id not in output_ids
+                output_ids.append(output_id)
+                expected_items += [("function_call", f"fc_{n}", f"call_{n}"), ("function_call_output", output_id, f"call_{n}")]
                 begin = next(i for i, obj in enumerate(items) if "Check the tool results." in str(obj))
-                assert [(i["type"], i.get("id") if i.get("type") != "function_call_output" else None,
-                         i.get("call_id")) for i in items[begin + 1:]] == expected_items
+                assert [(i["type"], i.get("id"), i.get("call_id")) for i in items[begin + 1:]] == expected_items
                 assert items[-1]["output"] == f"Result {n}"
-        async with _desktop_socket(workspace, store) as (rpc, _, _events):
+        async with _desktop_socket(workspace, store) as (rpc, receive, _events):
             [turn] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
             assert [i["id"] for i in turn["items"] if i["type"] == "dynamicToolCall"] == calls
             assert [i["id"] for i in turn["items"] if i["type"] == "agentMessage"] == (
                 ["comment_1", "comment_2", "resp_3-final"] if with_commentary else ["resp_3-final"])
+            assert (await _run_turn(rpc, receive, tid, "Continue after restart."))["status"] == "completed"
+            assert len(requests) == 4 and len(warmups) == 2
+            assert requests[-1]["previous_response_id"] == "warmup"
+            outputs = [i for i in warmups[-1]["input"] + requests[-1]["input"] if i["type"] == "function_call_output"]
+            assert outputs == [{"type": "function_call_output", "id": key, "call_id": call, "output": f"Result {n}"}
+                               for n, (key, call) in enumerate(zip(output_ids, calls, strict=True), 1)]
 
 
 @pytest.mark.asyncio

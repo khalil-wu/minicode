@@ -84,6 +84,11 @@ Committed tool calls follow core/src/session/turn.rs (3198–3289, 3791–3809).
 Drain their results before the retry notification, preserving the original
 completed item order and leaving unfinished narration out of replay.
 
+Tool result IDs follow core/src/session/mod.rs (591–600, 3939–3954),
+core/src/session/session.rs (747–749) and protocol/src/models.rs (1484–1503).
+The desktop Responses session assigns the typed UUIDv7 once on admission.
+Retries and resumed threads read the stored ID independently of call_id.
+
 History mode follows app-server-protocol/src/protocol/v2/thread.rs
 (117–119), v2/thread_data.rs (76–99), app-server/src/request_processors/
 thread_processor.rs (59–60, 926–936, 974–995, 1299–1309, 1596–1599,
