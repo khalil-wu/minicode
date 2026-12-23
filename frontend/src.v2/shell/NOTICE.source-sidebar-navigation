@@ -10,10 +10,15 @@ contain no separate license or copyright declaration.
   retains the pending row across asynchronous switches and stops at an edge.
   akqC.K filters hidden, inert, disabled and popup items. cWcs.K reveals the
   target in its nearest scroll container, including zoom and scroll padding.
+  ahUx.P and ahUx.o track the original chord until any participating
+  modifier is released. The renderer records the keys during event capture
+  because the native menu returns the action without a keyboard event.
   nJ1j attaches the commands and makes a collapsed sidebar available during
   activation. Y6VI.c yields focus to contextual plugin navigation.
 946952.b43b24a148.js
   pc3U.G registers previousThread and nextThread for the active sidebar.
+  VpQc leaves IME Process and AltGraph events to the input method, including
+  when the physical key matches a configured binding.
 182679.594c9523ce.js
   cbxg registers key repeat, platform bindings and unified navigation search.
 340807.938ec1c362.js

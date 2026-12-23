@@ -1,4 +1,5 @@
 import type { AppStore } from "../stores/types";
+import { isSidebarAction } from "./sidebar-navigation";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { hasActiveFocusTrap } from "../hooks/useFocusTrap";
 import { shortcutChords, type ShortcutActionId } from "./keyboard-shortcuts";
@@ -68,6 +69,7 @@ export const shortcutEventWithin = (event: Event, selector: string): boolean =>
 
 /** Native webview sequences and typing keys yield to editors, composers and terminals. */
 export const shortcutBindingAllowedInContext = (event: KeyboardEvent, binding: string, action: ShortcutActionId): boolean => {
+  if (isSidebarAction(action) && (event.key === "Process" || event.getModifierState("AltGraph"))) return false;
   if (!shortcutEventWithin(event, EDITABLE_SHORTCUT_TARGET)) return true;
   // Codex 81727 nM yields browser history to the editing target even for modified keys.
   if (action === "browserBack" || action === "browserForward") return false;
