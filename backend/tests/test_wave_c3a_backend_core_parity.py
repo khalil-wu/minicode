@@ -947,7 +947,7 @@ async def test_core013_refreshed_skill_snapshot_used_for_explicit_activation(
         boundary = SimpleNamespace(
             has_new_input=True,
             content="$setup-codex",
-            consumed_steer=SimpleNamespace(input_origin="user"),
+            consumed_steer=SimpleNamespace(input_origin="user", preceding_response_items=()),
             attachments=None,
         )
         kernel = SimpleNamespace(

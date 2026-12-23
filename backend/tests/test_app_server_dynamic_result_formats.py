@@ -288,7 +288,7 @@ def _frozen_provider_frames(request_number):
     return [{**frame, "sequence_number": index} for index, frame in enumerate(frames)]
 
 
-async def _run_dynamic_turn(tmp_path, monkeypatch, reply, text, *, first_frames=None):
+async def _run_dynamic_turn(tmp_path, monkeypatch, reply, text, *, first_frames=None, user_retry=False):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     repository = ConversationRepository(base_dir=tmp_path / "repository")
@@ -355,6 +355,13 @@ async def _run_dynamic_turn(tmp_path, monkeypatch, reply, text, *, first_frames=
                 ]}, RPC()))["turn"]["id"]
                 task = service._active_turns[(thread_id, turn_id)].task
                 await asyncio.wait_for(task, 15)
+                if user_retry:
+                    assert len(http_requests) == 1
+                    turn_id = (await service.handle_turn_start({"threadId": thread_id, "input": [
+                        {"type": "text", "text": "Please retry the request."},
+                    ]}, RPC()))["turn"]["id"]
+                    task = service._active_turns[(thread_id, turn_id)].task
+                    await asyncio.wait_for(task, 15)
                 receipt["finalRaw"] = deepcopy(repository.get_conversation(thread_id).transcript)
                 receipt["warmHistory"] = await history(service, thread_id)
                 await service.shutdown()
@@ -435,7 +442,8 @@ def _assert_dynamic_history(receipt, expected):
 async def test_cancelled_dynamic_preview_has_no_public_item_or_replay(
     tmp_path, monkeypatch, last_frame, status, error_kind,
 ):
-    # Stop before OutputItemDone, then let the provider retry return its final answer.
+    # Stop before OutputItemDone. A failed stream retries automatically,
+    # whereas max_output_tokens waits for the user to start another turn.
     frames = []
     for frame in _frozen_provider_frames(1):
         frames.append(frame)
@@ -448,7 +456,8 @@ async def test_cancelled_dynamic_preview_has_no_public_item_or_replay(
     else:
         response["incomplete_details"] = {"reason": "max_output_tokens"}
     frames.append({"type": f"response.{status}", "response": response, "sequence_number": len(frames)})
-    receipt = await _run_dynamic_turn(tmp_path, monkeypatch, None, None, first_frames=frames)
+    receipt = await _run_dynamic_turn(tmp_path, monkeypatch, None, None, first_frames=frames,
+                                      user_retry=status == "incomplete")
 
     # The SDK still needs a cancellation to close the streaming preview in Chat.
     assert [(e["type"], e["data"]["status"], e["data"].get("error_kind")) for e in receipt["sdkEvents"]
@@ -457,7 +466,14 @@ async def test_cancelled_dynamic_preview_has_no_public_item_or_replay(
     ]
     assert receipt["dynamicRequests"] == []
     notifications = receipt["rpcNotifications"]
-    assert [e["params"]["turn"]["status"] for e in notifications if e["method"] == "turn/completed"] == ["completed"]
+    turns = [e["params"]["turn"] for e in notifications if e["method"] == "turn/completed"]
+    if status == "incomplete":
+        assert [t["status"] for t in turns] == ["failed", "completed"]
+        assert turns[0]["error"]["message"] == "Incomplete response returned, reason: max_output_tokens"
+        assert [e["params"]["willRetry"] for e in notifications if e["method"] == "error"] == [False]
+        assert "Please retry the request." in json.dumps(receipt["httpRequests"][1]["body"]["input"])
+    else:
+        assert [t["status"] for t in turns] == ["completed"]
     assert not [e for e in notifications if e["params"].get("item", {}).get("type") == "dynamicToolCall"]
     assert not any(message.get("tool_calls") for message in receipt["finalRaw"])
     assert len(receipt["httpRequests"]) == 2

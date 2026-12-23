@@ -128,18 +128,19 @@ def _retain_completed_answer(*, context_builder, stream_text, candidate_text,
                              provider_phase, provider_items) -> list[AgentEvent]:
     events: list[AgentEvent] = []
     if candidate_text.strip():
-        # Seal the completed model item before appending pending user or
-        # coordination input. The current turn continues from both records.
-        started = stream_text.start_agent_message()
-        if started is not None:
-            events.append(started)
-        completed = stream_text.complete_active_agent_message(
-            candidate_text,
-            source="retained",
-            status="completed",
-        )
-        if completed is not None:
-            events.append(completed)
+        # OutputItemDone may already have sealed the visible message. Retain
+        # its model input in either case before appending the pending input.
+        if not getattr(stream_text, "final_candidate_completed", False):
+            started = stream_text.start_agent_message()
+            if started is not None:
+                events.append(started)
+            completed = stream_text.complete_active_agent_message(
+                candidate_text,
+                source="retained",
+                status="completed",
+            )
+            if completed is not None:
+                events.append(completed)
         append_assistant_history(
             context_builder,
             candidate_text,
