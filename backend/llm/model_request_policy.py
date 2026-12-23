@@ -179,13 +179,19 @@ def source_model_request_capabilities(model: str, definition: Any = None) -> dic
     return capabilities
 
 
+def enabled_service_tier(config: Any, tier: str | None) -> str | None:
+    """Codex features/src/lib.rs::service_tier_enabled, independent of ModelInfo."""
+    if tier is None or tier == "flex":
+        return tier
+    return tier if config.feature_flags.enabled("ultrafast_mode" if tier == "ultrafast" else "fast_mode", True) else None
+
+
 def resolve_model_request_policy(config: Any, *, model: str, definition: Any = None, root_service_tier: str | None = None) -> ModelRequestPolicy:
     effective = config.config_layer_stack.effective_config() if config.config_layer_stack is not None else {}
     capability = source_model_request_capabilities(model, definition)
-    tier_enabled = root_service_tier == "flex" or config.feature_flags.enabled("ultrafast_mode" if root_service_tier == "ultrafast" else "fast_mode", True)
     # child_config::apply_spawn_agent_service_tier replaces the role tier with
     # the root user's selected tier, including clearing it when the root is None.
-    tier = root_service_tier if tier_enabled else None
+    tier = enabled_service_tier(config, root_service_tier)
     return ModelRequestPolicy(model=model, reasoning_summary=effective.get("model_reasoning_summary") if capability["supports_reasoning_summary_parameter"] else "none",
         verbosity=effective.get("model_verbosity", capability.get("default_verbosity")) if capability["support_verbosity"] else None,
         service_tier=tier, service_tiers=tuple(entry["id"] for entry in capability["service_tiers"]),

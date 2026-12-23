@@ -115,6 +115,7 @@ from .turn_bridge import (
     normalize_collaboration_mode,
     normalize_dynamic_tools,
     normalize_sandbox_policy,
+    normalize_selected_service_tier,
     resolve_model_override_params,
     resolve_thread_instruction_overrides,
     resolve_thread_policy,
@@ -1229,9 +1230,31 @@ def _resolve_resume_model_overrides(
     return {} if rejoining else updates
 
 
+def _configured_thread_service_tier(params: Mapping[str, Any], cfg: Any) -> str | None:
+    """Codex config/mod.rs:4267–4283 applies typed overrides before request and file config."""
+    from backend.llm.model_request_policy import enabled_service_tier
+
+    overrides = params.get("config")
+    if "serviceTier" in params:
+        value = params["serviceTier"]
+    elif isinstance(overrides, Mapping) and "service_tier" in overrides:
+        value = overrides["service_tier"]
+    else:
+        layer = cfg.config_layer_stack
+        value = layer.effective_config().get("service_tier") if layer is not None else None
+        if value is None:
+            return None
+    try:
+        tier = normalize_selected_service_tier(value)
+    except ValueError as exc:
+        raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+    return enabled_service_tier(cfg, tier) if tier in ("priority", "ultrafast") else tier
+
+
 def _build_thread_lifecycle_response(
     thread: dict[str, Any],
     *,
+    settings_snap: Mapping[str, Any],
     config: Any | None = None,
     record: Any | None = None,
     instruction_sources: list[str] | None = None,
@@ -1251,11 +1274,6 @@ def _build_thread_lifecycle_response(
             model_provider = str(getattr(config.llm, "provider", "") or "").strip()
         if not effort:
             effort = str(getattr(config.llm, "reasoning_effort", "") or "").strip()
-    settings_snap = (
-        _build_thread_settings_snapshot(record, config=config)
-        if record is not None
-        else {}
-    )
     resp: dict[str, Any] = {
         "thread": thread,
         "disabledPluginIds": _extract_disabled_plugin_ids(record),
@@ -5592,7 +5610,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             "platformOs": platform_os,
         }
 
-    async def _capture_model_list_owner(self, cwd: Path, *, resolve_credentials: bool):
+    async def _capture_model_list_owner(self, cwd: Path, *, resolve_credentials: bool, config: Any = None):
         from copy import deepcopy
 
         # Config/account reloads replace the catalog owner before any fetch can
@@ -5604,7 +5622,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if owners is None:
             owners = self._model_list_runtimes = {}
         async with lock:
-            cfg = await to_thread_cancel_safe(load_config, cwd=cwd, resolve_credentials=resolve_credentials)
+            cfg = config or await to_thread_cancel_safe(load_config, cwd=cwd, resolve_credentials=resolve_credentials)
             settings = cfg.config_layer_stack.effective_config()
             previous = owners.get(cwd)
             if previous is not None and previous[0] == settings and previous[1].active:
@@ -6759,6 +6777,50 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 await snapshot.aclose()
         return list(cache.sources)
 
+    async def _thread_lifecycle_response(
+        self, thread: dict[str, Any], record: Any, cfg: Any, session: JsonRpcSession, *,
+        notify_started: bool = False, **options: Any,
+    ) -> dict[str, Any]:
+        """session.rs::effective_thread_config_snapshot and thread_state.rs:183,267."""
+        from backend.llm.model_request_policy import enabled_service_tier, resolve_model_request_policy
+
+        settings = _build_thread_settings_snapshot(record, config=cfg, default_workspace=self.default_workspace,
+            environment_manager=self.environment_manager())
+        tier = enabled_service_tier(cfg, settings["serviceTier"])
+        owner = self.thread_runtime(self._store_id(), record.id)
+        warning = None
+        if tier is not None and tier not in ("default", "flex"):
+            model = settings["model"]
+            runtime = self.model_runtime
+            if runtime is None:
+                _, _, runtime = await self._capture_model_list_owner(Path(settings["cwd"]).resolve(),
+                    resolve_credentials=False, config=cfg)
+            definition = runtime.get_model(settings["modelProvider"], model)
+            policy = resolve_model_request_policy(cfg, model=model, definition=definition, root_service_tier=tier)
+            if policy.service_tier_for_request(tier) is None:
+                if owner.last_thread_settings is None:
+                    warning = (f"Configured service tier `{tier}` is not advertised as supported for model "
+                               f"`{model}` and will be omitted from requests.")
+                tier = None
+        settings["serviceTier"] = tier
+        # The first listener starts at the effective snapshot. Subsequent
+        # notifications carry the user's selected tier, even if unsupported.
+        if owner.last_thread_settings is None:
+            owner.last_thread_settings = settings
+        response = _build_thread_lifecycle_response(thread, config=cfg, record=record, settings_snap=settings, **options)
+        if notify_started:
+            await self._notify_thread_started(thread, session)
+        if warning is not None:
+            async def warn() -> None:
+                await self._notify_thread_subscribers(record.id, "warning",
+                    {"threadId": record.id, "message": warning}, trigger_session=session)
+
+            if hasattr(session, "after_response"):
+                session.after_response(warn)
+            else:
+                await warn()
+        return response
+
     async def handle_thread_start(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         self._ensure_not_draining()
         cwd = str(params.get("cwd") or self.default_workspace)
@@ -6799,6 +6861,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
         configured_summary = effective.get("model_reasoning_summary")
         if isinstance(configured_summary, str) and configured_summary:
             initial_snapshot["app_server_settings"] = {"summary": configured_summary}
+        configured_tier = _configured_thread_service_tier(params, cfg)
+        if configured_tier is not None:
+            initial_snapshot.setdefault("app_server_settings", {})["service_tier"] = configured_tier
         if dynamic_tools:
             initial_snapshot["app_server_dynamic_tools"] = dynamic_tools
         raw_disabled_plugins = params.get("disabledPluginIds")
@@ -6877,11 +6942,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._session_end_fired.discard(record.id)
         self._subscribe_thread(record.id, session)
         thread = self._serialize_thread_for_service(record, include_turns=True)
-        response = _build_thread_lifecycle_response(
-            thread, config=cfg, record=record, instruction_sources=instruction_sources,
-        )
-        await self._notify_thread_started(thread, session)
-        return response
+        return await self._thread_lifecycle_response(thread, record, cfg, session,
+            notify_started=True, instruction_sources=instruction_sources)
 
     async def _load_thread_for_resume(
         self, tid: str, params: dict[str, Any], history_override: list[dict[str, Any]] | None,
@@ -6935,9 +6997,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if not rejoining:
             settings_updates = {
                 key: validated_fields[key]
-                for key in ("summary", "service_tier", "approvals_reviewer", "personality", "disabled_plugin_ids")
+                for key in ("summary", "approvals_reviewer", "personality", "disabled_plugin_ids")
                 if key in validated_fields
             }
+            # thread_processor.rs:4286,4370 keeps the last selection except
+            # when the resume itself supplies a typed or config override.
+            if "serviceTier" in params or "service_tier" in (params.get("config") or {}):
+                settings_updates["service_tier"] = _configured_thread_service_tier(params, cfg)
             if permissions_override is not None:
                 settings_updates["active_permission_profile"] = permissions_override
             if environments_override is not None:
@@ -7076,10 +7142,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         thread = self._serialize_thread_for_service(record)
         if not exclude_turns:
             thread["turns"] = turns
-        response = _build_thread_lifecycle_response(
-            thread,
-            config=cfg,
-            record=record,
+        response = await self._thread_lifecycle_response(
+            thread, record, cfg, session,
             instruction_sources=instruction_sources,
             turns_backwards_cursor=turns_cursor,
             items_backwards_cursor=items_cursor,
@@ -7142,11 +7206,6 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 raise JsonRpcError(INVALID_PARAMS, "threadSource must be a non-empty string")
             thread_source = raw_thread_source.strip()
         fork_settings_updates: dict[str, Any] = {}
-        if "serviceTier" in params:
-            raw_tier = params.get("serviceTier")
-            if raw_tier is not None and not isinstance(raw_tier, str):
-                raise JsonRpcError(INVALID_PARAMS, "serviceTier must be a string or null")
-            fork_settings_updates["service_tier"] = raw_tier.strip() or None if isinstance(raw_tier, str) else None
         if "approvalsReviewer" in params and params.get("approvalsReviewer") is not None:
             raw_reviewer = params.get("approvalsReviewer")
             if not isinstance(raw_reviewer, str) or not raw_reviewer.strip():
@@ -7189,6 +7248,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
             cfg = await to_thread_cancel_safe(load_config, cwd=effective_cwd)
         except SettingsError as exc:
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+
+        # thread_processor.rs:5646–5678. Ordinary forks load fresh config
+        # even if the source thread has a different active tier.
+        if not params.get("experimentalPredictionMode"):
+            tier = _configured_thread_service_tier(params, cfg)
+            inherited = (source.context_snapshot or {}).get("app_server_settings") or {}
+            if tier is not None or "service_tier" in inherited:
+                fork_settings_updates["service_tier"] = tier
 
         active_turn_ids = self._active_turn_ids_for(tid)
         transcript_override: list[dict[str, Any]] | None = None
@@ -7294,15 +7361,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 ),
                 **({"hidesParent": True} if hb.get("hides_parent") else {}),
             }
-        response = _build_thread_lifecycle_response(
-            thread,
-            config=cfg,
-            record=cloned,
-            instruction_sources=instruction_sources,
-        )
-        if not attach_to_source:
-            await self._notify_thread_started(thread, session)
-        return response
+        return await self._thread_lifecycle_response(thread, cloned, cfg, session,
+            notify_started=not attach_to_source, instruction_sources=instruction_sources)
 
     async def _close_and_drop_thread_runtime(self, tid: str) -> None:
         popped_rt = self._thread_runtimes.pop((self._store_id(), tid), None)
@@ -9617,12 +9677,16 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     llm_updates["reasoning_effort"] = selected_effort
                 config = replace(config, llm=replace(config.llm, **llm_updates))
             stored = (record.context_snapshot or {}).get("app_server_settings") or {}
-            if stored.get("summary") is not None:
-                from backend.llm.model_request_policy import resolve_model_request_policy
+            if stored.get("summary") is not None or stored.get("service_tier") is not None:
+                from backend.llm.model_request_policy import enabled_service_tier, resolve_model_request_policy
 
                 policy = config.model_request_policy or resolve_model_request_policy(
                     config, model=config.llm.model, root_service_tier=stored.get("service_tier"))
-                config = replace(config, model_request_policy=replace(policy, reasoning_summary=stored["summary"]))
+                if stored.get("summary") is not None:
+                    policy = replace(policy, reasoning_summary=stored["summary"])
+                if stored.get("service_tier") is not None and config.model_request_policy is not None:
+                    policy = replace(policy, service_tier=enabled_service_tier(config, stored["service_tier"]))
+                config = replace(config, model_request_policy=policy)
             model_resources = ThreadModelResources()
             compact_artifact_store = None
             compact_run = None
@@ -12531,7 +12595,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             )
             environments_override = validate_and_normalize_environments(params.get("environments"))
             runtime_ws_roots_override = validate_and_normalize_runtime_workspace_roots(params.get("runtimeWorkspaceRoots"))
-            validate_turn_settings_fields(params)
+            validated_fields = validate_turn_settings_fields(params)
             model_updates = resolve_model_override_params(
                 params, cwd=Path(params.get("cwd") or record.execution_cwd or record.workspace_root or self.default_workspace)
             )
@@ -12612,11 +12676,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if runtime_ws_roots_override is not None:
             existing_settings["runtime_workspace_roots"] = list(runtime_ws_roots_override)
 
-        if "serviceTier" in params:
-            raw_tier = params["serviceTier"]
-            if raw_tier is not None and not isinstance(raw_tier, str):
-                raise JsonRpcError(INVALID_PARAMS, "serviceTier must be a string or null")
-            existing_settings["service_tier"] = raw_tier.strip() if isinstance(raw_tier, str) and raw_tier.strip() else None
+        if "service_tier" in validated_fields:
+            existing_settings["service_tier"] = validated_fields["service_tier"]
 
         if "summary" in params and params["summary"] is not None:
             if not isinstance(params["summary"], str):
@@ -12688,7 +12749,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
         # acknowledge explicit updates and accepted steers before notifying.
         options = dict(config=cfg, default_workspace=self.default_workspace, environment_manager=self.environment_manager())
         thread_settings = _build_thread_settings_snapshot(saved, **options)
-        if _build_thread_settings_snapshot(record, **options) == thread_settings:
+        owner = self.thread_runtime(self._store_id(), tid)
+        previous = owner.last_thread_settings or _build_thread_settings_snapshot(record, **options)
+        owner.last_thread_settings = thread_settings
+        if previous == thread_settings:
             return {}
 
         async def emit() -> None:
