@@ -14,6 +14,7 @@ staged below the caller-owned root and activated with one atomic rename.
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import ipaddress
 import json
@@ -252,6 +253,7 @@ def materialize_source(
     overwrite: bool = True,
     copy_local_directory: bool = False,
     validate: Callable[[Path], None] | None = None,
+    validate_staged_copy: Callable[[Path], None] | None = None,
     after_activate: Callable[[MaterializedSource], None] | None = None,
     activation_scope: Callable[[], ContextManager[None]] | None = None,
     reference_git_dir: Path | None = None,
@@ -260,8 +262,9 @@ def materialize_source(
     """Stage, validate, activate, and commit one source transactionally.
 
     ``validate`` runs against the isolated staged root before ``destination``
-    changes. ``after_activate`` runs while the previous destination is still
-    recoverable; an exception from it rolls the filesystem activation back.
+    changes. ``validate_staged_copy`` can recheck the final copied bytes before
+    writing provenance or moving the destination. ``after_activate`` runs while
+    the previous destination is still recoverable and can roll activation back.
     ``activation_scope`` surrounds recovery and publication, not the fetch or
     validation, so a registry can recheck its owner without locking network IO.
     Local directory sources are caller-owned, so they are validated and
@@ -285,7 +288,8 @@ def materialize_source(
                 if after_activate is not None:
                     after_activate(result)
                 return result
-            return _activate(root, destination, parsed, overwrite=overwrite, after_activate=after_activate)
+            return _activate(root, destination, parsed, overwrite=overwrite,
+                             validate_staged_copy=validate_staged_copy, after_activate=after_activate)
 
     if parsed.kind == "directory":
         path = Path(parsed.locator).expanduser().resolve()
@@ -366,6 +370,7 @@ def _activate(
     source: MarketplaceSource,
     *,
     overwrite: bool,
+    validate_staged_copy: Callable[[Path], None] | None = None,
     after_activate: Callable[[MaterializedSource], None] | None = None,
 ) -> MaterializedSource:
     if destination.exists() and not overwrite:
@@ -377,10 +382,14 @@ def _activate(
         shutil.copytree(source_root, staged_copy, symlinks=False)
         sha = _git_head(staged_copy) if (staged_copy / ".git").is_dir() else ""
         result = MaterializedSource(destination, source, resolved_ref=source.ref, resolved_sha=sha)
+        if validate_staged_copy is not None:
+            validate_staged_copy(staged_copy)
         # MiniCode writes activation metadata into the staged tree so readers can
         # never observe a new root without matching provenance.
         _write_provenance(staged_copy, result)
         if destination.exists():
+            if not overwrite:
+                raise MaterializationError(f"destination already exists: {destination}")
             destination.replace(backup)
         staged_copy.replace(destination)
         activated = True
@@ -418,7 +427,21 @@ def _activate(
         raise
 
 
-def _assert_materialized_root(root: Path) -> Path:
+def materialized_tree_revision(root: Path) -> str:
+    """Compare whole, validated bundles, including local scripts and empty directories."""
+    paths: list[tuple[Path, int]] = []
+    resolved = _assert_materialized_root(root, collect=paths)
+    digest = hashlib.sha256()
+    for path, mode in sorted(paths):
+        digest.update(os.fsencode(path.relative_to(resolved).as_posix()) + b"\0")
+        digest.update(mode.to_bytes(4, "big"))
+        if stat.S_ISREG(mode):
+            with path.open("rb") as stream:
+                digest.update(hashlib.file_digest(stream, "sha256").digest())
+    return digest.hexdigest()
+
+
+def _assert_materialized_root(root: Path, *, collect: list[tuple[Path, int]] | None = None) -> Path:
     if root.is_symlink():
         raise MaterializationError("materialized source root is a symbolic link")
     resolved = root.resolve()
@@ -453,6 +476,8 @@ def _assert_materialized_root(root: Path) -> Path:
                 reparse_flag = int(getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0) or 0)
                 if reparse_flag and file_attributes & reparse_flag:
                     raise MaterializationError(f"materialized source contains a reparse point: {relative}")
+                if collect is not None:
+                    collect.append((Path(entry.path), metadata.st_mode))
                 if stat.S_ISDIR(metadata.st_mode):
                     pending.append(Path(entry.path))
                     continue

@@ -6,6 +6,7 @@ import { LanguageProvider } from "../i18n";
 import { SkillsMarketplace } from "./SkillsMarketplace";
 import { sendClientCommand } from "../protocol/ws-outbox";
 import { pushToast } from "./ToastContainer";
+import { showConfirm } from "./DialogService";
 import { useSkillSettings } from "./useSkillSettings";
 import { handleCommandCatalogEvent } from "../chat/commandCatalogEvents";
 
@@ -34,6 +35,7 @@ let docsEnabled = true;
 let docsInstalled = true;
 const settingsPayload = (root = "C:/marketplace") => ({ skills: [...(docsInstalled ? [{ ...docs, enabled: docsEnabled, uninstall_name: "docs" }] : []), { ...internal, enabled: true }], plugin_skills: [], available_skills: docsInstalled && docsEnabled ? [docs, internal] : [internal], workspace_root: root });
 const rawSkill = "---\nname: docs\ndescription: Actual document workflow\n---\n# Document workflow\n\nFull original Skill instructions.\n";
+const duplicateImport = { detail: { resolution: "UPDATE_EXISTING", skill_name: "docs-extra", revision: "a".repeat(64) } };
 const openSkill = async (name: string) => fireEvent.click((await screen.findAllByRole("button", { name: `查看技能详情 ${name}` }))[0]);
 const openPublic = () => {
   fireEvent.click(screen.getByRole("button", { name: "添加", exact: true }));
@@ -311,6 +313,31 @@ describe("Plugins and skills workspace", () => {
     expect(screen.queryByRole("menuitem", { name: "录制技能" })).toBeNull();
     fireEvent.click(screen.getByRole("menuitem", { name: "导入本地技能" }));
     await waitFor(() => expect(fetch).toHaveBeenCalledWith("http://test.local/api/skills/import", expect.objectContaining({ body: JSON.stringify({ source_path: "C:/skills/local" }) })));
+  });
+  it.each(["cancel", "legacy", "changed", "switch tabs"])("never deletes a skill on an import conflict (%s)", async scenario => {
+    const originalFetch = fetch;
+    let imports = 0;
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(input).endsWith("/api/skills/import")) return originalFetch(input, init);
+      imports++;
+      if (scenario === "legacy") return Promise.resolve(new Response("Skill 'docs' already exists", { status: 409 }));
+      return Promise.resolve(imports === 1 ? json(duplicateImport, 409) : new Response("Skill changed", { status: 409 }));
+    }));
+    if (scenario === "cancel") vi.mocked(showConfirm).mockResolvedValueOnce(false);
+    if (scenario === "switch tabs") vi.mocked(showConfirm).mockImplementationOnce(async () => {
+      useAppStore.setState({ skillsMarketplaceTab: "plugins" });
+      return true;
+    });
+    render(<SkillsMarketplace />);
+    fireEvent.click(screen.getByRole("button", { name: "添加", exact: true }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "导入本地技能" }));
+    if (scenario === "legacy" || scenario === "changed") {
+      await waitFor(() => expect(pushToast).toHaveBeenCalledWith(scenario === "legacy" ? "Skill 'docs' already exists" : "Skill changed", "error"));
+    } else await waitFor(() => expect(showConfirm).toHaveBeenCalled());
+    expect(imports).toBe(scenario === "changed" ? 2 : 1);
+    expect(showConfirm).toHaveBeenCalledTimes(scenario === "legacy" ? 0 : 1);
+    expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
+    expect(pushToast).not.toHaveBeenCalledWith("已导入本地技能", "success");
   });
   it("preserves query and an in-flight installation across tab switches and page hiding", async () => {
     let finish!: (response: Response) => void;
@@ -616,7 +643,7 @@ describe("Plugins and skills workspace", () => {
       }
       if (url.pathname === "/api/skills/import" && init?.method === "POST") {
         importCalls += 1;
-        if (importCalls === 1) return Promise.resolve(new Response("Skill 'docs' already exists", { status: 409 }));
+        if (importCalls === 1) return Promise.resolve(json(duplicateImport, 409));
         return Promise.resolve(json({ imported: true }));
       }
       return originalFetch(input, init);
@@ -644,5 +671,10 @@ describe("Plugins and skills workspace", () => {
     fireEvent.click(screen.getByRole("button", { name: "添加", exact: true }));
     fireEvent.click(screen.getByRole("menuitem", { name: "导入本地技能" }));
     await waitFor(() => expect(importCalls).toBe(2));
+    expect(showConfirm).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("“docs-extra”"), danger: true }));
+    expect(fetch).toHaveBeenCalledWith("http://test.local/api/skills/import", expect.objectContaining({
+      method: "POST", body: JSON.stringify({ source_path: "C:/skills/local", expected_revision: duplicateImport.detail.revision }),
+    }));
+    expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
   });
 });

@@ -14,6 +14,7 @@ import { userAttachmentFileIcon } from "../chat/components/user-attachment-icons
 import { isDesktop, pickDirectory, revealRegisteredSkill } from "../desktop/runtime";
 import { openRegisteredSkillPreview } from "../chat/openAttachmentPreview";
 import { copyText } from "../lib/clipboard";
+import { safeJsonParse } from "../lib/safe-parse";
 import { clearMarketplaceReturnFocus, consumeMarketplaceReturnFocus, openSettings } from "../lib/settings-navigation";
 import { selectSkillForComposer } from "../lib/select-skill-for-composer";
 import { readLS, writeLS } from "../stores/shared-helpers";
@@ -170,12 +171,16 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
     pendingRef.current = true;
     setOperation(`${kind}:${name}`);
     const owner = captureExtensionSettingsOwner();
+    const canContinueImport = () => {
+      const state = useAppStore.getState();
+      return state.skillsMarketplaceOpen && state.skillsMarketplaceTab === "skills" && extensionSettingsOwnerMatches(owner);
+    };
     const headers = authHeaders({ "content-type": "application/json" });
     try {
       let sourcePath: string | null = null;
       if (kind === "import") {
         sourcePath = isDesktop() ? await pickDirectory() : await showPrompt({ title: tRef.current("导入本地技能"), message: tRef.current("输入后端所在电脑上的技能文件夹路径。"), placeholder: tRef.current("包含 SKILL.md 的文件夹"), confirmLabel: tRef.current("导入") });
-        if (!sourcePath?.trim()) return;
+        if (!sourcePath?.trim() || !canContinueImport()) return;
       }
       const trimmedPath = sourcePath?.trim() || "";
       let response = await fetchWithTimeout(`${owner.base}/api/skills/${kind}`, {
@@ -184,31 +189,25 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
       }, { timeoutMs: LONG_HTTP_TIMEOUT_MS, timeoutMessage: tRef.current("技能操作超时，请刷新查看安装状态。") });
       if (kind === "import" && response.status === 409) {
         const conflictText = await response.text().catch(() => "");
-        const inferredName = trimmedPath.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "";
-        const existingUserSkill = inventory.find((item) =>
-          item.source_level === "user"
-          && item.uninstall_name
-          && (item.uninstall_name === inferredName || item.name === inferredName || (conflictText && conflictText.includes(item.uninstall_name))),
-        );
-        const overwriteName = existingUserSkill?.uninstall_name || inferredName;
+        if (!canContinueImport()) return;
+        const conflict = safeJsonParse<{ detail?: { resolution?: string; skill_name?: string; revision?: string } } | null>(conflictText, null)?.detail;
+        if (conflict?.resolution !== "UPDATE_EXISTING" || typeof conflict.skill_name !== "string" || !conflict.skill_name.trim()
+          || typeof conflict.revision !== "string" || !/^[a-f0-9]{64}$/.test(conflict.revision)) {
+          throw new Error(errorMessageFromResponseText(conflictText, tRef.current("技能操作失败")));
+        }
+        const overwriteName = conflict.skill_name;
         const confirmed = await showConfirm({
           title: isEn ? "Overwrite existing skill?" : "覆盖已有同名技能？",
           message: isEn
-            ? `A personal skill named "${overwriteName}" already exists. Replacing it will remove the previous version and import the new folder.`
-            : `已存在同名个人技能“${overwriteName}”。确认覆盖将移除旧版本并重新导入该文件夹。`,
+            ? `A personal skill named "${overwriteName}" already exists. Replace it with the contents of the selected folder?`
+            : `已存在同名个人技能“${overwriteName}”。要用所选文件夹的内容替换它吗？`,
           confirmLabel: isEn ? "Overwrite skill" : "覆盖并导入",
           danger: true,
         });
-        if (!confirmed) return;
-        if (overwriteName) {
-          const deleteResp = await fetchWithTimeout(`${owner.base}/api/skills/${encodeURIComponent(overwriteName)}`, {
-            method: "DELETE", headers: authHeaders(),
-          }, { timeoutMs: LONG_HTTP_TIMEOUT_MS });
-          if (!deleteResp.ok) throw new Error(errorMessageFromResponseText(await deleteResp.text(), isEn ? "Failed to remove existing skill before overwrite" : "覆盖前移除旧技能失败"));
-        }
+        if (!confirmed || !canContinueImport()) return;
         response = await fetchWithTimeout(`${owner.base}/api/skills/import`, {
           method: "POST", headers,
-          body: JSON.stringify({ source_path: trimmedPath }),
+          body: JSON.stringify({ source_path: trimmedPath, expected_revision: conflict.revision }),
         }, { timeoutMs: LONG_HTTP_TIMEOUT_MS, timeoutMessage: tRef.current("技能操作超时，请刷新查看安装状态。") });
       }
       if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), tRef.current("技能操作失败")));

@@ -4,6 +4,7 @@ from backend.async_cleanup import to_thread_cancel_safe
 
 import asyncio
 import copy
+import hashlib
 import inspect
 import json
 import os
@@ -18,7 +19,7 @@ import httpx
 
 from backend.atomic_io import file_mutation_locks
 from backend.agent.markdown_scopes import get_minicode_config_home_dir
-from backend.plugins.materializer import materialize_source
+from backend.plugins.materializer import materialize_source, materialized_tree_revision
 from backend.skills.frontmatter import parse_skill_frontmatter
 
 USER_SKILLS_DIR = get_minicode_config_home_dir() / "skills"
@@ -421,7 +422,16 @@ async def install_marketplace_skill(
     }
 
 
-def import_local_skill(source_path: str | Path, skills_dir: Path | None = None) -> dict[str, Any]:
+class SkillImportConflict(FileExistsError):
+    def __init__(self, skill_name: str, revision: str) -> None:
+        super().__init__(f"Skill '{skill_name}' is already installed.")
+        self.skill_name = skill_name
+        self.revision = revision
+
+
+def import_local_skill(
+    source_path: str | Path, skills_dir: Path | None = None, *, expected_revision: str | None = None,
+) -> dict[str, Any]:
     """Copy a local SKILL.md directory into MiniCode's private skill root."""
     source = Path(source_path).expanduser().resolve()
     if source.is_file() and source.name.casefold() == "skill.md":
@@ -433,20 +443,47 @@ def import_local_skill(source_path: str | Path, skills_dir: Path | None = None) 
     skill_file = source_dir / "SKILL.md"
     if not skill_file.is_file() or skill_file.is_symlink():
         raise ValueError("本地技能目录必须包含真实的 SKILL.md 文件。")
-    metadata = parse_skill_frontmatter(skill_file.read_text(encoding="utf-8-sig"), source_dir.name)
+    manifest = skill_file.read_bytes()
+    metadata = parse_skill_frontmatter(manifest.decode("utf-8-sig"), source_dir.name)
     normalized_name = _safe_skill_name(metadata.get("name") or source_dir.name)
     target_root = (skills_dir or USER_SKILLS_DIR).resolve()
     target_dir = target_root / normalized_name
     if target_root not in target_dir.parents:
         raise ValueError("技能路径不在 MiniCode 技能目录内。")
+    if source_dir.is_relative_to(target_dir) or target_dir.is_relative_to(source_dir):
+        raise ValueError("导入目录与目标技能目录不能重叠。")
+
+    def revision(incoming: Path) -> str:
+        # Bind confirmation to the exact private destination and both complete bundles.
+        parts = (str(source_dir), str(target_dir), materialized_tree_revision(incoming),
+                 materialized_tree_revision(target_dir))
+        return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+
+    def validate_copy(staged: Path) -> None:
+        if expected_revision is not None:
+            if not target_dir.exists() or revision(staged) != expected_revision:
+                raise FileExistsError("技能内容已更改，请重新导入并确认。")
+        elif (staged / "SKILL.md").read_bytes() != manifest:
+            raise FileExistsError("技能内容已更改，请重新导入并确认。")
+
     with file_mutation_locks([target_dir / "SKILL.md"]):
         if target_dir.exists() or target_dir.is_symlink():
-            raise FileExistsError(f"Skill '{normalized_name}' is already installed.")
+            current = target_dir / "SKILL.md"
+            if target_dir.is_symlink() or current.is_symlink() or not current.is_file():
+                raise ValueError("目标不是可替换的个人技能目录。")
+            if expected_revision is None:
+                installed = parse_skill_frontmatter(current.read_text(encoding="utf-8-sig"), target_dir.name)
+                if _safe_skill_name(installed["name"]) != normalized_name:
+                    raise ValueError("目标目录包含其他技能，未覆盖原内容。")
+                raise SkillImportConflict(normalized_name, revision(source_dir))
+        elif expected_revision is not None:
+            raise FileExistsError("技能内容已更改，请重新导入并确认。")
         materialize_source(
             {"source": "directory", "path": str(source_dir)},
             target_dir,
-            overwrite=False,
+            overwrite=expected_revision is not None,
             copy_local_directory=True,
+            validate_staged_copy=validate_copy,
         )
     return {
         "installed": True,
