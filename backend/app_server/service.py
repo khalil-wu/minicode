@@ -4633,6 +4633,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     "threadId": thread_id,
                     "turnId": turn_id,
                     "completedAtMs": completed_at_ms,
+                    "contentTokenCount": None,
                     "item": completed_item,
                 },
                 trigger_session=sess,
@@ -9423,6 +9424,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             await _notify_compact("item/completed" if completed else "item/started", {
                 "threadId": tid, "turnId": compact_turn_id,
                 "completedAtMs" if completed else "startedAtMs": completed_ms if completed else item_started_ms,
+                **({"contentTokenCount": None} if completed else {}),
                 "item": {
                     "id": item_id, "type": "contextCompaction",
                     "startedAtMs": item_started_ms, "completedAtMs": completed_ms,
@@ -13313,6 +13315,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     "threadId": tid,
                     "turnId": turn_id,
                     "completedAtMs": completed_ms,
+                    "contentTokenCount": None,
                     "item": completed_item,
                 })
                 if standalone:

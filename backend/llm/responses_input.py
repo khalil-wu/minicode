@@ -261,21 +261,28 @@ def admitted_response_items(message: LLMMessage, item: dict[str, Any]) -> list[d
         *([{"type": "message", "role": "user", "content": [{"type": "input_text", "text": suffix}]}] if suffix else [])]
 
 
+def pop_content_token_count(message: dict[str, Any]) -> int | None:
+    """Consume producer-only telemetry from a detached Responses message."""
+    metadata = message.get("internal_chat_message_metadata_passthrough")
+    if not isinstance(metadata, dict):
+        return None
+    count = metadata.pop("content_token_count", None)
+    if message.get("role") == "assistant" and type(count) is int and 0 <= count < (1 << 64):
+        return count
+    return None
+
+
 def prepare_content_item_kinds(items: list[dict[str, Any]], *, enabled: bool) -> list[dict[str, Any]]:
-    if enabled:
-        return items
+    # Older saved responses can still carry producer-only token counts.
+    omitted = {"content_token_count"}
+    if not enabled:
+        omitted.update(("content_item_kinds", "content_item_metadata"))
     prepared = []
     for item in items:
         metadata = item.get("internal_chat_message_metadata_passthrough")
-        if isinstance(metadata, dict) and (
-            "content_item_kinds" in metadata or "content_item_metadata" in metadata
-        ):
+        if isinstance(metadata, dict) and not omitted.isdisjoint(metadata):
             item = dict(item)
-            metadata = {
-                key: value
-                for key, value in metadata.items()
-                if key not in {"content_item_kinds", "content_item_metadata"}
-            }
+            metadata = {key: value for key, value in metadata.items() if key not in omitted}
             if metadata:
                 item["internal_chat_message_metadata_passthrough"] = metadata
             else:

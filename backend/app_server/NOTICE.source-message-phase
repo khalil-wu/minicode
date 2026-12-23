@@ -27,6 +27,15 @@ Codex source was read directly from the local source checkout at commit
   compaction checkpoint and the subsequent history.
 - codex-rs/core/src/compact_remote_v2.rs:958-1002 tests the retained history
   shape when commentary, final output, and provider compaction are present.
+- codex-rs/protocol/src/models.rs:1036-1042 and models/item_metadata_tests.rs:61-91
+  decode the optional content_token_count as u64 and omit it from serialized
+  items, including model requests. Invalid counts become unavailable.
+- codex-rs/core/src/stream_events_utils.rs:316-325,438 and session/turn.rs:2714-2826
+  carry the assistant message count at completion, including plan mode.
+- codex-rs/core/src/session/mod.rs:3072-3117, app-server-protocol/src/protocol/
+  event_mapping.rs:420-430 and v2/item.rs:1549-1577 place the nullable field
+  on the completion notification only. The retry and cold restore fixtures
+  are in backend/tests/test_app_server_message_token_count.py.
 
 This MiniCode bridge preserves the provider phase as public v2 item metadata and
 as the persisted message block's providerRaw.message_phase field; it does not

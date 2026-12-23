@@ -685,6 +685,8 @@ class StreamEvent:
     # Opaque provider response identity, kept separate from public diagnostics.
     response_id: str = ""
     rate_limits: dict[str, Any] | None = None
+    # Per-message telemetry from OutputItemDone, independent of turn usage.
+    content_token_count: int | None = None
 
 
 class _UnspecifiedMessageContent(str):
