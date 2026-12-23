@@ -17,6 +17,7 @@ from backend.config import (
     PermissionSettings,
     TokenBudget,
 )
+from backend.feature_flags import FeatureFlags
 from backend.llm.model_runtime import ModelDefinition
 from backend.llm.provider_contracts import ReasoningPolicy
 from backend.permissions.checker import PermissionChecker
@@ -147,7 +148,10 @@ def _parent_fixture():
         llm=parent._settings,
         token_budget=TokenBudget(total=200_000, response_reserve=16_384),
         permissions=PermissionSettings(),
-        agent=AgentSettings(max_iterations=3),
+        # The live parent has already admitted the SDK's code-mode default
+        # into its flags. Child inheritance must keep that config intact.
+        agent=AgentSettings(max_iterations=3, code_mode_only=None),
+        feature_flags=FeatureFlags({**FeatureFlags().flags, "code_mode": True, "code_mode_only": True}),
     )
     metadata = {
         "_subagent_parent_runtime": {
@@ -220,6 +224,9 @@ def test_inherit_reuses_the_live_parent_adapter() -> None:
         assert resolution.llm is parent
         assert resolution.config is owner.model_execution.config
         assert resolution.config == config
+        assert resolution.config.agent.code_mode_only is None
+        assert resolution.config.feature_flags.enabled("code_mode_only")
+        assert resolution.config.feature_flags.enabled("code_mode")
         config.permissions.auto_allow.append("later-host-tool")
         assert "later-host-tool" not in resolution.config.permissions.auto_allow
         assert resolution.provider == "custom"
