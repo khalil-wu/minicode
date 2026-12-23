@@ -281,6 +281,31 @@ describe("SessionRow hydration status", () => {
     expect(screen.queryByRole("menuitem", { name: "创建聊天分支" })).toBeNull();
   });
 
+  it.each(["pointer", "keyboard"])("keeps actions hover-driven while the %s context menu owns focus", (source) => {
+    function MenuRow() {
+      const [open, setOpen] = useState<string | null>(null);
+      return <SessionRow {...callbacks} conversation={{ id: "thread", title: "Team chat", updatedAt: "today" }}
+        sessionStatus="idle" active={false} menuOpen={!!open} renaming={false} renameValue="" waitingLabel={null}
+        onSetMenuFor={setOpen} />;
+    }
+    render(<MenuRow />);
+    const owner = screen.getByRole("button", { name: "Team chat" });
+    const row = owner.closest<HTMLElement>("[data-session-row]")!;
+    if (source === "pointer") fireEvent.contextMenu(owner, { clientX: 76, clientY: 270 });
+    else fireEvent.keyDown(owner, { key: "F10", shiftKey: true });
+    const menu = screen.getByRole("menu", { name: "会话操作" });
+    expect(menu.contains(document.activeElement)).toBe(true);
+    expect(owner.getAttribute("aria-expanded")).toBe("true");
+    expect(owner.getAttribute("aria-controls")).toBe(menu.id);
+    expect(row.dataset.previewActions).toBe("row-hover");
+    expect(row.hasAttribute("data-menu-open")).toBe(false);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(owner);
+    expect(owner.getAttribute("aria-expanded")).toBe("false");
+    expect(callbacks.onSwitch).not.toHaveBeenCalled();
+  });
+
   it("uses the desktop conversation glyphs and keeps move destinations scoped to the owner", () => {
     const changeSection = vi.fn();
     function MenuRow({ pinned }: { pinned: boolean }) {

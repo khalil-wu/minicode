@@ -844,10 +844,10 @@ pre[data-code-highlight="markdown"] .hljs-link { text-decoration: underline; }
   pointer-events: inherit;
 }
 
-.session-row-hover:is(:hover, :focus-visible, :has(:focus-visible), [data-menu-open]) > .mc-session-action-rail {
+.session-row-hover:is(:hover, :focus-visible, :has(:focus-visible)) > .mc-session-action-rail {
   opacity: 1;
 }
-.session-row-hover:is(:hover, :focus-visible, :has(:focus-visible), [data-menu-open]) > .mc-session-action-rail button {
+.session-row-hover:is(:hover, :focus-visible, :has(:focus-visible)) > .mc-session-action-rail button {
   pointer-events: auto;
 }
 
@@ -903,12 +903,12 @@ pre[data-code-highlight="markdown"] .hljs-link { text-decoration: underline; }
   flex-shrink: 0;
   color: var(--state-danger);
 }
-.session-row-hover:is(:hover, :has(:focus-visible), [data-menu-open]) > .mc-session-status-pill {
+.session-row-hover:is(:hover, :has(:focus-visible)) > .mc-session-status-pill {
   display: none;
 }
 
 .mc-session-unread-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; background: var(--text-primary); }
-.session-row-hover:is(:hover, :has(:focus-visible), [data-menu-open]) > .mc-session-unread-dot { display: none; }
+.session-row-hover:is(:hover, :has(:focus-visible)) > .mc-session-unread-dot { display: none; }
 .mc-sidebar-pinned, .mc-pinned-drag-overlay { --conversation-row-indent: 12px; }
 .mc-sidebar-pinned { padding-bottom: 8px; }
 
