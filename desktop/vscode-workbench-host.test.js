@@ -469,7 +469,7 @@ test("cold Code reopens the projectless draft's own recent workspace through the
     ] };
   } });
   const scope = { ownerId: "stable-window", draftOwner: { session_id: "session", draft_id: "draft" },
-    isCurrent: () => true, rememberWorkspace: file => updates.push(file) };
+    isCurrent: () => true, isOrdinary: () => true, rememberWorkspace: file => updates.push(file) };
   const file = path.join(f.workspaceA, "workspace 雪 + %23 #.code-workspace");
   await fs.writeFile(file, '{ "folders": [] }');
   await f.show("", { folderNavigation: scope });
@@ -510,7 +510,7 @@ for (const failure of ["missing", "foreign authority", "stale draft", "removed",
     const file = path.join(f.workspaceA, "draft.code-workspace");
     if (failure !== "missing") await fs.writeFile(file, '{"folders":[]}');
     const folderNavigation = { ownerId: "stable-window", draftOwner: { session_id: "session", draft_id: "draft" },
-      initialWorkspaceFile: file, isCurrent: () => current };
+      initialWorkspaceFile: file, isCurrent: () => current, isOrdinary: () => true };
     const state = await f.show("", { folderNavigation });
     assert.equal(state.visible, true);
     assert.equal(new URL(f.views[0].url).searchParams.get("ew"), "true");
@@ -689,6 +689,86 @@ test("saved workspace history retains only the active descriptor and folder in s
   const only = (await updates([workspace()])).join("\n");
   assert.ok(only.includes(JSON.stringify(saved)) && !only.includes(JSON.stringify(folder.folderUri.path)));
   assert.equal(f.owner.sent.length, 0);
+});
+
+test("the original New Window command replays the local opener's ordered workspace history on its own authority", async t => {
+  let history;
+  const f = await setup(t, { executeJavaScript(view, script) {
+    if (script.includes("_workbench.getRecentlyOpened") && view === f.views[0]) return history;
+  } });
+  const draft = { ownerId: "stable-window", isCurrent: () => true, isOrdinary: () => true,
+    draftOwner: { session_id: "opener", draft_id: "parent" } };
+  await f.show("", { folderNavigation: draft });
+  const authority = new URL(f.views[0].url).host, folder = recentFolderPath(f.workspaceA);
+  const saved = recentFolderPath(path.join(f.workspaceB, "saved %23 雪.code-workspace"));
+  const uri = path => ({ scheme: "vscode-remote", authority, path });
+  const entry = path => ({ remoteAuthority: authority, folderUri: uri(path) });
+  history = { workspaces: [entry(folder), { remoteAuthority: authority, workspace: { configPath: uri(saved) } },
+    entry("//network/path"), entry("relative"), { ...entry("/foreign"), remoteAuthority: "other" },
+    { remoteAuthority: authority, folderUri: { ...uri("/query"), query: "payload" } },
+    { remoteAuthority: authority, workspace: { configPath: uri("/wrong.txt") } }], files: [{ fileUri: uri("/private") }] };
+  const receiver = f.newOwner();
+  const target = { ownerId: "child", draftOwner: { session_id: "child", draft_id: "own" }, isCurrent: () => true,
+    isOrdinary: () => true, takeHistoryOpener: () => f.owner };
+  const show = async scope => {
+    await f.host.show(receiver, { workspaceRoot: "", windowKey: "child", bounds, folderNavigation: scope });
+    await new Promise(setImmediate);
+    return f.views[1].scripts.splice(0).filter(script => script.includes("_workbench.addToRecentlyOpened"));
+  };
+  const added = await show(target);
+  assert.equal(added.length, 2);
+  assert.ok(added[0].includes('"workspace", ' + JSON.stringify(saved)));
+  assert.ok(added[1].includes('"folder", ' + JSON.stringify(folder)));
+  assert.ok(added.every(script => script.includes(new URL(f.views[1].url).host) && !script.includes(authority)));
+  // Exercise the same receiving-page script with a late formatter, like
+  // GettingStartedPage's original initial-state listener. Its list owns
+  // disposal and must refresh from current history, including removals.
+  const host = new URL(f.views[1].url).host;
+  const queries = new Map(), changes = new EventEmitter(), items = [], disposables = [];
+  let displayed = [];
+  changes.on("formatter", () => { displayed = []; });
+  const page = {
+    labelService: { onDidChangeFormatters(fn) {
+      changes.on("formatter", fn);
+      return { dispose: () => changes.removeListener("formatter", fn) };
+    } },
+    recentlyOpenedList: { value: { register: d => disposables.push(d) } },
+    refreshRecentlyOpened() { displayed = items.slice(); },
+  };
+  const layout = { contextService: { getWorkspace: () => ({ folders: [] }) }, editorService: { activeEditorPane: page },
+    environmentService: { remoteAuthority: host, userRoamingDataHome: { with: uri => uri } } };
+  const source = { IWorkbenchLayoutService: {}, CommandsRegistry: { registerCommand(id, handler) {
+    queries.set(id, handler); return { dispose: () => queries.delete(id) };
+  } }, commands: { executeCommand(id, entry) {
+    if (id !== "_workbench.addToRecentlyOpened") return queries.get(id)({ get: () => layout });
+    assert.equal(entry.remoteAuthority, host);
+    assert.equal(entry.uri.authority, host);
+    items.unshift(entry.uri.path); page.refreshRecentlyOpened();
+  } } };
+  for (const script of added) {
+    await runInNewContext(script.replace(/const source = await import[^;]+;/, ""), {
+      source, location: { host }, document: { getElementById: () => ({ getAttribute: () => "/" }) },
+      crypto: { randomUUID: () => "history" },
+    });
+  }
+  changes.emit("formatter");
+  assert.deepEqual(displayed, [folder, saved]);
+  items.shift(); changes.emit("formatter");
+  assert.deepEqual(displayed, [saved]);
+  assert.equal(disposables.length, 1);
+  disposables[0].dispose();
+  assert.equal(changes.listenerCount("formatter"), 1);
+  assert.equal(queries.size, 0);
+  assert.deepEqual(await show({ ...target, takeHistoryOpener: undefined }), []);
+  assert.deepEqual(await show({ ...target, isOrdinary: () => false }), []);
+  const hold = deferred();
+  const prior = history; history = hold.promise;
+  assert.deepEqual(await show(target), []);
+  f.host.hide(f.owner);
+  hold.resolve(prior);
+  await new Promise(setImmediate);
+  assert.equal(f.views[1].scripts.some(s => s.includes("_workbench.addToRecentlyOpened")), false);
+  assert.deepEqual(receiver.sent, []);
 });
 
 test("the empty Welcome page receives only the previous workbench's own recent folder under its current authority", async t => {

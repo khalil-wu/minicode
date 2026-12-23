@@ -462,8 +462,21 @@ view size. Hiding the task retires the lookup. Navigation and claims still
 require a visible view. No folder or trust is granted by listing a history
 entry. The source service prepends each entry, so the host replays its matched
 entries in reverse order. The receiving service derives the workspace id from
-the live configPath URI. Recent files, unrelated workspaces and other windows'
-profiles stay separate.
+the live configPath URI.
+
+When the original Code New Window command opens an empty window, its
+Welcome page can consult the opener's own current workspace list once.
+The main process holds only the originating instance and presentation ids,
+outside renderer navigation and window persistence. The existing history
+consumer validates both ordinary owners, the live source page and its local
+authority before posting each folder or workspace to the target service.
+The target uses its own authority. No history files, task identities, folder
+grants or editor backups cross the window boundary. In gettingStarted.ts,
+buildRecentlyOpenedList captures its initial rows for label changes. The
+same GettingStartedIndexList registers a refreshRecentlyOpened callback
+to pick up the current history after a late formatter replays those rows.
+Its own disposal releases that listener. Live subsequent edits to the list
+are not synchronized across separate profiles.
 
 When a claimed folder selection returns to a retained local view that still
 displays a saved workspace, the host waits for the existing workspace.set

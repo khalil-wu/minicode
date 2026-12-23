@@ -2313,7 +2313,7 @@ function registerIpcHandlers() {
     // workspace.set and its normal trust dialog before any source can read it.
     const isCurrent = () => {
       const currentRecord = getWindowRecord(win);
-      if (currentRecord.windowOwnerId !== windowKey || currentRecord.remoteHostId) return false;
+      if (currentRecord?.windowOwnerId !== windowKey || currentRecord.remoteHostId) return false;
       if (workspaceRoot !== "") return sourceMigrationOwnerCurrent(win, workspaceRoot, requestOwner);
       const current = ctx.getWindowMenuState?.(win);
       return current?.newProjectEnabled !== false && current?.workspaceRoot === "" && (requestOwner
@@ -2322,17 +2322,31 @@ function registerIpcHandlers() {
           && current.activeConversationDraftId === draftOwner.draft_id);
     };
     if ((!requestOwner && !draftOwner) || !isCurrent()) return undefined;
+    const ordinary = () => ctx.getWindowMenuState?.(win)?.activeConversationEphemeral === false;
     const openWindow = async (target, file) => {
       if (!isCurrent() || file && (!workspaceRoot || target !== workspaceRoot)) return false;
       // No task, draft or directory grant is transferred. The new renderer
       // uses its own connected session for workspace.set and trust decisions.
-      const opened = await ctx.createNewWindow({ initialCodeWorkspace: target, ...(file ? { initialCodeWorkspaceFile: file } : {}) });
+      const presentationId = target === "" && ordinary() ? ctx.vscodeWorkbenchHost.getState?.(win)?.presentationId : undefined;
+      const opened = await ctx.createNewWindow({ initialCodeWorkspace: target, ...(file ? { initialCodeWorkspaceFile: file } : {}),
+        ...(presentationId ? { initialCodeOpener: { instanceId: record.windowInstanceId, presentationId } } : {}) });
       return ctx.focusMainWindow(opened);
+    };
+    // New Window gets one chance to consult the originating workbench's
+    // current history. Neither window's identity enters the other's renderer.
+    const source = record.initialCodeOpener;
+    if (source && (!draftOwner || !ordinary())) delete record.initialCodeOpener;
+    const takeHistoryOpener = () => {
+      if (!source || record.initialCodeOpener !== source) return;
+      delete record.initialCodeOpener;
+      if (!isCurrent() || !ordinary()) return;
+      const opener = ctx.getWindowByInstanceId?.(source.instanceId);
+      if (opener && opener !== win && ctx.getWindowMenuState?.(opener)?.activeConversationEphemeral === false
+        && ctx.vscodeWorkbenchHost.getState(opener).presentationId === source.presentationId) return opener;
     };
     // A restored conversation reconnects with a new session id. Match its
     // persistent id and canonical admitted root, then use the live session
     // checks for every subsequent source change.
-    const ordinary = () => ctx.getWindowMenuState?.(win)?.activeConversationEphemeral === false;
     const rememberWorkspace = file => {
       if (!isCurrent()) return;
       if (file && workspaceRoot && requestOwner && ordinary()) {
@@ -2361,7 +2375,7 @@ function registerIpcHandlers() {
       }
     }
     return { ownerId: windowKey, ...(requestOwner ? { requestOwner } : { draftOwner }), isCurrent, openWindow, rememberWorkspace,
-      ...(draftOwner ? { mayResumeDraft: ordinary } : {}),
+      isOrdinary: ordinary, ...(source ? { takeHistoryOpener } : {}),
       ...(initialWorkspaceFile ? { initialWorkspaceFile } : {}) };
   }
 
