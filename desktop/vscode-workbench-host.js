@@ -985,7 +985,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     try { await closeView(owner, record); } finally { await stopProcess(record); }
   }
 
-  async function start(owner, record) {
+  async function start(owner, record, initialWorkspace) {
     const signal = owner.controller.signal;
     try {
       const runtime = await raceOwner(getRuntime(), signal);
@@ -1106,13 +1106,14 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       // Load the new window's first document with the pinned provider's own
       // workspace query. Recheck after server startup and never replace a
       // legacy draft admission or navigate a retained editor for this route.
-      const scope = record.folderNavigationScope;
-      const file = scope?.initialWorkspaceFile;
-      if (file) delete scope.initialWorkspaceFile;
-      if (file && scope.requestOwner && !record.migrationScope && scope.isCurrent()
-        && await savedWorkspaceFile(record.workspaceRoot, file) === file && owner.intent?.record === record
-        && scope === record.folderNavigationScope && !record.migrationScope && scope.isCurrent()) {
-        url.searchParams.set("workspace", sourceFolderPath(file));
+      if (initialWorkspace && owner.intent?.initialWorkspace === initialWorkspace) {
+        const { file } = initialWorkspace;
+        const current = () => owner.intent?.initialWorkspace === initialWorkspace && !record.migrationScope
+          && initialWorkspace.scope.isCurrent();
+        if (current() && await savedWorkspaceFile(record.workspaceRoot, file).catch(() => undefined) === file && current()) {
+          url.searchParams.set("workspace", sourceFolderPath(file));
+        }
+        if (owner.intent?.initialWorkspace === initialWorkspace) delete owner.intent.initialWorkspace;
       }
       // Original WorkspaceProvider payload admission precedes BlockStartup.
       // Only URI/owner/attempt/fingerprint/epoch metadata is placed in the URL.
@@ -1151,6 +1152,21 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     const previous = owner.active;
     const selection = previous?.folderNavigationPending;
     const intent = { bounds: normalizeBounds(bounds), chromeEpoch: crypto.randomUUID() };
+    // A second show for the same task can arrive while resolving the directory,
+    // starting the server or validating the file. Only the first page consumes
+    // the target. Replacing the task, session or owner retires it immediately.
+    const pending = owner.intent?.initialWorkspace;
+    const task = folderNavigation?.requestOwner;
+    if (workspaceRoot && !migration && task?.session_id && task.conversation_id && !folderNavigation.draftOwner
+      && folderNavigation.ownerId === owner.windowKey && typeof folderNavigation.isCurrent === "function") {
+      if (folderNavigation.initialWorkspaceFile) {
+        intent.initialWorkspace = { workspaceRoot, file: folderNavigation.initialWorkspaceFile, scope: folderNavigation };
+      } else if (pending?.workspaceRoot === workspaceRoot && pending.scope.requestOwner.session_id === task.session_id
+        && pending.scope.requestOwner.conversation_id === task.conversation_id && pending.scope.isCurrent()) {
+        pending.scope = folderNavigation;
+        intent.initialWorkspace = pending;
+      }
+    }
     const staleResult = (record, reused) => {
       if (migration) throw new Error("The Code draft migration owner is no longer active.");
       return publicState(record, reused);
@@ -1194,7 +1210,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       owner.records.set(canonical, record);
       assignFolderNavigationScope(owner, record, folderNavigation);
       assignMigrationScope(owner, record, migration, admissionCurrent);
-      record.promise = start(owner, record);
+      record.promise = start(owner, record, intent.initialWorkspace);
     } else if (migration) {
       assignMigrationScope(owner, record, migration, admissionCurrent);
     }
@@ -1203,6 +1219,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     record.presentationId = intent.chromeEpoch;
     record.resizeEpoch = -1;
     await record.promise;
+    delete intent.initialWorkspace;
     if (owner.intent !== intent) return staleResult(record, reused);
     if (reused && selection && previous !== record) {
       await restoreSelectedFolder(owner, record, intent, selection);
