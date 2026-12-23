@@ -112,11 +112,14 @@ export const SETTINGS_SHORTCUT_DEFINITIONS = SHORTCUT_DEFINITIONS.map(definition
   return { ...definition, ...positionFor(definition, commandId), commandId, settingId: "keyboard-shortcut-" + commandId };
 });
 
+export const usesSourceShortcutCopy = (shortcut: { section: ShortcutSection; id: ShortcutActionId }) =>
+  shortcut.section === "browser" || shortcut.id === "temporaryChat" || shortcut.id === "forkThread"
+    || shortcut.id === "composerSubmitInBackground" || shortcut.id === "gitOpenPullRequest"
+    || shortcut.id === "editorNavigateBack" || shortcut.id === "editorNavigateForward";
+
 // 323384.GocZ.Zd shares the command title and description with settings search.
 export function shortcutSettingsCopy(shortcut: typeof SETTINGS_SHORTCUT_DEFINITIONS[number], { formatMessage, t, locale }: ReturnType<typeof useI18n>) {
-  if (shortcut.section === "browser" || shortcut.id === "temporaryChat" || shortcut.id === "forkThread"
-    || shortcut.id === "composerSubmitInBackground" || shortcut.id === "gitOpenPullRequest"
-    || shortcut.id === "editorNavigateBack" || shortcut.id === "editorNavigateForward") {
+  if (usesSourceShortcutCopy(shortcut)) {
     const titlePrefix = shortcut.id === "browserReload" || shortcut.id === "browserHardReload" ? "codex.commandMenuTitle." : "codex.command.";
     return {
       label: formatMessage({ id: titlePrefix + shortcut.commandId }),

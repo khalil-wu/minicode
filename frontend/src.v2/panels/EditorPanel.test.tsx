@@ -21,7 +21,7 @@ import { defineMiniCodeMonacoTheme } from "./monacoTheme";
 import { cancelInlinePrediction, hasNonEmptyEditorSelection, hasPendingInlinePrediction, registerInlinePrediction, resetInlinePredictionStateForTests, triggerInlinePrediction } from "./editorInlineCompletion";
 import { applyAppearanceColors, emptyAppearanceColors } from "../lib/appearance-colors";
 import { installAppThemeTokens } from "../../test/app-theme-tokens";
-import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
+import { formatShortcutForDisplay, getDefaultShortcutBindings } from "../lib/keyboard-shortcuts";
 import { nativeTextFileWorkingCopies } from "../stores/nativeTextFileWorkingCopies";
 // Preload the actual Markdown fixture with the module graph, outside hook and
 // user-action timers. Packaged lazy-load timing belongs to the renderer audit.
@@ -4118,6 +4118,8 @@ describe("EditorPanel", () => {
     });
     const setup = async (tabs = [tab("a.ts", { content: "alpha beta gamma" })], active = tabs[0].path) => {
       editorMocks.realDialogs = true;
+      // These tests select the platform after module initialization.
+      useAppStore.setState({ shortcutBindings: getDefaultShortcutBindings(), shortcutKeymap: [] });
       useAppStore.setState({ workingDirectory: root, editorTabs: tabs, activeTabPath: active, activeEditorPath: active,
         conversationId: "tabs-main", draft: "TABS_MAIN_DRAFT", workbenchPreferences: { ...useAppStore.getState().workbenchPreferences, formatOnSave: false } });
       useAppStore.getState().ensureSideChat("tabs-side", { workspaceRoot: root, permissionMode: "confirm", parentConversationId: "tabs-main" });
@@ -4385,6 +4387,43 @@ describe("EditorPanel", () => {
         openSpy?.mockRestore();
         if (previous) Object.defineProperty(navigator, "platform", previous);
         else Reflect.deleteProperty(navigator, "platform");
+      }
+    });
+
+    it("updates the navigation hints and active bindings on replacement, removal and reset without consuming typing", async () => {
+      const editor = await setup([tab("a.ts"), tab("b.ts")]);
+      fireEvent.select(editor, { target: { selectionStart: 1, selectionEnd: 1 } });
+      fireEvent.click(screen.getByRole("tab", { name: "b.ts" }));
+      await settleEditorTimers();
+      const back = screen.getByRole("button", { name: "返回上一位置", exact: true });
+      const fire = (key: string, code: string, mods: KeyboardEventInit = {}) => {
+        const event = new KeyboardEvent("keydown", { key, code, ...mods, bubbles: true, cancelable: true });
+        fireEvent(editor, event);
+        return event.defaultPrevented;
+      };
+      const original = back.title;
+      const open = vi.spyOn(useAppStore.getState(), "openEditorFile").mockImplementation(() => {});
+      const update = useAppStore.getState().updateShortcutBinding;
+      try {
+        act(() => { update("editorNavigateBack", { type: "set", accelerator: "Ctrl+Alt+F8" }); });
+        expect(back.title).toContain(formatShortcutForDisplay("Ctrl+Alt+F8"));
+        expect(fire("-", "Minus", { ctrlKey: true, altKey: true })).toBe(false);
+        act(() => { update("editorNavigateBack", { type: "append", accelerator: "A" }); });
+        expect(fire("a", "KeyA")).toBe(false);
+        expect(open).not.toHaveBeenCalled();
+        act(() => { update("editorNavigateBack", { type: "clear" }); });
+        expect(back.title).toBe("返回上一位置");
+        expect(fire("F8", "F8", { ctrlKey: true, altKey: true })).toBe(false);
+        act(() => { update("editorNavigateBack", { type: "reset" }); });
+        expect(back.title).toBe(original);
+        act(() => { update("editorNavigateBack", { type: "append", accelerator: "Ctrl+Alt+F8" }); });
+        expect(fire("F8", "F8", { ctrlKey: true, altKey: true })).toBe(true);
+        expect(open).toHaveBeenCalledTimes(1);
+        expect(open).toHaveBeenLastCalledWith("a.ts", undefined, expect.objectContaining({ exact: true }));
+        draftsPreserved();
+      } finally {
+        open.mockRestore();
+        act(() => { useAppStore.getState().resetShortcutBindings(); });
       }
     });
 

@@ -16,6 +16,8 @@ import {
   toElectronAccelerator,
 } from "./keyboard-shortcuts";
 import { initialShortcutBindings, LS } from "../stores/shared-helpers";
+import { editorHistoryShortcuts } from "../panels/editorNavigation";
+import { resolveShortcutKeymap, type ShortcutKeymap } from "./shortcut-keymap";
 
 const platform = (value: string) => vi.spyOn(navigator, "platform", "get").mockReturnValue(value);
 const fileKey = (modifiers: KeyboardEventInit) => new KeyboardEvent("keydown", {
@@ -37,6 +39,34 @@ describe("platform modifiers and the native shortcut contract", () => {
       expect(command(value === "MacIntel")).toBe(action);
       expect(command(value !== "MacIntel")).toBeUndefined();
     }
+  });
+
+  it.each(["MacIntel", "Win32", "Linux x86_64"])("maps the file history accelerators independently of browser history on %s", value => {
+    platform(value);
+    const bindings = getDefaultShortcutBindings();
+    expect(bindings.editorNavigateBack).toEqual([value === "MacIntel" ? "Ctrl+Minus" : "Ctrl+Alt+Minus"]);
+    expect(bindings.editorNavigateForward).toEqual(["Ctrl+Shift+Minus"]);
+    expect(nativeMenuBindings(bindings)).toMatchObject({
+      editorNavigateBack: [value === "MacIntel" ? "Ctrl+-" : "Ctrl+Alt+-"], editorNavigateForward: ["Ctrl+Shift+-"],
+    });
+    expect(matchesShortcut(new KeyboardEvent("keydown", { key: "-", code: "Minus", ctrlKey: true, altKey: value !== "MacIntel" }), bindings.editorNavigateBack)).toBe(true);
+    expect(matchesShortcut(new KeyboardEvent("keydown", { key: "_", code: "Minus", ctrlKey: true, shiftKey: true }), bindings.editorNavigateForward)).toBe(true);
+  });
+
+  it.each([false, true])("keeps saved owners when a new file navigation default conflicts, legacy = %s", legacy => {
+    const key = "Ctrl+Shift+Minus";
+    localStorage.setItem(LS.shortcutBindings, JSON.stringify(legacy ? { modelMenu: [key] } : [{ command: "modelMenu", key }]));
+    expect(initialShortcutBindings()).toMatchObject({ modelMenu: [key], editorNavigateForward: [] });
+  });
+
+  it("releases Windows editor Alt+Arrow aliases to custom commands and explicit clears", () => {
+    platform("Win32");
+    const keys = (keymap: ShortcutKeymap) => editorHistoryShortcuts("Win32", resolveShortcutKeymap(keymap), keymap);
+    expect(keys([])).toMatchObject({ back: ["Alt+ArrowLeft", "Ctrl+Alt+Minus"], forward: ["Alt+ArrowRight", "Ctrl+Shift+Minus"] });
+    expect(keys([{ command: "editorNavigateBack", key: null, explicit: true }]).back).toEqual([]);
+    expect(keys([{ command: "editorNavigateBack", key: "Alt+ArrowLeft" }]).back).toEqual(["Alt+ArrowLeft"]);
+    expect(keys([{ command: "editorNavigateBack", key: "F8" }]).back).toEqual(["F8"]);
+    expect(keys([{ command: "modelMenu", key: "Alt+ArrowRight F8" }]).forward).toEqual(["Ctrl+Shift+Minus"]);
   });
 
   it("reserves the macOS file command for Command and preserves Control for list navigation", () => {
