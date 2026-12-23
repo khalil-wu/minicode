@@ -2361,6 +2361,7 @@ function registerIpcHandlers() {
     // checks for every subsequent source change.
     const rememberWorkspace = file => {
       if (!isCurrent()) return;
+      if (initialWorkspaceFile === null) delete record.initialSavedWorkspace;
       // Only a folder admitted through its own new-window request gets a
       // folder slot. Keep it on subsequent shows for that same conversation.
       const folder = initialWorkspaceFile === null || (record.codeWorkspace?.file === null
@@ -2389,6 +2390,12 @@ function registerIpcHandlers() {
           initialWorkspaceFile = pending.file;
         }
       }
+    }
+    // A folder has no descriptor for the host to retain while starting.
+    // Carry admission through repeated shows of this conversation until the
+    // original workbench reports its ready page via rememberWorkspace.
+    if (initialWorkspaceFile === null && requestOwner && ordinary()) {
+      record.initialSavedWorkspace = { root: workspaceRoot, file: null, conversationId: requestOwner.conversation_id };
     }
     return { ownerId: windowKey, ...(requestOwner ? { requestOwner } : { draftOwner }), isCurrent, openWindow, rememberWorkspace,
       isOrdinary: ordinary, focusWindow: () => ctx.focusMainWindow(win), ...(source ? { takeHistoryOpener } : {}),

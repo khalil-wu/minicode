@@ -436,6 +436,10 @@ identify the folder separately from any saved workspace in it. A null
 file in the private secondary window state records this distinction.
 The folder must be selected again and admitted by the new session.
 The saved conversation and folder do not become a startup route.
+Keep this secondary identity separate when its opener outlives the
+primary window. During workbench loading, repeated show requests for
+the admitted conversation keep the pending target until the original
+page is ready. A resize alone does not publish a new target.
 
 An ordinary empty composer draft may also open a saved workspace through
 the original WorkspaceProvider. Restore the matching draft in its own

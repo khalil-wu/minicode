@@ -492,7 +492,8 @@ function nextWindowOwnerId(reopen) {
     if (reopen && saved.root === reopen.root && saved.file === reopen.file) return owner;
     owners.add(owner);
   }
-  if (!owners.has("primary")) return "primary";
+  // Explicit Code targets still need a secondary slot when their opener
+  // outlives the primary window. Primary is reserved for ordinary startup.
   let slot = 1;
   while (owners.has(`secondary-${slot}`)) slot += 1;
   return `secondary-${slot}`;
