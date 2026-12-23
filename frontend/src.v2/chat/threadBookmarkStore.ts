@@ -31,30 +31,36 @@ function persistBookmarks(map: BookmarksMap): void {
 
 interface ThreadBookmarkState {
   byConversation: BookmarksMap;
+  // Never serialize temporary owners when a later ordinary turn is bookmarked.
+  temporaryByConversation: BookmarksMap;
 }
 
 export const useThreadBookmarkStore = create<ThreadBookmarkState>(() => ({
   byConversation: loadBookmarks(),
+  temporaryByConversation: {},
 }));
 
-export function toggleThreadBookmark(conversationId: string, itemId: string, bookmarked: boolean): void {
+export function toggleThreadBookmark(conversationId: string, itemId: string, bookmarked: boolean, temporary = false): void {
   const cid = conversationId.trim();
   const id = itemId.trim();
   if (!cid || !id) return;
   useThreadBookmarkStore.setState((state) => {
-    const existing = state.byConversation[cid] ?? [];
+    const map = temporary ? state.temporaryByConversation : state.byConversation;
+    const existing = map[cid] ?? [];
+    if (existing.includes(id) === bookmarked) return state;
     const nextIds = bookmarked
-      ? (existing.includes(id) ? existing : [...existing, id])
+      ? [...existing, id]
       : existing.filter((entry) => entry !== id);
-    const nextMap = { ...state.byConversation };
+    const nextMap = { ...map };
     if (nextIds.length > 0) nextMap[cid] = nextIds;
     else delete nextMap[cid];
+    if (temporary) return { temporaryByConversation: nextMap };
     persistBookmarks(nextMap);
     return { byConversation: nextMap };
   });
 }
 
 export function resetThreadBookmarksForTests(): void {
-  useThreadBookmarkStore.setState({ byConversation: {} });
+  useThreadBookmarkStore.setState({ byConversation: {}, temporaryByConversation: {} });
   writeLS(THREAD_BOOKMARKS_STORAGE_KEY, "");
 }
