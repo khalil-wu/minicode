@@ -379,6 +379,45 @@ async def handle_provider_error_event(
         if switched_transport:
             new_attempt = 0
             retry_delay = server_delay if server_delay is not None else 0.0
+        disconnect_detail = ""
+        if (
+            desktop_response_failure(stream_text, raw) and not retained_tools
+            and (retry_delay is not None or (
+                classification.provider_error_type == ProviderErrorType.NETWORK and stream_attempt >= retry_limit
+            ))
+        ):
+            # OutputItemDone has already reached the client. Keep the same
+            # native messages for the immediate retry and for later turns.
+            closed = [item for item in event.provider_items
+                      if item.get("type") == "message" and item.get("role") == "assistant"]
+            if closed:
+                append_assistant_history(context_builder, "", provider_items=closed, answer_source="retained")
+                injected_messages = (context_builder._history[-1], *injected_messages)
+            if stream_state.rate_limits_updated:
+                stream_state.rate_limits_updated = False
+                yield context_builder.token_count_event()
+            reason = ("stream closed before response.completed"
+                      if raw["event_type"] == "eof_without_terminal" else diagnostic)
+            disconnect_detail = f"stream disconnected before completion: {reason}"
+            if retry_delay is None:
+                # responses_retry.rs:169–176 returns the original error. Do
+                # not turn the last attempt's incomplete delta into an answer.
+                stream_text.cancel_active_agent_message()
+                await turn_kernel.close_provider_attempt(
+                    provider_attempt, status="failed", summary="Provider stream retries exhausted",
+                    data=provider_failure_data,
+                )
+                async for update in degrade_and_finish(
+                    state=state, ctx=context_builder, usage=turn_usage, stream_text=stream_text,
+                    full_text="", pending_tool_calls=pending_tool_calls,
+                    profile=RecoveryProfile.stream_interrupted(
+                        failed_stopped_reason="api_error", error_message=disconnect_detail,
+                        error_type="api", provider_error_type="response_disconnected", recoverable=False,
+                    ),
+                ):
+                    yield update
+                yield ProviderErrorEventResult("finish", stream_attempt, None, stream_recovery_attempted)
+                return
         if retry_delay is not None:
             if switched_transport:
                 yield AgentEvent.progress(
@@ -403,27 +442,16 @@ async def handle_provider_error_event(
                     else total_attempts
                 ),
             )
-            if desktop_response_failure(stream_text, raw) and not retained_tools:
-                # OutputItemDone has already reached the client. Keep the same
-                # native messages for the immediate retry and for later turns.
-                closed = [item for item in event.provider_items
-                          if item.get("type") == "message" and item.get("role") == "assistant"]
-                if closed:
-                    append_assistant_history(context_builder, "", provider_items=closed, answer_source="retained")
-                    injected_messages = (context_builder._history[-1], *injected_messages)
-                if stream_state.rate_limits_updated:
-                    yield context_builder.token_count_event()
+            if disconnect_detail:
                 # core/src/responses_retry.rs:142–161 hides the first WS
                 # reconnect in release builds, but announces each SSE retry.
                 websocket = "transport" in (raw.get("request_summary") or {})
                 if not switched_transport and not connection_retry and (new_attempt > 1 or not websocket):
-                    reason = ("stream closed before response.completed"
-                              if raw["event_type"] == "eof_without_terminal" else diagnostic)
                     notification = AgentEvent.error(
                         f"Reconnecting... {new_attempt}/{effective_max_retries}",
                         error_type="response_stream_disconnected", recoverable=True,
                     )
-                    notification.data["additional_details"] = f"stream disconnected before completion: {reason}"
+                    notification.data["additional_details"] = disconnect_detail
                     yield notification
             retry_marker = (
                 f"net{retry_state.connection_retries}"
