@@ -1,8 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type CSSProperties, type ReactElement, type ReactNode } from "react";
-import { createPortal } from "react-dom";
 import {
   DndContext,
-  DragOverlay,
   PointerSensor,
   closestCenter,
   pointerWithin,
@@ -25,6 +23,7 @@ import { useI18n } from "../i18n";
 import { moveSidebarBefore, type SidebarDragBinding } from "./SidebarSortableList";
 import { useProcessDisclosure } from "../agent-loop/components/useProcessDisclosure";
 import { useSidebarThreadDrag } from "./sidebarThreadDrag";
+import { SidebarDragOverlay } from "./SidebarDragOverlay";
 import "./PinnedConversationList.css";
 import "./SidebarSectionMenu.css";
 
@@ -783,21 +782,10 @@ export function SidebarSections(props: Props) {
           )}
         </div>
       </SortableContext>
-      {createPortal(
-        <DragOverlay dropAnimation={null} adjustScale={false} style={{ pointerEvents: "none" }}>
-          {overlayNode && (
-            <div
-              className="mc-sidebar-sort-overlay"
-              data-sidebar-sort-overlay={draggingItem ? "section" : "sections"}
-              aria-hidden="true"
-              ref={element => { if (element) element.inert = true; }}
-            >
-              {overlayNode}
-            </div>
-          )}
-        </DragOverlay>,
-        document.body,
-      )}
+      <SidebarDragOverlay scope={draggingItem ? "section" : "sections"}
+        thread={draggingItem && activeParsed.itemKey.startsWith("thread:")}>
+        {overlayNode}
+      </SidebarDragOverlay>
     </DndContext>
     {menu && !menu.native && <ContextMenu position={menu} anchor={menu.anchor} returnFocusTo={menu.returnFocusTo} onClose={() => setMenu(null)}
       className="mc-sidebar-section-menu" side={menu.anchor ? "bottom" : "right"} align="start" alignOffset={0} focusFirst={menu.focusFirst}

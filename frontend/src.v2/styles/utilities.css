@@ -910,9 +910,8 @@ pre[data-code-highlight="markdown"] .hljs-link { text-decoration: underline; }
 .mc-session-unread-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; background: var(--text-primary); }
 .session-row-hover:is(:hover, :has(:focus-visible)) > .mc-session-unread-dot { display: none; }
 /* xefq.mG renders ungrouped threads in both lists. Nested projects keep their own indent. */
-.mc-sidebar-pinned, .mc-pinned-drag-overlay,
-[data-sidebar-sort-scope="section"] > .session-row-hover,
-[data-sidebar-sort-overlay="section"] > .session-row-hover { --conversation-row-indent: 8px; }
+.mc-sidebar-pinned,
+[data-sidebar-sort-scope="section"] > .session-row-hover { --conversation-row-indent: 8px; }
 .mc-sidebar-pinned { padding-bottom: 8px; }
 
 @media (hover: none) {

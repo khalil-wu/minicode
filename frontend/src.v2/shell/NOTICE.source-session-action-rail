@@ -204,3 +204,25 @@ padding. The custom section selector targets only direct thread children
 of its sortable items. A project in the section can contain a separate
 nested list. Local measurements of the mounted list and production renderer
 are in output/ui-1223/ordinary/listbefore-* and listafter-*.
+
+Sortable conversation preview, Codex Desktop 26.1209.32027, read-only webview.asar
+
+/webview/assets/async/925098.0c15dd9d53.js, xefq.mG, l85e.Sx / Op / n4 / oL, oR2W.V
+/webview/assets/async/30084.4465d3da80.js, wJKF.zl / pW
+/webview/assets/async/957932.cb59861af6.js, so0T.y and ciEU.j
+/webview/assets/async/819786.e2e59e1bfe.js, y07E.jw
+/webview/assets/async/68172.a123182c33.js, HOLv.I
+/webview/assets/async/754301.797f1fb9d5.js, lXpK chat-bubble-light-16
+/webview/assets/9e999ec9564d.css, sidebar-item, shadow-lg and bg-surface-secondary
+
+The source sortable and project thread wrappers pass a dedicated preview
+into the drag context. The overlay modifier centers a measurement box at
+the pointer. The visible card starts 12px farther along the inline axis
+and stays vertically centered. The source 16px path and 30px inner row
+with a 20px icon slot and 8px gap are reproduced for individual threads.
+MiniCode uses its current thread title and existing DnD events, keeping
+its separate native HTML drag path and existing non-thread previews.
+The source supports other presentations including multi-selection. Local
+previews, movement bounds and isolated backend records are under
+output/ui-1223/ordinary/overlay* and output/ui-1223/overlay-live-check/.
+No separate license text appeared in the component factories.
