@@ -34,6 +34,21 @@ def interrupted_turn_history_marker(config: Any = None, *, version: str = "") ->
     }
 
 
+def append_interruption_marker(context_builder: Any, run_context: Any, *, before_initial_context: bool = False) -> None:
+    snapshot = run_context.model_execution
+    marker = interrupted_turn_history_marker(
+        snapshot.config if snapshot is not None else None, version=run_context.multi_agent_version,
+    )
+    if marker is None or run_context.cancel_reason == "replaced":
+        return
+    metadata = {}
+    if (generate_id := run_context.response_item_id_generator) is not None:
+        metadata["model_item_id"] = generate_id("msg")
+    if before_initial_context:
+        metadata["before_initial_context"] = True
+    context_builder.append_injected_response({**marker, "content_metadata": metadata} if metadata else marker)
+
+
 def contains_turn_aborted_marker(value: Any) -> bool:
     """Return whether a provider payload contains the interruption marker."""
 
