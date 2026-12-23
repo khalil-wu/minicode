@@ -1,9 +1,9 @@
 import { useI18n } from "../i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { createPortal, flushSync } from "react-dom";
+import { AppearanceDisclosureDown } from "../lib/appearance-disclosure-source-icons";
 import { BellBadge } from "../lib/codex-source-icons";
-import { Bell, CalendarCheck, Check, ChevronDown, Code2, Plugin, Search, Sparkles, X } from "../lib/icons";
+import { Bell, CalendarCheck, Plugin, Search, X } from "../lib/icons";
 import { CustomizePluginsIcon, CustomizeSkillsIcon } from "../lib/customize-source-icons";
 import { useAppStore } from "../stores";
 import { LEFT_SIDEBAR_DEFAULT_WIDTH, readLS, writeLS } from "../stores/shared-helpers";
@@ -11,7 +11,8 @@ import { setCodeMainChatVisible } from "./code-main-chat";
 import { LeftSidebarResizeHandle, useLeftSidebarResize } from "./useLeftSidebarResize";
 import { ConfirmDialog, type ConfirmDialogState } from "./sidebarComponents";
 import { ConversationsTab } from "./ConversationsTab";
-import { ContextMenu } from "../components/ContextMenu";
+import { SourceNavigationButton } from "../components/SourceNavigationButton";
+import { SidebarModeMenu, useSidebarModeMenu } from "./SidebarModeMenu";
 import { closeAutomations } from "../lib/automations-navigation";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { useComposerPlugins } from "../composer/useComposerPlugins";
@@ -82,7 +83,7 @@ export const SidebarLeft = ({
   const catalogSearchTrigger = useRef<HTMLButtonElement>(null);
   const catalogSearchInput = useRef<HTMLInputElement>(null);
   const profileTrigger = useRef<HTMLButtonElement>(null);
-  const [modeMenu, setModeMenu] = useState<{ x: number; y: number } | null>(null);
+  const { menu: modeMenu, triggerProps: modeTriggerProps, close: closeModeMenu } = useSidebarModeMenu();
   const [activityView, setActivityView] = useState(() => readLS(ACTIVITY_VIEW_KEY) === "true");
   const toggleActivityView = useCallback(() => setActivityView(active => { writeLS(ACTIVITY_VIEW_KEY, String(!active)); return !active; }), []);
   useEffect(() => {
@@ -99,9 +100,9 @@ export const SidebarLeft = ({
   const modeTrigger = useRef<HTMLButtonElement>(null);
   const { sidebarRef, isOpen, contentTotalWidth, resizeHandleProps } = useLeftSidebarResize({ embedded, withGlobalRail });
   useEffect(() => {
-    if (!isOpen || skillsMarketplaceOpen) setModeMenu(null);
+    if (!isOpen || skillsMarketplaceOpen) closeModeMenu();
     if (!isOpen || withGlobalRail) setProfileMenu(null);
-  }, [isOpen, skillsMarketplaceOpen, withGlobalRail]);
+  }, [closeModeMenu, isOpen, skillsMarketplaceOpen, withGlobalRail]);
   useEffect(() => { if (!skillsMarketplaceOpen) setCatalogQuery(null); }, [skillsMarketplaceOpen]);
   useEffect(() => { sidebarRef.current!.inert = !isOpen; }, [isOpen]);
 
@@ -157,10 +158,11 @@ export const SidebarLeft = ({
     >
       <div className="mc-sidebar-left-inner" style={{ width: embedded ? "100%" : navigationWidth }}>
       <div className="mc-sidebar-heading">
-      <span className="mc-sidebar-brand">{skillsMarketplaceOpen ? tr("sidebar.customize") : <button ref={modeTrigger} type="button" className="mc-sidebar-mode-toggle" aria-label={tr("切换工作模式")} aria-haspopup="menu" aria-expanded={Boolean(modeMenu)} onClick={event => {
-        const bounds = event.currentTarget.getBoundingClientRect();
-        setModeMenu(modeMenu ? null : { x: bounds.left, y: bounds.bottom + 5 });
-      }}>{appMode === "code" ? "Code" : "MiniCode"}<ChevronDown size={13} /></button>}</span>
+      <span className="mc-sidebar-brand">{skillsMarketplaceOpen ? tr("sidebar.customize") : (
+        <SourceNavigationButton ref={modeTrigger} className="mc-sidebar-mode-toggle" aria-label={tr("切换工作模式")} {...modeTriggerProps}>
+          <span>{appMode === "code" ? "Code" : "MiniCode"}</span><AppearanceDisclosureDown size={14} />
+        </SourceNavigationButton>
+      )}</span>
       <div className="mc-sidebar-heading-actions">
         {!skillsMarketplaceOpen && <button type="button" className="btn-ghost mc-icon-button mc-sidebar-bell" aria-label={activityLabel}
           title={activityLabel} aria-pressed={activityView} onClick={toggleActivityView}>{!activityView && needsAttention ? <BellBadge size={16} /> : <Bell size={16} />}</button>}
@@ -222,7 +224,7 @@ export const SidebarLeft = ({
         onClose={() => setProfileMenu(null)}
       />}
       </div>
-      {isOpen && !skillsMarketplaceOpen && modeMenu && <SidebarModeMenu position={modeMenu} mode={appMode === "code" ? "code" : "cowork"} onClose={() => setModeMenu(null)} onRestoreFocus={() => {
+      {isOpen && !skillsMarketplaceOpen && modeMenu && <SidebarModeMenu menu={modeMenu} mode={appMode === "code" ? "code" : "cowork"} onClose={closeModeMenu} onRestoreFocus={() => {
         const stillOpen = embedded || useAppStore.getState().leftSidebarWidth > 0;
         if (stillOpen) modeTrigger.current?.focus();
         else {
@@ -247,48 +249,6 @@ export const SidebarLeft = ({
     </aside>
   );
 };
-
-export function SidebarModeMenu({ position, mode, onClose, onRestoreFocus, onSelect }: {
-  position: { x: number; y: number };
-  mode: "cowork" | "code";
-  onClose: () => void;
-  onRestoreFocus: () => void;
-  onSelect: (mode: "cowork" | "code") => void;
-}) {
-  const { t: tr } = useI18n();
-  const menu = useRef<HTMLDivElement>(null);
-  const pointerSelection = useRef(false);
-  useEffect(() => {
-    menu.current!.querySelector<HTMLButtonElement>('[aria-current="true"]')!.focus();
-    const outside = (event: MouseEvent) => { if (!menu.current!.contains(event.target as Node)) onClose(); };
-    document.addEventListener("mousedown", outside);
-    return () => document.removeEventListener("mousedown", outside);
-  }, [onClose]);
-  return createPortal(<div ref={menu} className="mc-sidebar-mode-menu" role="menu" aria-label={tr("工作模式")} style={{ left: position.x, top: position.y }}
-    onKeyDownCapture={() => { pointerSelection.current = false; }}
-    onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) onClose(); }} onKeyDown={event => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); onRestoreFocus(); return; }
-    if (event.key === "Tab") { onClose(); return; }
-    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-    event.preventDefault(); event.stopPropagation();
-    const buttons = Array.from(menu.current!.querySelectorAll<HTMLButtonElement>('button'));
-    const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
-    const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
-      : (index + (event.key === "ArrowUp" ? -1 : 1) + buttons.length) % buttons.length;
-    buttons[next].focus();
-  }}>
-    {(["cowork", "code"] as const).map(item => <button key={item} type="button" role="menuitem" aria-label={item === "cowork" ? "MiniCode" : "Code"} aria-current={mode === item ? "true" : undefined}
-      onPointerDown={() => { pointerSelection.current = true; }} onClick={() => {
-        if (pointerSelection.current) { flushSync(onClose); onSelect(item); }
-        else { flushSync(() => { onClose(); onSelect(item); }); onRestoreFocus(); }
-      }}>
-      {item === "cowork" ? <Sparkles size={16} aria-hidden="true" /> : <Code2 size={16} aria-hidden="true" />}
-      <span><span>{item === "cowork" ? "MiniCode" : "Code"}</span><small>{item === "cowork" ? tr("创建、学习和探索") : tr("构建、调试和发布")}</small></span>
-      {mode === item && <Check size={16} aria-hidden="true" />}
-    </button>)}
-  </div>, document.body);
-}
 
 function CatalogSidebar({ workspaceRoot, searchQuery, onNavigate }: { workspaceRoot: string; searchQuery: string; onNavigate?: () => void }) {
   const { t: tr, locale } = useI18n();

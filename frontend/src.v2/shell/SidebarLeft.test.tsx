@@ -487,8 +487,13 @@ describe("SidebarLeft session status", () => {
     const code = within(menu).getByRole("menuitem", { name: "Code", exact: true });
     expect(document.activeElement).toBe(chat);
     fireEvent.keyDown(menu, { key: "ArrowUp" });
+    // RSO8.lM → pVJk.W does not wrap at either boundary.
+    expect(document.activeElement).toBe(chat);
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
     expect(document.activeElement).toBe(code);
     fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(code);
+    fireEvent.keyDown(menu, { key: "ArrowUp" });
     expect(document.activeElement).toBe(chat);
     fireEvent.keyDown(menu, { key: "End" });
     expect(document.activeElement).toBe(code);
@@ -498,6 +503,92 @@ describe("SidebarLeft session status", () => {
     fireEvent.keyDown(menu, { key: "Escape" });
     expect(screen.queryByRole("menu", { name: "工作模式" })).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "切换工作模式" }));
+  });
+
+  it("opens the mode surface on primary press and closes it on a repeat press without reopening on click", () => {
+    render(<SidebarLeft />);
+    const trigger = screen.getByRole("button", { name: "切换工作模式" });
+    fireEvent.pointerDown(trigger, { button: 2 });
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: true });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(fireEvent.pointerDown(trigger, { button: 0 })).toBe(false);
+    const menu = screen.getByRole("menu", { name: "工作模式" });
+    expect(document.activeElement).toBe(menu);
+    fireEvent.pointerUp(trigger, { button: 0 });
+    fireEvent.click(trigger, { detail: 1 });
+    expect(document.activeElement).toBe(menu);
+    expect(trigger.getAttribute("aria-controls")).toBe(menu.id);
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(within(menu).getByRole("menuitem", { name: "MiniCode" }));
+    fireEvent.pointerDown(trigger, { button: 0 });
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.mouseDown(trigger);
+    fireEvent.pointerUp(trigger, { button: 0 });
+    fireEvent.click(trigger, { detail: 1 });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(trigger.hasAttribute("aria-controls")).toBe(false);
+  });
+
+  it.each(["ArrowDown", "Enter", " "])("opens the first mode with %s and keeps keyboard focus inside the menu", key => {
+    useAppStore.setState({ appMode: "code" });
+    render(<SidebarLeft />);
+    const trigger = screen.getByRole("button", { name: "切换工作模式" });
+    fireEvent.keyDown(trigger, { key, isComposing: true });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(fireEvent.keyDown(trigger, { key })).toBe(false);
+    const menu = screen.getByRole("menu", { name: "工作模式" });
+    const chat = within(menu).getByRole("menuitem", { name: "MiniCode" });
+    const code = within(menu).getByRole("menuitem", { name: "Code" });
+    expect(document.activeElement).toBe(chat);
+    expect(code.getAttribute("aria-current")).toBe("true");
+    expect(chat.querySelector("svg")).toBeNull();
+    expect(code.querySelectorAll("svg")).toHaveLength(1);
+    expect(fireEvent.keyDown(chat, { key: "Tab" })).toBe(false);
+    expect(fireEvent.keyDown(chat, { key: "Tab", shiftKey: true })).toBe(false);
+    expect(document.activeElement).toBe(chat);
+    fireEvent.keyDown(chat, { key: "PageDown" });
+    expect(document.activeElement).toBe(code);
+    fireEvent.keyDown(code, { key: "PageUp" });
+    expect(document.activeElement).toBe(chat);
+    fireEvent.keyDown(chat, { key: "c" });
+    expect(document.activeElement).toBe(code);
+    fireEvent.keyDown(code, { key: "Escape" });
+    expect(document.activeElement).toBe(trigger);
+    expect(useAppStore.getState().appMode).toBe("code");
+  });
+
+  it("tracks mouse movement without resetting the focused mode on a sidebar rerender", () => {
+    const { rerender } = render(<SidebarLeft />);
+    const trigger = screen.getByRole("button", { name: "切换工作模式" });
+    fireEvent.pointerDown(trigger, { button: 0 });
+    const menu = screen.getByRole("menu", { name: "工作模式" });
+    const code = within(menu).getByRole("menuitem", { name: "Code" });
+    fireEvent.pointerMove(code, { pointerType: "mouse" });
+    expect(document.activeElement).toBe(code);
+    rerender(<SidebarLeft />);
+    expect(document.activeElement).toBe(code);
+    fireEvent.pointerLeave(code, { pointerType: "mouse" });
+    expect(document.activeElement).toBe(menu);
+    fireEvent.keyDown(menu, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(code);
+    fireEvent.mouseDown(screen.getByRole("button", { name: "搜索" }));
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("selects the row under a drag release exactly once and keeps the destination focus", () => {
+    const onNavigate = vi.fn(() => screen.getByRole("textbox", { name: "Destination" }).focus());
+    render(<><SidebarLeft onNavigate={onNavigate} /><input aria-label="Destination" /></>);
+    fireEvent.pointerDown(screen.getByRole("button", { name: "切换工作模式" }), { button: 0 });
+    const chat = screen.getByRole("menuitem", { name: "MiniCode" });
+    const code = screen.getByRole("menuitem", { name: "Code" });
+    fireEvent.pointerDown(chat, { button: 0 });
+    fireEvent.pointerMove(code, { pointerType: "mouse" });
+    fireEvent.pointerUp(code, { button: 0 });
+    expect(onNavigate).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Destination" }));
+    expect(useAppStore.getState().appMode).toBe("code");
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it("keeps restored task status in the real conversation list without the removed activity button", () => {

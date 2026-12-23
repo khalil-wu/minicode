@@ -66,10 +66,6 @@
   transition: color var(--transition-fast), transform var(--transition-fast);
 }
 
-.mc-sidebar-mode-toggle > svg {
-  color: var(--text-muted);
-}
-
 /* ── Live output ───────────────────────────────────────── */
 
 .thinking-mini-dot {

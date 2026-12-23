@@ -36,3 +36,31 @@ mode capabilities.
 
 The source navigation primitive forwards its DOM ref through React 18 forwardRef;
 ref-as-prop in a plain function did not reach the button in this host version.
+
+SidebarModeMenu and its shared trigger, 2026-12-23
+
+Read-only installed archive /Applications/ChatGPT.app/Contents/Resources/webview.asar,
+26.1218.42203 (47485). The original resource declarations remain unchanged.
+No license declaration was present in the extracted component factories.
+
+* webview/assets/async/946952.b43b24a148.js, RSO8.vn → lM. The title uses
+  a secondary ghost button with start alignment and a small disclosure.
+  lM orders the work and code rows, tracks pointer selection and clears
+  that flag on keydown capture. Only the current row has a checkmark.
+* webview/assets/async/509236.8d4d50043d.js, pVJk.W. Compact menu content
+  has width 240, side offset 4 and collision padding 6. The 1px menu
+  margin contributes to both insets.
+* webview/assets/async/182679.594c9523ce.js, cuHO.$, Bi9M and R0uR.
+  Primary pointerdown toggles and prevents focus on opening. Enter,
+  Space and ArrowDown open with first item focus. The list consumes Tab,
+  stops at each end and supports a drag from the trigger to an item.
+* webview/assets/async/953835.37b8cf3858.js, zeOu.K4 and DRTJ.G.
+  Reuses the same paths from AppearanceDisclosureDown and menuCheck.
+
+The desktop host keeps MiniCode and Code branding, its accessible trigger
+name and existing selectWorkbenchAppMode destination handling. The original
+components ran in an isolated Electron renderer with controlled host state.
+The same-background pass substitutes those two labels and the MiniCode
+wordmark. The separate original pass retains the source labels and wordmark.
+Reference hashes, actions, focus traces and screenshots are under
+output/ui-1223/navigation/side/, side-ref-* and side-d-*/.

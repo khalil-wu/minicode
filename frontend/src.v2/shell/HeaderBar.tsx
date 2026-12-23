@@ -42,7 +42,8 @@ import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { useArchivedPreviewStore } from "../chat/archivedPreviewStore";
 import { useWorkbenchStatusStore } from "./workbenchStatusStore";
 import { isCodeWorkbenchPage, useCodeWorkbenchPage } from "./workbench-page";
-import { selectWorkbenchAppMode, SidebarModeMenu } from "./SidebarLeft";
+import { selectWorkbenchAppMode } from "./SidebarLeft";
+import { SidebarModeMenu, useSidebarModeMenu } from "./SidebarModeMenu";
 import {
   SourceNavigationButton, SourceNavigationChevronLeft, SourceNavigationChevronRight, SourceNavigationNewChat, SourceNavigationSidebar,
 } from "../components/SourceNavigationButton";
@@ -95,7 +96,7 @@ export const HeaderBar = ({
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const appMode = useAppStore((state) => state.appMode);
   const shortcutBindings = useAppStore((state) => state.shortcutBindings);
-  const [codeModeMenu, setCodeModeMenu] = useState<{ x: number; y: number } | null>(null);
+  const { menu: codeModeMenu, triggerProps: codeModeMenuTriggerProps, close: closeCodeModeMenu } = useSidebarModeMenu();
   const codeModeTriggerRef = useRef<HTMLButtonElement>(null);
   const sidebarToggleRef = useRef<HTMLButtonElement>(null);
   const [customizeLayoutMenu, setCustomizeLayoutMenu] = useState<{ x: number; y: number } | null>(null);
@@ -357,12 +358,7 @@ export const HeaderBar = ({
             className="btn-ghost mc-icon-button mc-header-icon-button"
             aria-label={tr("切换工作模式")}
             title={tr("切换工作模式")}
-            aria-haspopup="menu"
-            aria-expanded={Boolean(codeModeMenu)}
-            onClick={(event) => {
-              const bounds = event.currentTarget.getBoundingClientRect();
-              setCodeModeMenu(codeModeMenu ? null : { x: bounds.left, y: bounds.bottom + 5 });
-            }}
+            {...codeModeMenuTriggerProps}
           >
             <Code2 size={15} />
           </button>
@@ -581,9 +577,9 @@ export const HeaderBar = ({
       {menu && <ContextMenu items={browserMenuItems(menu.key)} position={{ x: menu.x, y: menu.y }} onClose={() => setMenu(null)} />}
       {isCodeChrome && codeModeMenu && (
         <SidebarModeMenu
-          position={codeModeMenu}
+          menu={codeModeMenu}
           mode="code"
-          onClose={() => setCodeModeMenu(null)}
+          onClose={closeCodeModeMenu}
           onRestoreFocus={() => (codeModeTriggerRef.current ?? sidebarToggleRef.current)?.focus()}
           onSelect={(mode) => selectWorkbenchAppMode(mode)}
         />
