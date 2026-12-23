@@ -1585,6 +1585,7 @@ def _extract_transcript_turns(
                     dynamic_content_items=raw_dynamic_content_items,
                     dynamic_namespace=dyn_ns,
                     dynamic_tool_name=dyn_tool,
+                    dynamic_result_format=call.get("supportedResultFormat"),
                 )
                 if timed_item:
                     tool_item["startedAtMs"] = tool_started_ms

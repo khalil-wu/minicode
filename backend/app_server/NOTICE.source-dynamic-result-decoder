@@ -32,10 +32,20 @@ This scoped adapter retains MiniCode's existing content_items/content-item
 aliases and multimodal normalization. It uses the existing ToolResult,
 native_tool_output, dynamic_content_items, identity, SDK and durable writer
 consumers. It adds no peer, reducer, event ordering, MCP budgeting or harness.
-It does not advertise supportedResultFormat while optional observers and Code
-Mode remain unverified. General JSON byte-serializer equivalence, complete
-signed-native-to-source build mapping, full legacy media validation, production
-peer acceptance and UI pixel/interaction parity remain OPEN.
+The direct in-process SDK retains its established result aliases, aggregate
+text and notification contract. Desktop RPC now advertises structuredContent
+following rust-v0.174.0-alpha.17 app-server/src/bespoke_event_handling.rs
+(1070–1113) and app-server-protocol/src/protocol/v2/item.rs (1796–1828).
+The Dynamic request completes through its item notification, including when
+the client sends an error. app-server/src/dynamic_tools.rs (17–108) maps
+client errors, invalid replies, remote images and non-inline audio to the
+public failure body. Typed media fields, the image URL check and item
+projection follow Codex revision 37103d7f01e82162472c6fba7b4088d5a1303321,
+app-server/src/image_url.rs (1–8) and app-server-protocol/src/protocol/v2/
+item.rs (467–486, 1056–1073, 1549–1565, 1835–1846). The stored call retains
+its advertised format for the same projection after reload.
+General JSON byte-serializer equivalence, complete signed-native-to-source
+build mapping, production peers and UI pixel/interaction parity remain OPEN.
 
 The successful advanced observer adaptation additionally preserves the single
 selected result from codex-rs/core/src/tools/handlers/dynamic.rs:171-235,266-271:
