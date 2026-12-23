@@ -377,6 +377,11 @@ passes the original workspace URI to BrowserHostService. Without a modifier
 shouldReuse normally selects the existing document. For a local workspace
 under the admitted directory the provider now consults the same native
 window lookup before the original WorkspaceProvider.open writes location.href.
+This includes the reverse selection of that workspace's backing folder. The
+navigation listener allows this exact reload within one local profile. Check
+for another single-folder window first. A claimed selection returning to a
+retained source during show() has already passed that check and remains
+eligible for its original reload while hidden.
 If there is no match the original reuse, veto and reload path is intact.
 A stale asynchronous lookup cannot redirect a hidden or switched source.
 Projectless draft restoration and payloads still use the original provider.
