@@ -20,16 +20,19 @@ type Props = {
   renderRow: (identifier: string, binding: SidebarDragBinding) => ReactNode;
   renderOverlay: (identifier: string) => ReactNode;
   onReorder: (movedId: string, beforeId: string | null, visibleIds: string[]) => Promise<boolean>;
-  disabled?: boolean; renamingId?: string | null; onDragStart: () => void;
+  reorderDisabled?: boolean; renamingId?: string | null; onDragStart: () => void;
   virtualize?: boolean;
   retainedIds?: string[];
 };
-const SortableSidebarRow = ({ identifier, index, count, dragging, disabled, scope, renderRow, onMove }: {
-  identifier: string; dragging: boolean; disabled: boolean; scope: Scope; renderRow: Props["renderRow"];
+const SortableSidebarRow = ({ identifier, index, count, dragging, disabled, reorderDisabled, scope, renderRow, onMove }: {
+  identifier: string; dragging: boolean; disabled: boolean; reorderDisabled: boolean; scope: Scope; renderRow: Props["renderRow"];
   index: number; count: number;
   onMove: (identifier: string, offset: number) => void;
 }) => {
-  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id: identifier, disabled });
+  // xefq.mD → l85e.n4 still lets an automatically sorted chat reach the composer.
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({
+    id: identifier, disabled: { draggable: disabled, droppable: disabled || reorderDisabled },
+  });
   return <div ref={element => { setNodeRef(element); if (element) element.inert = isDragging; }} role="listitem"
     aria-posinset={index + 1} aria-setsize={count}
     data-sidebar-sort-id={identifier} data-sidebar-sort-scope={scope} data-sidebar-sort-dragging={isDragging || undefined}
@@ -41,15 +44,15 @@ const SortableSidebarRow = ({ identifier, index, count, dragging, disabled, scop
         && target.closest(".mc-workspace-group-toggle, .mc-sidebar-section-toggle") !== event.currentTarget.querySelector("button")) return;
       if (!target.closest(".mc-session-action-rail, .mc-workspace-new-session, input")) listeners?.onPointerDown?.(event);
     }} onKeyDownCapture={event => {
-      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.target !== event.currentTarget.querySelector("button") || disabled) return;
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.target !== event.currentTarget.querySelector("button") || disabled || reorderDisabled) return;
       if (event.key === "ArrowUp" || event.key === "ArrowDown") {
         event.preventDefault(); event.stopPropagation(); onMove(identifier, event.key === "ArrowUp" ? -1 : 1);
       }
     }}>
-    {renderRow(identifier, { dragActivatorRef: disabled ? null : setActivatorNodeRef, dragAttributes: disabled ? undefined : attributes })}
+    {renderRow(identifier, { dragActivatorRef: disabled ? null : setActivatorNodeRef, dragAttributes: disabled || reorderDisabled ? undefined : attributes })}
   </div>;
 };
-export const SidebarSortableList = ({ identifiers: canonicalIds, scope, ariaLabel, renderRow, renderOverlay, onReorder, disabled = false, renamingId, onDragStart, virtualize = false, retainedIds = [] }: Props) => {
+export const SidebarSortableList = ({ identifiers: canonicalIds, scope, ariaLabel, renderRow, renderOverlay, onReorder, reorderDisabled = false, renamingId, onDragStart, virtualize = false, retainedIds = [] }: Props) => {
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
   const threadDrag = useSidebarThreadDrag();
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -126,7 +129,7 @@ export const SidebarSortableList = ({ identifiers: canonicalIds, scope, ariaLabe
     try { await onReorder(movedId, before, identifiers); } finally { setPendingOrder(order => order === next ? null : order); }
   };
   const placement = (event: DragOverEvent | DragEndEvent): string | null | undefined => {
-    if (!event.over) return undefined;
+    if (reorderDisabled || !event.over) return undefined;
     const over = String(event.over.id), translated = event.active.rect.current.translated;
     if (!translated) return undefined;
     const activator = event.activatorEvent;
@@ -161,7 +164,7 @@ export const SidebarSortableList = ({ identifiers: canonicalIds, scope, ariaLabe
           ref={virtual ? virtualizer.measureElement : undefined}
           style={virtual ? { position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${start}px)` } : undefined}>
           {activeId && beforeId === identifier && <div className="mc-pinned-drop-line" aria-hidden="true" />}
-          <SortableSidebarRow identifier={identifier} index={index} count={identifiers.length} dragging={activeId !== null} disabled={disabled || renamingId === identifier} scope={scope}
+          <SortableSidebarRow identifier={identifier} index={index} count={identifiers.length} dragging={activeId !== null} disabled={renamingId === identifier} reorderDisabled={reorderDisabled} scope={scope}
             renderRow={renderRow} onMove={(id, offset) => {
               const current = identifiers.indexOf(id), target = current + offset;
               if (target < 0 || target >= identifiers.length) return;

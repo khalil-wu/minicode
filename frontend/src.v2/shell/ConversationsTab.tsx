@@ -1574,7 +1574,7 @@ export const ConversationsTab = memo(function ConversationsTab({
     return <SidebarSortableList identifiers={items.map(item => item.id)} scope={scope}
       virtualize retainedIds={menuFor ? [menuFor.slice(menuFor.indexOf(":") + 1)] : []}
       ariaLabel={ariaLabel}
-      disabled={sidebarSortMode !== "manual" || pendingSortMode !== null} renamingId={renaming}
+      reorderDisabled={sidebarSortMode !== "manual" || pendingSortMode !== null} renamingId={renaming}
       renderRow={(identifier, binding) => cloneElement(renderSessionRow(byId.get(identifier)!, scope), binding)}
       renderOverlay={identifier => <SidebarThreadDragPreview title={byId.get(identifier)!.title} />}
       onDragStart={() => setMenuFor(null)} onReorder={async (movedId, beforeId, visibleIds) => Boolean(await runMenuCommand({
