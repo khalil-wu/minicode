@@ -9,7 +9,6 @@ import {
   formatShortcutForDisplay,
   hasNumberShortcutConflicts,
   matchesShortcut,
-  matchesShiftedShortcutVariant,
   nativeMenuBindings,
   nativeShortcutAction,
   shortcutFromEvent,
@@ -94,11 +93,14 @@ describe("platform modifiers and the native shortcut contract", () => {
     expect(nativeShortcutAction(fileKey({ ctrlKey: true, metaKey: true }), DEFAULT_SHORTCUT_BINDINGS, false)).toBeUndefined();
   });
 
-  it("uses the same modifier rule for shifted command variants", () => {
+  it("requires the explicit shifted binding and the macOS Command modifier", () => {
     platform("MacIntel");
-    expect(matchesShiftedShortcutVariant(fileKey({ metaKey: true, shiftKey: true }), "Mod+P")).toBe(true);
-    expect(matchesShiftedShortcutVariant(fileKey({ ctrlKey: true, shiftKey: true }), "Mod+P")).toBe(false);
-    expect(matchesShiftedShortcutVariant(fileKey({ ctrlKey: true, metaKey: true, shiftKey: true }), "Mod+P")).toBe(false);
+    const shifted = fileKey({ metaKey: true, shiftKey: true });
+    expect(matchesShortcut(shifted, "Mod+Shift+P")).toBe(true);
+    expect(matchesShortcut(fileKey({ ctrlKey: true, shiftKey: true }), "Mod+Shift+P")).toBe(false);
+    expect(matchesShortcut(fileKey({ ctrlKey: true, metaKey: true, shiftKey: true }), "Mod+Shift+P")).toBe(false);
+    expect(matchesShortcut(shifted, "Mod+P")).toBe(false);
+    expect(nativeShortcutAction(shifted, { ...DEFAULT_SHORTCUT_BINDINGS, previousConversation: ["Mod+Shift+P"] }, false)).toBe("previousConversation");
   });
 
   it.each([

@@ -424,20 +424,6 @@ export const matchesShortcut = (event: KeyboardEvent, binding: string | readonly
   return chord !== null && shortcutsEqual(chord, binding);
 };
 
-export const matchesShiftedShortcutVariant = (event: KeyboardEvent, binding: string | readonly string[]): boolean => {
-  if (typeof binding !== "string") return binding.some(chord => matchesShiftedShortcutVariant(event, chord));
-  if (shortcutChords(binding).length !== 1 || !event.shiftKey || binding.split("+").includes("Shift")) return false;
-  const chord = shortcutFromEvent({
-    code: event.code,
-    key: event.key,
-    ctrlKey: event.ctrlKey,
-    metaKey: event.metaKey,
-    altKey: event.altKey,
-    shiftKey: false,
-  });
-  return chord !== null && shortcutsEqual(chord, binding);
-};
-
 const KEY_LABELS: Record<string, string> = {
   Backslash: "\\",
   Comma: ",",
