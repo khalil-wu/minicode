@@ -13,21 +13,22 @@ async function installSourceChrome(source, initial) {
   let waiting, chromeDirty = false;
   let chrome = null, chromeKey, sourceRevision = 0, context, enabled, chatVisible, themeService, themeListener, layoutService;
   let observedGrid, gridListener;
-  let chatEdge;
+  let chatEdge, titleActions;
   let state = initial;
   const style = document.createElement("style");
   // Same container and native-controls reservation as titlebarpart.css. The
   // actual parent owns macOS traffic lights; the web workbench owns all actions.
-  // Mirror the right toolbar's min-content floor only after VS Code has
-  // collapsed the menu. An expanded menu must still shrink to trigger overflow.
+  // Mirror the right toolbar's min-content floor for the window controls and
+  // the collapsed menu. An expanded menu must still shrink to trigger overflow.
   style.textContent =
     ".monaco-workbench.web.mac .part.titlebar .titlebar-left .window-controls-container { width: var(--minicode-native-controls-inset, 0px); }" +
-    ".monaco-workbench.web.mac .part.titlebar > .titlebar-container.has-center > .titlebar-left:has(> .menubar.overflow-menu-only) { min-width: min-content; }";
+    ".monaco-workbench.web.mac .part.titlebar > .titlebar-container.has-center > .titlebar-left:is(:not(:has(> .menubar)), :has(> .menubar.overflow-menu-only)) { min-width: min-content; }";
   document.head.appendChild(style);
   const dispose = () => {
     enabled?.reset(); chatVisible?.reset();
     themeListener?.dispose(); gridListener?.dispose();
     chatEdge?.dispose();
+    titleActions?.dispose();
     for (const registration of labelRegistrations) registration.dispose();
     for (const registration of registrations.reverse()) registration.dispose();
     style.remove(); document.documentElement.style.removeProperty("--minicode-native-controls-inset");
@@ -89,6 +90,50 @@ async function installSourceChrome(source, initial) {
       } };
       relayoutEditor(editor, layoutService.workbenchGrid.getViews());
     };
+    // The embedded workbench can be narrower than a standalone window. Let
+    // the existing WorkbenchToolBar move its own actions into More Actions.
+    const syncTitleActions = () => {
+      const title = layoutService?.titleBarPartView;
+      const bar = title?.actionToolBar;
+      if (titleActions && titleActions.bar !== bar) titleActions.dispose();
+      if (titleActions || !bar?.options || bar.options.responsiveBehavior || typeof bar.relayout !== "function"
+        || !title.rootContainer || !title.leftContent || !title.centerContent || !title.actionToolBarElement) return;
+      const { rootContainer, leftContent, centerContent, actionToolBarElement } = title;
+      const getAvailableWidth = () => {
+        const bounds = rootContainer.getBoundingClientRect();
+        const picker = centerContent.querySelector(".command-center-center");
+        const margin = parseFloat(getComputedStyle(centerContent).marginRight) || 0;
+        if (!picker) return Math.max(0, bounds.right - leftContent.getBoundingClientRect().right - 2 * margin);
+        // Keep navigation and one square command-center target, including
+        // the original margins. Its current width changes with the toolbar.
+        const box = picker.getBoundingClientRect();
+        return Math.max(0, bounds.right - box.left - box.height - (parseFloat(getComputedStyle(picker).marginRight) || 0) - margin);
+      };
+      // Same icon width and priority handling as AuxiliaryBarPart. The chat
+      // toggle returns first so the adjacent pane can be closed directly.
+      const behavior = { enabled: true, kind: "all", actionMinWidth: 22, reserveMinWidth: false,
+        overflowsLast: action => action.id === "_minicode.shell.chat", getAvailableWidth };
+      bar.options.responsiveBehavior = behavior;
+      const fit = () => title.actionToolBar === bar ? bar.relayout() : syncTitleActions();
+      const observer = new ResizeObserver(fit);
+      observer.observe(rootContainer);
+      observer.observe(leftContent);
+      // Toggling navigation or changing editor action placement can replace
+      // the command center or the toolbar without resizing the window.
+      const changes = new MutationObserver(fit);
+      changes.observe(centerContent, { childList: true, subtree: true });
+      changes.observe(actionToolBarElement, { childList: true });
+      titleActions = { bar, dispose() {
+        titleActions = undefined;
+        observer.disconnect();
+        changes.disconnect();
+        if (bar.options.responsiveBehavior !== behavior) return;
+        behavior.getAvailableWidth = () => Infinity;
+        if (title.actionToolBar === bar) bar.relayout();
+        delete bar.options.responsiveBehavior;
+      } };
+      bar.relayout();
+    };
     const readSourceMinimumWidth = () => {
       // Layout.applyPartsLayoutState replaces the grid, keeping the same
       // layout service and editor. Follow the live grid on the next layout.
@@ -116,6 +161,7 @@ async function installSourceChrome(source, initial) {
       const titlebar = root?.querySelector(".part.titlebar");
       if (!root || !titlebar) return;
       syncChatEdge();
+      syncTitleActions();
       const colors = getComputedStyle(root);
       const titleStyle = getComputedStyle(titlebar);
       const height = titlebar.getBoundingClientRect().height;
