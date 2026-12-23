@@ -179,6 +179,7 @@ class ConversationRepository:
         # backing generations, directory entry or state DB. They must outlive
         # eviction of the ordinary disk cache while this owner is alive.
         self._ephemeral_records: dict[str, ConversationRecord] = {}
+        self._ephemeral_turn_environments: dict[str, dict[str, list[dict[str, Any]]]] = {}
         self._record_cache_stamps: dict[str, tuple[tuple[int, int], ...]] = {}
         self._manifest_cache: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
         self._generation_metadata_cache: OrderedDict[tuple[str, int], tuple[tuple[int, int], dict[str, Any]]] = OrderedDict()
@@ -353,7 +354,10 @@ class ConversationRepository:
             if projectless_base and not workspace_root and not execution_cwd:
                 from backend.services.projectless_directory_service import create_projectless_directory
 
-                projectless = create_projectless_directory(projectless_base, initial_prompt)
+                # A generated projectless directory can outlive its owner (it
+                # may contain user outputs and is recorded in workspace trust).
+                # Keep temporary input out of its permanent filesystem name.
+                projectless = create_projectless_directory(projectless_base, "" if ephemeral else initial_prompt)
                 execution_cwd = projectless.cwd
             execution_cwd = execution_cwd or inherited_execution_cwd({
                 "workspace_root": workspace_root, "worktree_path": worktree_path,
@@ -430,9 +434,13 @@ class ConversationRepository:
     def is_live_ephemeral(self, conversation_id: str) -> bool:
         return conversation_id in self._ephemeral_records
 
+    def live_ephemeral_ids(self) -> tuple[str, ...]:
+        return tuple(self._ephemeral_records)
+
     def release_ephemeral(self, conversation_id: str) -> bool:
         """Release just this owner's live state without touching any saved data."""
         with self._store_lock(conversation_id):
+            self._ephemeral_turn_environments.pop(conversation_id, None)
             return self._ephemeral_records.pop(conversation_id, None) is not None
 
     def get_conversation(self, conversation_id: str) -> ConversationRecord | None:
