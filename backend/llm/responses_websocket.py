@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager, ExitStack
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, AsyncIterator
@@ -25,6 +26,12 @@ TURN_STATE_HEADER = "x-codex-turn-state"
 RESPONSES_WEBSOCKET_MAX_MESSAGE_BYTES = 64 << 20
 RESPONSES_WEBSOCKET_MAX_FRAME_BYTES = 16 << 20
 Owner = tuple[str, str, str, str]
+SteerWake = Callable[[], AbstractContextManager[asyncio.Event | None]]
+
+
+def _interrupt_frame(response_id: str, mode: str) -> str:
+    return json.dumps({"type": "response.interrupt", "response_id": response_id, "mode": mode},
+                      ensure_ascii=False, separators=(",", ":"))
 
 
 def thread_owner(owner):
@@ -209,15 +216,7 @@ class ResponsesWebSocketRequest:
         ):
             return False
         connection.retired_response_ids.add(response_id)
-        payload = json.dumps(
-            {
-                "type": "response.interrupt",
-                "response_id": response_id,
-                "mode": mode,
-            },
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
+        payload = _interrupt_frame(response_id, mode)
         awaiting_ack = True
         completion_drained = False
         try:
@@ -372,6 +371,23 @@ class ResponsesWebSocketRequest:
             self.pool.idle[key] = connection
             await asyncio.gather(*(item.socket.close() for item in retired))
 
+    async def _recv_while_steerable(self, socket: ClientConnection, steer: asyncio.Task[bool]) -> str | bytes:
+        """Codex responses_websocket.rs:1100–1146,1196–1224. Drain uses the
+        ordinary event reader through completion and never waits for an ACK.
+        """
+        reader = asyncio.create_task(socket.recv())
+        try:
+            if not steer.done():
+                await asyncio.wait((reader, steer), return_when=asyncio.FIRST_COMPLETED)
+            if steer.done() and not reader.done() and self.active_response_id:
+                self._interrupt_attempted = True
+                await socket.send(_interrupt_frame(self.active_response_id, "discard_partial_items"))
+            return await reader
+        finally:
+            if not reader.done():
+                reader.cancel()
+                await asyncio.gather(reader, return_exceptions=True)
+
     async def events(
         self, payload: dict[str, Any], *, url: str, headers: dict[str, str],
         proxy: str | None, wire_payload_sink: dict[str, Any] | None,
@@ -379,6 +395,7 @@ class ResponsesWebSocketRequest:
         proxy_resolver=None,
         open_timeout: float | None = None,
         interrupt_on_cancel: bool = True,
+        steer_wake: SteerWake | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         self.interrupt_on_cancel = bool(interrupt_on_cancel)
         connection, request_turn_state = await self.connect(url=url, headers=headers, proxy=proxy,
@@ -411,10 +428,15 @@ class ResponsesWebSocketRequest:
         if wire_payload_sink is not None:
             wire_payload_sink.clear()
             wire_payload_sink.update(wire)
+        steer_stack = ExitStack()
+        steer: asyncio.Task[bool] | None = None
         try:
             await connection.socket.send(encoded)
             while True:
-                raw = await connection.socket.recv()
+                if steer is not None and not self._interrupt_attempted:
+                    raw = await self._recv_while_steerable(connection.socket, steer)
+                else:
+                    raw = await connection.socket.recv()
                 event = json.loads(raw)
                 if not isinstance(event, dict):
                     raise ValueError("provider_error_type=protocol: Responses WebSocket event must be an object")
@@ -449,6 +471,13 @@ class ResponsesWebSocketRequest:
                         raise httpx.ReadError(
                             "Responses WebSocket terminal event response_id mismatch; reopening connection"
                         )
+                if event_type == "response.created" and event_response_id and steer_wake is not None:
+                    # A steer arriving before Created stays queued until the
+                    # response ID is known. Prewarm and non-Lite skip this.
+                    wake = steer_stack.enter_context(steer_wake())
+                    steer_wake = None
+                    if wake is not None:
+                        steer = asyncio.create_task(wake.wait())
                 error = event.get("error") or (response.get("error") if isinstance(response, dict) else None) or event
                 error_code = str(error.get("code") or "").strip().lower() if isinstance(error, dict) else ""
                 if (event_type in {"error", "response.error", "response.failed"}
@@ -488,6 +517,11 @@ class ResponsesWebSocketRequest:
             failure = f"Responses WebSocket connection closed before request completion (WebSocket code {self.close_code})"
         else:
             return
+        finally:
+            steer_stack.close()
+            if steer is not None:
+                steer.cancel()
+                await asyncio.gather(steer, return_exceptions=True)
         # Translate at the transport boundary. Generic provider-error parsing
         # must not interpret the deprecated WebSocket .code as an API code.
         raise httpx.ReadError(failure)
