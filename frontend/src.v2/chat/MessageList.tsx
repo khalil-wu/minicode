@@ -9,6 +9,8 @@ import {
   measureResponseSpacerHeight,
 } from "./ScrollToBottomButton";
 import { HomeTaskMark } from "./HomeTaskMark";
+import { TemporaryChatHero } from "../shell/TemporaryChat";
+import { isEphemeralConversation } from "../stores/composer-drafts";
 import { selectedWorkspaceProject } from "../lib/project-registry";
 import { useProjectGitInventory } from "../hooks/useProjectGitInventory";
 import {
@@ -292,6 +294,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
   const isStreaming = useAppStore((s) => !previewConversationId && s.isStreaming);
   const reducedMotion = useAppStore((s) => s.reducedMotion);
   const conversationId = useAppStore((s) => previewConversationId ?? s.conversationId);
+  const temporaryChat = useAppStore(state => !previewConversationId && isEphemeralConversation(state));
   const renderedConversationIdRef = useRef(conversationId);
   renderedConversationIdRef.current = conversationId;
   const readingState = useMemo(() => conversationId ? conversationReadingState(conversationId) : undefined, [conversationId]);
@@ -1494,7 +1497,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
           }}
         >
           {!shouldShowMessages || timelineMessages.length === 0 ? (
-            <EmptyState />
+            temporaryChat ? <TemporaryChatHero /> : <EmptyState />
           ) : (
             <>
             {!previewConversationId && conversationId && (historyError || historyPage?.loading || historyPage?.hasMore) && (

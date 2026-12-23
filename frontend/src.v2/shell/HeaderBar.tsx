@@ -1,4 +1,5 @@
 import { useI18n } from "../i18n";
+import { TemporaryChatIndicator, useTemporaryChatTitle } from "./TemporaryChat";
 import {
   Check,
   ChevronLeft,
@@ -131,14 +132,16 @@ export const HeaderBar = ({
   const hasUnreadSidebarActivity = useAppStore((state) =>
     state.conversations.some((conversation) => (
       conversation.id !== (state.pendingConversationSwitchId || state.conversationId)
-      && !conversation.archived
+      && !conversation.ephemeral && !conversation.archived
       && (Boolean(conversation.hasUnreadTurn) || conversation.sessionStatus === "waiting")
     )),
   );
   const archivedPreviewTitle = useArchivedPreviewStore((state) => state.conversation?.title);
   const activeConversationTitle = useAppStore((state) =>
     state.conversations.find((item) => item.id === (state.pendingConversationSwitchId || state.conversationId))?.title);
-  const conversationTitle = archivedPreviewTitle ?? activeConversationTitle;
+  const temporaryTitle = useTemporaryChatTitle();
+  const showTemporaryTitle = archivedPreviewTitle == null && temporaryTitle != null;
+  const conversationTitle = archivedPreviewTitle ?? temporaryTitle ?? activeConversationTitle;
   const titleProjectName = useAppStore((state) => {
     const root = state.conversations.find((item) => item.id === (state.pendingConversationSwitchId || state.conversationId))?.workspaceRoot;
     return root ? state.recentWorkspaces.find((item) => item.path === root)?.name
@@ -149,6 +152,7 @@ export const HeaderBar = ({
     return root ? state.recentWorkspaces.find((item) => item.path === root)?.appearance : undefined;
   });
   const computedWindowTitle = (() => {
+    if (showTemporaryTitle) return `${temporaryTitle} — MiniCode`;
     const chatTitle = conversationTitle?.trim();
     const proj = (titleProjectName || projectName || "").trim();
     if (chatTitle && proj && proj !== "MiniCode") return `${chatTitle} — ${proj} — MiniCode`;
@@ -395,6 +399,10 @@ export const HeaderBar = ({
               <span className="mc-code-command-center-label">{projectName}</span>
               {quickOpenShortcut && <kbd className="mc-code-command-center-kbd">{quickOpenShortcut}</kbd>}
             </button>
+          </div>
+        ) : nativeTitlebar && showConversationTitle && showTemporaryTitle ? (
+          activeConversationId && <div className="mc-header-thread-title" data-static="true">
+            <TemporaryChatIndicator title={temporaryTitle} />
           </div>
         ) : nativeTitlebar && showConversationTitle && (conversationTitle || rightPanelOpen) && (
           <div className="mc-header-thread-title" data-static="true" title={conversationTitle?.trim() || tr("聊天")}>

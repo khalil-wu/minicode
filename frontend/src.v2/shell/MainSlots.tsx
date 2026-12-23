@@ -1,4 +1,5 @@
 import { useI18n } from "../i18n";
+import { TemporaryChatIndicator, useTemporaryChatTitle } from "./TemporaryChat";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { createPortal } from "react-dom";
@@ -75,7 +76,8 @@ export const MainSlots = ({
   const conversations = useAppStore((s) => s.conversations);
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const activeChatId = pendingConversationSwitchId || conversationId;
-  const conversationTitle = conversations.find((item) => item.id === activeChatId)?.title;
+  const temporaryTitle = useTemporaryChatTitle();
+  const conversationTitle = activeChatId ? temporaryTitle ?? conversations.find(item => item.id === activeChatId)?.title : undefined;
   const [codeChatHistoryOpen, setCodeChatHistoryOpen] = useState(false);
   const codeChatHistoryAnchorRef = useRef<HTMLButtonElement>(null);
   const codeChatHistoryItems = useMemo<ContextMenuItem[]>(() => {
@@ -347,7 +349,8 @@ export const MainSlots = ({
       <main style={mainCanvasStyle}>
         {!nativeTitlebar && !codeWorkspaceClean && (conversationTitle || showEditorLayout || activeSlot.kind === "chat") && (
           <div className="mc-workbench-toolbar" data-home={home || undefined} data-code-workspace={showEditorLayout || undefined}>
-            {conversationTitle && <span className="mc-workbench-title" title={conversationTitle}><Folder size={17} aria-hidden="true" />{conversationTitle}</span>}
+            {temporaryTitle && activeChatId ? <span className="mc-workbench-title"><TemporaryChatIndicator title={temporaryTitle} /></span>
+              : conversationTitle && <span className="mc-workbench-title" title={conversationTitle}><Folder size={17} aria-hidden="true" />{conversationTitle}</span>}
             {search}
             {layoutActions}
             <div className="mc-workbench-task-actions">
