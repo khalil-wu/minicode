@@ -231,6 +231,12 @@ async def test_speed_selection_uses_owned_model_override_and_rejects_unadvertise
         applied = await host.set_service_tier(tier_id, conversation_id="visible-owner")
         assert applied == tier_id
         assert selection["service_tier"] == applied
+        # Switching to a different conversation must not expose this tier.
+        other = SimpleNamespace(id="other-owner", model_selection={})
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(host, "active_conversation_id", other.id)
+            patch.setattr(host.conversation_repo, "get_conversation_summary", lambda _owner: other)
+            assert host._llm_selection_payload(config_snapshot=config)["service_tier"] == ""
         assert host._llm_selection_payload(config_snapshot=config)["service_tier"] == applied
         policy = resolve_model_request_policy(config, model="gpt-6-astra",
             definition=catalog.get_model("custom", "gpt-6-astra"), root_service_tier=applied)

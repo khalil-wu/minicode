@@ -336,10 +336,11 @@ class SessionCommandHandlersMixin:
         return normalized_tier
 
     def _apply_persisted_service_tier(self, conversation_id: str | None, normalized_tier: str) -> None:
-        self._service_tier_override = normalized_tier
         owner_id = str(conversation_id or self.active_conversation_id or "").strip()
         if owner_id and self.conversation_repo.get_conversation_summary(owner_id) is not None:
             self.conversation_repo.update_model_selection(owner_id, service_tier=normalized_tier)
+        elif not owner_id:
+            self._service_tier_override = normalized_tier
 
     async def set_service_tier(self, service_tier: Any, *, conversation_id: str | None = None) -> str:
         normalized = normalize_service_tier_value(service_tier)
@@ -642,7 +643,7 @@ class SessionCommandHandlersMixin:
     def _llm_selection_payload(self, *, config_snapshot=None, conversation_id: str | None = None) -> dict[str, Any]:
         """Project the selected catalog/config contract without binding a client."""
         from backend.llm.model_selection import default_model_thinking_level, model_thinking_levels
-        from backend.llm.model_request_policy import source_model_request_capabilities
+        from backend.llm.model_request_policy import configured_service_tier, source_model_request_capabilities
         from backend.services.llm_config_service import llm_model_updated_payload
 
         owner_id = conversation_id or self.active_conversation_id
@@ -721,7 +722,7 @@ class SessionCommandHandlersMixin:
             else None if hidden_owner else getattr(self, "_service_tier_override", None)
         )
         if selected_tier is None:
-            selected_tier = str(effective_cfg.get("service_tier") or "").strip()
+            selected_tier = configured_service_tier(effective_cfg.get("service_tier"), selected_catalog["service_tiers"])
         selected_tier = str(selected_tier or "").strip()
         payload["service_tier"] = selected_tier if selected_tier in {
             item["id"] for item in selected_catalog["service_tiers"] if isinstance(item, dict) and item.get("id")

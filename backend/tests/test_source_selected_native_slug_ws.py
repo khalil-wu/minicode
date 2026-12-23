@@ -141,7 +141,8 @@ def _settings(case, endpoint):
 
 
 @asynccontextmanager
-async def _selected_session(tmp_path, monkeypatch, case, endpoint, failure_mode=None):
+async def _selected_session(tmp_path, monkeypatch, case, endpoint, failure_mode=None, *,
+                            configured_tier=None, thread_tier="default"):
     monkeypatch.setenv("MINICODE_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setenv("OPENAI_API_KEY", "fixture-key")
     monkeypatch.setenv("MINICODE_SELECTED_SLUG_TEST_KEY", "fixture-key")
@@ -150,9 +151,11 @@ async def _selected_session(tmp_path, monkeypatch, case, endpoint, failure_mode=
     clear_extension_cache()
     session, connection, parent = await _connected_fork_session(tmp_path, monkeypatch)
     provider, selected, settings = _settings(case, endpoint)
+    if configured_tier is not None:
+        settings["service_tier"] = configured_tier
     session.conversation_repo.update_memory_mode(parent.id, "disabled")
     session.conversation_repo.update_model_selection(parent.id,
-        provider=provider, model=selected, reasoning_effort="off", service_tier="default")
+        provider=provider, model=selected, reasoning_effort="off", service_tier=thread_tier)
     workspace = Path(parent.workspace_root)
     declaration = {"api": "openai-responses", "base_url": endpoint.url, "api_key": "fixture-key",
         "models": [{"id": "advertised-model", "name": "Advertised Model", "context_window": 180_000, "max_tokens": 2048}]}
@@ -451,3 +454,24 @@ async def test_selected_native_metadata_does_not_mask_existing_initialization_fa
             assert "fixture model filter failure" in error
             assert "filter_models" in json.loads(callbacks.read_text())
             assert preserved_snapshots and all(before == after for before, after in preserved_snapshots)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("configured", "explicit", "expected"), [
+    ("priority", None, "priority"), ("fast", None, "priority"), ("priority", "default", None), ("default", None, None),
+    ("not-in-catalog", None, None), ("default", "priority", "priority"),
+])
+async def test_ws_turn_uses_profile_speed_unless_thread_explicitly_overrides_it(
+    tmp_path, monkeypatch, endpoint, configured, explicit, expected,
+):
+    case = "native-default-known"
+    async with _selected_session(tmp_path, monkeypatch, case, endpoint,
+                                 configured_tier=configured, thread_tier=explicit) as fixture:
+        result = await _dispatch(fixture, monkeypatch, endpoint, case)
+        posts = [request["body"] for request in endpoint.requests if request["method"] == "POST"]
+        assert not result.errors and len(posts) == 1
+        assert posts[0].get("service_tier") == expected
+        if expected is None:
+            assert "service_tier" not in posts[0]
+        if explicit is None:
+            assert "service_tier" not in result.record.model_selection

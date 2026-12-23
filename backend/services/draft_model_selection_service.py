@@ -11,7 +11,7 @@ from backend.feature_flags import feature_flags_payload
 from backend.llm.capabilities import capabilities_from_settings
 from backend.llm.model_runtime import ModelRuntime
 from backend.llm.model_selection import default_model_thinking_level, model_thinking_levels
-from backend.llm.model_request_policy import source_model_request_capabilities
+from backend.llm.model_request_policy import configured_service_tier, source_model_request_capabilities
 from backend.permissions.approval_policy import policy_for_mode
 from backend.services.llm_config_service import llm_model_updated_payload
 from backend.services.llm_provider_service import RefreshStrategy
@@ -90,7 +90,7 @@ async def draft_model_selection(workspace_root: str, model: str = "", reasoning_
             provider_metadata=runtime.provider_payload(provider, selected), settings_data=settings,
             configured_reasoning_effort=configured_effort,
             resolved_reasoning_effort=effort if definition is not None else None)
-        configured_tier = str(settings.get("service_tier") or "").strip()
+        configured_tier = configured_service_tier(settings.get("service_tier"), selected_catalog["service_tiers"])
         return {**payload, "model_selection_mode": "model" if model else "default",
             "default_model_selection": defaults, "available_model_options": options,
             **selected_catalog,
