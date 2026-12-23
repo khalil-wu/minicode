@@ -2203,7 +2203,7 @@ declare global {
       windowBindingToken?: string;
       vscodeWorkbench?: { available: boolean };
       initialNavigation?: { conversationId: string | null; popout?: boolean; detached?: boolean; detachedKind?: string; workspaceRoot?: string; restoreLastConversation?: boolean;
-        settingsTarget?: InitialSettingsTarget } | null;
+        codeWorkspace?: string; settingsTarget?: InitialSettingsTarget } | null;
       apiBaseUrl?: string;
       wsBaseUrl?: string;
       runtimeToken?: string;

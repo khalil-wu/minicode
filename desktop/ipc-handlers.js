@@ -2322,8 +2322,14 @@ function registerIpcHandlers() {
           && current.activeConversationDraftId === draftOwner.draft_id);
     };
     if ((!requestOwner && !draftOwner) || !isCurrent()) return undefined;
-    return { ownerId: windowKey, ...(requestOwner ? { requestOwner } : { draftOwner }),
-      isCurrent };
+    const openWindow = async target => {
+      if (!isCurrent()) return false;
+      // No task, draft or directory grant is transferred. The new renderer
+      // uses its own connected session for workspace.set and trust decisions.
+      const opened = await ctx.createNewWindow({ initialCodeWorkspace: target });
+      return ctx.focusMainWindow(opened);
+    };
+    return { ownerId: windowKey, ...(requestOwner ? { requestOwner } : { draftOwner }), isCurrent, openWindow };
   }
 
   ipcMain.handle("minicode:vscodeWorkbench:show", withMainSender("minicode:vscodeWorkbench:show", async (event, payload = {}) => {

@@ -138,6 +138,71 @@ test("the installed original-navigation gate distinguishes ew from saved workspa
   }
   assert.equal(navigate("?ew=true", false), 0);
   assert.equal(navigate("?ew=true", true, new URL("https://example.invalid/")), 0);
+
+  // The provider awaits each native window result, independently of a
+  // same-window navigation and a stale acknowledgement of that navigation.
+  const first = bridge.openWindow(origin.origin + "/?ew=true");
+  const second = bridge.openWindow(origin.origin + "/?folder=/workspace");
+  assert.equal(navigate("?ew=true"), 1);
+  const [one, two, reuse] = await Promise.all([bridge.next(), bridge.next(), bridge.next()]);
+  assert.equal(one.newWindow, true); assert.equal(two.newWindow, true); assert.equal(reuse.newWindow, undefined);
+  bridge.finish(reuse.sequence); bridge.finish(folder.sequence);
+  bridge.finish(two.sequence, false); bridge.finish(one.sequence, true);
+  assert.deepEqual(await Promise.all([first, second]), [true, false]);
+});
+
+test("New Window uses the current provider's target without reusing or unloading its source", async t => {
+  const opened = [];
+  const f = await setup(t, { folderNavigationNext: nextRestoredNavigation });
+  const navigation = { ownerId: "stable-window", draftOwner: { session_id: "session", draft_id: "draft" },
+    isCurrent: () => true, openWindow: async target => { opened.push(target); return true; } };
+  await f.show("");
+  const providerScripts = () => f.views[0].scripts.filter(script => script.includes("async function installSourceWindows"));
+  assert.equal(providerScripts().length, 0);
+  await f.show("", { folderNavigation: navigation });
+  await f.show("", { folderNavigation: navigation });
+  assert.equal(providerScripts().length, 1);
+  const source = f.views[0];
+  const folder = path.join(f.root, "owner + 雪 %23 #");
+  await fs.mkdir(folder);
+  await source.navigate({ folder: recentFolderPath(folder) }, { newWindow: true });
+  await source.navigate({ ew: "true" }, { newWindow: true });
+  assert.deepEqual(opened, [folder, ""]);
+  assert.equal(f.owner.sent.length, 0);
+  assert.equal(source.visible, true);
+  assert.equal(source.webContents.isDestroyed(), false);
+  assert.equal(source.scripts.some(script => script.includes("_minicode.checkWindowClose")), false);
+  assert.deepEqual(source.openHandler({ url: source.url }), { action: "deny" });
+  assert.ok(source.scripts.some(script => script.includes("finish(1, true)")));
+  assert.ok(source.scripts.some(script => script.includes("finish(2, true)")));
+});
+
+test("New Window rejects changed owners, covered sources, invalid folders and failed launches", async t => {
+  let current = true;
+  const opened = [];
+  const f = await setup(t, { folderNavigationNext: nextRestoredNavigation });
+  const navigation = { ownerId: "stable-window", requestOwner: { session_id: "session", conversation_id: "task" },
+    isCurrent: () => current, openWindow: async target => { opened.push(target); throw new Error("private failure"); } };
+  await f.show(f.workspaceA, { folderNavigation: navigation });
+  const source = f.views[0];
+  const open = query => source.navigate(query, { newWindow: true });
+  const target = { folder: recentFolderPath(f.workspaceB) };
+  await open({ workspace: "/workspace.code-workspace" });
+  await open({ ...target, payload: "[]" });
+  await open({ folder: "https://example.invalid/" });
+  await open({ folder: recentFolderPath(path.join(f.root, "missing")) });
+  f.host.resize(f.owner, { ...bounds, width: 0 });
+  await open({ ew: "true" });
+  f.host.resize(f.owner, bounds);
+  current = false;
+  await open(target);
+  current = true;
+  assert.deepEqual(opened, []);
+  await open(target);
+  assert.deepEqual(opened, [f.workspaceB]);
+  assert.equal(f.owner.sent.length, 0);
+  for (let i = 1; i <= 7; i++) assert.ok(source.scripts.some(script => script.includes(`finish(${i}, false)`)));
+  assert.ok(!f.logs.some(line => line.includes("private failure")));
 });
 
 test("Close Workspace claims the original source veto and retains both original source sessions", async t => {
@@ -556,11 +621,12 @@ test("the committed source close observes its real veto and leaves the ready sou
 function nextRestoredNavigation(view) {
   view.consumed?.resolve();
   const next = deferred();
-  view.navigate = params => {
+  view.navigate = (params, options = {}) => {
     const target = new URL(view.url);
     target.search = new URLSearchParams(params).toString();
     view.consumed = deferred();
-    next.resolve({ sequence: 1, url: target.href });
+    view.sequence = (view.sequence ?? 0) + 1;
+    next.resolve({ sequence: view.sequence, url: target.href, ...options });
     return view.consumed.promise;
   };
   return next.promise;

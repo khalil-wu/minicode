@@ -333,15 +333,25 @@ remoteAuthority. URLSearchParams performs the original encoding's single decode;
 literal percent signs are preserved. File URLs retain fileURLToPath validation.
 Both paths retain realpath, directory, current owner and workspace.set admission.
 External authorities and network paths are not local folders. Workspace-file
-URLs, profile/debug payloads and new-window
-opening are not converted to a folder; they remain separate integration
-boundaries until their own descriptor and owner consumers are implemented.
+URLs and profile/debug payloads remain separate integration boundaries.
 The host navigation adapter observes only the original local folder query on
 its existing workbench URL, admits its canonical directory to the owning
 MiniCode window, and retains the
 original Navigation API finish sequence. Stale and duplicate renderer requests
 are finished through the same owner-scoped IPC so the original navigation does
 not remain pending. This adapter does not replace the source workspace service.
+
+New Window follows NewWindowAction in vendor/vscode/src/vs/workbench/browser/
+actions/windowActions.ts and the modified recent-folder click in
+contrib/welcomeGettingStarted/browser/gettingStarted.ts. BrowserHostService
+decides reuse, passes preserved payloads, and owns the Retry dialog. The local
+provider uses WorkspaceProvider.createTargetUrl from the same pinned bundle
+for new local folders and empty windows. The host confirms the live source,
+owner, origin and directory before calling the existing createNewWindow.
+Its one-shot initial route starts the target window's own projectless Code
+draft. Only that window's existing workspace.set and trust dialog may open
+the requested directory. Each window retains its own editor profile, server
+and unsaved buffers. Raw window.open requests are still denied by Electron.
 
 MiniCode renderer dialogs yield the source view through its existing zero-area
 geometry consumer. The task intent, source process and original draft admission

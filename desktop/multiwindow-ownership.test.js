@@ -244,6 +244,41 @@ test("opening an existing conversation creates a distinct window and consumes it
   assert.throws(() => handlers.get("minicode:window:openConversation")({ ...source, senderFrame: {} }, "thread"), { code: "ERR_UNTRUSTED_IPC_SENDER" });
 });
 
+test("New Window routes an original Code provider request once without granting a workspace or changing the source", async t => {
+  const { manager } = windowFixture(t);
+  const primary = await manager.createMainWindow();
+  const handlers = new Map();
+  const ipc = load("ipc-handlers.js", { electron: { ipcMain: {
+    on: (channel, handler) => handlers.set(channel, handler), handle: (channel, handler) => handlers.set(channel, handler),
+  } } });
+  const menu = { workspaceRoot: "", sessionId: "session", activeConversationId: null, activeConversationDraftId: "draft", newProjectEnabled: true };
+  let navigation;
+  ipc.init({ getWindowForSender: manager.getWindowForSender, getWindowRecord: manager.getWindowRecord,
+    getRuntimeConfig: () => ({}), getWindowMenuState: () => menu,
+    createNewWindow: manager.createNewWindow, focusMainWindow: manager.focusMainWindow,
+    vscodeWorkbenchHost: { show(win, request) { assert.equal(win, primary); navigation = request.folderNavigation; } } });
+  ipc.registerIpcHandlers();
+  const source = { sender: primary.webContents, senderFrame: primary.webContents.mainFrame };
+  await handlers.get("minicode:vscodeWorkbench:show")(source, { workspaceRoot: "" });
+  const workspace = path.join(os.tmpdir(), "Code + 未信任");
+  for (const target of [workspace, ""]) {
+    assert.equal(await navigation.openWindow(target), true);
+    const opened = manager.getFocusedMainWindow();
+    assert.notEqual(opened, primary);
+    const event = { sender: opened.webContents, senderFrame: opened.webContents.mainFrame };
+    handlers.get("minicode:runtime:get")(event);
+    assert.deepEqual({ ...event.returnValue.initialNavigation }, { conversationId: null, codeWorkspace: target });
+    assert.equal(manager.getWindowRecord(primary).initialNavigation, null);
+    handlers.get("minicode:window:initialNavigation:consume")(event);
+    handlers.get("minicode:runtime:get")(event);
+    assert.equal(event.returnValue.initialNavigation, null);
+    opened.close();
+  }
+  menu.activeConversationDraftId = "other";
+  assert.equal(await navigation.openWindow(workspace), false);
+  assert.equal(manager.getMainWindows().length, 1);
+});
+
 test("a settings target window owns its connected runtime and only its scope intent without changing the source route", async t => {
   const { manager } = windowFixture(t);
   const primary = await manager.createNewWindow({ conversationId: "source-chat" });
