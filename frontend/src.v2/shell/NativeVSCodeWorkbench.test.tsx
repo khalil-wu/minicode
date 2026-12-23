@@ -229,7 +229,8 @@ describe("original draft owner to source command transport", () => {
     fixture.show.mockImplementation(async payload => ({ ...await admittedShow(payload), visible: payload.bounds.width > 0 && payload.bounds.height > 0 }));
     const view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" occluded />);
     await waitFor(() => expect(fixture.restore).toHaveBeenCalledOnce());
-    expect(fixture.show.mock.calls[0][0].bounds).toEqual({ x: 0, y: 40, width: 0, height: 0 });
+    expect(fixture.show.mock.calls[0][0].bounds).toEqual({ x: 0, y: 40, width: 0, height: 0,
+      startupBounds: { x: 0, y: 40, width: 1440, height: 860 } });
     expect(fixture.restore.mock.calls[0][0].snapshotJson).toBe(JSON.stringify(tab));
     view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
     await waitFor(() => expect(fixture.resize).toHaveBeenLastCalledWith({ x: 0, y: 40, width: 1440, height: 860 }));

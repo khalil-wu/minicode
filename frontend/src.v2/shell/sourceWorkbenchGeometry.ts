@@ -1,4 +1,4 @@
-type Bounds = { x: number; y: number; width: number; height: number };
+import type { VSCodeWorkbenchBounds } from "../desktop/runtime";
 
 /** Keep the existing CSS/Sash layout as the width owner, then share its DIP
  * endpoints between the native source, renderer chat and source Sash.
@@ -7,7 +7,7 @@ type Bounds = { x: number; y: number; width: number; height: number };
 export function layoutNativeSourceSplit(split: HTMLElement, zoomFactor: number, input: {
   chatWidth: number; chatOpen: boolean; integrated: boolean;
   sourceMinimumWidth?: number; onConstrainChat: (width: number) => void;
-}): Bounds | undefined {
+}): VSCodeWorkbenchBounds | undefined {
   const source = split.querySelector<HTMLElement>(':scope > [data-source-workbench="vscode"]');
   const chat = split.querySelector<HTMLElement>(":scope > .mc-native-vscode-chat");
   const sash = split.querySelector<HTMLElement>(":scope > .mc-native-vscode-chat-sash");
@@ -71,8 +71,18 @@ export function layoutNativeSourceSplit(split: HTMLElement, zoomFactor: number, 
       write("chat-x", edge);
       write("sash-center", edge);
     }
+    const bounds: VSCodeWorkbenchBounds = { x: left, y: top, width: boundary - left, height: bottom - top };
+    // The macOS source titlebar replaces HeaderBar and the Sash overlays the
+    // shared boundary. Measure that first viewport without moving the current
+    // fallback UI or counting its temporary header, padding and gaps.
+    if (!input.integrated && split.parentElement?.dataset.nativeTitlebar === "true") {
+      const parent = split.parentElement.getBoundingClientRect();
+      const x = dip(parent.left), y = dip(parent.top);
+      const width = dip(parent.right - (chatRect?.width ?? 0)) - x, height = dip(parent.bottom) - y;
+      if (width > 0 && height > 0) bounds.startupBounds = { ...bounds, integrated: { x, y, width, height } };
+    }
     applied = true;
-    return { x: left, y: top, width: boundary - left, height: bottom - top };
+    return bounds;
   } finally {
     if (!applied && previousLayout !== null) split.setAttribute("data-native-split-layout", previousLayout);
   }

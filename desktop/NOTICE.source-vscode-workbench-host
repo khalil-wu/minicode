@@ -25,8 +25,10 @@ falls back to DEFAULT_WORKSPACE_WINDOW_SIZE in src/vs/platform/window/common/
 window.ts. LayoutStateModel.load uses this first measurement for new sidebar,
 auxiliary bar and panel sizes. The host supplies the current native bounds
 before hiding the unattached view because Electron on macOS defers resizes
-while hidden. The normal presentation still applies the latest bounds after
-startup. Stored layout and default sizing remain with the original workbench.
+while hidden. An occluding menu can leave the presentation at zero area while
+the detached view uses a separately measured startup viewport. Only the latest
+presentation bounds control visibility and focus after startup. Stored layout
+and default sizing remain with the original workbench.
 
 Child startup uses the pinned source out/bootstrap-fork.js with
 VSCODE_ESM_ENTRYPOINT=server-main and VSCODE_PARENT_PID bound to the current

@@ -19,6 +19,26 @@ function fixture() {
 }
 
 describe("native Code split width", () => {
+  it("measures the macOS startup viewport separately from the temporary header and sash", () => {
+    const { split, chat, onConstrainChat } = fixture();
+    const parent = document.createElement("div");
+    parent.dataset.nativeTitlebar = "true";
+    parent.append(split);
+    parent.getBoundingClientRect = () => new DOMRect(0, 0, 1114, 750);
+    split.getBoundingClientRect = () => new DOMRect(0, 35, 1114, 715);
+    const input = { chatWidth: 278.5, chatOpen: true, integrated: false, onConstrainChat };
+    const source = split.querySelector<HTMLElement>("main")!;
+    source.getBoundingClientRect = () => new DOMRect(4, 35, 815.5, 715);
+    expect(layoutNativeSourceSplit(split, 1.25, input)).toEqual({ x: 5, y: 44, width: 1019, height: 894,
+      startupBounds: { x: 5, y: 44, width: 1019, height: 894,
+        integrated: { x: 0, y: 0, width: 1044, height: 938 } } });
+    chat.hidden = true;
+    expect(layoutNativeSourceSplit(split, 1.25, { ...input, chatOpen: false })?.startupBounds?.integrated)
+      .toEqual({ x: 0, y: 0, width: 1393, height: 938 });
+    parent.removeAttribute("data-native-titlebar");
+    expect(layoutNativeSourceSplit(split, 1.25, input)?.startupBounds).toBeUndefined();
+  });
+
   it("uses the independent parent zoom once and shares the DIP edge with chat and Sash", () => {
     const { split, chat, onConstrainChat } = fixture();
     const bounds = layoutNativeSourceSplit(split, 1.25, { chatWidth: 700, chatOpen: true, integrated: true,
