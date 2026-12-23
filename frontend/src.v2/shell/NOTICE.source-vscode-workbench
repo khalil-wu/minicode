@@ -28,6 +28,11 @@ actual native traffic-light area in the source titlebar. HeaderBar remains the
 startup/failure and other-platform return route. The parent window consumes the
 source document title, actual titlebar height and theme through its existing
 owned source state boundary. See desktop/NOTICE.source-vscode-workbench-chrome.
+The first src/vs/workbench/browser/layout.ts LayoutStateModel measurement uses
+the full native frame less the measured chat width on prepared macOS builds.
+Development runtimes retain their measured fallback geometry. The fallback
+header and gaps remain visible during loading. A covering renderer menu still
+reports zero presentation area while preserving the initial source viewport.
 
 The right pane is the existing MiniCode ChatPane, useAppStore and
 OrdinaryVisualizationProvider, with the same selected conversation, draft,

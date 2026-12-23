@@ -1113,11 +1113,16 @@ export interface RuntimeConfigSnapshot {
   vscodeWorkbench?: { available: boolean };
 }
 
-export interface VSCodeWorkbenchBounds {
+interface VSCodeWorkbenchRect {
   x: number;
   y: number;
   width: number;
   height: number;
+}
+
+export interface VSCodeWorkbenchBounds extends VSCodeWorkbenchRect {
+  /** Initial viewport of the detached source view, independent of visibility. */
+  startupBounds?: VSCodeWorkbenchRect & { integrated?: VSCodeWorkbenchRect };
   presentation?: { id: string; epoch: number };
   occlusion?: VSCodeWorkbenchOcclusionOwner;
 }

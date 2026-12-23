@@ -1967,6 +1967,39 @@ test("the original layout measures the latest native bounds before startup witho
   assert.equal(view.bounds.width, 760);
 });
 
+test("an occluded empty Code window measures the latest startup viewport without revealing it", async t => {
+  const preparing = deferred(), start = deferred();
+  const hidden = { x: 4, y: 35, width: 0, height: 0 };
+  const startupBounds = { x: 0, y: 0, width: 1140, height: 900 };
+  const f = await setup(t, { host: { getRuntime: async () => {
+    preparing.resolve(); await start.promise; return f.runtime;
+  } } });
+  const showing = f.show("", { bounds: { ...hidden, startupBounds: bounds } });
+  await preparing.promise;
+  f.host.resize(f.owner, { ...hidden, startupBounds: { ...startupBounds, integrated: bounds } });
+  start.resolve();
+  const state = await showing, [view] = f.views;
+  assert.deepEqual(view.boundsAtFirstHide, startupBounds);
+  assert.equal(state.visible, false);
+  assert.equal(view.visible, false);
+  assert.equal(view.focusCalls, undefined);
+  assert.deepEqual(view.bounds, hidden);
+  f.host.resize(f.owner, { ...bounds, startupBounds });
+  assert.deepEqual(view.bounds, bounds);
+  assert.equal(view.visible, true);
+  await assert.rejects(f.show("", { bounds: { ...hidden, startupBounds: { ...startupBounds, width: NaN } } }), /finite/);
+});
+
+test("only prepared macOS chrome measures the full frame without the fallback header", { skip: process.platform !== "darwin" }, async t => {
+  const chrome = { height: 35 };
+  const f = await setup(t, { chromeInstall: () => chrome, chromeUpdate: () => chrome, chromeNext: () => new Promise(() => {}) });
+  f.runtime.chromeReady = true;
+  const integrated = { x: 0, y: 0, width: 1140, height: 900 };
+  await f.show("", { bounds: { ...bounds, startupBounds: { ...bounds, integrated } } });
+  assert.deepEqual(f.views[0].boundsAtFirstHide, integrated);
+  assert.deepEqual(f.views[0].bounds, bounds);
+});
+
 test("Code inherits the window zoom at creation and resynchronizes only the current view on resize and reuse", async t => {
   let factor = 1.2;
   const f = await setup(t, { afterLoad() { factor = 1.1; } });

@@ -142,6 +142,13 @@ function normalizeBounds(value) {
     width: Math.max(0, Math.round(value.width)), height: Math.max(0, Math.round(value.height)) };
 }
 
+function normalizeStartupBounds(value) {
+  if (value.startupBounds === undefined) return;
+  const fallback = normalizeBounds(value.startupBounds);
+  const integrated = value.startupBounds.integrated === undefined ? undefined : normalizeBounds(value.startupBounds.integrated);
+  return { fallback, integrated };
+}
+
 function raceOwner(promise, signal) {
   if (signal.aborted) return Promise.reject(abortError());
   return new Promise((resolve, reject) => {
@@ -1292,7 +1299,11 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       });
       // LayoutStateModel.load reads the viewport for a new workspace. Electron
       // defers hidden view resizes, so size it before hiding and attaching it.
-      if (owner.intent?.record === record) record.view.setBounds(owner.intent.bounds);
+      if (owner.intent?.record === record) {
+        const { startupBounds, bounds } = owner.intent;
+        const integrated = process.platform === "darwin" && record.chromeReady && startupBounds?.integrated;
+        record.view.setBounds(integrated || startupBounds?.fallback || bounds);
+      }
       record.view.setVisible(false);
       // The complete source workbench owns its keyboard bindings while focused.
       // Do not let MiniCode's application accelerators open retired Code UI.
@@ -1349,7 +1360,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     const owner = ownerFor(win, windowKey);
     const previous = owner.active;
     const selection = previous?.folderNavigationPending;
-    const intent = { bounds: normalizeBounds(bounds), chromeEpoch: crypto.randomUUID() };
+    const intent = { bounds: normalizeBounds(bounds), startupBounds: normalizeStartupBounds(bounds), chromeEpoch: crypto.randomUUID() };
     // A second show for the same task can arrive while resolving the directory,
     // starting the server or validating the file. Only the first page consumes
     // the target. Replacing the task, session or owner retires it immediately.
@@ -1642,6 +1653,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       record.resizeEpoch = epoch;
     }
     if (bounds.occlusion) return captureOcclusion(owner, record, normalized, bounds.occlusion);
+    if (!record?.view) owner.intent.startupBounds = normalizeStartupBounds(bounds);
     owner.intent.bounds = normalized;
     cancelOcclusionCapture(record);
     if (record?.status === "ready") present(owner, record, normalized);

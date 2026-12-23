@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { desktop, runtime, subscribeRuntimeUpdates, type VSCodeDraftMigrationAdmission, type VSCodeDraftMigrationEvent, type VSCodeDraftMigrationScope, type VSCodeWorkbenchState, type VSCodeWorkspaceFolderRequest, type VSCodeWorkbenchChrome, type VSCodeWorkbenchShellAction } from "../desktop/runtime";
+import { desktop, runtime, subscribeRuntimeUpdates, type VSCodeDraftMigrationAdmission, type VSCodeDraftMigrationEvent, type VSCodeDraftMigrationScope, type VSCodeWorkbenchState, type VSCodeWorkspaceFolderRequest, type VSCodeWorkbenchChrome, type VSCodeWorkbenchShellAction, type VSCodeWorkbenchBounds as Bounds } from "../desktop/runtime";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { cachedEditorDrafts, flushEditorDrafts, readEditorDraftMigrationReceipts, reserveEditorDraftMigration, updateEditorDraftMigrationReceipt } from "../stores/editor-drafts";
@@ -12,7 +12,6 @@ import { pushToast } from "../overlays/ToastContainer";
 import { activateEmptyWorkspace, activateWorkspaceFolder } from "../workspace/openWorkspaceFolder";
 import "./NativeVSCodeWorkbench.css";
 
-type Bounds = { x: number; y: number; width: number; height: number };
 type Presentation = "starting" | "ready" | "unavailable" | "failed";
 
 const snapshotFingerprint = async (snapshot: string) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(snapshot))),
@@ -304,15 +303,23 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
         && current.conversationId === conversationId && current.activeConversationDraftId === activeDraftId
         && workspaceSessionId() === requestSessionId;
     };
-    const bounds = (): Bounds => {
+    const measure = (): Bounds => {
       // Electron child-view bounds use DIP. Renderer CSS coordinates include
       // page zoom; devicePixelRatio must not be applied a second time.
       const shared = sourceLayout.current?.(zoom);
-      if (shared) return occludedRef.current ? { ...shared, width: 0, height: 0 } : shared;
+      if (shared) return shared;
       const rect = node.getBoundingClientRect();
       const x = Math.round(rect.left * zoom), y = Math.round(rect.top * zoom);
-      return { x, y, width: occludedRef.current ? 0 : Math.round(rect.right * zoom) - x,
-        height: occludedRef.current ? 0 : Math.round(rect.bottom * zoom) - y };
+      return { x, y, width: Math.round(rect.right * zoom) - x, height: Math.round(rect.bottom * zoom) - y };
+    };
+    let starting = true;
+    const bounds = (): Bounds => {
+      const measured = measure();
+      if (!occludedRef.current) return measured;
+      // Preserve the real viewport for LayoutStateModel while keeping the
+      // native view hidden under the renderer's menu or dialog.
+      const hidden = { x: measured.x, y: measured.y, width: 0, height: 0 };
+      return starting ? { ...hidden, startupBounds: measured.startupBounds ?? measured } : hidden;
     };
     const failed = (cause: unknown, origin: typeof errorOrigin.current = "other") => {
       if (cancelled) return;
@@ -404,6 +411,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
         // URL admission contains metadata only. Body delivery uses the existing
         // main host -> web.factory -> original CommandsRegistry service path.
         const result = await api.show({ workspaceRoot, bounds: bounds(), ...(prepared ? { migration: prepared.admission } : {}) });
+        starting = false;
         if (!owned()) return;
         adoptSourcePresentation(result);
         shellCallbacks.current.onChromeChange?.(result.chrome ?? null);
