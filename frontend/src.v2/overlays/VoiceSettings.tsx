@@ -127,7 +127,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
   const [dictionaryDraft, setDictionaryDraft] = useState<string[] | null>(null);
   const [dictionaryError, setDictionaryError] = useState("");
   const entryRefs = useRef<Array<HTMLInputElement | null>>([]);
-  const skipBlur = useRef(false);
+  const focusingNewEntry = useRef(false);
   const dictionary = dictionaryDraft ?? (settings.dictationDictionary.length ? settings.dictationDictionary : [""]);
   const changed = () => setRevision(value => value + 1);
   const microphoneSupported = Boolean(navigator.mediaDevices?.enumerateDevices);
@@ -227,7 +227,14 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
   };
   const addEntry = (index: number) => {
     const next = [...dictionary.slice(0, index), "", ...dictionary.slice(index)];
-    setDictionaryDraft(next); requestAnimationFrame(() => entryRefs.current[index]?.focus());
+    setDictionaryDraft(next);
+    // Codex 766753 (ti) moves focus on the next frame for both insertion paths.
+    // Committing during that focus transfer would trim away the new empty row.
+    requestAnimationFrame(() => {
+      focusingNewEntry.current = true;
+      try { entryRefs.current[index]?.focus(); }
+      finally { focusingNewEntry.current = false; }
+    });
   };
   if (hostMismatch && selectedHost) {
     return (
@@ -592,8 +599,8 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
       {dictionary.map((value, index) => <div className="voice-dictionary-entry" key={index}>
         <input ref={element => { entryRefs.current[index] = element; }} aria-label={tr("词典条目 {v0}", { v0: index + 1 })} value={value} placeholder={dictionaryPlaceholders[index] ?? dictionaryPlaceholders[0]}
           onChange={event => { const entries = [...dictionary]; entries[index] = event.target.value; setDictionaryDraft(entries); }}
-          onBlur={() => { if (skipBlur.current) { skipBlur.current = false; return; } saveDictionary(dictionary); }}
-          onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); skipBlur.current = true; addEntry(index + 1); } }} />
+          onBlur={() => { if (!focusingNewEntry.current) void saveDictionary(dictionary); }}
+          onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); addEntry(index + 1); } }} />
         <button type="button" className="settings-icon-button" aria-label={tr("移除词典条目 {v0}", { v0: index + 1 })} disabled={dictionary.length === 1 && !value}
           onMouseDown={event => event.preventDefault()} onClick={() => saveDictionary(dictionary.filter((_, entryIndex) => entryIndex !== index))}><SettingsHotkeySourceIcon icon="trash" /></button>
       </div>)}

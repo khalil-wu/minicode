@@ -648,3 +648,25 @@ it("W8FE1-11: persists output speaker, playback ducking, chimes sync, live trans
   expect(useAppStore.getState().workbenchPreferences.voiceRealtimeHotkey).toBe("");
   localStorage.clear();
 });
+
+it("keeps the added row focused when Add entry moves focus from a dictionary draft", async () => {
+  render(<VoiceSettings />);
+  const entry = (n: number) => screen.getByRole("textbox", { name: '词典条目 ' + n }) as HTMLInputElement;
+  const first = entry(1);
+  first.focus();
+  fireEvent.change(first, { target: { value: "  语音术语  " } });
+  const add = screen.getByRole("button", { name: "添加条目" });
+  fireEvent.mouseDown(add);
+  fireEvent.click(add);
+  await waitFor(() => expect(document.activeElement).toBe(entry(3)));
+  expect(first.value).toBe("  语音术语  ");
+  fireEvent.change(entry(3), { target: { value: "  新词  " } });
+  fireEvent.keyDown(entry(3), { key: "Enter", isComposing: true, keyCode: 229 });
+  expect(screen.queryByLabelText("词典条目 4")).toBeNull();
+  fireEvent.keyDown(entry(3), { key: "Enter" });
+  await waitFor(() => expect(document.activeElement).toBe(entry(4)));
+  fireEvent.change(entry(4), { target: { value: "最后一项" } });
+  await act(async () => { entry(4).blur(); });
+  expect(useAppStore.getState().workbenchPreferences.dictationDictionary).toEqual(["语音术语", "术语,保留", "新词", "最后一项"]);
+  expect(useAppStore.getState().draft).toBe("keep current draft");
+});
