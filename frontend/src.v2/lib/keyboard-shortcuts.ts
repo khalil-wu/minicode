@@ -353,7 +353,7 @@ export const hasNumberShortcutConflicts = (bindings: ShortcutBindings, primaryTa
 
 export const NATIVE_MENU_SHORTCUT_ACTIONS: readonly ShortcutActionId[] = [
   "undoAppAction", "redoAppAction",
-  "commandPalette", "settings", "shortcutHelp", "newConversation", "globalSearch", "terminal", "leftSidebar",
+  "commandPalette", "settings", "shortcutHelp", "newConversation", "temporaryChat", "globalSearch", "terminal", "leftSidebar",
   "newProjectlessTask", "copyLastCodeBlock", "deleteChat", "markThreadUnread", "openThreadInNewWindow",
   "renameThread", "toggleThreadPin", "archiveThread", "copyDeeplink", "copyWorkingDirectory", "openSideChat",
   "newWindow", "newProject", "openFolder", "closeTab", "quit", "bottomPanel", "pinnedSummary", "fileTree", "sidePanel",

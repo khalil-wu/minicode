@@ -181,7 +181,6 @@ export function runExtendedShortcutAction(
       memoryMode: "disabled",
       useMemories: false,
     });
-    pushToast(isEn ? "Started temporary chat (memories disabled)" : "已开始临时聊天（不写入历史记忆）", "info", 1800);
     return true;
   }
   if (action === "forkThread") {

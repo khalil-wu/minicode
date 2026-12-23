@@ -3153,7 +3153,7 @@ function registerIpcHandlers() {
   }));
   ipcMain.handle("minicode:menu:setState", withMainSender("minicode:menu:setState", (event, state) => {
     const requiredBoolKeys = ["terminalEnabled", "bottomPanelToggleEnabled", "newProjectEnabled", "editorFocused", "imagePreviewOpen"];
-    const optionalBoolKeys = ["terminalFocused", "editableFocused", "textInputFocused", "activeConversationEphemeral"];
+    const optionalBoolKeys = ["terminalFocused", "editableFocused", "textInputFocused", "activeConversationEphemeral", "temporaryChatEnabled"];
     const allowedKeys = new Set([
       ...requiredBoolKeys,
       ...optionalBoolKeys,

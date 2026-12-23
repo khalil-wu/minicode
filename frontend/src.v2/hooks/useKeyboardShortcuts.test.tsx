@@ -150,6 +150,26 @@ describe("useKeyboardShortcuts modal routing", () => {
     });
   });
 
+  it("dispatches a temporary chat through the native command once and respects remapping and removal", () => {
+    const execute = vi.fn(async () => true);
+    window.__MINICODE_RUNTIME__ = { desktop: { menu: { execute } } } as never;
+    useAppStore.setState({ appMode: "cowork", settingsOpen: false, commandPaletteOpen: false,
+      shortcutsHelpOpen: false, skillsMarketplaceOpen: false, liveArtifactsOpen: false, agentEditorOpen: false,
+      shortcutBindings: { ...DEFAULT_SHORTCUT_BINDINGS }, draft: "Unsent text" });
+    render(<ShortcutHarness />);
+    const press = (key: string) => fireEvent.keyDown(window, { key, code: "Key" + key, ctrlKey: true, shiftKey: true });
+    expect(press("N")).toBe(false);
+    expect(execute).toHaveBeenCalledExactlyOnceWith("temporaryChat");
+    useAppStore.setState({ shortcutBindings: { ...DEFAULT_SHORTCUT_BINDINGS, temporaryChat: ["Mod+Shift+Y"] } });
+    expect(press("N")).toBe(true);
+    expect(press("Y")).toBe(false);
+    expect(execute.mock.calls).toEqual([["temporaryChat"], ["temporaryChat"]]);
+    useAppStore.setState({ shortcutBindings: { ...DEFAULT_SHORTCUT_BINDINGS, temporaryChat: [] } });
+    expect(press("N")).toBe(true);
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(useAppStore.getState().draft).toBe("Unsent text");
+  });
+
   it("dispatches a configured native chord once through the owned menu command without forcing Code", () => {
     const execute = vi.fn(async () => true);
     window.__MINICODE_RUNTIME__ = { desktop: { menu: { execute } } } as never;

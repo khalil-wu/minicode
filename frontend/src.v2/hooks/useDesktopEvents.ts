@@ -33,6 +33,7 @@ import { hasNativeLocalThreadReadState, startNativeThreadReadState } from "../de
 import { commandResultSucceeded } from "../protocol/ws-outbox";
 import { dispatchImagePreviewZoomCommand, imagePreviewIsOpen, subscribeImagePreviewContext, type ImagePreviewZoomCommand } from "../lib/image-preview-zoom";
 import { currentNewConversationOptions } from "../lib/new-conversation";
+import { executeExtendedShortcutAction } from "./useKeyboardShortcuts";
 import { parseThreadReviewDeepLink, useStandaloneRouteStore } from "../lib/standalone-routes";
 import { workspaceSessionId } from "../protocol/workspace-owner";
 
@@ -291,6 +292,10 @@ export const useDesktopEvents = () => {
         const store = useAppStore.getState();
         store.startConversationDraft(currentNewConversationOptions(store));
       },
+      "new-temporary-chat": () => {
+        if (hasBlockingModalOpen() || recordingShortcut() || useAppStore.getState().pendingConversationSwitchId) return;
+        executeExtendedShortcutAction("temporaryChat");
+      },
       "quick-chat": () => {
         if (hasBlockingModalOpen()) return;
         useAppStore.getState().startConversationDraft({ appMode: "cowork", bindWorkspace: false });
@@ -420,6 +425,7 @@ export const useDesktopEvents = () => {
         terminalEnabled: workspaceVisible && state.isConnected && Boolean(state.conversationId) && !state.pendingConversationSwitchId,
         bottomPanelToggleEnabled: workspaceVisible && showBottomPanelEnabled && state.showBottomPanel,
         newProjectEnabled: !state.pendingConversationSwitchId,
+        temporaryChatEnabled: workspaceVisible && !state.pendingConversationSwitchId && !recordingShortcut(),
         editorFocused: isEditorTextFocused(),
         terminalFocused: isVisibleTerminalFocused(),
         textInputFocused: isTextInputFocused(),

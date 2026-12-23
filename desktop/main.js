@@ -1497,7 +1497,9 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
           click: () => send("minicode:menu:new-chat"),
         },
         {
-          label: label("新建临时聊天", "New Temporary Chat"), accelerator: "Ctrl+Shift+N", enabled: true,
+          // Codex 26.1218.42203 early-bootstrap-601: this command belongs to the menu window.
+          label: label("新建临时聊天", "New Temporary Chat"), accelerator: "CommandOrControl+Shift+N",
+          enabled: state?.temporaryChatEnabled === true,
           click: () => send("minicode:menu:new-temporary-chat"),
         },
         {
@@ -1747,7 +1749,7 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
   ];
   const commands = [
     ["undoAppAction", ["撤销", "Undo"]], ["redoAppAction", ["重做", "Redo"]],
-    ["newWindow", ["新建窗口", "New Window"]], ["newConversation", ["新聊天", "New Chat"]], ["newTemporaryChat", ["新建临时聊天", "New Temporary Chat"]], ["newProject", ["新建项目…", "New Project…"]],
+    ["newWindow", ["新建窗口", "New Window"]], ["newConversation", ["新聊天", "New Chat"]], ["temporaryChat", ["新建临时聊天", "New Temporary Chat"]], ["newProject", ["新建项目…", "New Project…"]],
     ["openFolder", ["打开文件夹…", "Open Folder…"]], ["closeTab", ["关闭", "Close"]], ["quit", ["退出 " + app.getName(), "Quit " + app.getName()]],
     ["settings", ["设置…", "Settings…"]], ["leftSidebar", ["显示/隐藏侧边栏", "Toggle Sidebar"]], ["bottomPanel", ["显示/隐藏底部面板", "Toggle Bottom Panel"]],
     ["pinnedSummary", ["切换摘要面板固定状态", "Toggle Pinned Summary"]], ["terminal", ["打开终端", "Open Terminal"]],
