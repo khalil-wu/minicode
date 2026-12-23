@@ -2361,8 +2361,13 @@ function registerIpcHandlers() {
     // checks for every subsequent source change.
     const rememberWorkspace = file => {
       if (!isCurrent()) return;
-      if (file && workspaceRoot && requestOwner && ordinary()) {
-        record.codeWorkspace = { root: workspaceRoot, file, conversationId: requestOwner.conversation_id };
+      if (initialWorkspaceFile === null) delete record.initialSavedWorkspace;
+      // Only a folder admitted through its own new-window request gets a
+      // folder slot. Keep it on subsequent shows for that same conversation.
+      const folder = initialWorkspaceFile === null || (record.codeWorkspace?.file === null
+        && record.codeWorkspace.root === workspaceRoot && record.codeWorkspace.conversationId === requestOwner?.conversation_id);
+      if ((file || folder) && workspaceRoot && requestOwner && ordinary()) {
+        record.codeWorkspace = { root: workspaceRoot, file: file ?? null, conversationId: requestOwner.conversation_id };
       } else if (file && draftOwner && ordinary()) {
         record.codeWorkspace = { root: "", file, draftId: draftOwner.draft_id };
       } else delete record.codeWorkspace;
@@ -2385,6 +2390,12 @@ function registerIpcHandlers() {
           initialWorkspaceFile = pending.file;
         }
       }
+    }
+    // A folder has no descriptor for the host to retain while starting.
+    // Carry admission through repeated shows of this conversation until the
+    // original workbench reports its ready page via rememberWorkspace.
+    if (initialWorkspaceFile === null && requestOwner && ordinary()) {
+      record.initialSavedWorkspace = { root: workspaceRoot, file: null, conversationId: requestOwner.conversation_id };
     }
     return { ownerId: windowKey, ...(requestOwner ? { requestOwner } : { draftOwner }), isCurrent, openWindow, rememberWorkspace,
       isOrdinary: ordinary, focusWindow: () => ctx.focusMainWindow(win), ...(source ? { takeHistoryOpener } : {}),

@@ -429,6 +429,18 @@ uses a fresh instance and draft. It still requires workspace.set admission
 and file validation. A resize during admission preserves the existing
 matching target on disk. Active owners remain exclusive.
 
+For workbench.action.files.openFolderInNewWindow, the same upstream
+WindowsStateHandler also matches single-folder windows by folderUri.
+An ordinary local opener and the receiving window's admitted session
+identify the folder separately from any saved workspace in it. A null
+file in the private secondary window state records this distinction.
+The folder must be selected again and admitted by the new session.
+The saved conversation and folder do not become a startup route.
+Keep this secondary identity separate when its opener outlives the
+primary window. During workbench loading, repeated show requests for
+the admitted conversation keep the pending target until the original
+page is ready. A resize alone does not publish a new target.
+
 An ordinary empty composer draft may also open a saved workspace through
 the original WorkspaceProvider. Restore the matching draft in its own
 empty profile first, without admitting any folder. Confirm its last target
