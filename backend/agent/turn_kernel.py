@@ -516,6 +516,9 @@ class TurnKernel:
                 snapshot.config if snapshot is not None else None, version=self.run_context.multi_agent_version,
             )
             if marker is not None and self.run_context.cancel_reason != "replaced":
+                generate_id = self.run_context.response_item_id_generator
+                if generate_id is not None:
+                    marker = {**marker, "content_metadata": {"model_item_id": generate_id("msg")}}
                 context_builder.append_injected_response(marker)
         except Exception as exc:
             logger.warning("Cancel-path interruption marker append failed: %s", exc)

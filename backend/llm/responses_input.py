@@ -201,11 +201,17 @@ def message_response_item(message: LLMMessage, item: dict[str, Any]) -> dict[str
     item = {"type": "message", **item, "content": parts}
     if message.annotated_content is None:
         metadata = deepcopy(message.message_metadata)
+        content_metadata = deepcopy(message.content_metadata)
+        # Session::assign_missing_response_item_id gives contextual inputs
+        # their own durable item ID, separate from per-part attribution.
+        item_id = content_metadata.pop("model_item_id", None)
+        if isinstance(item_id, str) and item_id:
+            item["id"] = item_id
         if len(parts) == 1 and parts[0].get("type") == "input_text":
-            if message.content_kind or (message.role == "developer" and message.content_metadata):
+            if message.content_kind or (message.role == "developer" and content_metadata):
                 metadata["content_item_kinds"] = [message.content_kind]
-            if message.content_metadata:
-                metadata["content_item_metadata"] = [deepcopy(message.content_metadata)]
+            if content_metadata:
+                metadata["content_item_metadata"] = [content_metadata]
         if metadata:
             item["internal_chat_message_metadata_passthrough"] = metadata
         return item

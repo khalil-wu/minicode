@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from uuid import UUID
 
 import pytest
 
@@ -21,6 +22,22 @@ def test_interrupted_history_marker_follows_agent_config(tmp_path):
     marker = interrupted_turn_history_marker(role_stack(tmp_path, {}, version="v2"))
     assert marker["role"] == "developer" and marker["content_kind"] == "generic.turn_aborted"
     assert marker["content"].startswith("<turn_aborted>\nThe previous turn was interrupted on purpose.")
+
+
+def test_contextual_response_id_is_separate_from_content_attribution():
+    from backend.llm.base import LLMMessage
+    from backend.llm.responses_input import message_response_item
+
+    metadata = {"provenance": {"type": "harness", "hook": False}}
+    msg = LLMMessage(role="developer", content="Interrupted", content_kind="generic.turn_aborted",
+                     content_metadata={**metadata, "model_item_id": "msg_fixture"})
+    item = message_response_item(msg, {"role": msg.role, "content": msg.content})
+    assert item["id"] == "msg_fixture"
+    assert item["internal_chat_message_metadata_passthrough"] == {
+        "content_item_kinds": ["generic.turn_aborted"], "content_item_metadata": [metadata],
+    }
+    assert msg.content_metadata == {**metadata, "model_item_id": "msg_fixture"}
+    assert msg.accepted_input is None and not msg.is_user_input
 
 
 @pytest.mark.asyncio
@@ -152,7 +169,11 @@ async def test_shell_results_extend_active_sampling_without_an_extra_user_turn(t
                 while not any(e.get("method") == "turn/completed" for e in events):
                     await receive()
         assert len(endpoint.requests) == 3
+        command_ids = []
         for req in endpoint.requests[1:]:
+            ids = [item["id"] for item in req.body["input"] if "<user_shell_command>" in str(item)]
+            assert len(set(ids)) == 2 and all(key.startswith("msg_") and UUID(key[4:]).version == 7 for key in ids)
+            command_ids.append(ids)
             texts = [part["text"] for item in req.body["input"] if item.get("role") in ("user", "assistant")
                      for part in item.get("content", []) if "text" in part]
             commands_sent = [text for text in texts if text.startswith("<user_shell_command>")]
@@ -160,6 +181,7 @@ async def test_shell_results_extend_active_sampling_without_an_extra_user_turn(t
             assert "Output:\nfirst_output" in commands_sent[0] and "timed_output" in commands_sent[1]
             answer = texts.index("Answer 1.")
             assert texts[answer + 1:answer + 3] == commands_sent
+        assert command_ids[0] == command_ids[1]
         saved = ConversationRepository(store).get_conversation(tid)
         assert [m["content"] for m in saved.transcript if m["role"] == "user"] == ["Start fixture.", "After restart."]
         assert [m["content"] for m in saved.context_snapshot["history"]
@@ -246,6 +268,9 @@ async def test_command_outliving_the_initial_request_has_one_owner_on_restart(tm
                 while not any(e.get("method") == "turn/completed" for e in events):
                     await receive()
         assert len(endpoint.requests) == (2 if interrupt else 3)
+        ids = [item["id"] for item in endpoint.requests[-1].body["input"]
+               if "<user_shell_command>" in str(item) or "<turn_aborted>" in str(item)]
+        assert len(set(ids)) == 2 and all(key.startswith("msg_") and UUID(key[4:]).version == 7 for key in ids)
         texts = [c["text"] for i in endpoint.requests[-1].body["input"] if i.get("role") in {"user", "assistant"}
                  for c in i["content"] if "text" in c]
         commands = [t for t in texts if t.startswith("<user_shell_command>")]

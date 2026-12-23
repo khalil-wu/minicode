@@ -2,6 +2,7 @@
 from copy import deepcopy
 import asyncio
 import os
+from uuid import UUID
 
 import pytest
 
@@ -116,6 +117,8 @@ async def test_user_shell_partial_output_and_terminal_history(tmp_path, monkeypa
                 assert result["content_kind"] == "shell.user_command" and command["aggregatedOutput"] in result["content"]
                 assert marker["content_kind"] == "generic.turn_aborted" and marker["role"] == "user"
                 assert marker["content"].startswith("<turn_aborted>\nThe user interrupted the previous turn on purpose.")
+                ids = [item["content_metadata"]["model_item_id"] for item in (result, marker)]
+                assert len(set(ids)) == 2 and all(key.startswith("msg_") and UUID(key[4:]).version == 7 for key in ids)
             else:
                 assert "Sandbox(Timeout" in command["aggregatedOutput"]
                 assert ("started" in command["aggregatedOutput"]) == (action == "timeout-output")

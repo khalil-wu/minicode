@@ -69,6 +69,7 @@ from backend.conversations.read_state import initial_read_state
 from backend.conversations.repository import ConversationRepository
 from backend.feature_flags import feature_flags_payload, load_feature_flags
 from backend.hooks.discovery import discover_hook_snapshot
+from backend.ids import new_uuid7
 from backend.llm.model_registry import create_session_llm
 from backend.llm.model_runtime import ModelRuntime
 from backend.llm.model_selection import default_model_thinking_level, model_thinking_levels
@@ -13228,6 +13229,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     "role": "user",
                     "content": shell_context_text,
                     "content_kind": "shell.user_command",
+                    "content_metadata": {"model_item_id": f"msg_{new_uuid7()}"},
                     "timestamp_ms": completed_ms,
                 }
 
@@ -13307,7 +13309,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                                 config = await to_thread_cancel_safe(load_config, cwd=run_cwd, resolve_credentials=False)
                                 marker = interrupted_turn_history_marker(config)
                                 if marker is not None:
-                                    history_list.append({**marker, "timestamp_ms": completed_ms})
+                                    history_list.append({**marker, "timestamp_ms": completed_ms,
+                                        "content_metadata": {"model_item_id": f"msg_{new_uuid7()}"}})
                             snapshot["history"] = history_list
                             updated.context_snapshot = snapshot
                             await to_thread_cancel_safe(self.repository.save_conversation, updated)
