@@ -63,6 +63,7 @@ function windowFixture(t) {
   }
   const created = [], closed = [];
   const manager = load("window-manager.js", { electron: { BrowserWindow: Window, shell: {},
+    screen: { getAllDisplays: () => [{ workArea: { x: 0, y: 0, width: 1440, height: 900 } }] },
     app: { isPackaged: true, getPath: () => profile } } });
   manager.init({ frontendDevUrl: "http://127.0.0.1:5173/", onMainWindowCreated: (_win, record) => created.push(record),
     onMainWindowClosed: (_win, record) => closed.push(record) });
@@ -277,6 +278,49 @@ test("New Window routes an original Code provider request once without granting 
   menu.activeConversationDraftId = "other";
   assert.equal(await navigation.openWindow(workspace), false);
   assert.equal(manager.getMainWindows().length, 1);
+});
+
+test("cold Code startup restores only the last window's admitted workspace and conversation", async t => {
+  const { manager, profile } = windowFixture(t);
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(profile, "owner-")));
+  const other = fs.realpathSync(fs.mkdtempSync(path.join(profile, "other-")));
+  const file = path.join(root, "雪 + %.code-workspace"); fs.writeFileSync(file, '{"folders":[]}');
+  const security = load("security.js"); security.init({ initialRoots: [root, other] });
+  const handlers = new Map();
+  const ipc = load("ipc-handlers.js", { "./security": security, electron: { ipcMain: {
+    on: (channel, handler) => handlers.set(channel, handler), handle: (channel, handler) => handlers.set(channel, handler),
+  } } });
+  const menu = { sessionId: "first", activeConversationId: "task", workspaceRoot: root, newProjectEnabled: true };
+  ipc.init({ getWindowForSender: manager.getWindowForSender, getWindowRecord: manager.getWindowRecord,
+    getWindowMenuState: () => menu, getRuntimeConfig: () => ({}),
+    vscodeWorkbenchHost: { show: (_win, request) => request.folderNavigation } });
+  ipc.registerIpcHandlers();
+  const show = win => handlers.get("minicode:vscodeWorkbench:show")({ sender: win.webContents, senderFrame: win.webContents.mainFrame },
+    { workspaceRoot: menu.workspaceRoot, initialWorkspaceFile: file });
+  const first = await manager.createMainWindow();
+  const navigation = await show(first);
+  assert.equal(navigation.initialWorkspaceFile, undefined);
+  navigation.rememberWorkspace(file);
+  menu.sessionId = "renewed";
+  navigation.rememberWorkspace(undefined);
+  first.close();
+  const state = () => JSON.parse(fs.readFileSync(path.join(profile, "window-state.json"), "utf8"));
+  assert.deepEqual(state().codeWorkspace, { root, file, conversationId: "task" });
+  assert.equal(manager.readWindowState().codeWorkspace, undefined, "diagnostics do not include the workspace path");
+  const explicit = await manager.createNewWindow();
+  assert.equal((await show(explicit)).initialWorkspaceFile, undefined);
+  explicit.destroy();
+  for (const [workspaceRoot, activeConversationId, expected] of [[root, "other"], [other, "task"], [root, "task", file]]) {
+    Object.assign(menu, { workspaceRoot, activeConversationId });
+    const win = await manager.createMainWindow();
+    assert.equal(manager.getWindowRecord(win).initialNavigation, null);
+    const scope = await show(win);
+    assert.equal(scope.initialWorkspaceFile, expected);
+    Object.assign(menu, { workspaceRoot: root, activeConversationId: "task" });
+    assert.equal((await show(win)).initialWorkspaceFile, undefined, "a mismatched or spent route cannot replay");
+    if (expected) { scope.rememberWorkspace(undefined); win.close(); assert.equal(state().codeWorkspace, undefined); }
+    else win.destroy();
+  }
 });
 
 test("New Window retains the saved workspace file only for its first matching admitted target", async t => {
