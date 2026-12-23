@@ -641,3 +641,41 @@ def test_user_config_write_rejects_a_changed_inherited_toml_version(catalog):
     response = save(catalog, read(catalog), model_verbosity="high")
     assert response.status_code == 200, response.text
     assert response.json()["effective"]["web_search"] == "live"
+
+
+def test_default_speed_writes_the_active_profile_and_checks_its_version(catalog):
+    profile = catalog.home / "speed.config.toml"
+    profile.write_text('# keep this comment\nmodel_verbosity = "high"\n', encoding="utf-8")
+    catalog.monkeypatch.setenv("MINICODE_PROFILE", "speed")
+    original = catalog.user.read_bytes()
+    before = read(catalog)
+    selected = save(catalog, before, service_tier="EnterpriseCapacity", workspace_root=None)
+    assert selected.status_code == 200, selected.text
+    assert selected.json()["effective"]["service_tier"] == "EnterpriseCapacity"
+    assert read(catalog)["origins"]["service_tier"]["source"]["profile"] == "speed"
+    assert save(catalog, before, service_tier="priority", workspace_root=None).status_code == 409
+    assert tomllib.loads(profile.read_text())["service_tier"] == "EnterpriseCapacity"
+    # The desktop's explicit Standard choice is an upsert, distinct from
+    # removing a layer override and inheriting a lower layer's tier.
+    standard = save(catalog, selected.json(), service_tier="default", workspace_root=None)
+    assert standard.status_code == 200, standard.text
+    assert read(catalog)["effective"]["service_tier"] == "default"
+    assert tomllib.loads(profile.read_text())["service_tier"] == "default"
+    reset = save(catalog, standard.json(), service_tier=None, workspace_root=None)
+    assert reset.status_code == 200, reset.text
+    assert reset.json()["effective"]["service_tier"] is None
+    assert tomllib.loads(profile.read_text()) == {"model_verbosity": "high"}
+    assert "# keep this comment" in profile.read_text() and catalog.user.read_bytes() == original
+
+
+def test_default_speed_checks_managed_policy_and_invalid_identifiers(catalog):
+    original = catalog.user.read_bytes()
+    for bad in ["", " priority", "a\nb", 7]:
+        assert save(catalog, read(catalog), service_tier=bad).status_code in {409, 422}
+    (catalog.managed / "managed-settings.json").write_text('{"service_tier":"priority"}', encoding="utf-8")
+    managed = read(catalog)
+    assert managed["effective"]["service_tier"] == "priority"
+    assert save(catalog, managed, service_tier=None).status_code == 409
+    assert save(catalog, managed, service_tier="ultrafast").status_code == 409
+    assert catalog.user.read_bytes() == original
+    catalog.hook.assert_not_awaited()

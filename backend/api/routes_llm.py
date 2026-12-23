@@ -319,6 +319,7 @@ class AgentConfigUpdate(BaseModel):
     network_access: bool | None = None
     model_verbosity: Literal["low", "medium", "high"] | None = None
     model_reasoning_summary: Literal["auto", "concise", "detailed", "none"] | None = None
+    service_tier: str | None = None
 
 
 @router.get("/api/settings/agent-config")

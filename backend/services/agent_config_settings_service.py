@@ -17,10 +17,10 @@ from backend.config_layers import ConfigLayer, ConfigLayerStack, _sanitize_proje
 from backend.hooks.runtime import raise_if_config_change_blocked, run_config_change_hook
 
 
-AGENT_FIELDS = ("approval_policy", "sandbox_mode", "web_search", "network_access", "model_verbosity", "model_reasoning_summary")
+AGENT_FIELDS = ("approval_policy", "sandbox_mode", "web_search", "network_access", "model_verbosity", "model_reasoning_summary", "service_tier")
 MANAGED_SOURCES = frozenset({"mdm", "enterprise_managed", "session_flags", "legacy_managed_config_file", "legacy_managed_config_mdm", "policy"})
 _DEFAULTS = {"approval_policy": "on-request", "sandbox_mode": "workspace-write", "web_search": "cached", "network_access": False,
-             "model_verbosity": None, "model_reasoning_summary": "auto"}
+             "model_verbosity": None, "model_reasoning_summary": "auto", "service_tier": None}
 
 
 def _values(config: Mapping[str, Any]) -> dict[str, Any]:
@@ -380,6 +380,12 @@ def _validate_updates(updates: Mapping[str, Any]) -> None:
         if key == "network_access":
             if not isinstance(value, bool):
                 raise ValueError("network_access must be a boolean.")
+            continue
+        if key == "service_tier":
+            # Catalog IDs are provider-defined and case-sensitive. The selected
+            # model determines availability when projecting and sending a turn.
+            if not isinstance(value, str) or not value or value.strip() != value or not value.isprintable():
+                raise ValueError("service_tier must be a non-empty catalog ID.")
             continue
         allowed_values = _FIELD_CHOICES.get(key)
         if allowed_values is not None and (not isinstance(value, str) or value not in allowed_values):
