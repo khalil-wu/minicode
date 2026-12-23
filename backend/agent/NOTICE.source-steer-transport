@@ -1,0 +1,10 @@
+Responses steering follows the OpenAI Codex release bundled with MiniCode.
+Revision 097a2c3a077df104c771fd85e4707ed8030b0579.
+Copyright 2025 OpenAI. Licensed under the Apache License, Version 2.0.
+See codex_prompt_resources/LICENSE.txt.
+
+Under codex-rs, core/src/session/mod.rs (4957–4961) and session/turn.rs
+(2143–2149, 2296–2338, 3260–3453) define when input can preempt a retry
+or an open HTTP response and when the current WebSocket reply must finish.
+codex-api/src/endpoint/responses_websocket.rs (592–615, 1100–1146,
+1196–1224, 1310–1327) separates draining from explicit cancellation.

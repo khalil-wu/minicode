@@ -612,6 +612,7 @@ class StreamAttemptState:
     raw_done: dict[str, Any] = field(default_factory=dict)
     raw_final_text: dict[str, Any] = field(default_factory=dict)
     response_items: list[dict[str, Any]] = field(default_factory=list)
+    responses_transport: str | None = None
     response_phase: str = ""
     finish_reason: str = ""
     provider_done: bool = False

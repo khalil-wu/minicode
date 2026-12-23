@@ -119,8 +119,11 @@ async def stream_provider_response(
             stream_first_event_seen = False
             while True:
                 wait_result = None
+                # A rejected WebSocket handshake may switch the same attempt to SSE.
+                stream_state.responses_transport = getattr(llm, "responses_stream_transport", None)
                 try:
-                    with steer_wait_context(turn_kernel, stream_state, pending_tool_calls, awaiting_trailing_tool_done) as wait_steer_event:
+                    with steer_wait_context(turn_kernel, stream_state, pending_tool_calls, awaiting_trailing_tool_done,
+                                            first_event=first_event) as wait_steer_event:
                         async for wait_update in wait_for_next_provider_event(
                             stream_iter=stream_iter, first_event=first_event, settings=settings, budget_runtime=budget_runtime, tool_context=tool_context,
                             stream_state=stream_state, pending_tool_calls=pending_tool_calls, awaiting_trailing_tool_done=awaiting_trailing_tool_done,
@@ -162,6 +165,8 @@ async def stream_provider_response(
                         finish_reason = provider_response_phase = ""
                         awaiting_trailing_tool_done = False
                         should_retry = True
+                    elif transport_result.action == "rebuild_context":
+                        rebuild_context_and_retry = True
                     break
                 if wait_result is None:
                     if should_retry or retry_budget_boundary is not None or state.stopped_reason: break

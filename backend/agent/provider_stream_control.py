@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from contextvars import Context
 from dataclasses import dataclass
@@ -37,6 +37,38 @@ class ProviderSteerResult:
 class ProviderRetryReset:
     usage: Any
     visible_text_sanitizer: ThinkingStreamSanitizer
+
+
+async def wait_for_provider_retry(
+    sleep: Callable[[float, asyncio.Event | None], Awaitable[None]],
+    seconds: float, cancel_event: asyncio.Event | None, turn_kernel: Any, stream_state: Any,
+) -> bool:
+    """Return to input admission if steering supersedes a Responses retry.
+
+    Codex session/turn.rs:2296-2338 keeps the original step preempt token
+    across a failed drain. Explicit cancellation still wins a simultaneous wake.
+    """
+    if not getattr(stream_state, "responses_transport", None) or stream_state.committed_tool_ids:
+        await sleep(seconds, cancel_event)
+        return False
+    with turn_kernel.steer_wake_event() as steer:
+        if steer is None:
+            await sleep(seconds, cancel_event)
+            return False
+        if not steer.is_set():
+            timer = asyncio.create_task(sleep(seconds, cancel_event))
+            wake = asyncio.create_task(steer.wait())
+            try:
+                done, _ = await asyncio.wait((timer, wake), return_when=asyncio.FIRST_COMPLETED)
+                if timer in done:
+                    timer.result()
+            finally:
+                timer.cancel()
+                wake.cancel()
+                await asyncio.gather(timer, wake, return_exceptions=True)
+        if cancel_event is not None and cancel_event.is_set():
+            raise asyncio.CancelledError
+        return steer.is_set()
 
 
 async def apply_provider_chunk_steer(
@@ -126,11 +158,19 @@ def steer_wait_context(
     stream_state: Any,
     pending_tool_calls: Any,
     awaiting_trailing_tool_done: bool,
+    *, first_event: bool,
 ) -> Iterator[asyncio.Event | None]:
-    """Attach the turn kernel's steer wake event only when pre-tool steer is allowed."""
+    """Codex session/turn.rs:3260-3398 opens the stream before observing steer.
+
+    HTTP publishes the rate-limit headers before polling the body. A WebSocket
+    must keep reading through completion so the next request can continue it.
+    Explicit turn cancellation still owns a separate watcher in both cases.
+    """
     with ExitStack() as wait_stack:
         if (
-            not stream_state.committed_tool_ids
+            stream_state.responses_transport != "websocket"
+            and not (first_event and stream_state.responses_transport == "http")
+            and not stream_state.committed_tool_ids
             and not pending_tool_calls
             and not awaiting_trailing_tool_done
             and callable(getattr(turn_kernel, "steer_wake_event", None))
