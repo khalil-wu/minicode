@@ -530,8 +530,8 @@ def test_app_server_tool_projection_and_turn_history_follow_v2_schema(tmp_path) 
             rpc_session,
         )
         assert all(t["itemsView"] == "full" for t in turns_res_asc_full["data"])
-        turns_asc_clean = [{k: v for k, v in t.items() if k != "itemsView"} for t in turns_res_asc_full["data"]]
-        for turns in (read_res["thread"]["turns"], resume_res["thread"]["turns"], turns_asc_clean):
+        for turns in (read_res["thread"]["turns"], resume_res["thread"]["turns"], turns_res_asc_full["data"]):
+            assert all(t["itemsView"] == "full" for t in turns)
             assert [t["id"] for t in turns] == ["turn-proj-1", "turn-proj-2"]
             t1_items = turns[0]["items"]
             assert t1_items[0] == user == {"id": user["id"], "type": "userMessage", "clientId": None,
@@ -1346,6 +1346,9 @@ def test_app_server_turns_and_items_pagination_filtering_and_payload_bounds(monk
             full_page = await service.handle_thread_turns_list({"threadId": tid, "limit": 1, "itemsView": "full"}, rpc)
             not_loaded_page = await service.handle_thread_turns_list({"threadId": tid, "limit": 1, "itemsView": "notLoaded"}, rpc)
             assert not_loaded_page["data"][0]["items"] == []
+            first_user, _, answer = full_page["data"][0]["items"]
+            assert p1["data"][0]["items"] == [first_user, answer]
+            assert answer["text"] == f"Answer 3 {big_blob}"
             assert len(json.dumps(p1)) < len(json.dumps(full_page))
 
             # Active turn appears as inProgress.
@@ -1387,16 +1390,19 @@ def test_app_server_turns_and_items_pagination_filtering_and_payload_bounds(monk
             repo.append_transcript_message(other_tid, {
                 "id": "other-user", "role": "user", "turn_id": "other-turn", "content": "Other thread",
             })
-            for cursor_tid, cursor in ((tid, "not-valid-base64"), (other_tid, ip1["nextCursor"])):
+            for listing, cursor_tid, cursor in (
+                (service.handle_thread_items_list, tid, "not-valid-base64"),
+                (service.handle_thread_items_list, other_tid, ip1["nextCursor"]),
+                (service.handle_thread_turns_list, tid, "tampered"),
+                (service.handle_thread_turns_list, other_tid, p1["nextCursor"]),
+            ):
                 with pytest.raises(JsonRpcError) as exc:
-                    await service.handle_thread_items_list({"threadId": cursor_tid, "cursor": cursor}, rpc)
+                    await listing({"threadId": cursor_tid, "cursor": cursor}, rpc)
                 assert exc.value.code == INVALID_REQUEST
                 assert exc.value.message == f"invalid cursor: {cursor}"
             for bad_call in (
                 service.handle_thread_items_list({"threadId": tid, "cursor": {"type": "item", "itemId": "usr-2"}}, rpc),
                 service.handle_thread_items_list({"threadId": tid, "turnId": "turn-2", "cursor": {"type": "item", "itemId": "usr-1"}}, rpc),
-                service.handle_thread_turns_list({"threadId": other_tid, "cursor": p1["nextCursor"]}, rpc),
-                service.handle_thread_turns_list({"threadId": tid, "cursor": "tampered"}, rpc),
             ):
                 with pytest.raises(JsonRpcError) as exc:
                     await bad_call
