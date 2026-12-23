@@ -1121,7 +1121,7 @@ class _DecodedDynamicToolResult:
 
 
 def _decode_dynamic_tool_result(
-    response: Mapping[str, Any],
+    response: Any, *, desktop_rpc: bool = False,
 ) -> _DecodedDynamicToolResult:
     """Select the source Dynamic reply union before using existing carriers.
 
@@ -1130,12 +1130,17 @@ def _decode_dynamic_tool_result(
     178-235,266-271. See NOTICE.source-dynamic-result-decoder. Legacy aliases and
     content-item normalization retain MiniCode's existing compatibility.
     """
-    invalid = _DecodedDynamicToolResult(
-        False, [{"type": "inputText", "text": "dynamic tool response was invalid"}])
+    def failure(text: str = "dynamic tool response was invalid", *, structured: bool = False) -> _DecodedDynamicToolResult:
+        observer = {"content": [{"type": "text", "text": text}], "isError": True} if structured else None
+        return _DecodedDynamicToolResult(False, [{"type": "inputText", "text": text}], observer)
+
+    if not isinstance(response, Mapping):
+        return failure()
     has_structured = "structuredContent" in response
     has_error = "errorMessage" in response
     has_content = "contentItems" in response
-    if not has_structured and not has_error:
+    invalid = failure(structured=desktop_rpc and (has_structured or has_error))
+    if not desktop_rpc and not has_structured and not has_error:
         # The existing snake-case alias belongs only to the legacy branch;
         # the source advanced union ignores it as an unknown client extension.
         has_content = has_content or "content_items" in response
@@ -1163,6 +1168,22 @@ def _decode_dynamic_tool_result(
             "content": [{"type": "text", "text": text}], "isError": True,
         })
     raw_items = response.get("contentItems")
+    if desktop_rpc:
+        # Deserialize every typed item before accepting any content or media.
+        if not isinstance(raw_items, list):
+            return invalid
+        fields = {"inputText": "text", "inputImage": "imageUrl", "inputAudio": "audioUrl"}
+        canonical = []
+        for item in raw_items:
+            kind = item.get("type") if isinstance(item, Mapping) else None
+            if not isinstance(kind, str) or kind not in fields or not isinstance(item.get(fields[kind]), str):
+                return invalid
+            canonical.append({"type": kind, fields[kind]: item[fields[kind]]})
+        if any(item.get("imageUrl", "")[:6].lower().startswith(("http:", "https:")) for item in canonical):
+            return failure("remote image URLs are not supported; use an inline data URL instead")
+        if any(item["type"] == "inputAudio" and item["audioUrl"][:5].lower() != "data:" for item in canonical):
+            return failure("audio URLs must use an inline data URL")
+        return _DecodedDynamicToolResult(success, canonical)
     if raw_items is None:
         raw_items = response.get("content_items")
     return _DecodedDynamicToolResult(success, _normalize_dynamic_content_items(raw_items))
@@ -1238,6 +1259,7 @@ def build_v2_tool_item(
     dynamic_content_items: list[Mapping[str, Any]] | None = None,
     dynamic_namespace: str | None = None,
     dynamic_tool_name: str | None = None,
+    dynamic_result_format: str | None = None,
 ) -> dict[str, Any]:
     """Build a valid Codex v2 ThreadItem payload for live events and thread history."""
     item_id = str(call_id or "").strip() or f"tool_{uuid.uuid4().hex[:8]}"
@@ -1543,7 +1565,8 @@ def build_v2_tool_item(
             item["contentItems"] = _normalize_dynamic_content_items(dynamic_content_items)
         else:
             item["contentItems"] = [{"type": "inputText", "text": output}] if output else []
-        item["aggregatedOutput"] = output
+        if dynamic_result_format is None:
+            item["aggregatedOutput"] = output
     return item
 
 
@@ -3450,6 +3473,7 @@ def _create_app_server_dynamic_tool(
     turn_id: str,
     active_turn: ActiveTurn,
     safe_notify: Callable[[str, dict[str, Any]], Any],
+    supported_result_format: str | None = None,
 ) -> Any:
     from backend.tools.base import (
         BaseTool,
@@ -3540,7 +3564,10 @@ def _create_app_server_dynamic_tool(
                 "arguments": copy.deepcopy(args or {}),
             }
             next_req_id = getattr(session, "next_request_id", None)
-            if callable(next_req_id):
+            if supported_result_format is not None:
+                req_params["supportedResultFormat"] = supported_result_format
+                req_coro = session.send_request("item/tool/call", req_params, timeout=None)
+            elif callable(next_req_id):
                 rpc_request_id = next_req_id()
                 req_coro = session.send_request("item/tool/call", req_params, request_id=rpc_request_id)
             else:
@@ -3571,37 +3598,20 @@ def _create_app_server_dynamic_tool(
                 req_task.cancel()
                 await asyncio.gather(req_task, return_exceptions=True)
                 raise
-            except Exception as exc:
-                err_msg = f"Dynamic tool call failed: {exc}"
-                return ToolResult(
-                    err_msg,
-                    is_error=True,
-                    status="failed",
-                    native_tool_output=err_msg,
-                    runtime_metadata={
-                        "dynamic_content_items": [],
-                        "dynamic_tool_identity": dict(identity_payload),
-                    },
-                )
+            except Exception:
+                # dynamic_tools.rs keeps private JSON-RPC error bodies out
+                # of model history and public notifications.
+                response = {"success": False, "contentItems": [
+                    {"type": "inputText", "text": "dynamic tool request failed"},
+                ]}
             finally:
                 if not cancel_task.done():
                     cancel_task.cancel()
                     await asyncio.gather(cancel_task, return_exceptions=True)
-                await safe_notify("serverRequest/resolved", {"threadId": thread_id, "requestId": rpc_request_id})
+                if supported_result_format is None:
+                    await safe_notify("serverRequest/resolved", {"threadId": thread_id, "requestId": rpc_request_id})
 
-            if not isinstance(response, Mapping):
-                err_msg = "Dynamic tool returned invalid response."
-                return ToolResult(
-                    err_msg,
-                    is_error=True,
-                    status="failed",
-                    native_tool_output=err_msg,
-                    runtime_metadata={
-                        "dynamic_content_items": [],
-                        "dynamic_tool_identity": dict(identity_payload),
-                    },
-                )
-            decoded = _decode_dynamic_tool_result(response)
+            decoded = _decode_dynamic_tool_result(response, desktop_rpc=supported_result_format is not None)
             success, canonical_items = decoded.success, decoded.content_items
             native_output = _dynamic_content_items_to_native_output(canonical_items)
             text_parts: list[str] = []
@@ -4056,6 +4066,8 @@ async def run_thread_turn(
     )
 
     is_review_task = review_request is not None
+    dynamic_result_format = ("structuredContent" if isinstance(session, JsonRpcSession)
+                             and session.connection_origin != "inProcess" else None)
     review_events = ReviewEventBuffer() if is_review_task else None
     parent_context_builder: Any | None = None
     parent_config: Any | None = None
@@ -4304,7 +4316,9 @@ async def run_thread_turn(
             "completedAtMs": enriched["completedAtMs"],
             "item": enriched,
         }
-        if enriched.get("type") == "userMessage":
+        if enriched.get("type") == "userMessage" or (
+            enriched.get("type") == "dynamicToolCall" and dynamic_result_format is not None
+        ):
             payload["contentTokenCount"] = None
         if safe or is_review_task:
             await _safe_notify("item/completed", payload)
@@ -5274,6 +5288,7 @@ async def run_thread_turn(
                         turn_id=turn_id,
                         active_turn=active_turn,
                         safe_notify=_safe_notify,
+                        supported_result_format=dynamic_result_format,
                     )
                     existing_owner = reg_target.get_tool_owner(dyn_tool.name)
                     if reg_target.get_tool(dyn_tool.name) is None or existing_owner == "app_server_dynamic":
@@ -7374,6 +7389,8 @@ async def run_thread_turn(
                     if res_is_dyn and res_dyn_tool:
                         call_record["dynamicTool"] = res_dyn_tool
                         call_record["dynamicNamespace"] = res_dyn_ns
+                        if dynamic_result_format is not None:
+                            call_record["supportedResultFormat"] = dynamic_result_format
                         dyn_meta: dict[str, Any] = {
                             "namespace": res_dyn_ns,
                             "tool": res_dyn_tool,
@@ -7433,6 +7450,7 @@ async def run_thread_turn(
                                 is_error=is_error, duration_ms=tool_duration_ms,
                                 dynamic_content_items=raw_dynamic_content_items,
                                 dynamic_namespace=res_dyn_ns, dynamic_tool_name=res_dyn_tool,
+                                dynamic_result_format=call_record.get("supportedResultFormat"),
                             )
                         )
                         for timing_key in ("startedAtMs", "completedAtMs", "durationMs"):
@@ -8146,6 +8164,8 @@ async def run_thread_turn(
                     if pending_is_dyn and pending_dyn_tool:
                         interrupted_record["dynamicTool"] = pending_dyn_tool
                         interrupted_record["dynamicNamespace"] = pending_dyn_ns
+                        if dynamic_result_format is not None:
+                            interrupted_record["supportedResultFormat"] = dynamic_result_format
                         turn_dynamic_tool_calls[pending_call_id] = {
                             "namespace": pending_dyn_ns,
                             "tool": pending_dyn_tool,
@@ -8169,6 +8189,7 @@ async def run_thread_turn(
                                 pending_call_id, pending_name, pending_args, status="failed",
                                 output=pending_output, is_error=True, dynamic_content_items=[],
                                 dynamic_namespace=pending_dyn_ns, dynamic_tool_name=pending_dyn_tool,
+                                dynamic_result_format=dynamic_result_format,
                             )
                         )
                         for timing_key in ("startedAtMs", "completedAtMs", "durationMs"):

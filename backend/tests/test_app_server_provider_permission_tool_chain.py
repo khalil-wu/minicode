@@ -109,8 +109,9 @@ async def _permission_socket(workspace: Path, store: Path):
                     assert "error" not in reply, reply.get("error")
                     return reply["result"]
 
-                async def reply_to_request(request, result):
-                    await socket.send(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}))
+                async def reply_to_request(request, result=None, *, error=None):
+                    payload = {"result": result} if error is None else {"error": error}
+                    await socket.send(json.dumps({"jsonrpc": "2.0", "id": request["id"], **payload}))
 
                 await rpc("initialize", clientInfo={"name": "permission-fixture", "version": "1"},
                           capabilities={"experimentalApi": True})

@@ -442,6 +442,8 @@ def project_public_tool_call(value: Any) -> dict[str, Any]:
         # Source: thread_history.rs retains the canonical Dynamic payload,
         # including an explicit null namespace and a valid empty content list.
         projected["dynamicTool"] = public_text(dynamic_tool, max_chars=512, single_line=True)
+        if source.get("supportedResultFormat") == "structuredContent":
+            projected["supportedResultFormat"] = "structuredContent"
         if "dynamicNamespace" in source:
             dynamic_namespace = source["dynamicNamespace"]
             if dynamic_namespace is None:
