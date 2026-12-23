@@ -23,8 +23,10 @@ from backend.agent.compaction import (
     CompactionPhase,
     CompactionReason,
     CompactionTurnMetadata,
+    active_input_context,
     format_compaction_history,
     parse_compaction_output,
+    restore_native_input_context,
     retain_user_inputs,
 )
 from backend.agent.context_window import CONTEXT_TOOL_NAMES, ContextWindowConfig, ContextWindowState
@@ -6433,6 +6435,8 @@ class ContextBuilder:
             used_retained_tokens = 0
             for prior in reversed(early_messages):
                 meta = prior.content_metadata if isinstance(prior.content_metadata, Mapping) else {}
+                if meta.get("additional_context_tool_output"):
+                    continue
                 is_retained_tool = (
                     (bool(getattr(prior, "client_authored", False))
                      and prior.role == "tool"
@@ -6505,7 +6509,7 @@ class ContextBuilder:
             *retained_prefix[:summary_index], summary_message, *retained_prefix[summary_index:],
         ]
         at = self._initial_context_insertion_index(compacted_prefix)
-        compacted_prefix[at:at] = initial_context
+        compacted_prefix[at:at] = [*initial_context, *active_input_context(self._usage_instruction_world_state, early_messages)]
         self.bind_budget(budget)
         self._install_compacted_history(
             # Retained requests are historical input. Put the checkpoint after
@@ -6558,6 +6562,8 @@ class ContextBuilder:
 
             for prior in prior_messages:
                 meta = prior.content_metadata if isinstance(prior.content_metadata, Mapping) else {}
+                if meta.get("additional_context_tool_output"):
+                    continue
                 has_retained_tool = retain_tool_outputs and (
                     (bool(getattr(prior, "client_authored", False))
                      and prior.role == "tool"
@@ -6595,6 +6601,8 @@ class ContextBuilder:
             for payload in self._invoked_skill_payloads.values()
         ]
         self._history_store.append(LLMMessage(role="user", content=self._build_environment_context_xml(state)))
+        at = self._initial_context_insertion_index(retained_client_messages)
+        retained_client_messages[at:at] = active_input_context(self._usage_instruction_world_state, prior_messages)
         for retained_msg in retained_client_messages:
             self._history_store.append(retained_msg, raw_content=retained_msg.content)
         self._history_frozen_count = 0
@@ -6752,6 +6760,10 @@ class ContextBuilder:
         # provider's returned media or trying to interpret encrypted content.
         refs = {ref["artifact_id"]: ref for message in self._history[:recent_start] for ref in message.attachment_refs}
         replacement.attachment_refs = list(refs.values())
+        windows = native_compaction_windows(replacement)
+        if windows:
+            active = active_input_context(self._usage_instruction_world_state, self._history[:recent_start])
+            restore_native_input_context(windows[-1], active)
         if replacement_budget is not None:
             self.bind_budget(replacement_budget)
         recent = self._history[recent_start:]

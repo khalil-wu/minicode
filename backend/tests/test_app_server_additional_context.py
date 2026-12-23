@@ -271,3 +271,114 @@ async def test_active_submission_delivers_context_with_its_own_input(tmp_path, m
             assert _input_text(context) == (value if tool else f"<external_src>{value}</external_src>")
             items = second.body["input"]
             assert items.index(context) < next(i for i, item in enumerate(items) if _input_text(item) == text.title() + ".")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remote", [False, True])
+@pytest.mark.parametrize("tool", [False, True])
+async def test_compaction_restores_only_active_context_in_original_order_across_restart(
+    tmp_path, monkeypatch, remote, tool,
+):
+    from backend.tests.test_app_server_message_phase import _compaction_response
+
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    first = {
+        "retired": {"kind": "untrusted", "value": "CLIENT_PRIVATE_old"},
+        "z": {"kind": "untrusted", "value": "CLIENT_PRIVATE_unchanged"},
+        "a": {"kind": "application", "value": "CLIENT_PRIVATE_original"},
+    }
+    updated = {"a": {"kind": "application", "value": "CLIENT_PRIVATE_new"}, "z": first["z"]}
+
+    async def respond(request, reader, writer):
+        if request.body["input"][-1]["type"] == "compaction_trigger":
+            await send_sse(writer, _compaction_response())
+        else:
+            await send_sse(writer, _responses([(f"answer-{request.index}", "final_answer", "Done.")]))
+
+    async with http_endpoint(respond) as endpoint:
+        _settings(settings, workspace, endpoint, tool)
+        if remote:
+            config = json.loads(settings.read_text())
+            config["model_providers"]["phase_fixture"]["capabilities"] = {"remote_compaction": "v2"}
+            settings.write_text(json.dumps(config))
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            for question, ctx in (("First.", first), ("Second.", updated)):
+                await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": question}], additionalContext=ctx)
+                await _completed(receive)
+            previous = _client_items(endpoint.requests[-1])
+            assert len(previous) == 4
+            expected = previous[-2:]
+            assert "unchanged" in _input_text(expected[0]) and "new" in _input_text(expected[1])
+            await rpc("thread/compact/start", threadId=tid)
+            await _completed(receive)
+        # A reloaded world-state fingerprint must point to an actual history item,
+        # including after a second replacement of an encrypted Responses window.
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            await rpc("thread/resume", threadId=tid)
+            for before, text, extra in (("Second.", "Third.", {"additionalContext": updated}),
+                                        ("Third.", "Fourth.", {})):
+                await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": text}], **extra)
+                await _completed(receive)
+                req = endpoint.requests[-1]
+                assert _client_items(req) == expected
+                filtered = [v for item in req.body["input"] if (v := _input_text(item)) in {"First.", before, text}
+                            or "CLIENT_PRIVATE" in v]
+                assert filtered == ["First.", *map(_input_text, expected), before, text]
+                assert any(i["type"] == "compaction" for i in req.body["input"]) == remote
+                if text == "Third.":
+                    await rpc("thread/compact/start", threadId=tid)
+                    await _completed(receive)
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Clear."}], additionalContext={})
+            await _completed(receive)
+            await rpc("thread/compact/start", threadId=tid)
+            await _completed(receive)
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "After clear."}])
+            await _completed(receive)
+            assert not _client_items(endpoint.requests[-1])
+            assert "CLIENT_PRIVATE" not in json.dumps(events)
+        assert len(endpoint.requests) == 9
+
+
+@pytest.mark.parametrize("retain_tools", [True, False])
+def test_new_token_window_carries_active_context_independently_of_generic_tool_retention(tmp_path, retain_tools):
+    from backend.agent.state import AgentState
+    from backend.llm.base import LLMMessage
+
+    builder = ContextBuilder(workspace_root=tmp_path)
+    builder._feature_flags = {"retain_client_tool_outputs": retain_tools}
+    previous = {"tool": {"kind": "untrusted", "value": "retired"}}
+    current = {"app": {"kind": "application", "value": "new"}, "tool": {"kind": "untrusted", "value": "current"}}
+    builder.append_client_additional_context(previous)
+    builder.append_client_additional_context(current)
+    builder._history_store.append(LLMMessage("tool", "ordinary", name="other", client_authored=True))
+    active = builder.export_snapshot()["world_state"]["additional_context"]
+    state = AgentState(user_message="Prior turn.", workspace_root=tmp_path)
+    builder.start_new_context_window(state)
+    assert builder.export_snapshot()["world_state"]["additional_context"] == active
+    assert [message.content for message in builder._history if message.private_model_only or message.client_authored] == [
+        "<app>new</app>", "current", *(["ordinary"] if retain_tools else []),
+    ]
+    builder.append_client_additional_context({})
+    builder.start_new_context_window(state)
+    assert [message.content for message in builder._history if message.private_model_only or message.client_authored] == (
+        ["ordinary"] if retain_tools else [])
+
+
+def test_refresh_partial_replacement_and_insert_missing_before_opaque_checkpoint():
+    from backend.agent.compaction import active_input_context, restore_native_input_context
+
+    builder = ContextBuilder()
+    builder.append_client_additional_context({"a": {"kind": "untrusted", "value": "complete"},
+                                              "b": {"kind": "application", "value": "missing"}})
+    active = active_input_context(builder.export_snapshot()["world_state"], builder._history)
+    checkpoint = {"type": "compaction", "id": "cp", "encrypted_content": "opaque"}
+    window = {"output": [{**active[0].provider_items[0], "output": "short"}, checkpoint], "item_sequences": [14, None]}
+    restore_native_input_context(window, active)
+    appended, restored, last = window["output"]
+    assert appended["output"] == "complete" and appended["id"] == active[0].provider_items[0]["id"]
+    assert _input_text(restored) == "<b>missing</b>" and last == checkpoint
+    assert window["item_sequences"] == [14, active[1].timestamp_ms, None]
+    assert len(window["additional_context_item_ids"]) == 2

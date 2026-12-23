@@ -10,3 +10,9 @@ core/src/context/world_state/additional_context.rs and mod.rs define the
 bounded rendering, stable hashes, active item IDs and history restoration.
 core/src/session/mod.rs, core/src/context_manager/history.rs and
 protocol/src/protocol.rs define the history truncation token override.
+
+Compaction restoration follows core/src/session/mod.rs (5206–5218,
+5822–5854), core/src/compact.rs (657–725), compact_retained_tool_outputs.rs,
+compact_remote_v2.rs (625–693) and compact_remote_v2_installation.rs
+(207–280). MiniCode preserves context ownership on the local native window
+so a new submission can replace or clear it before a later compaction.

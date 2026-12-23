@@ -214,7 +214,11 @@ def _select_retained_input(
         windows = native_compaction_windows(message)
         if windows:
             for window in windows:
+                context_ids = set(window.get("additional_context_item_ids", ()))
                 for item, seq in zip(window["output"], _window_item_sequences(window)):
+                    # Active input is restored independently of generic retention.
+                    if item.get("id") in context_ids:
+                        continue
                     if (
                         item.get("role") == "user"
                         or (
