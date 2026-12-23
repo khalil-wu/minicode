@@ -759,7 +759,7 @@ class JsonRpcSession:
         self._request_serialization_queues: GlobalRequestSerializationQueues | None = None
         self._remote_params_validator: Callable[[str, dict[str, Any]], Any] | None = None
         self._serialized_active_tasks: set[asyncio.Task[Any]] = set()
-        self._pending_outbound: dict[str, asyncio.Future[Any]] = {}
+        self._pending_outbound: dict[str | int, asyncio.Future[Any]] = {}
         self._inbound_tasks: set[asyncio.Task[None]] = set()
         self._user_verification_requests: dict[tuple[type, str | int], set[asyncio.Event]] = {}
         if connection_origin is None:
@@ -882,10 +882,12 @@ class JsonRpcSession:
         except OutgoingClosed:
             return
 
-    def next_request_id(self) -> str:
-        """Allocate the next outbound JSON-RPC server request id."""
+    def next_request_id(self) -> str | int:
+        """Share desktop request IDs across the service's transports."""
+        if self.connection_origin != "inProcess" and self._outgoing is not None:
+            return next(self._outgoing.server_request_ids)
         self._counter += 1
-        return f"srv_{self._counter}"
+        return f"srv_{self._counter}" if self.connection_origin == "inProcess" else self._counter - 1
 
     async def send_request(
         self,
@@ -893,12 +895,14 @@ class JsonRpcSession:
         params: dict[str, Any] | None = None,
         *,
         timeout: float | None = 300.0,
-        request_id: str | None = None,
+        request_id: str | int | None = None,
     ) -> Any:
         """Issue a bidirectional server request (e.g. approval/user input) and await client reply."""
         if self._closed:
             raise RuntimeError("JSON-RPC session is closed")
         req_id = request_id if request_id is not None else self.next_request_id()
+        if req_id in self._pending_outbound:
+            raise ValueError("Server request ID already pending")
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         self._pending_outbound[req_id] = future
         payload = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}}
@@ -906,7 +910,8 @@ class JsonRpcSession:
             await self._write_payload(payload)
             return await asyncio.wait_for(future, timeout=timeout)
         finally:
-            self._pending_outbound.pop(req_id, None)
+            if self._pending_outbound.get(req_id) is future:
+                self._pending_outbound.pop(req_id)
             if not future.done():
                 future.cancel()
 
@@ -984,7 +989,9 @@ class JsonRpcSession:
                 permit.release()
 
     def _resolve_outbound_response(self, message: dict[str, Any]) -> None:
-        key = str(message.get("id"))
+        key = message.get("id")
+        if type(key) not in {str, int}:
+            return
         future = self._pending_outbound.pop(key, None)
         if future is None or future.done():
             return

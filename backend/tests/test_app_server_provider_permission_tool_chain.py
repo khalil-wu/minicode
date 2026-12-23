@@ -190,6 +190,7 @@ async def test_registered_permission_tool_round_trips_over_websocket_and_provide
                             if event.get("method") == "item/permissions/requestApproval":
                                 assert permission_request is None, "only the expected permission request is allowed"
                                 permission_request = event
+                                assert type(event["id"]) is int and event["id"] == 0
                                 params = event["params"]
                                 assert params["threadId"] == thread_id
                                 assert params["turnId"] == turn_id

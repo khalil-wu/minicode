@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from dataclasses import dataclass
+from itertools import count
 from typing import Any, Awaitable, Callable
 
 
@@ -71,6 +72,8 @@ class OutgoingMessageQueue:
     """Reserve central capacity first; route committed messages in FIFO order."""
 
     def __init__(self) -> None:
+        # outgoing_message.rs owns one sequence across all connection writers.
+        self.server_request_ids = count()
         self._available = CHANNEL_CAPACITY
         self._waiters: deque[asyncio.Future[OutgoingPermit]] = deque()
         self._queue: asyncio.Queue[_Envelope] = asyncio.Queue()

@@ -3950,7 +3950,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         session = entry.get("session")
         rpc_id = entry.get("rpc_request_id")
         target_tid = str(entry.get("thread_id") or thread_id or "")
-        if session is not None and rpc_id:
+        if session is not None and rpc_id is not None:
             try:
                 await asyncio.shield(
                     session.notify(
@@ -4054,7 +4054,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
         next_req_id = getattr(target_session, "next_request_id", None)
         if callable(next_req_id):
-            rpc_request_id = str(next_req_id())
+            rpc_request_id = next_req_id()
             coro = target_session.send_request(
                 "mcpServer/elicitation/request",
                 req_payload,

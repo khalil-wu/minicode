@@ -16,6 +16,21 @@ from backend.tests.test_app_server_remote_control_user_verification import (
 from backend.tests.test_app_server_remote_request_serialization import settled
 
 
+@pytest.mark.asyncio
+async def test_server_request_ids_are_shared_across_connections_and_reject_wrong_reply_types(service_factory):
+    service = service_factory()
+    async with connected(service, origin="websocket") as first, connected(service, origin="stdio") as second:
+        for expected, client in enumerate((first, second, first)):
+            query = asyncio.create_task(client.session.send_request("currentTime/read", {"threadId": "thread"}))
+            request = await asyncio.wait_for(client.transport.outgoing.get(), 5)
+            assert type(request["id"]) is int and request["id"] == expected
+            for wrong in (str(expected), bool(expected), float(expected), [], None):
+                await client.transport.incoming.put(json.dumps({"id": wrong, "result": "mismatched"}))
+            await client.transport.incoming.put(json.dumps({"id": expected, "result": "accepted"}))
+            assert await asyncio.wait_for(query, 5) == "accepted"
+            assert client.session._pending_outbound == {}
+
+
 async def fill_real_outgoing(owner, session, transport):
     transport.block_id = "writer-block"
     await session._send_response("writer-block", result={})
