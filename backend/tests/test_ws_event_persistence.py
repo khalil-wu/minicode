@@ -52,6 +52,46 @@ def _persisted_sequences(outbox):
     return [event["seq"] for event in outbox._store.load(limit=100)]
 
 
+def test_ephemeral_turn_is_live_only_across_mixed_owners_rewrite_and_reconnect(tmp_path):
+    from backend.conversations.repository import ConversationRepository
+
+    async def scenario():
+        repo = ConversationRepository(tmp_path / "conversations")
+        temporary = repo.create_conversation(title="private", ephemeral=True).id
+        outbox = EventOutbox(
+            session_id="temporary", websocket=RecordingSocket(), replay_root=tmp_path / "replay",
+            replay_limit=2, cleanup_tasks=set(), has_active_run=lambda: False,
+            requires_conversation_owner=lambda *_: True, workspace_scoped_event_types=(),
+            is_live_ephemeral=repo.is_live_ephemeral,
+        )
+        await _send(outbox, "before")
+        await _send(outbox, "private tool output", conversation_id=temporary)
+        with outbox.bind_client_command("new", "conversation.create", owner=("conversation", "")):
+            assert await outbox.send_payload({
+                "type": "command.result", "command": "conversation.create", "level": "info",
+                "message": "private result", "data": {"conversation_id": temporary},
+            }, log_context="test")
+        assert await outbox.send_payload({
+            "type": "task.update", "conversation_id": "conversation",
+            "session": {"active_conversation_id": temporary, "summary": "private snapshot"},
+        }, log_context="test")
+        await outbox.drain_persistence()
+        assert outbox.current_replay_seq == 1
+        assert _persisted_sequences(outbox) == [1]
+        assert repo.release_ephemeral(temporary)
+        await _send(outbox, "after")
+        await outbox.drain_persistence()
+        assert [e["seq"] for e in outbox.websocket.events] == [1, 2, 3, 4, 5]
+        assert _persisted_sequences(outbox) == [1, 5]
+        assert "private" not in outbox.replay_path.read_text()
+        assert temporary not in outbox.replay_path.read_text()
+        events, gap = outbox.replay_window_after(1)
+        assert not gap
+        assert [(e["content"], e["previous_replay_seq"]) for e in events] == [("after", 1)]
+
+    asyncio.run(scenario())
+
+
 @contextmanager
 def _unwritable_log(outbox):
     path = outbox.replay_path

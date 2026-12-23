@@ -97,6 +97,7 @@ class EventOutbox:
         has_active_run: Callable[[], bool],
         requires_conversation_owner: Callable[[str, dict[str, Any]], bool],
         workspace_scoped_event_types: Collection[str],
+        is_live_ephemeral: Callable[[str], bool] | None = None,
         replay_state: ReplayState | None = None,
         send_timeout_seconds: float = 15.0,
     ) -> None:
@@ -112,6 +113,7 @@ class EventOutbox:
         self._has_active_run = has_active_run
         self._requires_conversation_owner = requires_conversation_owner
         self._workspace_scoped_event_types = workspace_scoped_event_types
+        self._is_live_ephemeral = is_live_ephemeral
         self._store, self._events = (
             replay_state
             if replay_state is not None
@@ -496,8 +498,7 @@ class EventOutbox:
         )
         return enveloped
 
-    @staticmethod
-    def _is_replayable(payload: dict[str, Any]) -> bool:
+    def _is_replayable(self, payload: dict[str, Any]) -> bool:
         event_type = str(payload.get("type") or "").strip()
         command = str(payload.get("command") or "")
         if event_type == "command.result" and (command.startswith("thread/realtime/")
@@ -510,7 +511,24 @@ class EventOutbox:
         # and its replay cursor consistent during same-process reconnects.
         if is_raw_provider_reasoning_event(payload):
             return False
-        return bool(str(payload.get("conversation_id") or "").strip())
+        owner = str(payload.get("conversation_id") or "").strip()
+        if not owner:
+            return False
+        # Temporary threads have a live projection only. Decide before staging
+        # so a later repair or compaction cannot publish their contents. Use
+        # the actual event owner, which can differ from the selected chat.
+        temporary = self._is_live_ephemeral
+        if temporary is not None:
+            if temporary(owner):
+                return False
+            for key in ("data", "session"):
+                details = payload.get(key)
+                if isinstance(details, dict) and any(
+                    temporary(value) for field in ("conversation_id", "active_conversation_id")
+                    if isinstance(value := details.get(field), str) and value
+                ):
+                    return False
+        return True
 
     def _stage(
         self,

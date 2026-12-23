@@ -337,6 +337,7 @@ class WebSocketSession(
             has_active_run=self._has_active_run,
             requires_conversation_owner=_requires_conversation_owner,
             workspace_scoped_event_types=WORKSPACE_SCOPED_EVENT_TYPES,
+            is_live_ephemeral=lambda owner: self.conversation_repo.is_live_ephemeral(owner),
             replay_state=replay_state,
         )
         self.session_lifecycle = SessionLifecycle(self)
