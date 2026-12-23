@@ -1165,7 +1165,17 @@ def _decode_dynamic_tool_result(
     raw_items = response.get("contentItems")
     if raw_items is None:
         raw_items = response.get("content_items")
-    return _DecodedDynamicToolResult(success, _normalize_dynamic_content_items(raw_items))
+    items = _normalize_dynamic_content_items(raw_items)
+    # Codex dynamic_tools.rs checks the complete reply for remote images
+    # before validating audio, even when audio appears first in the array.
+    if any(item["type"] == "inputImage" and item["imageUrl"][:6].lower().startswith(("http:", "https:"))
+           for item in items):
+        return _DecodedDynamicToolResult(False, [{"type": "inputText",
+            "text": "remote image URLs are not supported; use an inline data URL instead"}])
+    if any(item["type"] == "inputAudio" and item["audioUrl"][:5].lower() != "data:" for item in items):
+        return _DecodedDynamicToolResult(False, [{"type": "inputText",
+            "text": "audio URLs must use an inline data URL"}])
+    return _DecodedDynamicToolResult(success, items)
 
 
 def _dynamic_content_items_to_native_output(

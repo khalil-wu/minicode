@@ -11,6 +11,10 @@ accepts structured JSON including null, and requires success:false for errors.
 codex-rs/app-server/src/dynamic_tools.rs:47-109 selects the invalid-response
 error from the reply format; advertised support does not force legacy clients
 to choose structured results.
+The same source at lines 51-83 and app-server/src/image_url.rs:1-8 validate
+the entire contentItems result before handing it to the tool. Remote images
+take precedence over non-inline audio. The fallback replaces every item,
+including adjacent text, before history, Code Mode or model projection.
 codex-rs/core/src/tools/handlers/dynamic.rs:178-235 converts structured JSON to
 compact text and preserves errorMessage text in exactly one public inputText.
 Its :253-262 model output is that text, independent of the MCP-shaped optional
