@@ -207,7 +207,7 @@ def _conversation_summary(value: Any, field: str) -> dict[str, Any]:
         raise ValueError(f"{field}.conversation_type is invalid")
     if record.get("memory_mode") not in (None, "enabled", "disabled", "polluted"):
         raise ValueError(f"{field}.memory_mode is invalid")
-    for name in ("memory_polluted", "archived", "git_isolated"):
+    for name in ("memory_polluted", "archived", "git_isolated", "ephemeral"):
         if name in record and not isinstance(record[name], bool):
             raise ValueError(f"{field}.{name} must be boolean")
     for name in ("revision", "message_count", "parent_message_index"):
@@ -542,7 +542,9 @@ def validate_session_projection_payload(payload: dict[str, Any]) -> None:
                 raise ValueError("conversation.list active_conversation does not match active_conversation_id")
         if active_id is not None:
             _text(active_id, "active_conversation_id", MAX_ID_CHARS, required=True)
-            if str(active_id).strip() not in ids and not (active and active.get("attached_to_thread_id")):
+            if str(active_id).strip() not in ids and not (
+                active and (active.get("attached_to_thread_id") or active.get("ephemeral"))
+            ):
                 raise ValueError("conversation.list active conversation is not present in conversations")
         if "conversation_id" in payload and payload["conversation_id"] is not None:
             _optional_text(payload["conversation_id"], "conversation_id", MAX_ID_CHARS)

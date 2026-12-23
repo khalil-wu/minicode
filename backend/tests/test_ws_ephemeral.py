@@ -11,6 +11,35 @@ from backend.agent.runtime import default_runtime
 from backend.conversations.repository import ConversationRepository
 from backend.conversations.turn_environment_state import TurnEnvironmentState
 from backend.tests.test_user_input_presentation_chain import session_for
+from backend.ws.payload_contracts import validate_session_projection_payload
+
+
+@pytest.mark.asyncio
+async def test_temporary_projection_is_live_without_a_directory_row(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("backend.ws.handler.CONVERSATION_DATA_DIR", tmp_path / "conversations")
+    session, normal, _ = session_for(tmp_path, monkeypatch)
+    repo = session.conversation_repo
+    session.conversation_runtime._conversation_repo = repo
+    temporary = repo.create_conversation(execution_cwd=normal.execution_cwd, ephemeral=True)
+    try:
+        for owner in (temporary, normal, temporary):
+            session.active_conversation_id = owner.id
+            assert await session.send_conversation_list()
+            await session.event_outbox.drain_delivery()
+            event = [entry for entry in session.ws.messages if entry["type"] == "conversation.list"][-1]
+            assert event["active_conversation_id"] == event["active_conversation"]["id"] == owner.id
+            assert bool(event["active_conversation"].get("ephemeral")) == owner.ephemeral
+            assert temporary.id not in {item["id"] for item in event["conversations"]}
+            assert temporary.id not in session._directory_known_ids
+            assert normal.id in session._directory_known_ids
+            validate_session_projection_payload(event)
+        for overrides in ({"ephemeral": False}, {"ephemeral": 1}, {"id": normal.id}):
+            with pytest.raises(ValueError):
+                validate_session_projection_payload({**event, "active_conversation": {
+                    **event["active_conversation"], **overrides}})
+    finally:
+        await session.session_lifecycle.shutdown(reason="temporary-directory-test")
 
 
 @pytest.mark.asyncio
