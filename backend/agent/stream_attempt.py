@@ -108,6 +108,14 @@ class StreamTextState:
         return self._final_item.text() if self._final_item is not None else ""
 
     @property
+    def final_candidate_completed(self) -> bool:
+        return (
+            not self.agent_message_started
+            and bool(self.final_candidate_item_id)
+            and self.final_candidate_item_id in self._completed_messages
+        )
+
+    @property
     def pending_unphased_text(self) -> str:
         return self._unphased_item.text() if self._unphased_item is not None else ""
 

@@ -31,12 +31,7 @@ def build_answer_commit_projection(
     """Build accepted-answer events without reading mutable loop state."""
 
     text_events: list[AgentEvent] = []
-    already_completed = (
-        not stream_text.agent_message_started
-        and bool(stream_text.final_candidate_item_id)
-        and stream_text.final_candidate_item_id in stream_text.emitted_agent_messages
-    )
-    if (final_text or stream_text.agent_message_started) and not already_completed:
+    if (final_text or stream_text.agent_message_started) and not stream_text.final_candidate_completed:
         active_item_text = (
             stream_text.active_agent_message_text
             if stream_text.agent_message_started

@@ -139,6 +139,9 @@ async def test_shell_results_extend_active_sampling_without_an_extra_user_turn(t
             ]
             assert warm["items"][1:3] == commands
             assert [i["id"] for i in warm["items"][-2:]] == ["answer-1", "answer-2"]
+            for method in ("item/started", "item/completed"):
+                assert [e["params"]["item"]["id"] for e in events if e.get("method") == method
+                        and e["params"]["item"]["type"] == "agentMessage"] == ["answer-1", "answer-2"]
 
         async with _desktop_socket(workspace, store) as (rpc, receive, events):
             [cold] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
