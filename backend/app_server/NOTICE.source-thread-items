@@ -72,6 +72,13 @@ keeps the completed connection or the HTTP fallback decision. The next
 request rechecks routing, current credentials and the network policy.
 Conversation unload releases the connection and its replay baseline.
 
+The bundled CLI and desktop 26.1218.42203 both submit a generate=false
+response.create with only the session base instruction and an empty turn ID
+on startup and cold resume. The first generation carries the developer,
+project and history items and may continue the prewarmed response. See
+codex-rs/core/src/tasks/regular.rs (72–109) in revision 097a2c3a077df104c771fd85e4707ed8030b0579
+for consumption of the startup session before running the regular turn.
+
 Retryable Responses streams follow codex-api/src/sse/responses.rs (436–492,
 601–624), core/src/session/turn.rs (3133–3170, 3198–3289, 3514–3519,
 3804–3809), core/src/responses_retry.rs (120–176), core/src/session/mod.rs

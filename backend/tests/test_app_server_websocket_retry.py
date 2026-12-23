@@ -41,6 +41,49 @@ async def _run_turn(rpc, receive, tid, text="Begin sampling."):
 
 
 @pytest.mark.asyncio
+async def test_thread_warmup_only_sends_base_instructions_even_on_cold_resume(tmp_path, monkeypatch):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    (workspace / "AGENTS.md").write_text("PRIVATE_PROJECT_RULE")
+    base = "Keep trailing whitespace.  \r\n"
+    received = []
+
+    async def respond(socket):
+        async for raw in socket:
+            body = json.loads(raw)
+            received.append(body)
+            if body.get("generate") is False:
+                await socket.send(json.dumps({"type": "response.completed", "response": {
+                    "id": "warmup", "status": "completed", "output": [],
+                }}))
+                continue
+            for frame in _provider_final(f"resp_{len(received)}", "Private answer."):
+                await socket.send(json.dumps(frame))
+
+    async with serve(respond, "127.0.0.1", 0) as server:
+        _write_websocket_settings(settings, workspace, server.sockets[0].getsockname()[1])
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture",
+                             baseInstructions=base, developerInstructions="PRIVATE_DEVELOPER"))["thread"]["id"]
+            assert (await _run_turn(rpc, receive, tid, "Private question."))["status"] == "completed"
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            await rpc("thread/resume", threadId=tid)
+            assert (await _run_turn(rpc, receive, tid, "Continue."))["status"] == "completed"
+        first, generation, cold, resumed = received
+        for warm, actual in ((first, generation), (cold, resumed)):
+            assert warm["generate"] is False and warm["tools"] == actual["tools"]
+            assert warm["client_metadata"]["turn_id"] == ""
+            metadata = json.loads(warm["client_metadata"]["x-codex-turn-metadata"])
+            assert metadata["request_kind"] == "prewarm" and metadata["turn_id"] == ""
+            [item] = warm["input"]
+            assert item["role"] == "developer" and item["content"] == [{"type": "input_text", "text": base}]
+            assert actual["previous_response_id"] == "warmup" and actual["client_metadata"]["turn_id"]
+            assert all(text in str(actual["input"]) for text in ("PRIVATE_DEVELOPER", "PRIVATE_PROJECT_RULE", "Private question."))
+        assert "Private answer." in str(resumed["input"]) and "Continue." in str(resumed["input"])
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("with_commentary", [True, False])
 async def test_tool_results_and_closed_items_survive_disconnect_without_extra_user_input(
     tmp_path, monkeypatch, with_commentary,
