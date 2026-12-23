@@ -57,6 +57,12 @@ src/protocol/v2/thread_data.rs (444–452). A closed message precedes the
 usage notification. Max-output truncation retains closed messages and
 charges spending without changing the last complete sample.
 
+For WebSocket reconnects see codex-api/src/endpoint/responses_websocket.rs
+(682–686, 880–895, 1036–1040) and core/src/responses_retry.rs (142–161).
+An incoming close frame and a connection reset carry different diagnostics.
+The first WebSocket retry is silent in release builds. Only closed items
+remain after interruption, including when no retry notice is sent.
+
 Retryable Responses streams follow codex-api/src/sse/responses.rs (436–492,
 601–624), core/src/session/turn.rs (3133–3170, 3198–3289, 3514–3519,
 3804–3809), core/src/responses_retry.rs (120–176), core/src/session/mod.rs

@@ -6228,6 +6228,17 @@ async def run_thread_turn(
 
                 if msg_id in completed_messages:
                     return
+                if raw_item.get("status") == "cancelled" and event_data.get("finish_reason") == "provider_retry":
+                    # The retry replaces this open Responses item. Neither
+                    # the transcript nor the terminal callback should seal it.
+                    started_messages.discard(msg_id)
+                    plan_parsers_by_msg_id.pop(msg_id, None)
+                    meta = pending_agent_message_meta.pop(msg_id, None)
+                    chunks = message_text_by_id.pop(msg_id, None)
+                    if chunks and _agent_message_source(meta) in {"model_final", "reply", "partial"}:
+                        if final_chunks[-len(chunks):] == chunks:
+                            del final_chunks[-len(chunks):]
+                    return
                 text_val = str(raw_item.get("text") or "")
                 if is_plan_collaboration_mode and not is_async_delivery:
                     source = _agent_message_source(raw_item)

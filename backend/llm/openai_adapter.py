@@ -6240,10 +6240,20 @@ class OpenAIAdapter(LLMAdapter):
             raise
         except Exception as exc:
             logger.error("%s", _adapter_error_content("Responses API 流式解析异常", exc))
+            raw = _adapter_error_raw(exc, "openai_responses")
+            # responses_websocket.rs:682–686,1036–1040. A peer close is a
+            # stream failure even if the peer sent a normal close frame.
+            disconnected = websocket_request is not None and websocket_request.close_code is not None
+            if disconnected:
+                raw.update(event_type="websocket_closed", provider_error_message=(
+                    "WebSocket protocol error: Connection reset without closing handshake"
+                    if websocket_request.close_code == 1006 else "websocket closed by server before response.completed"
+                ))
             yield StreamEvent(
                 type=StreamEventType.ERROR,
                 content=_adapter_error_content("LLM 流式响应异常", exc),
-                raw=_adapter_error_raw(exc, "openai_responses"),
+                raw=raw,
+                provider_items=closed_messages() if disconnected else [],
             )
             return
         finally:
