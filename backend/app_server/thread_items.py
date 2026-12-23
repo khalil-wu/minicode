@@ -14,7 +14,7 @@ from backend.conversations.models import CONVERSATION_ID_PATTERN
 from .protocol import INVALID_PARAMS, INVALID_REQUEST, JsonRpcError
 
 
-def _invalid_type(value: Any, expected: str) -> JsonRpcError:
+def invalid_type(value: Any, expected: str) -> JsonRpcError:
     if value is None:
         kind = "null"
     elif isinstance(value, bool):
@@ -29,14 +29,31 @@ def _invalid_type(value: Any, expected: str) -> JsonRpcError:
 
 
 def page_limit(value: Any) -> int:
-    # thread_processor.rs:3758–3763,6203–6204. Shared with thread/timeline/list.
+    # thread_processor.rs:3758–3763,6201–6213. Shared with turns and timeline.
     if value is None:
         return 25
     if type(value) is not int:
-        raise _invalid_type(value, "u32")
+        raise invalid_type(value, "u32")
     if not 0 <= value < 2**32:
         raise JsonRpcError(INVALID_REQUEST, f"Invalid request: invalid value: integer `{value}`, expected u32")
     return min(max(value, 1), 100)
+
+
+def validate_page_order(params: Mapping[str, Any]) -> None:
+    page_limit(params.get("limit"))
+    order = params.get("sortDirection")
+    if order is not None and order not in ("asc", "desc"):
+        if not isinstance(order, str):
+            raise invalid_type(order, "string or map")
+        raise JsonRpcError(INVALID_REQUEST, f"Invalid request: unknown variant `{order}`, expected `asc` or `desc`")
+
+
+def required_string(params: Mapping[str, Any], field: str) -> str:
+    if field not in params:
+        raise JsonRpcError(INVALID_REQUEST, f"Invalid request: missing field `{field}`")
+    if not isinstance(params[field], str):
+        raise invalid_type(params[field], "a string")
+    return params[field]
 
 
 def validate_params(method: str, params: Mapping[str, Any]) -> str | None:
@@ -45,40 +62,32 @@ def validate_params(method: str, params: Mapping[str, Any]) -> str | None:
     for field in ("threadId", "turnId"):
         if field == "turnId" and not exact and params.get(field) is None:
             continue
-        if field not in params:
-            raise JsonRpcError(INVALID_REQUEST, f"Invalid request: missing field `{field}`")
-        if not isinstance(params[field], str):
-            raise _invalid_type(params[field], "a string")
+        required_string(params, field)
     if exact:
         if "itemIds" not in params:
             raise JsonRpcError(INVALID_REQUEST, "Invalid request: missing field `itemIds`")
         ids = params["itemIds"]
         if not isinstance(ids, list):
-            raise _invalid_type(ids, "a sequence")
+            raise invalid_type(ids, "a sequence")
         for item_id in ids:
             if not isinstance(item_id, str):
-                raise _invalid_type(item_id, "a string")
+                raise invalid_type(item_id, "a string")
         return method
     cursor = params.get("cursor")
     if cursor is not None and not isinstance(cursor, str) and not (
         isinstance(cursor, Mapping) and cursor.get("type") == "item" and isinstance(cursor.get("itemId"), str)
     ):
         raise JsonRpcError(INVALID_REQUEST, "Invalid request: data did not match any variant of untagged enum ThreadItemsListCursor")
-    page_limit(params.get("limit"))
-    order = params.get("sortDirection")
-    if order is not None and order not in ("asc", "desc"):
-        if not isinstance(order, str):
-            raise _invalid_type(order, "string or map")
-        raise JsonRpcError(INVALID_REQUEST, f"Invalid request: unknown variant `{order}`, expected `asc` or `desc`")
+    validate_page_order(params)
     defer = params.get("deferOutput")
     if defer is None:
         return None
     if not isinstance(defer, Mapping):
-        raise _invalid_type(defer, "struct ThreadItemOutputDeferral")
+        raise invalid_type(defer, "struct ThreadItemOutputDeferral")
     fields = ("commandExecution", "mcpToolCall")
     for field in fields:
         if field in defer and not isinstance(defer[field], bool):
-            raise _invalid_type(defer[field], "a boolean")
+            raise invalid_type(defer[field], "a boolean")
     return next((f"{method}.deferOutput.{field}" for field in fields if defer.get(field)), None)
 
 
@@ -123,19 +132,29 @@ def has_paginated_history(record: Any, active: tuple[str, ...]) -> bool:
     return isinstance(meta, Mapping) and meta.get("history_mode") == "paginated"
 
 
-def item_cursor(tid: str, ordinal: int, *, include_anchor: bool) -> str:
+def history_cursor(tid: str, ordinal: int, *, scope: str, include_anchor: bool) -> str:
     return json.dumps({"requestedThreadId": tid, "rolloutOrdinal": ordinal, "includeAnchor": include_anchor,
-                       "scope": {"kind": "itemsByCreatedAtOrdinal"}}, ensure_ascii=False, separators=(",", ":"))
+                       "scope": {"kind": scope}}, ensure_ascii=False, separators=(",", ":"))
 
 
-def _cursor_position(token: str, tid: str, rows: list[dict[str, Any]], start: int) -> tuple[int, bool]:
+def item_cursor(tid: str, ordinal: int, *, include_anchor: bool) -> str:
+    return history_cursor(tid, ordinal, scope="itemsByCreatedAtOrdinal", include_anchor=include_anchor)
+
+
+def cursor_position(
+    token: str, tid: str, start: int, *,
+    item_rows: list[dict[str, Any]] | None = None,
+    turn_positions: dict[str, int] | None = None,
+) -> tuple[int, bool]:
     # thread_history/read.rs:277–308. A cursor is scoped to a thread and
     # ordering, so callers can change the turn filter across requests.
+    turns = turn_positions is not None
+    scope = "turns" if turns else "itemsByCreatedAtOrdinal"
     try:
         if token.lstrip().startswith("{"):
             payload = json.loads(token)
             pos, include = payload["rolloutOrdinal"], payload["includeAnchor"]
-            if (payload["requestedThreadId"] == tid and payload["scope"]["kind"] == "itemsByCreatedAtOrdinal"
+            if (payload["requestedThreadId"] == tid and payload["scope"]["kind"] == scope
                     and type(pos) is int and 0 <= pos < 2**63 and isinstance(include, bool)):
                 if pos < start:
                     raise JsonRpcError(INVALID_REQUEST, "invalid cursor: position outside thread lineage")
@@ -145,11 +164,13 @@ def _cursor_position(token: str, tid: str, rows: list[dict[str, Any]], start: in
             from .service import _decode_pagination_cursor
 
             try:
-                old = _decode_pagination_cursor(token, expected_kind="items", thread_id=tid)
+                old = _decode_pagination_cursor(token, expected_kind="turns" if turns else "items", thread_id=tid)
             except JsonRpcError:
                 old = None
-            if old is not None:
-                for pos, row in enumerate(rows, start):
+            if old is not None and turn_positions is not None:
+                return turn_positions[old["turnId"]], bool(old["includeAnchor"])
+            if old is not None and item_rows is not None:
+                for pos, row in enumerate(item_rows, start):
                     if row["turnId"] == old["turnId"] and row["item"]["id"] == old["itemId"]:
                         return pos, bool(old["includeAnchor"])
     except (ValueError, TypeError, KeyError, RecursionError):
@@ -170,7 +191,7 @@ def item_page(params: Mapping[str, Any], rows: list[dict[str, Any]], start: int)
         if not cursor["itemId"] or anchor is None:
             raise JsonRpcError(INVALID_PARAMS, "cursor.itemId does not identify an item in the requested history scope")
     elif cursor is not None:
-        anchor, include = _cursor_position(cursor, tid, rows, start)
+        anchor, include = cursor_position(cursor, tid, start, item_rows=rows)
     # As on the timeline, each persisted item inside an assistant row owns
     # one position. Do not number only the items matching the turn filter.
     lower, upper = 0, len(rows)

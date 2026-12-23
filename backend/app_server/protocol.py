@@ -66,6 +66,7 @@ EXPERIMENTAL_RPC_METHODS: frozenset[str] = frozenset({
     "server/diagnostics",
     "thread/sample",
     "thread/sample/cancel",
+    "thread/searchOccurrences",
     "thread/increment_elicitation",
     "thread/decrement_elicitation",
     "thread/prediction/request",
@@ -1042,14 +1043,16 @@ class JsonRpcSession:
             )
             return
 
-        # common.rs:917–930 inspects the nested deferral flags, while
-        # thread/items/read as a whole requires the experimental capability.
+        # common.rs:917–930 and v2/thread.rs:428 inspect nested options
+        # after decoding typed fields, before accessing thread state.
         experimental_reason = method if method in self._experimental_methods else None
-        if not self.experimental_api and method in {"thread/items/list", "thread/items/read"}:
+        if not self.experimental_api and method in {"thread/items/list", "thread/items/read", "thread/resume"}:
             from .thread_items import validate_params
+            from .thread_turns import validate_resume_page
 
             try:
-                experimental_reason = validate_params(method, params) or experimental_reason
+                reason = validate_resume_page(params) if method == "thread/resume" else validate_params(method, params)
+                experimental_reason = reason or experimental_reason
             except JsonRpcError as exc:
                 await self._send_response(req_id, error=exc)
                 return

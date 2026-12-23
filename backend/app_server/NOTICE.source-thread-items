@@ -1,4 +1,4 @@
-Item-history pages and exact reads follow OpenAI Codex source revision
+Item and turn history pages and exact reads follow OpenAI Codex source revision
 37103d7f01e82162472c6fba7b4088d5a1303321.
 Copyright OpenAI. Licensed under the Apache License, Version 2.0.
 See ../agent/codex_prompt_resources/LICENSE.txt.
@@ -12,7 +12,16 @@ scope, exclusive anchors and continuation in creation order. Thread ID
 validation follows protocol/src/thread_id.rs and the linked uuid version
 in Cargo.lock, checked against the bundled and installed app-servers.
 
+Turn summaries use thread-store/src/local/thread_history.rs (368–426,
+493–538), thread_history/read.rs (102–155) and segment_paging.rs (85–181).
+The turn and resume request paths follow thread_processor.rs (3370–3453,
+3515–3584, 3863–3921, 4540–4562, 4909–4959, 6201–6213, 6616–6635) and
+v2/thread.rs (112–118, 426–430, 472–511, 1822–1853). For turn cursors see
+thread_history/search.rs (228–236), rollout_lineage.rs (458–469, 535–542)
+and revert_thread.rs (80–136) in thread-store/src/local.
+
 MiniCode keeps local conversation IDs and reads existing saved cursors.
 Positions count the visible items expanded from the stored transcript,
-offset by its inherited boundary. Compact storage omits internal rollout
-events, so numeric ordinals are local to each store.
+offset by its inherited boundary. Turn cursors also count turn starts and
+reserve a position for each segment's metadata. Compact storage omits
+internal rollout events, so numeric ordinals are local to each store.

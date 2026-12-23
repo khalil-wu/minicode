@@ -145,10 +145,13 @@ async def test_responses_message_phase_through_socket_and_cold_history(tmp_path,
             deltas = [(e["params"]["itemId"], e["params"]["delta"]) for e in events
                       if e.get("method") == "item/agentMessage/delta"]
             warm = await rpc("thread/read", threadId=tid, includeTurns=True)
+            summary = await rpc("thread/turns/list", threadId=tid)
             exact = await rpc("thread/items/read", threadId=tid, turnId=turn_id,
                               itemIds=["msg_progress", "msg_final"])
         async with _desktop_socket(workspace, store) as (rpc, _, _):
-            resumed = await rpc("thread/resume", threadId=tid)
+            resumed = await rpc("thread/resume", threadId=tid, initialTurnsPage={})
+            assert resumed["initialTurnsPage"] == summary
+            assert summary["data"] == [{**turn, "items": [warm["thread"]["turns"][0]["items"][0], *turn["items"]]}]
             items = await rpc("thread/items/list", threadId=tid)
             turns = await rpc("thread/turns/list", threadId=tid, itemsView="full")
             timeline = await rpc("thread/timeline/list", threadId=tid)

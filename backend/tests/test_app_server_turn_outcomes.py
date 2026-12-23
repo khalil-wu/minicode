@@ -66,6 +66,8 @@ async def test_standalone_shell_emits_command_separately_from_unloaded_turn(tmp_
         assert turn["items"] == [command]
         [turn] = (await rpc.rpc(3, "thread/turns/list", {"threadId": tid, "itemsView": "full"}))["data"]
         assert turn["items"] == [command]
+        summary = await rpc.rpc(7, "thread/turns/list", {"threadId": tid})
+        assert summary["data"] == [{**turn, "itemsView": "summary", "items": []}]
         [entry] = (await rpc.rpc(4, "thread/items/list", {"threadId": tid}))["data"]
         assert entry["item"] == command
         [entry] = (await rpc.rpc(5, "thread/items/read", {
