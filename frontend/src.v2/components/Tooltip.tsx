@@ -14,6 +14,8 @@ interface TipProps {
   sideOffset?: number;
   delayDuration?: number;
   interactive?: boolean;
+  /** JyQW.g lets the enclosing row handle focus before it mounts the trigger. */
+  lazyTrigger?: boolean;
   preventDismissOnClick?: boolean;
   inline?: boolean;
   maxWidth?: number;
@@ -35,7 +37,7 @@ export function Tip(props: TipProps) {
   return group ? <Hint {...props} group={group} /> : <TipProvider><Tip {...props} /></TipProvider>;
 }
 
-function Hint({ content, open: controlledOpen, onOpenChange, side = "top", align = "center", sideOffset = 2, delayDuration = 150,
+function Hint({ content, open: controlledOpen, onOpenChange, side = "top", align = "center", sideOffset = 2, delayDuration = 150, lazyTrigger = false,
   interactive = false, preventDismissOnClick = false, inline = false, maxWidth = 320, contentClassName, contentLabel, children, group }: TipProps & { group: HintGroup }) {
   const sourceThemeStyle = useCodeSourceThemeStyle();
   const anchor = useRef<HTMLSpanElement>(null);
@@ -47,6 +49,8 @@ function Hint({ content, open: controlledOpen, onOpenChange, side = "top", align
   const [localOpen, setLocalOpen] = useState(false);
   const isControlled = controlledOpen !== undefined;
   const open = controlledOpen ?? localOpen;
+  const activated = useRef(open);
+  const activate = lazyTrigger ? () => { activated.current = true; } : undefined;
   const setOpen = useCallback((next: boolean) => {
     if (!isControlled) setLocalOpen(next);
     onOpenChange?.(next);
@@ -71,6 +75,7 @@ function Hint({ content, open: controlledOpen, onOpenChange, side = "top", align
     setOpen(false);
   }, [group, interactive, setOpen]);
   const show = () => {
+    activate?.();
     window.clearTimeout(timer.current);
     timer.current = undefined;
     group.close?.();
@@ -201,6 +206,7 @@ function Hint({ content, open: controlledOpen, onOpenChange, side = "top", align
 
   return (
     <span ref={anchor} className={`mc-tip${inline ? " mc-tip-inline" : ""}`}
+      onPointerMoveCapture={activate} onPointerDownCapture={activate}
       onPointerEnter={hover} onPointerMove={hover}
       onPointerLeave={(event) => leave(event, bubble.current)}
       onPointerDown={(event) => { if (!preventDismissOnClick && event.currentTarget.contains(event.target as Node)) close(); }}
@@ -211,7 +217,14 @@ function Hint({ content, open: controlledOpen, onOpenChange, side = "top", align
         }
         if (event.currentTarget.contains(event.target as Node)) close();
       }}
-      onFocus={(event) => { if (event.currentTarget.contains(event.target) && event.target.matches(":focus-visible")) show(); }} onBlur={(event) => {
+      onFocus={(event) => {
+        const { currentTarget, target } = event;
+        if (!currentTarget.contains(target) || !target.matches(":focus-visible")) return;
+        if (!lazyTrigger || activated.current) { show(); return; }
+        queueMicrotask(() => {
+          if (!event.defaultPrevented && anchor.current === currentTarget && currentTarget.matches(":focus-within")) show();
+        });
+      }} onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget) && !(interactive && bubble.current?.contains(event.relatedTarget))) close();
       }} onKeyDown={(event) => {
         if (!event.currentTarget.contains(event.target as Node) || !interactive || !visible || event.key !== "Tab" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;

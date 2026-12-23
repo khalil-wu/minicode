@@ -47,3 +47,26 @@ the opaque control background supplied by MR1J. The CSS-only fallback for
 that color differs from the actual dark desktop theme. Source styles,
 isolated placement tests and screenshots live in output/ui-1223/ordinary/
 under positions-*, aligned-* and alignedrow-* in the UI worktree.
+
+Sidebar action focus in Codex Desktop 26.1209.32027, read-only webview.asar
+
+/webview/assets/async/448563.33b4b6548c.js, JyQW.g / _ / C
+/webview/assets/async/510451.b4b4995802.js, cSic.y / J and oprL.T
+/webview/assets/async/359530.4f7567f116.js, gBBY.q
+/webview/assets/async/925098.0c15dd9d53.js, pb
+
+For an initially inactive trigger, JyQW defers focus activation until a
+microtask and checks defaultPrevented and :focus-within. cSic.J cancels
+bubbled focus from controls outside the row navigation button or link.
+The action button keeps its accessible name, visible focus and key events.
+After pointer movement or a press on that particular trigger, the published
+focus handler runs before the row receives the event. The same behavior
+occurs on unarchive. MiniCode uses this timing for sidebar action buttons
+and retains the existing immediate focus path for other tips. Its row
+handler ignores portals outside the row DOM. No separate declaration was
+present in these factories.
+
+Event probes, the control run without cSic.J, actual key sequences and
+paired captures are saved in output/ui-1223/ordinary/ under probe-*,
+activated-* and coldrow-*. Unarchive and isolated backend keyboard checks
+are in output/ui-1223/archive-title/activated-* and focus-live-main/.
