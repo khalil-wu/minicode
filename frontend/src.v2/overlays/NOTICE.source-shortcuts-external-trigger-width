@@ -170,3 +170,12 @@ preferences IPC, preserving a concurrent writer on rollback. The old
 minicode.shortcuts.numberPreset label had no dispatch consumer. Stored
 bindings and desktop preferences remain authoritative. Output evidence
 is in panels/numbers-edit-01 and panels/granted-numbers-edit-*.
+
+Recent chat positions, Codex Desktop 26.1209.32027
+925098.0c15dd9d53.js nm registers recentThread1 through recentThread6.
+Its u7Oa.c joins 448563.33b4b6548c.js DZgh.sS threadKeys with pinned
+keys, deduplicates, and sorts by the task summary update time. MiniCode
+uses the loaded sidebar conversations and their updatedAt timestamps,
+including project chats and pins, excluding archived and attached rows.
+Switches use requestConversationSwitch and the existing server response.
+Visiting a chat does not reorder these six positions.

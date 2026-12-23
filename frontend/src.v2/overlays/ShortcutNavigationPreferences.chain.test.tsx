@@ -309,6 +309,47 @@ it("honors switched modifiers, individual number overrides, occupied slots and e
   useAppStore.getState().resetShortcutBindings();
 });
 
+it("opens updated chats independently of visits, including project and pinned chats, with live key changes", async () => {
+  const saved = useAppStore.getState();
+  const open = vi.fn();
+  const item = (id: string, updatedAt: string) => ({ id, title: id, updatedAt });
+  const first = item("project", "2026-10-31T17:30:00-07:00");
+  const second = item("pinned", "2026-11-01T00:20:00Z");
+  const older = item("older", "2026-10-31T22:00:00Z");
+  const conversations = [older, { ...second, pinned: true }, { ...first, workspaceRoot: "/project" },
+    { ...item("archived", "2026-11-02T00:00:00Z"), archived: true, pinned: true },
+    { ...item("attached", "2026-11-03T00:00:00Z"), attachedToThreadId: older.id },
+    first, item("no-time", ""), item("same", second.updatedAt)];
+  useAppStore.setState({ requestConversationSwitch: open, conversationId: older.id, conversations, shortcutKeymap: [] });
+  const view = render(<Keyboard />);
+  const number = (key: string) => fireEvent.keyDown(window, { key, code: "Digit" + key, ctrlKey: true, altKey: true });
+  try {
+    for (const key of "123456") expect(number(key)).toBe(false);
+    await waitFor(() => expect(open.mock.calls.flat()).toEqual(["project", "same", "pinned", "older", "no-time"]));
+    act(() => {
+      useAppStore.setState({ conversationId: second.id, conversations: [item("new", "2026-12-01T00:00:00Z"), ...conversations] });
+      expect(useAppStore.getState().setShortcutBinding("recentThread1", "Alt+Shift+U").ok).toBe(true);
+    });
+    expect(number("1")).toBe(true);
+    expect(fireEvent.keyDown(window, { key: "U", code: "KeyU", shiftKey: true, altKey: true })).toBe(false);
+    expect(number("6")).toBe(false);
+    await waitFor(() => expect(open.mock.calls.slice(5)).toEqual([["new"], ["no-time"]]));
+    const { runExtendedShortcutAction } = await import("../hooks/extendedShortcutActions");
+    const visits = vi.fn(() => [second.id, older.id]);
+    useAppStore.setState({ conversations: [] });
+    runExtendedShortcutAction("recentThread1", visits);
+    expect(visits).not.toHaveBeenCalled();
+    expect(open).toHaveBeenCalledTimes(7);
+    runExtendedShortcutAction("previousRecentThread", visits);
+    expect(visits).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenLastCalledWith(older.id);
+  } finally {
+    view.unmount();
+    useAppStore.getState().resetShortcutBindings();
+    useAppStore.setState(saved);
+  }
+});
+
 it("restores the selected group on failed IPC, never resets its peers and accepts retry", async () => {
   const { LS } = await import("../stores/shared-helpers");
   useAppStore.getState().resetShortcutBindings();

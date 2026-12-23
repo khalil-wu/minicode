@@ -21,6 +21,7 @@ import { currentNewConversationOptions } from "../lib/new-conversation";
 import { useSpotlightStore } from "../overlays/spotlight-store";
 import { useStandaloneRouteStore } from "../lib/standalone-routes";
 import type { ShortcutActionId } from "../lib/keyboard-shortcuts";
+import type { ConversationMeta } from "../stores/types";
 
 const CAPTURE_APPSHOT_EVENT_NAME = "minicode:capture-appshot";
 const MAX_TRACE_EVENTS = 500;
@@ -40,6 +41,19 @@ interface ActiveTraceSession {
 
 let mruCursor = 0;
 let activeTraceSession: ActiveTraceSession | null = null;
+
+// Codex 925098.u7Oa: combine the sidebar thread keys with the pins before
+// sorting. Visiting a thread only affects the separate history commands.
+function recentlyUpdatedThreadIds(conversations: readonly ConversationMeta[]) {
+  const threads = new Map<string, { updatedAt: number; pinned: boolean }>();
+  for (const thread of conversations) {
+    if (thread.archived || thread.attachedToThreadId || threads.has(thread.id)) continue;
+    const updatedAt = Date.parse(thread.updatedAt);
+    threads.set(thread.id, { updatedAt: Number.isFinite(updatedAt) ? updatedAt : -Infinity, pinned: !!thread.pinned });
+  }
+  return [...threads].sort(([, a], [, b]) => b.updatedAt - a.updatedAt || Number(a.pinned) - Number(b.pinned))
+    .map(([id]) => id);
+}
 
 function appendTraceRecord(session: ActiveTraceSession, kind: string, detail?: Record<string, unknown>): void {
   if (session.events.length >= MAX_TRACE_EVENTS) {
@@ -258,7 +272,7 @@ export function runExtendedShortcutAction(
   }
   const recentMatch = action.match(/^recentThread([1-6])$/);
   if (recentMatch) {
-    const ids = getRecentThreadIds();
+    const ids = recentlyUpdatedThreadIds(s.conversations);
     const targetId = ids[Number(recentMatch[1]) - 1];
     if (targetId) s.requestConversationSwitch(targetId);
     return true;
