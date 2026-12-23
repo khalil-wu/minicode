@@ -540,7 +540,8 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
     // requests its own folder admission through the existing initial route.
     ...(initialCodeWorkspaceFile && initialNavigation?.codeWorkspace && !remoteHostId
       ? { initialSavedWorkspace: { root: initialNavigation.codeWorkspace, file: initialCodeWorkspaceFile } } : {}),
-    ...(initialCodeOpener && initialNavigation?.codeWorkspace === "" && !remoteHostId ? { initialCodeOpener } : {}),
+    ...(initialCodeOpener && typeof initialNavigation?.codeWorkspace === "string" && !remoteHostId
+      ? { initialCodeOpener: { ...initialCodeOpener, root: initialNavigation.codeWorkspace } } : {}),
     pendingProviderSettings: settingsTab === "provider",
     popout: Boolean(popout),
     detached: Boolean(detached),

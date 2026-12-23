@@ -824,6 +824,38 @@ test("the original New Window command replays the local opener's ordered workspa
   assert.deepEqual(receiver.sent, []);
 });
 
+test("Open Folder in New Window publishes the admitted recent folder to its opener and keeps that folder first", async t => {
+  const posted = [], histories = new Map();
+  const f = await setup(t, { executeJavaScript(view, script) {
+    if (script.includes("_workbench.addToRecentlyOpened")) { posted.push([view, script]); return true; }
+    if (!script.includes("_workbench.getRecentlyOpened")) return;
+    const authority = new URL(view.url).host;
+    const paths = histories.get(view) || [f.workspaceB, "/unrelated"];
+    return { workspaces: paths.map(root => ({ remoteAuthority: authority, folderUri: {
+      scheme: "vscode-remote", authority, path: recentFolderPath(root),
+    } })) };
+  } });
+  const ordinary = { isCurrent: () => true, isOrdinary: () => true };
+  await f.show("", { folderNavigation: { ...ordinary, ownerId: "stable-window", draftOwner: { session_id: "first", draft_id: "d" } } });
+  const opener = f.views[0]; histories.set(opener, [f.workspaceA]);
+  const win = f.newOwner();
+  const scope = { ...ordinary, ownerId: "child", requestOwner: { session_id: "second", conversation_id: "new" }, takeHistoryOpener: () => f.owner };
+  const show = async (navigation = scope) => {
+    await f.host.show(win, { windowKey: "child", workspaceRoot: f.workspaceB, bounds, folderNavigation: navigation });
+    await new Promise(setImmediate);
+  };
+  await show();
+  const receiver = f.views[1];
+  assert.deepEqual(posted.map(([view, script]) => [view === opener ? "source" : "child", script.includes('"folder", ' + JSON.stringify(recentFolderPath(f.workspaceB)))]),
+    [["child", false], ["child", true], ["source", true]]);
+  assert.ok(posted[0][1].includes(JSON.stringify(recentFolderPath(f.workspaceA))));
+  assert.ok(posted.every(([view, script]) => !script.includes("/unrelated") && script.includes(new URL(view.url).host)));
+  posted.length = 0; histories.set(receiver, [f.workspaceA]);
+  await show(); assert.equal(posted.length, 0, "target source did not record this directory");
+  histories.set(receiver, [f.workspaceB]); await show({ ...scope, isOrdinary: () => false });
+  assert.equal(posted.length, 0); f.host.hide(f.owner); await show(); assert.equal(posted.length, 0);
+});
+
 test("the linked Code Welcome windows remove only shared local rows and stop when the presentation changes", async t => {
   const removals = [], held = deferred(), started = deferred();
   const histories = new Map();

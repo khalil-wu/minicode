@@ -496,7 +496,15 @@ the host rechecks their original workspace lists and uses the registered
 vscode.removeFromRecentlyOpened command in workspaceCommands.ts with the
 receiving authority. Only still-linked local workspace and folder entries
 participate. Hiding or replacing either presentation retires its link.
-Subsequent additions and changes while either window is closed remain open.
+
+For workbench.action.files.openFolderInNewWindow the provider carries the
+opener through the target's projectless draft. The first matching ordinary
+session can consult the live opener only after workspace.set admits that exact
+folder. Both source histories must be available and the recipient must already
+list that folder under its own authority. Each BrowserWorkspacesService then
+prepends the opened folder and notifies its own Welcome page. The child keeps
+its other local entries to itself. Changes outside these active presentations
+and folder additions from other routes still need independent verification.
 
 When a claimed folder selection returns to a retained local view that still
 displays a saved workspace, the host waits for the existing workspace.set

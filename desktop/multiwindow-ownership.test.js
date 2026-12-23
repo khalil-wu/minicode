@@ -319,6 +319,46 @@ test("New Window can consult the live Code opener once without exposing its iden
   }
 });
 
+test("a Code folder opener is consumed only after the new window admits the original request in the same session", async t => {
+  const { manager, profile } = windowFixture(t);
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(profile, "folder-")));
+  const other = fs.realpathSync(fs.mkdtempSync(path.join(profile, "other-")));
+  const security = load("security.js"); security.init({ initialRoots: [root, other] });
+  const primary = await manager.createMainWindow(), handlers = new Map();
+  const ipc = load("ipc-handlers.js", { "./security": security, electron: { ipcMain: {
+    on: (key, listener) => handlers.set(key, listener), handle: (key, listener) => handlers.set(key, listener),
+  } } });
+  const draft = { workspaceRoot: "", activeConversationId: null, newProjectEnabled: true,
+    sessionId: "s", activeConversationDraftId: "first", activeConversationEphemeral: false };
+  let receiver;
+  ipc.init({ getWindowForSender: manager.getWindowForSender, getWindowRecord: manager.getWindowRecord,
+    getRuntimeConfig: () => ({}), getWindowMenuState: win => win === primary ? draft : receiver,
+    createNewWindow: manager.createNewWindow, focusMainWindow: manager.focusMainWindow,
+    getWindowByInstanceId: manager.getWindowByInstanceId, vscodeWorkbenchHost: {
+      getState: () => ({ presentationId: "live" }), show: (_win, request) => request.folderNavigation,
+    } });
+  ipc.registerIpcHandlers();
+  const show = (win, workspaceRoot = "") => handlers.get("minicode:vscodeWorkbench:show")({ sender: win.webContents,
+    senderFrame: win.webContents.mainFrame }, { workspaceRoot });
+  const navigation = await show(primary);
+  for (const kind of ["admitted", "reconnect", "draft change", "different folder", "private"]) {
+    await navigation.openWindow(root);
+    const child = manager.getFocusedMainWindow();
+    receiver = { ...draft, sessionId: "child", activeConversationDraftId: "waiting" };
+    assert.equal((await show(child)).takeHistoryOpener?.(), undefined);
+    if (kind === "draft change") {
+      receiver.activeConversationDraftId = "other";
+      assert.equal((await show(child)).takeHistoryOpener?.(), undefined);
+    }
+    receiver = { ...receiver, workspaceRoot: kind === "different folder" ? other : root, activeConversationId: "new",
+      sessionId: kind === "reconnect" ? "changed" : "child", activeConversationDraftId: null, activeConversationEphemeral: kind === "private" };
+    const scope = await show(child, receiver.workspaceRoot);
+    assert.equal(scope.takeHistoryOpener?.(), kind === "admitted" ? primary : undefined);
+    assert.equal(scope.takeHistoryOpener?.(), undefined);
+    child.close();
+  }
+});
+
 test("cold Code startup restores only the last window's admitted workspace and conversation", async t => {
   const { manager, profile } = windowFixture(t);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(profile, "owner-")));

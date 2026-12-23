@@ -63,15 +63,18 @@ async function revealInSourceExplorer(source, base, config, relative) {
 
 // BrowserWorkspacesService serializes a live URI via toString(). Rebuild that
 // value in the receiving workbench, whose local server has its own authority.
-async function addRecentSource(source, base, remoteAuthority, type, resourcePath, newWindow) {
+async function addRecentSource(source, base, remoteAuthority, type, resourcePath, newWindow, expectedFolder) {
   const { CommandsRegistry } = source.CommandsRegistry ? source : await import(base + "/out/vs/platform/commands/common/commands.js");
   const { IWorkbenchLayoutService } = source.IWorkbenchLayoutService ? source : await import(base + "/out/vs/workbench/services/layout/browser/layoutService.js");
   const id = "_minicode.resolveRecentFolder." + crypto.randomUUID();
   const resolver = CommandsRegistry.registerCommand(id, accessor => {
     const { contextService, environmentService, editorService } = accessor.get(IWorkbenchLayoutService);
     const workspace = contextService.getWorkspace();
-    if (workspace.configuration || workspace.folders.length || environmentService.remoteAuthority !== remoteAuthority
+    if (workspace.configuration || environmentService.remoteAuthority !== remoteAuthority
       || location.host !== remoteAuthority) return;
+    const folder = workspace.folders[0]?.uri;
+    if (expectedFolder ? workspace.folders.length !== 1 || folder?.scheme !== "vscode-remote"
+      || folder.authority !== remoteAuthority || folder.path !== expectedFolder : workspace.folders.length) return;
     // GettingStartedPage.buildRecentlyOpenedList captures the initial rows
     // in its formatter listener. Late extension formatters can replay those
     // rows after the opener's entries arrive. Refresh from the page's own
@@ -788,10 +791,21 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     }
   }
 
+  async function postRecentWorkspace(owner, record, type, resource, newWindow) {
+    const args = [record.folderNavigationConfiguration.remoteAuthority, type, resource, newWindow, sourceFolderPath(record.workspaceRoot)];
+    const script = `(async () => {
+      const base = document.getElementById('vscode-workbench-web-base-url').getAttribute('data-settings');
+      const source = await import(base + '/' + ${JSON.stringify(record.facadeModule)});
+      return (${addRecentSource.toString()})(source, base, ${args.map(arg => JSON.stringify(arg)).join(", ")});
+    })()`;
+    return raceOwner(executeOriginalContents(record.contents, script), owner.controller.signal);
+  }
+
   async function restoreRecentWorkspace(owner, previous, record, intent) {
     const scope = record.folderNavigationScope;
-    if (record.workspaceRoot || !scope?.draftOwner) return;
+    if (!scope?.draftOwner && !(record.workspaceRoot && scope?.requestOwner && scope.takeHistoryOpener)) return;
     const opener = scope.takeHistoryOpener?.();
+    if (record.workspaceRoot && !opener) return;
     const origin = opener ? owners.get(opener) : owner;
     if (opener) {
       if (!origin || origin === owner || !origin.active) return;
@@ -815,27 +829,34 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     const recent = await sourceCommand(origin, previous, "_workbench.getRecentlyOpened");
     if (!current() || !Array.isArray(recent?.workspaces)) return;
     const entries = recentWorkspaces(previous, recent);
+    const opened = sourceFolderPath(record.workspaceRoot);
+    if (opened) {
+      // Only publish a folder recorded by the receiving workbench itself,
+      // after its own workspace.set, trust prompt and original startup.
+      const own = await sourceCommand(owner, record, "_workbench.getRecentlyOpened");
+      if (!current() || !Array.isArray(own?.workspaces) || recentWorkspaces(record, own).get(opened) !== "folder") return;
+      entries.delete(opened);
+    }
+    const link = (resource, type) => {
+      if (origin.intent.history?.page !== from) origin.intent.history = { page: from, shared: new Map() };
+      intent.history ??= { page: to, shared: new Map() };
+      const shared = origin.intent.history.shared.get(resource) ?? { type };
+      origin.intent.history.shared.set(resource, shared);
+      intent.history.shared.set(resource, shared);
+    };
     // BrowserWorkspacesService prepends each entry. The receiving service
     // derives the workspace identifier for its own local authority.
     let newWindow = Boolean(opener);
     for (const [resource, type] of [...entries].reverse()) {
       if (!opener && resource !== (type === "workspace" ? from.saved : folderPath)) continue;
       if (!current()) return;
-      const script = `(async () => {
-        const base = document.getElementById('vscode-workbench-web-base-url').getAttribute('data-settings');
-        const source = await import(base + '/' + ${JSON.stringify(record.facadeModule)});
-        return (${addRecentSource.toString()})(source, base, ${JSON.stringify(record.folderNavigationConfiguration.remoteAuthority)}, ${JSON.stringify(type)}, ${JSON.stringify(resource)}, ${newWindow});
-      })()`;
-      const added = await raceOwner(executeOriginalContents(record.contents, script), owner.controller.signal);
-      if (opener && added === true && current()) {
-        if (origin.intent.history?.page !== from) origin.intent.history = { page: from, shared: new Map() };
-        intent.history ??= { page: to, shared: new Map() };
-        const shared = origin.intent.history.shared.get(resource) ?? { type };
-        origin.intent.history.shared.set(resource, shared);
-        intent.history.shared.set(resource, shared);
-      }
+      const added = await postRecentWorkspace(owner, record, type, resource, newWindow);
+      if (opener && added === true && current()) link(resource, type);
       newWindow = false;
     }
+    if (opened && current() && await postRecentWorkspace(owner, record, "folder", opened, newWindow)
+      && current() && !from.saved && await postRecentWorkspace(origin, previous, "folder", opened, false)
+      && current()) link(opened, "folder");
   }
 
   async function waitForOriginalStartup(owner, record) {

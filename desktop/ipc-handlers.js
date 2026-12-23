@@ -2327,15 +2327,24 @@ function registerIpcHandlers() {
       if (!isCurrent() || file && (!workspaceRoot || target !== workspaceRoot)) return false;
       // No task, draft or directory grant is transferred. The new renderer
       // uses its own connected session for workspace.set and trust decisions.
-      const presentationId = target === "" && ordinary() ? ctx.vscodeWorkbenchHost.getState?.(win)?.presentationId : undefined;
+      const presentationId = !file && ordinary() ? ctx.vscodeWorkbenchHost.getState?.(win)?.presentationId : undefined;
       const opened = await ctx.createNewWindow({ initialCodeWorkspace: target, ...(file ? { initialCodeWorkspaceFile: file } : {}),
         ...(presentationId ? { initialCodeOpener: { instanceId: record.windowInstanceId, presentationId } } : {}) });
       return ctx.focusMainWindow(opened);
     };
     // New Window gets one chance to consult the originating workbench's
     // current history. Neither window's identity enters the other's renderer.
-    const source = record.initialCodeOpener;
-    if (source && (!draftOwner || !ordinary())) delete record.initialCodeOpener;
+    let source = record.initialCodeOpener;
+    if (source) {
+      // The projectless draft can precede workspace.set and its trust dialog.
+      // A cancelled or still-pending request cannot publish a recent folder.
+      if (!ordinary() || source.draft && (source.draft.session_id !== state.sessionId
+        || draftOwner && source.draft.draft_id !== draftOwner.draft_id)) delete record.initialCodeOpener;
+      else if (source.root && draftOwner) {
+        source.draft = draftOwner;
+        source = undefined;
+      } else if (source.root !== workspaceRoot || !(source.root ? requestOwner : draftOwner)) delete record.initialCodeOpener;
+    }
     const takeHistoryOpener = () => {
       if (!source || record.initialCodeOpener !== source) return;
       delete record.initialCodeOpener;
