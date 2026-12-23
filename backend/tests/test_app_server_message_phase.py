@@ -281,6 +281,65 @@ async def test_responses_retry_retains_closed_messages_and_only_counts_completed
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("closed", [True, False])
+async def test_exhausted_stream_retry_keeps_completed_items_without_synthesizing_partial_answer(
+    tmp_path, monkeypatch, closed,
+):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = tmp_path / "store"
+    answers = [(f"answer-{n}", "final_answer", f"Attempt {n} text.") for n in (1, 2, 3)]
+    expected = answers[:2] if closed else answers[:1]
+
+    async def respond(request, reader, writer):
+        frames = _responses([answers[request.index - 1]])
+        if request.index < 3:
+            frames.pop()
+            if request.index == 2 and not closed:
+                assert frames.pop()["type"] == "response.output_item.done"
+        await send_sse(writer, frames)
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        config = json.loads(settings.read_text())
+        config["agent"]["stream_max_attempts"] = 1
+        settings.write_text(json.dumps(config))
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Begin sampling."}])
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert len(endpoint.requests) == 2
+            signals = [e for e in events if e.get("method") in {
+                "thread/tokenUsage/updated", "account/rateLimits/updated", "error", "thread/status/changed",
+            }]
+            assert [e["method"] for e in signals] == [
+                "thread/status/changed", "account/rateLimits/updated", "error", "account/rateLimits/updated",
+                "thread/status/changed", "error",
+            ]
+            assert signals[2]["params"]["willRetry"] is True
+            assert signals[2]["params"]["error"]["message"] == "Reconnecting... 1/1"
+            assert signals[4]["params"]["status"] == {"type": "systemError"}
+            assert signals[5]["params"]["willRetry"] is False
+            error = {"message": "stream disconnected before completion: stream closed before response.completed",
+                     "codexErrorInfo": "other", "additionalDetails": None, "misalignment": None}
+            assert signals[5]["params"]["error"] == end["params"]["turn"]["error"] == error
+            assert end["params"]["turn"]["status"] == "failed"
+            assert _messages(e["params"]["item"] for e in events if e.get("method") == "item/completed") == expected
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            [turn] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
+            assert turn["status"] == "failed" and turn["error"] == error
+            assert _messages(turn["items"]) == expected
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Manual retry."}])
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed" and len(endpoint.requests) == 3
+            sent = [item for item in endpoint.requests[2].body["input"] if item.get("role") == "assistant"]
+            assert [(i["id"], i["phase"], i["content"][0]["text"]) for i in sent] == expected
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("progress_phase,answer_phase", [
     ("commentary", "final_answer"),
     ("partial_answer", "final_answer"),

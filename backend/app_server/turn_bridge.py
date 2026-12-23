@@ -7661,7 +7661,7 @@ async def run_thread_turn(
                         error_payload = event_error
                         # A Responses delta without OutputItemDone has no
                         # completed item to synthesize or carry into history.
-                        if data.get("provider_error_type") == "response_incomplete":
+                        if data.get("provider_error_type") in {"response_incomplete", "response_disconnected"}:
                             started_messages.clear()
                             message_text_by_id.clear()
                         # bespoke_event_handling.rs:1059–1083 publishes status
