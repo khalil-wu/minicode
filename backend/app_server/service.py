@@ -116,12 +116,14 @@ from .turn_bridge import (
     normalize_dynamic_tools,
     normalize_sandbox_policy,
     normalize_selected_service_tier,
+    parse_turn_environment_requests,
     resolve_model_override_params,
     resolve_thread_instruction_overrides,
     resolve_thread_policy,
     resolve_thread_sandbox_policy,
     run_thread_turn,
     thread_collaboration_prompt,
+    thread_environment_requests,
     validate_and_normalize_additional_context,
     validate_and_normalize_environments,
     validate_and_normalize_output_schema,
@@ -947,15 +949,10 @@ def _build_thread_settings_snapshot(
 
     environments = {}
     if environment_manager is not None:
-        from backend.agent.environment_selection import default_thread_environment_requests
-        from backend.app_server.turn_bridge import parse_turn_environment_requests
         from backend.workspace.executor_paths import ExecutorPath
 
         uri = Path(cwd).expanduser().resolve().as_uri()
-        entries = stored_settings.get("environments")
-        roots = tuple(Path(p).expanduser().resolve().as_uri() for p in stored_settings.get("runtime_workspace_roots", ()))
-        selections = (parse_turn_environment_requests(entries, default_cwd_uri=uri) if isinstance(entries, list)
-            else default_thread_environment_requests(environment_manager, uri, roots or (uri,)))
+        selections = thread_environment_requests(environment_manager, uri, stored_settings)
         # The desktop protocol exposes configured executor paths as native strings.
         environments["environments"] = [{
             "environmentId": item.environment_id,
@@ -1276,6 +1273,8 @@ def _build_thread_lifecycle_response(
             effort = str(getattr(config.llm, "reasoning_effort", "") or "").strip()
     resp: dict[str, Any] = {
         "thread": thread,
+        "runtimeWorkspaceRoots": list(next((item["runtimeWorkspaceRoots"] for item in settings_snap["environments"]
+                                             if item["environmentId"] == "local"), ())),
         "disabledPluginIds": _extract_disabled_plugin_ids(record),
         "reasoningEffort": effort or None,
         "serviceTier": settings_snap.get("serviceTier"),
@@ -6735,11 +6734,38 @@ class AppServerService(AppServerExtendedHandlersMixin):
             self._spawned_tasks.add(active.task)
             active.task.add_done_callback(self._spawned_tasks.discard)
 
+    def _resolve_environment_overrides(
+        self, params: Mapping[str, Any], *, allow_file_uris: bool = False,
+    ) -> tuple[list[dict[str, Any]] | None, list[str] | None]:
+        """Validate before saving a thread or accepting input into an existing run."""
+        from backend.agent.environment_selection import validate_environment_requests
+
+        raw = params.get("environments")
+        if raw is not None and not isinstance(raw, list):
+            raise JsonRpcError(INVALID_PARAMS, "environments must be an array")
+        try:
+            roots = validate_and_normalize_runtime_workspace_roots(params.get("runtimeWorkspaceRoots"))
+            entries = validate_and_normalize_environments(raw, allow_file_uris=allow_file_uris)
+            if entries:
+                requests = parse_turn_environment_requests(entries, default_cwd_uri=self.default_workspace.resolve().as_uri())
+                validate_environment_requests(self.environment_manager(), requests)
+            return entries, roots
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+
+    def _use_default_environments_on_load(self, settings: Mapping[str, Any]) -> bool:
+        # Ordinary desktop threads rebuild from the fallback roots. Retain
+        # explicit remote bindings and an attached cloud-only provider.
+        entries = settings.get("environments")
+        if not isinstance(entries, list) or (not entries and self.cloud_skill_provider is not None):
+            return False
+        return all((item.get("environment_id") or item.get("environmentId")) == "local" for item in entries)
+
     async def _start_thread_instructions(self, record: Any, cfg: Any, cwd: Path) -> list[str]:
         """Codex session/session.rs refreshes the applied snapshot before reporting sources."""
         from backend.agent.environment_prompt import ThreadInstructionCache, project_instruction_settings
-        from backend.agent.environment_runtime import capture_conversation_environments, default_thread_environment_requests
-        from backend.app_server.turn_bridge import build_thread_permission_context, parse_turn_environment_requests
+        from backend.agent.environment_runtime import capture_conversation_environments
+        from backend.app_server.turn_bridge import build_thread_permission_context
         from backend.environments.errors import ExecutorError
         from backend.permissions.checker import PermissionChecker
 
@@ -6755,11 +6781,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             uri = cwd.as_uri()
             manager = self.environment_manager()
             stored = (record.context_snapshot or {}).get("app_server_settings") or {}
-            environments = stored.get("environments")
             try:
-                requests = (parse_turn_environment_requests(environments, default_cwd_uri=uri)
-                            if isinstance(environments, list)
-                            else default_thread_environment_requests(manager, uri, (uri,)))
+                requests = thread_environment_requests(manager, uri, stored)
                 permission = build_thread_permission_context(
                     record, {}, permission_checker=PermissionChecker(cfg.permissions, cwd), cwd=cwd, thread_id=record.id,
                 )
@@ -6807,6 +6830,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         # notifications carry the user's selected tier, even if unsupported.
         if owner.last_thread_settings is None:
             owner.last_thread_settings = settings
+        thread["environments"] = copy.deepcopy(settings["environments"])
         response = _build_thread_lifecycle_response(thread, config=cfg, record=record, settings_snap=settings, **options)
         if notify_started:
             await self._notify_thread_started(thread, session)
@@ -6875,35 +6899,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
             initial_snapshot.setdefault("app_server_settings", {})["disabled_plugin_ids"] = [
                 str(item) for item in raw_disabled_plugins
             ]
-        normalized_environments: list[dict[str, Any]] | None = None
-        if "environments" in params and params.get("environments") is not None:
-            raw_environments = params.get("environments")
-            if not isinstance(raw_environments, list):
-                raise JsonRpcError(INVALID_PARAMS, "environments must be an array")
-            normalized_environments = []
-            for entry in raw_environments:
-                if not isinstance(entry, Mapping):
-                    raise JsonRpcError(INVALID_PARAMS, "Each environment entry must be an object")
-                env_id = str(entry.get("environmentId") or entry.get("environment_id") or "").strip()
-                if not env_id:
-                    raise JsonRpcError(INVALID_PARAMS, "Each environment entry must include environmentId")
-                norm_entry: dict[str, Any] = {"environmentId": env_id}
-                env_cwd = entry.get("cwd")
-                if env_cwd is not None:
-                    if not isinstance(env_cwd, str) or not env_cwd.strip():
-                        raise JsonRpcError(INVALID_PARAMS, "environment cwd must be a non-empty string")
-                    norm_entry["cwd"] = env_cwd.strip()
-                raw_roots = entry.get("workspaceRoots")
-                if raw_roots is None:
-                    raw_roots = entry.get("workspace_roots")
-                if raw_roots is not None:
-                    if not isinstance(raw_roots, list) or not all(
-                        isinstance(root, str) and root.strip() for root in raw_roots
-                    ):
-                        raise JsonRpcError(INVALID_PARAMS, "environment workspaceRoots must be an array of strings")
-                    norm_entry["workspaceRoots"] = [root.strip() for root in raw_roots]
-                normalized_environments.append(norm_entry)
+        normalized_environments, roots = self._resolve_environment_overrides(params)
+        if normalized_environments is not None:
             initial_snapshot.setdefault("app_server_settings", {})["environments"] = normalized_environments
+        if roots is not None:
+            initial_snapshot.setdefault("app_server_settings", {})["runtime_workspace_roots"] = roots
         explicit_title = str(params.get("name") or params.get("title") or "").strip()
         if explicit_title and explicit_title in _DEFAULT_UNTITLED_THREAD_TITLES:
             initial_snapshot["app_server_meta"] = {"explicit_name": True}
@@ -6921,7 +6921,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
             cwd_uri = Path(cwd).expanduser().resolve().as_uri()
             if normalized_environments is not None:
-                has_local_env = any(e["environmentId"] == "local" for e in normalized_environments)
+                has_local_env = any(e["environment_id"] == "local" for e in normalized_environments)
             else:
                 default_reqs = default_thread_environment_requests(
                     self.environment_manager(),
@@ -6972,8 +6972,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 params.get("permissions"),
                 has_sandbox_policy=has_sandbox_param,
             )
-            environments_override = validate_and_normalize_environments(params.get("environments"))
-            runtime_ws_roots_override = validate_and_normalize_runtime_workspace_roots(params.get("runtimeWorkspaceRoots"))
+            environments_override, runtime_ws_roots_override = self._resolve_environment_overrides(params,
+                allow_file_uris=True)
             validated_fields = validate_turn_settings_fields(params)
             cfg = await to_thread_cancel_safe(load_config, cwd=effective_cwd)
             model_updates = await to_thread_cancel_safe(
@@ -7008,6 +7008,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 settings_updates["active_permission_profile"] = permissions_override
             if environments_override is not None:
                 settings_updates["environments"] = environments_override
+            else:
+                # thread_processor.rs:4204–4251,4385–4395 starts a cold
+                # desktop thread from its fallback cwd and workspace roots.
+                stored = (record.context_snapshot or {}).get("app_server_settings") or {}
+                if self._use_default_environments_on_load(stored):
+                    settings_updates["environments"] = None
             if runtime_ws_roots_override is not None:
                 settings_updates["runtime_workspace_roots"] = list(runtime_ws_roots_override)
             if settings_updates:
@@ -7041,7 +7047,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     resume_policy["sandbox_policy"] = sandbox_policy
                 changes["app_server_policy"] = resume_policy
                 changes["permission_mode"] = mode
-            publish_environments = environments_override is not None or has_policy_change or bool(raw_cwd)
+            publish_environments = ("environments" in settings_updates or runtime_ws_roots_override is not None
+                or has_policy_change or bool(raw_cwd))
 
         if dynamic_tools_override is not None:
             changes["app_server_dynamic_tools"] = dynamic_tools_override
@@ -7054,7 +7061,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 await self._publish_thread_configured_environments(
                     tid,
                     record,
-                    environments_override=environments_override,
+                    update_selections=True,
                     cfg=cfg,
                     effective_cwd=effective_cwd,
                 )
@@ -7256,6 +7263,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
             inherited = (source.context_snapshot or {}).get("app_server_settings") or {}
             if tier is not None or "service_tier" in inherited:
                 fork_settings_updates["service_tier"] = tier
+            _, roots = self._resolve_environment_overrides({"runtimeWorkspaceRoots": params.get("runtimeWorkspaceRoots")})
+            if roots is not None or "runtime_workspace_roots" in inherited:
+                fork_settings_updates["runtime_workspace_roots"] = roots
+            if self._use_default_environments_on_load(inherited):
+                fork_settings_updates["environments"] = None
 
         active_turn_ids = self._active_turn_ids_for(tid)
         transcript_override: list[dict[str, Any]] | None = None
@@ -8112,6 +8124,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 active_turn_ids=self._active_turn_ids_for(record.id),
             )
         }
+        owner = self._thread_runtimes.get((self._store_id(), tid))
+        if owner is not None and owner.last_thread_settings is not None:
+            response["thread"]["environments"] = copy.deepcopy(owner.last_thread_settings["environments"])
         snap = _thread_read_state_snapshot(record)
         if snap is not None:
             response["readState"] = snap
@@ -9530,10 +9545,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
     async def _capture_local_compaction_step(self, record, cwd: Path, permission, run, turn_id: str,
             *, registry, artifact_store):
         """Capture the receiving thread's step before starting a local summary."""
-        from backend.agent.environment_runtime import default_thread_environment_requests, refresh_run_environment_capabilities
+        from backend.agent.environment_runtime import refresh_run_environment_capabilities
         from backend.agent.loop_bootstrap import execution_policy_load
         from backend.agent.state import AgentState
-        from backend.app_server.turn_bridge import parse_turn_environment_requests, prepare_thread_skills
+        from backend.app_server.turn_bridge import prepare_thread_skills
 
         execution = run.model_execution
         config = execution.config
@@ -9545,11 +9560,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         stored = (record.context_snapshot or {}).get("app_server_settings") or {}
         uri = cwd.expanduser().resolve().as_uri()
         manager = run.environment_manager = self.environment_manager()
-        if isinstance(stored.get("environments"), list):
-            run.environment_requests = parse_turn_environment_requests(stored["environments"], default_cwd_uri=uri)
-        elif stored.get("runtime_workspace_roots") and runtime.thread_environments is None:
-            roots = tuple(Path(p).expanduser().resolve().as_uri() for p in stored["runtime_workspace_roots"])
-            run.environment_requests = default_thread_environment_requests(manager, uri, roots)
+        if isinstance(stored.get("environments"), list) or isinstance(stored.get("runtime_workspace_roots"), list):
+            run.environment_requests = thread_environment_requests(manager, uri, stored)
         run.context_builder.bind_context_window_model(execution, startup=True)
         run.context_builder.configure_project_instructions(stack.project_instruction_config())
         owner = runtime.exec_policy_owner
@@ -9980,6 +9992,21 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
         if getattr(record, "archived", False):
             raise JsonRpcError(INVALID_PARAMS, f"Thread is archived: {tid}")
+        environments, _ = self._resolve_environment_overrides(params)
+        if environments is not None:
+            # turn_processor.rs:783–803. Explicit selections own their roots.
+            # Only the local executor can supply a native fallback cwd.
+            params = dict(params)
+            params.pop("runtimeWorkspaceRoots", None)
+            if params.get("cwd") is None:
+                from backend.workspace.executor_paths import ExecutorPath
+
+                local = next((entry for entry in environments if entry["environment_id"] == "local"), None)
+                if local is not None:
+                    try:
+                        params["cwd"] = str(ExecutorPath.parse(local["cwd"]).to_local_path())
+                    except ValueError:
+                        pass  # Retain the host cwd for a foreign path convention.
         turn_cwd = Path(params.get("cwd") or record.execution_cwd or record.workspace_root or self.default_workspace)
         has_sandbox_param = (
             ("sandboxPolicy" in params and params["sandboxPolicy"] is not None)
@@ -9999,8 +10026,6 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 params.get("permissions"),
                 has_sandbox_policy=has_sandbox_param,
             )
-            validate_and_normalize_environments(params.get("environments"))
-            validate_and_normalize_runtime_workspace_roots(params.get("runtimeWorkspaceRoots"))
             validate_turn_settings_fields(params)
             if isinstance(params.get("collaborationMode"), Mapping):
                 normalize_collaboration_mode(params["collaborationMode"])
@@ -12593,8 +12618,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 params.get("permissions"),
                 has_sandbox_policy=has_sandbox_param,
             )
-            environments_override = validate_and_normalize_environments(params.get("environments"))
-            runtime_ws_roots_override = validate_and_normalize_runtime_workspace_roots(params.get("runtimeWorkspaceRoots"))
+            environments_override, runtime_ws_roots_override = self._resolve_environment_overrides(params,
+                allow_file_uris=source == "update")
             validated_fields = validate_turn_settings_fields(params)
             model_updates = resolve_model_override_params(
                 params, cwd=Path(params.get("cwd") or record.execution_cwd or record.workspace_root or self.default_workspace)
@@ -12664,10 +12689,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
             existing_settings["active_permission_profile"] = copy.deepcopy(permissions_override)
         if environments_override is not None:
             existing_settings["environments"] = copy.deepcopy(environments_override)
-        elif source != "update" and params.get("cwd"):
-            # A cwd override selects the default environments unless the
-            # request supplied its own selections, including an empty list.
+        elif params.get("cwd") or runtime_ws_roots_override is not None:
             existing_settings.pop("environments", None)
+        if params.get("cwd"):
+            # Retain the fallback root set independently of explicit selections.
             previous = record.execution_cwd or record.workspace_root or self.default_workspace
             if runtime_ws_roots_override is None and isinstance(existing_settings.get("runtime_workspace_roots"), list):
                 runtime_ws_roots_override = list(dict.fromkeys(
@@ -12740,7 +12765,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         await self._publish_thread_configured_environments(
             tid,
             saved,
-            environments_override=environments_override,
+            update_selections=(environments_override is not None or runtime_ws_roots_override is not None or bool(raw_cwd)),
             cfg=cfg,
             effective_cwd=effective_cwd,
         )
@@ -12770,14 +12795,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
         tid: str,
         saved: Any,
         *,
-        environments_override: list[dict[str, Any]] | None,
+        update_selections: bool,
         cfg: Any,
         effective_cwd: Path,
     ) -> None:
         """Update live ThreadEnvironments configured bindings without mutating active-turn state."""
         from backend.agent.environment_runtime import thread_environment_defaults
         from backend.agent.environment_selection import TurnEnvironmentSelection
-        from backend.app_server.turn_bridge import parse_turn_environment_requests
         from backend.permissions.context import PermissionContext
 
         owners: list[tuple[Any, Any]] = []
@@ -12812,8 +12836,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
         )
         cwd_uri = effective_cwd.expanduser().resolve().as_uri()
         selections: tuple[TurnEnvironmentSelection, ...] | None = None
-        if environments_override is not None:
-            reqs = parse_turn_environment_requests(environments_override, default_cwd_uri=cwd_uri)
+        if update_selections:
+            stored = snap.get("app_server_settings") or {}
+            reqs = thread_environment_requests(self.environment_manager(), cwd_uri, stored)
             selections = tuple(TurnEnvironmentSelection.from_request(req) for req in reqs)
 
         for lock, owner in owners:
