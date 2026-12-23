@@ -4113,9 +4113,12 @@ class OpenAIAdapter(LLMAdapter):
         if not request.pool.http_only:
             interrupt_on_cancel = self._ws_interrupt_on_cancel_enabled(metadata)
             websocket_payload = sent_payload
+            steer_wake = None
             if self._use_responses_lite(str(sent_payload.get("model") or self._settings.model)):
                 from backend.llm.responses_lite import websocket_responses_lite_payload
                 websocket_payload = websocket_responses_lite_payload(sent_payload)
+                if not warmup and metadata is not None:
+                    steer_wake = metadata.get("_responses_steer_wake")
             events = request.events(
                 websocket_payload, url=ws_url, headers=headers,
                 proxy=None,
@@ -4124,6 +4127,7 @@ class OpenAIAdapter(LLMAdapter):
                 wire_payload_sink=wire_payload_sink, on_handshake=handshake,
                 open_timeout=self._websocket_connect_timeout_seconds,
                 interrupt_on_cancel=interrupt_on_cancel,
+                steer_wake=steer_wake,
             )
             response_completed = False
             try:

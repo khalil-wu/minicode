@@ -110,6 +110,10 @@ async def stream_provider_response(
             request_metadata = build_provider_attempt_metadata(
                 llm_request_metadata, context_builder=context_builder, run_context=tool_context.run_context, run_record=turn_kernel.run_record,
             )
+            if getattr(llm, "responses_stream_transport", None) == "websocket":
+                # Only the live request can drain its own response. The queue
+                # remains owned by input admission until settlement finishes.
+                request_metadata["_responses_steer_wake"] = turn_kernel.steer_wake_event
             request_metadata.setdefault("traceparent", trace.traceparent(attempt_span_id))
             trace.mark("request.dispatch")
             stream_iter = safe_stream_chat_with_request_metadata(llm, messages, tools=tool_schemas, metadata=request_metadata).__aiter__()

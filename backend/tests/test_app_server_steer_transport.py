@@ -15,10 +15,10 @@ from backend.tests.test_app_server_message_phase import (
 )
 
 
-def _configure(settings, workspace, endpoint, *, websocket):
+def _configure(settings, workspace, endpoint, *, websocket, model="gpt-5.5"):
     _write_phase_settings(settings, workspace, endpoint)
     config = json.loads(settings.read_text())
-    config["model"] = "gpt-5.5"
+    config["model"] = model
     config["model_providers"]["phase_fixture"]["supports_websockets"] = websocket
     config["features"]["instant_interrupt"] = True
     settings.write_text(json.dumps(config))
@@ -318,3 +318,91 @@ async def test_explicit_interrupt_wins_over_pending_websocket_steer_after_admiss
         assert len(assistants) == int(stop == 5)
         if assistants:
             assert assistants[0]["provider_items"][0]["id"] == "answer-1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop,acknowledge", [(0, False), (1, True), (3, False), (5, False)])
+async def test_lite_steer_waits_for_created_and_drains_once_without_requiring_ack(
+    tmp_path, monkeypatch, stop, acknowledge,
+):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    waiting, send_created = asyncio.Event(), asyncio.Event()
+    drained, finish = asyncio.Event(), asyncio.Event()
+    requests, interrupts = [], []
+
+    async def respond(socket):
+        try:
+            async for payload in socket:
+                body = json.loads(payload)
+                if body.get("generate") is False:
+                    await socket.send(json.dumps({"type": "response.completed", "response": {
+                        "id": "warmup", "status": "completed", "output": []}}))
+                    continue
+                if body["type"] == "response.interrupt":
+                    interrupts.append(body)
+                    continue
+                requests.append((socket, body))
+                frames = _frames(len(requests))
+                for frame in frames:
+                    if "response" in frame:
+                        frame["response"]["model"] = "gpt-6-astra"
+                if len(requests) == 1:
+                    for frame in frames[:stop]:
+                        await socket.send(json.dumps(frame))
+                    waiting.set()
+                    if not stop:
+                        await asyncio.wait_for(send_created.wait(), 5)
+                        await socket.send(json.dumps(frames[0]))
+                    frames = frames[max(1, stop):]
+                    try:
+                        interrupts.append(json.loads(await asyncio.wait_for(socket.recv(), 2)))
+                    except asyncio.TimeoutError:
+                        pass
+                    if acknowledge and interrupts:
+                        await socket.send(json.dumps({"type": "response.interrupt.accepted", "response_id": "resp-1"}))
+                    drained.set()
+                    await asyncio.wait_for(finish.wait(), 5)
+                for frame in frames:
+                    await socket.send(json.dumps(frame))
+        except ConnectionClosed:
+            pass
+
+    async with serve(respond, "127.0.0.1", 0) as provider:
+        endpoint = SimpleNamespace(url=f"http://127.0.0.1:{provider.sockets[0].getsockname()[1]}")
+        _configure(settings, workspace, endpoint, websocket=True, model="gpt-6-astra")
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            tid, turn_id = await _start(rpc, workspace)
+            try:
+                await asyncio.wait_for(waiting.wait(), 8)
+                if stop >= 3:
+                    while not any(event.get("method") == "item/agentMessage/delta" for event in events):
+                        await receive()
+                if stop == 5:
+                    while not any(evt.get("method") == "item/completed" and
+                                  evt["params"]["item"]["id"] == "answer-1" for evt in events):
+                        await receive()
+                await _follow(rpc, tid, turn_id)
+                send_created.set()
+                await asyncio.wait_for(drained.wait(), 4)
+                assert interrupts == [{"type": "response.interrupt", "response_id": "resp-1",
+                                       "mode": "discard_partial_items"}]
+                assert len(requests) == 1
+            finally:
+                send_created.set()
+                finish.set()
+            warm = await _finish(rpc, receive, events, tid, turn_id)
+            assert [item.get("text") for item in warm["items"]] == [None, "Answer 1.", None, "Answer 2."]
+            assert [e["params"]["tokenUsage"]["last"]["totalTokens"] for e in events
+                    if e.get("method") == "thread/tokenUsage/updated"] == [18, 18]
+        (socket1, first), (socket2, next_request) = requests
+        assert len(interrupts) == 1
+        assert socket1 is socket2 and next_request["previous_response_id"] == "resp-1"
+        for request in (first, next_request):
+            assert request["client_metadata"]["ws_request_header_x_openai_internal_codex_responses_lite"] == "true"
+            assert "_responses_steer_wake" not in json.dumps(request)
+        assert next_request["input"][-1]["content"][0]["text"] == "Second."
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            [cold] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
+            assert cold == warm
