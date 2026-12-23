@@ -1859,7 +1859,7 @@ html[data-reduced-motion="true"] .session-status-spinner {
   animation: none;
 }
 
-/* Codex 26.1201 compact primary actions and workspace toggles. */
+/* Codex 26.1201 compact workspace toggles. */
 .mc-sidebar-left {
   --mc-sidebar-row-height: 26px;
   --mc-sidebar-nav-text: color-mix(in oklab, var(--text-primary) 86%, transparent);
@@ -1870,27 +1870,26 @@ html[data-reduced-motion="true"] .session-status-spinner {
   letter-spacing: -0.01em !important;
   color: light-dark(#1a1c1f, #f3f4f6) !important;
 }
-#root .mc-sidebar-left .mc-sidebar-primary-actions { padding: 0 0 4px; }
 /* O2Pr.d includes the separator in the pickup box except on the last row.
    Keep the virtual slot height unchanged for the last row as well. */
 .mc-sidebar-left .mc-pinned-slot:not([data-sidebar-thread-gap]),
 .mc-sidebar-left [data-sidebar-thread-gap] > [data-sidebar-sort-id] { padding-bottom: 1px; }
 .mc-sidebar-left .mc-sidebar-sortable-list { margin-bottom: -1px; }
 .mc-sidebar-left .mc-workspace-group-body-inner { padding-bottom: 6px; }
-#root .mc-sidebar-left :is(.mc-sidebar-action, .mc-workspace-group-toggle),
-#root .mc-sidebar-left :is(.mc-sidebar-action, .mc-workspace-group-toggle):is(:hover, [data-active]) {
+#root .mc-sidebar-left .mc-workspace-group-toggle,
+#root .mc-sidebar-left .mc-workspace-group-toggle:is(:hover, [data-active]) {
   color: var(--mc-sidebar-nav-text) !important;
 }
-:root #root :is(.mc-sidebar-left, .mc-pinned-drag-overlay, .mc-sidebar-sort-overlay) :is(.mc-sidebar-action, .mc-workspace-group-header, .mc-workspace-group-toggle) {
+:root #root :is(.mc-sidebar-left, .mc-pinned-drag-overlay, .mc-sidebar-sort-overlay) :is(.mc-workspace-group-header, .mc-workspace-group-toggle) {
   min-height: 26px !important;
   height: 26px !important;
   border-radius: 8px !important;
   font-size: calc(13px * var(--app-text-scale)) !important;
 }
-:root #root :is(.mc-sidebar-left, .mc-pinned-drag-overlay, .mc-sidebar-sort-overlay) :is(.mc-sidebar-action:hover, .mc-workspace-group-header:hover) {
+:root #root :is(.mc-sidebar-left, .mc-pinned-drag-overlay, .mc-sidebar-sort-overlay) .mc-workspace-group-header:hover {
   background: light-dark(rgba(26, 28, 31, 0.04), rgba(255, 255, 255, 0.055)) !important;
 }
-:root #root :is(.mc-sidebar-left, .mc-pinned-drag-overlay, .mc-sidebar-sort-overlay) :is(.mc-sidebar-action[data-active="true"], .mc-workspace-group-header[data-active="true"]) {
+:root #root :is(.mc-sidebar-left, .mc-pinned-drag-overlay, .mc-sidebar-sort-overlay) .mc-workspace-group-header[data-active="true"] {
   background: light-dark(rgba(26, 28, 31, 0.055), rgba(255, 255, 255, 0.08)) !important;
 }
 /* Codex r7R5.$ / gBBY.q: secondary transparent, size="3xs", uniform,
@@ -1965,7 +1964,7 @@ html[data-reduced-motion="true"] .session-status-spinner {
 #root .mc-sidebar-left .mc-sidebar-heading-actions > .mc-icon-button { --mc-icon-button-size: 28px; }
 .mc-sidebar-activity-empty { padding: 8px; color: var(--text-muted); font-size: var(--text-base); text-align: start; opacity: .5; user-select: none; }
 /* Navigation icons follow the navigation text, as in Codex `.Navigation`. */
-#root .mc-sidebar-left :is(.mc-sidebar-action-icon, .mc-workspace-folder-icon) { color: var(--mc-sidebar-nav-text); }
+#root .mc-sidebar-left .mc-workspace-folder-icon { color: var(--mc-sidebar-nav-text); }
 /* The titlebar tab strip sits on the titlebar; only the tab itself is a surface. */
 [data-theme="light"] #root .mc-header-right-tabs > .mc-sidebar-right-header,
 [data-theme="dark"] #root .mc-header-right-tabs > .mc-sidebar-right-header { background: transparent !important; }

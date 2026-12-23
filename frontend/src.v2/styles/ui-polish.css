@@ -247,51 +247,49 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   padding: 0 0 4px;
 }
 
+/* w3cH.j and mnoz.P use the navigation row height and inset focus ring. */
 .mc-sidebar-action {
+  --mc-sidebar-row-height: 30px;
   min-height: var(--mc-sidebar-row-height) !important;
   height: var(--mc-sidebar-row-height) !important;
   gap: 8px !important;
-  padding: 0 8px !important;
+  padding: 5px 8px !important;
   border: 0 !important;
-  border-radius: 10px !important;
+  border-radius: var(--radius-lg) !important;
+  corner-shape: var(--codex-corner-shape);
+  overflow: hidden;
   background: transparent !important;
-  color: var(--text-primary) !important;
-  font-size: var(--text-base) !important;
+  color: color-mix(in oklab, var(--text-primary) 80%, transparent) !important;
+  font-size: calc(14px * var(--app-text-scale)) !important;
+  line-height: 1.5;
   font-weight: inherit !important;
   box-shadow: none !important;
 }
 
-.mc-sidebar-action:hover {
-  background: var(--workbench-hover) !important;
-  color: var(--text-primary) !important;
-}
-
-.mc-sidebar-action:active {
-  background: var(--workbench-active) !important;
+.mc-sidebar-action[data-active="true"],
+.mc-sidebar-catalog .mc-sidebar-action:hover,
+.mc-sidebar-nav > .mc-sidebar-action:hover {
+  background: var(--codex-background-secondary-ghost-hover) !important;
 }
 
 .mc-sidebar-action[data-active="true"] {
-  background: var(--surface-selected) !important;
   color: var(--text-primary) !important;
-  box-shadow: none !important;
 }
 
-.mc-sidebar-primary-actions {
-  padding: 4px 0 10px;
-}
-
-.mc-sidebar-action-icon,
-.mc-sidebar-mode-icon {
-  border-radius: var(--radius-sm) !important;
-  color: var(--text-secondary);
+#root .mc-sidebar-action:focus-visible {
+  outline: 2px solid var(--codex-ring-secondary);
+  outline-offset: -2px;
 }
 
 .mc-sidebar-action-icon {
+  color: inherit;
   width: 16px !important;
   height: 16px !important;
 }
 
 .mc-sidebar-mode-icon {
+  border-radius: var(--radius-sm) !important;
+  color: var(--text-secondary);
   width: 20px !important;
   height: 20px !important;
 }
