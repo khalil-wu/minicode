@@ -89,6 +89,12 @@ core/src/session/session.rs (747–749) and protocol/src/models.rs (1484–1503)
 The desktop Responses session assigns the typed UUIDv7 once on admission.
 Retries and resumed threads read the stored ID independently of call_id.
 
+Desktop server request IDs follow app-server/src/outgoing_message.rs
+(231–241, 277, 384–394) and app-server-protocol/src/rpc.rs (15–21).
+The service shares a zero-based counter across connections. Reply routing
+preserves the integer or string variant, including zero. MiniCode's in-process
+SDK keeps its original per-session string IDs.
+
 History mode follows app-server-protocol/src/protocol/v2/thread.rs
 (117–119), v2/thread_data.rs (76–99), app-server/src/request_processors/
 thread_processor.rs (59–60, 926–936, 974–995, 1299–1309, 1596–1599,

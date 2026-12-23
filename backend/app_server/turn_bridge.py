@@ -122,9 +122,9 @@ class ActiveTurn:
     flush_persistence: Callable[[], Awaitable[None]] | None = None
     apply_dynamic_tools: Callable[[list[dict[str, Any]]], None] | None = None
     pending_patch_approvals: dict[str, tuple[str, asyncio.Future[dict[str, Any]], asyncio.Task[Any] | None]] = field(default_factory=dict)
-    pending_network_approvals: dict[str, tuple[str, asyncio.Future[dict[str, Any]], asyncio.Task[Any] | None]] = field(default_factory=dict)
-    pending_elicitations: dict[str, tuple[str, asyncio.Future[dict[str, Any]], asyncio.Task[Any] | None]] = field(default_factory=dict)
-    resolved_rpc_request_ids: set[str] = field(default_factory=set)
+    pending_network_approvals: dict[str, tuple[str | int, asyncio.Future[dict[str, Any]], asyncio.Task[Any] | None]] = field(default_factory=dict)
+    pending_elicitations: dict[str, tuple[str | int, asyncio.Future[dict[str, Any]], asyncio.Task[Any] | None]] = field(default_factory=dict)
+    resolved_rpc_request_ids: set[str | int] = field(default_factory=set)
     initial_input_state: dict[str, Any] = field(default_factory=dict)
     item_started_at_ms: dict[str, int] = field(default_factory=dict)
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
@@ -3541,7 +3541,7 @@ def _create_app_server_dynamic_tool(
             }
             next_req_id = getattr(session, "next_request_id", None)
             if callable(next_req_id):
-                rpc_request_id = str(next_req_id())
+                rpc_request_id = next_req_id()
                 req_coro = session.send_request("item/tool/call", req_params, request_id=rpc_request_id)
             else:
                 rpc_request_id = call_id
@@ -5430,7 +5430,7 @@ async def run_thread_turn(
             await _notify_thread_status({"type": "active", "activeFlags": _current_active_flags()})
             next_req_id = getattr(session, "next_request_id", None)
             if callable(next_req_id):
-                rpc_request_id = str(next_req_id())
+                rpc_request_id = next_req_id()
                 req_coro = session.send_request(method, req_params, request_id=rpc_request_id)
             else:
                 rpc_request_id = request_id
@@ -6471,12 +6471,11 @@ async def run_thread_turn(
                 "message": msg,
             })
 
-        async def _resolve_rpc_request_once(rpc_req_id: str) -> None:
-            clean_rpc_id = str(rpc_req_id or "").strip()
-            if not clean_rpc_id or clean_rpc_id in active_turn.resolved_rpc_request_ids:
+        async def _resolve_rpc_request_once(rpc_req_id: str | int) -> None:
+            if rpc_req_id == "" or rpc_req_id in active_turn.resolved_rpc_request_ids:
                 return
-            active_turn.resolved_rpc_request_ids.add(clean_rpc_id)
-            await _safe_notify("serverRequest/resolved", {"threadId": thread_id, "requestId": clean_rpc_id})
+            active_turn.resolved_rpc_request_ids.add(rpc_req_id)
+            await _safe_notify("serverRequest/resolved", {"threadId": thread_id, "requestId": rpc_req_id})
 
         async def _handle_network_approval_resolved(event_data: Mapping[str, Any]) -> None:
             approval_id = str(

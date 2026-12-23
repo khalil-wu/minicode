@@ -90,6 +90,7 @@ async def test_tool_results_and_closed_items_survive_disconnect_without_extra_us
             calls = []
             while (entry := await receive()).get("method") != "turn/completed":
                 if entry.get("method") == "item/tool/call":
+                    assert type(entry["id"]) is int and entry["id"] == len(calls)
                     calls.append(entry["params"]["callId"])
                     await answer(entry, {"success": True, "contentItems": [
                         {"type": "inputText", "text": f"Result {entry['params']['arguments']['input']}"},
