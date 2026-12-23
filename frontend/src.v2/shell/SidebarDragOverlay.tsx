@@ -1,36 +1,51 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { DragOverlay, type Modifier } from "@dnd-kit/core";
 import { getEventCoordinates } from "@dnd-kit/utilities";
+import { desktop } from "../desktop/runtime";
+
+function windowZoom() {
+  const zoom = desktop()?.vscodeWorkbench?.getParentZoomFactor?.();
+  return zoom !== undefined && Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+}
 
 // l85e.Sx uses y07E.jw on the overlay only. The sortable list still measures
 // collisions and the composer drop target against the actual pointer.
-const centerOnPointer: Modifier = ({ activatorEvent, draggingNodeRect: rect, transform }) => {
+const centerOnPointer = (zoom: number): Modifier => ({ activatorEvent, draggingNodeRect: rect, transform }) => {
   const point = activatorEvent && getEventCoordinates(activatorEvent);
   if (!rect || !point) return transform;
   return {
     ...transform,
-    x: transform.x + point.x - rect.left - rect.width / 2,
-    y: transform.y + point.y - rect.top - rect.height / 2,
+    // dnd-kit rounds this translation. Match the source window's unzoomed units.
+    x: (transform.x + point.x - rect.left - rect.width / 2) * zoom,
+    y: (transform.y + point.y - rect.top - rect.height / 2) * zoom,
   };
 };
-const threadModifiers = [centerOnPointer];
 
 export function SidebarDragOverlay({ scope, thread, children }: {
   scope: string;
   thread: boolean;
   children: ReactNode;
 }) {
+  const dragging = thread && !!children;
+  // PointerSensor cancels on resize. Read the new factor at the next pickup.
+  const zoom = useMemo(() => dragging ? windowZoom() : 1, [dragging]);
+  // so0T.y draws at native resolution and scales the card afterwards. Electron
+  // already zooms the page. Undo that for layout and the rounded translation,
+  // then apply the source scale and compensate for the outer inverse scale.
+  const outer = zoom === 1 ? undefined : { scale: String(1 / zoom), transformOrigin: "top left" };
+  const size = zoom === 1 ? "100%" : `calc(100% / ${zoom})`;
+  const inner = zoom === 1 ? undefined : { zoom: 1 / zoom, transform: `scale(${zoom * zoom})`, transformOrigin: "top left" };
   const overlay = children && <div className={scope === "pinned" ? "mc-sidebar-sort-overlay mc-pinned-drag-overlay" : "mc-sidebar-sort-overlay"}
     data-sidebar-sort-overlay={scope} data-sidebar-thread-drag-overlay={thread || undefined}
     aria-hidden="true" ref={element => { if (element) element.inert = true; }}>
     {children}
   </div>;
   return createPortal(
-    <DragOverlay dropAnimation={null} adjustScale={false} style={{ pointerEvents: "none" }}
-      modifiers={thread ? threadModifiers : undefined} zIndex={thread ? 2147483647 : undefined}>
+    <DragOverlay dropAnimation={null} adjustScale={false} style={{ pointerEvents: "none", ...outer }}
+      modifiers={thread ? [centerOnPointer(zoom)] : undefined} zIndex={thread ? 2147483647 : undefined}>
       {/* dnd-kit measures the first child. Keep its box at the original pickup size. */}
-      {thread && overlay ? <div style={{ width: "100%", height: "100%" }}>{overlay}</div> : overlay}
+      {thread && overlay ? <div style={{ width: size, height: size, ...inner }}>{overlay}</div> : overlay}
     </DragOverlay>, document.body,
   );
 }

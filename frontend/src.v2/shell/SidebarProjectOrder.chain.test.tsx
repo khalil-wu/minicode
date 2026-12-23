@@ -6,11 +6,12 @@ import { handleSessionEvent } from "../chat/sessionEvents";
 import type { ServerEvent, SidebarOrderPayload } from "../protocol/events";
 import { ConversationsTab } from "./ConversationsTab";
 import { pushToast } from "../overlays/ToastContainer";
+import { desktop } from "../desktop/runtime";
 
 const mocks = vi.hoisted(() => ({ send: vi.fn(), switch: vi.fn(async () => true) }));
 vi.mock("../protocol/ws-outbox", () => ({ sendClientCommand: vi.fn(() => true), sendClientCommandAwaitResult: mocks.send,
   commandResultSucceeded: (event: { level: string }) => !["error", "failed"].includes(event.level) }));
-vi.mock("../desktop/runtime", () => ({ isDesktop: () => false, desktop: () => undefined, revealPath: vi.fn() }));
+vi.mock("../desktop/runtime", () => ({ isDesktop: () => false, desktop: vi.fn(), revealPath: vi.fn() }));
 vi.mock("../workspace/openWorkspaceFolder", () => ({ openWorkspaceFolder: vi.fn() }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
 
@@ -42,6 +43,7 @@ const openSort = (section: "项目" | "聊天") => {
   return { trigger, root, sort };
 };
 beforeEach(() => {
+  vi.mocked(desktop).mockReset();
   revision = 0; mocks.send.mockReset().mockImplementation(async (command: { type: string }) => ({ type: "command.result", command: command.type, level: "success", message: "", data: {} }));
   mocks.switch.mockClear(); vi.mocked(pushToast).mockClear(); localStorage.removeItem("minicode.sidebar.conversations.state");
   localStorage.removeItem("minicode.sidebar.organizeMode");
@@ -123,6 +125,36 @@ it.each(["recent", "project"])("keeps the %s conversation preview draggable with
   expect(mocks.send).not.toHaveBeenCalled();
   expect(mocks.switch).not.toHaveBeenCalled();
   expect(useAppStore.getState().draft).toBe("Original unsent reader draft");
+});
+
+it("reads desktop zoom only on thread pickup and recovers after PointerSensor cancels on resize", async () => {
+  const zoom = vi.fn(() => 1.25);
+  render(<ConversationsTab conversationId="alpha" onSetConfirmDialog={vi.fn()} />);
+  vi.mocked(desktop).mockReturnValue({ vscodeWorkbench: { getParentZoomFactor: zoom } } as ReturnType<typeof desktop>);
+  const row = primary(project(), "bravo");
+  const pointer = (type: string, clientY: number) => Object.assign(
+    new MouseEvent(type, { bubbles: true, button: 0, clientX: 82, clientY }), { isPrimary: true },
+  );
+  expect(zoom).not.toHaveBeenCalled();
+  fireEvent(row, pointer("pointerdown", 270));
+  fireEvent(document, pointer("pointermove", 281));
+  fireEvent(document, pointer("pointermove", 305));
+  const preview = document.querySelector<HTMLElement>("[data-sidebar-thread-drag-overlay]")!;
+  const measurement = preview.parentElement!;
+  expect(measurement.style.zoom).toBe("0.8");
+  expect(measurement.parentElement!.style.scale).toBe("0.8");
+  fireEvent(window, new Event("resize"));
+  await waitFor(() => expect(preview.isConnected).toBe(false));
+  zoom.mockReturnValue(Number.NaN);
+  fireEvent(row, pointer("pointerdown", 270));
+  fireEvent(document, pointer("pointermove", 281));
+  const next = document.querySelector<HTMLElement>("[data-sidebar-thread-drag-overlay]")!.parentElement!;
+  expect(next.style.transform).toBe("");
+  expect(next.parentElement!.style.scale).toBe("");
+  fireEvent.keyDown(document, { key: "Escape", code: "Escape" });
+  await waitFor(() => expect(next.isConnected).toBe(false));
+  expect(zoom).toHaveBeenCalledTimes(2);
+  expect(mocks.send).not.toHaveBeenCalled();
 });
 
 it("project titles reorder independently while recent activity blocks only chat occurrence reordering", async () => {
