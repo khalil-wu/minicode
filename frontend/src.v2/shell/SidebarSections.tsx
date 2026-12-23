@@ -414,7 +414,8 @@ const SortableSectionBlock = ({
             data-sidebar-list-dragging={draggingItem || undefined}
           >
             {keys.map((key, itemIndex) => (
-              <div key={key} className="mc-pinned-slot" data-index={itemIndex}>
+              <div key={key} className="mc-pinned-slot" data-index={itemIndex}
+                data-sidebar-thread-gap={key.startsWith("thread:") && itemIndex + 1 < keys.length || undefined}>
                 {draggingItem && dropBeforeKey === key && <div className="mc-pinned-drop-line" aria-hidden="true" />}
                 <SortableSectionItemRow
                   sectionId={section.id}
@@ -722,6 +723,7 @@ export function SidebarSections(props: Props) {
           aria-label={t("移动到分组")}
           className="mc-sidebar-sortable-list"
           data-sidebar-sort-list="sections"
+          data-sidebar-drag-selection={threadDrag.batch?.length}
           data-sidebar-list-dragging={draggingSection || undefined}
         >
           {orderedSectionIds.map((sectionId, index) => {
@@ -782,7 +784,7 @@ export function SidebarSections(props: Props) {
           )}
         </div>
       </SortableContext>
-      <SidebarDragOverlay scope={draggingItem ? "section" : "sections"}
+      <SidebarDragOverlay scope={draggingItem ? "section" : "sections"} batch={threadDrag.batch}
         thread={draggingItem && activeParsed.itemKey.startsWith("thread:")}>
         {overlayNode}
       </SidebarDragOverlay>

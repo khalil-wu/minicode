@@ -7,11 +7,12 @@ import type { ServerEvent, SidebarOrderPayload } from "../protocol/events";
 import { ConversationsTab } from "./ConversationsTab";
 import { pushToast } from "../overlays/ToastContainer";
 import { desktop } from "../desktop/runtime";
+import { MINICODE_THREAD_DRAG_MIME } from "../composer/pastedText";
 
 const mocks = vi.hoisted(() => ({ send: vi.fn(), switch: vi.fn(async () => true) }));
 vi.mock("../protocol/ws-outbox", () => ({ sendClientCommand: vi.fn(() => true), sendClientCommandAwaitResult: mocks.send,
   commandResultSucceeded: (event: { level: string }) => !["error", "failed"].includes(event.level) }));
-vi.mock("../desktop/runtime", () => ({ isDesktop: () => false, desktop: vi.fn(), revealPath: vi.fn() }));
+vi.mock("../desktop/runtime", () => ({ isDesktop: () => false, desktop: vi.fn(), runtime: () => undefined, revealPath: vi.fn() }));
 vi.mock("../workspace/openWorkspaceFolder", () => ({ openWorkspaceFolder: vi.fn() }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
 
@@ -97,6 +98,121 @@ it("Source Recents uses its own manual order and does not write project order", 
   publish({ ...initialOrder(), revision: 2, recent_thread_ids: ["recent-one", "recent-three", "recent-two"] });
   expect(rowTitles(recent())).toEqual(["recent-one", "recent-three", "recent-two"]);
   expect(rowTitles(project())).toEqual(["alpha", "bravo", "charlie"]);
+});
+
+it("extends and shrinks a local selection from the current chat without navigating or activating the other rows", () => {
+  render(<ConversationsTab conversationId="alpha" onSetConfirmDialog={vi.fn()} />);
+  const selected = () => [...project().querySelectorAll<HTMLElement>('[data-app-action-sidebar-thread-selected="true"]')]
+    .map(row => row.dataset.sessionThreadId);
+  const shift = (title: string) => fireEvent.click(primary(project(), title), { shiftKey: true });
+  expect(selected()).toEqual(["alpha"]);
+  expect(shift("charlie")).toBe(false);
+  expect(selected()).toEqual(["alpha", "bravo", "charlie"]);
+  expect(primary(project(), "alpha").getAttribute("aria-current")).toBe("page");
+  expect(primary(project(), "charlie").getAttribute("aria-current")).toBeNull();
+  expect(shift("bravo")).toBe(false);
+  expect(selected()).toEqual(["alpha", "bravo"]);
+  expect(shift("alpha")).toBe(false);
+  expect(selected()).toEqual(["alpha"]);
+  expect(mocks.switch).not.toHaveBeenCalled();
+  expect(mocks.send).not.toHaveBeenCalled();
+  expect(useAppStore.getState().draft).toBe("Original unsent reader draft");
+  shift("charlie");
+  fireEvent.click(primary(project(), "bravo"));
+  expect(selected()).toEqual(["alpha"]);
+  expect(mocks.switch).toHaveBeenCalledExactlyOnceWith("bravo");
+});
+
+it("uses the clicked list for reverse Shift ranges, leaving action buttons and unrelated lists alone", () => {
+  useAppStore.setState({ conversationId: "charlie" });
+  render(<ConversationsTab conversationId="charlie" onSetConfirmDialog={vi.fn()} />);
+  const selected = () => [...project().querySelectorAll<HTMLElement>('[data-app-action-sidebar-thread-selected="true"]')]
+    .map(row => row.dataset.sessionThreadId);
+  fireEvent.click(primary(project(), "alpha"), { shiftKey: true });
+  expect(selected()).toEqual(["alpha", "bravo", "charlie"]);
+  const action = primary(project(), "bravo").closest("[data-session-row]")!.querySelector<HTMLButtonElement>(".mc-session-action-rail button")!;
+  fireEvent.click(action, { shiftKey: true });
+  expect(mocks.switch).not.toHaveBeenCalled();
+  expect(selected()).toEqual(["alpha", "bravo", "charlie"]);
+  fireEvent.click(primary(recent(), "recent-two"), { shiftKey: true });
+  expect(mocks.switch).toHaveBeenCalledExactlyOnceWith("recent-two");
+  expect(selected()).toEqual(["charlie"]);
+});
+
+it("preserves one active occurrence when a Shift range collapses to a chat shown in two lists", () => {
+  localStorage.removeItem("minicode.sidebar.showProjectChatsInRecents");
+  publish({ ...initialOrder(), revision: 2, recent_thread_ids: ["bravo", "alpha", "charlie"] });
+  render(<ConversationsTab conversationId="alpha" onSetConfirmDialog={vi.fn()} />);
+  const selected = () => [...document.querySelectorAll<HTMLElement>('[data-app-action-sidebar-thread-selected="true"]')];
+  fireEvent.click(primary(recent(), "bravo"), { shiftKey: true });
+  expect(selected().map(row => row.dataset.sessionThreadId).sort()).toEqual(["alpha", "alpha", "bravo", "bravo"]);
+  fireEvent.click(primary(recent(), "alpha"), { shiftKey: true });
+  expect(selected()).toEqual([primary(project(), "alpha").closest("[data-session-row]")]);
+  expect(mocks.switch).not.toHaveBeenCalled();
+});
+
+it("keeps selection order on a single pointer drop and invalidates a drag when its owner or sources change", async () => {
+  const { container } = render(<><ConversationsTab conversationId="alpha" onSetConfirmDialog={vi.fn()} /><div className="composer-container" /></>);
+  const composer = container.querySelector<HTMLElement>(".composer-container")!;
+  const leave = vi.fn(), drop = vi.fn((event: DragEvent) => JSON.parse(event.dataTransfer!.getData(MINICODE_THREAD_DRAG_MIME)));
+  composer.addEventListener("dragover", event => event.preventDefault());
+  composer.addEventListener("dragleave", leave);
+  composer.addEventListener("drop", drop);
+  const point = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: (x: number) => x > 300 ? composer : project() });
+  vi.stubGlobal("DataTransfer", class {
+    data = new Map<string, string>();
+    setData(key: string, value: string) { this.data.set(key, value); }
+    getData(key: string) { return this.data.get(key); }
+  });
+  vi.stubGlobal("DragEvent", class extends MouseEvent {
+    dataTransfer: DataTransfer | null;
+    constructor(name: string, init: DragEventInit) { super(name, init); this.dataTransfer = init.dataTransfer ?? null; }
+  });
+  const pointer = (type: string, clientX: number) => Object.assign(
+    new MouseEvent(type, { bubbles: true, button: 0, clientX, clientY: 301 }), { isPrimary: true },
+  );
+  const drag = (title: string, to = 510) => {
+    fireEvent(primary(project(), title), pointer("pointerdown", 82));
+    fireEvent(document, pointer("pointermove", 96));
+    fireEvent(document, pointer("pointermove", to));
+    return [...document.querySelectorAll(".mc-sidebar-thread-drag-preview")].map(item => item.textContent);
+  };
+  const release = async (x = 510) => {
+    fireEvent(document, pointer("pointerup", x));
+    await waitFor(() => expect(document.querySelector(".mc-sidebar-thread-drag-preview")).toBeNull());
+  };
+  try {
+    fireEvent.click(primary(project(), "bravo"), { shiftKey: true });
+    expect(drag("charlie")).toEqual(["charlie"]);
+    await release();
+    expect(drop.mock.results[0].value).toMatchObject({ threadId: "charlie" });
+    expect(drag("bravo", 120)).toEqual(["bravo", "alpha"]);
+    expect(document.querySelector(".mc-pinned-drop-line")).toBeNull();
+    await release(120);
+    expect(drag("bravo")).toEqual(["bravo", "alpha"]);
+    await release();
+    expect(drop.mock.results[1].value).toMatchObject({ kind: "thread", threads: [{ threadId: "alpha" }, { threadId: "bravo" }] });
+    expect(drag("alpha")).toEqual(["alpha", "bravo"]);
+    leave.mockClear();
+    act(() => useAppStore.setState(state => ({ conversations: state.conversations.filter(item => item.id !== "bravo") })));
+    expect(leave).toHaveBeenCalledOnce();
+    await release();
+    expect(drag("charlie")).toEqual(["charlie"]);
+    leave.mockClear();
+    act(() => useAppStore.setState({ pendingConversationSwitchId: "charlie" }));
+    expect(leave).toHaveBeenCalledOnce();
+    act(() => useAppStore.setState({ pendingConversationSwitchId: null }));
+    await release();
+    expect(drop).toHaveBeenCalledTimes(2);
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(mocks.switch).not.toHaveBeenCalled();
+  } finally {
+    fireEvent.keyDown(document, { key: "Escape", code: "Escape" });
+    if (point) Object.defineProperty(document, "elementFromPoint", point);
+    else Reflect.deleteProperty(document, "elementFromPoint");
+    vi.unstubAllGlobals();
+  }
 });
 
 it.each(["recent", "project"])("keeps the %s conversation preview draggable with automatic sorting and no reorder target", async scope => {

@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { DragOverlay, type Modifier } from "@dnd-kit/core";
 import { getEventCoordinates } from "@dnd-kit/utilities";
 import { desktop } from "../desktop/runtime";
+import type { ConversationMeta } from "../stores/types";
 
 function windowZoom() {
   const zoom = desktop()?.vscodeWorkbench?.getParentZoomFactor?.();
@@ -22,9 +23,10 @@ const centerOnPointer = (zoom: number): Modifier => ({ activatorEvent, draggingN
   };
 };
 
-export function SidebarDragOverlay({ scope, thread, children }: {
+export function SidebarDragOverlay({ scope, thread, batch, children }: {
   scope: string;
   thread: boolean;
+  batch?: ConversationMeta[];
   children: ReactNode;
 }) {
   const dragging = thread && !!children;
@@ -41,11 +43,20 @@ export function SidebarDragOverlay({ scope, thread, children }: {
     aria-hidden="true" ref={element => { if (element) element.inert = true; }}>
     {children}
   </div>;
+  // l85e.Sx previews the pickup and at most two other selected threads.
+  const preview = dragging && batch ? <div className="mc-sidebar-thread-drag-stack" aria-hidden="true"
+    ref={element => { if (element) element.inert = true; }}>
+    {overlay}
+    {batch.slice(1, 3).map(item => <div key={item.id} className="mc-sidebar-sort-overlay">
+      <SidebarThreadDragPreview title={item.title} />
+    </div>)}
+    <div className="mc-sidebar-thread-drag-count"><span>{batch.length}</span></div>
+  </div> : overlay;
   return createPortal(
     <DragOverlay dropAnimation={null} adjustScale={false} style={{ pointerEvents: "none", ...outer }}
       modifiers={thread ? [centerOnPointer(zoom)] : undefined} zIndex={thread ? 2147483647 : undefined}>
       {/* dnd-kit measures the first child. Keep its box at the original pickup size. */}
-      {thread && overlay ? <div style={{ width: size, height: size, ...inner }}>{overlay}</div> : overlay}
+      {thread && overlay ? <div style={{ width: size, height: size, ...inner }}>{preview}</div> : overlay}
     </DragOverlay>, document.body,
   );
 }
