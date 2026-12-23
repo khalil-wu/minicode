@@ -3282,7 +3282,9 @@ class AppServerExtendedHandlersMixin:
 
         for v2_item in v2_items:
             await session.notify("item/started", {"threadId": tid, "turnId": turn_id, "item": v2_item})
-            await session.notify("item/completed", {"threadId": tid, "turnId": turn_id, "item": v2_item})
+            await session.notify("item/completed", {
+                "threadId": tid, "turnId": turn_id, "item": v2_item, "contentTokenCount": None,
+            })
         return {}
 
     async def handle_thread_guardian_review(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:

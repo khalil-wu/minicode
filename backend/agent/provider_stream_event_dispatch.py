@@ -220,6 +220,7 @@ async def dispatch_provider_event(
                     source="model_final" if source == "pending" else source,
                     status="completed",
                     provider_raw=stream_state.raw_final_text if source != "commentary" else None,
+                    content_token_count=event.content_token_count,
                 )
                 if completed is not None:
                     yield completed
@@ -262,6 +263,7 @@ async def dispatch_provider_event(
                     source=source,
                     status="completed",
                     provider_raw={"message_phase": phase} if phase else None,
+                    content_token_count=event.content_token_count,
                 )
                 if completed is not None:
                     yield completed

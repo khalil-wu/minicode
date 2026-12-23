@@ -705,6 +705,7 @@ def test_canonical_background_poll_terminate_and_clean_keep_scoped_command_items
             await _wait_dead(pid_a)
             completed = await rpc.wait_for_notification("item/completed", predicate=lambda m: m.get("params", {}).get("item", {}).get("id") == "call_poll_live")
             assert completed["params"]["turnId"] == turn_a
+            assert completed["params"]["contentTokenCount"] is None
             assert completed["params"]["item"]["processId"] == str(sid_a)
             assert completed["params"]["item"]["status"] == "failed"
             assert completed["params"]["item"]["source"] == "unifiedExecStartup"

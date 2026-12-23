@@ -542,6 +542,7 @@ class AgentEvent:
         finish_reason: str = "",
         provider_raw: dict[str, Any] | None = None,
         tool_calls: list[ToolCallEvent] | None = None,
+        content_token_count: int | None = None,
     ) -> AgentEvent:
         clean_item_id = _required_event_text(
             item_id,
@@ -594,6 +595,8 @@ class AgentEvent:
         if phase in MESSAGE_PHASES:
             item["phase"] = phase
         data: dict[str, Any] = {"item": item}
+        if content_token_count is not None:
+            data["content_token_count"] = content_token_count
         if tool_calls:
             # Keep provider-native tool blocks out of the visible MiniCode
             # answer item. Pi's bridge consumes this adapter-local metadata to

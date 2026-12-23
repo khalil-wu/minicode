@@ -114,6 +114,7 @@ async def test_shell_results_extend_active_sampling_without_an_extra_user_turn(t
                             await receive()
                         [result] = results
                         assert result["turnId"] == turn_id
+                        assert result["contentTokenCount"] is None
                         commands.append(result["item"])
                     [active] = (await rpc("thread/read", threadId=tid, includeTurns=True))["thread"]["turns"]
                     assert active["status"] == "inProgress" and active["items"][1:] == commands

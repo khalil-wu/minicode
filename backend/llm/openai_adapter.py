@@ -47,6 +47,7 @@ from backend.llm.responses_input import (
     _responses_function_call_output_item,
     admitted_response_items,
     message_response_item,
+    pop_content_token_count,
     prepare_content_item_kinds,
     prepare_third_party_response_items,
     strip_audio_when_unsupported,
@@ -1601,6 +1602,13 @@ def _responses_provider_item_from_output(item: Any) -> dict[str, Any] | None:
     return None
 
 
+def _responses_message_from_output(item: Any) -> tuple[dict[str, Any], int | None]:
+    model_dump = getattr(item, "model_dump", None)
+    message = model_dump(mode="json", exclude_none=True) if callable(model_dump) else item
+    detached = _responses_detach_provider_json(message)
+    return detached, pop_content_token_count(detached)
+
+
 def _responses_provider_items_from_response(
     response: Any, *, include_messages: bool = False,
     completed_messages: dict[str, tuple[int, dict[str, Any]]] | None = None,
@@ -1629,9 +1637,7 @@ def _responses_provider_items_from_response(
     items: list[dict[str, Any]] = []
     for item in output:
         if include_messages and _get_attr_or_item(item, "type", "") == "message":
-            model_dump = getattr(item, "model_dump", None)
-            message = model_dump(mode="json", exclude_none=True) if callable(model_dump) else item
-            provider_item = _responses_detach_provider_json(message)
+            provider_item, _ = _responses_message_from_output(item)
         else:
             provider_item = _responses_provider_item_from_output(item)
         if provider_item is not None:
@@ -5743,9 +5749,7 @@ class OpenAIAdapter(LLMAdapter):
                         )
                     if item_type == "message":
                         # Publish the item boundary independently of response completion.
-                        completed_message = _responses_provider_items_from_response(
-                            {"output": [item]}, include_messages=True,
-                        )[0]
+                        completed_message, content_token_count = _responses_message_from_output(item)
                         msg_item_id = str(_get_attr_or_item(item, "id", "") or "").strip()
                         if msg_item_id and completed_message.get("role") == "assistant":
                             position = output_index_value if output_index_value is not None else (
@@ -5828,6 +5832,7 @@ class OpenAIAdapter(LLMAdapter):
                             lifecycle="item_completed",
                             raw={"provider": "openai_responses"},
                             provider_items=[completed_message],
+                            content_token_count=content_token_count,
                         )
                     if item_type in {"function_call", "custom_tool_call", "tool_search_call"}:
                         tool_call, protocol_error = finalize_response_function_call(

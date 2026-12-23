@@ -2327,6 +2327,7 @@ def response_item_to_llm_message_and_v2(
 ) -> tuple[Any, dict[str, Any] | None]:
     """Convert one validated Responses API ResponseItem into an LLMMessage and optional v2 ThreadItem."""
     from backend.llm.base import LLMMessage
+    from backend.llm.responses_input import pop_content_token_count
 
     itype = str(item.get("type") or "").strip()
     raw_copy = copy.deepcopy(dict(item))
@@ -2339,6 +2340,7 @@ def response_item_to_llm_message_and_v2(
         or meta_dict.get("clientAuthored") is True
     )
     if itype == "message":
+        pop_content_token_count(raw_copy)
         role = str(item.get("role") or "user").strip()
         raw_content = item.get("content")
         text_parts: list[str] = []
@@ -4310,6 +4312,7 @@ async def run_thread_turn(
 
     async def _emit_item_completed(
         item_payload: dict[str, Any], *, safe: bool = False, prepared_timing: bool = False,
+        content_token_count: int | None = None,
     ) -> None:
         enriched = dict(item_payload) if prepared_timing else _prepare_item_completed(item_payload)
         set_message_wire_defaults(enriched)
@@ -4318,12 +4321,9 @@ async def run_thread_turn(
             "threadId": thread_id,
             "turnId": turn_id,
             "completedAtMs": enriched["completedAtMs"],
+            "contentTokenCount": content_token_count,
             "item": enriched,
         }
-        if enriched.get("type") == "userMessage" or (
-            enriched.get("type") == "dynamicToolCall" and dynamic_result_format is not None
-        ):
-            payload["contentTokenCount"] = None
         if safe or is_review_task:
             await _safe_notify("item/completed", payload)
         else:
@@ -6313,7 +6313,7 @@ async def run_thread_turn(
                             {"id": msg_id, "text": final_item_text, "source": source, "status": "completed"},
                             provider_raw={"message_phase": phase} if phase in MESSAGE_PHASES else None,
                         )
-                        await _emit_item_completed(v2_item)
+                        await _emit_item_completed(v2_item, content_token_count=event_data.get("content_token_count"))
                     await _persist_turn_progress("in_progress")
                     return
 
@@ -6340,7 +6340,7 @@ async def run_thread_turn(
                 if is_async_delivery and msg_id not in seen_async_item_ids:
                     seen_async_item_ids.add(msg_id)
                     turn_async_items.append(copy.deepcopy(v2_item))
-                await _emit_item_completed(v2_item)
+                await _emit_item_completed(v2_item, content_token_count=event_data.get("content_token_count"))
                 await _persist_turn_progress("in_progress")
                 return
 

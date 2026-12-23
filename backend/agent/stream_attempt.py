@@ -383,6 +383,7 @@ class StreamTextState:
         status: str,
         finish_reason: str = "",
         provider_raw: dict[str, Any] | None = None,
+        content_token_count: int | None = None,
     ) -> AgentEvent | None:
         if not self.agent_message_started or not self.active_agent_message_id:
             return None
@@ -402,6 +403,7 @@ class StreamTextState:
             status=status,
             finish_reason=finish_reason,
             provider_raw=provider_raw,
+            content_token_count=content_token_count,
         )
 
     def cancel_active_agent_message(self) -> AgentEvent | None:

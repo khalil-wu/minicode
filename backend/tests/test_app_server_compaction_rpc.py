@@ -107,6 +107,7 @@ async def test_manual_compaction_owns_its_turn_and_commits_only_on_success(tmp_p
                 assert terminals()[0]["id"] == active.turn_id
                 completed = [e for e in client.notifications if e.get("method") == "item/completed"]
                 assert len(completed) == (1 if action == "replace" else 0)
+                assert all(event["params"]["contentTokenCount"] is None for event in completed)
                 if action == "failure":
                     errors = [e["params"] for e in client.notifications if e.get("method") == "error"]
                     assert len(errors) == 1 and not errors[0]["willRetry"]
