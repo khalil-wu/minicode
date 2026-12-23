@@ -5950,6 +5950,9 @@ async def run_thread_turn(
 
         run_context = RunContext(
             app_server_message_phases=True,
+            response_item_id_generator=(
+                (lambda prefix: f"{prefix}_{new_uuid7()}") if model_resources.owned_adapter is not None else None
+            ),
             cancel_event=active_turn.cancel_event,
             agent_runtime=runtime,
             execution_journal=journal,

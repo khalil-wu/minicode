@@ -6814,6 +6814,8 @@ class OpenAIAdapter(LLMAdapter):
                 if msg.tool_call_id in custom_call_ids:
                     output_item["type"] = "custom_tool_call_output"
                     output_item.pop("status", None)
+                if msg.tool_call_id and (item_id := msg.content_metadata.get("model_item_id")):
+                    output_item["id"] = item_id
                 result.append(output_item)
 
         if deferred_tool_notes:
