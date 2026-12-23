@@ -127,6 +127,7 @@ class ConversationThreadRuntime:
     permission_grants: PermissionGrantStore = field(default_factory=PermissionGrantStore)
     last_injected_passive_context_key: str | None = None
     passive_context_compaction_count: int | None = None
+    last_thread_settings: dict[str, Any] | None = None
     _turn_borrowers: dict[asyncio.Task[Any], set[asyncio.Task[Any]]] = field(default_factory=dict, repr=False)
     _active_turn_tasks: set[asyncio.Task[Any]] = field(default_factory=set, repr=False)
 

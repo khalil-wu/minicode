@@ -1778,7 +1778,6 @@ def build_restored_context_builder(
 
 
 _ALLOWED_REASONING_SUMMARIES: frozenset[str] = frozenset({"auto", "concise", "detailed", "none"})
-_ALLOWED_SERVICE_TIERS: frozenset[str] = frozenset({"fast", "flex", "default", "ultrafast"})
 _ALLOWED_APPROVALS_REVIEWERS: frozenset[str] = frozenset({"user", "guardian_subagent", "auto_review"})
 _ALLOWED_RESPONSE_ITEM_TYPES: frozenset[str] = frozenset(
     {
@@ -2182,6 +2181,15 @@ def validate_and_normalize_runtime_workspace_roots(raw_roots: Any) -> list[str] 
     return [r.strip() for r in raw_roots]
 
 
+def normalize_selected_service_tier(value: Any) -> str:
+    """Codex step_settings.rs:269–278. Catalog ids are case sensitive."""
+    if value is None:
+        return "default"
+    if not isinstance(value, str):
+        raise ValueError("serviceTier must be a string or null")
+    return "priority" if value == "fast" else value
+
+
 def validate_turn_settings_fields(params: Mapping[str, Any]) -> dict[str, Any]:
     """Validate and normalize model/effort/summary/serviceTier/approvalsReviewer/personality/disabledPluginIds."""
     out: dict[str, Any] = {}
@@ -2200,25 +2208,16 @@ def validate_turn_settings_fields(params: Mapping[str, Any]) -> dict[str, Any]:
             raise ValueError(f"Invalid summary: {params['summary']!r}")
         out["summary"] = params["summary"].strip().lower()
     if "serviceTier" in params:
-        raw_tier = params["serviceTier"]
-        if raw_tier is None:
-            out["service_tier"] = None
-            out["has_service_tier"] = True
-        elif isinstance(raw_tier, str) and raw_tier.strip().lower() in _ALLOWED_SERVICE_TIERS:
-            out["service_tier"] = raw_tier.strip().lower()
-            out["has_service_tier"] = True
-        else:
-            raise ValueError(f"Invalid serviceTier: {raw_tier!r}")
+        out["service_tier"] = normalize_selected_service_tier(params["serviceTier"])
+        out["has_service_tier"] = True
     if "serviceTierForTurn" in params:
+        # turn_context.rs:1271–1274 copies the override verbatim. Unlike
+        # persistent selections, null leaves this turn's selection unchanged.
         raw_turn_tier = params["serviceTierForTurn"]
-        if raw_turn_tier is None:
-            out["service_tier_for_turn"] = None
-            out["has_service_tier_for_turn"] = True
-        elif isinstance(raw_turn_tier, str) and raw_turn_tier.strip().lower() in _ALLOWED_SERVICE_TIERS:
-            out["service_tier_for_turn"] = raw_turn_tier.strip().lower()
-            out["has_service_tier_for_turn"] = True
-        else:
-            raise ValueError(f"Invalid serviceTierForTurn: {raw_turn_tier!r}")
+        if raw_turn_tier is not None and not isinstance(raw_turn_tier, str):
+            raise ValueError("serviceTierForTurn must be a string or null")
+        out["service_tier_for_turn"] = raw_turn_tier
+        out["has_service_tier_for_turn"] = True
     if "approvalsReviewer" in params and params["approvalsReviewer"] is not None:
         raw_rev = params["approvalsReviewer"]
         if not isinstance(raw_rev, str) or raw_rev.strip().lower() not in _ALLOWED_APPROVALS_REVIEWERS:
@@ -3795,9 +3794,9 @@ def _extend_recovered_history(
     return result
 
 
-def _bind_native_thread_reasoning(adapter: LLMAdapter, config: AppConfig) -> bool:
+def _bind_native_thread_policy(adapter: LLMAdapter, config: AppConfig) -> bool:
     """Bind the owned Responses transport to this step's captured native ModelInfo."""
-    from backend.llm.model_request_policy import native_reasoning_policy
+    from backend.llm.model_request_policy import native_reasoning_policy, resolve_model_request_policy
 
     spec = getattr(adapter, "provider_adapter_spec", None)
     if spec is None or spec.api != "openai-responses" or spec.provider_id == "gcp" or spec.aws is not None:
@@ -3809,9 +3808,12 @@ def _bind_native_thread_reasoning(adapter: LLMAdapter, config: AppConfig) -> boo
     # StepSettings keeps the user's selection distinct from the model-owned
     # defaults and request aliases. Rebind only the new adapter on an update.
     policy = config.model_request_policy or adapter.model_request_policy()
+    resolved = resolve_model_request_policy(config, model=definition.id, definition=definition,
+        root_service_tier=policy.service_tier)
     reasoning = native_reasoning_policy(definition, config.llm.reasoning_effort)
     adapter.apply_reasoning_policy(reasoning)
     adapter.apply_model_request_policy(replace(policy, model=definition.id,
+        service_tier=resolved.service_tier, service_tiers=resolved.service_tiers,
         responses_reasoning_effort=reasoning.wire_level,
         reasoning_summary=policy.reasoning_summary or definition.default_reasoning_summary,
         supports_reasoning_summary_parameter=definition.extra.get("supports_reasoning_summary_parameter", True)))
@@ -3892,7 +3894,7 @@ class ThreadModelResources:
             llm_adapter = self.owned_adapter
 
         apply_policy_fn = getattr(llm_adapter, "apply_model_request_policy", None)
-        native = self.owned_adapter is not None and _bind_native_thread_reasoning(llm_adapter, config)
+        native = self.owned_adapter is not None and _bind_native_thread_policy(llm_adapter, config)
         if not native and callable(apply_policy_fn) and config.model_request_policy is not None:
             try:
                 apply_policy_fn(config.model_request_policy)
@@ -4828,7 +4830,7 @@ async def run_thread_turn(
             if "summary" in validated_settings
             else stored_settings_early.get("summary")
         )
-        if validated_settings.get("has_service_tier_for_turn"):
+        if validated_settings.get("service_tier_for_turn") is not None:
             effective_service_tier = validated_settings.get("service_tier_for_turn")
         elif validated_settings.get("has_service_tier"):
             effective_service_tier = validated_settings.get("service_tier")
@@ -4858,7 +4860,7 @@ async def run_thread_turn(
                 merged_dev = f"{base_dev}\n\n{personality_marker}".strip() if base_dev else personality_marker
                 config = replace(config, developer_instructions=merged_dev)
 
-        from backend.llm.model_request_policy import resolve_model_request_policy
+        from backend.llm.model_request_policy import enabled_service_tier, resolve_model_request_policy
 
         base_policy = config.model_request_policy
         if base_policy is None:
@@ -4870,8 +4872,8 @@ async def run_thread_turn(
         policy_updates: dict[str, Any] = {}
         if effective_summary is not None:
             policy_updates["reasoning_summary"] = effective_summary
-        if effective_service_tier is not None or validated_settings.get("has_service_tier_for_turn") or validated_settings.get("has_service_tier"):
-            policy_updates["service_tier"] = effective_service_tier
+        if config.model_request_policy is not None and effective_service_tier is not None:
+            policy_updates["service_tier"] = enabled_service_tier(config, effective_service_tier)
         if output_schema is not None:
             policy_updates["final_output_json_schema"] = copy.deepcopy(output_schema)
         if policy_updates:
@@ -5770,12 +5772,9 @@ async def run_thread_turn(
                 if "summary" in merged_update:
                     next_summary = merged_update["summary"]
                     pol_patch["reasoning_summary"] = next_summary
-                if merged_update.get("has_service_tier_for_turn"):
-                    next_service_tier = merged_update.get("service_tier_for_turn")
-                    pol_patch["service_tier"] = next_service_tier
-                elif merged_update.get("has_service_tier"):
+                if merged_update.get("has_service_tier"):
                     next_service_tier = merged_update.get("service_tier")
-                    pol_patch["service_tier"] = next_service_tier
+                    pol_patch["service_tier"] = enabled_service_tier(current_cfg, next_service_tier)
                 if model_changed:
                     pol_patch["model"] = current_cfg.llm.model
                 if pol_patch:
@@ -5828,7 +5827,7 @@ async def run_thread_turn(
                     next_adapter = candidate
 
                 apply_pol = getattr(next_adapter, "apply_model_request_policy", None)
-                native = owned_candidate and _bind_native_thread_reasoning(next_adapter, current_cfg)
+                native = owned_candidate and _bind_native_thread_policy(next_adapter, current_cfg)
                 if not native and next_adapter is not current_exec.llm and callable(apply_pol) and current_cfg.model_request_policy is not None:
                     try:
                         apply_pol(current_cfg.model_request_policy)

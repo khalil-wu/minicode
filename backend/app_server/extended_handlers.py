@@ -904,6 +904,12 @@ class AppServerExtendedHandlersMixin:
         ):
             return {"status": "targetUnavailable"}
 
+        if validated.get("has_service_tier_for_turn"):
+            # TurnSettingsUpdateParams accepts only a per-step serviceTier.
+            raise JsonRpcError(INVALID_REQUEST,
+                "Invalid request: unknown field `serviceTierForTurn`, expected one of `threadId`, `turnId`, "
+                "`approvalsReviewer`, `environments`, `model`, `effort`, `summary`, `serviceTier`")
+
         if validated or requires_model_switching:
             active.pending_settings_updates.append(dict(validated))
             rc = getattr(active, "run_context", None)

@@ -7,6 +7,7 @@ This does not assert selected/request effort-pin equivalence.
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import replace
 import hashlib
@@ -47,6 +48,7 @@ CASES = [
     ('disabled_legacy_tier_env', False, {'serviceTierForTurn': 'default', 'environments': []}, 'error', 'step_model_switching'),
     ('disabled_legacy_tier_null_env', False, {'serviceTierForTurn': None, 'environments': []}, 'error', 'step_model_switching'),
     ('enabled_legacy_tier_reviewer_wrong_target', True, {'serviceTierForTurn': 'default', 'approvalsReviewer': 'user'}, 'targetUnavailable', ''),
+    ("enabled_start_only_tier", True, {"serviceTierForTurn": "priority"}, "error", "unknown field `serviceTierForTurn`"),
     ("enabled_same_model_before_delta", True, {"model": MODEL_A}, "applied", ""),
     ("enabled_same_model_instant_before_delta", True, {"model": MODEL_A}, "applied", ""),
 ]
@@ -320,19 +322,8 @@ async def test_toml_provider_turn_update_uses_catalog_origin(tmp_path, monkeypat
             await service.shutdown()
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("model,defaults,initial,ultra", [
-    ("gpt-5.4", "", {"summary": "auto"}, "medium"),
-    ("paired-unknown-model", "", {"summary": "auto"}, "medium"),
-    ("gpt-5.5", "", {"effort": "medium"}, "xhigh"),
-    ("gpt-6.1-sol", "", {"effort": "low"}, "xhigh"),
-    ("gpt-5.4", 'model_reasoning_effort = "high"\nmodel_reasoning_summary = "detailed"\n',
-        {"effort": "high", "summary": "detailed"}, "medium"),
-])
-async def test_native_responses_reasoning_across_turns_resume_and_compaction(
-    tmp_path, monkeypatch, model, defaults, initial, ultra,
-):
-    """37103d7f core/client.rs::build_reasoning and openai_models/reasoning_effort.rs."""
+@asynccontextmanager
+async def _native_thread_endpoint(tmp_path, monkeypatch, model, defaults, *, fast_mode=True):
     _isolate_settings_env(monkeypatch, tmp_path)
     home = tmp_path / "codex-home"
     home.mkdir()
@@ -347,6 +338,32 @@ async def test_native_responses_reasoning_across_turns_resume_and_compaction(
         assert request.body["model"] == model
         await send_sse(writer, classifier_events(request.index, encrypted=False), reader=reader)
 
+    async with http_endpoint(respond) as endpoint:
+        (home / "config.toml").write_text(
+            f'model = "{model}"\nmodel_provider = "paired_local"\n{defaults}'
+            '[model_providers.paired_local]\nname = "Paired local"\n'
+            f'base_url = "{endpoint.url}/v1"\nwire_api = "responses"\n'
+            'requires_openai_auth = false\nsupports_websockets = false\n'
+            '[features]\nhooks = false\nmemories = false\n'
+            f'fast_mode = {str(fast_mode).lower()}\n'
+        )
+        yield workspace, endpoint
+    assert all(request.closed for request in endpoint.requests)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model,defaults,initial,ultra", [
+    ("gpt-5.4", "", {"summary": "auto"}, "medium"),
+    ("paired-unknown-model", "", {"summary": "auto"}, "medium"),
+    ("gpt-5.5", "", {"effort": "medium"}, "xhigh"),
+    ("gpt-6.1-sol", "", {"effort": "low"}, "xhigh"),
+    ("gpt-5.4", 'model_reasoning_effort = "high"\nmodel_reasoning_summary = "detailed"\n',
+        {"effort": "high", "summary": "detailed"}, "medium"),
+])
+async def test_native_responses_reasoning_across_turns_resume_and_compaction(
+    tmp_path, monkeypatch, model, defaults, initial, ultra,
+):
+    """37103d7f core/client.rs::build_reasoning and openai_models/reasoning_effort.rs."""
     context = {"context": "all_turns"} if model == "gpt-6.1-sol" else {}
     low = {"effort": "low", "summary": "concise"}
     before = [
@@ -360,14 +377,7 @@ async def test_native_responses_reasoning_across_turns_resume_and_compaction(
     ]
     after = [({}, low), (None, low), ({"effort": "max", "summary": "none"}, {"effort": "max"})]
     tid = None
-    async with http_endpoint(respond) as endpoint:
-        (home / "config.toml").write_text(
-            f'model = "{model}"\nmodel_provider = "paired_local"\n{defaults}'
-            '[model_providers.paired_local]\nname = "Paired local"\n'
-            f'base_url = "{endpoint.url}/v1"\nwire_api = "responses"\n'
-            'requires_openai_auth = false\nsupports_websockets = false\n'
-            '[features]\nhooks = false\nmemories = false\n'
-        )
+    async with _native_thread_endpoint(tmp_path, monkeypatch, model, defaults) as (workspace, endpoint):
         for cold, cases in ((False, before), (True, after)):
             service = AppServerService(repository=ConversationRepository(tmp_path / "repository"), default_workspace=workspace)
             rpc = _RpcHarness(service)
@@ -395,4 +405,99 @@ async def test_native_responses_reasoning_across_turns_resume_and_compaction(
             finally:
                 await rpc.close()
                 await service.shutdown()
-    assert all(request.closed for request in endpoint.requests)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model,enabled,start,initial,priority", [
+    ("gpt-5.5", True, {}, "priority", "priority"),
+    ("gpt-5.5", True, {"serviceTier": None}, "default", "priority"),
+    ("gpt-5.4", True, {"serviceTier": "fast"}, None, None),
+    ("gpt-5.5", False, {"serviceTier": "priority"}, None, None),
+])
+async def test_native_thread_tiers_and_start_only_overrides(tmp_path, monkeypatch, model, enabled, start, initial, priority):
+    """37103d7f step_settings.rs:269–278, turn_context.rs:1271–1274, client.rs:1278–1288."""
+    before = [
+        ({}, initial if initial != "default" else None),
+        ({"serviceTier": "fast"}, priority),
+        ({"serviceTier": "priority"}, priority),
+        ({"serviceTierForTurn": None}, priority),
+        ({"serviceTierForTurn": "default"}, None),
+        ({"serviceTierForTurn": "flex"}, "flex"),
+        ({}, priority),
+        ({"serviceTier": "X-Service-Tier"}, None),
+        ({"serviceTier": None}, None),
+        ({"serviceTier": "flex"}, "flex"),
+        ({"serviceTierForTurn": "fast"}, None),
+        ({"serviceTier": "priority", "serviceTierForTurn": "flex"}, "flex"),
+    ]
+    after = [({}, priority), (None, priority), ({}, priority)]
+    tid = None
+    async with _native_thread_endpoint(tmp_path, monkeypatch, model, 'service_tier = "fast"\n',
+            fast_mode=enabled) as (workspace, endpoint):
+        for cold, cases in ((False, before), (True, after)):
+            service = AppServerService(repository=ConversationRepository(tmp_path / "repository"), default_workspace=workspace)
+            rpc = _RpcHarness(service)
+            try:
+                await rpc.init()
+                opened = await rpc.rpc(2, "thread/resume" if cold else "thread/start",
+                    {"threadId": tid} if cold else {"cwd": str(workspace), **start})
+                assert opened["serviceTier"] == (priority if cold else initial)
+                tid = opened["thread"]["id"]
+                for index, (settings, expected) in enumerate(cases, 3):
+                    mark = len(rpc.transport.all_messages)
+                    count = len(endpoint.requests)
+                    if settings is None:
+                        await rpc.rpc(index, "thread/compact/start", {"threadId": tid})
+                    else:
+                        await rpc.rpc(index, "turn/start", {"threadId": tid,
+                            "input": [{"type": "text", "text": f"Question {index}"}], **settings})
+                    terminal = await rpc.wait_for_notification("turn/completed", after_index=mark, timeout=20)
+                    assert terminal["params"]["turn"]["status"] == "completed", terminal
+                    assert len(endpoint.requests) == count + 1
+                    body = endpoint.requests[-1].body
+                    assert (body["service_tier"] == expected if expected is not None else "service_tier" not in body)
+                tiers = [event["params"]["threadSettings"]["serviceTier"] for event in rpc.transport.all_messages
+                    if event.get("method") == "thread/settings/updated"]
+                expected_tiers = ([] if initial == "priority" else ["priority"]) + ["X-Service-Tier", "default", "flex", "priority"]
+                assert tiers == ([] if cold else expected_tiers)
+                warnings = [event["params"] for event in rpc.transport.all_messages
+                    if event.get("method") == "warning" and "Configured service tier" in event["params"]["message"]]
+                assert warnings == ([{"threadId": tid, "message":
+                    f"Configured service tier `priority` is not advertised as supported for model `{model}` and will be omitted from requests."}]
+                    if enabled and priority is None else [])
+            finally:
+                await rpc.close()
+                await service.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("defaults,configured", [("", None), ('service_tier = "fast"\n', "priority")])
+async def test_native_fork_resolves_configured_tier_without_inheriting_parent_selection(
+    tmp_path, monkeypatch, defaults, configured,
+):
+    """37103d7f thread_processor.rs:5646–5678 resolves new config for ordinary forks."""
+    async with _native_thread_endpoint(tmp_path, monkeypatch, "gpt-5.5", defaults) as (workspace, endpoint):
+        service = AppServerService(repository=ConversationRepository(tmp_path / "repository"), default_workspace=workspace)
+        rpc = _RpcHarness(service)
+        try:
+            await rpc.init()
+            parent = await rpc.rpc(2, "thread/start", {"cwd": str(workspace), "serviceTier": "flex"})
+            tid = parent["thread"]["id"]
+            for index, (patch, selected) in enumerate([
+                (None, "flex"), ({}, configured), ({"serviceTier": "fast"}, "priority"),
+                ({"serviceTier": None, "config": {"service_tier": "fast"}}, "default"),
+                ({"config": {"service_tier": "flex"}}, "flex"), (None, "flex"),
+            ], 3):
+                opened = parent if patch is None else await rpc.rpc(index * 2, "thread/fork", {"threadId": tid, **patch})
+                assert opened["serviceTier"] == selected
+                mark = len(rpc.transport.all_messages)
+                await rpc.rpc(index * 2 + 1, "turn/start", {"threadId": opened["thread"]["id"],
+                    "input": [{"type": "text", "text": f"Question {index}"}]})
+                terminal = await rpc.wait_for_notification("turn/completed", after_index=mark, timeout=20)
+                assert terminal["params"]["turn"]["status"] == "completed", terminal
+                assert len(endpoint.requests) == index - 2
+                body = endpoint.requests[-1].body
+                assert ("service_tier" not in body if selected in (None, "default") else body["service_tier"] == selected)
+        finally:
+            await rpc.close()
+            await service.shutdown()
