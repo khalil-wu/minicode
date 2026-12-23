@@ -800,4 +800,6 @@ _PLUGIN_MANIFEST_FIELDS = {
     "name", "version", "description", "keywords", "skills", "hooks",
     "mcp_servers", "apps", "interface", "dependencies", "marketplace",
     "source", "commands", "prompts", "extensions",
+    # Descriptive metadata in the bundled Codex manifests.
+    "author", "license", "homepage", "repository",
 }

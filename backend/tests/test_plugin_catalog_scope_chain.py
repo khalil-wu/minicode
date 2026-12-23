@@ -191,6 +191,28 @@ def test_bundled_catalog_install_runtime_and_feature_switch(catalog_home):
     assert json.loads(env.settings.read_text(encoding="utf8"))["unrelated"] == "keep"
 
 
+def test_bundled_latex_installs_with_its_manifest_metadata(catalog_home):
+    client = catalog_home.client
+    catalog = client.get("/api/plugins/marketplaces", params={"workspace_root": ""})
+    assert catalog.status_code == 200, catalog.text
+    marketplace = next(item for item in catalog.json()["marketplaces"] if item["name"] == "minicode-bundled")
+    plugin = next(item for item in marketplace["plugins"] if item["name"] == "latex")
+    installed = client.post("/api/plugins/install", json={"marketplace": marketplace["name"],
+        "plugin_name": plugin["name"], "refresh_marketplace": False, "workspace_root": ""})
+    assert installed.status_code == 200, installed.text
+
+    inventory = client.get("/api/plugins", params={"workspace_root": ""}).json()["plugins"]
+    entry = next(item for item in inventory if item["id"] == plugin["id"])
+    assert entry["enabled"] and entry["skill_count"] == 3
+    record = PluginStore().active(plugin["id"])
+    assert record is not None
+    manifest = json.loads((record.path / ".minicode-plugin/plugin.json").read_text(encoding="utf8"))
+    source = Path(__file__).resolve().parents[1] / "plugins/bundled/latex/.minicode-plugin/plugin.json"
+    expected = json.loads(source.read_text(encoding="utf8"))
+    assert manifest["author"] == expected["author"]
+    assert manifest["license"] == expected["license"]
+
+
 def test_public_catalog_uses_real_pinned_metadata_assets_and_runtime_restrictions(catalog_home):
     env = catalog_home
     response = env.client.get("/api/plugins/marketplaces", params={"workspace_root": ""})
