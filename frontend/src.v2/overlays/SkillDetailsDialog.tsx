@@ -4,7 +4,7 @@ import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
 import { SkillIcon } from "../components/SkillIcon";
 import { ContextMenu } from "../components/ContextMenu";
 import { MarkdownRenderer } from "../chat/messages/MarkdownRenderer";
-import { useFocusTrap } from "../hooks/useFocusTrap";
+import { isImeComposingEvent, useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { useI18n } from "../i18n";
 import { desktop } from "../desktop/runtime";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
@@ -69,6 +69,8 @@ export function SkillDetailsDialog({ skill, workspaceRoot, pending, readOnly = f
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
   const [menu, setMenu] = useState<HTMLElement | null>(null);
+  // A notification can leave focus on the document while the dialog is open.
+  useEscapeKey(onClose, !menu, dialog);
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true); setDetail(null); setError("");
@@ -122,7 +124,10 @@ export function SkillDetailsDialog({ skill, workspaceRoot, pending, readOnly = f
     <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={description ? descriptionId : undefined}
       tabIndex={-1} className="skill-details-dialog" data-presentation={presentation}
       onClick={event => event.stopPropagation()} onKeyDown={event => {
-        if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); }
+        // Keep portal key events from dismissing the underlying catalog page.
+        if (event.key !== "Escape" || isImeComposingEvent(event)) return;
+        event.stopPropagation();
+        if (!event.defaultPrevented && !menu) { event.preventDefault(); onClose(); }
       }}>
       <header className="skill-details-toolbar">
         <div className="skill-details-heading">

@@ -139,6 +139,21 @@ describe("Plugins and skills workspace", () => {
     fireEvent.click(within(detail).getByRole("button", { name: "关闭技能详情" }));
     expect(screen.getByRole("button", { name: "添加", exact: true }).getAttribute("aria-expanded")).toBe("false");
   });
+  it("keeps Escape scoped to the skill detail when a dismissed notification leaves focus on the document", async () => {
+    render(<SkillsMarketplace />);
+    await openSkill("docs");
+    const detail = screen.getByRole("dialog", { name: "文档处理" });
+    fireEvent.click(within(detail).getByRole("button", { name: "更多操作" }));
+    expect(await screen.findByRole("menu")).toBeTruthy();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.keyDown(detail, { key: "Escape", isComposing: true });
+    expect(screen.getByRole("dialog", { name: "文档处理" })).toBe(detail);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(useAppStore.getState().skillsMarketplaceOpen).toBe(true);
+  });
+
   it("takes a selected skill to the composer even when opened from settings over a maximized editor", async () => {
     useAppStore.setState({ skillsMarketplaceReturnTarget: "settings", panelSlots: [
       { id: "chat", kind: "chat", focused: false }, { id: "editor", kind: "editor", focused: true, maximized: true },
