@@ -1089,7 +1089,7 @@ html[data-reduced-motion="true"] .mc-browser-find { animation: none; }
 .mc-browser-shared-tab[data-has-trailing-actions] { padding-inline-end: 7px; }
 .mc-browser-shared-tab[data-has-trailing-actions] > .mc-sidebar-right-tab { padding-inline-end: 0; }
 .mc-browser-shared-tab[data-has-trailing-actions] .mc-panel-tab-content { padding-inline-end: 0; }
-.mc-browser-shared-tab[data-has-trailing-actions] .mc-sidebar-right-tab-close { position: relative; inset: auto; transform: none; margin-inline-start: 0; opacity: 1; pointer-events: auto; }
+.mc-browser-shared-tab[data-has-trailing-actions] .mc-sidebar-right-tab-close { position: relative; opacity: 1; pointer-events: auto; }
 .mc-browser-shared-tab .mc-browser-tab-audio { position: relative; z-index: 10; display: flex; align-items: center; justify-content: center; width: 20px; height: 20px; flex: 0 0 auto; padding: 2px; border: 1px solid transparent; background: transparent; border-radius: var(--radius-md-base); color: var(--panel-tab-tertiary); }
 .mc-browser-shared-tab .mc-browser-tab-audio:hover { background: var(--panel-tab-hover); }
 
