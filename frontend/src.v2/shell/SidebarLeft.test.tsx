@@ -134,7 +134,14 @@ describe("SidebarLeft session status", () => {
   it("keeps an already open extensions page open when its navigation item is clicked", () => {
     useAppStore.setState({ skillsMarketplaceOpen: true, skillsMarketplaceTab: "skills" });
     render(<SidebarLeft />);
-    fireEvent.click(screen.getByRole("button", { name: "插件", exact: true }));
+    const plugins = screen.getByRole("button", { name: "插件", exact: true });
+    const skills = screen.getByRole("button", { name: "技能", exact: true });
+    expect(plugins.querySelector("svg")?.dataset.sourceIcon).toBe("plugin-light-16");
+    expect(skills.querySelector("svg")?.dataset.sourceIcon).toBe("skills-light-16");
+    expect(skills.getAttribute("aria-current")).toBe("page");
+    fireEvent.click(plugins);
+    expect(plugins.getAttribute("aria-current")).toBe("page");
+    expect(skills.hasAttribute("aria-current")).toBe(false);
     expect(useAppStore.getState().skillsMarketplaceOpen).toBe(true);
     expect(useAppStore.getState().skillsMarketplaceTab).toBe("plugins");
   });

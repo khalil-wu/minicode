@@ -66,3 +66,13 @@ Primary sidebar rows, same 26.1218.42203 build
   application has separate route and feature gates for customization.
   The local reference exercises isolated original components with explicit
   active states. Full catalog routing and animated icon playback remain open.
+
+Compact catalog icons, same 26.1218.42203 build
+
+582401.c3475e7c2b.js, weAB, aB and sp
+  The compact customization rows use zeOu.Kq and zeOu.HQ for plugins and
+  skills inside w3cH.j. Their 16px artwork comes from yiP8 (plugin-light-16)
+  and wH10 (skills-light-16) in 953835.37b8cf3858.js. The two paths in
+  customize-source-icons.tsx retain the source viewBox and fill rules.
+  These icons are scoped to the catalog navigation. Installed plugins keep
+  their own manifest logos and the global rail keeps its own icon selection.
