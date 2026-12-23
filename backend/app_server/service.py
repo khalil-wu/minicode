@@ -87,7 +87,8 @@ from backend.workspace.executor_fs_native import remove_file
 from .fs_watch import FsWatchManager
 from .outgoing import OutgoingMessageQueue
 from .request_serialization import RequestSerializationQueues
-from .thread_turns import TurnHistory, record_turn_cut, validate_resume_page, validate_turn_list
+from .thread_items import history_mode
+from .thread_turns import TurnHistory, record_turn_cut, validate_resume_page, validate_start_history_mode, validate_turn_list
 from .token_usage_replay import restored_token_usage, retain_token_counts
 from .remote_control import normalize_params as normalize_remote_control_params
 from .extended_handlers import AppServerExtendedHandlersMixin
@@ -941,6 +942,7 @@ def _serialize_thread(
         "attachedToThreadId": str(getattr(summary_or_record, "attached_to_thread_id", "") or "").strip() or None,
         "parentThreadId": parent if spawned else None,
         "ephemeral": bool(getattr(summary_or_record, "ephemeral", False)),
+        "historyMode": history_mode(summary_or_record),
         "turns": [],
         "name": name,
         "preview": preview,
@@ -997,6 +999,8 @@ def _thread_pagination_cursors(
 ) -> tuple[str | None, str | None]:
     from .thread_items import item_cursor
 
+    if not history.paginated:
+        return None, None
     turns_cursor = history.cursor(history.turns[-1]["id"]) if history.turns else None
     items_cursor = item_cursor(history.tid, start + len(entries) - 1, include_anchor=True) if entries else None
     return turns_cursor, items_cursor
@@ -5078,6 +5082,18 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if targets:
             await asyncio.gather(*(_send_one(sess) for sess in targets), return_exceptions=True)
 
+    @staticmethod
+    async def _notify_full_history(session: JsonRpcSession, *, read: bool = False) -> None:
+        # thread_processor.rs:59–60,926–936. This notice only goes to the
+        # connection requesting the deprecated full-history response.
+        if hasattr(session, "notify"):
+            option = "omit `includeTurns` or set it to `false`" if read else "use `excludeTurns: true`"
+            await session.notify("deprecationNotice", {
+                "summary": f"Full-history hydration is deprecated for paginated threads; {option}, then page "
+                           "with `thread/turns/list` and `thread/items/list`.",
+                "details": None,
+            })
+
     async def _notify_thread_started(self, thread: dict[str, Any], session: JsonRpcSession) -> None:
         # Codex thread_summary.rs::thread_started_notification clears restored turns.
         payload = {"thread": {**thread, "turns": []}}
@@ -6745,7 +6761,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         thread["environments"] = copy.deepcopy(settings["environments"])
         thread["status"] = copy.deepcopy(self._thread_status_cache.get(record.id, {"type": "idle"}))
         if record.ephemeral:
-            thread.update(path=None, historyMode="paginated", name=None)
+            thread.update(path=None, name=None)
         response = _build_thread_lifecycle_response(thread, config=cfg, record=record, settings_snap=settings, **options)
         if replay_usage is not None:
             # Only the requesting window receives restored usage, immediately
@@ -6772,6 +6788,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
     async def handle_thread_start(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         self._ensure_not_draining()
+        validate_start_history_mode(params)
         ephemeral = params.get("ephemeral")
         if ephemeral is not None and not isinstance(ephemeral, bool):
             from .thread_items import invalid_type
@@ -6812,6 +6829,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         initial_snapshot: dict[str, Any] = {
             "app_server_policy": initial_policy,
         }
+        if params.get("historyMode") == "legacy":
+            initial_policy["history_mode"] = "legacy"
         configured_summary = effective.get("model_reasoning_summary")
         if isinstance(configured_summary, str) and configured_summary:
             initial_snapshot["app_server_settings"] = {"summary": configured_summary}
@@ -6988,6 +7007,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 }
                 if sandbox_policy is not None:
                     resume_policy["sandbox_policy"] = sandbox_policy
+                if history_mode(record) == "legacy":
+                    resume_policy["history_mode"] = "legacy"
                 changes["app_server_policy"] = resume_policy
                 changes["permission_mode"] = mode
             publish_environments = ("environments" in settings_updates or runtime_ws_roots_override is not None
@@ -7049,6 +7070,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
             self._loaded_threads.setdefault(record.id, cfg.thread_unload_delay_secs)
             self._session_end_fired.discard(record.id)
             self._subscribe_thread(record.id, session)
+        paginated = history_mode(record) == "paginated"
+        if paginated and not exclude_turns:
+            await self._notify_full_history(session)
+        if cold:
+            await self._notify_thread_status_changed(record.id, {"type": "idle"}, trigger_session=session)
         record = await self._reconcile_thread_command_executions(record) or record
         recovered_turn_payload: dict[str, Any] | None = None
         if params.get("recoverTurn") is True and not self._active_turn_ids_for(record.id):
@@ -7065,7 +7091,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if not exclude_turns:
             thread["turns"] = turns
         replay_usage = None
-        if cold and not thread["forkedFromId"]:
+        if not paginated and not exclude_turns:
+            replay_usage = restored_token_usage(record, turns, history=turns)
+        elif paginated and cold and not thread["forkedFromId"]:
             visible = thread["turns"] or (initial_turns_page or {}).get("data", [])
             replay_usage = restored_token_usage(record, visible, history=turns)
         elif not cold and not exclude_turns:
@@ -7146,11 +7174,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raise JsonRpcError(INVALID_REQUEST, f"no rollout found for thread id {tid}")
         if ephemeral and defer_goal:
             raise JsonRpcError(INVALID_REQUEST, "`deferGoalContinuation` cannot be combined with `ephemeral`")
-        if ephemeral and not exclude_turns:
-            from .thread_items import has_paginated_history
-
-            if has_paginated_history(source, self._active_turn_ids_for(tid)):
+        paginated = history_mode(source) == "paginated"
+        if paginated and not exclude_turns:
+            if ephemeral:
                 raise JsonRpcError(INVALID_REQUEST, "ephemeral paginated thread/fork requires `excludeTurns: true`")
+            await self._notify_full_history(session)
 
         fork_dynamic_tools_override: list[dict[str, Any]] | None = None
         try:
@@ -7249,6 +7277,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         }
         if sandbox_policy is not None:
             fork_policy["sandbox_policy"] = sandbox_policy
+        if not paginated:
+            fork_policy["history_mode"] = "legacy"
         from backend.conversations.rollout_lineage import RolloutLineageError
 
         try:
@@ -7519,6 +7549,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
         if bool(getattr(record, "ephemeral", False)):
             raise JsonRpcError(INVALID_REQUEST, "ephemeral threads do not support thread/revert")
+        if history_mode(record) != "paginated":
+            raise JsonRpcError(INVALID_REQUEST, "thread/revert only supports paginated threads")
         if self._active_turn_ids_for(tid):
             raise JsonRpcError(INVALID_REQUEST, f"Cannot revert thread while a turn is active: {tid}")
 
@@ -8072,15 +8104,17 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if record.ephemeral:
             # thread_processor.rs::load_live_thread_view has no persisted
             # preview, fork metadata or read receipt to overlay on the config.
-            response["thread"].update(preview="", forkedFromId=None, name=None, path=None, historyMode="paginated")
+            response["thread"].update(preview="", forkedFromId=None, name=None, path=None)
             response["readState"] = None
+        if include_turns and response["thread"]["historyMode"] == "paginated":
+            await self._notify_full_history(_session, read=True)
         snap = _thread_read_state_snapshot(record)
         if snap is not None:
             response["readState"] = snap
         return response
 
     async def handle_thread_turns_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        from .thread_items import has_paginated_history, is_local_thread
+        from .thread_items import has_materialized_history, is_local_thread
 
         tid = validate_turn_list(params)
         record = None
@@ -8088,11 +8122,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
             await self._recover_thread_journal(tid)
             record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         active = self._active_turn_ids_for(tid)
-        if record is None or (tid not in self._loaded_threads and not has_paginated_history(record, active)):
+        if record is None or (tid not in self._loaded_threads and not has_materialized_history(record, active)):
             raise JsonRpcError(INVALID_REQUEST, f"thread not loaded: {tid}")
         if record.ephemeral:
             raise JsonRpcError(INVALID_REQUEST, "ephemeral threads do not support thread/turns/list")
-        if not has_paginated_history(record, active):
+        if not has_materialized_history(record, active):
             raise JsonRpcError(INVALID_REQUEST,
                 f"thread {tid} is not materialized yet; thread/turns/list is unavailable before first user message")
         turns, _ = _thread_history_page(record, active_turn_ids=active)
@@ -8131,7 +8165,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
 
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
-        if record is None or record.ephemeral:
+        if record is None or record.ephemeral or history_mode(record) != "paginated":
             raise JsonRpcError(METHOD_NOT_FOUND, "thread/searchOccurrences is not supported yet")
         turns, _ = _thread_history_page(record, active_turn_ids=self._active_turn_ids_for(tid))
 

@@ -3,12 +3,25 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from collections.abc import Mapping
+import json
 from typing import Any
 
 from .protocol import INVALID_REQUEST, JsonRpcError
 from .thread_items import (
-    invalid_type, cursor_position, history_cursor, page_limit, required_string, validate_page_order,
+    invalid_type, cursor_position, history_cursor, history_mode, page_limit, required_string, validate_page_order,
 )
+
+
+def validate_start_history_mode(params: Mapping[str, Any]) -> str | None:
+    value = params.get("historyMode")
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise invalid_type(value, "string or map")
+    if value not in ("legacy", "paginated"):
+        raise JsonRpcError(INVALID_REQUEST,
+            f"Invalid request: unknown variant `{value}`, expected `legacy` or `paginated`")
+    return "thread/start.historyMode"
 
 
 def validate_turn_page(params: Mapping[str, Any]) -> None:
@@ -91,6 +104,7 @@ class TurnHistory:
 
     def __init__(self, record: Any, turns: list[dict[str, Any]], start: int):
         self.tid = record.id
+        self.paginated = history_mode(record) == "paginated"
         self.turns = turns
         self.positions: dict[str, int] = {}
         self.gaps: set[int] = set()
@@ -107,15 +121,32 @@ class TurnHistory:
                 ordinal += 1
 
     def cursor(self, turn_id: str, *, include_anchor: bool = True) -> str:
+        if not self.paginated:
+            return json.dumps({"turnId": turn_id, "includeAnchor": include_anchor}, ensure_ascii=False, separators=(",", ":"))
         return history_cursor(self.tid, self.positions[turn_id], scope="turns", include_anchor=include_anchor)
+
+    def _cursor_position(self, cursor: str) -> tuple[int, bool]:
+        if self.paginated:
+            return cursor_position(cursor, self.tid, self.start, turn_positions=self.positions)
+        # thread_processor.rs:6249–6348 uses a stable turn ID in legacy rollouts.
+        try:
+            anchor = json.loads(cursor)
+            key, include = anchor["turnId"], anchor["includeAnchor"]
+            if not isinstance(key, str) or not isinstance(include, bool):
+                raise ValueError
+        except (KeyError, ValueError, TypeError, RecursionError):
+            raise JsonRpcError(INVALID_REQUEST, f"invalid cursor: {cursor}") from None
+        if key not in self.positions:
+            raise JsonRpcError(INVALID_REQUEST, "invalid cursor: anchor turn is no longer present")
+        return self.positions[key], include
 
     def page(self, params: Mapping[str, Any], *, cursor: str | None = None) -> dict[str, Any]:
         reverse = params.get("sortDirection") != "asc"
         view = params.get("itemsView") or "summary"
         limit = page_limit(params.get("limit"))
         lower, upper = 0, len(self.turns)
-        if cursor is not None:
-            pos, include = cursor_position(cursor, self.tid, self.start, turn_positions=self.positions)
+        if cursor is not None and (self.paginated or self.turns):
+            pos, include = self._cursor_position(cursor)
             if pos in self.gaps:
                 raise JsonRpcError(INVALID_REQUEST, "invalid cursor: position outside thread lineage")
             def position(turn: dict[str, Any]) -> int:
