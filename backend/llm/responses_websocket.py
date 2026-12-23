@@ -138,6 +138,7 @@ class ResponsesWebSocketRequest:
         self.payload: dict[str, Any] = {}
         self.response: dict[str, Any] | None = None
         self.active_response_id: str | None = None
+        self.close_code: int | None = None
         self.interrupt_on_cancel: bool = True
         self._interrupt_attempted = False
         self._interrupt_reusable = False
@@ -447,8 +448,8 @@ class ResponsesWebSocketRequest:
                     pass
             raise
         except ConnectionClosed as exc:
-            close_code = exc.rcvd.code if exc.rcvd is not None else 1006
-            failure = f"Responses WebSocket connection closed before request completion (WebSocket code {close_code})"
+            self.close_code = exc.rcvd.code if exc.rcvd is not None else 1006
+            failure = f"Responses WebSocket connection closed before request completion (WebSocket code {self.close_code})"
         else:
             return
         # Translate at the transport boundary. Generic provider-error parsing

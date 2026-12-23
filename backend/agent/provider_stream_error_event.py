@@ -96,7 +96,7 @@ def desktop_response_failure(stream_text: Any, raw: dict[str, Any] | None) -> bo
     return bool(
         getattr(stream_text, "project_commentary_as_message", False) and raw
         and raw.get("provider") == "openai_responses"
-        and raw.get("event_type") in {"response.failed", "eof_without_terminal"}
+        and raw.get("event_type") in {"response.failed", "eof_without_terminal", "websocket_closed"}
     )
 
 
@@ -393,6 +393,12 @@ async def handle_provider_error_event(
             if closed:
                 append_assistant_history(context_builder, "", provider_items=closed, answer_source="retained")
                 injected_messages = (context_builder._history[-1], *injected_messages)
+            # A release build hides the first WebSocket reconnect. Discard
+            # the uncommitted item even when there will be no public error.
+            cancelled = stream_text.cancel_active_agent_message()
+            if cancelled is not None:
+                cancelled.data["finish_reason"] = "provider_retry"
+                yield cancelled
             if stream_state.rate_limits_updated:
                 stream_state.rate_limits_updated = False
                 yield context_builder.token_count_event()
@@ -402,7 +408,6 @@ async def handle_provider_error_event(
             if retry_delay is None:
                 # responses_retry.rs:169–176 returns the original error. Do
                 # not turn the last attempt's incomplete delta into an answer.
-                stream_text.cancel_active_agent_message()
                 await turn_kernel.close_provider_attempt(
                     provider_attempt, status="failed", summary="Provider stream retries exhausted",
                     data=provider_failure_data,
@@ -445,7 +450,8 @@ async def handle_provider_error_event(
             if disconnect_detail:
                 # core/src/responses_retry.rs:142–161 hides the first WS
                 # reconnect in release builds, but announces each SSE retry.
-                websocket = "transport" in (raw.get("request_summary") or {})
+                transport = (raw.get("request_summary") or {}).get("transport") or {}
+                websocket = transport.get("mode") == "websocket"
                 if not switched_transport and not connection_retry and (new_attempt > 1 or not websocket):
                     notification = AgentEvent.error(
                         f"Reconnecting... {new_attempt}/{effective_max_retries}",
