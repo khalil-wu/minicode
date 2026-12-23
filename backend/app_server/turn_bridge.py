@@ -1691,8 +1691,9 @@ def build_restored_context_builder(
     config: Any | None,
     skill_manager: Any | None = None,
     memory_manager: Any | None = None,
+    restore_history: bool = True,
 ) -> Any:
-    """Create a ContextBuilder hydrated from persisted context_snapshot or transcript."""
+    """Construct a thread builder, optionally restoring its persisted history."""
     from backend.agent.context import ContextBuilder
 
     effective_cfg: dict[str, Any] = {}
@@ -1735,6 +1736,8 @@ def build_restored_context_builder(
         skill_config_stack=layer_stack,
         client_supplies_worktree_preference=True,
     )
+    if not restore_history:
+        return builder
     snapshot = copy.deepcopy(dict(raw_snapshot)) if isinstance(raw_snapshot, dict) else {}
     existing_history = snapshot.get("history")
     if isinstance(existing_history, list) and existing_history:
@@ -3447,25 +3450,9 @@ def _accumulate_token_usage(
     }
 
 
-def _create_app_server_dynamic_tool(
-    spec: Mapping[str, Any],
-    *,
-    session: JsonRpcSession,
-    thread_id: str,
-    turn_id: str,
-    active_turn: ActiveTurn,
-    safe_notify: Callable[[str, dict[str, Any]], Any],
-    supported_result_format: str | None = None,
-) -> Any:
-    from backend.tools.base import (
-        BaseTool,
-        CodeModeToolResult,
-        CodeModeToolResultFormat,
-        PermissionLevel,
-        ToolResult,
-        ToolSchema,
-        default_namespace_description,
-    )
+def _dynamic_tool_declaration(spec: Mapping[str, Any]) -> type:
+    """Expose the client declaration before an executing turn or RPC session exists."""
+    from backend.tools.base import BaseTool, PermissionLevel, ToolSchema, default_namespace_description
     from backend.tools.contracts import ToolSpec
 
     raw_name = str(spec["name"])
@@ -3487,9 +3474,8 @@ def _create_app_server_dynamic_tool(
         namespace_description = ""
     input_schema = copy.deepcopy(dict(spec.get("inputSchema") or {"type": "object", "properties": {}}))
     is_deferred = bool(spec.get("deferLoading") or spec.get("defer_loading"))
-    identity_payload = {"namespace": namespace, "tool": raw_name}
 
-    class _DynamicClientTool(BaseTool):
+    class _DynamicDeclaration(BaseTool):
         name = reg_name
         description = tool_description
         permission = PermissionLevel.AUTO
@@ -3523,6 +3509,29 @@ def _create_app_server_dynamic_tool(
                 namespace_tool_name=raw_name if namespace else "",
             )
 
+        async def execute(self, args, context=None):
+            raise RuntimeError("Dynamic tool execution requires an active turn")
+
+    return _DynamicDeclaration
+
+
+def _create_app_server_dynamic_tool(
+    spec: Mapping[str, Any],
+    *,
+    session: JsonRpcSession,
+    thread_id: str,
+    turn_id: str,
+    active_turn: ActiveTurn,
+    safe_notify: Callable[[str, dict[str, Any]], Any],
+    supported_result_format: str | None = None,
+) -> Any:
+    from backend.tools.base import CodeModeToolResult, CodeModeToolResultFormat, ToolResult
+
+    declaration = _dynamic_tool_declaration(spec)
+    namespace, raw_name = declaration.dynamic_namespace, declaration.dynamic_tool_name
+    identity_payload = {"namespace": namespace, "tool": raw_name}
+
+    class _DynamicClientTool(declaration):
         async def execute(self, args: dict[str, Any], context: Any = None) -> ToolResult:
             call_id = str(getattr(context, "tool_call_id", "") or f"dyn_{uuid.uuid4().hex[:12]}")
 
@@ -3811,6 +3820,50 @@ def _extend_recovered_history(
     return result
 
 
+def thread_model_config(config: AppConfig, *, selected_model: str, selected_provider: str,
+        selected_effort: str, effective_summary: str | None, effective_service_tier: str | None,
+        output_schema: dict[str, Any] | None = None) -> AppConfig:
+    """Apply the thread's selection and request preferences before capturing its adapter."""
+    from backend.llm.model_request_policy import enabled_service_tier, resolve_model_request_policy
+
+    if selected_model or selected_provider or selected_effort:
+        llm_updates: dict[str, Any] = {}
+        if selected_model:
+            llm_updates["model"] = selected_model
+        if selected_provider:
+            llm_updates["provider"] = selected_provider
+        if selected_effort:
+            llm_updates["reasoning_effort"] = selected_effort
+        # Codex turn_context.rs::with_model resolves the selected ModelInfo.
+        # The existing catalog/factory owns any replacement declaration.
+        if (
+            (selected_model and selected_model != config.llm.model)
+            or (selected_provider and selected_provider != config.llm.provider)
+        ):
+            llm_updates["input_modalities"] = ()
+        config = replace(config, llm=replace(config.llm, **llm_updates))
+
+    base_policy = config.model_request_policy
+    if base_policy is None:
+        base_policy = resolve_model_request_policy(
+            config,
+            model=config.llm.model,
+            root_service_tier=effective_service_tier,
+        )
+    policy_updates: dict[str, Any] = {}
+    if effective_summary is not None:
+        policy_updates["reasoning_summary"] = effective_summary
+    if config.model_request_policy is not None and effective_service_tier is not None:
+        policy_updates["service_tier"] = enabled_service_tier(config, effective_service_tier)
+    if output_schema is not None:
+        policy_updates["final_output_json_schema"] = copy.deepcopy(output_schema)
+    if policy_updates:
+        config = replace(config, model_request_policy=replace(base_policy, **policy_updates))
+    elif config.model_request_policy is None:
+        config = replace(config, model_request_policy=base_policy)
+    return config
+
+
 def _bind_native_thread_policy(adapter: LLMAdapter, config: AppConfig) -> bool:
     """Bind the owned Responses transport to this step's captured native ModelInfo."""
     from backend.llm.model_request_policy import native_reasoning_policy, resolve_model_request_policy
@@ -3939,6 +3992,7 @@ class ThreadModelResources:
             return
         from backend.llm.openai_adapter import OpenAIAdapter
 
+        await thread_runtime.finish_startup_prewarm()
         if isinstance(adapter, OpenAIAdapter):
             thread_runtime.responses_session = await adapter.bind_responses_session(thread_runtime.responses_session)
         elif thread_runtime.responses_session is not None:
@@ -4880,23 +4934,6 @@ async def run_thread_turn(
         selected_model = model_overrides.get("model") or str(selection.get("model") or "").strip()
         selected_provider = model_overrides.get("provider") or str(selection.get("provider") or "").strip()
         selected_effort = model_overrides.get("reasoning_effort") or str(selection.get("reasoning_effort") or "").strip()
-        if selected_model or selected_provider or selected_effort:
-            llm_updates: dict[str, Any] = {}
-            if selected_model:
-                llm_updates["model"] = selected_model
-            if selected_provider:
-                llm_updates["provider"] = selected_provider
-            if selected_effort:
-                llm_updates["reasoning_effort"] = selected_effort
-            # Codex turn_context.rs::with_model resolves the selected ModelInfo.
-            # The existing catalog/factory owns any replacement declaration.
-            if (
-                (selected_model and selected_model != config.llm.model)
-                or (selected_provider and selected_provider != config.llm.provider)
-            ):
-                llm_updates["input_modalities"] = ()
-            config = replace(config, llm=replace(config.llm, **llm_updates))
-
         effective_summary = (
             validated_settings["summary"]
             if "summary" in validated_settings
@@ -4934,24 +4971,9 @@ async def run_thread_turn(
 
         from backend.llm.model_request_policy import enabled_service_tier, resolve_model_request_policy
 
-        base_policy = config.model_request_policy
-        if base_policy is None:
-            base_policy = resolve_model_request_policy(
-                config,
-                model=config.llm.model,
-                root_service_tier=effective_service_tier,
-            )
-        policy_updates: dict[str, Any] = {}
-        if effective_summary is not None:
-            policy_updates["reasoning_summary"] = effective_summary
-        if config.model_request_policy is not None and effective_service_tier is not None:
-            policy_updates["service_tier"] = enabled_service_tier(config, effective_service_tier)
-        if output_schema is not None:
-            policy_updates["final_output_json_schema"] = copy.deepcopy(output_schema)
-        if policy_updates:
-            config = replace(config, model_request_policy=replace(base_policy, **policy_updates))
-        elif config.model_request_policy is None:
-            config = replace(config, model_request_policy=base_policy)
+        config = thread_model_config(config, selected_model=selected_model, selected_provider=selected_provider,
+            selected_effort=selected_effort, effective_summary=effective_summary,
+            effective_service_tier=effective_service_tier, output_schema=output_schema)
 
         parent_config = config
         if is_review_task:
@@ -5178,8 +5200,6 @@ async def run_thread_turn(
         runtime = default_runtime()
         store_id = await to_thread_cancel_safe(repo.store_instance_id)
         thread_runtime = service.thread_runtime(store_id, thread_id)
-        if not is_review_task:
-            await model_resources.bind_transport(thread_runtime)
         journal = None if record.ephemeral else runtime.execution_journal(
             execution_journal_owner("review", store_id, thread_id, turn_id)
             if is_review_task else execution_journal_owner("conversation", store_id, thread_id)
@@ -5432,6 +5452,11 @@ async def run_thread_turn(
             },
         })
 
+        # tasks/regular.rs consumes startup prewarm after TurnStarted, before
+        # UserPromptSubmit and any model generation. A slow peer cannot hide
+        # the turn from the client while its prefix is in flight.
+        if not is_review_task:
+            await model_resources.bind_transport(thread_runtime)
         if review_user_item is not None:
             await _emit_item_started(review_user_item)
             await _emit_item_completed(review_user_item)

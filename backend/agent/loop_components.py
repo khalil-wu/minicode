@@ -66,6 +66,19 @@ class AgentLoopComponents:
     provider_completion: ProviderCompletionCoordinator
 
 
+async def capture_mcp_catalog(registry, run_context):
+    mcp_manager = (registry.mcp_tool_registry._mcp_manager if registry.mcp_tool_registry is not None
+        else run_context.mcp_manager)
+    if mcp_manager is not None:
+        await mcp_manager.capture_tool_catalogs()
+    if registry.mcp_tool_registry is not None:
+        registry.mcp_tool_registry.sync()
+    return (
+        mcp_registry_version(mcp_manager),
+        collect_mcp_instructions(mcp_manager) if mcp_manager is not None else {},
+    )
+
+
 def build_agent_loop_components(
     *,
     bootstrap: AgentLoopBootstrap,
@@ -192,18 +205,6 @@ def build_agent_loop_components(
     )
     tool_context.metadata[ACTIVE_TOOLSET_POLICY_METADATA_KEY] = active_toolset_policy
     bootstrap.run_context.toolset_policy = active_toolset_policy
-    async def mcp_catalog(registry):
-        mcp_manager = (registry.mcp_tool_registry._mcp_manager if registry.mcp_tool_registry is not None
-            else bootstrap.run_context.mcp_manager)
-        if mcp_manager is not None:
-            await mcp_manager.capture_tool_catalogs()
-        if registry.mcp_tool_registry is not None:
-            registry.mcp_tool_registry.sync()
-        return (
-            mcp_registry_version(mcp_manager),
-            collect_mcp_instructions(mcp_manager) if mcp_manager is not None else {},
-        )
-
     llm_request_metadata = build_llm_request_metadata(
         metadata=metadata,
         session_id=bootstrap.session_id,
@@ -233,7 +234,7 @@ def build_agent_loop_components(
         turn_kernel=turn_kernel,
         metadata=metadata,
         workspace_root=bootstrap.workspace_root,
-        mcp_catalog=mcp_catalog,
+        mcp_catalog=partial(capture_mcp_catalog, run_context=bootstrap.run_context),
         active_toolset_policy_factory=lambda *, permission_context: (
             active_toolset_policy_for_context(
                 permission_context=permission_context,

@@ -41,6 +41,72 @@ async def _run_turn(rpc, receive, tid, text="Begin sampling."):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["ready", "rejected", "unload"])
+async def test_idle_thread_prewarm_before_user_input_and_warm_resume(tmp_path, monkeypatch, outcome):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    started, release = asyncio.Event(), asyncio.Event()
+    requests, sockets = [], []
+
+    async def respond(socket):
+        sockets.append(socket)
+        async for raw in socket:
+            body = json.loads(raw)
+            requests.append(body)
+            if body.get("generate") is False:
+                started.set()
+                if outcome == "unload":
+                    await socket.wait_closed()
+                    return
+                await release.wait()
+                if outcome == "rejected":
+                    await socket.send(json.dumps({"type": "response.failed", "response": {
+                        "id": "warmup", "status": "failed", "error": {"code": "server_error", "message": "rejected"},
+                    }}))
+                else:
+                    await socket.send(json.dumps({"type": "response.completed", "response": {
+                        "id": "warmup", "status": "completed", "output": [],
+                    }}))
+                continue
+            for frame in _provider_final("real", "Done."):
+                await socket.send(json.dumps(frame))
+
+    async with serve(respond, "127.0.0.1", 0) as server:
+        _write_websocket_settings(settings, workspace, server.sockets[0].getsockname()[1])
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            try:
+                await asyncio.wait_for(started.wait(), 5)
+                assert len(requests) == len(sockets) == 1 and requests[0]["generate"] is False
+                assert not any(e.get("method") in {"turn/started", "turn/completed", "thread/tokenUsage/updated"}
+                               for e in events)
+                if outcome == "unload":
+                    await rpc("thread/archive", threadId=tid)
+                    await asyncio.wait_for(sockets[0].wait_closed(), 3)
+                    return
+                assert (await rpc("thread/resume", threadId=tid))["thread"]["turns"] == []
+                await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "First question."}])
+                # tasks/regular.rs emits turn/started before consuming the
+                # pending prefix. The provider must not hold up that event.
+                async with asyncio.timeout(3):
+                    while not any(e.get("method") == "turn/started" for e in events):
+                        await receive()
+                assert len(requests) == 1
+            finally:
+                release.set()
+            while (done := await receive()).get("method") != "turn/completed":
+                pass
+            assert done["params"]["turn"]["status"] == "completed"
+            warmup, actual = requests
+            assert "generate" not in actual and "First question." in str(actual["input"])
+            assert actual.get("previous_response_id") == ("warmup" if outcome == "ready" else None)
+            assert len(sockets) == (1 if outcome == "ready" else 2)
+            assert not [e for e in events if e.get("method") in {"error", "warning"}]
+        await asyncio.wait_for(asyncio.gather(*(socket.wait_closed() for socket in sockets)), 3)
+
+
+@pytest.mark.asyncio
 async def test_thread_warmup_only_sends_base_instructions_even_on_cold_resume(tmp_path, monkeypatch):
     settings = _isolate_settings_env(monkeypatch, tmp_path)
     workspace, store = tmp_path / "workspace", tmp_path / "store"

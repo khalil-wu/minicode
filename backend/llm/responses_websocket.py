@@ -105,6 +105,7 @@ class ResponsesWebSocketSession:
     idle: dict[tuple[str, ...], _Connection] = field(default_factory=dict)
     unavailable_status: int | None = None
     fallback_to_http: bool = False
+    startup_prewarm_attempted: bool = False
     closed: bool = False
 
     async def aclose(self) -> None:
