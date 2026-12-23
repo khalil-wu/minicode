@@ -100,6 +100,117 @@ def _write_phase_settings(settings, workspace, endpoint):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["final_answer", None])
+async def test_output_item_done_precedes_response_usage_and_turn_completion(tmp_path, monkeypatch, phase):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    release = asyncio.Event()
+    message = ("reply", phase, "Ready before response.completed")
+
+    async def respond(request, reader, writer):
+        assert request.path == "/v1/responses"
+        frames = _responses([message])
+        frames[-1]["response"]["usage"] = {"input_tokens": 20, "output_tokens": 3, "total_tokens": 23}
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
+        for frame in frames:
+            if frame["type"] == "response.completed":
+                await release.wait()
+            writer.write(("data: " + json.dumps(frame) + "\n\n").encode())
+            await writer.drain()
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        async with _desktop_socket(workspace, tmp_path / "store") as (rpc, receive, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Check the item boundary."}])
+
+            def completed():
+                return _messages(e["params"]["item"] for e in events if e.get("method") == "item/completed")
+
+            try:
+                async with asyncio.timeout(5):
+                    while not completed():
+                        await receive()
+                assert completed() == [message]
+                assert not any(e.get("method") in {"thread/tokenUsage/updated", "account/rateLimits/updated", "turn/completed"}
+                               for e in events)
+            finally:
+                release.set()
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed"
+            assert completed() == [message]
+            updates = [e for e in events if e.get("method") in {"thread/tokenUsage/updated", "account/rateLimits/updated"}]
+            assert [e["method"] for e in updates] == ["thread/tokenUsage/updated", "account/rateLimits/updated"]
+            assert updates[0]["params"]["tokenUsage"]["last"]["totalTokens"] == 23
+            saved = await rpc("thread/read", threadId=tid, includeTurns=True)
+            assert _messages(saved["thread"]["turns"][0]["items"]) == [message]
+        assert len(endpoint.requests) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("closed", [True, False])
+async def test_incomplete_response_keeps_only_closed_items_and_waits_for_user_retry(tmp_path, monkeypatch, closed):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = tmp_path / "store"
+    first = ("first", "final_answer", "Partial answer received before truncation.")
+    retry = ("second", "final_answer", "Retried by the user.")
+
+    async def respond(request, reader, writer):
+        frames = _responses([first if request.index == 1 else retry])
+        terminal = frames[-1]
+        terminal["response"]["usage"] = {"input_tokens": 20, "output_tokens": 3, "total_tokens": 23}
+        if request.index == 1:
+            terminal["type"] = "response.incomplete"
+            terminal["response"].update(status="incomplete", incomplete_details={"reason": "max_output_tokens"})
+            if not closed:
+                assert frames.pop(-2)["type"] == "response.output_item.done"
+                terminal["response"]["output"][0]["status"] = "incomplete"
+        await send_sse(writer, frames)
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Initial question."}])
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert len(endpoint.requests) == 1
+            turn = end["params"]["turn"]
+            assert turn["status"] == "failed"
+            assert turn["error"] == {
+                "message": "Incomplete response returned, reason: max_output_tokens",
+                "codexErrorInfo": "other", "additionalDetails": None, "misalignment": None,
+            }
+            expected = [first] if closed else []
+            assert _messages(e["params"]["item"] for e in events if e.get("method") == "item/completed") == expected
+            updates = [e for e in events if e.get("method") in {"thread/tokenUsage/updated", "error", "thread/status/changed"}]
+            active, usage, failed, error = updates
+            assert active["params"]["status"]["type"] == "active"
+            assert usage["params"]["tokenUsage"]["last"]["totalTokens"] == 0
+            assert usage["params"]["tokenUsage"]["total"]["totalTokens"] == 23
+            assert failed["params"]["status"] == {"type": "systemError"}
+            assert error["params"]["error"] == turn["error"] and error["params"]["willRetry"] is False
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            cold = await rpc("thread/resume", threadId=tid)
+            assert _messages(cold["thread"]["turns"][0]["items"]) == expected
+            assert cold["thread"]["turns"][0]["status"] == "failed"
+            assert cold["thread"]["turns"][0]["error"] == turn["error"]
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Please try again."}])
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed"
+            assert _messages(e["params"]["item"] for e in events if e.get("method") == "item/completed") == [retry]
+            assert len(endpoint.requests) == 2
+            request = json.dumps(endpoint.requests[1].body["input"])
+            assert request.count(first[2]) == int(closed)
+            assert request.count("Please try again.") == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("progress_phase,answer_phase", [
     ("commentary", "final_answer"),
     ("partial_answer", "final_answer"),

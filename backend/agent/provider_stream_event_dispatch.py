@@ -203,13 +203,23 @@ async def dispatch_provider_event(
             mark_completed = getattr(stream_text, "mark_provider_item_completed", None)
             if callable(mark_completed):
                 mark_completed(item_id=event.item_id)
+            # Codex core/src/session/turn.rs:3198–3289,3528–3588 closes
+            # the streamed item on OutputItemDone, before response usage.
+            # The turn still requires a separate provider terminal event.
             if (
                 stream_text.project_commentary_as_message
-                and stream_text.active_agent_message_source == "commentary"
+                and stream_text.agent_message_started
                 and (not event.item_id or event.item_id == stream_text.active_agent_message_id)
+                and (stream_text.active_agent_message_source == "commentary" or (
+                    (event.raw or {}).get("provider") == "openai_responses" and event.provider_items
+                ))
             ):
+                source = stream_text.active_agent_message_source
                 completed = stream_text.complete_active_agent_message(
-                    stream_text.active_agent_message_text, source="commentary", status="completed",
+                    stream_text.active_agent_message_text,
+                    source="model_final" if source == "pending" else source,
+                    status="completed",
+                    provider_raw=stream_state.raw_final_text if source != "commentary" else None,
                 )
                 if completed is not None:
                     yield completed
