@@ -303,6 +303,47 @@ async def test_loaded_threads_keep_separate_idle_connections_and_release_only_th
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["credentials", "route", "network", "provider"])
+async def test_next_turn_rechecks_transport_owner_before_sending_context(change):
+    from backend.application_network import ApplicationNetworkController, DestinationPolicy
+    from backend.llm.openai_adapter import OpenAIAdapter
+
+    async def respond(socket, request, index):
+        await socket.send(json.dumps(terminal(str(index), text="answer")))
+
+    async with endpoint(respond) as (first, requests, sockets):
+        session = await first.bind_responses_session(None)
+        history = [LLMMessage("user", "First prompt.")]
+        await completed(first, history)
+        await first.aclose()
+        assert sockets[0].close_code is None and not first._responses_websocket.idle
+        settings = first._settings
+        policy = None
+        if change == "credentials":
+            settings = replace(settings, api_key="second-fixture")
+        elif change == "route":
+            settings = replace(settings, default_headers=(("x-route", "second-fixture"),))
+        elif change == "provider":
+            settings = replace(settings, provider="second-provider")
+        else:
+            controller = ApplicationNetworkController()
+            controller.publish(0, DestinationPolicy())
+            policy = controller.policy.for_current_generation()
+        second = OpenAIAdapter(settings, network_policy=policy)
+        try:
+            session = await second.bind_responses_session(session)
+            history.extend([LLMMessage("assistant", "answer"), LLMMessage("user", "Next prompt.")])
+            await completed(second, history, owner=metadata("next"))
+            await asyncio.wait_for(sockets[0].wait_closed(), 2)
+            assert len(sockets) == 2 and "previous_response_id" not in requests[-1]
+            assert "First prompt." in str(requests[-1]["input"])
+        finally:
+            await second.aclose()
+            await session.aclose()
+        await asyncio.wait_for(sockets[1].wait_closed(), 2)
+
+
+@pytest.mark.asyncio
 async def test_unstarted_thread_preconnections_do_not_accumulate():
     async with endpoint(None) as (adapter, requests, connections):
         for name in ("first", "second", "third"):

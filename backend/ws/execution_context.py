@@ -17,6 +17,7 @@ from backend.permissions.grants import PermissionGrantStore
 from backend.services.goal_runtime import GoalWallClockAccounting
 
 if TYPE_CHECKING:
+    from backend.llm.responses_websocket import ResponsesWebSocketSession
     from backend.memory.settings import MemorySettings, MemoryVersion
     from backend.agent.environment_selection import ThreadEnvironments
     from backend.agent.environment_prompt import ThreadInstructionCache
@@ -121,6 +122,7 @@ class ConversationThreadRuntime:
     model_context: tuple[Any, dict[str, Any], int, str] | None = None
     model_context_preparation: asyncio.Task[Any] | None = None
     model_config: Any | None = None
+    responses_session: ResponsesWebSocketSession | None = None
     realtime_runtime: Any | None = None
     async_compaction: AsyncCompaction = field(default_factory=AsyncCompaction)
     goal_wall_clock: GoalWallClockAccounting = field(default_factory=GoalWallClockAccounting)
@@ -210,6 +212,9 @@ class ConversationThreadRuntime:
             if not await _run_step(asyncio.wait(pending)):
                 break
         self.model_context = None
+        if self.responses_session is not None:
+            if await _run_step(self.responses_session.aclose()):
+                self.responses_session = None
         if self.mcp_app_runtime is not None:
             if await _run_step(self.mcp_app_runtime.close_conversation(self.store_identity, self.conversation_id)):
                 self.mcp_app_runtime = None
@@ -415,6 +420,7 @@ class ConversationExecutionRegistry:
             return False
         if (
             runtime.thread_environments is not None
+            or runtime.responses_session is not None
             or runtime.mcp_connections is not None
             or runtime.mcp_app_runtime is not None
             or runtime.node_repl_companions is not None

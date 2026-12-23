@@ -174,3 +174,71 @@ async def test_websocket_exhaustion_warns_once_and_restarts_sse_retry_budget(tmp
                 assert notices[-1]["params"]["willRetry"] is False
                 assert notices[-1]["params"]["error"] == turn["error"]
             assert sum(e.get("method") == "thread/tokenUsage/updated" for e in events) == int(sse_failures < 3)
+
+
+@pytest.mark.asyncio
+async def test_fallback_survives_another_turn_only_in_the_same_loaded_thread(tmp_path, monkeypatch):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = tmp_path / "store"
+    async with _fallback_server(settings, workspace, sse_failures=0) as requests:
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            assert (await _run_turn(rpc, receive, tid))["status"] == "completed"
+            assert (await _run_turn(rpc, receive, tid, "Next prompt."))["status"] == "completed"
+            assert [kind for kind, _ in requests] == ["ws", "ws", "ws", "sse", "sse"]
+            assert [i["id"] for i in requests[-1][1]["input"] if i.get("role") == "assistant"] == [
+                "msg_1", "msg_2", "msg_3", "msg_4"]
+            assert sum(e.get("method") == "warning" for e in events) == 1
+            other = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            assert (await _run_turn(rpc, receive, other))["status"] == "completed"
+            assert requests[-1][0] == "ws"
+        async with _desktop_socket(workspace, store) as (rpc, receive, _):
+            await rpc("thread/resume", threadId=tid)
+            assert (await _run_turn(rpc, receive, tid, "After restart."))["status"] == "completed"
+            assert requests[-1][0] == "ws"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("release", ["archive", "delete", "unsubscribe", "revert", "shutdown"])
+async def test_completed_socket_reused_between_turns_and_released_on_unload(tmp_path, monkeypatch, release):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    sockets, requests = [], []
+
+    async def respond(ws):
+        sockets.append(ws)
+        async for raw in ws:
+            body = json.loads(raw)
+            requests.append(body)
+            if body.get("generate") is False:
+                await ws.send(json.dumps({"type": "response.completed", "response": {
+                    "id": "warmup", "status": "completed", "output": [],
+                }}))
+                continue
+            await ws.send(json.dumps({"type": "response.metadata", "headers": {"x-codex-turn-state": "route"}}))
+            for frame in _responses([(f"msg_{len(requests)}", "final_answer", "Done.")]):
+                if "response" in frame:
+                    frame["response"]["id"] = f"resp_{len(requests)}"
+                await ws.send(json.dumps(frame))
+
+    async with serve(respond, "127.0.0.1", 0) as server:
+        _write_websocket_settings(settings, workspace, server.sockets[0].getsockname()[1])
+        if release == "unsubscribe":
+            settings.write_text(json.dumps({**json.loads(settings.read_text()), "thread_unload_delay_secs": 0}))
+        async with _desktop_socket(workspace, tmp_path / "store") as (rpc, receive, _):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            assert (await _run_turn(rpc, receive, tid))["status"] == "completed"
+            second = await _run_turn(rpc, receive, tid, "Next prompt.")
+            assert second["status"] == "completed"
+            assert len(sockets) == 1 and sockets[0].close_code is None
+            assert [body.get("previous_response_id") for body in requests] == [None, "warmup", "resp_2"]
+            assert "x-codex-turn-state" not in requests[-1]["client_metadata"]
+            assert "Next prompt." in str(requests[-1]["input"]) and "Begin sampling." not in str(requests[-1]["input"])
+            if release != "shutdown":
+                options = {"beforeTurnId": second["id"]} if release == "revert" else {}
+                await rpc(f"thread/{release}", threadId=tid, **options)
+                await asyncio.wait_for(sockets[0].wait_closed(), 2)
+        await asyncio.wait_for(sockets[0].wait_closed(), 2)

@@ -5330,20 +5330,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._command_executions.clear()
         self._command_finalize_locks.clear()
         for rt in list(self._thread_runtimes.values()):
-            realtime_rt = getattr(rt, "realtime_runtime", None)
-            if realtime_rt is not None:
-                try:
-                    await realtime_rt.aclose()
-                except Exception:
-                    pass
-                rt.realtime_runtime = None
-            thread_envs = getattr(rt, "thread_environments", None)
-            if thread_envs is not None and callable(getattr(thread_envs, "aclose", None)):
-                try:
-                    await thread_envs.aclose()
-                except Exception:
-                    logger.debug("Ignoring error closing thread environments during shutdown", exc_info=True)
-                rt.thread_environments = None
+            await self._close_thread_runtime(rt)
         self._thread_runtimes.clear()
         if self._environment_manager_lease is not None:
             try:
@@ -7308,22 +7295,20 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
     async def _close_and_drop_thread_runtime(self, tid: str) -> None:
         popped_rt = self._thread_runtimes.pop((self._store_id(), tid), None)
-        if popped_rt is None:
-            return
-        realtime_rt = getattr(popped_rt, "realtime_runtime", None)
-        if realtime_rt is not None:
+        if popped_rt is not None:
+            await self._close_thread_runtime(popped_rt)
+
+    @staticmethod
+    async def _close_thread_runtime(runtime: Any) -> None:
+        for name in ("responses_session", "realtime_runtime", "thread_environments"):
+            resource = getattr(runtime, name, None)
+            if not callable(getattr(resource, "aclose", None)):
+                continue
             try:
-                await realtime_rt.aclose()
+                await resource.aclose()
             except Exception:
-                logger.debug("Ignoring error closing realtime runtime on thread reset", exc_info=True)
-            popped_rt.realtime_runtime = None
-        thread_envs = getattr(popped_rt, "thread_environments", None)
-        if thread_envs is not None and callable(getattr(thread_envs, "aclose", None)):
-            try:
-                await thread_envs.aclose()
-            except Exception:
-                logger.debug("Ignoring error closing thread environments on thread reset", exc_info=True)
-            popped_rt.thread_environments = None
+                logger.debug("Ignoring error closing thread resource %s", name, exc_info=True)
+            setattr(runtime, name, None)
 
     async def _truncate_thread_at_cut(
         self,
@@ -9063,20 +9048,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
                 popped_rt = self._thread_runtimes.pop((store_id, tid), None)
                 if popped_rt is not None:
-                    realtime_rt = getattr(popped_rt, "realtime_runtime", None)
-                    if realtime_rt is not None:
-                        try:
-                            await realtime_rt.aclose()
-                        except Exception:
-                            logger.debug("Ignoring error closing realtime runtime on archive", exc_info=True)
-                        popped_rt.realtime_runtime = None
-                    thread_envs = getattr(popped_rt, "thread_environments", None)
-                    if thread_envs is not None and callable(getattr(thread_envs, "aclose", None)):
-                        try:
-                            await thread_envs.aclose()
-                        except Exception:
-                            logger.debug("Ignoring error closing thread environments on archive", exc_info=True)
-                        popped_rt.thread_environments = None
+                    await self._close_thread_runtime(popped_rt)
                 if ws_manager is not None:
                     ctx = ws_manager.execution_contexts.context_for(tid)
                     if ctx is not None and ctx.thread_runtime.store_identity == store_id:
@@ -9139,20 +9111,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 self._unsubscribe_thread(tid)
                 popped_rt = self._thread_runtimes.pop((store_id, tid), None)
                 if popped_rt is not None:
-                    realtime_rt = getattr(popped_rt, "realtime_runtime", None)
-                    if realtime_rt is not None:
-                        try:
-                            await realtime_rt.aclose()
-                        except Exception:
-                            logger.debug("Ignoring error closing realtime runtime on archive", exc_info=True)
-                        popped_rt.realtime_runtime = None
-                    thread_envs = getattr(popped_rt, "thread_environments", None)
-                    if thread_envs is not None and callable(getattr(thread_envs, "aclose", None)):
-                        try:
-                            await thread_envs.aclose()
-                        except Exception:
-                            logger.debug("Ignoring error closing thread environments on delete", exc_info=True)
-                        popped_rt.thread_environments = None
+                    await self._close_thread_runtime(popped_rt)
                 if self._queued_messages.pop(tid, None) is not None:
                     await self._save_persisted_queues_async()
                 await self._sync_thread_queue_to_shared_durable_async(tid)
@@ -9490,6 +9449,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 llm_adapter = execution.llm
                 compact_memory_manager = None
                 thread_rt_for_compact = self.thread_runtime(store_id, tid)
+                await model_resources.bind_transport(thread_rt_for_compact)
                 compact_mem_settings = thread_rt_for_compact.capture_memory_settings(config.memories)
                 config = replace(config, memories=compact_mem_settings)
                 if config.feature_flags.enabled("memories") and compact_mem_settings.use_memories:

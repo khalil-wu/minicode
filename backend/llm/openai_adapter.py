@@ -38,7 +38,7 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from backend.config import LLMSettings
 from backend.llm.responses_websocket import (
-    ResponsesWebSocketPool, ResponsesWebSocketRequest, WEBSOCKET_BETA,
+    ResponsesWebSocketPool, ResponsesWebSocketRequest, ResponsesWebSocketSession, WEBSOCKET_BETA,
     TURN_STATE_HEADER,
     responses_turn_state_from_headers,
 )
@@ -2706,10 +2706,27 @@ class OpenAIAdapter(LLMAdapter):
         except BaseException:
             return False
 
+    async def bind_responses_session(
+        self, previous: ResponsesWebSocketSession | None,
+    ) -> ResponsesWebSocketSession | None:
+        """Attach a fresh desktop adapter to its loaded thread before first use."""
+        if self._settings.wire_api != "responses" or not self._settings.responses_websocket:
+            if previous is not None:
+                await previous.aclose()
+            return None
+        policy = self._application_network
+        owner = (self._settings.provider, self._responses_url(), policy.controller, policy.generation)
+        if previous is not None and (previous.closed or previous.owner != owner):
+            await previous.aclose()
+            previous = None
+        session = previous or ResponsesWebSocketSession(owner)
+        self._responses_websocket.bind_session(session)
+        return session
+
     def try_fallback_transport(self) -> bool:
         if self._settings.wire_api != "responses" or not self._settings.responses_websocket or self._responses_websocket.http_only:
             return False
-        self._responses_websocket.fallback_to_http = True
+        self._responses_websocket.session.fallback_to_http = True
         return True
 
     @property
@@ -4138,7 +4155,7 @@ class OpenAIAdapter(LLMAdapter):
                     raise
                 # No response.create was sent: switching to HTTP cannot
                 # repeat model generation or a committed tool operation.
-                request.pool.unavailable_status = status
+                request.pool.session.unavailable_status = status
             finally:
                 await _close_async_iterator(events)
         if warmup:
