@@ -458,8 +458,9 @@ async def test_empty_model_settings_sync_and_real_query_rejection_keep_protocol_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("code_mode", [False, True], ids=["source-default", "code-mode"])
 async def test_real_queries_and_warm_history_switches_bind_only_at_execution_boundaries(
-    monkeypatch, protocol_environment,
+    monkeypatch, protocol_environment, code_mode,
 ):
     from backend.config_helpers import SETTINGS_FILE
     from backend.agent.model_execution import ModelExecutionSnapshot
@@ -472,7 +473,10 @@ async def test_real_queries_and_warm_history_switches_bind_only_at_execution_bou
     monkeypatch.setenv("OPENAI_API_KEY", "offline-fixture")
     monkeypatch.setenv("OPENAI_BASE_URL", "https://protocol.invalid/v1")
     monkeypatch.setenv("OPENAI_REASONING_EFFORT", "medium")
-    SETTINGS_FILE.write_text(json.dumps({"llm": {"provider": "openai", "custom": {
+    # codex-rs/features defaults to direct. An opted-in host must recover
+    # Code Mode after visiting a model that explicitly declares direct tools.
+    overrides = {"features": {"code_mode": True}} if code_mode else {}
+    SETTINGS_FILE.write_text(json.dumps({**overrides, "llm": {"provider": "openai", "custom": {
         "api_key": "offline-fixture", "model": "catalog-model", "available_models": ["catalog-model"],
         "base_url": "https://custom.protocol.invalid/v1", "wire_api": "responses", "tool_mode": "direct",
         "model_metadata": {"catalog-model": {"source": "provider", "context_window": 32000,
@@ -519,6 +523,7 @@ async def test_real_queries_and_warm_history_switches_bind_only_at_execution_bou
             before = session._provider_capabilities_payload()
             assert before["model"] == "gpt-6.1-sol" and before["effective_reasoning_effort"] == "medium"
             assert before["reasoning_effort_supported"] is True and adapters == []
+            assert session.runtime_toolset_policy(session.tool_registry).code_mode_enabled is code_mode
             await socket.command("user_message", content="Return the requested result", conversation_id=conversation_id,
                 permission_mode="bypass", client_command_id="first-selected-query", user_message_id="first-user", assistant_message_id="first-assistant")
             done = await socket.until("done", conversation_id=conversation_id)
@@ -654,7 +659,7 @@ async def test_real_queries_and_warm_history_switches_bind_only_at_execution_bou
             assert restored["conversation"]["transcript"][-1]["content"] == "The requested result is ready."
             assert session.provider == "openai" and session.selected_model == "gpt-6.1-sol"
             assert session._provider_capabilities_payload()["model"] == "gpt-6.1-sol"
-            assert session.runtime_toolset_policy(session.tool_registry).code_mode_enabled is True
+            assert session.runtime_toolset_policy(session.tool_registry).code_mode_enabled is code_mode
             assert len(adapters) == len(requests) == 2 and session.llm is adapters[1]
             probe = session.session_lifecycle.sandbox_capability_task
             if probe is not None:
