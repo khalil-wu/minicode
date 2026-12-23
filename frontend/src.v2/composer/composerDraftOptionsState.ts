@@ -185,23 +185,16 @@ export function migrateDraftMemoryToConversation(
   if (!conversationId) return undefined;
   const ext = preCapturedExt ?? getDraftExtendedOptions(draftId) ?? getDraftExtendedOptions(PENDING_DRAFT_SLOT_ID);
   const override = (draftId ? draftMemoryOverrides.get(draftId) : undefined) ?? draftMemoryOverrides.get(PENDING_DRAFT_SLOT_ID);
-  const useMemories = ext?.ephemeral
-    ? false
-    : typeof ext?.useMemories === "boolean"
-      ? ext.useMemories
-      : override?.useMemories;
-  const memoryMode: "enabled" | "disabled" | undefined = ext?.ephemeral
-    ? "disabled"
-    : ext?.memoryMode === "enabled" || ext?.memoryMode === "disabled"
-      ? ext.memoryMode
-      : typeof override?.generateMemories === "boolean"
-        ? (override.generateMemories ? "enabled" : "disabled")
-        : undefined;
+  if (draftId) draftMemoryOverrides.delete(draftId);
+  draftMemoryOverrides.delete(PENDING_DRAFT_SLOT_ID);
+  if (ext?.ephemeral) return { useMemories: false, memoryMode: "disabled" };
+  const useMemories = typeof ext?.useMemories === "boolean" ? ext.useMemories : override?.useMemories;
+  const memoryMode = ext?.memoryMode === "enabled" || ext?.memoryMode === "disabled"
+    ? ext.memoryMode
+    : typeof override?.generateMemories === "boolean" ? (override.generateMemories ? "enabled" : "disabled") : undefined;
   if (typeof useMemories === "boolean" || memoryMode) {
     recordMaterializedConversationMemoryState(conversationId, { useMemories, memoryMode });
   }
-  if (draftId) draftMemoryOverrides.delete(draftId);
-  draftMemoryOverrides.delete(PENDING_DRAFT_SLOT_ID);
   return getMaterializedConversationMemoryState(conversationId);
 }
 

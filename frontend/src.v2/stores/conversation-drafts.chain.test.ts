@@ -2,7 +2,8 @@
 import { File as NativeFile } from "node:buffer";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAppStore, waitComposerDraftRecovery } from "./index";
-import { discardConversationDraftsForOwner, getDraftExtendedOptions, invalidateConversationDraftSelection } from "./conversation-drafts";
+import { activeDraftStorageKey, discardConversationDraftsForOwner, getDraftExtendedOptions, invalidateConversationDraftSelection,
+  startExtendedConversationDraft } from "./conversation-drafts";
 import { applyServiceTierSetting, getServiceTier, resetServiceTierStateForTests } from "../composer/serviceTierState";
 import { emptyConversationWorkbenchState } from "./ui-slice";
 import type { AppStore } from "./types";
@@ -184,6 +185,57 @@ it("opens and reuses a local draft with zero create, while the real owner's mess
   expect(useAppStore.getState().conversationWorkbenchStates.old.draft).toBe("old unsent input");
   expect(useAppStore.getState().conversations.map(item => item.id)).toEqual(["old"]);
   expect(sendClientCommandAwaitResult).not.toHaveBeenCalled();
+});
+
+it("keeps temporary drafts out of home, IndexedDB and the last ordinary draft selection", async () => {
+  const ordinary = currentDraft();
+  useAppStore.getState().setDraft("keep this ordinary draft");
+  const temporary = () => startExtendedConversationDraft({ workspaceRoot: root, ephemeral: true });
+  const first = temporary();
+  expect(useAppStore.getState().draft).toBe("");
+  useAppStore.getState().setDraft("private unsent");
+  const second = temporary();
+  expect(second).not.toBe(first);
+  expect(useAppStore.getState().draft).toBe("");
+  useAppStore.getState().setDraft("second private unsent");
+  await flushComposerDrafts();
+  expect((await loadComposerDrafts()).map(item => [item.owner.id, item.draft.draft])).toEqual([[ordinary, "keep this ordinary draft"]]);
+  expect(localStorage.getItem(activeDraftStorageKey())).toBe(ordinary);
+  expect(currentDraft()).toBe(ordinary);
+  expect(useAppStore.getState().draft).toBe("keep this ordinary draft");
+  expect(getDraftExtendedOptions(ordinary)).toBeUndefined();
+});
+
+it("never promotes a temporary draft into an empty project's first ordinary chat", () => {
+  const temporary = startExtendedConversationDraft({ workspaceRoot: root, ephemeral: true });
+  useAppStore.getState().setDraft("private unsent");
+  const ordinary = currentDraft();
+  expect(ordinary).not.toBe(temporary);
+  expect(useAppStore.getState().draft).toBe("");
+  expect(getDraftExtendedOptions(ordinary)).toBeUndefined();
+});
+
+it("keeps a materialized temporary owner out of draft recovery through a rejected switch and retry", async () => {
+  const ordinary = currentDraft();
+  useAppStore.getState().setDraft("normal text");
+  const temporary = startExtendedConversationDraft({ workspaceRoot: root, ephemeral: true });
+  useAppStore.getState().setDraft("private first submission");
+  vi.mocked(sendClientCommand).mockImplementationOnce(() => false);
+  expect(await useAppStore.getState().materializeConversationDraft(temporary)).toBeNull();
+  expect(commandOfType("conversation.create")).toMatchObject({ ephemeral: true, memory_mode: "disabled", use_memories: false });
+  await flushComposerDrafts();
+  expect((await loadComposerDrafts()).map(item => item.owner.id)).toEqual([ordinary]);
+  const owner = await useAppStore.getState().materializeConversationDraft(temporary);
+  expect(owner).toBeTruthy();
+  expect(useAppStore.getState().conversationId).toBe(owner);
+  expect(getDraftExtendedOptions(temporary)).toBeUndefined();
+  useAppStore.getState().setDraft("private follow-up");
+  await flushComposerDrafts();
+  expect(localStorage.getItem(LS.conversation.activeId)).toBe("");
+  expect(localStorage.getItem(activeDraftStorageKey())).toBe(ordinary);
+  expect(currentDraft()).toBe(ordinary);
+  await flushComposerDrafts();
+  expect((await loadComposerDrafts()).map(item => [item.owner.id, item.draft.draft])).toEqual([[ordinary, "normal text"]]);
 });
 
 it("moves an authored ownerless body once without recreating its legacy cwd alias during selection", async () => {

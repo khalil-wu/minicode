@@ -99,22 +99,18 @@ export function startExtendedConversationDraft(options: ExtendedConversationDraf
   const { ephemeral, memoryMode, useMemories, environmentName, includeUncommitted, remoteHostId, serviceTier, ...baseOptions } = options;
   const hasExtended = ephemeral !== undefined || memoryMode !== undefined || useMemories !== undefined
     || Boolean(environmentName) || includeUncommitted !== undefined || Boolean(remoteHostId) || serviceTier !== undefined;
-  const draftId = startConversationDraft({
+  return openConversationDraft({
     ...baseOptions,
     ...(hasExtended && (ephemeral || remoteHostId) ? { forceNew: true } : {}),
-  });
-  if (hasExtended) {
-    setDraftExtendedOptions(draftId, {
-      ...(ephemeral !== undefined ? { ephemeral } : {}),
-      ...(memoryMode !== undefined ? { memoryMode } : ephemeral ? { memoryMode: "disabled" } : {}),
-      ...(useMemories !== undefined ? { useMemories } : ephemeral ? { useMemories: false } : {}),
-      ...(environmentName ? { environmentName } : {}),
-      ...(includeUncommitted !== undefined ? { includeUncommitted } : {}),
-      ...(remoteHostId ? { remoteHostId } : {}),
-      ...(serviceTier !== undefined ? { serviceTier } : {}),
-    });
-  }
-  return draftId;
+  }, undefined, hasExtended ? {
+    ...(ephemeral !== undefined ? { ephemeral } : {}),
+    ...(memoryMode !== undefined ? { memoryMode } : ephemeral ? { memoryMode: "disabled" } : {}),
+    ...(useMemories !== undefined ? { useMemories } : ephemeral ? { useMemories: false } : {}),
+    ...(environmentName ? { environmentName } : {}),
+    ...(includeUncommitted !== undefined ? { includeUncommitted } : {}),
+    ...(remoteHostId ? { remoteHostId } : {}),
+    ...(serviceTier !== undefined ? { serviceTier } : {}),
+  } : undefined);
 }
 export const activeDraftStorageKey = () => `minicode.conversationDraft.active:${draftWindowOwnerId()}`;
 export const savedActiveConversationDraftId = () => {
@@ -322,8 +318,10 @@ export const selectConversationDraft = (id: string, options: { snapshotCurrent?:
     mentionResults: [], slashPanelOpen: false, mentionPanelOpen: false, actionChip: null,
   });
   useAppStore.getState().setAppMode(context.appMode);
-  writeLS(activeDraftStorageKey(), id);
-  writeLS(LS.conversation.activeId, "");
+  if (!context.ephemeral) {
+    writeLS(activeDraftStorageKey(), id);
+    writeLS(LS.conversation.activeId, "");
+  }
   requestAnimationFrame(() => {
     if (useAppStore.getState().activeConversationDraftId === id) window.dispatchEvent(new Event("composer:focus"));
   });
@@ -370,7 +368,8 @@ export function continueHomeAfterBackgroundSubmit(id: string): string | undefine
     sidebarSectionId: submitted.sidebarSectionId, appMode: submitted.appMode, officialAccount: submitted.officialAccount }, submitted);
 }
 
-function openConversationDraft(options: ConversationDraftOptions, continued?: ConversationDraftContext): string {
+function openConversationDraft(options: ConversationDraftOptions, continued?: ConversationDraftContext,
+  extended = continued ? getDraftExtendedOptions(continued.id) : undefined): string {
   const state = useAppStore.getState();
   const currentIsProjectless = state.conversations.some(item => item.id === state.conversationId
     && item.executionCwd && !item.workspaceRoot && !item.worktreePath);
@@ -385,16 +384,21 @@ function openConversationDraft(options: ConversationDraftOptions, continued?: Co
     && (!saved.conversationId || (activationFailedDrafts.has(saved.id) && state.conversationId !== saved.conversationId))
     && !materializations.has(saved.id),
   );
-  if (!options.forceNew && saved && canReuseSaved) { selectConversationDraft(saved.id); return saved.id; }
+  if (!options.forceNew && saved && canReuseSaved) {
+    if (extended) setDraftExtendedOptions(saved.id, extended);
+    selectConversationDraft(saved.id);
+    return saved.id;
+  }
   if (state.conversationId) state.snapshotAgentState(state.conversationId);
   state.snapshotWorkbenchState();
   const context = newConversationDraftContext(state, workspaceRoot, bindWorkspace, options);
+  // Publish the privacy flag with the draft, before subscribers can snapshot it.
+  if (extended?.ephemeral) context.ephemeral = true;
+  if (extended) setDraftExtendedOptions(context.id, extended);
   if (continued) {
     context.modelSelection = { ...continued.modelSelection };
     context.modelProjection = continued.modelProjection;
     context.permissionEdited = continued.permissionEdited;
-    const extended = getDraftExtendedOptions(continued.id);
-    if (extended) setDraftExtendedOptions(context.id, extended);
   }
   if (!options.forceNew) {
     transferDiffComments(getDiffCommentScope(null, workspaceRoot), getDiffCommentScope(context.id, workspaceRoot));
@@ -408,7 +412,8 @@ function openConversationDraft(options: ConversationDraftOptions, continued?: Co
     if (!options.forceNew) delete bodies[legacyKey];
     bodies[context.id] = continued ? { ...body, agentMode: state.agentMode } : body;
     return { conversationDrafts: { ...current.conversationDrafts, [context.id]: context },
-      workspaceComposerDrafts: bodies, homeConversationDraftIds: { ...current.homeConversationDraftIds, [key]: context.id } };
+      workspaceComposerDrafts: bodies,
+      homeConversationDraftIds: context.ephemeral ? current.homeConversationDraftIds : { ...current.homeConversationDraftIds, [key]: context.id } };
   });
   selectConversationDraft(context.id, { snapshotCurrent: false });
   return context.id;
@@ -624,6 +629,7 @@ export const materializeConversationDraft = (id: string): Promise<string | null>
         delete nextBodies[id];
         return { homeConversationDraftIds: nextHome, workspaceComposerDrafts: nextBodies };
       });
+      clearDraftExtendedOptions(id);
       return targetOwner;
     }
     const body = (atStart.activeConversationDraftId === id ? composerDraftOf(atStart) : atStart.workspaceComposerDrafts[id]) ?? emptyComposerDraft();

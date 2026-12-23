@@ -1557,6 +1557,26 @@ describe("Composer goal bar", () => {
     expect(permBtn.textContent).toContain("完全访问");
   });
 
+  it("does not mirror temporary submissions into conversation or workspace history when the user navigates before admission", async () => {
+    localStorage.clear();
+    const workspaceRoot = "/tmp/shared-ws";
+    appendPromptHistory(workspaceRoot, "keep this");
+    mocks.sendChatMessage.mockImplementationOnce(async (options: SendChatMessageOptions) => {
+      useAppStore.setState({ conversationId: "ordinary", conversations: [{ id: "ordinary", title: "ordinary", updatedAt: "now" }] });
+      options.onSubmitted?.();
+      return true;
+    });
+    useAppStore.setState({ conversationId: "private", activeConversationDraftId: null, workingDirectory: workspaceRoot,
+      conversations: [{ id: "private", title: "private", workspaceRoot, updatedAt: "now", ephemeral: true }],
+      currentModel: "gpt-5", isConnected: true, isStreaming: false, draft: "temporary prompt", attachments: [],
+      selectedSkills: [], selectedMentions: [], slashPanelOpen: false, mentionPanelOpen: false });
+    render(<Composer />);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(mocks.sendChatMessage).toHaveBeenCalledOnce());
+    expect(readPromptHistory({ conversationId: "private", workspaceRoot })).toEqual([]);
+    expect(readPromptHistory(workspaceRoot)).toEqual(["keep this"]);
+  });
+
   it("W7FE1-03: mirrors conversation submissions to workspace history so new chats can recall prior workspace prompts", async () => {
     localStorage.clear();
     mocks.sendChatMessage.mockImplementationOnce(async (options: SendChatMessageOptions) => {

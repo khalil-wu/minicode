@@ -1550,6 +1550,7 @@ export interface ReplyAttachmentMeta {
 
 export interface ConversationMeta {
   agentMode?: AgentMode;
+  ephemeral?: boolean;
   id: string;
   title: string;
   updatedAt: string;
@@ -1672,6 +1673,7 @@ export interface OfficialDraftAccount {
 
 export interface ConversationDraftContext {
   id: string;
+  ephemeral?: boolean;
   quickChatDestinationDraftId?: string;
   pendingUserMessage?: ChatMessage;
   workspaceRoot: string;
