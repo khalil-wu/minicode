@@ -539,6 +539,75 @@ test("New Window retains the saved workspace file only for its first matching ad
   }
 });
 
+test("reopening a saved Code workspace retains its free owner across unrelated new windows", async t => {
+  const { manager, profile } = windowFixture(t);
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(profile, "local-")));
+  const file = path.join(root, "雪 + %.code-workspace"), other = path.join(root, "other.code-workspace");
+  for (const name of [file, other]) fs.writeFileSync(name, '{"folders":[]}');
+  const primary = await manager.createMainWindow();
+  const record = manager.getWindowRecord;
+  const open = name => manager.createNewWindow({ initialCodeWorkspace: root, initialCodeWorkspaceFile: name,
+    initialCodeOpener: { instanceId: record(primary).windowInstanceId, presentationId: "current", file: name } });
+  const closeAdmitted = (win, name) => {
+    delete record(win).initialSavedWorkspace;
+    record(win).codeWorkspace = { root, file: name, conversationId: "private-task" };
+    win.close();
+  };
+  const first = await open(file), second = await open(other);
+  const { windowOwnerId, windowInstanceId } = record(first), otherOwner = record(second).windowOwnerId;
+  assert.notEqual(windowOwnerId, record(primary).windowOwnerId);
+  closeAdmitted(first, file);
+  closeAdmitted(second, other);
+  for (const closeEarly of [false, true]) {
+    const unrelated = await manager.createNewWindow({ initialCodeWorkspace: "" });
+    assert.ok(![windowOwnerId, otherOwner].includes(record(unrelated).windowOwnerId));
+    assert.equal(record(unrelated).initialSavedWorkspace, undefined);
+    if (closeEarly) unrelated.close();
+    const reopenedOther = await open(other), reopened = await open(file);
+    assert.equal(record(reopenedOther).windowOwnerId, otherOwner);
+    assert.equal(record(reopened).windowOwnerId, windowOwnerId);
+    assert.notEqual(record(reopened).windowInstanceId, windowInstanceId);
+    assert.deepEqual({ ...record(reopened).initialNavigation }, { conversationId: null, codeWorkspace: root });
+    assert.deepEqual({ ...record(reopened).initialSavedWorkspace }, { root, file });
+    assert.equal(record(reopened).codeWorkspace, undefined);
+    const concurrent = await open(file);
+    assert.notEqual(record(concurrent).windowOwnerId, windowOwnerId);
+    concurrent.close();
+    closeAdmitted(reopened, file);
+    closeAdmitted(reopenedOther, other);
+    if (!closeEarly) unrelated.close();
+  }
+});
+
+test("only an ordinary Code opener can select a matching local saved workspace owner", async t => {
+  const { manager, profile } = windowFixture(t);
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(profile, "local-")));
+  const file = path.join(root, "saved.code-workspace"); fs.writeFileSync(file, '{"folders":[]}');
+  const target = { root, file, conversationId: "prior" };
+  const persist = (slot, codeWorkspace) => fs.writeFileSync(path.join(profile, `window-state-secondary-${slot}.json`), JSON.stringify({ codeWorkspace }));
+  persist(1, { root, file });
+  persist(2, { root: "", file, draftId: "draft" });
+  persist(3, target);
+  const main = await manager.createMainWindow();
+  const request = { initialCodeWorkspace: root, initialCodeWorkspaceFile: file };
+  const opener = { instanceId: manager.getWindowRecord(main).windowInstanceId, presentationId: "live", file };
+  for (const options of [{}, { initialCodeWorkspace: root }, request, { ...request, initialCodeOpener: opener, remoteHostId: "remote" },
+    { ...request, initialCodeOpener: opener, detached: true }, { ...request, initialCodeOpener: opener, initialCodeWorkspace: profile }]) {
+    const win = await manager.createNewWindow(options);
+    assert.equal(manager.getWindowRecord(win).windowOwnerId, "secondary-1");
+    win.close();
+  }
+  const reopened = await manager.createNewWindow({ ...request, initialCodeOpener: opener });
+  assert.equal(manager.getWindowRecord(reopened).windowOwnerId, "secondary-3");
+  assert.equal(manager.getWindowRecord(reopened).initialSavedWorkspace.conversationId, undefined);
+  // The first resize and a close can precede the project's trust decision.
+  manager.persistWindowState(reopened);
+  reopened.close();
+  const retry = await manager.createNewWindow({ ...request, initialCodeOpener: opener });
+  assert.equal(manager.getWindowRecord(retry).windowOwnerId, "secondary-3");
+  assert.deepEqual({ ...manager.getWindowRecord(retry).initialSavedWorkspace }, { root, file });
+});
+
 test("a settings target window owns its connected runtime and only its scope intent without changing the source route", async t => {
   const { manager } = windowFixture(t);
   const primary = await manager.createNewWindow({ conversationId: "source-chat" });
