@@ -43,6 +43,7 @@ export const THREAD_ACTION_IDS = Object.keys(THREAD_ACTION_EVENTS) as ThreadActi
 
 export type ThreadActionOwner = ConversationMarkdownOwner & {
   archived: boolean;
+  ephemeral?: boolean;
   pinned: boolean;
   environment?: "local" | "remote" | "ssh";
   conversationType?: "main" | "side_chat";
@@ -65,6 +66,7 @@ export function captureThreadActionOwner(): ThreadActionOwner | null {
   const root = conversation.executionCwd || conversation.worktreePath || conversation.workspaceRoot || state.workingDirectory;
   return {
     id: conversation.id, title: conversation.title, archived: Boolean(conversation.archived), pinned: Boolean(conversation.pinned),
+    ephemeral: conversation.ephemeral,
     workspaceRoot: root, messages: state.getVisibleMessages(conversation.id), historyPage: state.conversationHistoryPages[conversation.id],
     sessionId: getWebSocket()?.sessionId ?? "", messageCount: conversation.messageCount,
     forkWorkspaceRoot: conversation.worktreePath || conversation.workspaceRoot || undefined,
@@ -81,7 +83,7 @@ export function captureThreadActionOwner(): ThreadActionOwner | null {
 
 export function canExecuteThreadAction(action: ThreadActionId, owner: ThreadActionOwner): boolean {
   if (action === "openThreadInNewWindow") return canOpenThreadWindow(owner);
-  if (action === "markThreadUnread") return !owner.archived && (hasNativeLocalThreadReadState()
+  if (action === "markThreadUnread") return !owner.archived && !owner.ephemeral && (hasNativeLocalThreadReadState()
     ? owner.conversationType !== "side_chat" && !owner.attachedToThreadId : owner.readStateRevision !== undefined);
   if (action === "copyDeeplink") return true;
   if (action === "copyWorkingDirectory") return Boolean(owner.workspaceRoot);

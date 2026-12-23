@@ -55,3 +55,18 @@ it("retiring an identity clears its local markers while retaining attached chat 
     expect(canExecuteThreadAction("markThreadUnread", captureThreadActionOwner()!)).toBe(false);
   } finally { stop(); }
 });
+
+it("ignores desktop read markers and menu requests for the active temporary chat", async () => {
+  const owner = { id: "private", ephemeral: true, title: "Temporary", updatedAt: "same", hasUnreadTurn: false };
+  useAppStore.setState({ conversations: [owner], conversationId: owner.id });
+  api.read.mockResolvedValue({ status: "ready", unreadThreadIds: [owner.id] });
+  const stop = startNativeThreadReadState();
+  try {
+    await Promise.resolve();
+    expect(useAppStore.getState().conversations[0]).toBe(owner);
+    expect(canExecuteThreadAction("markThreadUnread", captureThreadActionOwner()!)).toBe(false);
+    await expect(setThreadReadState(owner.id, true)).rejects.toThrow("Thread read state unavailable");
+    expect(api.set).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  } finally { stop(); }
+});

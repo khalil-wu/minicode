@@ -4,7 +4,8 @@ import { desktop, runtime } from "./runtime";
 let unreadThreadIds: Set<string> | null = null;
 export const hasNativeLocalThreadReadState = () => Boolean(desktop()?.threadReadState) && !runtime()?.remoteHost?.id;
 export const nativeLocalThreadUnread = (threadId: string) => unreadThreadIds?.has(threadId);
-const ownsLocalReadState = (conversation: { conversationType?: string; attachedToThreadId?: string }) => conversation.conversationType !== "side_chat" && !conversation.attachedToThreadId;
+const ownsLocalReadState = (conversation: { ephemeral?: boolean; conversationType?: string; attachedToThreadId?: string }) =>
+  !conversation.ephemeral && conversation.conversationType !== "side_chat" && !conversation.attachedToThreadId;
 
 function projectSavedState() {
   useAppStore.setState(state => {

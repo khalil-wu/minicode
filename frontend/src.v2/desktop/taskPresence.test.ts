@@ -224,3 +224,43 @@ it("AUDIT261205-FE-016: preserves cross-host catalog rows and routes cross-host 
     resetCrossHostCatalogForTests();
   }
 });
+
+it("keeps temporary owners out of native history and title notifications while reporting running work", () => {
+  const owner = { id: "private", ephemeral: true, title: "Temporary", updatedAt: "same", hasUnreadTurn: true, pinned: true };
+  useAppStore.setState({ conversations: [owner], runtimeSession: { active_stream_conversation_ids: [owner.id] } });
+  stop = startTaskPresenceMirror();
+  expect(bridge.update).toHaveBeenCalledWith(expect.objectContaining({ hasRunningLocalTask: true,
+    recentThreads: [], unreadThreads: [], pinnedThreads: [], runningThreads: [] }));
+  useAppStore.setState({ conversations: [{ ...owner, pinned: false, hasUnreadTurn: false, title: "Renamed" }] });
+  expect(bridge.update).toHaveBeenCalledOnce();
+  expect(bridge.updateThreadTitle).not.toHaveBeenCalled();
+});
+
+it("does not copy live temporary metadata into SQLite even during teardown", async () => {
+  const { startThreadCatalogSync } = await import("./threadCatalogSync");
+  const saved = { id: "saved", title: "Saved", updatedAt: "2026-11-14" };
+  useAppStore.setState({ conversations: [saved], conversationInventoryRevision: 2 });
+  stop = startThreadCatalogSync({ debounceMs: 0 });
+  expect(bridge.upsertCatalog).toHaveBeenCalledWith(expect.objectContaining({ threads: [expect.objectContaining({ threadId: "saved" })] }));
+  useAppStore.setState({ conversations: [saved, { id: "private", title: "New", updatedAt: "2026-11-14", ephemeral: true }] });
+  useAppStore.setState({ conversations: [saved] });
+  stop(); stop = undefined;
+  expect(bridge.upsertCatalog).toHaveBeenCalledOnce();
+});
+
+it("does not restore marked temporary catalog records into the local store or cross-host results", async () => {
+  const { hydrateConversationsFromThreadCatalog, listCrossHostCatalogThreads, resetCrossHostCatalogForTests } = await import("./threadCatalogSync");
+  resetCrossHostCatalogForTests();
+  bridge.bootstrapThreads = [
+    { threadId: "private", hostId: "local", ephemeral: true, pinned: true },
+    { threadId: "private", hostId: "ssh-other", metadata: { ephemeral: true } },
+    { threadId: "ordinary", hostId: "local", pinned: true },
+    { threadId: "private", hostId: "ssh-saved" },
+  ];
+  useAppStore.setState({ conversations: [], conversationInventoryRevision: 0 });
+  expect(hydrateConversationsFromThreadCatalog()).toBe(1);
+  expect(useAppStore.getState().pinnedConversationIds).toEqual(["ordinary"]);
+  expect(listCrossHostCatalogThreads().map(item => [item.hostId, item.conversation.id])).toEqual([
+    ["local", "ordinary"], ["ssh-saved", "private"],
+  ]);
+});
