@@ -97,6 +97,34 @@ it("Source Recents uses its own manual order and does not write project order", 
   expect(rowTitles(project())).toEqual(["alpha", "bravo", "charlie"]);
 });
 
+it.each(["recent", "project"])("keeps the %s conversation preview draggable with automatic sorting and no reorder target", async scope => {
+  publish(initialOrder("updated_at"));
+  render(<ConversationsTab conversationId="alpha" onSetConfirmDialog={vi.fn()} />);
+  const region = scope === "project" ? project() : recent();
+  const titles = rowTitles(region);
+  const row = primary(region, titles[0]);
+  const items = [...region.querySelectorAll<HTMLElement>("[data-sidebar-sort-id]")];
+  items.forEach((item, index) => vi.spyOn(item, "getBoundingClientRect").mockReturnValue(new DOMRect(50, 254 + index * 31, 174, 30)));
+  const pointer = (type: string, clientY: number) => Object.assign(
+    new MouseEvent(type, { bubbles: true, button: 0, clientX: 82, clientY }), { isPrimary: true },
+  );
+  expect(row.closest("[data-session-row]")!.getAttribute("draggable")).toBeNull();
+  fireEvent.keyDown(row, { key: "ArrowDown", altKey: true });
+  fireEvent(row, pointer("pointerdown", 272));
+  fireEvent(document, pointer("pointermove", 282));
+  fireEvent(document, pointer("pointermove", 310));
+  const preview = document.querySelector<HTMLElement>("[data-sidebar-thread-drag-overlay]")!;
+  expect(preview.dataset.sidebarSortOverlay).toBe(scope);
+  expect(preview.textContent).toBe(titles[0]);
+  expect(document.querySelector(".mc-pinned-drop-line")).toBeNull();
+  fireEvent(document, pointer("pointerup", 310));
+  await waitFor(() => expect(preview.isConnected).toBe(false));
+  expect(rowTitles(region)).toEqual(titles);
+  expect(mocks.send).not.toHaveBeenCalled();
+  expect(mocks.switch).not.toHaveBeenCalled();
+  expect(useAppStore.getState().draft).toBe("Original unsent reader draft");
+});
+
 it("project titles reorder independently while recent activity blocks only chat occurrence reordering", async () => {
   publish(initialOrder("updated_at"));
   render(<ConversationsTab conversationId="alpha" onSetConfirmDialog={vi.fn()} />);

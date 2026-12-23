@@ -226,3 +226,19 @@ The source supports other presentations including multi-selection. Local
 previews, movement bounds and isolated backend records are under
 output/ui-1223/ordinary/overlay* and output/ui-1223/overlay-live-check/.
 No separate license text appeared in the component factories.
+
+Automatic chat sorting, Codex Desktop 26.1209.32027, read-only webview.asar
+
+/webview/assets/async/448563.33b4b6548c.js, pSzu.by
+/webview/assets/async/925098.0c15dd9d53.js, xefq.mG / mD and l85e.Op / n4 / Sx
+/webview/assets/async/30084.4465d3da80.js, wJKF.pW and JctS
+
+The recent list passes onOrderChange only for manual sorting. Its mD
+wrapper uses n4 for Codex threads. Project lists also omit their reorder
+controller in updated_at mode. Both retain the pointer preview and can
+deliver a thread reference to the composer. MiniCode keeps one row wrapper
+for the two sorting modes. Automatic sorting disables the droppable target,
+the insertion marker and Alt+Arrow reordering. The plain session row's
+native HTML drag handler still serves other presentations without a sensor.
+Local references and browser checks are in output/ui-1223/ordinary/auto*
+and output/ui-1223/auto-live-connected/ in the UI worktree.
