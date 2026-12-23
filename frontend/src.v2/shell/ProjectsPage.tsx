@@ -121,7 +121,7 @@ export function ProjectsPage() {
   const projects = useMemo(() => {
     const projected = workspaces.map((workspace) => {
       const chats = conversations.filter((conversation) => (
-        !conversation.archived
+        !conversation.ephemeral && !conversation.archived
         && !conversation.attachedToThreadId
         && projectOwnsConversation(workspace, conversation)
       ));

@@ -202,7 +202,7 @@ const conversationHasTerminalError = (
 const failedConversationKeySelector = (s: AppStore): string => {
   const ids: string[] = [];
   for (const conv of s.conversations) {
-    if (conv.archived) continue;
+    if (conv.ephemeral || conv.archived) continue;
     const explicitError = (conv.sessionStatus as string | undefined) === "error";
     const msgs = conv.id === s.conversationId ? s.messages : s.conversationMessages[conv.id];
     const prog = conv.id === s.conversationId ? s.agentProgress : s.conversationAgentStates[conv.id]?.agentProgress;
@@ -397,7 +397,8 @@ export const ConversationsTab = memo(function ConversationsTab({
       unsubscribe?.();
     };
   }, []);
-  const conversations = useAppStore((s) => s.conversations);
+  const inventory = useAppStore((s) => s.conversations);
+  const conversations = useMemo(() => inventory.filter(item => !item.ephemeral), [inventory]);
   const directory = useAppStore(s => s.conversationDirectory);
   const [loadingDirectory, setLoadingDirectory] = useState<string | null>(null);
   const pinnedConversationIds = useAppStore((s) => s.pinnedConversationIds);
@@ -1121,7 +1122,7 @@ export const ConversationsTab = memo(function ConversationsTab({
         archiveStreakRef.current = { groupKey, groupLabel, timestamps: freshTimes };
         if (freshTimes.length >= ARCHIVE_SUGGESTION_THRESHOLD) {
           const remaining = state.conversations
-            .filter(conv => !conv.archived && !conv.pinned && conv.id !== id && (groupKey === "recent" ? !conversationWorkspacePath(conv) : workspaceGroupIdentity(conversationWorkspacePath(conv)) === groupKey))
+            .filter(conv => !conv.ephemeral && !conv.archived && !conv.pinned && conv.id !== id && (groupKey === "recent" ? !conversationWorkspacePath(conv) : workspaceGroupIdentity(conversationWorkspacePath(conv)) === groupKey))
             .map(conv => conv.id);
           if (remaining.length > 0) {
             setArchiveSuggestion({ groupKey, groupLabel, remainingIds: remaining });

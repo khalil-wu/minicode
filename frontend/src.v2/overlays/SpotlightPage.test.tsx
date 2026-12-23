@@ -56,6 +56,20 @@ describe("SpotlightPage FE-016 & FE-017 regression suite", () => {
     cleanup();
   });
 
+  it("excludes temporary chats and stale same-host results while allowing a remote chat with the same id", async () => {
+    useAppStore.setState({ conversations: [{ id: "private", title: "Temporary needle", ephemeral: true, updatedAt: "today" }] });
+    mocks.searchConversations.mockResolvedValue({ data: [
+      makeHit(1, { id: "private", title: "Stale local" }),
+      { ...makeHit(2, { id: "private", title: "Shared remote" }), host_id: "ssh-lab" },
+      { ...makeHit(3), conversation: { id: "hidden", title: "Other temporary", ephemeral: true } },
+    ], next_cursor: null });
+    render(<SpotlightPage standalone />);
+    expect(screen.queryByText("Temporary needle")).toBeNull();
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "needle" } });
+    expect(await screen.findByText("Shared remote")).toBeTruthy();
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+  });
+
   it("AUDIT261205-FE-017: renders all >30 chat hits without truncation, paginates via Load more button & scroll, and exposes full path from All scope", async () => {
     const page1 = Array.from({ length: 50 }, (_, idx) => makeHit(idx + 1));
     const page2 = Array.from({ length: 12 }, (_, idx) => makeHit(idx + 51));
@@ -130,6 +144,7 @@ describe("SpotlightPage FE-016 & FE-017 regression suite", () => {
     const workerQuery = vi.fn(async () => ({
       query: "gpu-kernel",
       results: [
+        { hostId: "ssh-lab", threadId: "hidden", metadata: { ephemeral: true }, title: "Temporary worker hit" },
         {
           hostId: "ssh-lab",
           hostKind: "ssh",
@@ -170,6 +185,7 @@ describe("SpotlightPage FE-016 & FE-017 regression suite", () => {
       const remoteOption = await within(dialog).findByRole("option", { name: /CUDA Kernel Debug/ });
       expect(remoteOption.getAttribute("data-host-id")).toBe("ssh-lab");
       expect(remoteOption.textContent).toContain("Lab GPU");
+      expect(screen.queryByText("Temporary worker hit")).toBeNull();
 
       await act(async () => {
         fireEvent.click(remoteOption);

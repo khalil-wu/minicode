@@ -36,7 +36,7 @@ export const ArchivedTab = ({ toolbarHost, active = true }: { toolbarHost?: HTML
   const workspaces = useAppStore(state => state.recentWorkspaces);
   const runtimeCapabilities = useAppStore(state => state.runtimeCapabilities);
   const pagedDirectory = useAppStore(state => state.conversationDirectory !== null);
-  const archived = conversations.filter(conversation => conversation.archived && conversation.conversationType !== "side_chat" && !conversation.attachedToThreadId);
+  const archived = conversations.filter(conversation => !conversation.ephemeral && conversation.archived && conversation.conversationType !== "side_chat" && !conversation.attachedToThreadId);
   const [restoringIds, setRestoringIds] = useState<Record<string, boolean>>({});
   const [deletingIds, setDeletingIds] = useState<Record<string, boolean>>({});
   const [preparingDelete, setPreparingDelete] = useState(false);
@@ -91,9 +91,9 @@ export const ArchivedTab = ({ toolbarHost, active = true }: { toolbarHost?: HTML
   const projectRoot = (conversation: ConversationMeta) => conversation.projectId ?? (conversation.workspaceRoot || conversation.worktreePath || "");
   const projectName = (root: string) => root ? workspaces.find(workspace => canonicalWorkspacePath(workspace.path) === canonicalWorkspacePath(root))?.name || workspaceDisplayName(root) : t("无项目");
   const projects = [...new Map([...workspaces.map(workspace => workspace.path), ...archived.map(projectRoot)].map(root => [canonicalWorkspacePath(root), root])).values()];
-  const contentMatches = bodySearch.results.filter(result => result.conversation.archived
+  const contentMatches = bodySearch.results.filter(result => !result.conversation.ephemeral && result.conversation.archived
     && result.conversation.conversation_type !== "side_chat"
-    && !conversations.some(c => c.id === result.conversation.id && !c.archived));
+    && !conversations.some(c => c.id === result.conversation.id && (c.ephemeral || !c.archived)));
   const bodyIds = new Set(contentMatches.map(result => result.conversation.id));
   const candidates = [...new Map([...contentMatches.map(searchResultConversation), ...archived].map(c => [c.id, c])).values()];
   const matching = candidates.filter(conversation => {
@@ -144,7 +144,7 @@ export const ArchivedTab = ({ toolbarHost, active = true }: { toolbarHost?: HTML
         do {
           const page = await fetchConversationDirectory({ archived: true, limit: 100, cursor, use_state_db_only: true }, sessionId, controller.signal);
           if (isStale() || getWebSocket()?.sessionId !== sessionId) return;
-          all.push(...page.data.map(toConversationMeta).filter(c => c.archived && c.conversationType !== "side_chat" && !c.attachedToThreadId));
+          all.push(...page.data.map(toConversationMeta).filter(c => !c.ephemeral && c.archived && c.conversationType !== "side_chat" && !c.attachedToThreadId));
           cursor = page.next_cursor;
         } while (cursor);
         items = selectedProject === null ? all : all.filter(item => canonicalWorkspacePath(projectRoot(item)) === canonicalWorkspacePath(selectedProject));
@@ -167,7 +167,7 @@ export const ArchivedTab = ({ toolbarHost, active = true }: { toolbarHost?: HTML
       const latestConversations = new Map(useAppStore.getState().conversations.map(item => [item.id, item]));
       items = items.filter((item) => {
         const current = latestConversations.get(item.id);
-        return current ? current.archived : true;
+        return current ? !current.ephemeral && current.archived : true;
       });
       if (items.length === 0) return;
       confirmedIds = items.map(item => item.id);

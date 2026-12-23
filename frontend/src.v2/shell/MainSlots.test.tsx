@@ -830,7 +830,8 @@ it("FE-CODE-PRIMARY-CHAT-RIGHT-PANE: places main chat to the right of editor, pr
     appMode: "code",
     workbenchLayout: "split",
     conversationId: "code-main-conv",
-    conversations: [{ id: "code-main-conv", title: "Coding Thread", updatedAt: "today" }],
+    conversations: [{ id: "code-main-conv", title: "Coding Thread", updatedAt: "today" },
+      { id: "private", title: "Temporary recent", ephemeral: true, updatedAt: "today" }],
     messages,
     draft: "Retain coding prompt draft",
     rightPanelOpen: false,
@@ -870,6 +871,7 @@ it("FE-CODE-PRIMARY-CHAT-RIGHT-PANE: places main chat to the right of editor, pr
     // W10VSC-09: History dropdown lists recent chats and switches conversation on click
     fireEvent.click(screen.getByRole("button", { name: "历史对话" }));
     expect(screen.getByRole("menu", { name: "历史对话" })).toBeTruthy();
+    expect(screen.queryByText("Temporary recent")).toBeNull();
     fireEvent.keyDown(screen.getByRole("menu", { name: "历史对话" }), { key: "Escape" });
 
     // Maximize and restore via store action without unmounting ChatPane.

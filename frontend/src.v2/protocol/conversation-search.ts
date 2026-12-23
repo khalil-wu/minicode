@@ -4,7 +4,7 @@ import type { ConversationMeta } from "../stores/types";
 import { desktop, runtime } from "../desktop/runtime";
 
 export type ConversationSearchSummary = Pick<ConversationSummaryPayload,
-  "id" | "title" | "created_at" | "updated_at" | "conversation_type" | "archived"
+  "id" | "title" | "ephemeral" | "created_at" | "updated_at" | "conversation_type" | "archived"
   | "project_id" | "workspace_root" | "execution_cwd" | "worktree_path" | "git_isolated">;
 
 export interface ConversationSearchResult {
@@ -107,7 +107,8 @@ function normalizeWorkerTimestamp(value: unknown): string {
 }
 
 export function mapDesktopChatSearchHit(raw: Record<string, unknown>): ConversationSearchResult | null {
-  if (!raw || typeof raw !== "object") return null;
+  if (!raw || typeof raw !== "object" || raw.ephemeral === true) return null;
+  if (raw.metadata && typeof raw.metadata === "object" && "ephemeral" in raw.metadata && raw.metadata.ephemeral === true) return null;
   const id = String(raw.threadId ?? raw.thread_id ?? raw.conversationId ?? raw.id ?? "").trim();
   if (!id) return null;
   const hostId = String(raw.hostId ?? raw.host_id ?? "local").trim() || "local";
@@ -242,7 +243,7 @@ export async function searchConversations({ sessionId, query, archived, project,
   return {
     ...page,
     data: Array.isArray(page?.data)
-      ? page.data.map((item) => item.host_id
+      ? page.data.filter(item => !item.conversation.ephemeral).map((item) => item.host_id
         ? item
         : { ...item, host_id: host.hostId, host_name: host.hostName, host_kind: host.hostKind })
       : [],

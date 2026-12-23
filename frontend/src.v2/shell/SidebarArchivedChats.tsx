@@ -44,7 +44,7 @@ function ArchiveVisit({ showProjectChats, projects, onNavigate, sessionId, inven
   const [expanded, setExpanded] = useState(false);
   const [restores, setRestores] = useState<Map<string, "pending" | "restored">>(() => new Map());
   const matches = useMemo(() => conversations
-    .filter(item => (item.archived || restores.has(item.id)) && item.conversationType !== "side_chat" && !item.attachedToThreadId
+    .filter(item => !item.ephemeral && (item.archived || restores.has(item.id)) && item.conversationType !== "side_chat" && !item.attachedToThreadId
       && (showProjectChats || !projects.some(project => projectOwnsConversation(project, item))))
     .sort((left, right) => (right.updatedAt || "").localeCompare(left.updatedAt || "")),
     [conversations, restores, showProjectChats, projects]);
