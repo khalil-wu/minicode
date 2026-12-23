@@ -688,6 +688,11 @@ class TurnIterationRuntime:
                         if boundary_input.consumed_steer is not None else self.metadata)
                     if "_app_turn_input" in submitted_input:
                         self.state.prompt_context["app_turn_input"] = submitted_input["_app_turn_input"]
+                    # session/turn.rs::run_hooks_and_record_input_entries records
+                    # client context and its accepted input as one history change.
+                    if boundary_input.consumed_steer is None and initial_turn_pending:
+                        self.context.append_client_additional_context(run_context.submitted_additional_context)
+                        run_context.submitted_additional_context = None
                     if boundary_input.consumed_steer is not None:
                         self.context.append_client_additional_context(submitted_input.get("additional_context"))
                         steer_resp_meta = submitted_input.get("responsesapi_client_metadata")
