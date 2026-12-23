@@ -179,3 +179,11 @@ uses the loaded sidebar conversations and their updatedAt timestamps,
 including project chats and pins, excluding archived and attached rows.
 Switches use requestConversationSwitch and the existing server response.
 Visiting a chat does not reorder these six positions.
+
+Command menu positions, Codex Desktop 26.1209.32027
+864.a3e134a595.js tk maps the result index to AGyq.dM and R7kA.M reads
+n5iL.X1 in 448563.33b4b6548c.js. That value formats the first effective
+binding. 944155.e46d171c5f.js BHFl registers the same IDs by position.
+MiniCode looks up the resolved command for hints and key handling. The
+old modifier-only label helper had no remaining production callers.
+Search and editable-field protections remain with the existing owners.

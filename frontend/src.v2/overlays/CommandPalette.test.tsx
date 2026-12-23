@@ -21,6 +21,7 @@ vi.hoisted(() => {
 });
 
 import { CommandPalette } from "./CommandPalette";
+import { resolveShortcutKeymap } from "../lib/shortcut-keymap";
 import { useAppStore } from "../stores";
 import { sendChatMessage } from "../chat/sendChatMessage";
 import { sendClientCommand } from "../protocol/ws-outbox";
@@ -116,6 +117,7 @@ describe("CommandPalette pending user action guard", () => {
     __resetOpenWebInBrowserForTests();
     useAppStore.setState({
       commandPaletteOpen: true,
+      primaryNumberShortcutTarget: "tabs", shortcutKeymap: [], shortcutBindings: resolveShortcutKeymap([]),
       appMode: "cowork",
       defaultTerminalLocation: "bottom",
       conversations: [],
@@ -188,14 +190,12 @@ describe("CommandPalette pending user action guard", () => {
   });
 
   it("keeps the current chat out of the blank recent shortcuts before taking nine results", async () => {
-    const { formatNumberedShortcut } = await import("../lib/shortcut-navigation");
-    const target = useAppStore.getState().primaryNumberShortcutTarget;
     useAppStore.setState({ conversationId: "active-owner", runtimeSession: null,
       conversations: [{ id: "active-owner", title: "Current chat", updatedAt: "2026-11-15" },
         ...Array.from({ length: 10 }, (_, index) => ({ id: `recent-${index}`, title: `Recent chat ${index}`, updatedAt: "2026-11-14" }))] });
     render(<CommandPalette />);
-    const hint1 = formatNumberedShortcut("sidebar", target, 1).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const hint9 = formatNumberedShortcut("sidebar", target, 9).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const hint1 = "Alt\\+1";
+    const hint9 = "Alt\\+9";
     expect(screen.queryByRole("option", { name: /Current chat/ })).toBeNull();
     expect(screen.getByRole("option", { name: new RegExp(`Recent chat 0.*${hint1}`) })).toBeTruthy();
     expect(screen.getByRole("option", { name: new RegExp(`Recent chat 8.*${hint9}`) })).toBeTruthy();
@@ -713,6 +713,39 @@ describe("CommandPalette pending user action guard", () => {
     }
   });
 
+  it("updates the visible chat slot, accepts its other binding and leaves released keys to search", () => {
+    const saved = useAppStore.getState();
+    const open = vi.fn();
+    useAppStore.setState({ requestConversationSwitch: open, conversationId: "current", runtimeSession: null,
+      conversations: ["first", "second", "third"].map(id => ({ id, title: id, updatedAt: "2026-10-31" })) });
+    const view = render(<CommandPalette />);
+    try {
+      const input = screen.getByRole("combobox");
+      expect(screen.getByRole("option", { name: /first.*Alt\+1/ })).toBeTruthy();
+      act(() => {
+        expect(saved.setShortcutBinding("thread1", "Alt+Shift+H").ok).toBe(true);
+        expect(saved.updateShortcutBinding("thread1", { type: "append", accelerator: "Alt+Shift+U" }).ok).toBe(true);
+        expect(saved.setShortcutBinding("thread2", "").ok).toBe(true);
+        expect(saved.setShortcutBinding("commandPalette", "Alt+Digit3").ok).toBe(true);
+      });
+      expect(screen.getByRole("option", { name: /first.*Alt\+Shift\+H/ }).textContent).not.toContain("Shift+U");
+      for (const key of "123") {
+        expect(screen.queryByText("Alt+" + key)).toBeNull();
+        expect(fireEvent.keyDown(input, { key, code: "Digit" + key, altKey: true })).toBe(true);
+      }
+      const alternate = { key: "U", code: "KeyU", altKey: true, shiftKey: true };
+      for (const guard of [{ repeat: true }, { isComposing: true }, { keyCode: 229 }]) fireEvent.keyDown(input, { ...alternate, ...guard });
+      expect(open).not.toHaveBeenCalled();
+      expect(fireEvent.keyDown(input, alternate)).toBe(false);
+      expect(open).toHaveBeenCalledExactlyOnceWith("first");
+      expect(useAppStore.getState().commandPaletteOpen).toBe(false);
+    } finally {
+      view.unmount();
+      saved.resetShortcutBindings();
+      useAppStore.setState(saved);
+    }
+  });
+
   it("executes recent-conversation numbered shortcuts according to platform/target config without breaking filtering or modal guards", () => {
     const platformSpy = vi.spyOn(navigator, "platform", "get");
     const originalSwitch = useAppStore.getState().requestConversationSwitch;
@@ -735,6 +768,7 @@ describe("CommandPalette pending user action guard", () => {
           slashCommands: [],
           draft: "Keep shortcut draft",
           primaryNumberShortcutTarget: scenario.target,
+          shortcutBindings: resolveShortcutKeymap([], scenario.target),
           conversationId: "conv-current",
           conversations: [
             { id: "conv-current", title: "当前会话", updatedAt: "2026-08-10T00:00:00.000Z" },

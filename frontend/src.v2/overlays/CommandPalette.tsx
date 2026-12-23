@@ -30,9 +30,10 @@ import { openPreviewServiceManager } from "../lib/preview-server-actions";
 import { PreviewServiceCommandDialog } from "../panels/PreviewServerManager";
 import { mountDialog } from "./DialogService";
 import { openNewBrowserTab, resumeBrowserTab } from "../chat/openWebInBrowser";
-import { formatShortcut, matchesShortcut, SHORTCUT_DEFINITIONS, translateShortcutLabel, type ShortcutActionId } from "../lib/keyboard-shortcuts";
+import { formatShortcut, formatShortcutForDisplay, matchesShortcut, SHORTCUT_DEFINITIONS, translateShortcutLabel, type ShortcutActionId } from "../lib/keyboard-shortcuts";
 import { executeExtendedShortcutAction } from "../hooks/useKeyboardShortcuts";
-import { formatNumberedShortcut, numberedShortcut } from "../lib/shortcut-navigation";
+import { NUMBER_SHORTCUT_GROUPS } from "../lib/shortcut-navigation";
+import { shortcutBindingAllowedInContext } from "../lib/shortcut-context";
 import { dispatchQueuedMessageHistory, queuedMessageHistorySnapshot, subscribeQueuedMessageHistory } from "../composer/queued-message-undo";
 import { useConversationSearch } from "../hooks/useConversationSearch";
 import {
@@ -230,7 +231,8 @@ const CommandPaletteActions = ({
   const currentThemeId = appearanceThemes[themeVariant]?.codeThemeId ?? "codex";
   const currentTheme = themeChoices.find(theme => theme.id === currentThemeId) ?? themeChoices.find(theme => theme.id === "codex")!;
   const shortcuts = useAppStore((s) => s.shortcutBindings);
-  const primaryNumberShortcutTarget = useAppStore((s) => s.primaryNumberShortcutTarget);
+  const [tabSlots, chatSlots] = NUMBER_SHORTCUT_GROUPS;
+  const slotHint = (action: ShortcutActionId) => formatShortcutForDisplay(shortcuts[action][0] ?? "");
   const queueHistory = useSyncExternalStore(subscribeQueuedMessageHistory, queuedMessageHistorySnapshot);
   const panelSlots = useAppStore((s) => s.panelSlots);
   const slashCommands = useAppStore((s) => s.slashCommands);
@@ -551,7 +553,7 @@ const CommandPaletteActions = ({
     const c = entry.conversation;
     const isForeignHost = entry.hostId !== currentHostId;
     const hostLabel = entry.hostName || resolveCatalogHostDisplayName(entry.hostId);
-    const shortcut = trimmedQuery || i >= 9 ? "" : formatNumberedShortcut("sidebar", primaryNumberShortcutTarget, i + 1);
+    const shortcut = trimmedQuery || i >= chatSlots.commandIds.length ? "" : slotHint(chatSlots.commandIds[i]);
     const goal = c.goal?.text ?? "";
     const goalStart = Math.max(0, goal.toLowerCase().indexOf(trimmedQuery) - 20);
     const goalHint = trimmedQuery && goal
@@ -806,12 +808,12 @@ const CommandPaletteActions = ({
       group: "工作区",
       run: () => toggleWorkspaceTabsOverview(),
     },
-    ...Array.from({ length: 9 }, (_, i) => {
+    ...tabSlots.commandIds.map((command, i) => {
       const idx = i + 1;
       return {
         id: `workspace.focusTab${idx}`,
         label: locale === "en-US" ? `Focus Workspace Tab ${idx}` : `聚焦工作区标签页 ${idx}`,
-        hint: formatNumberedShortcut("tabs", primaryNumberShortcutTarget, idx),
+        hint: slotHint(command),
         group: "工作区" as const,
         run: () => {
           focusWorkspaceTabByIndex(idx);
@@ -1296,21 +1298,14 @@ const CommandPaletteActions = ({
       return;
     }
     if (MODAL_GLOBAL_ACTIONS.some((action) => matchesShortcut(e.nativeEvent, shortcuts[action]))) return;
-    const numbered = numberedShortcut(e.nativeEvent, primaryNumberShortcutTarget);
-    if (numbered) {
-      if (numbered.target === "sidebar") {
-        e.preventDefault();
-        e.stopPropagation();
-        if (!trimmedQuery) {
-          const targetAction = recentConversationActions[numbered.index];
-          if (targetAction) {
-            targetAction.run();
-            useAppStore.setState({ commandPaletteOpen: false, commandPaletteInitialQuery: "" });
-          }
-        }
-      }
-      return;
-    }
+    const index = chatSlots.commandIds.findIndex(command => shortcuts[command].some(binding =>
+      matchesShortcut(e.nativeEvent, binding) && shortcutBindingAllowedInContext(e.nativeEvent, binding, command)));
+    if (index < 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (trimmedQuery || !recentConversationActions[index]) return;
+    recentConversationActions[index].run();
+    useAppStore.setState({ commandPaletteOpen: false, commandPaletteInitialQuery: "" });
   };
 
   const handlePointerMoveOnList = (clientX: number, clientY: number): boolean => {

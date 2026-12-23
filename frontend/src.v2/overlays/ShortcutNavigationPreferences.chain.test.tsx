@@ -9,6 +9,7 @@ import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
 import { useDesktopBehaviorPreferences } from "../hooks/useDesktopBehaviorPreferences";
 import { useAppStore } from "../stores";
 import { DEFAULT_SHORTCUT_BINDINGS } from "../lib/keyboard-shortcuts";
+import { resolveShortcutKeymap } from "../lib/shortcut-keymap";
 import { pushToast } from "./ToastContainer";
 import { showConfirm } from "./DialogService";
 
@@ -421,13 +422,32 @@ it("routes both key groups live and gives custom bindings priority without switc
   const selected = () => dispatch.mock.calls.map(([event]) => event).filter(event => event.type.startsWith("select-numbered-"));
   expect(selected().map(event => event.type)).toEqual(["select-numbered-tab", "select-numbered-chat"]);
   expect((selected()[1] as CustomEvent).detail).toEqual({ index: 1, conversationId: "keyboard-owner" });
-  act(() => useAppStore.setState({ primaryNumberShortcutTarget: "sidebar", shortcutBindings: { ...DEFAULT_SHORTCUT_BINDINGS, commandPalette: ["Alt+Digit2"] } }));
+  const shortcutKeymap = [{ command: "commandPalette" as const, key: "Alt+Digit2" }];
+  act(() => useAppStore.setState({ primaryNumberShortcutTarget: "sidebar", shortcutKeymap, shortcutBindings: resolveShortcutKeymap(shortcutKeymap, "sidebar") }));
+  expect(useAppStore.getState().shortcutBindings.focusTab2).toEqual([]);
   fireEvent.keyDown(window, { key: "1", code: "Digit1", ctrlKey: true });
   expect(selected().at(-1)!.type).toBe("select-numbered-chat");
   const before = selected().length;
   fireEvent.keyDown(window, { key: "2", code: "Digit2", altKey: true });
   expect(selected()).toHaveLength(before);
   expect(useAppStore.getState()).toMatchObject({ commandPaletteOpen: true, appMode: "cowork", draft: "Keep keyboard draft" });
+});
+
+it("keeps displaced digits inactive while editing and resolves the physical key on other layouts", async () => {
+  const shortcutKeymap = [{ command: "focusTab3" as const, key: "Alt+Digit1 H" }];
+  useAppStore.setState({ primaryNumberShortcutTarget: "tabs", shortcutKeymap, shortcutBindings: resolveShortcutKeymap(shortcutKeymap) });
+  render(<><Keyboard /><input aria-label="typing" /></>);
+  await waitFor(() => expect(native.get).toHaveBeenCalled());
+  const dispatch = vi.spyOn(window, "dispatchEvent");
+  const selected = () => dispatch.mock.calls.flatMap(([e]) => e.type.startsWith("select-numbered-") ? [[e.type, (e as CustomEvent).detail.index]] : []);
+  const prefix = { key: "1", code: "Digit1", altKey: true };
+  expect(fireEvent.keyDown(screen.getByLabelText("typing"), prefix)).toBe(true);
+  expect(fireEvent.keyDown(window, { ...prefix, code: "Numpad1" })).toBe(true);
+  expect(selected()).toEqual([]);
+  expect(fireEvent.keyDown(window, prefix)).toBe(false);
+  expect(fireEvent.keyDown(window, { key: "h", code: "KeyH" })).toBe(false);
+  expect(fireEvent.keyDown(window, { key: "é", code: "Digit2", altKey: true })).toBe(false);
+  expect(selected()).toEqual([["select-numbered-tab", 2], ["select-numbered-chat", 1]]);
 });
 
 it("syncs shortcut bindings when another window updates localStorage", async () => {
