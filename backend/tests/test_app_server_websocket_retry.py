@@ -15,6 +15,7 @@ from starlette.responses import Response
 from starlette.routing import Route, WebSocketRoute
 from websockets.asyncio.server import serve
 
+from backend.tests.test_app_server_additional_context import _install_prompt_hook
 from backend.tests.test_app_server_message_phase import (
     _desktop_socket, _messages, _responses, _write_phase_settings,
 )
@@ -104,6 +105,83 @@ async def test_idle_thread_prewarm_before_user_input_and_warm_resume(tmp_path, m
             assert len(sockets) == (1 if outcome == "ready" else 2)
             assert not [e for e in events if e.get("method") in {"error", "warning"}]
         await asyncio.wait_for(asyncio.gather(*(socket.wait_closed() for socket in sockets)), 3)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hook", [None, "completed", "blocked"])
+async def test_interrupt_pending_prewarm_records_only_admitted_input(tmp_path, monkeypatch, hook):
+    # tasks/regular.rs::run consumes initial input even on Cancelled. No
+    # generation or initial world-state injection belongs to that first turn.
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    (workspace / "AGENTS.md").write_text("Project instructions after interruption.")
+    started = asyncio.Event()
+    requests, sockets = [], []
+
+    async def respond(socket):
+        sockets.append(socket)
+        async for raw in socket:
+            body = json.loads(raw)
+            requests.append(body)
+            if body.get("generate") is False:
+                started.set()
+                await socket.wait_closed()
+                return
+            for frame in _provider_final("real", "Done."):
+                await socket.send(json.dumps(frame))
+
+    accepted = hook != "blocked"
+    prompt = "First prompt." if accepted else "blocked first prompt."
+    async with serve(respond, "127.0.0.1", 0) as server:
+        _write_websocket_settings(settings, workspace, server.sockets[0].getsockname()[1])
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            if hook:
+                await _install_prompt_hook(settings, workspace, rpc)
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            await asyncio.wait_for(started.wait(), 5)
+            first = await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": prompt}],
+                clientUserMessageId="client-first", additionalContext={
+                    "guide": {"kind": "application", "value": "Private guidance."},
+                    "external": {"kind": "untrusted", "value": "Private external text."},
+                })
+            while not any(e.get("method") == "turn/started" for e in events):
+                await receive()
+            await rpc("turn/interrupt", threadId=tid, turnId=first["turn"]["id"])
+            while not any(e.get("method") == "turn/completed" for e in events):
+                await receive()
+            await asyncio.wait_for(sockets[0].wait_closed(), 3)
+            assert len(requests) == 1
+            observed = [e for e in events if (e.get("method") or "").startswith(("turn/", "hook/", "item/"))]
+            assert [e["method"] for e in observed] == ["turn/started",
+                *(["hook/started", "hook/completed"] if hook else []),
+                *(["item/started", "item/completed"] if accepted else []), "turn/completed"]
+            if hook:
+                assert observed[2]["params"]["run"]["status"] == hook
+            assert observed[-1]["params"]["turn"]["status"] == "interrupted"
+            [saved] = (await rpc("thread/read", threadId=tid, includeTurns=True))["thread"]["turns"]
+            assert saved["status"] == "interrupted" and saved["id"] == first["turn"]["id"]
+            assert saved["items"] == ([observed[-2]["params"]["item"]] if accepted else [])
+            if accepted:
+                assert saved["items"][0]["clientId"] == "client-first"
+            assert (await _run_turn(rpc, receive, tid, "Next prompt."))["status"] == "completed"
+            warmup, actual = requests
+            assert warmup["generate"] is False and len(sockets) == 2
+            assert "generate" not in actual and "previous_response_id" not in actual
+            items = actual["input"]
+            expected = ["Private external text.", "Private guidance.", prompt]
+            if not accepted:
+                assert all(value not in str(items) for value in expected)
+                expected = []
+            expected += ["<turn_aborted>", "Project instructions after interruption.", "Next prompt."]
+            for value in expected:
+                assert str(items).count(value) == 1
+            assert [value for item in items for value in expected if value in str(item)] == expected
+            for item in items[1:len(expected) - 1]:
+                assert UUID(item["id"][4:]).version == 7
+        async with _desktop_socket(workspace, store) as (rpc, _, _events):
+            await rpc("thread/resume", threadId=tid)
+            assert (await rpc("thread/read", threadId=tid, includeTurns=True))["thread"]["turns"][0] == saved
 
 
 @pytest.mark.asyncio

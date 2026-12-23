@@ -4123,6 +4123,7 @@ async def run_thread_turn(
     run_context: Any | None = None
     pending_user_entry: dict[str, Any] | None = None
     prompt_hook_manager = None
+    interrupted_prewarm = False
     turn_input_messages: list[str] = []
 
     async def _close_extra_owned_adapters() -> None:
@@ -5435,33 +5436,6 @@ async def run_thread_turn(
         # Write-ahead: persist in-progress assistant placeholder before announcing turn/started
         # so a hard crash between user write and first tool/token never reports completed.
         await _persist_turn_progress("in_progress", persist_empty_assistant=True)
-
-        await _notify_thread_status({"type": "active", "activeFlags": []})
-        await _safe_notify("turn/started", {
-            "threadId": thread_id,
-            "turn": {
-                "id": input_turn_id,
-                "rootTurnId": turn_id,
-                "items": [],
-                "itemsView": "notLoaded",
-                "status": "inProgress",
-                "error": None,
-                "startedAt": turn_started_at_sec,
-                "completedAt": None,
-                "durationMs": None,
-            },
-        })
-
-        # tasks/regular.rs consumes startup prewarm after TurnStarted, before
-        # UserPromptSubmit and any model generation. A slow peer cannot hide
-        # the turn from the client while its prefix is in flight.
-        if not is_review_task:
-            await model_resources.bind_transport(thread_runtime)
-        if review_user_item is not None:
-            await _emit_item_started(review_user_item)
-            await _emit_item_completed(review_user_item)
-        elif initial_user_item is not None:
-            await _publish_user_item(initial_user_item)
 
         pending_approvals: dict[str, asyncio.Future[dict[str, Any]]] = {}
         approval_specs: dict[str, tuple[str, dict[str, Any]]] = {}
@@ -6855,21 +6829,57 @@ async def run_thread_turn(
         current_selected_skills = list(selected_skills)
         outer_steer: TurnInput | None = None
 
-        async def _report_turn_admission(*, boundary_input: Any) -> None:
+        async def _report_initial_input() -> None:
             nonlocal pending_user_entry
+            active_turn.initial_input_state["already_recorded"] = True
+            if pending_user_entry is not None:
+                item = await _record_user_item(pending_user_entry, before_assistant=True)
+                pending_user_entry = None
+                active_turn.initial_input_state["transcript_recorded"] = True
+                if prompt:
+                    turn_input_messages.append(prompt)
+                await _publish_user_item(item)
+
+        async def _report_turn_admission(*, boundary_input: Any) -> None:
             if boundary_input.consumed_steer is not None:
                 await _publish_accepted_steer(boundary_input.consumed_steer)
             elif outer_steer is not None:
                 await _publish_accepted_steer(outer_steer)
             else:
-                active_turn.initial_input_state["already_recorded"] = True
-                if pending_user_entry is not None:
-                    item = await _record_user_item(pending_user_entry, before_assistant=True)
-                    pending_user_entry = None
-                    active_turn.initial_input_state["transcript_recorded"] = True
-                    if prompt:
-                        turn_input_messages.append(prompt)
-                    await _publish_user_item(item)
+                await _report_initial_input()
+
+        await _notify_thread_status({"type": "active", "activeFlags": []})
+        await _safe_notify("turn/started", {
+            "threadId": thread_id,
+            "turn": {
+                "id": input_turn_id,
+                "rootTurnId": turn_id,
+                "items": [],
+                "itemsView": "notLoaded",
+                "status": "inProgress",
+                "error": None,
+                "startedAt": turn_started_at_sec,
+                "completedAt": None,
+                "durationMs": None,
+            },
+        })
+
+        # tasks/regular.rs consumes startup prewarm after TurnStarted, before
+        # UserPromptSubmit and any model generation. A slow peer cannot hide
+        # the turn from the client while its prefix is in flight.
+        if not is_review_task:
+            startup = thread_runtime.startup_prewarm
+            pending_prewarm = startup is not None and not startup.done()
+            try:
+                await model_resources.bind_transport(thread_runtime)
+            except asyncio.CancelledError:
+                interrupted_prewarm = pending_prewarm and active_turn.interrupt_requested
+                raise
+        if review_user_item is not None:
+            await _emit_item_started(review_user_item)
+            await _emit_item_completed(review_user_item)
+        elif initial_user_item is not None:
+            await _publish_user_item(initial_user_item)
 
         turn_base_metadata: dict[str, Any] = {"report_turn_admission": _report_turn_admission}
         if record.ephemeral and record.branch_kind == "fork" and record.parent_conversation_id and not is_review_task:
@@ -7972,9 +7982,90 @@ async def run_thread_turn(
                     "willRetry": bool(data.get("recoverable")), "error": v2_turn_error(projected),
                 })
 
+        def _bind_teardown_hooks(hook_mgr: Any) -> None:
+            from backend.permissions.context import ToolExecutionContext
+
+            teardown_tool_ctx = getattr(hook_mgr, "_tool_context", None)
+            if teardown_tool_ctx is None:
+                teardown_tool_ctx = ToolExecutionContext(
+                    permission=permission_context,
+                    run_context=run_context,
+                    session_id=thread_id,
+                    conversation_id=thread_id,
+                    turn_id=turn_id,
+                    workspace_root=cwd,
+                    emit_event=_on_runtime_emit,
+                    metadata={
+                        "emit_hook_lifecycle_events": True,
+                        "hook_session_id": thread_id,
+                        "conversation_id": thread_id,
+                        "turn_id": turn_id,
+                        "run_id": turn_id,
+                    },
+                )
+            else:
+                td_meta = dict(getattr(teardown_tool_ctx, "metadata", {}) or {})
+                td_meta["emit_hook_lifecycle_events"] = True
+                td_meta.setdefault("hook_session_id", thread_id)
+                td_meta.setdefault("conversation_id", thread_id)
+                td_meta["turn_id"] = turn_id
+                teardown_tool_ctx = replace(
+                    teardown_tool_ctx,
+                    turn_id=turn_id,
+                    cancel_event=None,
+                    deadline_monotonic=None,
+                    emit_event=_on_runtime_emit,
+                    metadata=td_meta,
+                )
+            hook_mgr.bind_runtime(
+                llm=getattr(hook_mgr, "_llm", None),
+                tool_registry=getattr(hook_mgr, "_tool_registry", None),
+                tool_context=teardown_tool_ctx,
+                mcp_executor=getattr(hook_mgr, "_mcp_executor", None),
+            )
+
+        async def _record_prewarm_input() -> None:
+            # core/src/tasks/regular.rs::Cancelled still inspects the initial
+            # submission. A blocked prompt cannot publish user or client data.
+            from backend.hooks.manager import HookEvent
+
+            if (is_goal_continuation or is_recovery_turn or tool_output_spec is not None
+                    or not (prompt or attachments or selected_skills)):
+                return
+            result = None
+            if prompt_hook_manager is not None and prompt_hook_manager.has_hooks(HookEvent.USER_PROMPT_SUBMIT):
+                _bind_teardown_hooks(prompt_hook_manager)
+                result = await prompt_hook_manager.run_user_prompt_submit(prompt)
+                if result.blocked:
+                    context_builder.append_hook_contexts(result.additional_contexts)
+                    return
+            entry = pending_user_entry or initial_user_item
+            if entry is None:
+                return
+            accepted = result.updated_input if result is not None and result.has_updated_input else prompt
+            context_builder.record_interrupted_input(accepted, attachments, turn_id=turn_id,
+                message_id=entry["id"], additional_context=run_context.submitted_additional_context,
+                model_execution=model_execution)
+            run_context.submitted_additional_context = None
+            await _report_initial_input()
+            if initial_user_item is not None:
+                await _publish_user_item(initial_user_item)
+            if result is not None:
+                context_builder.append_hook_contexts(result.additional_contexts)
+
         async def _finalize_turn() -> None:
             nonlocal completed_emitted, last_notified_goal_key, exited_review_emitted
             nonlocal sdk_query_iterator
+            if (interrupted_prewarm and status == "interrupted"
+                    and active_turn.termination_reason not in {"deleted", "archived", "shutdown", "replaced"}):
+                from backend.agent.turn_markers import append_interruption_marker
+
+                try:
+                    await _record_prewarm_input()
+                except Exception:
+                    logger.exception("Failed to record initial input on startup interruption for %s", turn_id)
+                append_interruption_marker(context_builder, run_context,
+                    before_initial_context=context_builder.reference_context_item() is None)
             if active_turn.cancel_event.is_set() and active_turn.auxiliary_shell_tasks:
                 # The same cancellation signal stops each process. Collect its
                 # item before publishing the terminal assistant and checkpoint.
@@ -8471,7 +8562,6 @@ async def run_thread_turn(
                 active_turn.interrupt_hook_fired = True
                 try:
                     from backend.hooks.manager import HookEvent, load_hook_manager_for_workspace
-                    from backend.permissions.context import ToolExecutionContext
 
                     hook_mgr = getattr(run_context, "hook_manager", None) if run_context is not None else None
                     if hook_mgr is None:
@@ -8483,44 +8573,7 @@ async def run_thread_turn(
                             owner_session_id=thread_id,
                         )
                     if hook_mgr is not None and hook_mgr.has_hooks(HookEvent.INTERRUPT):
-                        teardown_tool_ctx = getattr(hook_mgr, "_tool_context", None)
-                        if teardown_tool_ctx is None:
-                            teardown_tool_ctx = ToolExecutionContext(
-                                permission=permission_context,
-                                run_context=run_context,
-                                session_id=thread_id,
-                                conversation_id=thread_id,
-                                turn_id=turn_id,
-                                workspace_root=cwd,
-                                emit_event=_on_runtime_emit,
-                                metadata={
-                                    "emit_hook_lifecycle_events": True,
-                                    "hook_session_id": thread_id,
-                                    "conversation_id": thread_id,
-                                    "turn_id": turn_id,
-                                    "run_id": turn_id,
-                                },
-                            )
-                        else:
-                            td_meta = dict(getattr(teardown_tool_ctx, "metadata", {}) or {})
-                            td_meta["emit_hook_lifecycle_events"] = True
-                            td_meta.setdefault("hook_session_id", thread_id)
-                            td_meta.setdefault("conversation_id", thread_id)
-                            td_meta["turn_id"] = turn_id
-                            teardown_tool_ctx = replace(
-                                teardown_tool_ctx,
-                                turn_id=turn_id,
-                                cancel_event=None,
-                                deadline_monotonic=None,
-                                emit_event=_on_runtime_emit,
-                                metadata=td_meta,
-                            )
-                        hook_mgr.bind_runtime(
-                            llm=getattr(hook_mgr, "_llm", None),
-                            tool_registry=getattr(hook_mgr, "_tool_registry", None),
-                            tool_context=teardown_tool_ctx,
-                            mcp_executor=getattr(hook_mgr, "_mcp_executor", None),
-                        )
+                        _bind_teardown_hooks(hook_mgr)
                         active_model = (
                             (run_context.active_model_execution or run_context.model_execution)
                             if run_context is not None

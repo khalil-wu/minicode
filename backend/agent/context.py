@@ -2038,22 +2038,8 @@ class ContextBuilder:
         skill_injections = self._consume_skill_injections(state, invoked_paths=invoked_paths)
         workspace_root = self._workspace_root_for_state(state)
         prompt_parts = await self._build_prompt_parts_async(state, workspace_root)
-        attachment_plan = build_attachment_input_plan(
-            state.attachments,
-            llm=self._llm,
-            attachment_store=self._attachment_store,
-            conversation_id=str(getattr(state, "conversation_id", "") or ""),
-            workspace_root=str(workspace_root or ""),
-            retain_native_media=True,
-            emit_resize_notice=bool(getattr(self._agent_settings, "image_resize_notice", False)),
-            unified_image_budget=unified_image_budget_enabled(
-                self._active_feature_flags,
-                model_info=getattr(self, "_context_window_model_info", None),
-                llm=self._llm,
-            ),
-        )
-        if attachment_plan.unavailable:
-            raise AttachmentUnavailableError(attachment_plan.unavailable)
+        attachment_plan = self._user_attachment_plan(state.attachments,
+            conversation_id=str(getattr(state, "conversation_id", "") or ""), workspace_root=workspace_root)
         user_turn_content = self._with_attachment_text_fallback(user_message, attachment_plan)
         task_status = self._build_task_status_block(state)
         if task_status:
@@ -2107,6 +2093,39 @@ class ContextBuilder:
             self._prepared_prompt_parts = prompt_parts
             self._prepared_prompt_state = state
             return last_skill_message
+        admitted_message = self._append_user_input(user_turn_content, state.attachments, attachment_plan,
+            input_role=input_role, runtime_context=runtime_context, invoked_paths=invoked_paths, app_turn_input=app_turn_input)
+        self._record_reference_context_item(state)
+        self._compact_old_user_runtime_context_for_cache(
+            keep_recent_user_turns=RUNTIME_CONTEXT_STRIP_KEEP_RECENT_USER_TURNS,
+        )
+        self._prepared_prompt_parts = prompt_parts
+        self._prepared_prompt_state = state
+        return admitted_message
+
+    def _user_attachment_plan(self, attachments: list[dict[str, Any]], *, conversation_id: str,
+        workspace_root: Path | None) -> AttachmentInputPlan:
+        attachment_plan = build_attachment_input_plan(
+            attachments,
+            llm=self._llm,
+            attachment_store=self._attachment_store,
+            conversation_id=conversation_id,
+            workspace_root=str(workspace_root or ""),
+            retain_native_media=True,
+            emit_resize_notice=bool(getattr(self._agent_settings, "image_resize_notice", False)),
+            unified_image_budget=unified_image_budget_enabled(
+                self._active_feature_flags,
+                model_info=getattr(self, "_context_window_model_info", None),
+                llm=self._llm,
+            ),
+        )
+        if attachment_plan.unavailable:
+            raise AttachmentUnavailableError(attachment_plan.unavailable)
+        return attachment_plan
+
+    def _append_user_input(self, user_turn_content: str, attachments: list[dict[str, Any]],
+        attachment_plan: AttachmentInputPlan, *, input_role: str = "user", runtime_context: str = "",
+        invoked_paths: Sequence[str] = (), app_turn_input: dict[str, Any] | None = None) -> LLMMessage:
         app_images = []
         app_input_items = []
         if app_turn_input is not None:
@@ -2120,21 +2139,29 @@ class ContextBuilder:
             content=user_turn_content,
             images=[*attachment_plan.images, *app_images],
             documents=attachment_plan.documents,
-            attachment_refs=self._snapshot_attachment_refs(state.attachments),
+            attachment_refs=self._snapshot_attachment_refs(attachments),
             runtime_context=runtime_context,
             is_user_input=input_role == "user",
-            accepted_input={"single_text": not bool(state.attachments) and app_turn_input is None} if input_role == "user" else {},
+            accepted_input={"single_text": not bool(attachments) and app_turn_input is None} if input_role == "user" else {},
             invoked_user_owned_skill_paths=tuple(invoked_paths),
             content_metadata={"turn_input_items": deepcopy(app_input_items)} if app_turn_input is not None else {},
         )
         self._history_store.append(admitted_message, raw_content=user_turn_content)
-        self._record_reference_context_item(state)
-        self._compact_old_user_runtime_context_for_cache(
-            keep_recent_user_turns=RUNTIME_CONTEXT_STRIP_KEEP_RECENT_USER_TURNS,
-        )
-        self._prepared_prompt_parts = prompt_parts
-        self._prepared_prompt_state = state
         return admitted_message
+
+    def record_interrupted_input(self, prompt: str, attachments: list[dict[str, Any]], *,
+        turn_id: str, message_id: str, additional_context: Any, model_execution: Any) -> None:
+        # tasks/regular.rs::Cancelled records an accepted input without
+        # running the first sampling step or capturing its world state.
+        plan = self._user_attachment_plan(attachments, conversation_id=self._conversation_id,
+            workspace_root=self._workspace_root)
+        content = self._with_attachment_text_fallback(prompt, plan)
+        self.append_client_additional_context(additional_context,
+            untrusted_as_tool_output=model_execution.config.feature_flags.enabled("untrusted_as_tool_output", True),
+            truncation_policy=getattr(model_execution.model_info, "truncation_policy", None))
+        message = self._append_user_input(content, attachments, plan)
+        self.record_admitted_user_input(message, text=prompt, turn_id=turn_id, message_id=message_id,
+            acceptance_order=self.guardian_evidence.reserve_order())
 
     @staticmethod
     def _snapshot_attachment_refs(
@@ -2825,7 +2852,12 @@ class ContextBuilder:
         return fragments
 
     def _initial_context_position(self, history: list[LLMMessage]) -> int:
+        after_interruption = 0
         for index, message in enumerate(history):
+            if message.content_kind == "generic.turn_aborted" and message.content_metadata.get("before_initial_context"):
+                # A cancelled startup can record input before the first
+                # developer or environment fragment exists in history.
+                after_interruption = index + 1
             if self._is_ordinary_developer_context(message):
                 return index + 1
             if (message.role == "user" and not message.is_user_input
@@ -2837,7 +2869,7 @@ class ContextBuilder:
             if (self._compaction_count and message.role == "user" and not message.is_user_input
                     and message.input_origin != "agent" and _extract_compaction_summary(message.content) is not None):
                 return self._initial_context_insertion_index(history[:index + 1])
-        return 0
+        return after_interruption
 
     def _local_compaction_input(self, history: list[LLMMessage]) -> list[LLMMessage]:
         # compact.rs:277-307 clones the previously admitted model history.
