@@ -941,6 +941,7 @@ class ContextBuilder:
         compact_prompt: str | None = None,
         experimental_compact_prompt_file: str | None = None,
         inherited_user_instructions: str | None = None,
+        client_supplies_worktree_preference: bool = False,
     ) -> None:
         self._budget = token_budget or TokenBudget()
         self._agent_settings = agent_settings or AgentSettings()
@@ -1056,6 +1057,7 @@ class ContextBuilder:
         self._git_status_context: str | None = None
         self._git_status_workspace: str = ""
         self._git_status_authority: tuple[Any, ...] | None = None
+        self._client_supplies_worktree_preference = client_supplies_worktree_preference
         self._worktree_preference_context = ""
         self._tool_execution_context: ToolExecutionContext | None = None
         self._prepared_environment_snapshot = None
@@ -3504,6 +3506,11 @@ class ContextBuilder:
         return warnings
 
     async def _ensure_worktree_preference_context(self, workspace_root: Path | None) -> None:
+        # The desktop client sends its current preference and optional guidance
+        # as application entries on turn/start and turn/steer. An absent entry
+        # must not cause the app server to append a competing local default.
+        if self._client_supplies_worktree_preference:
+            return
         from backend.async_cleanup import to_thread_cancel_safe
         from backend.services.worktree_settings_service import (
             effective_worktree_creation_preference, get_worktree_preferences,

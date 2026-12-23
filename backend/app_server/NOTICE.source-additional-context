@@ -11,6 +11,12 @@ bounded rendering, stable hashes, active item IDs and history restoration.
 core/src/session/mod.rs, core/src/context_manager/history.rs and
 protocol/src/protocol.rs define the history truncation token override.
 
+The desktop app (26.1218.42203, app.asar, .vite/build/app-server-host.js
+and app-server-host-816-2264cb0fd84206d7.js) reads worktree preferences
+for eligible local environments and adds worktree_preference and optional
+worktree_preference_guidance to the client application state. The v2 server
+accepts them through the same map as any other client-supplied instruction.
+
 core/src/session/turn.rs (1188–1316) and core/src/tasks/admission.rs
 (88–166) record submitted context with its admitted input. A blocked
 prompt neither replaces the previous context nor contributes history.

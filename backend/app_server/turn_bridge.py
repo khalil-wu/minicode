@@ -1733,6 +1733,7 @@ def build_restored_context_builder(
         base_instructions=base_instructions,
         skill_manager=skill_manager,
         skill_config_stack=layer_stack,
+        client_supplies_worktree_preference=True,
     )
     snapshot = copy.deepcopy(dict(raw_snapshot)) if isinstance(raw_snapshot, dict) else {}
     existing_history = snapshot.get("history")

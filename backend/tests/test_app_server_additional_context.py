@@ -426,6 +426,54 @@ async def test_turn_submissions_replace_active_keys_and_replay_on_cold_resume(tm
 
 
 @pytest.mark.asyncio
+async def test_worktree_preference_is_client_owned_across_cold_resume(tmp_path, monkeypatch):
+    from backend.services import worktree_settings_service as worktrees
+
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    worktrees.update_worktree_preferences(worktrees.WorktreePreferences(default_creation_preference="never"))
+    entries = {
+        "worktree_preference": {"kind": "application", "value": "always"},
+        "worktree_preference_guidance": {"kind": "application", "value": "CLIENT_PRIVATE_guidance"},
+    }
+    changed = {**entries, "worktree_preference": {"kind": "application", "value": "dirty"}}
+
+    async def respond(request, reader, writer):
+        await send_sse(writer, _responses([(f"answer-{request.index}", "final_answer", "Done.")]))
+
+    async with http_endpoint(respond) as endpoint:
+        _settings(settings, workspace, endpoint, True)
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Without preferences."}])
+            await _completed(receive)
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "First."}], additionalContext=entries)
+            await _completed(receive)
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            await rpc("thread/resume", threadId=tid)
+            for index, context in enumerate((entries, changed, {}, changed)):
+                await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": f"Next {index}."}],
+                          additionalContext=context)
+                await _completed(receive)
+            assert "<worktree_preference" not in json.dumps(events) and "CLIENT_PRIVATE_guidance" not in json.dumps(events)
+        missing, first, same, updated, cleared, resubmitted = [
+            [item for item in request.body["input"] if "<worktree_preference" in _input_text(item)]
+            for request in endpoint.requests
+        ]
+        assert not missing
+        assert first == same == updated[:2]
+        assert updated == cleared == resubmitted[:3]
+        assert all(item["role"] == "developer" for item in resubmitted)
+        assert len({item["id"] for item in resubmitted}) == 5
+        guidance = "<worktree_preference_guidance>CLIENT_PRIVATE_guidance</worktree_preference_guidance>"
+        dirty = "<worktree_preference>dirty</worktree_preference>"
+        assert list(map(_input_text, resubmitted)) == [
+            "<worktree_preference>always</worktree_preference>", guidance, dirty, dirty, guidance,
+        ]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("method,tool", [("turn/steer", True), ("turn/start", False)])
 async def test_active_submission_delivers_context_with_its_own_input(tmp_path, monkeypatch, method, tool):
     settings = _isolate_settings_env(monkeypatch, tmp_path)
