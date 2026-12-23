@@ -130,3 +130,18 @@ own connection-based section availability and existing local handlers.
 Local evidence in output/ui-1223/ordinary/ includes menu-factory-icons.json,
 menu-source.json, signals-*, compare-* and hidpi-*. Real isolated backend
 interactions and storage verification are in output/ui-1223/catalog-live-main/.
+
+Context menu and row emphasis in Codex Desktop 26.1209.32027
+
+/webview/assets/async/510451.b4b4995802.js, oprL and cSic.y
+/webview/assets/async/359530.4f7567f116.js, gBBY.q
+/webview/assets/async/897228.632c8444fa.js, rmk3.t
+
+The context menu around the row has its own open state in oprL. Only an
+inline action can call the renderActions onMenuOpenChange callback that
+forces cSic.y to highlight the row, reserve action space and hide status.
+When a context menu owns focus, the two icon buttons still follow gBBY.q's
+hover and visible focus selectors. MiniCode keeps its existing menu owner,
+aria-controls, Escape focus restoration and offscreen retention. Component
+captures for both applications and browser events from an isolated local
+backend are in output/ui-1223/ordinary/rowmenu* and rowmenu-live-main/.

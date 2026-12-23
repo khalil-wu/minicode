@@ -1980,7 +1980,7 @@ html[data-reduced-motion="true"] .session-status-spinner {
   line-height: calc(20 / 14) !important;
   color: color-mix(in oklab, var(--text-primary) 80%, transparent);
 }
-:root :is(.mc-sidebar-left, .mc-sidebar-sort-overlay) .session-row-hover:is(:hover, [data-menu-open], [data-active]) {
+:root :is(.mc-sidebar-left, .mc-sidebar-sort-overlay) .session-row-hover:is(:hover, [data-active]) {
   background: var(--codex-background-secondary-ghost-hover) !important;
 }
 :root :is(.mc-sidebar-left, .mc-sidebar-sort-overlay) .session-row-hover[data-active] { color: var(--text-primary); }
