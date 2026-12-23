@@ -183,6 +183,7 @@ class ResponsesWebSocketRequest:
         self.active_response_id: str | None = None
         self.close_code: int | None = None
         self.interrupt_on_cancel: bool = True
+        self.drain_sent = False
         self._interrupt_attempted = False
         self._interrupt_reusable = False
         self._interrupted_response: dict[str, Any] | None = None
@@ -382,6 +383,7 @@ class ResponsesWebSocketRequest:
             if steer.done() and not reader.done() and self.active_response_id:
                 self._interrupt_attempted = True
                 await socket.send(_interrupt_frame(self.active_response_id, "discard_partial_items"))
+                self.drain_sent = True
             return await reader
         finally:
             if not reader.done():

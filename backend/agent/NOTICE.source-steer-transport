@@ -13,3 +13,5 @@ core/src/tasks/admission.rs (94–159) and tasks/mod.rs (1285–1348) limit
 what is recorded on cancellation once the initial user input is claimed.
 core/src/session/turn.rs (3382–3453, 3477 onward) distinguishes the first
 text delta, a completed output item, and terminal token accounting.
+codex-api/src/sse/responses.rs (396–409, 474–540) reports interrupted
+incomplete responses as completed samples requiring a follow-up.
