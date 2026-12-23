@@ -90,15 +90,52 @@ class _Connection:
     retired_response_ids: set[str] = field(default_factory=set)
 
 
+@dataclass(eq=False, repr=False)
+class ResponsesWebSocketSession:
+    """Only idle sockets and the HTTP fallback decision survive a turn."""
+
+    owner: tuple[Any, ...] = ()
+    idle: dict[tuple[str, ...], _Connection] = field(default_factory=dict)
+    unavailable_status: int | None = None
+    fallback_to_http: bool = False
+    closed: bool = False
+
+    async def aclose(self) -> None:
+        self.closed = True
+        idle = tuple(self.idle.values())
+        self.idle.clear()
+        await asyncio.gather(*(connection.socket.close() for connection in idle))
+
+
 class ResponsesWebSocketPool:
     def __init__(self, *, policy=None) -> None:
         from backend.application_network import application_network_policy
         self.policy = policy if policy is not None else application_network_policy()
-        self.idle: dict[tuple[str, ...], _Connection] = {}
+        self.session = ResponsesWebSocketSession()
+        self._owns_session = True
         self.active: set[ResponsesWebSocketRequest] = set()
-        self.closed = False
-        self.unavailable_status: int | None = None
-        self.fallback_to_http = False
+
+    def bind_session(self, session: ResponsesWebSocketSession) -> None:
+        if self.closed or self.active or self.idle or self.http_only or not self._owns_session:
+            raise RuntimeError("Responses session must be bound before the first request")
+        self.session = session
+        self._owns_session = False
+
+    @property
+    def idle(self) -> dict[tuple[str, ...], _Connection]:
+        return self.session.idle
+
+    @property
+    def closed(self) -> bool:
+        return self.session.closed
+
+    @property
+    def unavailable_status(self) -> int | None:
+        return self.session.unavailable_status
+
+    @property
+    def fallback_to_http(self) -> bool:
+        return self.session.fallback_to_http
 
     @property
     def http_only(self) -> bool:
@@ -112,12 +149,11 @@ class ResponsesWebSocketPool:
         return request
 
     async def aclose(self) -> None:
-        self.closed = True
-        idle, self.idle = self.idle, {}
-        await asyncio.gather(
-            *(request.aclose() for request in tuple(self.active)),
-            *(connection.socket.close() for connection in idle.values()),
-        )
+        session, self.session = self.session, ResponsesWebSocketSession(closed=True)
+        closing = [request.aclose() for request in tuple(self.active)]
+        if self._owns_session:
+            closing.append(session.aclose())
+        await asyncio.gather(*closing)
 
     async def close_thread(self, thread_id):
         idle = [self.idle.pop(key) for key in tuple(self.idle) if key[1] == thread_id]

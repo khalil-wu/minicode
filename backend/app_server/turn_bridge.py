@@ -3936,6 +3936,20 @@ class ThreadModelResources:
             )
         return model_execution
 
+    async def bind_transport(self, thread_runtime: Any, *, owned_candidate: LLMAdapter | None = None) -> None:
+        # A factory-supplied adapter belongs to its caller and may serve
+        # several threads. Bind only the adapters created by this turn.
+        adapter = owned_candidate if owned_candidate is not None else self.owned_adapter
+        if adapter is None:
+            return
+        from backend.llm.openai_adapter import OpenAIAdapter
+
+        if isinstance(adapter, OpenAIAdapter):
+            thread_runtime.responses_session = await adapter.bind_responses_session(thread_runtime.responses_session)
+        elif thread_runtime.responses_session is not None:
+            await thread_runtime.responses_session.aclose()
+            thread_runtime.responses_session = None
+
     def release(self) -> Callable[[], Awaitable[None]] | None:
         runtime, self.owned_runtime = self.owned_runtime, None
         adapter, self.owned_adapter = self.owned_adapter, None
@@ -5150,6 +5164,8 @@ async def run_thread_turn(
         runtime = default_runtime()
         store_id = await to_thread_cancel_safe(repo.store_instance_id)
         thread_runtime = service.thread_runtime(store_id, thread_id)
+        if not is_review_task:
+            await model_resources.bind_transport(thread_runtime)
         journal = None if record.ephemeral else runtime.execution_journal(
             execution_journal_owner("review", store_id, thread_id, turn_id)
             if is_review_task else execution_journal_owner("conversation", store_id, thread_id)
@@ -5892,6 +5908,8 @@ async def run_thread_turn(
                         and active_turn.run_context is run_context and active_turn.task is target_task
                         and not active_turn.finalizing and not active_turn.cancel_event.is_set()
                     ))
+                if owned_candidate and not is_review_task:
+                    await model_resources.bind_transport(thread_runtime, owned_candidate=next_adapter)
                 effective_summary = next_summary
                 effective_service_tier = next_service_tier
                 effective_reviewer = next_reviewer

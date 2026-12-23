@@ -9,7 +9,7 @@ from typing import Any, Literal
 
 from backend.agent.message import AgentEvent
 from backend.agent.provider_attempt import ProviderAttempt
-from backend.agent.provider_stream_error_event import parse_retry_after_seconds, provider_error_details
+from backend.agent.provider_stream_error_event import desktop_response_failure, parse_retry_after_seconds, provider_error_details
 from backend.agent.stream_attempt import StreamAttemptState, StreamTextState
 from backend.agent.tool_stream_tracker import StreamingToolTracker
 from backend.agent.stream_sanitizer import scrub_thinking_tags
@@ -75,6 +75,10 @@ class ProviderStreamResult:
     recovery_error: StreamEvent | None = None
     provider_attempt: ProviderAttempt | None = None
     retry_after_deadline: float | None = None
+
+    @property
+    def interrupted_desktop_response(self) -> bool:
+        return self.recovery_error is not None and desktop_response_failure(self.stream_text, self.recovery_error.raw)
 
 
 @dataclass(frozen=True, slots=True)

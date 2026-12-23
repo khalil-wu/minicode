@@ -434,10 +434,11 @@ class TurnIterationExecutor:
                 yield IterationExecutionResult(action="terminate", state=execution_state, stream_text=stream_text)
                 return
             self.stream_retry_state.request_attempt = recovery.stream_attempt
-            self.context_builder.append_user_context(
-                "The provider response stopped after completed tool calls were accepted. Their results are retained. "
-                "Continue from those results; do not repeat successful operations just to replay the interrupted response."
-            )
+            if not provider_stream_result.interrupted_desktop_response:
+                self.context_builder.append_user_context(
+                    "The provider response stopped after completed tool calls were accepted. Their results are retained. "
+                    "Continue from those results; do not repeat successful operations just to replay the interrupted response."
+                )
             # Re-enter the outer iteration loop to rebuild context and retry;
             # never fall through into normal response recovery/finalization.
             yield IterationExecutionResult(action="retry", state=execution_state, stream_text=stream_text)

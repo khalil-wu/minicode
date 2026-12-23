@@ -18,6 +18,9 @@ from backend.tests.test_app_server_message_phase import (
     _desktop_socket, _messages, _responses, _write_phase_settings,
 )
 from backend.tests.test_app_server_prompt_and_shell_lifecycle import _isolate_settings_env
+from backend.tests.test_app_server_provider_permission_tool_chain import (
+    _permission_socket, _provider_final, _provider_function_call,
+)
 
 
 def _write_websocket_settings(settings, workspace, port):
@@ -34,6 +37,80 @@ async def _run_turn(rpc, receive, tid, text="Begin sampling."):
         pass
     assert end["params"]["turn"]["id"] == result["turn"]["id"]
     return end["params"]["turn"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_commentary", [True, False])
+async def test_tool_results_and_closed_items_survive_disconnect_without_extra_user_input(
+    tmp_path, monkeypatch, with_commentary,
+):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = tmp_path / "store"
+    spec = {"name": "audit_echo", "description": "Echo the fixture input", "inputSchema": {
+        "type": "object", "properties": {"input": {"type": "string"}}, "required": ["input"],
+    }}
+    requests = []
+
+    async def respond(ws):
+        async for raw in ws:
+            body = json.loads(raw)
+            if body.get("generate") is False:
+                await ws.send(json.dumps({"type": "response.completed", "response": {
+                    "id": "warmup", "status": "completed", "output": [],
+                }}))
+                continue
+            requests.append(body)
+            n = len(requests)
+            if n > 2:
+                for frame in _provider_final(f"resp_{n}", "Recovered."):
+                    await ws.send(json.dumps(frame))
+                continue
+            call = _provider_function_call(f"resp_{n}", f"fc_{n}", f"call_{n}", "audit_echo", {"input": str(n)})
+            frames = [call[0]]
+            if with_commentary:
+                frames += _responses([(f"comment_{n}", "commentary", f"Before tool {n}.")])[1:-1]
+            frames.extend({**e, "output_index": int(with_commentary)} for e in call[1:-1])
+            delta = _responses([(f"draft_{n}", "commentary", "Unfinished draft.")])
+            frames.extend({**e, "output_index": int(with_commentary) + 1} for e in delta[1:-2])
+            for index, frame in enumerate(frames):
+                await ws.send(json.dumps({**frame, "sequence_number": index}))
+            await ws.close()
+            return
+
+    async with serve(respond, "127.0.0.1", 0) as server:
+        _write_websocket_settings(settings, workspace, server.sockets[0].getsockname()[1])
+        async with _permission_socket(workspace, store) as (rpc, receive, answer, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture",
+                             dynamicTools=[spec]))["thread"]["id"]
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Check the tool results."}])
+            calls = []
+            while (entry := await receive()).get("method") != "turn/completed":
+                if entry.get("method") == "item/tool/call":
+                    calls.append(entry["params"]["callId"])
+                    await answer(entry, {"success": True, "contentItems": [
+                        {"type": "inputText", "text": f"Result {entry['params']['arguments']['input']}"},
+                    ]})
+            assert entry["params"]["turn"]["status"] == "completed"
+            assert calls == ["call_1", "call_2"] and len(requests) == 3
+            errors = [e["params"]["error"]["message"] for e in events if e.get("method") == "error"]
+            assert errors == ["Reconnecting... 2/2"]
+            expected_items = []
+            for n, request in enumerate(requests[1:], 1):
+                if with_commentary:
+                    expected_items.append(("message", f"comment_{n}", None))
+                expected_items += [("function_call", f"fc_{n}", f"call_{n}"), ("function_call_output", None, f"call_{n}")]
+                items = request["input"]
+                begin = next(i for i, obj in enumerate(items) if "Check the tool results." in str(obj))
+                assert [(i["type"], i.get("id") if i.get("type") != "function_call_output" else None,
+                         i.get("call_id")) for i in items[begin + 1:]] == expected_items
+                assert items[-1]["output"] == f"Result {n}"
+        async with _desktop_socket(workspace, store) as (rpc, _, _events):
+            [turn] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
+            assert [i["id"] for i in turn["items"] if i["type"] == "dynamicToolCall"] == calls
+            assert [i["id"] for i in turn["items"] if i["type"] == "agentMessage"] == (
+                ["comment_1", "comment_2", "resp_3-final"] if with_commentary else ["resp_3-final"])
 
 
 @pytest.mark.asyncio
@@ -174,3 +251,71 @@ async def test_websocket_exhaustion_warns_once_and_restarts_sse_retry_budget(tmp
                 assert notices[-1]["params"]["willRetry"] is False
                 assert notices[-1]["params"]["error"] == turn["error"]
             assert sum(e.get("method") == "thread/tokenUsage/updated" for e in events) == int(sse_failures < 3)
+
+
+@pytest.mark.asyncio
+async def test_fallback_survives_another_turn_only_in_the_same_loaded_thread(tmp_path, monkeypatch):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = tmp_path / "store"
+    async with _fallback_server(settings, workspace, sse_failures=0) as requests:
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            assert (await _run_turn(rpc, receive, tid))["status"] == "completed"
+            assert (await _run_turn(rpc, receive, tid, "Next prompt."))["status"] == "completed"
+            assert [kind for kind, _ in requests] == ["ws", "ws", "ws", "sse", "sse"]
+            assert [i["id"] for i in requests[-1][1]["input"] if i.get("role") == "assistant"] == [
+                "msg_1", "msg_2", "msg_3", "msg_4"]
+            assert sum(e.get("method") == "warning" for e in events) == 1
+            other = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            assert (await _run_turn(rpc, receive, other))["status"] == "completed"
+            assert requests[-1][0] == "ws"
+        async with _desktop_socket(workspace, store) as (rpc, receive, _):
+            await rpc("thread/resume", threadId=tid)
+            assert (await _run_turn(rpc, receive, tid, "After restart."))["status"] == "completed"
+            assert requests[-1][0] == "ws"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("release", ["archive", "delete", "unsubscribe", "revert", "shutdown"])
+async def test_completed_socket_reused_between_turns_and_released_on_unload(tmp_path, monkeypatch, release):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    sockets, requests = [], []
+
+    async def respond(ws):
+        sockets.append(ws)
+        async for raw in ws:
+            body = json.loads(raw)
+            requests.append(body)
+            if body.get("generate") is False:
+                await ws.send(json.dumps({"type": "response.completed", "response": {
+                    "id": "warmup", "status": "completed", "output": [],
+                }}))
+                continue
+            await ws.send(json.dumps({"type": "response.metadata", "headers": {"x-codex-turn-state": "route"}}))
+            for frame in _responses([(f"msg_{len(requests)}", "final_answer", "Done.")]):
+                if "response" in frame:
+                    frame["response"]["id"] = f"resp_{len(requests)}"
+                await ws.send(json.dumps(frame))
+
+    async with serve(respond, "127.0.0.1", 0) as server:
+        _write_websocket_settings(settings, workspace, server.sockets[0].getsockname()[1])
+        if release == "unsubscribe":
+            settings.write_text(json.dumps({**json.loads(settings.read_text()), "thread_unload_delay_secs": 0}))
+        async with _desktop_socket(workspace, tmp_path / "store") as (rpc, receive, _):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            assert (await _run_turn(rpc, receive, tid))["status"] == "completed"
+            second = await _run_turn(rpc, receive, tid, "Next prompt.")
+            assert second["status"] == "completed"
+            assert len(sockets) == 1 and sockets[0].close_code is None
+            assert [body.get("previous_response_id") for body in requests] == [None, "warmup", "resp_2"]
+            assert "x-codex-turn-state" not in requests[-1]["client_metadata"]
+            assert "Next prompt." in str(requests[-1]["input"]) and "Begin sampling." not in str(requests[-1]["input"])
+            if release != "shutdown":
+                options = {"beforeTurnId": second["id"]} if release == "revert" else {}
+                await rpc(f"thread/{release}", threadId=tid, **options)
+                await asyncio.wait_for(sockets[0].wait_closed(), 2)
+        await asyncio.wait_for(sockets[0].wait_closed(), 2)

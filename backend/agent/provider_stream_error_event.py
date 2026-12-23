@@ -381,7 +381,7 @@ async def handle_provider_error_event(
             retry_delay = server_delay if server_delay is not None else 0.0
         disconnect_detail = ""
         if (
-            desktop_response_failure(stream_text, raw) and not retained_tools
+            desktop_response_failure(stream_text, raw)
             and (retry_delay is not None or (
                 classification.provider_error_type == ProviderErrorType.NETWORK and stream_attempt >= retry_limit
             ))
@@ -390,7 +390,7 @@ async def handle_provider_error_event(
             # native messages for the immediate retry and for later turns.
             closed = [item for item in event.provider_items
                       if item.get("type") == "message" and item.get("role") == "assistant"]
-            if closed:
+            if closed and not retained_tools:
                 append_assistant_history(context_builder, "", provider_items=closed, answer_source="retained")
                 injected_messages = (context_builder._history[-1], *injected_messages)
             # A release build hides the first WebSocket reconnect. Discard
@@ -399,7 +399,9 @@ async def handle_provider_error_event(
             if cancelled is not None:
                 cancelled.data["finish_reason"] = "provider_retry"
                 yield cancelled
-            if stream_state.rate_limits_updated:
+            # Committed calls already drained their TokenCount along with
+            # the tool results before entering this retry path.
+            if not retained_tools and stream_state.rate_limits_updated:
                 stream_state.rate_limits_updated = False
                 yield context_builder.token_count_event()
             reason = ("stream closed before response.completed"

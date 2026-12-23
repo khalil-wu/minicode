@@ -66,6 +66,12 @@ On transport fallback, core/src/responses_retry.rs (120–139) waits out
 Retry-After before warning subscribers. app-server/src/bespoke_event_handling.rs
 (281–290) sends the warning with the thread ID and message only.
 
+The loaded thread owns the Responses transport session following core/src/
+client.rs (289–296, 748–806, 1598–1600, 1840–1927, 2659–2669). A new turn
+keeps the completed connection or the HTTP fallback decision. The next
+request rechecks routing, current credentials and the network policy.
+Conversation unload releases the connection and its replay baseline.
+
 Retryable Responses streams follow codex-api/src/sse/responses.rs (436–492,
 601–624), core/src/session/turn.rs (3133–3170, 3198–3289, 3514–3519,
 3804–3809), core/src/responses_retry.rs (120–176), core/src/session/mod.rs
@@ -73,6 +79,10 @@ Retryable Responses streams follow codex-api/src/sse/responses.rs (436–492,
 Only completed items enter the next sampling request. Rate limits precede
 the reconnect notification. Failed model requests do not advance the
 desktop token count, even when an interim frame carried usage.
+
+Committed tool calls follow core/src/session/turn.rs (3198–3289, 3791–3809).
+Drain their results before the retry notification, preserving the original
+completed item order and leaving unfinished narration out of replay.
 
 History mode follows app-server-protocol/src/protocol/v2/thread.rs
 (117–119), v2/thread_data.rs (76–99), app-server/src/request_processors/

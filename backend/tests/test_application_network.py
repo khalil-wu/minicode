@@ -94,11 +94,13 @@ async def test_load_failure_and_generation_replacement_revoke_original_operation
 
 def test_config_loading_cannot_bind_credentials_read_in_an_old_generation_to_a_new_owner(monkeypatch):
     from backend import config as config_module
+    from backend.config_layers import ConfigLayerStack
+
     controller, _policy = owner("allowed.test")
     def load_stack(**_kwargs):
         generation = controller.invalidate()
         controller.publish(generation, DestinationPolicy())
-        return SimpleNamespace(requirements=requirements({}), effective_config=lambda: {})
+        return ConfigLayerStack(layers=(), requirements=requirements({}))
     monkeypatch.setattr(config_module, "load_config_layer_stack", load_stack)
     monkeypatch.setattr(config_module, "load_llm_settings", lambda _settings: LLMSettings(api_key="old-fixture", model="fixture-model"))
     bind_application_network_owner(controller)
