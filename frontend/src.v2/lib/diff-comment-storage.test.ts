@@ -55,6 +55,20 @@ describe("saved Diff comments and reader-owned in-memory drafts", () => {
     expect(storage.readDiffCommentState("thread-b").comments).toEqual([saved("b")]);
   });
 
+  it("retains private comments through cache eviction, ignores peer writes and retires them with the owner", () => {
+    storage.setEphemeralDiffCommentScopes(new Set(["private"]));
+    storage.saveDiffComment("private", saved("temporary"));
+    for (let i = 0; i < 70; i++) storage.saveDiffComment(`thread-${i}`, saved());
+    const key = "minicode.diff_comments.private";
+    expect(localStorage.getItem(key)).toBeNull();
+    disposers.push(storage.subscribeDiffComments(vi.fn()));
+    localStorage.setItem(key, JSON.stringify([saved("peer")]));
+    window.dispatchEvent(new StorageEvent("storage", { key }));
+    expect(storage.readDiffCommentState("private").comments).toEqual([saved("temporary")]);
+    storage.setEphemeralDiffCommentScopes(new Set());
+    expect(storage.readDiffCommentState("private").comments).toEqual([saved("peer")]);
+  });
+
   it("durably reopens only saved comments and never writes unsaved line text", async () => {
     storage.saveDiffComment("thread-a", saved());
     const writes = vi.spyOn(Storage.prototype, "setItem");

@@ -225,12 +225,7 @@ export async function loadComposerDrafts(): Promise<RecoveredDraft[]> {
     .map(record => ({ ...record, draft: restore(record.draft) }));
 }
 
-export function collectComposerDrafts(state: AppStore, revision: number,
-  restoringMode?: { conversationId: string | null; draftId: string | null; appMode: AppMode }): DraftSnapshot {
-  const records = new Map<string, StoredDraft>();
-  const files = new Map<string, File>();
-  const sources = new Map<string, DraftSource>();
-  const workspaces = new Map(state.conversations.map(conversation => [conversation.id, conversation.workspaceRoot || ""]));
+export function ephemeralComposerOwnerIds(state: Pick<AppStore, "conversations" | "conversationDrafts">): Set<string> {
   // A draft, the pending create, and the adopted thread can coexist while
   // the switch is in flight. Never serialize any of their records or files.
   const temporary = new Set(state.conversations.filter(item => item.ephemeral).map(item => item.id));
@@ -240,6 +235,16 @@ export function collectComposerDrafts(state: AppStore, revision: number,
     if (draft.requestedConversationId) temporary.add(draft.requestedConversationId);
     if (draft.conversationId) temporary.add(draft.conversationId);
   }
+  return temporary;
+}
+
+export function collectComposerDrafts(state: AppStore, revision: number,
+  restoringMode?: { conversationId: string | null; draftId: string | null; appMode: AppMode }): DraftSnapshot {
+  const records = new Map<string, StoredDraft>();
+  const files = new Map<string, File>();
+  const sources = new Map<string, DraftSource>();
+  const workspaces = new Map(state.conversations.map(conversation => [conversation.id, conversation.workspaceRoot || ""]));
+  const temporary = ephemeralComposerOwnerIds(state);
   const add = (owner: DraftOwner, draft: ComposerDraft, side?: StoredDraft["side"], draftContext?: ConversationDraftContext, retainedInput?: RetainedComposerInput, liveAppMode?: AppMode) => {
     if ((owner.kind !== "workspace" && temporary.has(owner.id)) || (side?.parentConversationId && temporary.has(side.parentConversationId))) return;
     const key = retainedInput ? JSON.stringify([composerWindowOwnerId(), "retained-input", retainedInput.message.id]) : draftKey(owner);
