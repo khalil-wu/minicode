@@ -56,14 +56,3 @@ export function numberedShortcut(event: Pick<KeyboardEvent, "key" | "ctrlKey" | 
   if (!primary && !secondary) return null;
   return { target: primary ? primaryTarget : primaryTarget === "tabs" ? "sidebar" : "tabs", index: Number(event.key) - 1 };
 }
-
-export function formatNumberedShortcut(
-  target: PrimaryNumberShortcutTarget,
-  primaryTarget: PrimaryNumberShortcutTarget,
-  digit: number,
-  mac = /Mac/i.test(navigator.platform),
-): string {
-  const usesPrimary = target === primaryTarget;
-  if (mac) return `${usesPrimary ? "⌘" : "⌃"}${digit}`;
-  return `${usesPrimary ? "Ctrl+" : "Alt+"}${digit}`;
-}
