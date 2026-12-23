@@ -93,3 +93,22 @@ See output/parity-1223/panels/native-01 and granted-ext-* for mounted
 reference and isolated MiniCode captures. The reference uses a fixture
 host and a shared catalog subset. These captures cover the external browser
 control and do not establish parity for all command rows or platforms.
+
+Browser commands, shortcut buttons and direct navigation, 26.1209.32027
+323384.df36200833.js GocZ.GI/k8/Zd and fwVb.ep provide the per-command
+search entries, platform choices and fresh filter state on navigation.
+897228.632c8444fa.js AGyq registers the browser back/forward commands
+and their macOS and other accelerators. Its SHA-256 is
+5add826e9f3e00cf877c1eacec87699dab73330d2183193868b8f8513c4705b8.
+284258.097e849663.js JBg4 and the installed zh-CN locale supply the command
+titles and descriptions checked in English and Chinese. 396814.08301f141e.js
+L7IE and aIiU render the edit, append, clear and capture controls. SHA-256
+7cb70158393b816a369ebd84b6f907d6847e3499d21253046a760ddf4dcd64eb.
+The pencil, plus and trash paths follow the mounted 16px source glyphs.
+Archive declarations remain in place. No declarations appeared on those paths.
+The settings aliases keep the existing shortcut IDs used in local storage,
+useDesktopEvents, minicode:menu:setState and desktop/main.js. The isolated
+browser-work run checks append, restart, replacement, removal and reset
+against both saved bindings and the real IPC accelerator list. Reference
+and MiniCode captures are under output/parity-1223/panels/browser-* and
+granted-browser-* in the integration worktree.

@@ -1,4 +1,5 @@
-import { SHORTCUT_DEFINITIONS } from "./keyboard-shortcuts";
+import type { useI18n } from "../i18n";
+import { SHORTCUT_DEFINITIONS, translateShortcutDescription, translateShortcutLabel, type ShortcutActionId } from "./keyboard-shortcuts";
 
 // Codex 26.1209.32027, webview/assets/async/323384.df36200833.js, fwVb.
 // Settings and the keyboard shortcut dialog order native command IDs, independent
@@ -82,8 +83,16 @@ for (const [section, commands] of trailing) {
   commands.forEach((id, index) => positions.set(id, { section, rank: fallbackRank + index + 1 }));
 }
 
-function positionFor(definition: typeof SHORTCUT_DEFINITIONS[number]): Position {
-  const id = "nativeId" in definition ? definition.nativeId : definition.id;
+// Only the settings catalog uses these names. The keymap and native menu
+// both dispatch the existing local action IDs.
+const commandAliases: Partial<Record<ShortcutActionId, string>> = {
+  browserBack: "navigateBrowserBack", browserForward: "navigateBrowserForward",
+  togglePlanMode: "composer.togglePlanMode", cycleReasoningEffort: "composer.cycleReasoningEffort",
+  increaseReasoningEffort: "composer.increaseReasoningEffort", decreaseReasoningEffort: "composer.decreaseReasoningEffort",
+  openProjectPicker: "composer.openProjectPicker",
+};
+
+function positionFor(definition: typeof SHORTCUT_DEFINITIONS[number], id: string): Position {
   const position = positions.get(id);
   if (position) return position;
   const group = "group" in definition ? definition.group : undefined;
@@ -98,7 +107,22 @@ function positionFor(definition: typeof SHORTCUT_DEFINITIONS[number]): Position 
   }
 }
 
-export const SETTINGS_SHORTCUT_DEFINITIONS = SHORTCUT_DEFINITIONS.map(definition => ({
-  ...definition, ...positionFor(definition),
-  settingId: "keyboard-shortcut-" + ("nativeId" in definition ? definition.nativeId : definition.id),
-}));
+export const SETTINGS_SHORTCUT_DEFINITIONS = SHORTCUT_DEFINITIONS.map(definition => {
+  const commandId = "nativeId" in definition ? definition.nativeId : commandAliases[definition.id] ?? definition.id;
+  return { ...definition, ...positionFor(definition, commandId), commandId, settingId: "keyboard-shortcut-" + commandId };
+});
+
+// 323384.GocZ.Zd shares the command title and description with settings search.
+export function shortcutSettingsCopy(shortcut: typeof SETTINGS_SHORTCUT_DEFINITIONS[number], { formatMessage, t, locale }: ReturnType<typeof useI18n>) {
+  if (shortcut.section === "browser") {
+    const titlePrefix = shortcut.id === "browserReload" || shortcut.id === "browserHardReload" ? "codex.commandMenuTitle." : "codex.command.";
+    return {
+      label: formatMessage({ id: titlePrefix + shortcut.commandId }),
+      description: formatMessage({ id: "codex.commandDescription." + shortcut.commandId }),
+    };
+  }
+  const label = shortcut.id === "composerSubmit"
+    ? formatMessage({ id: "settings.keyboardShortcuts.send.customTitle", defaultMessage: locale === "zh-CN" ? "发送消息（自定义）" : "Send message (custom)" })
+    : translateShortcutLabel(shortcut, t, locale);
+  return { label, description: translateShortcutDescription(shortcut, t, locale) };
+}

@@ -1,11 +1,11 @@
 import { useI18n } from "../i18n";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { Plus } from "../lib/icons";
+import { Tip } from "../components/Tooltip";
 import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
 import "./ShortcutsTab.css";
-import { SETTINGS_SHORTCUT_DEFINITIONS, SHORTCUT_SECTIONS, type ShortcutSection } from "../lib/shortcut-sections";
-import { DEFAULT_SHORTCUT_BINDINGS, allowsShortcutSequences, canShortcutsCoexist, findShortcutConflicts, formatShortcutForDisplay, hasNumberShortcutConflicts, isCodeShortcut, isDesktopOnlyShortcut, shortcutFromEvent, shortcutsEqual, toElectronAccelerator, translateShortcutDescription, translateShortcutLabel, type ShortcutActionId } from "../lib/keyboard-shortcuts";
+import { SETTINGS_SHORTCUT_DEFINITIONS, shortcutSettingsCopy, SHORTCUT_SECTIONS, type ShortcutSection } from "../lib/shortcut-sections";
+import { DEFAULT_SHORTCUT_BINDINGS, allowsShortcutSequences, canShortcutsCoexist, findShortcutConflicts, formatShortcutForDisplay, hasNumberShortcutConflicts, isCodeShortcut, isDesktopOnlyShortcut, shortcutFromEvent, shortcutsEqual, toElectronAccelerator, translateShortcutLabel, type ShortcutActionId } from "../lib/keyboard-shortcuts";
 import { useAppStore } from "../stores";
 import { composerSubmitDisabled, composerSubmitUsesShiftEnter, shortcutKeymapActions, type ShortcutBindingUpdate } from "../lib/shortcut-keymap";
 import { EXTERNAL_BROWSER_SHORTCUT_SETTING as externalSetting } from "./settingsSearch";
@@ -33,37 +33,34 @@ const SEND_SHORTCUT_CHOICES = [
 
 type ShortcutCapture = { action: ShortcutActionId; mode: "set" | "replace" | "append"; previousBinding: string | null };
 
-function ShortcutPencil({ binding, label, disabled, buttonRef, onStart, customSend }: {
+function ShortcutPencil({ binding, label, disabled, buttonRef, onStart, sourceLabels }: {
   binding: string; label: string; disabled: boolean; buttonRef: (button: HTMLButtonElement | null) => void;
-  customSend: boolean;
+  sourceLabels: boolean;
   onStart: (mode: ShortcutCapture["mode"]) => void;
 }) {
   const { t: tr, formatMessage, locale } = useI18n();
   const [append, setAppend] = useState(false);
-  if (customSend) {
-    // 396814.08301f141e.js, aIiU.i: hover/focus exposes a separate append command.
-    const zh = locale === "zh-CN";
-    const editLabel = formatMessage(binding
-      ? { id: "settings.hotkeySetter.changeAriaLabel", defaultMessage: zh ? "更改“{hotkeyName}”的快捷键" : "Change shortcut for {hotkeyName}" }
-      : { id: "settings.hotkeySetter.setAriaLabel", defaultMessage: zh ? "为“{hotkeyName}”设置快捷键" : "Set shortcut for {hotkeyName}" },
-    { hotkeyName: label });
-    const addLabel = formatMessage({ id: "settings.hotkeySetter.createAriaLabel", defaultMessage: zh ? "为“{hotkeyName}”创建新快捷键" : "Create new shortcut for {hotkeyName}" }, { hotkeyName: label });
-    return <div className="settings-shortcut-send-edit">
-      <button ref={buttonRef} type="button" className="settings-shortcut-binding" aria-label={editLabel} title={editLabel} disabled={disabled}
-        onClick={() => onStart(binding ? "replace" : "set")}><SettingsHotkeySourceIcon icon="pencil" /></button>
-      {binding && !disabled && <button type="button" className="settings-shortcut-binding settings-shortcut-append" aria-label={addLabel} title={addLabel}
-        onClick={() => onStart("append")}><Plus size={16} aria-hidden="true" /></button>}
-    </div>;
-  }
-  const actionLabel = tr(append ? "为 {v0} 创建快捷键" : binding ? "编辑 {v0}" : "设置 {v0} 快捷键", { v0: label });
-  return <button ref={buttonRef} type="button" className="settings-shortcut-binding" aria-label={actionLabel} title={actionLabel} disabled={disabled}
-    onMouseEnter={event => setAppend(Boolean(binding) && event.shiftKey)}
-    onMouseMove={event => setAppend(Boolean(binding) && event.shiftKey)} onMouseLeave={() => setAppend(false)}
-    onClick={event => onStart(binding ? event.shiftKey ? "append" : "replace" : "set")}><SettingsHotkeySourceIcon icon="pencil" /></button>;
+  const zh = locale === "zh-CN";
+  const editLabel = sourceLabels ? formatMessage(binding
+    ? { id: "settings.hotkeySetter.changeAriaLabel", defaultMessage: zh ? "更改“{hotkeyName}”的快捷键" : "Change shortcut for {hotkeyName}" }
+    : { id: "settings.hotkeySetter.setAriaLabel", defaultMessage: zh ? "为“{hotkeyName}”设置快捷键" : "Set shortcut for {hotkeyName}" },
+  { hotkeyName: label }) : tr(append ? "为 {v0} 创建快捷键" : binding ? "编辑 {v0}" : "设置 {v0} 快捷键", { v0: label });
+  const addLabel = formatMessage({ id: "settings.hotkeySetter.createAriaLabel", defaultMessage: zh ? "为“{hotkeyName}”创建新快捷键" : "Create new shortcut for {hotkeyName}" }, { hotkeyName: label });
+  // 396814.aIiU.i exposes append on hover/focus. Keep the existing Shift-click shortcut.
+  return <div className="settings-shortcut-edit">
+    <Tip content={editLabel}><button ref={buttonRef} type="button" className="settings-shortcut-binding" aria-label={editLabel}
+      title={append && !sourceLabels ? editLabel : undefined} disabled={disabled}
+      onMouseEnter={event => setAppend(Boolean(binding) && event.shiftKey)}
+      onMouseMove={event => setAppend(Boolean(binding) && event.shiftKey)} onMouseLeave={() => setAppend(false)}
+      onClick={event => onStart(binding ? event.shiftKey ? "append" : "replace" : "set")}><SettingsHotkeySourceIcon icon="pencil" /></button></Tip>
+    {binding && !disabled && <Tip content={addLabel}><button type="button" className="settings-shortcut-binding settings-shortcut-append" aria-label={addLabel}
+      onClick={() => onStart("append")}><SettingsHotkeySourceIcon icon="plus" /></button></Tip>}
+  </div>;
 }
 
 export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { searchTarget?: string; active?: boolean; toolbarHost?: HTMLElement | null }) => {
-  const { t: tr, locale, formatMessage } = useI18n();
+  const language = useI18n();
+  const { t: tr, locale, formatMessage } = language;
   const { preferences, update, pendingKeys } = useDesktopPreferences();
   const [savingPreferences, setSavingPreferences] = useState(false);
   const mac = /Mac/i.test(navigator.platform);
@@ -150,8 +147,6 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
   const visibleBindings = (action: ShortcutActionId) => action === "composerSubmit" ? customSubmitBindings : bindings[action];
   const shiftEnterSends = composerSubmitUsesShiftEnter(bindings.composerSubmit);
   const sendTitle = formatMessage({ id: "settings.keyboardShortcuts.send.enterBehavior" });
-  const customSendTitle = formatMessage({ id: "settings.keyboardShortcuts.send.customTitle",
-    defaultMessage: locale === "zh-CN" ? "发送消息（自定义）" : "Send message (custom)" });
   const sendDescription = sendDisabled
     ? formatMessage({ id: "settings.keyboardShortcuts.send.disabledDescription" }, { dot: "dot" }).replaceAll("ChatGPT", "MiniCode")
     : shiftEnterSends
@@ -225,10 +220,9 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
       && (preferences.primaryNumberShortcutTarget !== "tabs" || preferences.externalBrowserLinkShortcut !== "primary"));
   const availableShortcuts = useMemo(() => SETTINGS_SHORTCUT_DEFINITIONS
     .filter(shortcut => (appMode === "code" || !isCodeShortcut(shortcut.id)) && (desktopEnv || !isDesktopOnlyShortcut(shortcut.id)))
-    .map(shortcut => ({ ...shortcut, label: shortcut.id === "composerSubmit" ? customSendTitle : translateShortcutLabel(shortcut, tr, locale),
-      description: translateShortcutDescription(shortcut, tr, locale) }))
+    .map(shortcut => ({ ...shortcut, ...shortcutSettingsCopy(shortcut, language) }))
     .sort((left, right) => left.rank - right.rank || left.label.localeCompare(right.label, locale)),
-  [appMode, desktopEnv, tr, locale, customSendTitle]);
+  [appMode, desktopEnv, language]);
   const matchesLabel = (label: string, search: string) => label === search || label.startsWith(`${search} `);
   const availableGroups = new Set(availableShortcuts.map(shortcut => shortcut.section));
   if (desktopEnv && preferences) availableGroups.add("browser");
@@ -253,7 +247,7 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
   const shortcuts = sectionShortcuts
     .filter(shortcut => !normalizedQuery || (byKeystrokes
       ? visibleBindings(shortcut.id).some(binding => matchesLabel(formatShortcutForDisplay(binding), query.trim()))
-      : `${shortcut.id} ${"nativeId" in shortcut ? shortcut.nativeId : ""} ${shortcut.label} ${shortcut.description} ${shortcut.action} ${formatShortcutForDisplay(visibleBindings(shortcut.id))}`.toLowerCase().includes(normalizedQuery)));
+      : `${shortcut.id} ${shortcut.commandId} ${shortcut.label} ${shortcut.description} ${shortcut.action} ${formatShortcutForDisplay(visibleBindings(shortcut.id))}`.toLowerCase().includes(normalizedQuery)));
 
   const persistFailedMessage = tr("无法保存快捷键更改，请检查存储空间后重试。");
   const applyShortcutUpdate = (action: ShortcutActionId, updateSpec: ShortcutBindingUpdate): boolean => {
@@ -597,34 +591,38 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
   const renderShortcut = (shortcut: typeof shortcuts[number]) => {
     const customSend = shortcut.id === "composerSubmit";
     const actionBindings = visibleBindings(shortcut.id);
-    const clearLabel = customSend
+    const sourceLabels = customSend || shortcut.section === "browser";
+    const clearLabel = sourceLabels
       ? formatMessage({ id: "settings.hotkeySetter.clearAriaLabel", defaultMessage: locale === "zh-CN" ? "清除“{hotkeyName}”的快捷键" : "Clear shortcut for {hotkeyName}" }, { hotkeyName: shortcut.label })
       : tr("删除 {v0} 快捷键", { v0: shortcut.label });
     const slots = recording?.action === shortcut.id && recording.mode === "append" ? [...actionBindings, ""] : actionBindings.length ? actionBindings : [""];
     const firstDifference = actionBindings.findIndex((binding, index) => binding !== DEFAULT_SHORTCUT_BINDINGS[shortcut.id][index]);
     const resetIndex = firstDifference === -1 ? 0 : firstDifference;
-    return <div key={shortcut.id} className="settings-shortcut-row" data-shortcut-id={shortcut.id}
+    return <div key={shortcut.id} className="settings-row settings-shortcut-row" data-shortcut-id={shortcut.id}
       id={shortcut.settingId} data-settings-search-entry={shortcut.settingId} tabIndex={-1}>
-      <span className="settings-shortcut-copy"><span className="settings-shortcut-action">{shortcut.label}</span>{shortcut.description !== shortcut.label && <span className="settings-shortcut-description">{shortcut.description}</span>}
-        {rowError?.action === shortcut.id && <span className="settings-shortcut-row-error" role="alert">{rowError.message}</span>}</span>
+      <div className="settings-row-copy">
+        <div className="settings-row-title">{shortcut.label}</div>
+        {shortcut.description !== shortcut.label && <div className="settings-row-description">{shortcut.description}</div>}
+        {rowError?.action === shortcut.id && <span className="settings-shortcut-row-error" role="alert">{rowError.message}</span>}
+      </div>
       <div className="settings-shortcut-bindings">{slots.map((binding, index) => {
         const capturing = recording?.action === shortcut.id && (recording.mode === "append" ? index === actionBindings.length : recording.previousBinding === (binding || null));
         const pencilKey = `${shortcut.id}:${binding}`;
         return <div className="settings-shortcut-slot" key={binding || "unassigned"} data-capturing={capturing || undefined}>
-          {capturing ? <><div className="settings-shortcut-capture-controls"><input autoFocus readOnly className="settings-shortcut-capture" aria-label={customSend
+          {capturing ? <><div className="settings-shortcut-capture-controls"><input autoFocus readOnly className="settings-shortcut-capture" aria-label={sourceLabels
             ? formatMessage({ id: "settings.keyboardShortcuts.captureAriaLabel", defaultMessage: locale === "zh-CN" ? "为 {commandTitle} 录入快捷键" : "Shortcut capture for {commandTitle}" }, { commandTitle: shortcut.label })
             : tr("编辑 {v0}", { v0: shortcut.label })}
-            data-shortcut-recording={active ? "true" : undefined} value={pendingLabel || (customSend ? formatMessage({ id: "settings.hotkeySetter.capturePrompt" }) : tr("请按快捷键"))} aria-invalid={captureConflict !== null || undefined}
+            data-shortcut-recording={active ? "true" : undefined} value={pendingLabel || (sourceLabels ? formatMessage({ id: "settings.hotkeySetter.capturePrompt" }) : tr("请按快捷键"))} aria-invalid={captureConflict !== null || undefined}
             aria-describedby={captureConflict ? `${shortcut.id}-capture-conflict` : undefined} onKeyDown={event => captureKey(event, recording!)} onBlur={() => cancelCapture()} />
             <button type="button" className="settings-action-button settings-shortcut-cancel" onMouseDown={event => event.preventDefault()} onClick={() => cancelCapture(true)}>{tr("取消")}</button></div>
             {captureConflict && <span className="settings-shortcut-capture-conflict" id={`${shortcut.id}-capture-conflict`}>{tr("已用于“{v0}”。", { v0: captureConflict })}</span>}</>
             : <><div className="settings-shortcut-key-value"><kbd data-unassigned={!binding}>{formatShortcutForDisplay(binding) || tr("未分配")}</kbd>
-              <ShortcutPencil binding={binding} label={shortcut.label} customSend={customSend} disabled={!active || savingPreferences}
+              <ShortcutPencil binding={binding} label={shortcut.label} sourceLabels={sourceLabels} disabled={!active || savingPreferences}
                 buttonRef={button => { if (button) pencilRefs.current.set(pencilKey, button); else pencilRefs.current.delete(pencilKey); }}
                 onStart={mode => { clearPendingChord(); setRecording({ action: shortcut.id, mode, previousBinding: binding || null }); setCaptureConflict(null); setRowError(null); }} /></div>
-              <div className="settings-shortcut-slot-actions">{binding && <button type="button" className="settings-shortcut-delete" title={customSend ? clearLabel : tr("删除绑定")} aria-label={clearLabel} disabled={!active || savingPreferences}
+              <div className="settings-shortcut-slot-actions">{binding && <Tip content={clearLabel}><button type="button" className="settings-shortcut-delete" aria-label={clearLabel} disabled={!active || savingPreferences}
                 onClick={() => applyShortcutUpdate(shortcut.id, customSend && actionBindings.length === 1
-                  ? { type: "reset" } : { type: "remove", accelerator: binding })}><SettingsHotkeySourceIcon icon="trash" /></button>}
+                  ? { type: "reset" } : { type: "remove", accelerator: binding })}><SettingsHotkeySourceIcon icon="trash" /></button></Tip>}
                 {!customSend && customized.includes(shortcut.id) && index === resetIndex && <button type="button" className="settings-shortcut-binding" title={tr("恢复默认快捷键")} aria-label={tr("恢复 {v0} 默认快捷键", { v0: shortcut.label })} disabled={!active || savingPreferences}
                   onClick={() => resetActionBinding(shortcut.id)}><SettingsHotkeySourceIcon icon="reset" /></button>}</div></>}
         </div>;

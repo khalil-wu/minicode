@@ -28,8 +28,8 @@ import { FeatureFlagsTab as FeatureFlagsTabComponent } from "./FeatureFlagsTab";
 import { PluginsTab as PluginsTabComponent, PluginSettingsToolbar } from "./PluginsTab";
 import { AVAILABLE_REASONING_SETTING_ID, EXTERNAL_BROWSER_SHORTCUT_SETTING, SETTINGS_OPTIONS, STORAGE_SETTINGS, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionKeywords, translateSettingsOptionTitle } from "./settingsSearch";
 import { orderReasoningEfforts } from "../lib/reasoning-effort-label";
-import { SETTINGS_SHORTCUT_DEFINITIONS } from "../lib/shortcut-sections";
-import { formatShortcut, isCodeShortcut, isDesktopOnlyShortcut, translateShortcutDescription, translateShortcutLabel } from "../lib/keyboard-shortcuts";
+import { SETTINGS_SHORTCUT_DEFINITIONS, shortcutSettingsCopy } from "../lib/shortcut-sections";
+import { formatShortcut, isCodeShortcut, isDesktopOnlyShortcut } from "../lib/keyboard-shortcuts";
 import { ImportSettingsTab as ImportSettingsTabComponent } from "./ImportSettingsTab";
 import { createPetChat } from "../pets/createPetChat";
 import { SourcePetIcon } from "../pets/SourcePetIcon";
@@ -591,7 +591,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
       const target = searchTarget.settingId
         ? Array.from(pane.querySelectorAll<HTMLElement>("[data-settings-search-entry]"))
           .find(element => element.id === searchTarget.settingId && !element.closest('[hidden], [aria-hidden="true"]'))
-        : Array.from(pane.querySelectorAll<HTMLElement>("h3, .settings-row-title, .settings-shortcut-action, .feature-flag-row span, [aria-label]"))
+        : Array.from(pane.querySelectorAll<HTMLElement>("h3, .settings-row-title, .feature-flag-row span, [aria-label]"))
           .find((element) => [searchTarget.title, searchTarget.sourceTitle].includes(element.textContent?.trim() || "") || [searchTarget.title, searchTarget.sourceTitle].includes(element.getAttribute("aria-label") || ""));
       if (!target) {
         // The source Advanced button conditionally mounts its body. Use its
@@ -818,14 +818,13 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
     ...(availableTabIds.has("shortcuts")
       ? SETTINGS_SHORTCUT_DEFINITIONS
         .filter(shortcut => (appMode === "code" || !isCodeShortcut(shortcut.id)) && (isDesktop() || !isDesktopOnlyShortcut(shortcut.id)))
-        .map(shortcut => ({
-          tab: "shortcuts" as const, settingId: shortcut.settingId, sourceTitle: shortcut.label,
-          title: shortcut.id === "composerSubmit"
-            ? language.formatMessage({ id: "settings.keyboardShortcuts.send.customTitle", defaultMessage: locale === "zh-CN" ? "发送消息（自定义）" : "Send message (custom)" })
-            : translateShortcutLabel(shortcut, tr, locale),
-          description: translateShortcutDescription(shortcut, tr, locale),
-          keywords: shortcut.action + " " + formatShortcut(shortcutBindings[shortcut.id]),
-        }))
+        .map(shortcut => {
+          const { label, description } = shortcutSettingsCopy(shortcut, language);
+          return {
+            tab: "shortcuts" as const, settingId: shortcut.settingId, sourceTitle: shortcut.label, title: label, description,
+            keywords: shortcut.action + " " + formatShortcut(shortcutBindings[shortcut.id]),
+          };
+        })
       : []),
   ], [availableTabIds, language, tr, locale, isRemoteSettingsHost, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible, hasExternalShortcut, supportsTranslucency, availableModelOptions, personalizationMemorySearchReady, settingsHostId]);
   const matchingOptions = rankSettingsSearchResults(

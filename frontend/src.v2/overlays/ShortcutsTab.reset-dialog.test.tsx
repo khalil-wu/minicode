@@ -55,7 +55,9 @@ it("groups by the native command and preserves section order when switching mode
   expect(ids("voice")).toEqual(["composerToggleDictation", "composerStartVoiceMode"]);
   expect(ids("navigation").slice(0, 6)).toEqual(["leftSidebar", "commandPalette", "navigateBack", "navigateForward", "spotlightSearch", "browserTab"]);
   expect(ids("navigation").slice(-3)).toEqual(["switchToMode1", "switchToMode3", "switchToMode2"]);
-  expect(ids("browser")).toEqual(["browserAddress", "browserReload", "browserHardReload", "browserBookmarkPage", "browserToggleAnnotationMode"]);
+  expect(ids("browser")).toEqual(["browserAddress", "browserBack", "browserForward", "browserReload", "browserHardReload", "browserBookmarkPage", "browserToggleAnnotationMode"]);
+  expect(ids("other")).not.toContain("browserBack");
+  expect(ids("other")).not.toContain("browserForward");
   expect(ids("coding").slice(0, 4)).toEqual(["terminal", "openReviewTab", "toggleReviewTab", "globalSearch"]);
   expect(ids("coding")).not.toContain("goToLine");
   fireEvent.click(within(categories).getByRole("button", { name: "编程" }));

@@ -1086,13 +1086,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   border-bottom: 0;
 }
 
-.settings-shortcut-action {
-  color: var(--text-primary);
-}
-
-.settings-shortcut-copy { display: grid; gap: 4px; min-width: 0; }
-.settings-shortcut-description { color: var(--text-muted); font-size: var(--mc-font-secondary); line-height: 1.4; }
-
 .settings-shortcut-row kbd {
   min-height: 20px;
   display: inline-flex;
