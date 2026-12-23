@@ -153,8 +153,8 @@ def remove_skill(skill_name: str, *, skill_manager: Any | None) -> dict[str, Any
     return {**result, "skills": refresh_skill_list(skill_manager)}
 
 
-def import_skill(source_path: str, *, skill_manager: Any | None) -> dict[str, Any]:
-    result = import_local_skill(source_path)
+def import_skill(source_path: str, *, skill_manager: Any | None, expected_revision: str | None = None) -> dict[str, Any]:
+    result = import_local_skill(source_path, expected_revision=expected_revision)
     return {**result, "skills": refresh_skill_list(skill_manager)}
 
 

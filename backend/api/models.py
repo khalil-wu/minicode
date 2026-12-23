@@ -296,6 +296,7 @@ class SkillInstallRequest(BaseModel):
 
 class SkillImportRequest(BaseModel):
     source_path: str = Field(min_length=1)
+    expected_revision: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
 
 
 class PluginStateUpdateRequest(BaseModel):

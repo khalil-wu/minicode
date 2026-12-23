@@ -15,7 +15,7 @@ from fastapi import APIRouter, HTTPException, Query, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from backend.skills.marketplace import bundled_skill_detail
+from backend.skills.marketplace import SkillImportConflict, bundled_skill_detail
 from backend.services.skills_api_service import (
     catalog_plugin_skill_detail_payload,
     install_skill_from_marketplace,
@@ -838,9 +838,15 @@ async def import_skill_api(request: SkillImportRequest, response: Response) -> d
             import_skill,
             request.source_path,
             skill_manager=_state.bootstrap.skill_manager if _state.bootstrap is not None else None,
+            expected_revision=request.expected_revision,
         )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except SkillImportConflict as exc:
+        raise HTTPException(status_code=409, detail={
+            "message": str(exc), "resolution": "UPDATE_EXISTING",
+            "skill_name": exc.skill_name, "revision": exc.revision,
+        }) from exc
     except FileExistsError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (ValueError, OSError) as exc:
