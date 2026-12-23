@@ -374,6 +374,7 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
         {
           type: "conversation.create",
           conversation_type: "main",
+          ...(draftExt?.ephemeral ? { ephemeral: true } : {}),
           git_isolated: true,
           workspace_root: workspaceRoot,
           permission_mode: toBackendPermissionMode(state.permissionMode),
@@ -390,7 +391,7 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
         throw new Error(result.message || (isEn ? "Worktree setup failed" : "创建隔离 Worktree 失败"));
       }
       const createdConvId = typeof result.data?.conversation_id === "string" ? result.data.conversation_id : "";
-      if (createdConvId && (effectiveMemoryMode || typeof effectiveUseMemories === "boolean")) {
+      if (!draftExt?.ephemeral && createdConvId && (effectiveMemoryMode || typeof effectiveUseMemories === "boolean")) {
         recordMaterializedConversationMemoryState(createdConvId, {
           memoryMode: effectiveMemoryMode,
           useMemories: effectiveUseMemories,

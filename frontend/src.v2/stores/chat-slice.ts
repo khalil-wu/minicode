@@ -241,6 +241,7 @@ import { PROVIDER_PROGRESS_TERMINAL_STATUSES, providerProgressLifecycleRegressed
 import { isTransientProviderReasoning } from "../lib/provider-reasoning";
 import { activeDraftStorageKey, consumePendingCreateMetadata, materializeConversationDraft, readSelectedLocalEnvironment,
   refreshConversationDraftSelection, savedActiveConversationDraftId, selectConversationDraft, startConversationDraft } from "./conversation-drafts";
+import { isEphemeralConversation } from "./composer-drafts";
 import { rememberSentCommandProjection } from "../protocol/command-projection";
 import { getDiffCommentScope, readDiffCommentState, restoreSubmittedDiffComments } from "../lib/diff-comment-storage";
 
@@ -947,8 +948,10 @@ export const createChatSlice: StateCreator<AppStore, [], [], ChatSlice> = (set, 
           : {}),
       };
     });
-    persistActiveConversationId(id);
-    writeLS(activeDraftStorageKey(), "");
+    if (!isEphemeralConversation(get(), id)) {
+      persistActiveConversationId(id);
+      writeLS(activeDraftStorageKey(), "");
+    }
     get().restoreAgentState(id);
     get().restoreWorkbenchState(id);
     set((s) => ({

@@ -245,9 +245,9 @@ const composerRecovery = loadComposerDrafts().then(records => {
     stop = useAppStore.subscribe(() => tryRestoreComposerAppMode());
   }
   if (recovered.activeConversationDraftId) {
-    writeLS(activeDraftStorageKey(), recovered.activeConversationDraftId);
     const recoveredId = recovered.activeConversationDraftId;
     const context = recovered.conversationDrafts[recoveredId];
+    if (!context.ephemeral) writeLS(activeDraftStorageKey(), recoveredId);
     if (context.adopted && context.conversationId) {
       if (recovered.isConnected) requestRecoveredConversationSwitch(context.conversationId);
       else {

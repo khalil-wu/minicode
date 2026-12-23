@@ -40,6 +40,25 @@ afterEach(async () => {
 });
 
 describe("durable owned composer drafts", () => {
+  it("excludes temporary workbench, retained and side inputs before serializing files or restoring a window", async () => {
+    const first = await renderer("temporary-window");
+    const secret = { ...first.emptyComposerDraft(), draft: "private", attachments: [attachment("private-file", new File(["bytes"], "private.txt"))] };
+    const snapshot = state({ ...secret, conversationId: "private-thread",
+      conversations: [{ id: "private-thread", title: "private", updatedAt: "now", ephemeral: true }],
+      conversationWorkbenchStates: { "private-thread": secret, ordinary: { ...first.emptyComposerDraft(), draft: "normal" } } as never,
+      sideChats: { side: { id: "side", parentConversationId: "private-thread", messages: [], ...secret } } as never,
+      retainedComposerInputs: { retry: { owner: { kind: "conversation", id: "private-thread", workspaceRoot: "" },
+        draft: secret, comments: [], message: { id: "retry", content: "private", role: "user", timestamp: 1, artifacts: [] } } },
+    });
+    const collected = first.collectComposerDrafts(snapshot, 1);
+    expect(collected.files.size).toBe(0);
+    first.persistComposerDrafts(collected);
+    await first.flushComposerDrafts();
+    await first.resetComposerDraftStorageForTests(true);
+    const cold = await renderer("temporary-window");
+    expect((await cold.loadComposerDrafts()).map(item => [item.owner.id, item.draft.draft])).toEqual([["ordinary", "normal"]]);
+  });
+
   it("cold reopens native permission capture as interrupted while keeping completed native bytes retryable", async () => {
     const first = await renderer("native-window");
     const file = new File([new Uint8Array([0, 127, 255])], "captured.png", { type: "image/png" });

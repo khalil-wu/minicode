@@ -107,7 +107,7 @@ import { dictationController } from "./dictation-controller";
 import { normalizeWorkspaceRoot, workspaceFilePathsEqual, workspaceRootsEqual } from "../lib/workspace-path";
 import { hasBlockingComposerPrompt, hasLocalPendingPromptForConversation } from "../lib/pending-prompts";
 import { uniqueMessageId, updateMessagesForConversation } from "../stores/shared-helpers";
-import { activeComposerOwnerKey, composerDraftOf, composerWorkspaceKey, isComposerConversationDeleted } from "../stores/composer-drafts";
+import { activeComposerOwnerKey, composerDraftOf, composerWorkspaceKey, isComposerConversationDeleted, isEphemeralConversation } from "../stores/composer-drafts";
 import type { CommandResultEvent } from "../protocol/events";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import type { CodeReviewOwner } from "./CodeReviewMenu";
@@ -401,13 +401,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   const selectionQuoteOwner = selectionQuoteOwnerKey(conversationId, activeDraftId);
   const selectionQuotes = useSelectionQuoteStore(selectSelectionQuotes(selectionQuoteOwner));
   const threadRefOwnerKey = conversationId || activeDraftId || "draft:default";
-  const isEphemeralConversation = useAppStore((s) => {
-    if (!s.conversationId) {
-      return Boolean(getDraftExtendedOptions(s.activeConversationDraftId)?.ephemeral);
-    }
-    const conv = s.conversations.find((item) => item.id === s.conversationId);
-    return Boolean((conv as { ephemeral?: boolean } | undefined)?.ephemeral);
-  });
+  const temporaryChat = useAppStore(isEphemeralConversation);
   const [threadPickerOpen, setThreadPickerOpen] = useState(false);
   const [activeSlashCard, setActiveSlashCard] = useState<ComposerSlashCardKind | null>(null);
   const [sketch, setSketch] = useState<{ owner: CapturedComposerOwner; id: number } | null>(null);
@@ -558,6 +552,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
               {
                 type: "conversation.create",
                 conversation_type: "main",
+                ...(activeDraftExt?.ephemeral ? { ephemeral: true } : {}),
                 git_isolated: true,
                 workspace_root: workspaceRoot,
                 permission_mode: toBackendPermissionMode(state.permissionMode),
@@ -578,7 +573,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
               return;
             }
             const createdConvId = typeof created.data?.conversation_id === "string" ? created.data.conversation_id : "";
-            if (createdConvId && (effectiveMemoryMode || typeof effectiveUseMemories === "boolean")) {
+            if (!activeDraftExt?.ephemeral && createdConvId && (effectiveMemoryMode || typeof effectiveUseMemories === "boolean")) {
               recordMaterializedConversationMemoryState(createdConvId, {
                 memoryMode: effectiveMemoryMode,
                 useMemories: effectiveUseMemories,
@@ -1061,15 +1056,11 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     const capturedThreadRefs: ThreadReference[] = options?.threadReferences
       ? [...options.threadReferences]
       : [...getThreadReferences(resolvedThreadRefOwnerKey)];
-    const activeConvMeta = capturedState.conversations.find((item) => item.id === (options?.conversationId || capturedState.conversationId));
     const threadAvailability = validateThreadReferencesAvailability(
       capturedThreadRefs,
       capturedState.runtimeCapabilities,
       {
-        isEphemeral: Boolean(
-          (activeConvMeta as { ephemeral?: boolean } | undefined)?.ephemeral
-          || (!owner && getDraftExtendedOptions(capturedState.activeConversationDraftId)?.ephemeral),
-        ),
+        isEphemeral: isEphemeralConversation(capturedState, owner),
         isEn: locale === "en-US",
       },
     );
@@ -1649,6 +1640,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     const submittedComments = cloneDiffComments(readDiffCommentState(getDiffCommentScope(
       submissionState.conversationId || submissionState.activeConversationDraftId, submissionState.workingDirectory)).comments);
     const conversationAtSend = (submissionState.conversationId || "").trim();
+    const temporaryAtSend = isEphemeralConversation(submissionState);
     const workspaceAtSend = submissionState.workingDirectory;
     const submittedUserMessageId = uniqueMessageId("u");
     const submittedOperation = submittingRef.current.get(editorKey);
@@ -1714,20 +1706,11 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         return;
       }
       clearSubmittedInput(capturedComposer.draft, conversationAtSend, workspaceAtSend, capturedDraft.command, sendConversationId, capturedDraft.draftId);
-      const shellRichDocument = capturedComposer.richDraft?.markdown.trim() === finalContent.trim()
-        ? capturedComposer.richDraft
-        : undefined;
-      appendPromptHistory(
-        { conversationId: sendConversationId, workspaceRoot: workspaceAtSend },
-        finalContent,
-        shellRichDocument ? { document: shellRichDocument } : undefined,
-      );
-      if (workspaceAtSend) {
-        appendPromptHistory(
-          { conversationId: null, workspaceRoot: workspaceAtSend },
-          finalContent,
-          shellRichDocument ? { document: shellRichDocument } : undefined,
-        );
+      if (!temporaryAtSend) {
+        const document = capturedComposer.richDraft?.markdown.trim() === finalContent.trim() ? capturedComposer.richDraft : undefined;
+        const metadata = document ? { document } : undefined;
+        appendPromptHistory({ conversationId: sendConversationId, workspaceRoot: workspaceAtSend }, finalContent, metadata);
+        if (workspaceAtSend) appendPromptHistory({ conversationId: null, workspaceRoot: workspaceAtSend }, finalContent, metadata);
       }
       completeSubmission(editorKey, submittedOperation);
       const result = await sendClientCommandAwaitResult(
@@ -1914,7 +1897,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     };
     let historyRecorded = false;
     const recordSubmittedPromptHistory = (allowFallbackScope = false) => {
-      if (historyRecorded || !finalContent.trim()) return;
+      if (temporaryAtSend || historyRecorded || !finalContent.trim()) return;
       const currentState = useAppStore.getState();
       const draftContext = capturedDraft.draftId ? currentState.conversationDrafts[capturedDraft.draftId] : undefined;
       const resolvedOwner = String(
@@ -1927,6 +1910,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       const ownerConversation = resolvedOwner
         ? currentState.conversations.find((item) => item.id === resolvedOwner)
         : undefined;
+      if (ownerConversation?.ephemeral || draftContext?.ephemeral) return;
       const resolvedWorkspace =
         ownerConversation?.workspaceRoot
         || (resolvedOwner && currentState.conversationId === resolvedOwner ? currentState.workingDirectory : "")
@@ -3257,7 +3241,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       <div className="composer-input-region" hidden={hasPendingApproval || Boolean(planImplementation)}>
       <ContextChipRegion />
       <AttachmentStrip />
-      <ThreadReferenceStrip ownerKey={threadRefOwnerKey} isEphemeral={isEphemeralConversation} />
+      <ThreadReferenceStrip ownerKey={threadRefOwnerKey} isEphemeral={temporaryChat} />
       {threadPickerOpen && (
         <ThreadReferencePicker
           open={threadPickerOpen}
