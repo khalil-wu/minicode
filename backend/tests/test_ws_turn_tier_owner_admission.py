@@ -18,10 +18,11 @@ from backend.permissions.context import PermissionContext, ToolExecutionContext
 from backend.sandbox.policy import SandboxPolicy, PermissionProfile, FileSystemSandboxPolicy
 from backend.tests.test_model_control_ownership import controls
 from backend.tests.test_model_execution_ownership import setup
+from backend.ws.handlers.misc import handle_turn_settings_update
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("phase", ["success", "target_unavailable", "target_replaced"])
+@pytest.mark.parametrize("phase", ["success", "target_unavailable", "target_replaced", "target_ended"])
 async def test_explicit_ws_turn_tier_never_persists_future_selection(tmp_path, monkeypatch, phase):
     fixture = setup(tmp_path, monkeypatch, None)
     host, repository = controls(fixture, tmp_path, monkeypatch)
@@ -63,7 +64,21 @@ async def test_explicit_ws_turn_tier_never_persists_future_selection(tmp_path, m
         await asyncio.wait_for(ready.wait(), 5)
         original = owner.model_execution
         original_state = owner.model_activation
-        if phase == "target_replaced":
+        if phase == "target_ended":
+            # SessionRunManager keeps the registration until cleanup. A
+            # completed owner can still reject a tier outside its catalog.
+            finish.set()
+            await task
+            assert host.run_manager.running_task_for("conv_model_control") is task
+            assert await handle_turn_settings_update(host, {
+                "conversation_id": "conv_model_control", "turn_id": "target-turn", "service_tier": "unsupported"})
+            host.emit_command_result.assert_not_awaited()
+            error = host.send_event.await_args.args[0].data
+            assert error["level"] == "error" and "not supported" in error["message"]
+            result = await host.update_turn_model_settings("conv_model_control", "target-turn", service_tier="fast")
+            assert result is False and owner.model_execution is original
+            assert not fixture.created
+        elif phase == "target_replaced":
             async def refresh(_):
                 auth_entered.set()
                 await auth_release.wait()

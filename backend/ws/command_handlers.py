@@ -251,6 +251,18 @@ class SessionCommandHandlersMixin:
         async with state.updates:
             try:
                 ticket = state.capture()
+            except ModelActivationTargetUnavailable:
+                # A registered task may have ended before the manager cleans
+                # it up. Validate against that owner's captured catalog when
+                # available, without writing the next turn's selection.
+                if normalized_tier:
+                    current = getattr(owner, "model_execution", None)
+                    selected = model or getattr(current, "model", None)
+                    definition = current.model_info if current is not None and selected == current.model else None
+                    self._validate_service_tier(normalized_tier, conversation_id=conversation_id,
+                        model=selected, definition=definition)
+                return False
+            try:
                 if not state.admitted.config.feature_flags.enabled("step_model_switching"):
                     raise ModelActivationRejected("turn settings updates require the step_model_switching feature")
                 current = ticket.current
