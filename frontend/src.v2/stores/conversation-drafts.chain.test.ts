@@ -699,6 +699,45 @@ it("retires a deleted owner binding and cannot resurrect its local body from a d
   expect(useAppStore.getState().draft).toBe(""); expect(wire.sent).toEqual([]);
 });
 
+it("keeps saved diff comments in memory through temporary creation, acknowledgement and retry", async () => {
+  const comment = { type: "comment" as const, content: [{ content_type: "text" as const, text: "temporary feedback" }],
+    position: { path: "a.ts", side: "left" as const, line: 3 }, localWorkspaceRoot: root };
+  const ordinary = currentDraft();
+  setDiffComments(ordinary, [{ ...comment, content: [{ content_type: "text", text: "ordinary feedback" }] }]);
+  const temporary = startExtendedConversationDraft({ workspaceRoot: root, ephemeral: true });
+  const writes = vi.spyOn(Storage.prototype, "setItem");
+  setDiffComments(temporary, [comment]);
+  expect(readDiffCommentState(temporary).comments).toEqual([comment]);
+  expect(localStorage.getItem(`minicode.diff_comments.${temporary}`)).toBeNull();
+  vi.mocked(sendClientCommand).mockImplementationOnce(() => false);
+  expect(await useAppStore.getState().materializeConversationDraft(temporary)).toBeNull();
+  const owner = await useAppStore.getState().materializeConversationDraft(temporary);
+  expect(owner).toBeTruthy();
+  expect(readDiffCommentState(owner!).comments).toEqual([comment]);
+  expect(readDiffCommentState(temporary).comments).toEqual([]);
+  setDiffComments(owner!, [comment]);
+  expect(writes.mock.calls.some(([key]) => key.startsWith("minicode.diff_comments."))).toBe(false);
+  expect(currentDraft()).toBe(ordinary);
+  expect(localStorage.getItem(`minicode.diff_comments.${ordinary}`)).toContain("ordinary feedback");
+});
+
+it("never touches previously saved data when an explicit temporary owner has the same identifier", () => {
+  const owner = { id: "id-reused", title: "Temporary", ephemeral: true, updatedAt: "today" };
+  const key = `minicode.diff_comments.${owner.id}`;
+  const saved = { type: "comment" as const, content: [{ content_type: "text" as const, text: "ordinary feedback" }],
+    position: { path: "a.ts", side: "left" as const, line: 3 }, localWorkspaceRoot: root };
+  setDiffComments(owner.id, [saved]);
+  const before = localStorage.getItem(key);
+  useAppStore.setState({ conversations: [owner] });
+  expect(readDiffCommentState(owner.id).comments).toEqual([]);
+  setDiffComments(owner.id, [{ ...saved, content: [{ content_type: "text", text: "temporary feedback" }] }]);
+  expect(readDiffCommentState(owner.id).comments[0].content[0].text).toBe("temporary feedback");
+  setDiffComments(owner.id, []);
+  expect(localStorage.getItem(key)).toBe(before);
+  useAppStore.setState({ conversations: [] });
+  expect(readDiffCommentState(owner.id).comments).toEqual([saved]);
+});
+
 it("moves legacy workspace comments to the client draft and then to the confirmed resource with its body", async () => {
   const comment = { type: "comment" as const, content: [{ content_type: "text" as const, text: "keep this source range" }],
     position: { path: "a.ts", side: "left" as const, line: 3 }, localWorkspaceRoot: root };

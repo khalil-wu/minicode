@@ -16,7 +16,7 @@ import { createControlPlaneSlice } from "./control-plane-slice";
 import { createInspectorSlice } from "./inspector-slice";
 import { createEditorSlice } from "./editor-slice";
 import { applyWorkbenchPreferences, migrateWorkbenchPreferences, dictationPreferencesOf, usesDesktopDictationPreferences, type WorkbenchPreferences } from "../lib/workbench-preferences";
-import { getDiffCommentScope, transferDiffComments } from "../lib/diff-comment-storage";
+import { getDiffCommentScope, setEphemeralDiffCommentScopes, transferDiffComments } from "../lib/diff-comment-storage";
 import { applyCodeTextScale, applyReducedMotion, applyPointerCursors, applyDiffMarkerStyle, applyTheme, applyTextScale, initialAppearanceState, initialTheme, readAppearancePreferences, reducedMotionFor, LS, readLS, writeLS, persistEditorTabs, restoreWorkspaceEditorDrafts, reconcileRestoredEditorTabs, editorWorkspaceKey, editorWorkspaceRecoveryLocation } from "./shared-helpers";
 import { initialShortcutKeymap } from "./shared-helpers";
 import { resolveShortcutKeymap } from "../lib/shortcut-keymap";
@@ -32,7 +32,7 @@ import {
   loadComposerDrafts, collectComposerDrafts, scheduleComposerDraftPersist, watchComposerDraftStorage,
   selectComposerDraftInputs, composerDraftInputsEqual, composerWorkspaceKey,
   hasComposerDraft, hasPendingComposerDrafts, flushComposerDrafts, composerDraftOf,
-  recoveredComposerAppMode,
+  recoveredComposerAppMode, ephemeralComposerOwnerIds,
 } from "./composer-drafts";
 
 export const useAppStore = create<AppStore>()(
@@ -50,6 +50,12 @@ export const useAppStore = create<AppStore>()(
     };
     return { ...state, contextCardCollapsed: state.rightPanelOpen || !state.contextCardPinned };
   }),
+);
+
+useAppStore.subscribe(
+  state => [state.conversations, state.conversationDrafts] as const,
+  ([conversations, conversationDrafts]) => setEphemeralDiffCommentScopes(ephemeralComposerOwnerIds({ conversations, conversationDrafts })),
+  { fireImmediately: true, equalityFn: (a, b) => a[0] === b[0] && a[1] === b[1] },
 );
 
 useAppStore.subscribe(

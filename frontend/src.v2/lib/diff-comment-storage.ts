@@ -16,15 +16,34 @@ const listeners = new Set<() => void>();
 const EMPTY_SNAPSHOT: DiffCommentState = Object.freeze({ comments: [], drafts: {}, revision: 0 });
 const MAX_CACHED_SCOPES = 64;
 
-function readStorageRaw(key: string): string | null {
+let ephemeralScopes: ReadonlySet<string> = new Set();
+
+// A draft and its eventual conversation have separate keys. Retire cached
+// data on an ownership change without touching an existing saved record.
+export function setEphemeralDiffCommentScopes(scopes: ReadonlySet<string>): void {
+  let changed = false;
+  for (const scope of entries.keys()) {
+    if (ephemeralScopes.has(scope) !== scopes.has(scope)) {
+      entries.delete(scope);
+      changed = true;
+    }
+  }
+  ephemeralScopes = scopes;
+  if (changed) emit();
+}
+
+function readStorageRaw(scope: string): string | null {
+  if (ephemeralScopes.has(scope)) return null;
   try {
-    return localStorage.getItem(key);
+    return localStorage.getItem(storagePrefix + scope);
   } catch {
     return null;
   }
 }
 
-function writeStorageRaw(key: string, value: string | null): boolean {
+function writeStorageRaw(scope: string, value: string | null): boolean {
+  if (ephemeralScopes.has(scope)) return false;
+  const key = storagePrefix + scope;
   try {
     if (value === null) localStorage.removeItem(key);
     else localStorage.setItem(key, value);
@@ -57,12 +76,12 @@ function parseStoredComments(scope: string, raw: string | null): DiffComment[] {
   try {
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) {
-      writeStorageRaw(storagePrefix + scope, null);
+      writeStorageRaw(scope, null);
       return [];
     }
     return parsed.filter(isValidDiffComment);
   } catch {
-    writeStorageRaw(storagePrefix + scope, null);
+    writeStorageRaw(scope, null);
     return [];
   }
 }
@@ -74,7 +93,8 @@ function setEntry(scope: string, entry: Entry): void {
   }
   entries.set(scope, entry);
   while (entries.size > MAX_CACHED_SCOPES) {
-    const oldestKey = entries.keys().next().value;
+    // Temporary feedback has no durable copy to re-read after eviction.
+    const oldestKey = [...entries.keys()].find(key => !ephemeralScopes.has(key));
     if (oldestKey === undefined || oldestKey === scope) break;
     entries.delete(oldestKey);
   }
@@ -85,13 +105,13 @@ export const getDiffCommentScope = (conversationId: string | null | undefined, w
   conversationId || `workspace:${windowDraftWorkspaceKey(normalizeWorkspaceRoot(workingDirectory))}`;
 
 function readEntry(scope: string): Entry {
-  const raw = readStorageRaw(storagePrefix + scope);
+  const raw = readStorageRaw(scope);
   const entry = entries.get(scope);
   if (entry && entry.raw === raw) return entry;
   if (!entry && raw === null) return { raw: null, snapshot: EMPTY_SNAPSHOT };
   const comments = parseStoredComments(scope, raw);
   const next: Entry = {
-    raw: comments.length === 0 && raw !== null ? readStorageRaw(storagePrefix + scope) : raw,
+    raw: comments.length === 0 && raw !== null ? readStorageRaw(scope) : raw,
     snapshot: {
       comments,
       drafts: entry?.snapshot.drafts ?? {},
@@ -135,9 +155,9 @@ export function subscribeDiffComments(listener: () => void): () => void {
 export function setDiffComments(scope: string, value: readonly DiffComment[] | ((comments: DiffComment[]) => readonly DiffComment[])): void {
   const entry = readEntry(scope);
   const comments = cloneDiffComments(typeof value === "function" ? value(entry.snapshot.comments) : value);
-  const raw = comments.length === 0 ? null : JSON.stringify(comments);
-  const persisted = writeStorageRaw(storagePrefix + scope, raw);
-  const nextRaw = persisted ? raw : readStorageRaw(storagePrefix + scope);
+  const raw = comments.length === 0 || ephemeralScopes.has(scope) ? null : JSON.stringify(comments);
+  const persisted = writeStorageRaw(scope, raw);
+  const nextRaw = persisted ? raw : readStorageRaw(scope);
   setEntry(scope, { raw: nextRaw, snapshot: { ...entry.snapshot, comments, revision: entry.snapshot.revision + 1 } });
   emit();
 }
@@ -187,13 +207,13 @@ export function transferDiffComments(fromScope: string, toScope: string): void {
       snapshot: { ...targetEntry.snapshot, drafts: mergedDrafts, revision: targetEntry.snapshot.revision + 1 },
     });
   }
-  writeStorageRaw(storagePrefix + fromScope, null);
+  writeStorageRaw(fromScope, null);
   entries.delete(fromScope);
   emit();
 }
 
 export function clearDiffCommentScope(scope: string): void {
-  writeStorageRaw(storagePrefix + scope, null);
+  writeStorageRaw(scope, null);
   entries.delete(scope);
   emit();
 }
