@@ -500,8 +500,8 @@ export interface BrowserPanelHandle {
   activate: (id: string) => void;
   close: (id: string) => Promise<boolean>;
   toggleMute?: (id: string) => Promise<void>;
-  duplicate?: (id: string) => void;
-  newTabRight?: (id: string) => void;
+  duplicate?: (id: string) => string | undefined;
+  newTabRight?: (id: string) => string | undefined;
   reload?: (id: string) => Promise<void>;
   rename?: (id: string, title: string) => void;
   getTab?: (id: string) => { id: string; title: string; url: string; muted: boolean } | null;
@@ -552,7 +552,13 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     const origin = parseOriginSafe(tab.url);
     return origin ? blockedAudioOrigins.has(origin) : false;
   }, [blockedAudioOrigins]);
+  const placeholderTab = useRef(tabs[0].id);
+  const [hydratedConversationId, setHydratedConversationId] = useState<string | null>(null);
+  const browserHydrated = hydratedConversationId === conversationId;
   useEffect(() => {
+    // Do not publish a temporary blank with a different ID before the
+    // owner has restored its pages and handled the queued open request.
+    if (!browserHydrated) { onTabsChanged?.([]); return; }
     onTabsChanged?.(tabs.map((tab) => ({
       id: tab.id,
       title: tab.title,
@@ -563,10 +569,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       audioMuted: isTabAudioMuted(tab),
       audible: tab.audible,
     })));
-  }, [onTabsChanged, tabs, activeId, isTabAudioMuted]);
-  const placeholderTab = useRef(tabs[0].id);
-  const [hydratedConversationId, setHydratedConversationId] = useState<string | null>(null);
-  const browserHydrated = hydratedConversationId === conversationId;
+  }, [browserHydrated, onTabsChanged, tabs, activeId, isTabAudioMuted]);
   const [annotationDrafts, setAnnotationDrafts] = useState<Record<string, AnnotationDraft>>({});
   const [feedbackSubmittingPage, setFeedbackSubmittingPage] = useState<string | null>(null);
   const [feedbackStatus, setFeedbackStatus] = useState<Record<string, string>>({});
@@ -1499,7 +1502,18 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     if (visibleIdsRef.current.has(activeId)) window.requestAnimationFrame(syncBounds);
   }, [activeId, browserHydrated, performNativeNavigation, reconcileNativeTab, syncBounds]);
 
-  const openTab = useCallback((requestedUrl = "", newTabId?: string) => {
+  // Focus a new address in the commit that mounts it. A deferred timer can
+  // otherwise take focus back after the user has returned to the composer.
+  const pendingAddressFocus = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const requested = pendingAddressFocus.current;
+    pendingAddressFocus.current = null;
+    if (requested === activeId && browserVisible && !activeTab.url) addressRef.current?.focus();
+  }, [activeId, activeTab.url, browserVisible, conversationId]);
+
+  const openTab = useCallback((requestedUrl = "", newTabId?: string, afterId?: string) => {
+    const insertAt = afterId ? tabsRef.current.findIndex(tab => tab.id === afterId) + 1 : tabsRef.current.length;
+    if (afterId && !insertAt) return;
     const reusableBlank = requestedUrl && !newTabId
       ? tabsRef.current.find((tab) => !tab.url && !visibleIdsRef.current.has(tab.id))
       : undefined;
@@ -1512,20 +1526,18 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
           loading: true,
           error: undefined,
         }
-      : blankTab();
+      : blankTab(newTabId);
     const nextTabs = reusableBlank
       ? tabsRef.current.map((current) => current.id === tab.id ? tab : current)
-      : [...tabsRef.current, tab];
+      : [...tabsRef.current.slice(0, insertAt), tab, ...tabsRef.current.slice(insertAt)];
+    pendingAddressFocus.current = requestedUrl ? null : tab.id;
     setTabs(nextTabs);
     if (!reusableBlank) setViewports(current => ({ ...current, [tab.id]: alwaysShowDeviceToolbar.current ? { ...DEFAULT_DEVICE_VIEWPORT } : null }));
     activeIdRef.current = tab.id;
     setActiveId(tab.id);
-    if (requestedUrl) {
-      void performNativeNavigation(tab.id, requestedUrl);
-    } else {
-      window.setTimeout(() => addressRef.current?.focus(), 0);
-    }
-  }, [performNativeNavigation]);
+    if (requestedUrl) void performNativeNavigation(tab.id, requestedUrl);
+    return tab.id;
+  }, [performNativeNavigation, setTabs]);
 
   const removeClosedTab = useCallback((tabId: string) => {
     discardClosedBrowserPresentation({ id: tabId, conversationId: ownerRef.current });
@@ -2200,24 +2212,13 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     close: closeTab,
     activate: id => { useAppStore.getState().setRightStackTab("browser"); setActiveId(id); },
     toggleMute: toggleTabAudioMute,
+    // Codex 509236, ex / ek insert after the opener. Duplicating a page
+    // must create a new ID even if an unrelated blank tab is available.
     duplicate: id => {
       const target = tabsRef.current.find(tab => tab.id === id);
-      if (target) openTab(target.url || "");
+      return target && openTab(target.url, createTabId(), id);
     },
-    newTabRight: id => {
-      const idx = tabsRef.current.findIndex(tab => tab.id === id);
-      const nextId = `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-      openTab("", nextId);
-      if (idx >= 0) {
-        setTabs(current => {
-          const created = current.find(tab => tab.id === nextId);
-          if (!created) return current;
-          const without = current.filter(tab => tab.id !== nextId);
-          without.splice(Math.min(idx + 1, without.length), 0, created);
-          return without;
-        });
-      }
-    },
+    newTabRight: id => openTab("", createTabId(), id),
     reload: async id => {
       await runNavigationAction(id, "reload");
     },
