@@ -424,6 +424,33 @@ test("New Window opens a saved workspace under its existing folder without unloa
   assert.equal(f.owner.sent.length, 0);
 });
 
+test("cold Code remembers the committed saved workspace and clears it on return to the folder", async t => {
+  const f = await setup(t, { folderNavigationInstall });
+  const updates = [];
+  const scope = { ownerId: "stable-window", requestOwner: { session_id: "session", conversation_id: "task" },
+    isCurrent: () => true, rememberWorkspace: file => updates.push(file) };
+  const file = path.join(f.workspaceA, "workspace 雪 + %23 #.code-workspace");
+  await fs.writeFile(file, '{ "folders": [] }');
+  await f.show(f.workspaceA, { folderNavigation: scope });
+  const view = f.views[0];
+  const commit = async params => {
+    commitOriginalPage(view, "?" + new URLSearchParams(params));
+    await new Promise(setImmediate);
+  };
+  await commit({ workspace: recentFolderPath(file) });
+  assert.equal(updates.at(-1), file);
+  await commit({ folder: recentFolderPath(f.workspaceA) });
+  assert.equal(updates.at(-1), undefined);
+  await commit({ workspace: recentFolderPath(path.join(f.workspaceB, "other.code-workspace")) });
+  assert.equal(updates.at(-1), undefined);
+  await f.host.dispose(f.owner);
+  const next = f.newHost(), owner = f.newOwner();
+  await next.show(owner, { workspaceRoot: f.workspaceA, windowKey: scope.ownerId, bounds,
+    folderNavigation: { ...scope, initialWorkspaceFile: file } });
+  assert.equal(updates.at(-1), file);
+  assert.equal(new URL(f.views[1].url).searchParams.get("workspace"), recentFolderPath(file));
+});
+
 test("New Window loads the admitted saved workspace once via the original provider's startup URL", async t => {
   const f = await setup(t, { folderNavigationInstall });
   const file = path.join(f.workspaceA, "new + 雪 %23 #.code-workspace");

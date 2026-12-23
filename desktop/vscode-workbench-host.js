@@ -19,17 +19,27 @@ function sourceFolderPath(folder) {
   return folder && decodeURIComponent(pathToFileURL(folder).pathname).replace(/^\/[A-Z]:/, drive => drive.toLowerCase());
 }
 
-// A new window can only reuse the caller's admitted directory as its backing
-// folder. The original workspace provider owns the descriptor and its roots.
+// The provider encodes remote files and folders as URI paths. URLSearchParams
+// already decoded encodeURIComponent once, so literal percent signs survive.
+function localSourcePath(value) {
+  if (process.platform !== "win32") return value;
+  const url = new URL("file:///");
+  url.pathname = value.replaceAll("%", "%25");
+  return fileURLToPath(url);
+}
+
+function isWorkspacePath(root, file) {
+  if (!root || !path.isAbsolute(file) || !file.toLowerCase().endsWith(".code-workspace")) return false;
+  const relative = path.relative(root, file);
+  return !!relative && relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
+}
+
+// Both a new window and cold restore require the caller's admitted directory.
+// The original workspace provider owns the descriptor and its roots.
 async function savedWorkspaceFile(root, file) {
-  const within = candidate => {
-    const relative = path.relative(root, candidate);
-    return relative && relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative)
-      && candidate.toLowerCase().endsWith(".code-workspace");
-  };
-  if (!root || !path.isAbsolute(file) || !within(file)) return;
+  if (!isWorkspacePath(root, file)) return;
   const canonical = await fs.realpath(file);
-  if (within(canonical) && (await fs.stat(canonical)).isFile()) return canonical;
+  if (isWorkspacePath(root, canonical) && (await fs.stat(canonical)).isFile()) return canonical;
 }
 
 // Runs inside the pinned workbench. getResourceForCommand needs a live URI.
@@ -321,16 +331,8 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
             const requestedUrl = target.searchParams.get(saved ? "workspace" : "folder");
             let requested;
             try {
-              // Pinned WorkspaceProvider encodes vscode-remote folders as URI
-              // paths for this server's authority. URLSearchParams already
-              // decoded encodeURIComponent once: literal percent signs survive.
               if (requestedUrl.startsWith("/") && !/^[/\\]{2}/.test(requestedUrl)) {
-                requested = requestedUrl;
-                if (process.platform === "win32") {
-                  const folderUrl = new URL("file:///");
-                  folderUrl.pathname = requestedUrl.replaceAll("%", "%25");
-                  requested = fileURLToPath(folderUrl);
-                }
+                requested = localSourcePath(requestedUrl);
               } else {
                 if (saved) continue;
                 const folderUrl = new URL(requestedUrl);
@@ -830,6 +832,18 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     })()`).catch(() => log("The original Code new window provider is unavailable."));
   }
 
+  function rememberWorkspace(owner, record) {
+    const { sourcePage, folderNavigationScope: scope } = record;
+    if (!scope?.rememberWorkspace || !sourcePage?.ready || owner.intent?.record !== record || owner.disposed) return;
+    let file;
+    if (sourcePage.saved && record.workspaceRoot) {
+      try { file = localSourcePath(sourcePage.saved); } catch { /* Invalid local path. */ }
+    }
+    // The window state retains a path only. Startup validates the real file
+    // again before the original provider may restore its own editors.
+    scope.rememberWorkspace(file && isWorkspacePath(record.workspaceRoot, file) ? file : undefined);
+  }
+
   function watchSourcePages(owner, record) {
     const { contents, folderNavigationConfiguration: source } = record;
     // WorkspaceProvider.open reuses this WebContents by replacing its entire
@@ -854,6 +868,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
         : url.searchParams.get("ew") === "true")) return;
       record.promise = installSourcePage(owner, record).then(async () => {
         if (record.sourcePage !== page || owner.disposed) return;
+        rememberWorkspace(owner, record);
         await installWindowProvider(record);
         if (record.sourcePage !== page || !record.chrome || !ownsChrome(owner, record, contents, owner.intent)) return;
         await setShellState(owner.win, owner.shellState);
@@ -1244,6 +1259,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       if (record.chrome) await setShellState(win, owner.shellState ?? { chatOpen: true, labels: { mode: "Switch mode", chat: "Toggle MiniCode chat" } });
       if (!owner.disposed && owner.intent === intent) {
         present(owner, record, intent.bounds, true);
+        rememberWorkspace(owner, record);
         void restoreRecentWorkspace(owner, previous, record, intent).catch(() => log("Unable to restore the previous Code workspace in Welcome."));
       }
     }

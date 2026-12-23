@@ -261,14 +261,23 @@ function sanitizeWindowState(rawState) {
   return nextState;
 }
 
-function readWindowState(windowOwnerId = "primary") {
+function readWindowState(windowOwnerId = "primary", restoreWorkspace = false) {
   try {
     const statePath = getWindowStateFilePath(windowOwnerId);
     if (!fs.existsSync(statePath)) {
       return { ...DEFAULT_WINDOW_STATE };
     }
-    const raw = fs.readFileSync(statePath, "utf8");
-    return sanitizeWindowState(JSON.parse(raw));
+    const raw = JSON.parse(fs.readFileSync(statePath, "utf8"));
+    const state = sanitizeWindowState(raw);
+    // The private restore target never enters diagnostics or renderer startup
+    // arguments. It still requires a matching, independently admitted folder.
+    const target = raw?.codeWorkspace;
+    if (restoreWorkspace && typeof target?.root === "string" && path.isAbsolute(target.root)
+      && typeof target.file === "string" && path.isAbsolute(target.file) && target.file.toLowerCase().endsWith(".code-workspace")
+      && typeof target.conversationId === "string" && target.conversationId) {
+      state.codeWorkspace = { root: target.root, file: target.file, conversationId: target.conversationId };
+    }
+    return state;
   } catch {
     return { ...DEFAULT_WINDOW_STATE };
   }
@@ -296,6 +305,7 @@ function persistOneWindowState(win) {
       height: bounds.height,
       isMaximized: win.isMaximized(),
       isFullScreen,
+      ...(record.codeWorkspace ? { codeWorkspace: record.codeWorkspace } : {}),
     };
     const statePath = getWindowStateFilePath(record.windowOwnerId);
     atomicWriteTextSync(statePath, JSON.stringify(payload, null, 2));
@@ -459,7 +469,8 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
   const windowOwnerId = requestedOwnerId ?? nextWindowOwnerId();
   const windowInstanceId = crypto.randomUUID();
   const windowBindingToken = crypto.randomBytes(32).toString("hex");
-  const savedWindowState = readWindowState(windowOwnerId);
+  const savedWindowState = readWindowState(windowOwnerId, restoreLastConversation && !remoteHostId && !popout && !detached
+    && !conversationId && !initialSettingsTarget && !initialWorkspaceRoot && initialCodeWorkspace === undefined);
   const initialBackdrop = initialWindowBackdropOptions();
   const isCompactHeader = Boolean(popout || detached);
   const mainWindow = new BrowserWindow({
@@ -518,6 +529,8 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
               ...(typeof initialCodeWorkspace === "string" ? { codeWorkspace: initialCodeWorkspace } : {}) };
   const record = { window: mainWindow, webContents: mainWindow.webContents, windowOwnerId, windowInstanceId, windowBindingToken,
     remoteHostId, runtime, initialNavigation,
+    ...(savedWindowState.codeWorkspace ? { codeWorkspace: savedWindowState.codeWorkspace,
+      initialSavedWorkspace: savedWindowState.codeWorkspace } : {}),
     // Keep a saved-workspace target on this window instance only. The renderer
     // requests its own folder admission through the existing initial route.
     ...(initialCodeWorkspaceFile && initialNavigation?.codeWorkspace && !remoteHostId

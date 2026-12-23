@@ -2329,11 +2329,22 @@ function registerIpcHandlers() {
       const opened = await ctx.createNewWindow({ initialCodeWorkspace: target, ...(file ? { initialCodeWorkspaceFile: file } : {}) });
       return ctx.focusMainWindow(opened);
     };
-    // Bind the one-shot target to this window's initial projectless draft.
-    // A changed draft, session or first admitted directory retires it.
+    // A restored conversation reconnects with a new session id. Match its
+    // persistent id and canonical admitted root, then use the live session
+    // checks for every subsequent source change.
+    const rememberWorkspace = file => {
+      if (!isCurrent()) return;
+      if (file && workspaceRoot && requestOwner) {
+        record.codeWorkspace = { root: workspaceRoot, file, conversationId: requestOwner.conversation_id };
+      } else delete record.codeWorkspace;
+    };
     const pending = record.initialSavedWorkspace;
     let initialWorkspaceFile;
-    if (pending) {
+    if (pending?.conversationId) {
+      delete record.initialSavedWorkspace;
+      if (workspaceRoot === pending.root && requestOwner?.conversation_id === pending.conversationId) initialWorkspaceFile = pending.file;
+    } else if (pending) {
+      // Only a new window passes through an initial projectless draft.
       if (draftOwner && (!pending.draft || pending.draft.session_id === draftOwner.session_id && pending.draft.draft_id === draftOwner.draft_id)) {
         pending.draft = draftOwner;
       } else {
@@ -2343,7 +2354,7 @@ function registerIpcHandlers() {
         }
       }
     }
-    return { ownerId: windowKey, ...(requestOwner ? { requestOwner } : { draftOwner }), isCurrent, openWindow,
+    return { ownerId: windowKey, ...(requestOwner ? { requestOwner } : { draftOwner }), isCurrent, openWindow, rememberWorkspace,
       ...(initialWorkspaceFile ? { initialWorkspaceFile } : {}) };
   }
 

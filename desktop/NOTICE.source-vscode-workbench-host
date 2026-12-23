@@ -368,6 +368,17 @@ recovery stay separate. No roots are parsed by MiniCode or added to its
 trusted folders by opening a descriptor. The original source keeps its
 document, shutdown lifecycle and working copies.
 
+Cold startup follows the saved workspace identifier in the pinned
+src/vs/platform/windows/electron-main/windowsStateHandler.ts and the restored
+configPath in windowsMainService.ts. MiniCode's existing local window state
+retains the committed workspace file with its owning root and conversation.
+Only restoring the same conversation in that admitted root may supply the
+initial file to WorkspaceProvider. New window instances with an explicit
+route, remote hosts, projectless drafts, a changed task and legacy migration
+do not inherit this target. Returning to a folder clears it. The stable Code
+server authority and partition retain the original editor and backup state.
+MiniCode neither reads nor recreates working-copy backups in this path.
+
 MiniCode renderer dialogs yield the source view through its existing zero-area
 geometry consumer. The task intent, source process and original draft admission
 remain active while covered; actual mode/window/task hiding still clears intent
