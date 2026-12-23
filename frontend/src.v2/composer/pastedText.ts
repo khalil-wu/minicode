@@ -152,20 +152,31 @@ export const detectComposerDragKind = (dataTransfer: Pick<DataTransfer, "types">
   return null;
 };
 
-export const parseDraggedThreadPayload = (dataTransfer: Pick<DataTransfer, "getData">): DraggedThreadPayload | null => {
+// YaGx.Wl / z3 require a complete, same-host selection. Keep accepting the
+// single reference provided by native drags from earlier MiniCode windows.
+export const parseDraggedThreadPayload = (dataTransfer: Pick<DataTransfer, "getData">, hostId: string): DraggedThreadPayload[] => {
   try {
     const raw = dataTransfer.getData(MINICODE_THREAD_DRAG_MIME);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<DraggedThreadPayload>;
-    if (!parsed || typeof parsed.threadId !== "string" || !parsed.threadId.trim()) return null;
-    return {
-      threadId: parsed.threadId.trim(),
-      title: typeof parsed.title === "string" ? parsed.title.trim() : undefined,
-      hostId: typeof parsed.hostId === "string" ? parsed.hostId.trim() : undefined,
-      workspaceRoot: typeof parsed.workspaceRoot === "string" ? parsed.workspaceRoot : undefined,
-    };
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    const batch = parsed?.kind === "thread";
+    const entries = batch ? parsed.threads : [parsed];
+    if (!Array.isArray(entries)) return [];
+    const payload: DraggedThreadPayload[] = [];
+    for (const entry of entries) {
+      if (typeof entry?.threadId !== "string" || !entry.threadId.trim()) return [];
+      const host = typeof entry.hostId === "string" ? entry.hostId.trim() : undefined;
+      if (batch && host !== hostId) return [];
+      payload.push({
+        threadId: entry.threadId.trim(),
+        title: typeof entry.title === "string" ? entry.title.trim() : undefined,
+        hostId: host || hostId,
+        workspaceRoot: typeof entry.workspaceRoot === "string" ? entry.workspaceRoot : undefined,
+      });
+    }
+    return payload;
   } catch {
-    return null;
+    return [];
   }
 };
 

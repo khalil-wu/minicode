@@ -39,6 +39,7 @@ import { FooterRow } from "./FooterRow";
 import { ProjectScopePicker } from "./ProjectScopePicker";
 import { QueuedMessageList } from "./QueuedMessageList";
 import { cancelQueuedMessageEdit, installQueuedEditRecovery } from "./queued-message-edit";
+import { recordAppUndo } from "./queued-message-undo";
 import { focusComposerSurface } from "./focusComposerSurface";
 import { cancelRetainedInputEdit, completeRetainedInputEdit, discardRetainedComposerInput, installRetainedInputEditRecovery, retainFailedComposerInput, retainPendingComposerInput } from "./retainedComposerInputs";
 import {
@@ -67,6 +68,7 @@ import {
   parseThreadDeepLinks,
   removeSubmittedThreadReferences,
   restoreThreadReferences,
+  subscribeThreadReferences,
   transferThreadReferences,
   validateThreadReferencesAvailability,
   type ThreadReference,
@@ -314,6 +316,35 @@ const buildOutgoingContext = async (requestedConversationId: string, tr: Transla
     conversationId: resolvedConversationId || targetConversationId || undefined,
   };
 };
+
+// MiniCode's strip lives outside the editor document. Keep the drop as one
+// history entry and limit undo/redo to reference objects owned by this drop.
+function recordThreadDrop(owner: string, conversationId: string | null, added: ThreadReference[]) {
+  const current = getThreadReferences(owner);
+  let references = added.filter(ref => current.includes(ref));
+  if (!references.length) return;
+  let undone = false;
+  const stop = subscribeThreadReferences(() => {
+    if (undone) return;
+    const live = getThreadReferences(owner);
+    references = references.filter(ref => live.includes(ref));
+    if (!references.length) history.invalidate();
+  });
+  const history = recordAppUndo({
+    ownerId: owner, expiresAfterMs: 60_000, switchToOwnerOnRestore: false, undoToast: null,
+    onFinalize: stop,
+    undo: async () => {
+      undone = true;
+      removeSubmittedThreadReferences(owner, references);
+    },
+    redo: async () => {
+      undone = false;
+      // A pending send can still hold the previous objects in its receipt.
+      references = references.map(ref => ({ ...ref }));
+      if (!restoreThreadReferences(owner, references, conversationId)) history.invalidate();
+    },
+  });
+}
 
 export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   useEffect(installQueuedEditRecovery, []);
@@ -712,6 +743,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   const isStopping = isStreaming && stoppingOwners.has(conversationId || "");
   const [menuFilter, setMenuFilter] = useState("");
   const [dragOverKind, setDragOverKind] = useState<ComposerDragKind | null>(null);
+  const threadDropOwners = useRef(new WeakMap<DataTransfer, string>());
   const dragOver = dragOverKind !== null;
   const [selectedSlashCommand, setSelectedSlashCommand] = useState<string | null>(null);
   const selectedSlashCommandRef = useRef(selectedSlashCommand);
@@ -3038,28 +3070,25 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     if (!kind) return;
     e.preventDefault();
     if (kind === "thread") {
-      const dragged = parseDraggedThreadPayload(e.dataTransfer);
-      if (!dragged) return;
       const liveState = useAppStore.getState();
-      const liveOwnerKey = liveState.conversationId || liveState.activeConversationDraftId || threadRefOwnerKey;
-      const added = addThreadReference(
-        liveOwnerKey,
-        {
-          threadId: dragged.threadId,
-          hostId: dragged.hostId || currentSettingsHost().id || "local",
-          title: dragged.title || dragged.threadId,
-          workspaceRoot: dragged.workspaceRoot,
-          source: "drop",
-        },
-        liveState.conversationId,
-      );
-      if (added) {
-        pushToast(
-          locale === "en-US" ? `Referenced chat: ${dragged.title || dragged.threadId}` : `已引用聊天：${dragged.title || dragged.threadId}`,
-          "info",
-          1800,
-        );
-      }
+      const owner = liveState.conversationId || liveState.activeConversationDraftId || "draft:default";
+      const hovered = threadDropOwners.current.get(e.dataTransfer);
+      if (liveState.pendingConversationSwitchId || owner !== threadRefOwnerKey || (hovered && hovered !== owner)) return;
+      const host = currentSettingsHost().id || "local";
+      const dragged = parseDraggedThreadPayload(e.dataTransfer, host);
+      if (!dragged.length) return;
+      const addedAt = Date.now();
+      const refs: ThreadReference[] = dragged.map(item => ({
+        ...item, title: item.title || item.threadId, hostId: item.hostId || host, source: "drop", addedAt,
+      }));
+      // DzPi.E / ViMj.B filter self and duplicates against the live owner once.
+      const added = restoreThreadReferences(owner, refs, liveState.conversationId);
+      if (!added) return;
+      if (dragged.length > 1) recordThreadDrop(owner, liveState.conversationId, refs);
+      const message = dragged.length === 1
+        ? (locale === "en-US" ? `Referenced chat: ${refs[0].title}` : `已引用聊天：${refs[0].title}`)
+        : (locale === "en-US" ? `Referenced ${added} chat${added > 1 ? "s" : ""}` : `已引用 ${added} 个对话`);
+      pushToast(message, "info", 1800);
       return;
     }
     if (kind === "reference") {
@@ -3172,6 +3201,9 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
           if (hasPendingApproval || pendingConversationSwitchId) return;
           const kind = detectComposerDragKind(e.dataTransfer);
           if (!kind) return;
+          if (kind === "thread" && !threadDropOwners.current.has(e.dataTransfer)) {
+            threadDropOwners.current.set(e.dataTransfer, threadRefOwnerKey);
+          }
           e.preventDefault();
           setDragOverKind(kind);
         }}

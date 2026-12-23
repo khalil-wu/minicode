@@ -256,3 +256,18 @@ zoom. SidebarDragOverlay compensates for this difference only while
 dragging a thread. Its first child retains the source row's measured
 size for dnd-kit. The existing preload supplies webFrame.getZoomFactor.
 Local comparisons are in output/ui-1223/ordinary/zrelease-*.
+
+Selected chat drop target, Codex Desktop 26.1209.32027, read-only webview.asar
+
+/webview/assets/async/448563.33b4b6548c.js, YaGx.Wl and z3
+/webview/assets/async/408819.b3c27fae58.js, ViMj.vR / bb / B
+/webview/assets/async/34038.888adf4f57.js, DzPi.E
+/webview/assets/async/868961.35670e016a.js, HlT2, insertAgentMentionAtSelection
+
+The source hands the target one same-host selection. It excludes self
+and existing references by host and id, then inserts agent mentions in
+selection order. MiniCode retains its existing reference strip, submission
+format and native single-thread payload. Its strip uses the existing app
+undo history for a batch, separately from rich editor text history.
+Local evidence is under output/ui-1223/ordinary/mtarget-light-1 and
+output/ui-1223/ordinary/batch-parser.
