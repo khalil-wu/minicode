@@ -115,6 +115,7 @@ describe("Skills settings inventory", () => {
     fireEvent.click(await screen.findByRole("button", { name: "查看技能详情 Second" }));
     const dialog = screen.getByRole("dialog", { name: "Second" });
     expect(await screen.findByText("Complete user Skill instructions.")).toBeTruthy();
+    expect(within(dialog).getByRole("heading", { level: 2, name: "Second" }).textContent).toBe("Second");
     expect((screen.getByRole("button", { name: "立即试用" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(within(dialog).getByRole("switch", { name: "启用 Second" }));
     await waitFor(() => expect((within(dialog).getByRole("button", { name: "立即试用" }) as HTMLButtonElement).disabled).toBe(false));

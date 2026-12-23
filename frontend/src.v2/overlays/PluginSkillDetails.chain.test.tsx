@@ -88,6 +88,26 @@ const openSkill = async () => {
   return screen.findByRole("dialog", { name: "Review notes" });
 };
 
+it("keeps the uninstalled plugin's skill preview title free of installed state and type labels", async () => {
+  const entry = { id: "notes@team", name: "notes", skill_summaries: [{ name: "review", displayName: "Review notes" }] };
+  const originalFetch = fetch;
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/api/plugins/marketplaces") return response({ marketplaces: [{ name: "team", status: "ready", source: {}, plugins: [entry] }] });
+    if (url.pathname === "/api/plugins") return response({ plugins: [] });
+    if (url.pathname === "/api/plugins/catalog/skill-detail") return response({ content: markdownBody, raw_content: rawMarkdown });
+    return originalFetch(input, init);
+  }));
+  render(<PluginsTab catalog />);
+  fireEvent.click(screen.getByRole("tab", { name: "个人" }));
+  fireEvent.click(await screen.findByRole("button", { name: "查看插件详情 notes@team" }));
+  fireEvent.click(await screen.findByRole("button", { name: "查看技能详情 review" }));
+  const dialog = screen.getByRole("dialog", { name: "Review notes" });
+  await within(dialog).findByText("Final body paragraph.");
+  expect(within(dialog).getByRole("heading", { level: 2, name: "Review notes" }).textContent).toBe("Review notes");
+  expect(within(dialog).queryByRole("switch")).toBeNull();
+});
+
 it("opens exact Skill contents and keeps disabled entries visible, readable and re-enableable", async () => {
   await openPlugin();
   expect(screen.queryByText("Other plugin skill")).toBeNull();

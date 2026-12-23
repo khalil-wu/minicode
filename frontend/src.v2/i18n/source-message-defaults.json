@@ -1157,6 +1157,7 @@
   "skills.appsPage.marketplace.upgrade.localDisabled": "Only Git marketplaces can be upgraded",
   "skills.card.copiedSkillMarkdown": "Copied SKILL.md",
   "skills.card.disableSuccess": "{skillName} skill disabled",
+  "skills.card.disabledBadge": "Disabled",
   "skills.card.emptyContents": "No instructions available yet",
   "skills.card.enableSuccess": "{skillName} skill enabled",
   "skills.card.removeSuccess": "{skillName} skill uninstalled",

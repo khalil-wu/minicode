@@ -1157,6 +1157,7 @@
   "skills.appsPage.marketplace.upgrade.localDisabled": "只能升级 Git 市场",
   "skills.card.copiedSkillMarkdown": "已复制 SKILL.md",
   "skills.card.disableSuccess": "{skillName} 技能已禁用",
+  "skills.card.disabledBadge": "已禁用",
   "skills.card.emptyContents": "暂无说明",
   "skills.card.enableSuccess": "{skillName} 技能已启用",
   "skills.card.removeSuccess": "{skillName} 技能已卸载",

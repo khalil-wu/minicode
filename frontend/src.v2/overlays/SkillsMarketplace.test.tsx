@@ -169,6 +169,10 @@ describe("Plugins and skills workspace", () => {
     fireEvent.click(await screen.findByRole("button", { name: "查看公开技能详情 remote-review" }));
     const detail = screen.getByRole("dialog", { name: "Remote Review" });
     expect(await within(detail).findByText("Read the real review instructions.")).toBeTruthy();
+    const title = within(detail).getByRole("heading", { level: 2, name: "Remote Review" });
+    expect(within(title).getByText("Skill")).toBeTruthy();
+    expect(within(title).queryByText("已禁用")).toBeNull();
+    expect(within(detail).queryByRole("switch")).toBeNull();
     fireEvent.click(within(detail).getByRole("button", { name: "安装", exact: true }));
     await waitFor(() => expect(fetch).toHaveBeenCalledWith("http://test.local/api/skills/install", expect.objectContaining({ method: "POST", body: JSON.stringify({ skill_name: "remote-review" }) })));
   });
@@ -469,9 +473,12 @@ describe("Plugins and skills workspace", () => {
     await openSkill("docs");
     const detail = screen.getByRole("dialog", { name: "文档处理" });
     expect(await within(detail).findByText("Full original Skill instructions.")).toBeTruthy();
+    const title = within(detail).getByRole("heading", { level: 2, name: "文档处理" });
+    expect(Array.from(title.children, child => child.textContent)).toEqual(["文档处理", "已禁用", "Skill"]);
     expect((within(detail).getByRole("button", { name: "立即试用" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(within(detail).getByRole("switch", { name: "启用 文档处理" }));
     await waitFor(() => expect((within(detail).getByRole("button", { name: "立即试用" }) as HTMLButtonElement).disabled).toBe(false));
+    expect(Array.from(title.children, child => child.textContent)).toEqual(["文档处理", "Skill"]);
     expect(pushToast).toHaveBeenCalledWith("文档处理 技能已启用", "success");
     fireEvent.click(within(detail).getByRole("button", { name: "立即试用" }));
     expect(useAppStore.getState().selectedSkills).toMatchObject([{ name: "docs", path: docs.path }]);
@@ -479,6 +486,16 @@ describe("Plugins and skills workspace", () => {
     expect(useAppStore.getState().conversationWorkbenchStates["catalog-owner"].draft).toBe("Keep draft");
     expect(vi.mocked(sendClientCommand).mock.calls.some(([command]) => command.type === "user_message")).toBe(false);
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("localizes the disabled badge without changing the catalog heading's accessible name", async () => {
+    docsEnabled = false;
+    render(<LanguageProvider locale="en-US"><SkillsMarketplace /></LanguageProvider>);
+    fireEvent.click((await screen.findAllByRole("button", { name: "View skill details docs" }))[0]);
+    const dialog = screen.getByRole("dialog", { name: "文档处理" });
+    const title = within(dialog).getByRole("heading", { name: "文档处理", level: 2 });
+    expect(within(title).getByText("Disabled")).toBeTruthy();
+    expect(within(title).getByText("Skill")).toBeTruthy();
   });
 
   it.each([true, false])("reports a disabled Skill only after verifying the refreshed inventory (applied=%s)", async applied => {

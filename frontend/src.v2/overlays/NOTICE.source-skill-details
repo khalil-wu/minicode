@@ -1,0 +1,41 @@
+Skill detail dialog header provenance
+
+The installed Codex Desktop webview.asar supplies the modules below.
+The original archive, package declarations and notices remain unchanged.
+
+webview/assets/async/508818.7c98b113bc.js
+obwu passes HucD.R a literal Skill kind and adds oZuj.E's outline badge
+only while disabled. x944.C forwards that title to the catalog dialog and
+passes the plain display name to the settings dialog. Rgcf.h supplies the
+24px icon size for a skill without a large image.
+
+webview/assets/async/157364.3aba566a8b.js
+HucD.R renders the truncated title, optional badge and secondary kind
+with an 8px gap. HucD.w names the heading with titleText, places a 40px
+icon above it, and puts the description in the dialog header.
+
+webview/assets/async/509236.8d4d50043d.js
+oZuj.E supplies the outline badge with 8px inline and 4px block padding.
+
+webview/assets/async/182679.594c9523ce.js
+R9U2.l and xqfF.c supply the dialog frame, controls and heading layout.
+fbbA.l, af8M.p and R9U2.D render the switch, zeOu.rZ menu artwork and
+HXYy close artwork. The existing settings controls and close glyph are
+reused locally.
+
+webview/assets/async/178239.5bf74e2a3f.js
+QzPM.P renders the settings icon beside the wrapping title.
+
+webview/assets/async/399202.20552bd498.js
+FGVx and qMUW use HucD.R without a disabled badge for public previews.
+
+webview/assets/async/583343.660593ad3d.js
+jLR1 passes the plugin skill name directly as modalTitle.
+
+webview/assets/c1686baad7bb.css and webview/assets/async/900f986371e1.css
+The Electron heading-dialog style uses 18px type with 28px line height.
+editor-H70rVQ, body-ADRAW0 and section-zmz5Xf supply the frame dimensions
+and section spacing. The original stylesheets retain their declarations.
+
+webview/assets/locales/zh-CN.keys.9a4479b386f00385.1d8f3847cbd1412d.json.codex-gzip
+skills.card.disabledBadge supplies 已禁用. The English default is Disabled.
