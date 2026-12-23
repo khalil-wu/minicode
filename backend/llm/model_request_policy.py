@@ -179,6 +179,20 @@ def source_model_request_capabilities(model: str, definition: Any = None) -> dic
     return capabilities
 
 
+def configured_service_tier(value: Any, catalog: list[dict[str, Any]]) -> str | None:
+    """Resolve the saved default against the selected model, preserving custom IDs.
+
+    step_settings.rs maps the legacy fast alias to priority. Provider catalogs
+    that explicitly declare a fast ID still own that exact ID.
+    """
+    tier = str(value or "").strip()
+    if not tier or tier == "default":
+        return None
+    if tier == "fast" and not any(item.get("id") == "fast" for item in catalog):
+        return "priority"
+    return tier
+
+
 def enabled_service_tier(config: Any, tier: str | None) -> str | None:
     """Codex features/src/lib.rs::service_tier_enabled, independent of ModelInfo."""
     if tier is None or tier == "flex":

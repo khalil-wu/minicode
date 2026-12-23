@@ -1285,6 +1285,8 @@ async def _handle_fast(
         if current is None:
             effective = owner.config.config_layer_stack.effective_config() if owner.config.config_layer_stack is not None else {}
             current = str(effective.get("service_tier") or "").strip()
+            if current == "fast" and fast_id == "priority":
+                current = fast_id
         requested = "default" if current == fast_id else fast_id
     else:
         requested = tokens[0].strip()

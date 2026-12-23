@@ -5068,18 +5068,22 @@ class SessionAgentRunnerMixin:
                 run_config = replace(run_config, llm=replace(
                     run_config.llm, reasoning_effort=str(run_config.plan_mode_reasoning_effort),
                 ))
-            has_explicit_service_tier = "service_tier" in task_selection or hasattr(self, "_service_tier_override")
-            selected_service_tier = (
-                str(task_selection.get("service_tier") or "").strip()
-                if "service_tier" in task_selection
-                else str(getattr(self, "_service_tier_override", "") or "").strip()
+            # Resolve the tier from the same immutable snapshot used by this
+            # turn. A thread's explicit Standard must suppress a profile default.
+            from backend.llm.model_request_policy import (
+                configured_service_tier, resolve_model_request_policy, source_model_request_capabilities,
             )
-            effective_service_tier = (
-                None if selected_service_tier in {"", "default"} else selected_service_tier
-            )
-            if has_explicit_service_tier or effective_service_tier is not None:
-                from backend.llm.model_request_policy import resolve_model_request_policy
-
+            selected_service_tier = task_selection.get("service_tier", getattr(self, "_service_tier_override", None))
+            if selected_service_tier is not None:
+                effective_service_tier = str(selected_service_tier).strip() or None
+                if effective_service_tier == "default":
+                    effective_service_tier = None
+            elif run_config.model_request_policy is None and (run_settings or {}).get("service_tier"):
+                catalog = source_model_request_capabilities(run_model, run_runtime_model)["service_tiers"]
+                effective_service_tier = configured_service_tier(run_settings["service_tier"], catalog)
+            else:
+                effective_service_tier = None
+            if selected_service_tier is not None or effective_service_tier is not None:
                 tier_definition = run_runtime_model
                 run_config = replace(
                     run_config,
@@ -5103,8 +5107,6 @@ class SessionAgentRunnerMixin:
                 if run_config.model_request_policy is not None:
                     run_llm.apply_model_request_policy(run_config.model_request_policy)
                 elif getattr(run_llm, "current_service_tier", lambda: None)() not in {None, "", "default"}:
-                    from backend.llm.model_request_policy import resolve_model_request_policy
-
                     tier_definition = run_runtime_model
                     reset_policy = resolve_model_request_policy(
                         run_config,
