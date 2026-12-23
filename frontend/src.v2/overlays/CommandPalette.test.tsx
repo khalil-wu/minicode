@@ -47,6 +47,21 @@ vi.mock("./DialogService", () => ({
 }));
 
 describe("CommandPalette pending user action guard", () => {
+  it.each([["previousThread", "previous-thread"], ["nextThread", "next-thread"]])("dismisses the palette before activating %s", (keyword, eventName) => {
+    const observe = vi.fn(() => [useAppStore.getState().commandPaletteOpen, Boolean(screen.queryByRole("combobox"))]);
+    window.addEventListener(eventName, observe);
+    try {
+      render(<CommandPalette />);
+      const search = screen.getByRole("combobox");
+      fireEvent.change(search, { target: { value: keyword } });
+      fireEvent.click(screen.getByRole("option", { name: /侧边?栏项目/ }));
+      expect(observe).toHaveBeenCalledTimes(1);
+      expect(observe).toHaveReturnedWith([false, false]);
+    } finally {
+      window.removeEventListener(eventName, observe);
+    }
+  });
+
   it.each([
     { appMode: "cowork" as const, projectId: "named-project", workspaceRoot: "/work/project" },
     { appMode: "code" as const, projectId: undefined, workspaceRoot: "" },

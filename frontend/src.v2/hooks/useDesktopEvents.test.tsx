@@ -435,13 +435,22 @@ describe("useDesktopEvents open actions", () => {
   });
 
   it("opens the existing command, file and shortcut surfaces and navigates real non-archived chats", () => {
-    const switchChat = vi.fn(async () => {});
+    const switchChat = vi.fn(async (_id: string) => {});
     useAppStore.setState({ requestConversationSwitch: switchChat, conversations: [
       { id: "native-current", title: "Current", updatedAt: "2026-10-19" },
       { id: "archived", title: "Hidden", archived: true, updatedAt: "2026-10-19" },
       { id: "next", title: "Next", updatedAt: "2026-10-18" },
     ] });
-    render(<Harness />);
+    const { container } = render(<><Harness />
+      <aside data-sidebar-navigation-root="threads">
+        <button data-sidebar-cycle-item="" aria-current="page" onClick={() => switchChat("native-current")} />
+        <button data-sidebar-cycle-item="" hidden onClick={() => switchChat("archived")} />
+        <button data-sidebar-cycle-item="" onClick={() => switchChat("next")} />
+      </aside>
+    </>);
+    for (const row of container.querySelectorAll("aside, button")) {
+      vi.spyOn(row, "getClientRects").mockReturnValue([new DOMRect(0, 0, 220, 30)] as unknown as DOMRectList);
+    }
     fireEvent(window, new Event("open-command-menu"));
     fireEvent(window, new Event("search-chats"));
     expect(useAppStore.getState().commandPaletteOpen).toBe(true);
@@ -458,6 +467,71 @@ describe("useDesktopEvents open actions", () => {
     act(() => useAppStore.setState({ conversationId: "next" }));
     fireEvent(window, new Event("previous-thread"));
     expect(switchChat).toHaveBeenLastCalledWith("native-current");
+  });
+
+  it("uses the visible presentation while a switch is pending and never falls through to hidden chat owners", () => {
+    const switchChat = vi.fn(async () => {});
+    const clicked = vi.fn();
+    useAppStore.setState({ requestConversationSwitch: switchChat, conversations: [
+      { id: "native-current", title: "Current" }, { id: "unlisted", title: "Unlisted" },
+    ] });
+    const { container, getByText } = render(<><Harness />
+      <aside data-sidebar-navigation-root="threads" data-sidebar-collapsed="" aria-hidden="true">
+        <button onClick={() => clicked("new")}>New chat</button>
+        <button data-sidebar-cycle-item="" aria-current="page">Older current</button>
+        <div data-sidebar-cycle-item=""><button data-interactive-row-button="true" aria-current="page"
+          aria-haspopup="menu" onClick={() => clicked("project")}>Project row</button></div>
+        <div hidden><button data-sidebar-cycle-item="" onClick={() => clicked("hidden")} /></div>
+        <button data-sidebar-cycle-item="" disabled onClick={() => clicked("disabled")} />
+        <button data-sidebar-cycle-item="" aria-haspopup="menu" onClick={() => clicked("menu")} />
+        <button data-sidebar-cycle-item="" style={{ visibility: "hidden" }} onClick={() => clicked("invisible")} />
+        <button data-sidebar-cycle-item="" onClick={() => clicked("copy")}>Recent copy</button>
+        <button data-sidebar-cycle-item="" onClick={() => clicked("preview")}>Archived preview</button>
+      </aside>
+    </>);
+    for (const row of container.querySelectorAll("aside, button, div")) {
+      vi.spyOn(row, "getClientRects").mockReturnValue([new DOMRect(0, 0, 220, 30)] as unknown as DOMRectList);
+    }
+    const move = (name = "next-thread") => fireEvent(window, new Event(name));
+    move(); move(); move(); move("previous-thread");
+    expect(clicked.mock.calls.flat()).toEqual(["copy", "preview", "copy"]);
+    fireEvent.pointerDown(document.body);
+    move();
+    expect(clicked.mock.calls.flat()).toEqual(["copy", "preview", "copy", "copy"]);
+    getByText("Project row").removeAttribute("aria-current");
+    getByText("Older current").removeAttribute("aria-current");
+    fireEvent(window, new Event("blur"));
+    move("previous-thread");
+    expect(clicked).toHaveBeenLastCalledWith("preview");
+    container.querySelector("aside")!.hidden = true;
+    move();
+    expect(clicked).toHaveBeenCalledTimes(5);
+    expect(switchChat).not.toHaveBeenCalled();
+  });
+
+  it("keeps the held shortcut's order across a recent reorder and releases it on modifier up", () => {
+    const visit = vi.fn();
+    const { container } = render(<><Harness /><aside data-sidebar-navigation-root="threads">
+      {["first", "second", "last"].map(label => <button key={label} data-sidebar-cycle-item=""
+        aria-current={label === "first" ? "page" : undefined} onClick={e => {
+          const button = e.currentTarget;
+          button.parentElement!.querySelector('[aria-current="page"]')?.removeAttribute("aria-current");
+          button.setAttribute("aria-current", "page");
+          button.parentElement!.prepend(button);
+          visit(label);
+        }}>{label}</button>)}
+    </aside></>);
+    for (const row of container.querySelectorAll("aside, button")) {
+      vi.spyOn(row, "getClientRects").mockReturnValue([new DOMRect(0, 0, 220, 30)] as unknown as DOMRectList);
+    }
+    fireEvent.keyDown(window, { key: "]", ctrlKey: true, altKey: true });
+    fireEvent(window, new Event("next-thread"));
+    fireEvent.keyDown(window, { key: "]", ctrlKey: true, altKey: true, repeat: true });
+    fireEvent(window, new Event("next-thread"));
+    expect(visit.mock.calls.flat()).toEqual(["second", "last"]);
+    fireEvent.keyUp(window, { key: "Control" });
+    fireEvent(window, new Event("next-thread"));
+    expect(visit.mock.calls.flat()).toEqual(["second", "last", "second"]);
   });
 
   it("W10FW2-01 (A11Y-02): blocks native menu actions while a blocking modal is open", () => {

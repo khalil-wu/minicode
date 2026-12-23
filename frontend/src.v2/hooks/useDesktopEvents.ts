@@ -26,7 +26,7 @@ import { getDesktopVoiceControlState, installDesktopVoiceControl, subscribeDeskt
 import { captureThreadActionOwner, COPY_SESSION_ID_EVENT, copyConversationSessionId, executeThreadAction, THREAD_ACTION_EVENTS, THREAD_ACTION_IDS } from "../lib/thread-actions";
 import { applyDesktopDotNotificationEvent, clearDotUnreadForConversation, type DesktopDotNotificationEvent } from "../chat/completionNotifications";
 import { latestConversationAttentionTarget } from "../chat/controlEvents";
-import { bindingMatchesTerminalClear, isEditableElementFocused, isEditorTextFocused, isModalTarget, isTextInputFocused, isTopLevelModalOpen, isVisibleTerminalFocused, recordingShortcut } from "../lib/shortcut-context";
+import { bindingMatchesTerminalClear, canNavigateSidebar, isEditableElementFocused, isEditorTextFocused, isModalTarget, isTextInputFocused, isTopLevelModalOpen, isVisibleTerminalFocused, recordingShortcut } from "../lib/shortcut-context";
 import { browserOwnerId, readBrowserWorkbench, saveBrowserWorkbenchLayout } from "../stores/browser-workbench";
 import { automaticReadHolds, setThreadReadState } from "../chat/threadReadState";
 import { hasNativeLocalThreadReadState, startNativeThreadReadState } from "../desktop/nativeThreadReadState";
@@ -36,6 +36,7 @@ import { currentNewConversationOptions } from "../lib/new-conversation";
 import { executeExtendedShortcutAction } from "./useKeyboardShortcuts";
 import { parseThreadReviewDeepLink, useStandaloneRouteStore } from "../lib/standalone-routes";
 import { workspaceSessionId } from "../protocol/workspace-owner";
+import { attachSidebarNavigation } from "../lib/sidebar-navigation";
 
 const markViewedConversationRead = (isWindowFocused: () => boolean, pendingReads: Set<string>) => {
   const state = useAppStore.getState();
@@ -229,13 +230,9 @@ export const useDesktopEvents = () => {
       const store = useAppStore.getState();
       return isTopLevelModalOpen(store) || isModalTarget(document.activeElement);
     };
+    const sidebar = attachSidebarNavigation();
     const navigateThread = (direction: -1 | 1) => {
-      if (hasBlockingModalOpen()) return;
-      const store = useAppStore.getState();
-      const chats = store.conversations.filter(chat => !chat.archived);
-      const current = chats.findIndex(chat => chat.id === store.conversationId);
-      const target = chats[current + direction];
-      if (target) void store.requestConversationSwitch(target.id);
+      if (canNavigateSidebar(useAppStore.getState())) sidebar.navigate(direction);
     };
     const openCommandMenu = () => {
       const store = useAppStore.getState();
@@ -1287,6 +1284,7 @@ export const useDesktopEvents = () => {
     });
 
     return () => {
+      sidebar.dispose();
       for (const event of Object.keys(handlers)) {
         window.removeEventListener(event, listener);
       }

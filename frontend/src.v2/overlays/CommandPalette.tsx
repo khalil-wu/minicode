@@ -1,4 +1,6 @@
 import { useI18n } from "../i18n";
+import { flushSync } from "react-dom";
+import { dispatchSidebarAction, isSidebarAction } from "../lib/sidebar-navigation";
 import { Check, ChevronRight, Moon, Sun } from "../lib/icons";
 import { codeThemesForVariant } from "../lib/code-themes";
 import { defaultAppearanceColors, effectiveAppearanceColors } from "../lib/appearance-colors";
@@ -1011,7 +1013,7 @@ const CommandPaletteActions = ({
     },
     ...([
       "temporaryChat", "forkThread", "nextThreadNeedingAttention", "clearAllUnreads", "togglePriorityFilter",
-      "searchChatsPrevious", "previousRecentThread", "nextRecentThread",
+      "searchChatsPrevious", "previousConversation", "nextConversation", "previousRecentThread", "nextRecentThread",
       "recentThread1", "recentThread2", "recentThread3", "recentThread4", "recentThread5", "recentThread6",
       "copyConversationPath", "stepWorkspaceLayout", "showWorkspaceTabView", "closeOtherTabs", "reopenClosedTab",
       "editorNavigateBack", "editorNavigateForward", "focusMainChat", "focusSideChat",
@@ -1038,7 +1040,12 @@ const CommandPaletteActions = ({
         hint: formatShortcut(shortcuts[actionId]) || def.action,
         keywords: `${def.action} ${def.label} ${def.description} ${"nativeId" in def ? def.nativeId : ""}`,
         group,
-        run: () => { executeExtendedShortcutAction(actionId); },
+        run: () => {
+          if (!isSidebarAction(actionId)) { executeExtendedShortcutAction(actionId); return; }
+          // Release the palette's focus trap before the sidebar checks modal ownership.
+          flushSync(() => useAppStore.setState({ commandPaletteOpen: false, commandPaletteInitialQuery: "" }));
+          dispatchSidebarAction(actionId);
+        },
       };
     }),
     {

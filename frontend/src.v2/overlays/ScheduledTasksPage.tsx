@@ -419,7 +419,7 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
   const canCreate = Boolean(isConnected && currentOwner);
 
   return <div className="scheduled-tasks-page">
-    <nav className="scheduled-tasks-sidebar" aria-label={tr("已安排任务文件夹")} hidden={!sidebarOpen} style={{ width: sidebarWidth }}>
+    <nav className="scheduled-tasks-sidebar" data-sidebar-navigation-root="automations" aria-label={tr("已安排任务文件夹")} hidden={!sidebarOpen} style={{ width: sidebarWidth }}>
       <div className="scheduled-sidebar-heading"><h1>{tr("定时任务")}</h1>
         <button ref={searchTriggerRef} type="button" className="mc-icon-button" aria-label={tr("搜索定时任务")} title={tr("搜索定时任务")} aria-expanded={searchOpen} onClick={() => setSearchOpen(open => !open)}><Search size={16} /></button>
       </div>
@@ -454,7 +454,7 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
         {visibleRows.map(row => {
           const status = scheduledTaskStatus(row.task);
           return <div className="scheduled-task-row" role="listitem" key={row.task.id} data-selected={selectedId === row.task.id}>
-            <button type="button" className="scheduled-task-select" aria-current={selectedId === row.task.id ? "page" : undefined} onClick={() => openTask(row)}>
+            <button type="button" className="scheduled-task-select" data-sidebar-cycle-item="" aria-current={selectedId === row.task.id ? "page" : undefined} onClick={() => openTask(row)}>
               <span className="scheduled-task-name">{row.task.name}</span><span className="scheduled-task-summary">{status === "completed" ? <span>{tr("已完成")}</span> : status === "paused" ? <span>{tr("已暂停")}</span> : null}{scheduleLabel(tr, row.task.schedule)}</span>
             </button>
             <button type="button" className="mc-icon-button scheduled-task-actions" aria-label={tr("已安排任务操作")} title={tr("已安排任务操作")} aria-haspopup="menu" aria-expanded={taskMenu?.row.task.id === row.task.id} disabled={Boolean(pendingTaskId)} onClick={event => setTaskMenu({ row, anchor: event.currentTarget })}><MoreHorizontal size={16} /></button>

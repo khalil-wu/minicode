@@ -82,11 +82,11 @@ const DIALOG_TARGET = "[role='dialog'], [role='alertdialog'], .modal-content, .m
 export const isModalTarget = (target: EventTarget | null): boolean =>
   target instanceof HTMLElement && Boolean(target.closest(`${DIALOG_TARGET}, .settings-workspace`));
 
-const hasModalOutsideSettings = (state: AppStore): boolean =>
+const hasModalOutsideSettings = (state: AppStore, allowCatalog = false): boolean =>
   state.commandPaletteOpen || state.quickOpenVisible || state.modelsOpen
   || state.shortcutsHelpOpen || state.liveArtifactsOpen
   || state.taskRunnerOpen || state.testExplorerOpen || state.pullRequestsOpen
-  || state.projectsOpen || state.skillsMarketplaceOpen || Boolean(state.projectEditTarget)
+  || state.projectsOpen || (!allowCatalog && state.skillsMarketplaceOpen) || Boolean(state.projectEditTarget)
   || (state.agentEditorOpen && capabilityFeatureEnabled(state.runtimeCapabilities, "agent_editor", true))
   || hasActiveFocusTrap()
   || hasOpenModalDialogInDom();
@@ -96,7 +96,17 @@ export const isTopLevelModalOpen = (state: AppStore): boolean => state.settingsO
 export const recordingShortcut = () => typeof document !== "undefined"
   && document.querySelector('[data-shortcut-recording="true"]') !== null;
 
-/** Settings is a page for history commands only. A nested surface retains keyboard ownership. */
+/** Each page owns its sidebar. A nested modal or a plugin's local navigation takes precedence. */
+export const canNavigateSidebar = (state: AppStore, target?: EventTarget | null): boolean => {
+  if (hasModalOutsideSettings(state, true) || recordingShortcut()) return false;
+  const element = target instanceof Element ? target : document.activeElement;
+  if (element?.closest('[data-plugin-contextual-navigation], [role="menu"], [role="listbox"], [role="dialog"]:not([aria-modal="false"]), [role="alertdialog"], .modal-content')) return false;
+  if (state.settingsOpen) return !!document.querySelector('[data-sidebar-navigation-root="settings"]');
+  if (state.skillsMarketplaceOpen) return !!document.querySelector('[data-sidebar-navigation-root="catalog"]');
+  return true;
+};
+
+/** Settings is a page for history commands. A nested surface retains keyboard ownership. */
 export const canNavigateSettingsHistory = (state: AppStore, target?: EventTarget | null): boolean => {
   if (!state.settingsOpen || hasModalOutsideSettings(state) || recordingShortcut()) return false;
   const element = target instanceof Element ? target : typeof document !== "undefined" ? document.activeElement : null;

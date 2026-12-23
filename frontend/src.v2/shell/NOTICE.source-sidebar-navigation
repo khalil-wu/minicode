@@ -1,0 +1,34 @@
+Sidebar keyboard and menu navigation
+
+Installed Codex Desktop (ChatGPT.app 26.1218.42203), read-only webview.asar.
+Paths below are relative to webview/assets/async/. The extracted factories
+contain no separate license or copyright declaration.
+
+509236.8d4d50043d.js
+  zWbT.V operates on the rendered rows of one sidebar. It follows the last
+  aria-current page, remembers the initial order during a held shortcut,
+  retains the pending row across asynchronous switches and stops at an edge.
+  akqC.K filters hidden, inert, disabled and popup items. cWcs.K reveals the
+  target in its nearest scroll container, including zoom and scroll padding.
+  nJ1j attaches the commands and makes a collapsed sidebar available during
+  activation. Y6VI.c yields focus to contextual plugin navigation.
+946952.b43b24a148.js
+  pc3U.G registers previousThread and nextThread for the active sidebar.
+182679.594c9523ce.js
+  cbxg registers key repeat, platform bindings and unified navigation search.
+340807.938ec1c362.js
+  The command menu flushes dismissal before invoking either command.
+133961.20573d6ada.js
+  Settings navigation excludes the back, create, expansion and external links.
+430390.20e1b8147c.js
+  Nested modal dialogs retain command ownership.
+
+MiniCode uses its existing renderer shortcut handler and desktop menu IPC.
+The browser fallback and command palette use the same renderer events as
+preload. Each destination uses the existing click handler. SessionRow keeps
+its keyboard context menu on the nested title button, so the wrapper marks a
+navigable row and its primary button supplies aria-current and activation.
+The collapsed MiniCode sidebar remains mounted, inert and aria-hidden to
+assistive technology. Only its own collapsed marker permits traversal.
+Hidden ancestors, modal blockers and other inert subtrees still exclude it.
+No separate conversation ordering, switch command or history store is used.
