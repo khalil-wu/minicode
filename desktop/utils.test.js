@@ -118,10 +118,11 @@ test("W8DT1-05: thread-catalog-store runs SQLite writes in a worker thread with 
   assert.equal(status.busyTimeoutMs, BUSY_TIMEOUT_MS);
   assert.equal(status.journalMode, "wal");
   assert.equal(status.synchronous, "NORMAL");
-  assert.equal(status.migrations.length, 3);
+  assert.equal(status.migrations.length, 4);
   assert.equal(status.migrations[0].predecessorId, null);
   assert.equal(status.migrations[1].predecessorId, status.migrations[0].id);
   assert.equal(status.migrations[2].predecessorId, status.migrations[1].id);
+  assert.equal(status.migrations[3].predecessorId, status.migrations[2].id);
 
   // Pre-seed deleted thread with an older timestamp to verify syncFromLocalStorage prunes tombstoned manifests and advances watermark.
   await store.upsertThreads("local", [{ threadId: "conv-del", title: "Stale Deleted", updatedAt: 1000 }]);
@@ -188,6 +189,60 @@ test("W8DT1-05: thread-catalog-store runs SQLite writes in a worker thread with 
   assert.ok(recoveredStatus.quarantinedPath && fs.existsSync(recoveredStatus.quarantinedPath));
   assert.equal(await recoveredStore.upsertThreads("local", [{ threadId: "after-heal", title: "Healed" }]), 1);
   assert.equal((await recoveredStore.listCatalog())[0].threadId, "after-heal");
+});
+
+test("thread catalog upgrades sparse v3 search rows and preserves v4 data across restarts", async (t) => {
+  const { DatabaseSync } = require("node:sqlite");
+  const { createThreadCatalogStore, SCHEMA_MIGRATIONS } = require("./thread-catalog-store");
+  const { runChatSearch } = require("./chat-search-worker");
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-catalog-v3-"));
+  const dbPath = path.join(userData, "thread-catalog.sqlite");
+  const db = new DatabaseSync(dbPath);
+  let store;
+  t.after(async () => {
+    await store?.close();
+    if (db.isOpen) db.close();
+    fs.rmSync(userData, { recursive: true, force: true });
+  });
+  db.exec(`CREATE TABLE schema_migrations (
+    id TEXT PRIMARY KEY, version INTEGER NOT NULL UNIQUE, predecessor_id TEXT,
+    checksum TEXT NOT NULL, applied_at INTEGER NOT NULL, app_version TEXT NOT NULL DEFAULT ''
+  )`);
+  for (const m of SCHEMA_MIGRATIONS.slice(0, 3)) {
+    db.exec(m.sql);
+    db.prepare("INSERT INTO schema_migrations VALUES (?, ?, ?, ?, 1, 'legacy')")
+      .run(m.id, m.version, m.predecessorId, m.checksum);
+  }
+  // v3 generated its own search rowids, independent of the source rows.
+  db.exec(`
+    PRAGMA user_version = 3;
+    INSERT INTO local_thread_catalog (rowid, host_id, thread_id, title) VALUES
+      (17, 'local', 'shared', 'Originaltitle'), (45, 'ssh', 'shared', 'Remotetitle');
+    INSERT INTO thread_turn_summaries (rowid, host_id, thread_id, turn_id, summary_text) VALUES
+      (32, 'local', 'shared', 'turn', 'Originalsummary'), (89, 'ssh', 'shared', 'turn', 'Remotesummary');
+  `);
+  const rowIds = (table) => db.prepare(`SELECT rowid FROM ${table} ORDER BY rowid`).all().map((row) => row.rowid);
+  assert.deepEqual(rowIds("local_thread_catalog_fts"), [1, 2]);
+  assert.deepEqual(rowIds("thread_turn_summaries_fts"), [1, 2]);
+  store = createThreadCatalogStore({ userData });
+  const status = await store.ready();
+  assert.equal(status.migrations[3].checksum, "b8865c1f5bbe6a3ab635f98072bbf7936968a3d19cfb265642bee09283b00026");
+  assert.deepEqual(rowIds("local_thread_catalog_fts"), [17, 45]);
+  assert.deepEqual(rowIds("thread_turn_summaries_fts"), [32, 89]);
+  const hits = (query) => runChatSearch({ dbPath, query }).results.map((row) => row.hostId);
+  assert.deepEqual(hits("Originaltitle Originalsummary"), ["local"]);
+  await store.upsertThreads("local", [{ threadId: "shared", title: "Updatedtitle" }]);
+  await store.upsertTurnSummary({ threadId: "shared", turnId: "turn", summaryText: "Updatedsummary" });
+  assert.deepEqual(hits("Originaltitle"), []);
+  assert.deepEqual(hits("Originalsummary"), []);
+  await store.close();
+  store = createThreadCatalogStore({ userData });
+  assert.deepEqual((await store.ready()).migrations, status.migrations);
+  assert.deepEqual(hits("Updatedtitle Updatedsummary"), ["local"]);
+  assert.equal(await store.removeThread("local", "shared"), 1);
+  assert.deepEqual(rowIds("local_thread_catalog_fts"), [45]);
+  assert.deepEqual(rowIds("thread_turn_summaries_fts"), [89]);
+  assert.deepEqual(hits("Remotetitle Remotesummary"), ["ssh"]);
 });
 
 test("PERF-13: appendDesktopLog buffers asynchronously without sync syscalls and flushes cleanly via flushDesktopLog / flushDesktopLogSync", async (t) => {
