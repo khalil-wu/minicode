@@ -6106,6 +6106,11 @@ class OpenAIAdapter(LLMAdapter):
                         completed_response_provider_items = (
                             _responses_provider_items_from_response(response_obj)
                         )
+                        # Only OutputItemDone commits a message. The incomplete
+                        # terminal array may omit closed items or contain an
+                        # uncommitted tail that must never enter future input.
+                        for position, message in sorted(completed_messages.values(), key=lambda pair: pair[0]):
+                            completed_response_provider_items.insert(position, message)
                         terminal_tool_calls = _responses_tool_calls_from_provider_items(
                             completed_response_provider_items, custom_fields
                         )

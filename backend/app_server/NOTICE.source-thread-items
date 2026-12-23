@@ -48,3 +48,11 @@ thread_lifecycle.rs (32–101, 567–598, 614–746, 894–916), thread_processo
 and app-server/src/thread_status.rs (225–248, 330–346). A live turn uses the
 current subscribers of its thread. Status, read state and closure events
 remain visible to other initialized connections.
+
+OutputItemDone and incomplete Responses turn handling follow codex-api/src/
+sse/responses.rs (451–492), core/src/session/turn.rs (3133–3170, 3198–3289,
+3528–3588), core/src/session/mod.rs (5611–5635), app-server/src/
+bespoke_event_handling.rs (1059–1083, 1651–1678) and app-server-protocol/
+src/protocol/v2/thread_data.rs (444–452). A closed message precedes the
+usage notification. Max-output truncation retains closed messages and
+charges spending without changing the last complete sample.

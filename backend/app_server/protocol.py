@@ -154,6 +154,13 @@ def input_too_large_error(
     )
 
 
+def v2_turn_error(error: dict[str, Any] | None) -> dict[str, Any] | None:
+    """v2/thread_data.rs::TurnError serializes absent optional fields as null."""
+    if error is None:
+        return None
+    return {"codexErrorInfo": None, "additionalDetails": None, "misalignment": None, **error}
+
+
 def classify_codex_error_info(
     message: str = "",
     *,

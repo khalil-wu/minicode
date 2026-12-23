@@ -207,13 +207,40 @@ async def recover_provider_response(
             reason="provider_truncated",
         ):
             yield cancelled
+        if (getattr(stream_text, "project_commentary_as_message", False)
+                and stream_state.raw_done.get("event_type") == "response.incomplete"):
+            # Codex codex-api/src/sse/responses.rs:451–492 and core/src/session/
+            # turn.rs:3145–3170 charge reported spending and fail this turn.
+            # Earlier OutputItemDone messages remain part of the next input.
+            tool_tracker.cancel_remaining()
+            closed = [item for item in stream_state.response_items
+                      if item.get("type") == "message" and item.get("role") == "assistant"]
+            if closed:
+                append_assistant_history(context_builder, "", provider_items=closed, answer_source="retained")
+            message = f"Incomplete response returned, reason: {finish_reason}"
+            await run_stop_failure_hook(
+                normalized_finish_reason, error_details=message,
+                last_assistant_message=stream_text.accepted_answer_text(scrub_text),
+                hook_manager=context_builder.hook_manager,
+            )
+            _set_terminal_reason(state, "max_output", status="failed")
+            yield AgentEvent.error(message, recoverable=False, error_type="max_output",
+                                   provider_error_type="response_incomplete")
+            yield usage_terminal_projection(turn_usage, status="failed", reason="max_output")
+            yield PostStreamRecoveryResult("terminate", tool_batch_count, degraded_reason)
+            return
+        # Non-desktop continuation already replays the accumulated visible
+        # text. Do not repeat the same messages from the Responses adapter.
+        replay_items = stream_state.response_items
+        if stream_state.raw_done.get("event_type") == "response.incomplete":
+            replay_items = [item for item in replay_items if item.get("type") != "message"]
         recovery = await recover_max_output(
             state=state,
             stream_text=stream_text,
             tool_tracker=tool_tracker,
             context_builder=context_builder,
             budget_runtime=budget_runtime,
-            provider_items=stream_state.response_items,
+            provider_items=replay_items,
             turn_usage=turn_usage,
             finish_reason=finish_reason,
             scrub_text=scrub_text,

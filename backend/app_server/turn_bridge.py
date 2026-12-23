@@ -25,7 +25,7 @@ from backend.agent.turn_input import TurnInput, TurnInputQueue
 from backend.agent.turn_state import complete_agent_message_block, content_from_blocks, record_user_input_block
 from backend.async_cleanup import to_thread_cancel_safe
 from backend.ids import new_uuid7
-from .protocol import JsonRpcSession
+from .protocol import JsonRpcSession, v2_turn_error
 
 logger = logging.getLogger(__name__)
 
@@ -4670,7 +4670,7 @@ async def run_thread_turn(
                 "threadId": thread_id,
                 "turnId": turn_id,
                 "willRetry": False,
-                "error": error_payload,
+                "error": v2_turn_error(error_payload),
             })
             return
         if recovered_assistant_id:
@@ -4719,7 +4719,7 @@ async def run_thread_turn(
                 "threadId": thread_id,
                 "turnId": turn_id,
                 "willRetry": False,
-                "error": error_payload,
+                "error": v2_turn_error(error_payload),
             })
             return
         if active_turn.cancel_event.is_set() and not is_review_task:
@@ -7655,11 +7655,19 @@ async def run_thread_turn(
                     else:
                         status = "failed"
                         error_payload = event_error
+                        # A Responses delta without OutputItemDone has no
+                        # completed item to synthesize or carry into history.
+                        if data.get("provider_error_type") == "response_incomplete":
+                            started_messages.clear()
+                            message_text_by_id.clear()
+                        # bespoke_event_handling.rs:1059–1083 publishes status
+                        # before the terminal error, unlike a retryable stream error.
+                        await _notify_thread_status({"type": "systemError"})
                     await _notify_turn("error", {
                         "threadId": thread_id,
                         "turnId": turn_id,
                         "willRetry": bool(data.get("recoverable")),
-                        "error": event_error,
+                        "error": v2_turn_error(event_error),
                     })
 
             if active_turn.cancel_event.is_set() or status != "completed":
@@ -7755,7 +7763,7 @@ async def run_thread_turn(
             "threadId": thread_id,
             "turnId": turn_id,
             "willRetry": False,
-            "error": error_payload,
+            "error": v2_turn_error(error_payload),
         })
     finally:
         active_turn.finalizing = True
@@ -7822,7 +7830,7 @@ async def run_thread_turn(
                     error_payload = projected
                 await _safe_notify("error", {
                     "threadId": thread_id, "turnId": turn_id,
-                    "willRetry": bool(data.get("recoverable")), "error": projected,
+                    "willRetry": bool(data.get("recoverable")), "error": v2_turn_error(projected),
                 })
 
         async def _finalize_turn() -> None:
@@ -8416,7 +8424,7 @@ async def run_thread_turn(
                     "items": summary_items,
                     "itemsView": "summary" if summary_items else "notLoaded",
                     "status": status,
-                    "error": error_payload,
+                    "error": v2_turn_error(error_payload),
                     "startedAt": turn_started_at_sec,
                     "completedAt": completed_at_sec,
                     "durationMs": turn_duration_ms,

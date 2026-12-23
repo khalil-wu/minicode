@@ -102,6 +102,7 @@ from .protocol import (
     input_too_large_error,
     overloaded_error,
     server_draining_error,
+    v2_turn_error,
 )
 from .turn_bridge import (
     ActiveTurn,
@@ -1333,9 +1334,9 @@ def _extract_transcript_turns(
                     turn["status"] = "failed"
                     raw_turn_error = msg.get("turn_error")
                     if isinstance(raw_turn_error, dict) and raw_turn_error:
-                        turn["error"] = copy.deepcopy(raw_turn_error)
+                        turn["error"] = v2_turn_error(copy.deepcopy(raw_turn_error))
                     elif str(msg.get("failure_message") or "").strip():
-                        turn["error"] = {"message": str(msg["failure_message"])}
+                        turn["error"] = v2_turn_error({"message": str(msg["failure_message"])})
                 else:
                     turn["status"] = "completed"
                     turn["error"] = None
@@ -9399,7 +9400,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 "threadId": tid,
                 "turn": {
                     "id": compact_turn_id, "rootTurnId": compact_turn_id,
-                    "items": [], "itemsView": "notLoaded", "status": turn_status, "error": error,
+                    "items": [], "itemsView": "notLoaded", "status": turn_status, "error": v2_turn_error(error),
                     "startedAt": started_ms // 1000,
                     "completedAt": completed_ms // 1000 if completed_ms is not None else None,
                     "durationMs": max(0, completed_ms - started_ms) if completed_ms is not None else None,
@@ -9723,7 +9724,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     await self._notify_thread_status_changed(tid, {"type": thread_status}, trigger_session=session)
                     if error and active_turn is not None:
                         await _notify_compact("error", {
-                            "threadId": tid, "turnId": compact_turn_id, "error": error, "willRetry": False,
+                            "threadId": tid, "turnId": compact_turn_id, "error": v2_turn_error(error), "willRetry": False,
                         })
             finally:
                 guards.end(claim)
