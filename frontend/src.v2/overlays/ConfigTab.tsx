@@ -6,7 +6,7 @@ import { desktop, openManagedSettingsTarget } from "../desktop/runtime";
 import { pushToast } from "./ToastContainer";
 import { SettingsSourceIcon } from "./SettingsSourceIcon";
 import "./ConfigTab.css";
-import { readSettingsAgentConfig as readConfig, updateSettingsAgentConfig as updateConfig, type AgentConfigFields, type AgentConfigSnapshot, type ConfigDiagnostic, type ConfigScope, type WriteField } from "../protocol/agent-config-settings";
+import { managedSources, readSettingsAgentConfig as readConfig, updateSettingsAgentConfig as updateConfig, type AgentConfigFields, type AgentConfigSnapshot, type ConfigDiagnostic, type ConfigScope, type WriteField } from "../protocol/agent-config-settings";
 import { currentSettingsHost } from "../protocol/settings-host";
 import { useSettingsHost } from "../hooks/useSettingsHost";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
@@ -14,14 +14,13 @@ import { capabilityFeatureEnabled } from "../protocol/capabilities";
 const SANDBOX_TABLE_ERROR_RE = /sandbox_workspace_write|inline[\s_-]?sandbox[\s_-]?table/i;
 
 export type { AgentConfigFields, AgentConfigSnapshot } from "../protocol/agent-config-settings";
-type Field = keyof AgentConfigFields;
+type Field = Exclude<keyof AgentConfigFields, "service_tier">;
 type ConfigPage = { snapshot: AgentConfigSnapshot | null; scopeId: string | null; loading: boolean;
   loadError: string; openError: { scopeId: string; message: string } | null; pending: Record<string, Field[]>;
   errors: Record<string, Partial<Record<Field, string>>>; errorCodes: Record<string, Partial<Record<Field, string>>>;
   overrides: Record<string, Partial<Record<Field, WriteField>>> };
 const newPage = (): ConfigPage => ({ snapshot: null, scopeId: null, loading: false, loadError: "", openError: null,
   pending: {}, errors: {}, errorCodes: {}, overrides: {} });
-const managedSources = new Set(["policy", "mdm", "session_flags", "legacy_managed_config_file", "legacy_managed_config_mdm", "enterprise_managed"]);
 const modelDefault = "model-default";
 const errorText = (reason: unknown) => reason instanceof Error ? reason.message : String(reason);
 const pageHostId = (key: string): string | null => {
