@@ -253,7 +253,7 @@ async def handle_agent_resume(session: "WebSocketSession", data: dict[str, Any])
         runtime = None
         repository = getattr(session, "conversation_repo", None)
         store_identity = getattr(repository, "store_instance_id", None)
-        if callable(store_identity):
+        if callable(store_identity) and not repository.is_live_ephemeral(scope.conversation_id):
             # Use the same repository identity as ordinary WS turn admission.
             # A caller-supplied journal path/owner cannot authorize recovery.
             store_id = await to_thread_cancel_safe(store_identity)

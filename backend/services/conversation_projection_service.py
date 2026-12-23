@@ -101,7 +101,7 @@ async def recover_persisted_conversation_projections(repository: ConversationRep
     from backend.agent.swarm_store import FileSwarmStore
     from backend.agent.conversation_query_guard import conversation_query_guards
 
-    if conversation_query_guards().active_claim(conversation_id) is not None:
+    if repository.is_live_ephemeral(conversation_id) or conversation_query_guards().active_claim(conversation_id) is not None:
         return
 
     owner = execution_journal_owner("conversation", await to_thread_cancel_safe(repository.store_instance_id), conversation_id)

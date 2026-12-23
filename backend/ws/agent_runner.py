@@ -4638,6 +4638,9 @@ class SessionAgentRunnerMixin:
         # Recovery must publish any prior terminal fact before this turn resets
         # the UI projection or writes its user message.
         assistant_message_id = _client_assistant_message_id(metadata) or f"assistant_{uuid.uuid4().hex[:8]}"
+        # Match the app-server owner. A temporary thread still commits its
+        # live input and projections, but it has no restart journal or run row.
+        run_metadata["ephemeral"] = conversation.ephemeral
         admission_runtime = default_runtime()
         admission_record = admission_runtime.start_run(
             conversation_id=conversation.id,
@@ -4648,6 +4651,7 @@ class SessionAgentRunnerMixin:
             budget=getattr(getattr(self, "config", None), "token_budget", None),
             run_id=str(run_metadata.get("run_id") or "") or None,
             mailbox_epoch=int(run_metadata.get("mailbox_epoch") or 0),
+            ephemeral=conversation.ephemeral,
         )
         run_context.agent_runtime = admission_runtime
         run_metadata["run_id"] = admission_record.run_id
@@ -4670,7 +4674,7 @@ class SessionAgentRunnerMixin:
             conversation_store_id,
             conversation.id,
         )
-        execution_journal = admission_runtime.execution_journal(journal_owner)
+        execution_journal = None if conversation.ephemeral else admission_runtime.execution_journal(journal_owner)
         run_context.execution_journal = execution_journal
 
         conversation = (request_snapshot.turn_settings.preview(conversation) if request_snapshot.turn_settings is not None
@@ -4690,11 +4694,12 @@ class SessionAgentRunnerMixin:
         admission_ui_base = None
         admission_ui_fields = None
         async with self._conversation_projection_lock(conversation.id):
-            await _replay_pending_conversation_projections(
-                self.conversation_repo,
-                execution_journal,
-                conversation_id=conversation.id,
-            )
+            if not conversation.ephemeral:
+                await _replay_pending_conversation_projections(
+                    self.conversation_repo,
+                    execution_journal,
+                    conversation_id=conversation.id,
+                )
             pre_trace.mark("run.projections_replayed")
             flushed_ui_state = await self._flush_ui_agent_state_now_unlocked(conversation.id)
             pre_trace.mark("run.ui_state_flushed")
@@ -5231,7 +5236,7 @@ class SessionAgentRunnerMixin:
                     "recoverable": not classification.fatal,
                 },
             }
-            if rejected_input["client_command_id"]:
+            if execution_journal is not None and rejected_input["client_command_id"]:
                 await to_thread_cancel_safe(execution_journal.append_once, "system", {
                     "lifecycle": "turn_input_rejected",
                     "command": run_metadata["_submitted_command"],
@@ -5811,7 +5816,7 @@ class SessionAgentRunnerMixin:
                 saved_snapshot["turn_admissions"] = admissions
                 run_context_builder.record_turn_admission(user_message_id, admissions[user_message_id])
                 append_once = getattr(execution_journal, "append_once", None)
-                if not callable(append_once):
+                if not conversation.ephemeral and not callable(append_once):
                     raise RuntimeError("turn admission has no idempotent journal writer")
                 journal_event_id = turn_user_prompt_id(conversation_store_id, conversation.id, user_message_id)
                 journal_payload = {
@@ -5909,7 +5914,8 @@ class SessionAgentRunnerMixin:
                 user_message = next(item for item in restored.transcript
                     if item["id"] == user_message_id and item["role"] == "user")
                 saved_admission = restored.context_snapshot["turn_admissions"][user_message_id]
-                prompt = await to_thread_cancel_safe(execution_journal.get_event, journal_event_id)
+                prompt = (await to_thread_cancel_safe(execution_journal.get_event, journal_event_id)
+                          if execution_journal is not None else None)
                 if prompt is None:
                     # A database commit can survive without its publication
                     # journal. Recover the accepted input from that model
@@ -6020,7 +6026,8 @@ class SessionAgentRunnerMixin:
                 "assistant_message_id": str(admitted_input.get("assistant_message_id") or assistant_message_id),
                 "run_id": str(run_metadata.get("run_id") or ""),
             }, turn_input_consumption_id(admitted_user_id, admitted_command_id)))
-            await to_thread_cancel_safe(execution_journal.append_once_many, entries)
+            if execution_journal is not None:
+                await to_thread_cancel_safe(execution_journal.append_once_many, entries)
             pending_admission_journal.pop(admitted_user_id, None)
             run_trace.mark("admission.journal.done")
             admission_future = run_metadata.get("_turn_admission_future")
@@ -6578,7 +6585,7 @@ class SessionAgentRunnerMixin:
                             "append_lifecycle",
                             None,
                         )
-                        if not callable(append_lifecycle):
+                        if not conversation.ephemeral and not callable(append_lifecycle):
                             raise RuntimeError(
                                 "partial conversation projection has no execution journal owner"
                             )
@@ -6586,20 +6593,21 @@ class SessionAgentRunnerMixin:
                             previous_snapshot,
                             since_revision=partial_history_revision,
                         )
-                        pending_projection = await to_thread_cancel_safe(append_lifecycle,
-                            "conversation_projection_pending",
-                            {
-                                "conversation_id": conversation.id,
-                                "assistant_message": partial_message,
-                                "context_delta": snapshot_changes,
-                                "partial": True,
-                                "summary": None,
-                                "expected_revision": expected_revision,
-                                **conversation_projection_owner_fields(run_metadata, {
-                                    **previous_snapshot, **snapshot_changes["set"],
-                                }),
-                            },
-                        )
+                        if not conversation.ephemeral:
+                            pending_projection = await to_thread_cancel_safe(append_lifecycle,
+                                "conversation_projection_pending",
+                                {
+                                    "conversation_id": conversation.id,
+                                    "assistant_message": partial_message,
+                                    "context_delta": snapshot_changes,
+                                    "partial": True,
+                                    "summary": None,
+                                    "expected_revision": expected_revision,
+                                    **conversation_projection_owner_fields(run_metadata, {
+                                        **previous_snapshot, **snapshot_changes["set"],
+                                    }),
+                                },
+                            )
                         committed = await to_thread_cancel_safe(
                             self.conversation_repo.commit_turn_projection,
                             conversation.id,
@@ -6614,19 +6622,20 @@ class SessionAgentRunnerMixin:
                             raise RuntimeError(
                                 "conversation disappeared during partial projection"
                             )
-                        await to_thread_cancel_safe(append_lifecycle,
-                            "conversation_projection_committed",
-                            {
-                                "conversation_id": conversation.id,
-                                "pending_event_id": pending_projection.event_id,
-                                "conversation_revision": int(
-                                    getattr(committed, "revision", 0) or 0
-                                ),
-                                "message_id": assistant_message_id,
-                                "partial": True,
-                                "run_id": str(run_metadata.get("run_id") or ""),
-                            },
-                        )
+                        if not conversation.ephemeral:
+                            await to_thread_cancel_safe(append_lifecycle,
+                                "conversation_projection_committed",
+                                {
+                                    "conversation_id": conversation.id,
+                                    "pending_event_id": pending_projection.event_id,
+                                    "conversation_revision": int(
+                                        getattr(committed, "revision", 0) or 0
+                                    ),
+                                    "message_id": assistant_message_id,
+                                    "partial": True,
+                                    "run_id": str(run_metadata.get("run_id") or ""),
+                                },
+                            )
                         last_partial_persisted_at = time.monotonic()
                         partial_history_revision = captured_history_revision
                 except Exception:
@@ -7429,7 +7438,7 @@ class SessionAgentRunnerMixin:
                             "append_lifecycle",
                             None,
                         )
-                        if not callable(append_lifecycle):
+                        if not conversation.ephemeral and not callable(append_lifecycle):
                             raise RuntimeError(
                                 "terminal conversation projection has no execution journal owner"
                             )
@@ -7440,17 +7449,18 @@ class SessionAgentRunnerMixin:
                             }},
                             "removed": snapshot_changes["removed"],
                         }
-                        pending_projection = await to_thread_cancel_safe(append_lifecycle,
-                            "conversation_projection_pending",
-                            {
-                                "conversation_id": conversation.id,
-                                "assistant_message": assistant_message,
-                                "context_delta": terminal_delta,
-                                "summary": new_summary,
-                                "expected_revision": expected_revision,
-                                **conversation_projection_owner_fields(run_metadata, saved_snapshot),
-                            },
-                        )
+                        if not conversation.ephemeral:
+                            pending_projection = await to_thread_cancel_safe(append_lifecycle,
+                                "conversation_projection_pending",
+                                {
+                                    "conversation_id": conversation.id,
+                                    "assistant_message": assistant_message,
+                                    "context_delta": terminal_delta,
+                                    "summary": new_summary,
+                                    "expected_revision": expected_revision,
+                                    **conversation_projection_owner_fields(run_metadata, saved_snapshot),
+                                },
+                            )
                         updated_conversation = await to_thread_cancel_safe(
                             self.conversation_repo.commit_turn_projection,
                             conversation.id,
@@ -7463,18 +7473,19 @@ class SessionAgentRunnerMixin:
                         if updated_conversation is None:
                             raise RuntimeError("conversation disappeared during terminal commit")
                         terminal_conversation_committed = True
-                        await to_thread_cancel_safe(append_lifecycle,
-                            "conversation_projection_committed",
-                            {
-                                "conversation_id": conversation.id,
-                                "pending_event_id": pending_projection.event_id,
-                                "conversation_revision": int(
-                                    getattr(updated_conversation, "revision", 0) or 0
-                                ),
-                                "message_id": assistant_message_id,
-                                "run_id": str(run_metadata.get("run_id") or ""),
-                            },
-                        )
+                        if not conversation.ephemeral:
+                            await to_thread_cancel_safe(append_lifecycle,
+                                "conversation_projection_committed",
+                                {
+                                    "conversation_id": conversation.id,
+                                    "pending_event_id": pending_projection.event_id,
+                                    "conversation_revision": int(
+                                        getattr(updated_conversation, "revision", 0) or 0
+                                    ),
+                                    "message_id": assistant_message_id,
+                                    "run_id": str(run_metadata.get("run_id") or ""),
+                                },
+                            )
                         if (
                             pending_ui_state is not None
                             and self.ui_agent_state_store.pending.get(conversation.id)
