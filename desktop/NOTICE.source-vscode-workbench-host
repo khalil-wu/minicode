@@ -379,8 +379,21 @@ do not inherit this target. Returning to a folder clears it. The stable Code
 server authority and partition retain the original editor and backup state.
 MiniCode neither reads nor recreates working-copy backups in this path.
 The existing native menu owner reports temporary chats using the composer
-draft and conversation metadata. Only known ordinary conversations may
-write or inherit the target. Temporary draft adoption remains in memory.
+draft and conversation metadata. Only known ordinary owners may write or
+inherit the target. Temporary draft adoption remains in memory.
+
+An ordinary empty composer draft may also open a saved workspace through
+the original WorkspaceProvider. Restore the matching draft in its own
+empty profile first, without admitting any folder. Confirm its last target
+against BrowserWorkspacesService in that profile, verify the canonical
+file still exists and wait for the original working-copy veto. Only the
+matching live workspace.configPath URI from _workbench.getRecentlyOpened
+goes to _files.windowOpen with forceReuseWindow. The same provider and
+workspace startup restore editors and dirty copies. No workspace.set,
+folder grant, backup read, or copy across profiles occurs in this route.
+See src/vs/workbench/browser/actions/workspaceCommands.ts,
+src/vs/workbench/contrib/files/browser/fileCommands.ts and
+src/vs/code/browser/workbench/workbench.ts at the revision above.
 
 MiniCode renderer dialogs yield the source view through its existing zero-area
 geometry consumer. The task intent, source process and original draft admission

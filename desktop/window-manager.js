@@ -270,12 +270,17 @@ function readWindowState(windowOwnerId = "primary", restoreWorkspace = false) {
     const raw = JSON.parse(fs.readFileSync(statePath, "utf8"));
     const state = sanitizeWindowState(raw);
     // The private restore target never enters diagnostics or renderer startup
-    // arguments. It still requires a matching, independently admitted folder.
+    // arguments. A folder requires independent admission. An empty draft
+    // can only resume its own entry in the original workbench's history.
     const target = raw?.codeWorkspace;
-    if (restoreWorkspace && typeof target?.root === "string" && path.isAbsolute(target.root)
-      && typeof target.file === "string" && path.isAbsolute(target.file) && target.file.toLowerCase().endsWith(".code-workspace")
-      && typeof target.conversationId === "string" && target.conversationId) {
-      state.codeWorkspace = { root: target.root, file: target.file, conversationId: target.conversationId };
+    if (restoreWorkspace && typeof target?.file === "string" && path.isAbsolute(target.file)
+      && !/^[/\\]{2}|[\0-\x1f\x7f]/.test(target.file) && target.file.toLowerCase().endsWith(".code-workspace")) {
+      if (typeof target.root === "string" && path.isAbsolute(target.root) && target.draftId === undefined
+        && typeof target.conversationId === "string" && target.conversationId) {
+        state.codeWorkspace = { root: target.root, file: target.file, conversationId: target.conversationId };
+      } else if (target.root === "" && target.conversationId === undefined && typeof target.draftId === "string" && target.draftId) {
+        state.codeWorkspace = { root: "", file: target.file, draftId: target.draftId };
+      }
     }
     return state;
   } catch {

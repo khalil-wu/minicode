@@ -539,6 +539,10 @@ describe("useDesktopEvents open actions", () => {
       expectOwner(false);
       act(() => useAppStore.setState({ activeConversationDraftId: draft.id, conversationId: null }));
       expectOwner(true);
+      act(() => useAppStore.setState({ conversationDrafts: { [draft.id]: { ...draft, ephemeral: false, workspaceRoot: "", bindWorkspace: false } } }));
+      expectOwner(false);
+      act(() => useAppStore.setState({ conversationDrafts: {} }));
+      expectOwner(undefined);
       act(() => useAppStore.setState({ conversationDrafts: {}, conversationId: "unknown", activeConversationDraftId: null }));
       expectOwner(undefined);
     } finally { view.unmount(); }

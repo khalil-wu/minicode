@@ -2332,18 +2332,23 @@ function registerIpcHandlers() {
     // A restored conversation reconnects with a new session id. Match its
     // persistent id and canonical admitted root, then use the live session
     // checks for every subsequent source change.
+    const ordinary = () => ctx.getWindowMenuState?.(win)?.activeConversationEphemeral === false;
     const rememberWorkspace = file => {
       if (!isCurrent()) return;
-      if (file && workspaceRoot && requestOwner && ctx.getWindowMenuState?.(win)?.activeConversationEphemeral === false) {
+      if (file && workspaceRoot && requestOwner && ordinary()) {
         record.codeWorkspace = { root: workspaceRoot, file, conversationId: requestOwner.conversation_id };
+      } else if (file && draftOwner && ordinary()) {
+        record.codeWorkspace = { root: "", file, draftId: draftOwner.draft_id };
       } else delete record.codeWorkspace;
     };
     const pending = record.initialSavedWorkspace;
     let initialWorkspaceFile;
-    if (pending?.conversationId) {
+    if (pending?.conversationId || pending?.draftId) {
       delete record.initialSavedWorkspace;
-      if (state.activeConversationEphemeral === false && workspaceRoot === pending.root
-        && requestOwner?.conversation_id === pending.conversationId) initialWorkspaceFile = pending.file;
+      if (ordinary() && workspaceRoot === pending.root && (pending.draftId
+        ? draftOwner?.draft_id === pending.draftId : requestOwner?.conversation_id === pending.conversationId)) {
+        initialWorkspaceFile = pending.file;
+      }
     } else if (pending) {
       // Only a new window passes through an initial projectless draft.
       if (draftOwner && (!pending.draft || pending.draft.session_id === draftOwner.session_id && pending.draft.draft_id === draftOwner.draft_id)) {
@@ -2356,6 +2361,7 @@ function registerIpcHandlers() {
       }
     }
     return { ownerId: windowKey, ...(requestOwner ? { requestOwner } : { draftOwner }), isCurrent, openWindow, rememberWorkspace,
+      ...(draftOwner ? { mayResumeDraft: ordinary } : {}),
       ...(initialWorkspaceFile ? { initialWorkspaceFile } : {}) };
   }
 
@@ -3184,10 +3190,12 @@ function registerIpcHandlers() {
       throw new TypeError("Native menu state requires capability fields, the current accelerator map and its recording state.");
     }
     const win = getWin(event), result = setApplicationMenuState(win, state);
-    if (state.activeConversationEphemeral === true && state.activeConversationId) {
+    if (state.activeConversationEphemeral === true) {
       const record = getWindowRecord(win);
-      if (record.codeWorkspace?.conversationId === state.activeConversationId) delete record.codeWorkspace;
-      if (record.initialSavedWorkspace?.conversationId === state.activeConversationId) delete record.initialSavedWorkspace;
+      const matches = target => state.activeConversationId ? target?.conversationId === state.activeConversationId
+        : state.activeConversationDraftId && target?.draftId === state.activeConversationDraftId;
+      if (matches(record.codeWorkspace)) delete record.codeWorkspace;
+      if (matches(record.initialSavedWorkspace)) delete record.initialSavedWorkspace;
     }
     // Reuse the original main menu/task consumer. Invalidate the retained
     // source epoch when its real session/conversation/workspace owner changes.
