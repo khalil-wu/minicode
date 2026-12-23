@@ -2375,7 +2375,7 @@ function registerIpcHandlers() {
       }
     }
     return { ownerId: windowKey, ...(requestOwner ? { requestOwner } : { draftOwner }), isCurrent, openWindow, rememberWorkspace,
-      isOrdinary: ordinary, ...(source ? { takeHistoryOpener } : {}),
+      isOrdinary: ordinary, focusWindow: () => ctx.focusMainWindow(win), ...(source ? { takeHistoryOpener } : {}),
       ...(initialWorkspaceFile ? { initialWorkspaceFile } : {}) };
   }
 

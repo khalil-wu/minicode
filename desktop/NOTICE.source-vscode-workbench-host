@@ -353,6 +353,16 @@ draft. Only that window's existing workspace.set and trust dialog may open
 the requested directory. Each window retains its own editor profile, server
 and unsaved buffers. Raw window.open requests are still denied by Electron.
 
+For a folder or saved workspace that already has an active local Code window,
+the host follows src/vs/platform/windows/electron-main/windowsMainService.ts
+doOpen and doOpenFilesInExistingWindow, including the forceNewWindow case.
+windowsFinder.ts findWindowOnWorkspaceOrFolder compares the folder URI or
+the saved workspace configPath. MiniCode checks the canonical admitted root,
+the exact source descriptor and the current original local workbench page,
+then invokes its existing window-manager focusMainWindow. The original editor
+retains the model, dirty state and undo history. A hidden background task,
+remote or temporary owner and a descriptor's backing folder are distinct.
+
 The original workbench.action.openWorkspaceInNewWindow in src/vs/workbench/
 browser/actions/workspaceCommands.ts calls pickWorkspaceAndOpen with
 forceNewWindow. For a saved local workspace inside the current admitted
