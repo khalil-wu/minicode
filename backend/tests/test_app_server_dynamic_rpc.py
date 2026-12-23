@@ -164,5 +164,6 @@ async def test_interrupted_dynamic_request_retains_cancellation_and_ignores_late
                 assert outputs[0 if scenario == "sibling" else 1]["output"] == "OK"
             [marker] = [item for item in items if "<turn_aborted>" in str(item)]
             assert items.index(call) < items.index(output) < items.index(marker)
-            ids.append(output["id"])
+            assert marker["id"].startswith("msg_") and UUID(marker["id"][4:]).version == 7
+            ids.append((output["id"], marker["id"]))
         assert ids[0] == ids[1]

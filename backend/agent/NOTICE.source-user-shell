@@ -10,6 +10,9 @@ and the app-server bridge adapts core/src/session/{handlers,inject,input_queue,
 turn}.rs, tasks/{mod,admission,user_shell}.rs, and context/turn_aborted.rs.
 Responses enter the existing turn queue. They do not start a new user turn.
 The interrupted-turn guidance strings are reproduced from turn_aborted.rs.
+User shell command results and interruption markers receive a durable message
+ID at admission following core/src/session/mod.rs:3940-3953. The Responses
+projection keeps this ID separate from content metadata and user input IDs.
 Copyright OpenAI. Licensed under the Apache License, Version 2.0.
 See codex_prompt_resources/LICENSE.txt.
 
