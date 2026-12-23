@@ -2039,8 +2039,10 @@ class SessionCommandDispatcher:
                 def journal_owner():
                     runtime = default_runtime()
                     store_id = self._session.conversation_repo.store_instance_id()
-                    journal = runtime.execution_journal(execution_journal_owner(
-                        "conversation", store_id, target_conversation_id)) if target_conversation_id else None
+                    journal = None
+                    if target_conversation_id and not self._session.conversation_repo.is_live_ephemeral(target_conversation_id):
+                        journal = runtime.execution_journal(execution_journal_owner(
+                            "conversation", store_id, target_conversation_id))
                     return runtime, store_id, journal
                 runtime, store_id, journal = await to_thread_cancel_safe(journal_owner)
                 snapshot = current_for_admission.context_snapshot if current_for_admission is not None else {}
