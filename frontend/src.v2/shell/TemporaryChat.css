@@ -17,7 +17,27 @@
   max-width: 256px;
   text-align: start;
 }
-.mc-temporary-chat-hint > span + span { font-size: var(--text-xs); opacity: .65; }
+.mc-temporary-chat-hint > span + span {
+  font-size: var(--text-xs);
+  line-height: 16px;
+  color: color-mix(in oklab, currentColor 90%, transparent);
+}
+.mc-temporary-chat-off {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--text-primary);
+  -webkit-app-region: no-drag;
+}
+.mc-temporary-chat-off:not(:disabled):hover { background: var(--codex-background-secondary-ghost-hover); }
+.mc-temporary-chat-off:focus-visible { outline: 2px solid var(--focus-ring); }
+.mc-temporary-chat-off:disabled { opacity: .4; }
 
 .mc-temporary-chat-hero {
   position: relative;

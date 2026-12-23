@@ -3,6 +3,7 @@ import { useAppStore } from "../stores";
 import type { AppStore } from "../stores/types";
 import { closeAutomations, getAutomationsPageState, openAutomations, useAutomationsPageState } from "./automations-navigation";
 import { currentNewConversationOptions } from "./new-conversation";
+import { workspaceRootsEqual } from "./workspace-path";
 import { handleInstructionsHistory } from "./settings-navigation";
 import { canNavigateSettingsHistory } from "./shortcut-context";
 
@@ -122,6 +123,35 @@ export function visitNavigationRoot(root: NavigationRoot) {
       roots: { ...state.pageNavigation.roots, [root]: { entries: [target], index: 0 } } } });
     applyPage(target);
   }
+}
+
+// BaM2.X exits with replace:true. Keep the existing Back/Forward history around that visit.
+export function closeTemporaryChatDraft(draftId: string) {
+  const state = useAppStore.getState();
+  const draft = state.conversationDrafts[draftId];
+  if (state.activeConversationDraftId !== draftId || !draft?.ephemeral || draft.materializing
+    || state.conversationId || state.pendingConversationSwitchId || state.pageNavigation.pending) return;
+  const { activeRoot: root, roots } = state.pageNavigation;
+  const history = roots[root];
+  const prior = history && history.entries[history.index - 1];
+  const ordinary = prior?.kind === "draft" ? state.conversationDrafts[prior.id] : null;
+  if (ordinary && !ordinary.ephemeral && !ordinary.conversationId && !ordinary.materializing
+    && workspaceRootsEqual(ordinary.workspaceRoot, draft.workspaceRoot)) {
+    state.selectConversationDraft(ordinary.id);
+  } else {
+    state.startConversationDraft({ ...currentNewConversationOptions(state), sidebarSectionId: draft.sidebarSectionId });
+  }
+  const current = useAppStore.getState();
+  const page = visiblePage(current, getAutomationsPageState().open);
+  const entry = history?.entries[history.index];
+  if (!history || entry?.kind !== "draft" || entry.id !== draftId || page.kind !== "draft" || page.id === draftId) return;
+  const entries = [...history.entries];
+  const alreadyPrevious = prior?.kind === "draft" && prior.id === page.id;
+  if (alreadyPrevious) entries.splice(history.index, 1);
+  else entries[history.index] = page;
+  const navigation = current.pageNavigation;
+  useAppStore.setState({ pageNavigation: { ...navigation, areas: visitedAreas(navigation, page),
+    roots: { ...navigation.roots, [root]: { entries, index: alreadyPrevious ? history.index - 1 : history.index } } } });
 }
 
 export function navigatePageHistory(delta: -1 | 1) {
