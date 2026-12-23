@@ -475,8 +475,18 @@ grants or editor backups cross the window boundary. In gettingStarted.ts,
 buildRecentlyOpenedList captures its initial rows for label changes. The
 same GettingStartedIndexList registers a refreshRecentlyOpened callback
 to pick up the current history after a late formatter replays those rows.
-Its own disposal releases that listener. Live subsequent edits to the list
-are not synchronized across separate profiles.
+Its own disposal releases that listener.
+
+The original src/vs/workbench/services/storage/browser/storageService.ts
+broadcasts changes within one origin. For separate local authorities the
+existing window provider observes the same application-scope recently.opened
+key as BrowserWorkspacesService.registerListeners. A notification carries no
+storage contents. For each entry that both live presentations exchanged,
+the host rechecks their original workspace lists and uses the registered
+vscode.removeFromRecentlyOpened command in workspaceCommands.ts with the
+receiving authority. Only still-linked local workspace and folder entries
+participate. Hiding or replacing either presentation retires its link.
+Subsequent additions and changes while either window is closed remain open.
 
 When a claimed folder selection returns to a retained local view that still
 displays a saved workspace, the host waits for the existing workspace.set

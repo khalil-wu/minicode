@@ -771,6 +771,51 @@ test("the original New Window command replays the local opener's ordered workspa
   assert.deepEqual(receiver.sent, []);
 });
 
+test("the linked Code Welcome windows remove only shared local rows and stop when the presentation changes", async t => {
+  const removals = [], held = deferred(), started = deferred();
+  const histories = new Map();
+  const f = await setup(t, { folderNavigationNext: nextRestoredNavigation, executeJavaScript(view, script) {
+    if (script.includes("_workbench.addToRecentlyOpened")) return true;
+    if (script.includes("vscode.removeFromRecentlyOpened")) { removals.push({ view, script }); return; }
+    if (!script.includes("_workbench.getRecentlyOpened")) return;
+    const paths = histories.get(view);
+    if (paths === held) { started.resolve(); return held.promise; }
+    const authority = new URL(view.url).host;
+    return { workspaces: paths.map(path => ({ remoteAuthority: authority, folderUri: { scheme: "vscode-remote", authority, path } })) };
+  } });
+  const shared = ["/old 雪 %23# +", "/other", "/saved", "/keep"];
+  const draft = ownerId => ({ ownerId, draftOwner: { session_id: ownerId, draft_id: "draft" },
+    isCurrent: () => true, isOrdinary: () => true, openWindow: async () => true });
+  await f.show("", { folderNavigation: draft("stable-window") });
+  const opener = f.views[0]; histories.set(opener, shared);
+  const show = (win, scope) => f.host.show(win, { workspaceRoot: "", windowKey: scope.ownerId, bounds, folderNavigation: scope });
+  let ordinary = true;
+  const child = f.newOwner();
+  await show(child, { ...draft("child"), takeHistoryOpener: () => f.owner, isOrdinary: () => ordinary });
+  await new Promise(setImmediate);
+  const receiver = f.views[1]; histories.set(receiver, [...shared, "/child-only"]);
+  await show(f.newOwner(), draft("unrelated"));
+  const changed = view => view.navigate({}, { recentlyOpenedChanged: true });
+  await changed(receiver);
+  histories.set(receiver, shared.slice(1));
+  ordinary = false; await changed(receiver); ordinary = true;
+  assert.equal(removals.length, 0);
+  await changed(receiver);
+  assert.equal(removals.length, 1);
+  assert.equal(removals[0].view, opener);
+  assert.ok(removals[0].script.includes("vscode-remote://" + new URL(opener.url).host + "/" + encodeURIComponent(shared[0].slice(1))));
+  histories.set(opener, shared.slice(1)); await changed(opener);
+  assert.equal(removals.length, 1, "no echo");
+  histories.set(opener, shared.slice(2)); await changed(opener);
+  assert.equal(removals.length, 2); assert.equal(removals[1].view, receiver);
+  histories.set(receiver, shared.slice(2)); await changed(receiver);
+  histories.set(receiver, held);
+  const delayed = changed(receiver); await started.promise; f.host.hide(f.owner);
+  held.resolve({ workspaces: [] }); await delayed;
+  assert.equal(removals.length, 2);
+  assert.deepEqual(child.sent, []); assert.deepEqual(f.owner.sent, []);
+});
+
 test("the empty Welcome page receives only the previous workbench's own recent folder under its current authority", async t => {
   const f = await setup(t, { executeJavaScript(view, script) {
     if (!script.includes("_workbench.getRecentlyOpened")) return;
