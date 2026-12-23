@@ -34,7 +34,7 @@ export const IconAction = ({
   disabled?: boolean;
   hasPopup?: boolean;
 }) => (
-  <Tip content={tooltipLabel ?? label} side="top">
+  <Tip content={tooltipLabel ?? label} side="top" lazyTrigger>
     <button
       ref={buttonRef}
       type="button"

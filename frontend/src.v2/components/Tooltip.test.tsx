@@ -168,6 +168,36 @@ it("cancels pending pointer hints on press and ignores touch hover", () => {
   expect(screen.queryByText("Hint")).toBeNull();
 });
 
+it("checks whether focus was canceled or moved before activating a lazy trigger", async () => {
+  let cancel = true;
+  render(<div onFocus={event => { if (cancel) event.preventDefault(); }}>
+    <Tip lazyTrigger content="Row hint"><button>Action</button></Tip>
+    <button>Second</button>
+  </div>);
+  const button = screen.getByRole("button", { name: "Action" });
+  const second = screen.getByRole("button", { name: "Second" });
+  const matches = button.matches.bind(button);
+  vi.spyOn(button, "matches").mockImplementation(selector => selector === ":focus-visible" || matches(selector));
+  // jsdom caches the initial :focus-within result after changing buttons.
+  const anchor = button.parentElement!;
+  const anchorMatches = anchor.matches.bind(anchor);
+  vi.spyOn(anchor, "matches").mockImplementation(selector => selector === ":focus-within"
+    ? anchor.contains(document.activeElement) : anchorMatches(selector));
+  await act(async () => { button.focus(); });
+  expect(document.activeElement).toBe(button);
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  cancel = false;
+  act(() => second.focus());
+  await act(async () => { button.focus(); second.focus(); });
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  await act(async () => { button.focus(); });
+  expect(screen.getByRole("tooltip").textContent).toBe("Row hint");
+  act(() => second.focus());
+  cancel = true;
+  act(() => button.focus());
+  expect(screen.getByRole("tooltip").textContent).toBe("Row hint");
+});
+
 it("opens on focus only when the trigger has visible keyboard focus", () => {
   render(<Tip content="Hint"><button>Action</button></Tip>);
   const trigger = screen.getByRole("button", { name: "Action" });

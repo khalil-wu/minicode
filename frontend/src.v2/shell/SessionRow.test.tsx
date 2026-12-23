@@ -10,7 +10,7 @@ import { useState } from "react";
 import type { DragMoveEvent, DragStartEvent } from "@dnd-kit/core";
 import { useSidebarThreadDrag } from "./sidebarThreadDrag";
 import { showPrompt } from "../overlays/DialogService";
-import { SessionRow } from "./SessionRow";
+import { ArchivedSessionRow, SessionRow } from "./SessionRow";
 
 const callbacks = {
   onSwitch: vi.fn(),
@@ -221,6 +221,57 @@ describe("SessionRow hydration status", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("keeps action keyboard focus and only shows hints for previously activated triggers", async () => {
+    render(<SessionRow {...callbacks} conversation={{ id: "thread", title: "Team chat", updatedAt: "today" }}
+      sessionStatus="idle" active={false} menuOpen={false} renaming={false} renameValue="" waitingLabel={null} />);
+    const title = screen.getByRole("button", { name: "Team chat" });
+    const pin = screen.getByRole("button", { name: "置顶聊天" });
+    const archive = screen.getByRole("button", { name: "归档" });
+    for (const button of [pin, archive]) {
+      const matches = button.matches.bind(button);
+      vi.spyOn(button, "matches").mockImplementation(selector => selector === ":focus-visible" || matches(selector));
+    }
+    for (const trigger of [title, pin, archive, pin, title]) {
+      await act(async () => { trigger.focus(); });
+      expect(document.activeElement).toBe(trigger);
+      expect(trigger.getAttribute("aria-describedby")).toBeNull();
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    }
+    fireEvent.pointerMove(pin, { pointerType: "mouse" });
+    fireEvent.pointerLeave(pin);
+    act(() => pin.focus());
+    expect(screen.getByRole("tooltip").textContent).toBe("置顶聊天");
+    await act(async () => { archive.focus(); });
+    expect(document.activeElement).toBe(archive);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(callbacks.onSwitch).not.toHaveBeenCalled();
+    expect(callbacks.onArchive).not.toHaveBeenCalled();
+    expect(callbacks.onPin).not.toHaveBeenCalled();
+  });
+
+  it("keeps the restore button accessible before and after the first pointer interaction", async () => {
+    const onOpen = vi.fn(), onRestore = vi.fn();
+    render(<ArchivedSessionRow conversation={{ id: "archived", title: "Team chat", archived: true, updatedAt: "today" }}
+      active={false} onOpen={onOpen} onRestore={onRestore} />);
+    const title = screen.getByRole("button", { name: "Team chat" });
+    const restore = screen.getByRole("button", { name: "取消归档 Team chat" });
+    const matches = restore.matches.bind(restore);
+    vi.spyOn(restore, "matches").mockImplementation(selector => selector === ":focus-visible" || matches(selector));
+    await act(async () => { restore.focus(); });
+    expect(document.activeElement).toBe(restore);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    act(() => title.focus());
+    fireEvent.pointerDown(restore);
+    act(() => restore.focus());
+    expect(screen.getByRole("tooltip").textContent).toBe(restore.getAttribute("aria-label"));
+    fireEvent.keyDown(restore, { key: "Escape" });
+    expect(document.activeElement).toBe(restore);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    fireEvent.click(restore);
+    expect(onRestore).toHaveBeenCalledExactlyOnceWith("archived");
+    expect(onOpen).not.toHaveBeenCalled();
   });
 
   it("keeps branch creation scoped to a context invocation", () => {

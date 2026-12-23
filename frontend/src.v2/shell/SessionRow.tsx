@@ -1,6 +1,6 @@
 import { useI18n } from "../i18n";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties, Ref, SyntheticEvent } from "react";
+import type { CSSProperties, FocusEvent, Ref, SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import type { DraggableAttributes } from "@dnd-kit/core";
 import { CircleAlert, Folder, GitBranch, Globe, Laptop, Mic, RotateCcw } from "../lib/icons";
@@ -82,6 +82,14 @@ const HOVER_CARD_MARGIN = 8;
 // Let the action tooltip see clicks and pointer presses before stopping them
 // at the rail, so the sortable row never takes ownership of those presses.
 const stopActionEvent = (event: SyntheticEvent) => event.stopPropagation();
+
+// cSic.J cancels the deferred focus action for nested controls. The focused
+// button retains its accessible name and remains the keyboard event target.
+function handleRowFocus(event: FocusEvent<HTMLDivElement>) {
+  const { currentTarget, target } = event;
+  if (target !== currentTarget && currentTarget.contains(target)
+      && !target.closest("[data-interactive-row-link], [data-interactive-row-button]")) event.preventDefault();
+}
 
 // cSic.y reserves min-w-[36px], min-w-14 or min-w-20 for trailing actions.
 function sessionActionStyle(count: number) {
@@ -479,6 +487,7 @@ const SessionRowComponent = ({
       data-preview-actions={menuOpen ? "visible" : "row-hover"}
       draggable={!isSortableRow && !renaming && !deleting ? true : undefined}
       onDragStart={!isSortableRow ? handleThreadDragStart : undefined}
+      onFocus={handleRowFocus}
       onPointerEnter={scheduleHoverOpen}
       onPointerLeave={scheduleHoverClose}
       onMouseEnter={scheduleHoverOpen}
@@ -861,6 +870,7 @@ export function ArchivedSessionRow({ conversation, active, restoring, onOpen, on
   const { formatMessage } = useI18n();
   const title = conversation.title.trim() || formatMessage({ id: "sidebarElectron.archivedTasks.untitled" });
   return <div className="session-row-hover" data-session-row="true" data-session-presentation={`archived:${conversation.id}`}
+    onFocus={handleRowFocus}
     data-active={active || undefined} data-preview-actions={restoring ? "visible" : "row-hover"}
     style={{ ...sessionRowStyle, paddingLeft: "var(--conversation-row-indent)", ...sessionActionStyle(onRestore ? 1 : 0) }}>
     <button type="button" data-interactive-row-button="true" style={sessionMainButtonStyle}
