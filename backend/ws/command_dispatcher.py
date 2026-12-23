@@ -934,7 +934,8 @@ class SessionCommandDispatcher:
         self._schedule_late_client_results(retained)
         # The queue already committed the completion atomically; the existing
         # recent-id log is a secondary index.
-        await self._mark_client_command_seen(command)
+        if not durable_queue.is_live_command(command_id):
+            await self._mark_client_command_seen(command)
         for delivery in retained:
             payload, receipt = delivery.payload, delivery.receipt
             if receipt is None:
@@ -1084,6 +1085,23 @@ class SessionCommandDispatcher:
             return record
         return await to_thread_cancel_safe(resolve)
 
+    def _live_only_command(self, command: UserCommand, input_scope: str | None) -> bool:
+        # Only creation can request a new temporary owner. All other commands
+        # use the server's owner, even if a retry changes its wire flag.
+        if command.type == "conversation.create":
+            return command.data.get("ephemeral") is True
+        check = getattr(getattr(self._session, "conversation_repo", None), "is_live_ephemeral", None)
+        if not check:
+            return False
+        if command.type == "user_message":
+            if input_scope is None:
+                input_scope = getattr(self._session.session_lifecycle, "_foreground_navigation_target_id", None)
+            return bool(input_scope and check(input_scope.strip()))
+        if (command.type.startswith("thread/") and command.data.get("threadId")
+                and not any(command.data.get(key) for key in ("conversation_id", "owner_conversation_id", "ownerConversationId"))):
+            return check(str(command.data["threadId"]).strip())
+        return any(check(owner) for owner in _command_lifecycle_conversations(self._session, command))
+
     def _admit_client_command(self, command: UserCommand, *, accept_new: bool, known_completed: bool,
                               input_scope: str | None):
         from backend.ws.durable_user_queue import ClientCommandAdmission
@@ -1096,6 +1114,7 @@ class SessionCommandDispatcher:
                 client.cancel_client_command(UserCommand(**record["command"]), reason=record["reason"], cancellation=record)
                 return ClientCommandAdmission("cancelled", cancellation=record)
         admission = client.admit_client_command(command, accept_new=accept_new, known_completed=known_completed,
+            live_only=self._live_only_command(command, input_scope),
             prepare=(lambda accepted: self._bind_user_message_input_scope(accepted, input_scope))
                 if command.type == "user_message" else None)
         if admission.cancellation is not None and shared is not None:

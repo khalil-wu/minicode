@@ -72,14 +72,20 @@ class SessionRunManager:
         # load commands from a different runtime or test data root.
         conversation_repo = getattr(session, "conversation_repo", None)
         conversation_dir = getattr(conversation_repo, "_base_dir", None)
+
+        def is_live_ephemeral(owner: str) -> bool:
+            checker = getattr(getattr(session, "conversation_repo", None), "is_live_ephemeral", None)
+            return bool(checker and checker(owner))
+
         queue_root = Path(conversation_dir or CONVERSATION_DATA_DIR).parent / "user-message-queue"
         queue_store = (
-            DurableUserMessageQueue(session_id="shared", root_dir=queue_root / "conversations", shared_inputs=True)
+            DurableUserMessageQueue(session_id="shared", root_dir=queue_root / "conversations", shared_inputs=True,
+                                    is_live_ephemeral=is_live_ephemeral)
             if session_id
             else None
         )
         self._durable_client_commands = (
-            DurableUserMessageQueue(session_id=session_id, root_dir=queue_root)
+            DurableUserMessageQueue(session_id=session_id, root_dir=queue_root, is_live_ephemeral=is_live_ephemeral)
             if session_id else None
         )
         self._durable_queue = queue_store

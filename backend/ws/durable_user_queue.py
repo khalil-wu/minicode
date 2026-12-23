@@ -37,6 +37,8 @@ logger = logging.getLogger(__name__)
 
 _SCHEMA_VERSION = 8
 _OWNER_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
+_CONVERSATION_LANES = ("queues", "inflight", "turn_inputs", "inflight_owners", "turn_input_owners", "paused_conversations")
+_CLIENT_LANES = ("client_inflight", "client_inflight_owners", "client_completed")
 
 
 def _safe(value: str) -> str:
@@ -73,6 +75,22 @@ class _DurableQueueState:
     def empty(cls) -> "_DurableQueueState":
         return cls({}, {}, {}, [], {}, {}, {}, {}, set(), {}, {}, {})
 
+    def partition(self, owners: set[str], commands: set[str]) -> tuple["_DurableQueueState", "_DurableQueueState"]:
+        """Split at the storage boundary, after admission and conflict resolution."""
+        saved, live = replace(self), self.empty()
+        for lane in (*_CONVERSATION_LANES, *_CLIENT_LANES):
+            keys = owners if lane in _CONVERSATION_LANES else commands
+            entries = getattr(self, lane)
+            if keys and entries:
+                setattr(saved, lane, {k: v for k, v in entries.items() if k not in keys})
+                setattr(live, lane, {k: v for k, v in entries.items() if k in keys})
+        if commands:
+            saved.client_pending = []
+            for item in self.client_pending:
+                target = live if item.data["client_command_id"] in commands else saved
+                target.client_pending.append(item)
+        return saved, live
+
 
 @dataclass(frozen=True, slots=True)
 class ClientCommandAdmission:
@@ -93,6 +111,7 @@ class DurableUserMessageQueue:
         root_dir: Path,
         shared_inputs: bool = False,
         storage_key: str | None = None,
+        is_live_ephemeral: Callable[[str], bool] | None = None,
     ) -> None:
         if storage_key is not None:
             if not is_valid_session_storage_key(storage_key):
@@ -101,6 +120,12 @@ class DurableUserMessageQueue:
         else:
             self._session_key = self.queue_key_for_session(session_id)
         self._shared_inputs = shared_inputs
+        self._is_live_ephemeral = is_live_ephemeral
+        self._live_owners: set[str] = set()
+        self._live_commands: set[str] = set()
+        self._live_state: _DurableQueueState | None = None
+        self._live_pending_positions: tuple[int, ...] = ()
+        self._live_receipts: dict[Path, dict[str, Any]] = {}
         self.path = Path(root_dir) / f"{self._session_key}.json"
         self._cancelled_receipt_dir = Path(root_dir) / "cancelled-inputs" / self._session_key
         self._result_receipt_dir = Path(root_dir) / "command-results" / self._session_key
@@ -162,6 +187,10 @@ class DurableUserMessageQueue:
             if self._closed:
                 return
             self._closed = True
+            self._live_state = None
+            self._live_receipts.clear()
+            self._live_commands.clear()
+            self._live_owners.clear()
             try:
                 self._owner_lease.release(force=True)
             except Exception:
@@ -390,6 +419,8 @@ class DurableUserMessageQueue:
         if not command_id:
             return None
         path = self._cancelled_receipt_path(command_id, client_queue_key)
+        if path in self._live_receipts:
+            return deepcopy(self._live_receipts[path])
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -420,10 +451,28 @@ class DurableUserMessageQueue:
             if not self._same_cancelled_receipt(existing, record, origin):
                 raise ValueError(f"Conflicting durable Stop receipts for {command_id}")
             return
-        atomic_write_text(
-            self._cancelled_receipt_path(command_id, origin),
-            json.dumps(record, ensure_ascii=False, separators=(",", ":")),
-        )
+        owner = str(record["command"]["data"].get("conversation_id") or "")
+        live = self._temporary_owner(owner) or (not self._shared_inputs and command_id in self._live_commands)
+        self._write_receipt(self._cancelled_receipt_path(command_id, origin), record, live=live)
+
+    def _write_receipt(self, path: Path, record: dict[str, Any], *, live: bool) -> None:
+        if live:
+            self._live_receipts[path] = deepcopy(record)
+        else:
+            atomic_write_text(path, json.dumps(record, ensure_ascii=False, separators=(",", ":")))
+
+    def _remove_result(self, path: Path) -> None:
+        if self._live_receipts.pop(path, None) is None:
+            path.unlink()
+
+    def _has_result(self, command_id: str) -> bool:
+        path = self._result_receipt_path(command_id)
+        return path in self._live_receipts or path.exists()
+
+    def _result_record(self, path: Path) -> dict[str, Any]:
+        if path in self._live_receipts:
+            return deepcopy(self._live_receipts[path])
+        return self._read_result_receipt(path)
 
     def _result_receipt_path(self, command_id: str) -> Path:
         return self._result_receipt_dir / f"{hashlib.sha256(command_id.encode('utf-8')).hexdigest()}.json"
@@ -451,7 +500,7 @@ class DurableUserMessageQueue:
             raise RuntimeError(f"Cannot save results without command ownership: {command_id}")
         path = self._result_receipt_path(command_id)
         try:
-            existing = self._read_result_receipt(path)
+            existing = self._result_record(path)
         except FileNotFoundError:
             existing = {"client_command_id": command_id, "created_at": time.time(), "events": []}
         known = {event["event_id"]: event for event in existing["events"]}
@@ -461,15 +510,22 @@ class DurableUserMessageQueue:
                 raise ValueError("Conflicting durable command result")
             known[event["event_id"]] = event
         existing["events"] = list(known.values())
-        atomic_write_text(path, json.dumps(existing, ensure_ascii=False, separators=(",", ":")))
+        # A result may describe a different owner than the initiating command.
+        live = command_id in self._live_commands or path in self._live_receipts or any(
+            self._temporary_owner(value) for event in events
+            for details in (event, event.get("data"), event.get("session")) if isinstance(details, dict)
+            for key in ("conversation_id", "active_conversation_id") if isinstance(value := details.get(key), str)
+        )
+        self._write_receipt(path, existing, live=live)
 
     @_queue_locked
     def pending_client_results(self) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
         self._refresh_from_disk_unlocked()
         records, errors = [], []
-        for path in self._result_receipt_dir.glob("*.json"):
+        live_paths = [path for path in self._live_receipts if path.parent == self._result_receipt_dir]
+        for path in (*live_paths, *self._result_receipt_dir.glob("*.json")):
             try:
-                record = self._read_result_receipt(path)
+                record = self._result_record(path)
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 errors.append({"reason": "command_result_unreadable", "path": str(path), "detail": str(exc)})
                 continue
@@ -477,7 +533,7 @@ class DurableUserMessageQueue:
                 records.append(record)
             elif record["client_command_id"] in self._client_completed:
                 try:
-                    path.unlink()
+                    self._remove_result(path)
                 except OSError as exc:
                     errors.append({"reason": "command_result_cleanup_failed", "path": str(path), "detail": str(exc)})
         return sorted(records, key=lambda item: item["created_at"]), errors
@@ -488,17 +544,17 @@ class DurableUserMessageQueue:
         command_id = _clean_command_id(client_command_id)
         path = self._result_receipt_path(command_id)
         try:
-            record = self._read_result_receipt(path)
+            record = self._result_record(path)
         except FileNotFoundError:
             return False
         remaining = [event for event in record["events"] if event["event_id"] != event_id]
         if len(remaining) == len(record["events"]):
             return False
         if not remaining and command_id in self._client_completed:
-            path.unlink()
+            self._remove_result(path)
         else:
             record["events"] = remaining
-            atomic_write_text(path, json.dumps(record, ensure_ascii=False, separators=(",", ":")))
+            self._write_receipt(path, record, live=path in self._live_receipts)
         return True
 
     @_queue_locked
@@ -507,14 +563,14 @@ class DurableUserMessageQueue:
         command_id = _clean_command_id(client_command_id)
         path = self._result_receipt_path(command_id)
         try:
-            record = self._read_result_receipt(path)
+            record = self._result_record(path)
         except FileNotFoundError:
             return False
         if command_id in self._client_inflight:
             return False
         if command_id in self._client_completed:
             if not record["events"]:
-                path.unlink()
+                self._remove_result(path)
             return True
         previous_pending = self._client_pending
         previous_completed = dict(self._client_completed)
@@ -529,7 +585,7 @@ class DurableUserMessageQueue:
             self._client_completed = previous_completed
             raise
         if not record["events"]:
-            path.unlink()
+            self._remove_result(path)
         return True
 
     def _read_state_unlocked(self) -> _DurableQueueState:
@@ -824,8 +880,25 @@ class DurableUserMessageQueue:
             changed = True
         return changed
 
+    def _temporary_owner(self, owner: str) -> bool:
+        return owner in self._live_owners or bool(owner and self._is_live_ephemeral and self._is_live_ephemeral(owner))
+
+    def is_live_command(self, command_id: str) -> bool:
+        with self._lock:
+            return command_id in self._live_commands
+
     def _refresh_from_disk_unlocked(self) -> None:
         state = self._read_state_unlocked()
+        if self._live_state is not None:
+            # Keep live entries through every ordinary refresh, claim, retry and
+            # Stop. They belong exclusively to this runtime, never to a cold reader.
+            live = deepcopy(self._live_state)
+            for lane in (*_CONVERSATION_LANES, *_CLIENT_LANES):
+                getattr(state, lane).update(getattr(live, lane))
+            for index, command in zip(self._live_pending_positions, live.client_pending, strict=True):
+                state.client_pending.insert(index, command)
+            if live.client_completed:
+                state.client_completed = dict(sorted(state.client_completed.items(), key=lambda entry: entry[1]))
         # Archive original cancelled user input before removing it from the
         # frequently rewritten queue. A crash between these writes leaves both
         # copies; the immutable receipt still suppresses automatic replay.
@@ -1276,17 +1349,34 @@ class DurableUserMessageQueue:
         state = self._current_state()
         self._suppress_cancelled_inputs_unlocked(state)
         self._adopt_state_unlocked(state)
+        live = None
+        if self._is_live_ephemeral:
+            for lane in _CONVERSATION_LANES:
+                self._live_owners.update(key for key in getattr(state, lane) if self._temporary_owner(key))
+        if self._live_commands or self._live_owners:
+            state, live = state.partition(self._live_owners, self._live_commands)
+            live = deepcopy(live)
+        if live is None or self.path.exists() or state != _DurableQueueState.empty():
+            self._publish_state_unlocked(state)
+        self._live_state = live
+        if live is not None:
+            self._live_pending_positions = tuple(i for i, command in enumerate(self._client_pending)
+                if self._command_id(command) in self._live_commands)
+            self._live_commands.intersection_update({*live.client_completed, *live.client_inflight,
+                *(self._command_id(command) for command in live.client_pending)})
+
+    def _publish_state_unlocked(self, state: _DurableQueueState) -> None:
         serialized_queues: dict[str, list[dict[str, Any]]] = {}
-        for conversation_id, commands in self._queues.items():
+        for conversation_id, commands in state.queues.items():
             entries = [self._command_to_dict(command) for command in commands]
             serialized_queues[str(conversation_id)] = [item for item in entries if item is not None]
         serialized_inflight = {
             str(conversation_id): item
-            for conversation_id, command in self._inflight.items()
+            for conversation_id, command in state.inflight.items()
             if (item := self._command_to_dict(command)) is not None
         }
         serialized_turn_inputs: dict[str, list[dict[str, Any]]] = {}
-        for conversation_id, commands in self._turn_inputs.items():
+        for conversation_id, commands in state.turn_inputs.items():
             entries = [self._command_to_dict(command) for command in commands]
             serialized_turn_inputs[str(conversation_id)] = [
                 item for item in entries if item is not None
@@ -1296,40 +1386,40 @@ class DurableUserMessageQueue:
             json.dumps(
                 {
                     "version": _SCHEMA_VERSION,
-                    "migrated_sources": sorted(self._migrated_sources),
-                    "paused_conversations": self._paused_conversations,
+                    "migrated_sources": sorted(state.migrated_sources),
+                    "paused_conversations": state.paused_conversations,
                     "queues": serialized_queues,
                     "inflight": serialized_inflight,
                     "turn_inputs": serialized_turn_inputs,
                     "client_pending": [
                         item
-                        for command in self._client_pending
+                        for command in state.client_pending
                         if (item := self._client_command_to_dict(command)) is not None
                     ],
-                    "client_cancelled": self._client_cancelled,
-                    "client_completed": self._client_completed,
+                    "client_cancelled": state.client_cancelled,
+                    "client_completed": state.client_completed,
                     "client_inflight": {
                         command_id: item
-                        for command_id, command in self._client_inflight.items()
+                        for command_id, command in state.client_inflight.items()
                         if (item := self._client_command_to_dict(command)) is not None
                     },
                     "ownership": {
                         "inflight": {
                             conversation_id: owner_id
-                            for conversation_id, owner_id in self._inflight_owners.items()
+                            for conversation_id, owner_id in state.inflight_owners.items()
                             if conversation_id in serialized_inflight
                             and _OWNER_ID_PATTERN.fullmatch(owner_id)
                         },
                         "turn_inputs": {
                             conversation_id: owner_id
-                            for conversation_id, owner_id in self._turn_input_owners.items()
+                            for conversation_id, owner_id in state.turn_input_owners.items()
                             if conversation_id in serialized_turn_inputs
                             and _OWNER_ID_PATTERN.fullmatch(owner_id)
                         },
                         "client_inflight": {
                             command_id: owner_id
-                            for command_id, owner_id in self._client_inflight_owners.items()
-                            if command_id in self._client_inflight
+                            for command_id, owner_id in state.client_inflight_owners.items()
+                            if command_id in state.client_inflight
                             and _OWNER_ID_PATTERN.fullmatch(owner_id)
                         },
                     },
@@ -1586,11 +1676,11 @@ class DurableUserMessageQueue:
     def is_client_command_completed(self, client_command_id: str) -> bool:
         self._refresh_from_disk_unlocked()
         command_id = _clean_command_id(client_command_id)
-        return bool(command_id and (command_id in self._client_completed or self._result_receipt_path(command_id).exists()))
+        return bool(command_id and (command_id in self._client_completed or self._has_result(command_id)))
 
     @_queue_locked
     def admit_client_command(self, command: UserCommand, *, accept_new: bool = True,
-                             known_completed: bool = False,
+                             known_completed: bool = False, live_only: bool = False,
                              prepare: Callable[[UserCommand], None] | None = None) -> ClientCommandAdmission:
         """Read deduplication/Stop state and accept new work in one transaction."""
         self._refresh_from_disk_unlocked()
@@ -1601,7 +1691,7 @@ class DurableUserMessageQueue:
         cancellation = self._cancelled_receipt_unlocked(command_id)
         if cancellation is not None:
             return ClientCommandAdmission("cancelled", cancellation=cancellation)
-        if known_completed or command_id in self._client_completed or self._result_receipt_path(command_id).exists():
+        if known_completed or command_id in self._client_completed or self._has_result(command_id):
             return ClientCommandAdmission("completed")
         existing = self._client_inflight.get(command_id) or next(
             (item for item in self._client_pending if self._command_id(item) == command_id), None)
@@ -1619,10 +1709,13 @@ class DurableUserMessageQueue:
         if normalized is None:
             return ClientCommandAdmission("invalid")
         self._client_pending.append(normalized)
+        if live_only:
+            self._live_commands.add(command_id)
         try:
             self._write_current_unlocked()
         except Exception:
             self._client_pending.pop()
+            self._live_commands.discard(command_id)
             raise
         return ClientCommandAdmission("accepted")
 
@@ -1782,7 +1875,7 @@ class DurableUserMessageQueue:
         command_id = _clean_command_id(client_command_id)
         if not command_id:
             return None
-        if self._result_receipt_path(command_id).exists():
+        if self._has_result(command_id):
             return None
         existing = self._client_inflight.get(command_id)
         if existing is not None:
