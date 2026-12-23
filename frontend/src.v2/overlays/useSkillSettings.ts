@@ -43,7 +43,10 @@ const normalizeDiscoveryErrors = (
   return list;
 };
 
-export function useSkillSettings(active: boolean, onSkillsChange?: (count: number) => void, includeProjects = false) {
+export function useSkillSettings(
+  active: boolean, onSkillsChange?: (count: number) => void, includeProjects = false,
+  onActionApplied?: (skill: SettingsSkill, action: "enable" | "disable" | "remove") => void,
+) {
   const { t } = useI18n();
   const workspaceRoot = useAppStore(state => state.workingDirectory);
   const [skills, setSkills] = useState<SettingsSkill[]>([]);
@@ -122,9 +125,10 @@ export function useSkillSettings(active: boolean, onSkillsChange?: (count: numbe
       const payload = await settingsCommitted(owner);
       if (extensionSettingsOwnerMatches(owner)) {
         if (!workspaceRootsEqual(pageRoot, useAppStore.getState().workingDirectory)) pushToast(`${t("已保存")} · ${skill.display_name || skill.name}`, "success");
-        else if (payload && workspaceRootsEqual(payload.workspace_root, pageRoot)
-          && [...payload.skills, ...payload.plugin_skills].find(item => item.path === skill.path)?.enabled !== enabled) {
-          pushToast(t("技能设置已保存，但当前配置尚未生效。"), "warning");
+        else if (payload && workspaceRootsEqual(payload.workspace_root, pageRoot)) {
+          const current = [...payload.skills, ...payload.plugin_skills].find(item => item.path === skill.path);
+          if (current?.enabled !== enabled) pushToast(t("技能设置已保存，但当前配置尚未生效。"), "warning");
+          else onActionApplied?.(skill, enabled ? "enable" : "disable");
         }
       }
     } catch (cause) { pushToast(cause instanceof Error ? cause.message : String(cause), "error"); }
@@ -144,7 +148,11 @@ export function useSkillSettings(active: boolean, onSkillsChange?: (count: numbe
         const store = useAppStore.getState();
         store.setMarketplaceSkills(store.marketplaceSkills.map(item => item.name === skill.uninstall_name ? { ...item, installed: false } : item));
       }
-      await settingsCommitted(owner);
+      const payload = await settingsCommitted(owner);
+      if (payload && extensionSettingsOwnerMatches(owner) && workspaceRootsEqual(payload.workspace_root, workspaceRoot)
+        && !payload.skills.some(item => item.path === skill.path)) {
+        onActionApplied?.(skill, "remove");
+      }
       return true;
     } catch (cause) { pushToast(cause instanceof Error ? cause.message : String(cause), "error"); return false; }
     finally { pending.current = false; if (mounted.current) setPendingPath(""); }

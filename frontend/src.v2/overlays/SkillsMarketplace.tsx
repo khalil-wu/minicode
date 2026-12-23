@@ -111,7 +111,11 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
   tRef.current = t;
   const sourceLabels: Record<string, string> = { builtin: t("系统"), managed: t("受管"), user: t("个人"), workspace: t("工作区") };
   const marketplaceSkills = useAppStore((s) => s.marketplaceSkills) as PublicSkill[];
-  const { workspaceRoot, skills: inventory, discoveryErrors, loading: skillsLoading, error: settingsError, pendingPath, reload: reloadSkills, toggle: toggleSkill, uninstall: uninstallSkill, settingsCommitted } = useSkillSettings(active, undefined, true);
+  const { workspaceRoot, skills: inventory, discoveryErrors, loading: skillsLoading, error: settingsError, pendingPath, reload: reloadSkills,
+    toggle: toggleSkill, uninstall: uninstallSkill, settingsCommitted } = useSkillSettings(active, undefined, true, (skill, action) => {
+    const id = action === "remove" ? "skills.card.removeSuccess" : action === "enable" ? "skills.card.enableSuccess" : "skills.card.disableSuccess";
+    pushToast(formatMessage({ id }, { skillName: skill.display_name || skill.name }), "success");
+  });
   const [scope, setScope] = useState("");
   const [query, setQuery] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
