@@ -260,12 +260,17 @@ it("opens the exact registered Skill in the original conversation's side panel a
   expect(sendClientCommand).not.toHaveBeenCalled();
 });
 
-it("reveals the registered Skill through the native catalog bridge without closing its detail", async () => {
+it.each([
+  ["darwin", "在 Finder 中显示"],
+  ["linux", "在文件管理器中显示"],
+  ["win32", "在文件资源管理器中显示"],
+  [undefined, "在文件资源管理器中显示"],
+])("reveals the registered Skill through the %s native catalog bridge without closing its detail", async (platform, label) => {
   const reveal = vi.fn(async () => true);
-  window.__MINICODE_RUNTIME__ = { desktop: { platformInfo: { isDesktop: true }, skills: { reveal } } } as never;
+  window.__MINICODE_RUNTIME__ = { desktop: { platformInfo: { isDesktop: true, platform }, skills: { reveal } } } as never;
   const dialog = await openSkill();
   fireEvent.click(within(dialog).getByRole("button", { name: "更多操作" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "在文件资源管理器中显示" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: label }));
   await waitFor(() => expect(reveal).toHaveBeenCalledWith({ path, workspaceRoot: "C:/project" }));
   expect(screen.getByRole("dialog", { name: "Review notes" })).toBeTruthy();
   expect(useAppStore.getState().workingDirectory).toBe("C:/project");

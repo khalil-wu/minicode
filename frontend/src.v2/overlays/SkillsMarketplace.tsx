@@ -20,7 +20,7 @@ import { readLS, writeLS } from "../stores/shared-helpers";
 import { showConfirm, showPrompt } from "./DialogService";
 import { PluginsTab } from "./PluginsTab";
 import { InstalledSkillDetailsDialog } from "./InstalledSkillDetailsDialog";
-import { SkillDetailsDialog, type SettingsSkill } from "./SkillDetailsDialog";
+import { SkillDetailsDialog, skillRevealMessage, type SettingsSkill } from "./SkillDetailsDialog";
 import { useSkillSettings } from "./useSkillSettings";
 import { pushToast } from "./ToastContainer";
 import { captureExtensionSettingsOwner, extensionSettingsOwnerMatches } from "../lib/extension-settings-events";
@@ -104,7 +104,7 @@ export const SkillsMarketplace = () => {
 };
 
 const SkillsCatalog = ({ active }: { active: boolean }) => {
-  const { t, locale } = useI18n();
+  const { t, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const tRef = useRef(t);
   tRef.current = t;
@@ -300,8 +300,7 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
       });
       if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), t("读取技能详情失败")));
       const detailPayload = await response.json() as { raw_content?: string; content?: string };
-      await copyText(detailPayload.raw_content || detailPayload.content || "", skill.display_name || skill.name);
-      pushToast(isEn ? "Copied SKILL.md markdown" : "已复制技能 Markdown", "success");
+      await copyText(detailPayload.raw_content ?? detailPayload.content ?? "", "SKILL.md", t("已复制 SKILL.md"));
     } catch (error) {
       pushToast(error instanceof Error ? error.message : String(error), "error");
     }
@@ -325,7 +324,7 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
     }
     if (isDesktop() && !isRemote) {
       items.push({
-        label: isEn ? "Reveal in file manager" : "在文件管理器中显示",
+        label: formatMessage(skillRevealMessage()),
         icon: <FolderOpen size={14} />,
         onClick: () => {
           void revealRegisteredSkill({ path: skill.path, workspaceRoot: root })?.catch(error =>
@@ -335,7 +334,7 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
       });
     }
     items.push(
-      { label: isEn ? "Copy Markdown" : "复制 Markdown", icon: <Copy size={14} />, onClick: () => void copySkillMarkdown(skill) },
+      { label: t("复制技能 Markdown"), icon: <Copy size={14} />, onClick: () => void copySkillMarkdown(skill) },
       { label: skill.enabled ? t("停用") : t("启用"), onClick: () => void toggleSkill(skill), disabled: Boolean(pendingPath || operation) || skillsLoading },
     );
     if (skill.source_level === "user" && skill.uninstall_name) {

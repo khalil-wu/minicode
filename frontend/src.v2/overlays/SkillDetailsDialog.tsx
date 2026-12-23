@@ -6,6 +6,7 @@ import { ContextMenu } from "../components/ContextMenu";
 import { MarkdownRenderer } from "../chat/messages/MarkdownRenderer";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import { useI18n } from "../i18n";
+import { desktop } from "../desktop/runtime";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
 import type { SkillInfo } from "../stores/types";
 import { copyText } from "../lib/clipboard";
@@ -13,6 +14,14 @@ import "./SkillDetailsDialog.css";
 
 export type SettingsSkill = SkillInfo & { path: string; enabled: boolean; uninstall_name?: string | null;
   catalog_scope?: { workspace_root: string; group_id: string; group_name: string } };
+
+export function skillRevealMessage() {
+  switch (desktop()?.platformInfo.platform) {
+    case "darwin": return { id: "skills.card.revealInFinder" };
+    case "linux": return { id: "skills.card.revealInFileManager" };
+    default: return { id: "skills.card.revealInFileExplorer" };
+  }
+}
 
 type SkillDetailResponse = {
   content: string;
@@ -42,7 +51,7 @@ export function SkillDetailsDialog({ skill, workspaceRoot, pending, readOnly = f
     onInstall: () => void;
   };
 }) {
-  const { t } = useI18n();
+  const { t, formatMessage } = useI18n();
   const titleId = useId();
   const dialog = useFocusTrap(true);
   const [detail, setDetail] = useState<SkillDetailResponse | null>(null);
@@ -128,7 +137,7 @@ export function SkillDetailsDialog({ skill, workspaceRoot, pending, readOnly = f
         : <button type="button" className="plugin-primary-button" disabled={!skill.enabled || skill.user_invocable === false || pending} onClick={onTry}>{t("立即试用")}</button>}</footer>
       {!readOnly && menu && <ContextMenu position={{ x: 0, y: 0 }} anchor={menu} onClose={() => setMenu(null)} ariaLabel={t("技能更多操作")} items={[
         { label: t("打开"), disabled: !canOpen, onClick: onOpen },
-        { label: t("在文件资源管理器中显示技能"), disabled: !canReveal, onClick: onReveal },
+        { label: formatMessage(skillRevealMessage()), disabled: !canReveal, onClick: onReveal },
         { label: t("复制技能 Markdown"), disabled: detail === null, onClick: () => void copyText(detail!.raw_content, "SKILL.md", t("已复制 SKILL.md")) },
       ]} />}
     </div>

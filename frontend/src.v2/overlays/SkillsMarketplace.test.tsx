@@ -70,6 +70,29 @@ describe("Plugins and skills workspace", () => {
   });
   afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); localStorage.removeItem("minicode.skillCreatorPrefillShown"); });
 
+  it("copies the complete Skill from its row and only reports success after the clipboard accepts it", async () => {
+    const writeText = vi.fn().mockRejectedValueOnce(new Error("Permission denied")).mockResolvedValueOnce(undefined);
+    const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      render(<SkillsMarketplace />);
+      const copy = async () => {
+        fireEvent.click((await screen.findAllByRole("button", { name: "更多操作 文档处理" }))[0]);
+        fireEvent.click(screen.getByRole("menuitem", { name: "复制 Markdown" }));
+      };
+      await copy();
+      await waitFor(() => expect(pushToast).toHaveBeenCalledWith("复制SKILL.md失败：Permission denied", "error", 3000));
+      expect(pushToast).toHaveBeenCalledTimes(1);
+      await copy();
+      await waitFor(() => expect(pushToast).toHaveBeenCalledWith("已复制 SKILL.md", "success", 2000));
+      expect(pushToast).toHaveBeenCalledTimes(2);
+      expect(writeText.mock.calls).toEqual([[rawSkill], [rawSkill]]);
+    } finally {
+      if (original) Object.defineProperty(navigator, "clipboard", original);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
   it("renders the sidebar-compatible page and authentic local source filters", async () => {
     render(<SkillsMarketplace />);
     expect(screen.getByRole("main", { name: "插件与技能" })).toBeTruthy();
