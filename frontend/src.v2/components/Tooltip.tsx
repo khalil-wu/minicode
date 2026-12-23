@@ -16,6 +16,8 @@ interface TipProps {
   interactive?: boolean;
   /** JyQW.g lets the enclosing row handle focus before it mounts the trigger. */
   lazyTrigger?: boolean;
+  /** uU9h.w keeps a visible trigger hint until click while the primary button is held. */
+  keepOpenOnPointerDown?: boolean;
   preventDismissOnClick?: boolean;
   inline?: boolean;
   maxWidth?: number;
@@ -38,7 +40,7 @@ export function Tip(props: TipProps) {
 }
 
 function Hint({ content, open: controlledOpen, onOpenChange, side = "top", align = "center", sideOffset = 2, delayDuration = 150, lazyTrigger = false,
-  interactive = false, preventDismissOnClick = false, inline = false, maxWidth = 320, contentClassName, contentLabel, children, group }: TipProps & { group: HintGroup }) {
+  interactive = false, keepOpenOnPointerDown = false, preventDismissOnClick = false, inline = false, maxWidth = 320, contentClassName, contentLabel, children, group }: TipProps & { group: HintGroup }) {
   const sourceThemeStyle = useCodeSourceThemeStyle();
   const anchor = useRef<HTMLSpanElement>(null);
   const bubble = useRef<HTMLSpanElement>(null);
@@ -209,7 +211,10 @@ function Hint({ content, open: controlledOpen, onOpenChange, side = "top", align
       onPointerMoveCapture={activate} onPointerDownCapture={activate}
       onPointerEnter={hover} onPointerMove={hover}
       onPointerLeave={(event) => leave(event, bubble.current)}
-      onPointerDown={(event) => { if (!preventDismissOnClick && event.currentTarget.contains(event.target as Node)) close(); }}
+      onPointerDown={(event) => {
+        if (keepOpenOnPointerDown && visible && event.button === 0) return;
+        if (!preventDismissOnClick && event.currentTarget.contains(event.target as Node)) close();
+      }}
       onClick={(event) => {
         if (preventDismissOnClick) {
           if (anchor.current?.contains(event.target as Node) && !bubble.current?.contains(event.target as Node) && !open) show();

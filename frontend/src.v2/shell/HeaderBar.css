@@ -9,6 +9,64 @@
 /* mJEk.P gap-toolbar-action in native Electron start slot. */
 .mc-header-start > .mc-header-nav-group { gap: 8px; }
 
+/* RSO8.t0 groups the collapsed trigger, history and new chat together.
+   The separate history slot keeps the native toolbar gap when expanded. */
+#root .mc-header-start[data-sidebar-controls] :is(.mc-source-navigation-button, .mc-header-new-chat) {
+  --navigation-button-text: light-dark(rgb(from var(--codex-base-ink) r g b / .494), rgb(from var(--codex-base-ink) r g b / .498));
+  --navigation-button-hover-background: light-dark(rgb(from var(--codex-base-ink) r g b / .055), rgb(from var(--codex-base-ink) r g b / .08));
+  margin: 0;
+}
+.mc-desktop-shell[data-native-titlebar="true"] .mc-header-start[data-sidebar-controls="collapsed"] { gap: 2px; }
+.mc-header-start[data-sidebar-controls="collapsed"] > .mc-tip:first-child { margin-inline-start: 2px; }
+.mc-header-start[data-sidebar-controls="collapsed"] > .mc-header-nav-group { gap: 0; margin-inline-start: 0; }
+
+/* RSO8.nG uses mIrB's toolbar button. Its icon keeps the tertiary ink on hover. */
+.mc-header-start > .mc-tip:has(> .mc-header-new-chat) { position: static; }
+.mc-header-new-chat {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 9999px;
+  corner-shape: round;
+  color: var(--navigation-button-text);
+  cursor: var(--cursor-interaction, pointer);
+  -webkit-app-region: no-drag;
+}
+.mc-header-new-chat:hover { background: var(--navigation-button-hover-background); }
+.mc-header-new-chat:active {
+  background: light-dark(color-mix(in oklab, var(--text-primary) 12%, transparent), color-mix(in oklab, var(--text-primary) 16%, transparent));
+}
+.mc-header-new-chat:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--codex-ring-secondary); }
+
+.mc-header-shortcut-tip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mc-header-shortcut-tip > span { min-width: 0; }
+.mc-header-shortcut-tip > kbd {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 18px;
+  padding: 0 6px;
+  margin-inline-end: -7px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  corner-shape: var(--codex-corner-shape);
+  background: color-mix(in oklab, currentColor 25%, transparent);
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+}
+.mc-header-shortcut-bracket { position: relative; inset-block-start: -.08em; }
+
 .mc-header-layout-controls > .mc-header-icon-button {
   --mc-icon-button-size: 26px;
   --mc-icon-size: 16px;

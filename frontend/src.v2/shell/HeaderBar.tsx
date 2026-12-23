@@ -23,13 +23,14 @@ import {
   X,
 } from "../lib/icons";
 import "./HeaderBar.css";
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode, type Ref } from "react";
+import { useEffect, useRef, useState, type ComponentPropsWithoutRef, type CSSProperties, type ReactElement, type ReactNode, type Ref } from "react";
 import { desktop, isDesktop, runtime, type DesktopMenuKey, type DesktopWindowState } from "../desktop/runtime";
 import { getMacTitlebarInset } from "../desktop/platform";
 import { useAppStore } from "../stores";
 import { LEFT_SIDEBAR_DEFAULT_WIDTH, readLS } from "../stores/shared-helpers";
 import { getConnectionPresentation } from "./connectionPresentation";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
+import { Tip } from "../components/Tooltip";
 import { ProjectMarkerIcon } from "../components/ProjectMarker";
 import { Folder as SourceFolder } from "../lib/codex-source-icons";
 import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
@@ -42,7 +43,9 @@ import { useArchivedPreviewStore } from "../chat/archivedPreviewStore";
 import { useWorkbenchStatusStore } from "./workbenchStatusStore";
 import { isCodeWorkbenchPage, useCodeWorkbenchPage } from "./workbench-page";
 import { selectWorkbenchAppMode, SidebarModeMenu } from "./SidebarLeft";
-import { SourceNavigationButton, SourceNavigationChevronLeft } from "../components/SourceNavigationButton";
+import {
+  SourceNavigationButton, SourceNavigationChevronLeft, SourceNavigationChevronRight, SourceNavigationNewChat, SourceNavigationSidebar,
+} from "../components/SourceNavigationButton";
 
 interface HeaderBarProps {
   sourceWorkbench?: boolean;
@@ -276,7 +279,10 @@ export const HeaderBar = ({
   const effectiveLeadingWidth = nativeTitlebar && leadingWidth === LEFT_SIDEBAR_DEFAULT_WIDTH && readLS("minicode.layout.left-width") === null
     ? 232
     : leadingWidth;
-  const NavigationButton = isCodeChrome ? "button" : SourceNavigationButton;
+  const nativeNavigation = nativeTitlebar && !isCodeChrome && !settingsOrModelsOpen;
+  const showNewChat = nativeTitlebar && leftPanelAvailable && !leftPanelOpen && !isCodeChrome;
+  const newChat = () => window.dispatchEvent(new Event("new-conversation"));
+  const NavigationButton = isCodeChrome ? "button" : HeaderNavigationButton;
   const SidebarHeaderControl = isCodeChrome ? IconButton : SourceHeaderIconButton;
   const navGroupNode = !(nativeTitlebar && settingsOrModelsOpen) ? (
     <span className="mc-header-nav-group">
@@ -284,7 +290,8 @@ export const HeaderBar = ({
         type="button"
         className="mc-titlebar-navigation"
         aria-label={tr("后退")}
-        title={tr("后退")}
+        title={nativeNavigation ? (isEn ? "Back" : "返回") : tr("后退")}
+        {...(nativeNavigation && { bindings: shortcutBindings.navigateBack })}
         disabled={isCodeChrome ? !(editorCanGoBack || canGoBack) : !canGoBack}
         onClick={() => {
           if (isCodeChrome && editorCanGoBack) {
@@ -299,6 +306,7 @@ export const HeaderBar = ({
         className="mc-titlebar-navigation"
         aria-label={tr("前进")}
         title={tr("前进")}
+        {...(nativeNavigation && { bindings: shortcutBindings.navigateForward })}
         disabled={isCodeChrome ? !(editorCanGoForward || canGoForward) : !canGoForward}
         onClick={() => {
           if (isCodeChrome && editorCanGoForward) {
@@ -307,7 +315,7 @@ export const HeaderBar = ({
           }
           navigatePageHistory(1);
         }}
-      ><ChevronRight size={16} /></NavigationButton>
+      >{nativeNavigation ? <SourceNavigationChevronRight size={16} /> : <ChevronRight size={16} />}</NavigationButton>
     </span>
   ) : null;
 
@@ -315,7 +323,8 @@ export const HeaderBar = ({
     <header className="header-bar mc-header" data-code-titlebar={nativeCodeChrome || undefined} data-settings-open={settingsOrModelsOpen ? "true" : undefined} style={nativeTitlebar ? {
       "--spacing-token-safe-header-left": `${getMacTitlebarInset(navigator.userAgent, windowState.isFullScreen) / windowState.zoomFactor + 6}px`,
     } as CSSProperties : undefined}>
-      <div className="mc-header-start" style={nativeTitlebar && !nativeCodeChrome ? { minWidth: effectiveLeadingWidth } : undefined}>
+      <div className="mc-header-start" data-sidebar-controls={nativeNavigation && leftPanelAvailable ? (leftPanelOpen ? "expanded" : "collapsed") : undefined}
+        style={nativeTitlebar && !nativeCodeChrome ? { minWidth: effectiveLeadingWidth } : undefined}>
         {leftPanelAvailable && !nativeCodeChrome && (
           <SidebarHeaderControl
             buttonRef={sidebarToggleRef}
@@ -325,21 +334,21 @@ export const HeaderBar = ({
                 ? (isEn ? "Open sidebar (unread activity)" : "打开左侧栏（有未读活动）")
                 : tr("打开左侧栏")}
             onClick={onToggleLeftPanel}
+            {...(nativeNavigation && {
+              bindings: shortcutBindings.leftSidebar,
+              tooltip: isEn ? "Toggle sidebar" : "显示/隐藏侧边栏",
+              standalone: leftPanelOpen,
+            })}
             active={leftPanelOpen}
             ariaControls={leftPanelControls}
             expanded={leftPanelOpen}
           >
             {leftPanelOpen
-              ? <PanelLeft size={16} />
+              ? nativeNavigation ? <SourceNavigationSidebar size={16} /> : <PanelLeft size={16} />
               : hasUnreadSidebarActivity
                 ? <SidebarHiddenBadge size={16} />
                 : <SidebarHidden size={16} />}
           </SidebarHeaderControl>
-        )}
-        {nativeTitlebar && leftPanelAvailable && !leftPanelOpen && !isCodeChrome && (
-          <SourceHeaderIconButton label={tr("新聊天")} onClick={() => window.dispatchEvent(new Event("new-conversation"))}>
-            <SquarePen />
-          </SourceHeaderIconButton>
         )}
         {isCodeChrome && (sourceWorkbench || leftPanelControls === "workbench-code-explorer") && (
           <button
@@ -359,6 +368,17 @@ export const HeaderBar = ({
           </button>
         )}
         {!isCodeChrome && navGroupNode}
+        {showNewChat && (nativeNavigation ? (
+          <HeaderShortcutTip title={tr("新聊天")} bindings={shortcutBindings.newConversation}>
+            <button type="button" className="mc-header-new-chat" aria-label={tr("新聊天")} onClick={newChat}>
+              <SourceNavigationNewChat size={16} />
+            </button>
+          </HeaderShortcutTip>
+        ) : (
+          <SourceHeaderIconButton label={tr("新聊天")} onClick={newChat}>
+            <SquarePen />
+          </SourceHeaderIconButton>
+        ))}
       </div>
 
       <div className="mc-header-center">
@@ -649,12 +669,33 @@ const IconButton = ({
   </button>
 );
 
+// RSO8.tQ / uU9h.T show the current primary binding, including for disabled history.
+function HeaderNavigationButton({
+  bindings, buttonRef, title, ...props
+}: ComponentPropsWithoutRef<typeof SourceNavigationButton> & { bindings?: string[]; buttonRef?: Ref<HTMLButtonElement> }) {
+  const control = <SourceNavigationButton ref={buttonRef} title={bindings ? undefined : title} {...props} />;
+  return bindings ? <HeaderShortcutTip title={title} bindings={bindings}>{control}</HeaderShortcutTip> : control;
+}
+
+function HeaderShortcutTip({ title, bindings, children }: { title?: string; bindings: string[]; children: ReactElement }) {
+  const shortcut = formatShortcutForDisplay(bindings[0] ?? "");
+  return <Tip lazyTrigger keepOpenOnPointerDown side="bottom" content={shortcut ? (
+    <span className="mc-header-shortcut-tip">
+      <span>{title}</span>
+      <kbd>{shortcut.endsWith("[") || shortcut.endsWith("]")
+        ? <span>{shortcut.slice(0, -1)}<span className="mc-header-shortcut-bracket">{shortcut.slice(-1)}</span></span>
+        : shortcut}</kbd>
+    </span>
+  ) : title}>{children}</Tip>;
+}
+
 const SourceHeaderIconButton = ({
-  ariaControls, buttonRef, className = "", children, expanded, label, onClick, pressed, testId,
-}: Parameters<typeof IconButton>[0]) => (
-  <SourceNavigationButton
-    ref={buttonRef}
-    title={label}
+  ariaControls, buttonRef, className = "", children, expanded, label, onClick, pressed, testId, bindings, tooltip, standalone = true,
+}: Parameters<typeof IconButton>[0] & { bindings?: string[]; tooltip?: string; standalone?: boolean }) => (
+  <HeaderNavigationButton
+    buttonRef={buttonRef}
+    bindings={bindings}
+    title={tooltip ?? label}
     aria-label={label}
     aria-controls={ariaControls}
     aria-expanded={expanded}
@@ -662,9 +703,9 @@ const SourceHeaderIconButton = ({
     data-testid={testId}
     className={`mc-header-icon-button ${className}`}
     selected={false}
-    standalone
+    standalone={standalone}
     onClick={onClick}
-  >{children}</SourceNavigationButton>
+  >{children}</HeaderNavigationButton>
 );
 
 const VscodeLayoutIcon = ({

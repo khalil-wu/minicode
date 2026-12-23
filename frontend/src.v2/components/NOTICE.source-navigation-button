@@ -47,3 +47,36 @@ the ::after rule keeps the Button primitive's ease timing.
 Before/after component computed styles and isolated source fixture state
 comparisons are recorded separately under:
 output/continuation-20261211/animation-duration-audit/
+
+Native leading controls in Codex Desktop 26.1218.42203
+
+The following factories in the installed webview.asar have no separate
+copyright or license declaration. Paths are under webview/assets/async/.
+
+946952.b43b24a148.js, RSO8.vk/t0/tY/tQ/tJ/nG
+  The expanded toggle is the sole button in its group. History is aligned
+  to the end of the slot. When collapsed, the group contains the toggle,
+  history with zero internal gap and the toolbar New chat action, in order.
+  The toggle always suppresses selected styling. New chat retains tertiary
+  ink on hover. The native tooltip can describe a disabled history action.
+509236.8d4d50043d.js, mPFT.B/W/K, VHL9.D, MLhM, OUMs and uU9h.T/w/A
+  Slot alignment and padding, the first shortcut binding, bottom placement,
+  bracket baseline and retention of an open tooltip during a primary press.
+  MiniCode uses Tip with this press behavior enabled only for this group.
+400763.e2c54e7bfb.js, R9i0.s, and 182679.594c9523ce.js, szVn.J/cuHO.$
+  The toggle and history use the secondary pill button. The group uses
+  2px padding and a 2px gap. Single-button groups add 4px to the hit area.
+953835.37b8cf3858.js, mIrB.$, BSez.s and EB0a.f
+  New chat uses the uniform toolbar size. The 16px sidebar and new chat
+  paths are transcribed into SourceNavigationButton. The forward chevron
+  in 226176.2d3c9fe3ee.js, uFmQ.u, matches AppearanceDisclosureRight.
+../c1686baad7bb.css, 900f986371e1.css and 7132d46ae795.css
+  Native toolbar spacing, control groups, Button-hF5IbA, ShortcutLayout-poLLOP,
+  Shortcut-BYz79x and ShortcutBracket-PAcTgT. Palette from iF8Z.N/e.
+
+HeaderBar keeps MiniCode's accessible action names, history and draft
+handlers and reads shortcutBindings from the existing store. The source
+comparison renders isolated original controls in Electron with explicit
+history and sidebar state. The MiniCode side uses the real renderer,
+desktop host and local sidecar. Evidence is local under
+output/ui-1223/navigation/rail/ and output/ui-1223/navigation/rail-e-*/.
