@@ -1673,6 +1673,48 @@ test("a shifted address binding leaves the old macOS chord with the guest withou
   assert.equal(ignoreMenu, false);
 });
 
+test("a presented page resolves tab positions from its owner even when the command also has a menu item", async () => {
+  const menu = { items: [{ id: "minicode-shortcut-focusTab1", enabled: true, accelerator: "CommandOrControl+1" }] };
+  const h = browserHarness({}, { platform: "darwin", menu });
+  const state = { shortcutRecording: false, acceleratorBindings: { focusTab1: ["CommandOrControl+1"], thread1: ["Ctrl+1"] } };
+  h.manager.init({ getWindowMenuState: win => { assert.equal(win, h.ownerWindow); return state; } });
+  const target = { id: "owned-keymap", conversation_id: "source-owner", window_instance_id: "fixture-window", url: "about:blank" };
+  await h.manager.create(target);
+  h.manager.setBounds({ ...target, x: 0, y: 0, width: 600, height: 400 });
+  h.manager.activate(target.id, target.conversation_id, target.window_instance_id);
+  const guest = h.views[0].webContents;
+  const press = (key, modifiers) => {
+    let prevented = false;
+    guest.emit("before-input-event", { preventDefault() { prevented = true; } }, { type: "keyDown", key, ...modifiers });
+    return prevented;
+  };
+  assert.equal(press("1", { meta: true }), true);
+  state.acceleratorBindings.focusTab1 = ["CommandOrControl+Shift+8", "Ctrl+Alt+P"];
+  state.acceleratorBindings.thread1 = [];
+  menu.items[0].accelerator = "CommandOrControl+Shift+8";
+  assert.equal(press("1", { meta: true }), false);
+  assert.equal(press("1", { control: true }), false);
+  assert.equal(press("*", { code: "Digit8", meta: true, shift: true }), true);
+  assert.equal(press("π", { code: "KeyP", control: true, alt: true }), true);
+  assert.equal(press("*", { code: "Digit8", meta: true, shift: true, isAutoRepeat: true }), false);
+  state.acceleratorBindings.focusTab1 = [];
+  state.acceleratorBindings.thread9 = ["Alt+1"];
+  assert.equal(press("*", { code: "Digit8", meta: true, shift: true }), false);
+  assert.equal(press("¡", { code: "Digit1", alt: true }), true);
+  state.shortcutRecording = true;
+  assert.equal(press("¡", { code: "Digit1", alt: true }), false);
+  state.shortcutRecording = false;
+  state.acceleratorBindings.focusTab1 = ["P", "Shift+P", "CommandOrControl+K CommandOrControl+P"];
+  assert.equal(press("p", {}), false);
+  assert.equal(press("P", { shift: true }), false);
+  assert.equal(press("k", { meta: true }), false);
+  const routed = h.events.filter(e => e.type === "numbered-shortcut");
+  assert.deepEqual(routed.map(e => structuredClone(e.numberedShortcut)), [
+    { target: "tabs", index: 0 }, { target: "tabs", index: 0 }, { target: "tabs", index: 0 }, { target: "sidebar", index: 8 },
+  ]);
+  assert.ok(routed.every(e => e.conversationId === target.conversation_id && e.id === target.id));
+});
+
 test("native guest navigation shortcuts use the saved primary target and the actual original owner on Windows", async () => {
   const h = browserHarness({}, { platform: "win32" });
   let primaryNumberShortcutTarget = "tabs";
