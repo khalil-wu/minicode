@@ -14,6 +14,9 @@ protocol/src/protocol.rs define the history truncation token override.
 core/src/session/turn.rs (1188–1316) and core/src/tasks/admission.rs
 (88–166) record submitted context with its admitted input. A blocked
 prompt neither replaces the previous context nor contributes history.
+core/src/hook_runtime.rs (732–817) inspects input before publishing it.
+hooks/src/engine/mod.rs (228–255) and hooks/src/events/user_prompt_submit.rs
+(190–246) define the stable handler ID and blocked feedback entries.
 
 Compaction restoration follows core/src/session/mod.rs (5206–5218,
 5822–5854), core/src/compact.rs (657–725), compact_retained_tool_outputs.rs,

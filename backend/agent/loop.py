@@ -232,13 +232,17 @@ async def run_agent_loop(
                 yield event
             if bootstrap.preflight_blocked:
                 message = bootstrap.preflight_block_message or "User prompt blocked by hook"
-                _set_terminal_reason(state, "blocked", status="failed")
-                yield AgentEvent.error(
-                    message,
-                    recoverable=True,
-                    error_type="hook",
-                    error_code="user_prompt_blocked",
-                )
+                blocked_status = (run_context.prompt_rejection_status
+                    if bootstrap.prompt_hook_result is not None and bootstrap.prompt_hook_result.blocked else "failed")
+                run_context.submitted_additional_context = None
+                _set_terminal_reason(state, "blocked", status=blocked_status)
+                if blocked_status == "failed":
+                    yield AgentEvent.error(
+                        message,
+                        recoverable=True,
+                        error_type="hook",
+                        error_code="user_prompt_blocked",
+                    )
                 for event in await terminal_boundary_events(
                     turn_kernel=turn_kernel,
                     session_id=session_id,
@@ -247,7 +251,7 @@ async def run_agent_loop(
                     context_builder=ctx,
                     usage=turn_usage,
                     terminal_projection=terminal_projection,
-                    status="failed",
+                    status=blocked_status,
                     reason="blocked",
                 ):
                     yield event

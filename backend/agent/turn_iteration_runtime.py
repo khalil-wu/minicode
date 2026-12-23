@@ -633,9 +633,10 @@ class TurnIterationRuntime:
                         await self.turn_kernel.acknowledge_boundary_input(boundary_input)
                         message = (prompt_hook_result.message or prompt_hook_result.feedback
                             or "User prompt blocked by hook")
-                        _set_terminal_reason(self.state, "blocked", status="failed")
-                        events.append(AgentEvent.error(message, recoverable=True,
-                            error_type="hook", error_code="user_prompt_blocked"))
+                        _set_terminal_reason(self.state, "blocked", status=run_context.prompt_rejection_status)
+                        if run_context.prompt_rejection_status == "failed":
+                            events.append(AgentEvent.error(message, recoverable=True,
+                                error_type="hook", error_code="user_prompt_blocked"))
                         return TurnIterationPreparation(tool_schemas, schema_state, events)
                     if prompt_hook_result.has_updated_input:
                         boundary_input = replace(boundary_input, content=prompt_hook_result.updated_input)

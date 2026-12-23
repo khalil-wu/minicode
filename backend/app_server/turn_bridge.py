@@ -4066,6 +4066,9 @@ async def run_thread_turn(
     llm_lease_count = 1
     llm_resources_released = False
     run_context: Any | None = None
+    pending_user_entry: dict[str, Any] | None = None
+    prompt_hook_manager = None
+    turn_input_messages: list[str] = []
 
     async def _close_extra_owned_adapters() -> None:
         async def _close_registered_adapters() -> None:
@@ -4327,7 +4330,7 @@ async def run_thread_turn(
             )
             await _notify_turn("item/completed", outgoing)
 
-    async def _record_user_item(entry: dict[str, Any]) -> dict[str, Any]:
+    async def _record_user_item(entry: dict[str, Any], *, before_assistant: bool = False) -> dict[str, Any]:
         # Codex 37103d7f core/src/session/mod.rs:5938-5961 and
         # protocol/src/items.rs:551-553,567-574. The server ID is independent
         # of the client's correlation ID and survives a cold history read.
@@ -4336,7 +4339,10 @@ async def run_thread_turn(
         opened = _prepare_item_started(item)
         closed = _prepare_item_completed(opened)
         entry.update(timestamp=closed["startedAtMs"], completed_at=closed["completedAtMs"])
-        await to_thread_cancel_safe(repo.append_transcript_message, thread_id, entry)
+        if before_assistant:
+            await to_thread_cancel_safe(repo.append_transcript_message, thread_id, entry, before_message_id=assistant_msg_id)
+        else:
+            await to_thread_cancel_safe(repo.append_transcript_message, thread_id, entry)
         return closed
 
     async def _publish_user_item(closed: dict[str, Any]) -> None:
@@ -5381,8 +5387,25 @@ async def run_thread_turn(
                 if is_review_task:
                     await to_thread_cancel_safe(repo.append_transcript_message, thread_id, user_transcript_entry)
                 else:
-                    initial_user_item = await _record_user_item(user_transcript_entry)
-            active_turn.initial_input_state["transcript_recorded"] = True
+                    # Reuse bootstrap's turn-scoped manager. A UserPromptSubmit
+                    # decision must precede both public and model history.
+                    from backend.hooks.manager import HookEvent, load_hook_manager_for_workspace
+
+                    pending_user_entry = user_transcript_entry
+                    stack = getattr(config, "config_layer_stack", None)
+                    prompt_hook_manager = await to_thread_cancel_safe(
+                        load_hook_manager_for_workspace, cwd, requirements=getattr(stack, "requirements", None),
+                        config_layer_stack=stack, session_id=thread_id, owner_session_id=thread_id,
+                    )
+                    # Selected remote environments can attach command hooks
+                    # only after bootstrap has captured their executors.
+                    remote_selected = (any(req.environment_id != "local" for req in turn_environment_requests)
+                        if turn_environment_requests is not None
+                        else getattr(env_manager, "default_environment_id", None) not in {None, "local"})
+                    if not remote_selected and not prompt_hook_manager.has_hooks(HookEvent.USER_PROMPT_SUBMIT):
+                        initial_user_item = await _record_user_item(user_transcript_entry)
+                        pending_user_entry = None
+            active_turn.initial_input_state["transcript_recorded"] = pending_user_entry is None
 
         if active_turn.cancel_event.is_set():
             status = "interrupted"
@@ -5606,7 +5629,6 @@ async def run_thread_turn(
             steer_responses_meta: Mapping[str, Any] | None = None,
             steer_input: Any = None,
         ) -> None:
-            _pop_steer_mirror(active_turn.steer_queue, steer_content)
             retained_steer_input = _retained_text_input(steer_input)
             steer_entry: dict[str, Any] = {
                 "id": new_uuid7(),
@@ -5632,7 +5654,12 @@ async def run_thread_turn(
             record_user_input_block(agent_message_blocks, closed["id"])
             await _publish_user_item(closed)
 
-        async def _on_steer_consumed(item: TurnInput) -> None:
+        def _on_steer_consumed(item: TurnInput) -> None:
+            # Rejected entries are consumed too. Only report_turn_admission
+            # is allowed to publish an accepted steer to the transcript.
+            _pop_steer_mirror(active_turn.steer_queue, item.content)
+
+        async def _publish_accepted_steer(item: TurnInput) -> None:
             if isinstance(item.content, str) and item.content:
                 turn_input_messages.append(item.content)
             raw_cmd_data = getattr(item.original_command, "data", None)
@@ -5972,6 +5999,8 @@ async def run_thread_turn(
             execution_journal=journal,
             turn_input_queue=active_turn.turn_input_queue,
             submitted_additional_context=additional_context_items,
+            hook_manager=prompt_hook_manager,
+            prompt_rejection_status="completed",
             acknowledge_consumed_turn_input=_on_steer_consumed,
             retain_completed_query=lambda _terminal: (
                 active_turn.accepting_steer and not active_turn.finalizing
@@ -6614,10 +6643,16 @@ async def run_thread_turn(
                 active_turn.interrupt_hook_fired = True
             resolved_turn = str(event_data.get("turn_id") or event_data.get("turnId") or turn_id).strip() or None
             wire_method = "hook/started" if event_type == "hook.started" else "hook/completed"
+            wire_run = copy.deepcopy(dict(run_obj))
+            if wire_run.get("eventName") == "userPromptSubmit" and wire_run.get("sourcePath"):
+                # engine/mod.rs::ConfiguredHandler::run_id identifies the
+                # configured handler. Deduplicate using the invocation above,
+                # so a second steer still emits another hook pair.
+                wire_run["id"] = f"user-prompt-submit:{wire_run.get('displayOrder', 0)}:{wire_run['sourcePath']}"
             await _safe_notify(wire_method, {
                 "threadId": thread_id,
                 "turnId": resolved_turn,
-                "run": copy.deepcopy(dict(run_obj)),
+                "run": wire_run,
             })
             if event_type == "hook.completed":
                 raw_frags = (
@@ -6783,17 +6818,29 @@ async def run_thread_turn(
                         await _handle_runtime_item_event(event_type, event_data)
 
         current_prompt = prompt
-        turn_input_messages: list[str] = [prompt] if isinstance(prompt, str) and prompt else []
+        if pending_user_entry is None and prompt:
+            turn_input_messages.append(prompt)
         current_attachments = attachments
         current_selected_skills = list(selected_skills)
+        outer_steer: TurnInput | None = None
 
-        def _report_initial_admission(*, boundary_input: Any) -> None:
-            # turn_iteration_runtime reports only after start_turn and its rollback
-            # boundary. Transcript persistence happens earlier, before admission.
-            if boundary_input.consumed_steer is None:
+        async def _report_turn_admission(*, boundary_input: Any) -> None:
+            nonlocal pending_user_entry
+            if boundary_input.consumed_steer is not None:
+                await _publish_accepted_steer(boundary_input.consumed_steer)
+            elif outer_steer is not None:
+                await _publish_accepted_steer(outer_steer)
+            else:
                 active_turn.initial_input_state["already_recorded"] = True
+                if pending_user_entry is not None:
+                    item = await _record_user_item(pending_user_entry, before_assistant=True)
+                    pending_user_entry = None
+                    active_turn.initial_input_state["transcript_recorded"] = True
+                    if prompt:
+                        turn_input_messages.append(prompt)
+                    await _publish_user_item(item)
 
-        turn_base_metadata: dict[str, Any] = {"report_turn_admission": _report_initial_admission}
+        turn_base_metadata: dict[str, Any] = {"report_turn_admission": _report_turn_admission}
         if record.ephemeral and record.branch_kind == "fork" and record.parent_conversation_id and not is_review_task:
             # session/session.rs:1055–1070,1953. The request reuses its
             # source's cache route, while all thread and run IDs stay local.
@@ -6828,7 +6875,6 @@ async def run_thread_turn(
             if current_attachments:
                 query_kwargs["attachments"] = current_attachments
             iter_metadata = dict(turn_base_metadata)
-            turn_base_metadata.pop("report_turn_admission", None)
             if current_selected_skills:
                 iter_metadata["selected_skills"] = current_selected_skills
             if iter_metadata:
@@ -7639,6 +7685,12 @@ async def run_thread_turn(
                             "rateLimits": rate_limit_snapshot_for_api(dict(snapshot)),
                         })
                 elif etype == "done":
+                    done_status = str(data.get("status") or "").strip().lower()
+                    done_reason = str(data.get("reason") or "").strip()
+                    if done_status == "completed" and done_reason == "blocked":
+                        # The hook owns the feedback. There was no additional
+                        # sampling step for which to synthesize a token count.
+                        continue
                     usage = data.get("usage")
                     last_breakdown = (
                         _build_token_usage_breakdown(usage)
@@ -7670,8 +7722,6 @@ async def run_thread_turn(
                                 "modelContextWindow": model_ctx_window,
                             },
                         })
-                    done_status = str(data.get("status") or "").strip().lower()
-                    done_reason = str(data.get("reason") or "").strip()
                     if done_status == "cancelled":
                         status = "interrupted"
                         error_payload = None
@@ -7741,6 +7791,7 @@ async def run_thread_turn(
             if active_turn.cancel_event.is_set() or status != "completed":
                 break
             next_steer = active_turn.turn_input_queue.pop_steer()
+            outer_steer = next_steer
             if next_steer is None:
                 pending = active_turn.turn_input_queue.take_response_items()
                 if pending:
@@ -7777,16 +7828,7 @@ async def run_thread_turn(
                         merged_meta[str(k)] = str(v)
                 turn_base_metadata["_source_responses_metadata"] = merged_meta
                 turn_base_metadata["responsesapi_client_metadata"] = dict(merged_meta)
-            await _persist_steered_user(
-                next_steer.content,
-                next_steer.attachments,
-                next_steer.selected_skills,
-                steer_client_msg_id=str(next_cmd_map.get("client_user_message_id") or "").strip(),
-                steer_responses_meta=next_resp_meta if isinstance(next_resp_meta, Mapping) else None,
-                steer_input=next_cmd_map.get("input"),
-            )
-            if isinstance(next_steer.content, str) and next_steer.content:
-                turn_input_messages.append(next_steer.content)
+            _on_steer_consumed(next_steer)
             current_prompt = next_steer.content
             current_attachments = list(next_steer.attachments)
             current_selected_skills = list(next_steer.selected_skills)
@@ -7930,7 +7972,7 @@ async def run_thread_turn(
                     # Only unclaimed plain input can be recorded here. Keep media
                     # and skill input pending for the normal SDK admission path.
                     if (
-                        not init_already_recorded and init_prompt.strip()
+                        not init_already_recorded and init_prompt.strip() and pending_user_entry is None
                         and not init_state.get("attachments") and not init_state.get("selected_skills")
                     ):
                         try:
@@ -7942,7 +7984,7 @@ async def run_thread_turn(
                         except Exception:
                             logger.debug("Keeping initial input pending for recovery", exc_info=True)
                 if (
-                    not init_state.get("transcript_recorded")
+                    not init_state.get("transcript_recorded") and pending_user_entry is None
                     and init_state.get("tool_output") is None
                     and init_prompt.strip()
                     and record is not None

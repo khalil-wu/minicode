@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from backend.async_cleanup import cancel_and_drain_receipt, retain_cleanup_task
 from backend.llm.errors import sanitize_llm_error_message
@@ -154,6 +154,9 @@ class RunContext:
     agent_runtime: AgentRuntime | None = None
     llm_turn_context: LLMTurnContext | None = None
     hook_manager: HookManager | None = None
+    # Desktop reports rejected input through hook/completed. SDK callers
+    # expect a failed query and a user_prompt_blocked error instead.
+    prompt_rejection_status: Literal["failed", "completed"] = "failed"
     guardian_review_service: GuardianReviewService | None = None
     guardian_async_service: GuardianAsyncService | None = None
     guardian_evidence_source: Callable[[], GuardianEvidenceSnapshot] | None = None
