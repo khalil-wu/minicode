@@ -118,6 +118,7 @@ for (const platform of ["darwin", "win32", "linux"]) {
 
 test("Windows native menu follows the installed production groups without MiniCode-only controls", () => {
   const h = applicationMenuHarness();
+  h.setApplicationMenuState(h.owner, { temporaryChatEnabled: true });
   assert.deepEqual(Array.from(h.menu, item => item.label), ["File", "Edit", "View", "Help"]);
   assert.deepEqual(Array.from(titles(submenu(h, "file"))), ["New Window", "New Chat", "New Temporary Chat", "New Project…", "---", "Close", "---", "Quit MiniCode"]);
   assert.equal(submenu(h, "file").find(item => item.label === "New Temporary Chat").enabled, true);
@@ -182,6 +183,37 @@ test("native capabilities are window-owned and preserve the editor Save All chor
   h.setApplicationMenuState({ webContents: { setIgnoreMenuShortcuts() {} } }, { ...state, terminalEnabled: false });
   assert.equal(submenu(h, "view").find(item => item.label === "打开终端").enabled, true);
 });
+
+for (const platform of ["darwin", "win32", "linux"]) {
+  test(`${platform} routes temporary chat by owner, including alias and clear`, () => {
+    const h = applicationMenuHarness("zh-CN", platform);
+    const temporary = () => submenu(h, "file").find(item => item.id === "minicode-shortcut-temporaryChat");
+    assert.equal(temporary().enabled, false);
+    assert.equal(h.executeApplicationMenuAction(h.owner, "temporaryChat"), false);
+    assert.equal(h.events.length, 0);
+    const bindings = ["CommandOrControl+Shift+Y", "CommandOrControl+Alt+Y"];
+    const update = (keys, enabled = true) => h.setApplicationMenuState(h.owner, {
+      temporaryChatEnabled: enabled, accelerators: { temporaryChat: keys[0] ?? null },
+      acceleratorBindings: { temporaryChat: keys }, shortcutOverrides: ["temporaryChat"],
+    });
+    update(bindings);
+    assert.equal(temporary().accelerator, bindings[0]);
+    const alias = submenu(h, "file").find(item => !item.visible && item.accelerator === bindings[1]);
+    assert.ok(alias.acceleratorWorksWhenHidden);
+    alias.click();
+    assert.equal(h.events.length, 1);
+    assert.equal(h.events[0].window, h.owner);
+    assert.equal(h.events[0].channel, "minicode:menu:new-temporary-chat");
+    update([]);
+    assert.equal(temporary().accelerator, undefined);
+    assert.equal(submenu(h, "file").some(item => bindings.includes(item.accelerator)), false);
+    assert.equal(h.executeApplicationMenuAction(h.owner, "temporaryChat"), true);
+    assert.equal(h.events.length, 2);
+    update([], false);
+    assert.equal(h.executeApplicationMenuAction(h.owner, "temporaryChat"), false);
+    assert.equal(h.events.length, 2);
+  });
+}
 
 test("each saved secondary binding replaces the registered native aliases", () => {
   const h = applicationMenuHarness();
@@ -969,6 +1001,7 @@ test("W11DESK-09 & W10DW3-03: custom 380x360 About dialog with preload IPC, macO
 
 test("W8DT1-09: aligned menu commands dispatch new-temporary-chat, full-view, cycle-layout, copy-url, remove OpenAI Help URLs, and configure macOS Dock menu", () => {
   const h = applicationMenuHarness("en-US", "win32");
+  h.setApplicationMenuState(h.owner, { temporaryChatEnabled: true });
   const fileMenu = submenu(h, "file");
   const viewMenu = submenu(h, "view");
   const editMenu = submenu(h, "edit");

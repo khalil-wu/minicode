@@ -1964,7 +1964,7 @@ export interface MiniCodeDesktop {
     setState(state: { terminalEnabled: boolean; bottomPanelToggleEnabled: boolean; newProjectEnabled: boolean; editorFocused: boolean; imagePreviewOpen: boolean;
       terminalFocused?: boolean; editableFocused?: boolean; textInputFocused?: boolean;
       sessionId?: string | null; activeConversationId?: string | null; activeConversationDraftId?: string | null;
-      activeConversationEphemeral?: boolean;
+      activeConversationEphemeral?: boolean; temporaryChatEnabled?: boolean;
       accelerators: Record<string, string | null>; acceleratorBindings: Record<string, string[]>; shortcutOverrides: string[]; shortcutRecording: boolean; workspaceRoot: string }): Promise<void>;
   };
   browserProfileImport: {

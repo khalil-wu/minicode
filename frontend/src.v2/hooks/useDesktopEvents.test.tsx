@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { useDesktopEvents } from "./useDesktopEvents";
+import { getDraftExtendedOptions } from "../stores/conversation-drafts";
 import { activateEmptyWorkspace, activateWorkspaceFolder, openWorkspaceFolder } from "../workspace/openWorkspaceFolder";
 import { __resetOpenWebInBrowserForTests, isBackgroundBrowserPage, openWebInBrowser, subscribeBrowserRequests } from "../chat/openWebInBrowser";
 import { readBrowserWorkbench, writeBrowserWorkbench } from "../stores/browser-workbench";
@@ -156,6 +157,34 @@ describe("useDesktopEvents open actions", () => {
     window.removeEventListener("settings:request-search", settings);
     window.removeEventListener("chat:request-search", chat);
     window.removeEventListener("editor:find", editor);
+  });
+
+  it("opens one temporary draft from the native File menu while retaining the ordinary owner", async () => {
+    useAppStore.setState({ workingDirectory: "/unrelated", activeConversationDraftId: null, conversationDrafts: {},
+      conversations: [{ id: "native-current", title: "Current chat", workspaceRoot: "/owner" }] });
+    const original = useAppStore.getState();
+    const view = render(<Harness />);
+    fireEvent(window, new Event("new-temporary-chat"));
+    await waitFor(() => expect(useAppStore.getState().activeConversationDraftId).toBeTruthy());
+    const next = useAppStore.getState();
+    expect(next.conversationDrafts[next.activeConversationDraftId!]).toMatchObject({
+      ephemeral: true, workspaceRoot: "/owner", bindWorkspace: true,
+    });
+    expect(getDraftExtendedOptions(next.activeConversationDraftId)).toMatchObject({
+      ephemeral: true, memoryMode: "disabled", useMemories: false,
+    });
+    expect(next.conversationWorkbenchStates[original.conversationId!].draft).toBe(original.draft);
+    expect(next.draft).toBe("");
+    expect(next.conversations).toEqual(original.conversations);
+    expect(settingsMocks.toast).not.toHaveBeenCalled();
+    for (const block of [{ settingsOpen: true }, { settingsOpen: false, pendingConversationSwitchId: "target" }]) {
+      act(() => useAppStore.setState(block));
+      fireEvent(window, new Event("new-temporary-chat"));
+      await act(async () => { await vi.dynamicImportSettled(); });
+      expect(useAppStore.getState().activeConversationDraftId).toBe(next.activeConversationDraftId);
+    }
+    view.unmount();
+    useAppStore.setState(original, true);
   });
 
   it("keeps open-extensions-marketplace as an open action instead of a toggle", () => {
@@ -453,6 +482,7 @@ describe("useDesktopEvents open actions", () => {
     try {
       for (const name of [
         "new-conversation",
+        "new-temporary-chat",
         "quick-chat",
         "open-browser-tab",
         "open-import-modal",
@@ -484,7 +514,7 @@ describe("useDesktopEvents open actions", () => {
       onDeepLink: () => () => {}, hideNotifications: vi.fn(async () => 0),
     } } as never;
     render(<><Harness /><div className="monaco-editor"><textarea aria-label="native editor" /></div></>);
-    expect(setState).toHaveBeenLastCalledWith(expect.objectContaining({ terminalEnabled: false, bottomPanelToggleEnabled: true, newProjectEnabled: true, editorFocused: false,
+    expect(setState).toHaveBeenLastCalledWith(expect.objectContaining({ terminalEnabled: false, bottomPanelToggleEnabled: true, newProjectEnabled: true, temporaryChatEnabled: true, editorFocused: false,
       shortcutRecording: false, accelerators: expect.objectContaining({ terminal: "Ctrl+`", zoomIn: "CommandOrControl+Shift+=" }),
       acceleratorBindings: expect.objectContaining({ zoomIn: ["CommandOrControl+Shift+=", "CommandOrControl+="] }) }));
     act(() => useAppStore.setState({ appMode: "code", isConnected: true }));
@@ -497,7 +527,7 @@ describe("useDesktopEvents open actions", () => {
     (document.querySelector("textarea") as HTMLTextAreaElement).focus();
     expect(setState).toHaveBeenLastCalledWith(expect.objectContaining({ editorFocused: true }));
     act(() => useAppStore.setState({ pendingConversationSwitchId: "another" }));
-    expect(setState).toHaveBeenLastCalledWith(expect.objectContaining({ terminalEnabled: false, newProjectEnabled: false }));
+    expect(setState).toHaveBeenLastCalledWith(expect.objectContaining({ terminalEnabled: false, newProjectEnabled: false, temporaryChatEnabled: false }));
     await act(async () => { (document.querySelector("textarea") as HTMLTextAreaElement).blur(); });
     expect(setState).toHaveBeenLastCalledWith(expect.objectContaining({ editorFocused: false }));
     act(() => useAppStore.getState().setShortcutBinding("terminal", "Mod+Shift+Y"));
