@@ -5,6 +5,8 @@ import { useEffect, useLayoutEffect, useRef, type MutableRefObject } from "react
 import { buildPastedTextFile, shouldAttachPastedText } from "./pastedText";
 import { useAppStore } from "../stores";
 import { composerSubmitShortcutOverride } from "../lib/shortcut-keymap";
+import { matchesShortcut } from "../lib/keyboard-shortcuts";
+import { isTopLevelModalOpen, recordingShortcut, shortcutBindingAllowedInContext } from "../lib/shortcut-context";
 import type { ComposerSelection } from "./inputSelection";
 import { RichComposerEditor, type ComposerContextSuggestion, type ComposerInputHandle, type RichComposerInputHandle } from "./RichComposerEditor";
 import type { RichComposerDocument } from "./rich-composer-document";
@@ -26,6 +28,7 @@ interface Props {
   onContextSuggestionChange?: (suggestion: ComposerContextSuggestion | null) => void;
   selectionRequest?: ComposerSelection;
   onSubmit: () => void | Promise<void>;
+  onSubmitInBackground?: () => boolean;
   onAlternateSubmit?: () => void | Promise<void>;
   isResponseInProgress?: boolean;
   menuOpen?: boolean;
@@ -59,6 +62,7 @@ export const ComposerTextarea = ({
   onSelectionChange,
   selectionRequest,
   onSubmit,
+  onSubmitInBackground,
   onAlternateSubmit,
   isResponseInProgress = false,
   menuOpen,
@@ -223,7 +227,7 @@ export const ComposerTextarea = ({
     }
   };
 
-  const handleKeyDown = (e: KeyboardEvent | React.KeyboardEvent) => {
+  const handleKeyDown = (e: KeyboardEvent | React.KeyboardEvent, inCodeBlock = false) => {
     if (!inputActive.current || e.defaultPrevented) return;
     const isComposingEvent = Boolean(
       composingRef.current
@@ -309,13 +313,32 @@ export const ComposerTextarea = ({
       e.stopPropagation();
       return;
     }
-    const submitOverride = composerSubmitShortcutOverride("nativeEvent" in e ? e.nativeEvent : e, shortcutKeymap, submitBindings);
+    const native = "nativeEvent" in e ? e.nativeEvent : e;
+    const submitOverride = composerSubmitShortcutOverride(native, shortcutKeymap, submitBindings);
     if (submitOverride !== undefined) {
       if (!submitOverride) return;
       e.preventDefault();
       e.stopPropagation();
       if (!e.repeat) onSubmit();
       return;
+    }
+    // 586229: the ordinary send preset wins on CmdOrCtrl+Enter when required.
+    // Keep this on the focused input so no delayed global handler can submit
+    // a different draft after switching conversations or opening a dialog.
+    if (onSubmitInBackground && !isResponseInProgress && !e.repeat && !inCodeBlock) {
+      const state = useAppStore.getState();
+      const binding = state.shortcutBindings.composerSubmitInBackground.find(key => matchesShortcut(native, key));
+      if (binding) {
+        const input = frameRef.current?.querySelector("[data-composer-input]");
+        if (!input || document.activeElement !== input || isTopLevelModalOpen(state) || recordingShortcut()) return;
+        const preset = matchesShortcut(native, "Mod+Enter") && (sendShortcut === "mod-enter"
+          || sendShortcut === "cmdIfMultiline" && value.includes("\n"));
+        if (!preset && shortcutBindingAllowedInContext(native, binding, "composerSubmitInBackground") && onSubmitInBackground()) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+      }
     }
     const alternateFollowUp = sendShortcut === "enter" ? !e.shiftKey : e.shiftKey;
     if (e.key === "Enter" && modifier && !e.altKey && alternateFollowUp && isResponseInProgress && onAlternateSubmit) {

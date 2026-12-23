@@ -13,7 +13,7 @@ export type ShortcutBindingUpdate =
 
 const DEFAULT_ALIAS_ACTIONS = new Set<ShortcutActionId>([
   "leftSidebar", "previousTab", "nextTab", "previousConversation", "nextConversation", "navigateForward",
-  "editorNavigateBack", "editorNavigateForward",
+  "editorNavigateBack", "editorNavigateForward", "composerSubmitInBackground",
 ]);
 const shadowableDefault = (action: ShortcutActionId) =>
   DEFAULT_SHORTCUT_BINDINGS[action].length > 1 || DEFAULT_ALIAS_ACTIONS.has(action);

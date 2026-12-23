@@ -499,6 +499,62 @@ it("uses literal newline and submit rules for a code fence in plain mode", () =>
   expect(submit).toHaveBeenCalledOnce();
 });
 
+it.each([
+  ["enter", "one line", true], ["mod-enter", "one line", false],
+  ["cmdIfMultiline", "one line", true], ["cmdIfMultiline", "two\nlines", false],
+] as const)("routes the focused Mod+Enter through %s for %j exactly once", (sendShortcut, value, expected) => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  useAppStore.setState({ sendShortcut, settingsOpen: false });
+  const background = vi.fn(() => true);
+  render(<ComposerTextarea rich value={value} onChange={vi.fn()} onSubmit={submit} onSubmitInBackground={background} />);
+  const input = screen.getByRole("textbox");
+  input.focus();
+  const chord = { key: "Enter", code: "Enter", metaKey: true };
+  fireEvent.keyDown(input, { ...chord, isComposing: true });
+  fireEvent.keyDown(input, { ...chord, repeat: true });
+  expect(background).not.toHaveBeenCalled();
+  expect(submit).not.toHaveBeenCalled();
+  fireEvent.keyDown(input, chord);
+  expect(background).toHaveBeenCalledTimes(expected ? 1 : 0);
+  expect(submit).toHaveBeenCalledTimes(expected ? 0 : 1);
+});
+
+it("uses the live background binding only for the focused document outside code blocks, dialogs and recording", () => {
+  const background = vi.fn(() => true);
+  const value = "plain";
+  const view = render(<><button>other</button><ComposerTextarea rich value={value} onChange={vi.fn()} onSubmit={submit} onSubmitInBackground={background} /></>);
+  const input = screen.getByRole("textbox");
+  const chord = { key: "F8", code: "F8", ctrlKey: true, altKey: true };
+  const update = useAppStore.getState().updateShortcutBinding;
+  try {
+    act(() => { update("composerSubmitInBackground", { type: "set", accelerator: "Ctrl+Alt+F8" }); });
+    screen.getByRole("button", { name: "other" }).focus();
+    fireEvent.keyDown(input, chord);
+    input.focus();
+    input.dataset.shortcutRecording = "true";
+    fireEvent.keyDown(input, chord);
+    delete input.dataset.shortcutRecording;
+    act(() => useAppStore.setState({ settingsOpen: true }));
+    fireEvent.keyDown(input, chord);
+    act(() => useAppStore.setState({ settingsOpen: false }));
+    expect(background).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, chord);
+    expect(background).toHaveBeenCalledOnce();
+    act(() => { update("composerSubmitInBackground", { type: "clear" }); });
+    fireEvent.keyDown(input, chord);
+    act(() => { update("composerSubmitInBackground", { type: "set", accelerator: "Ctrl+Alt+F8" }); });
+    view.rerender(<ComposerTextarea rich value={fence + "ts\nconst a = 1\n" + fence} onChange={vi.fn()} onSubmit={submit} onSubmitInBackground={background} />);
+    const code = screen.getByRole("textbox");
+    code.focus();
+    expect(code.querySelector("pre")).toBeTruthy();
+    fireEvent.keyDown(code, chord);
+    expect(background).toHaveBeenCalledOnce();
+    expect(submit).not.toHaveBeenCalled();
+  } finally {
+    act(() => { useAppStore.getState().resetShortcutBindings(); useAppStore.setState({ settingsOpen: false }); });
+  }
+});
+
 it("defers a mode change until the actual IME text is committed without replacing its view or stealing focus", async () => {
   render(<Harness />);
   const input = screen.getByRole("textbox");

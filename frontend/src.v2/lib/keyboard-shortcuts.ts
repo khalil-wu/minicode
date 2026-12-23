@@ -77,7 +77,7 @@ export const SHORTCUT_DEFINITIONS = [
   { id: "browserToggleAnnotationMode", group: "panels", nativeId: "browser.toggleAnnotationMode", label: "切换浏览器批注模式", description: "在内置浏览器中开启或关闭页面批注模式。", action: "Toggle browser annotation mode", defaultBinding: "Mod+Shift+Period" },
   { id: "browserBookmarkPage", group: "panels", nativeId: "browser.bookmarkPage", label: "收藏浏览器页面", description: "收藏或取消收藏当前内置浏览器页面。", action: "Bookmark browser page", defaultBinding: "Mod+D" },
   { id: "composerSubmit", group: "thread", nativeId: "composer.submit", label: "发送消息", description: "发送当前编辑器中的消息", action: "Send message", defaultBinding: "" },
-  { id: "composerSubmitInBackground", group: "thread", nativeId: "composer.submitInBackground", label: "后台发送消息", description: "在后台提交当前消息而不切换焦点。", action: "Submit in background", defaultBinding: "" },
+  { id: "composerSubmitInBackground", group: "thread", nativeId: "composer.submitInBackground", label: "后台发送消息", description: "在后台提交当前消息而不切换焦点。", action: "Submit in background", defaultBinding: "Mod+Enter" },
   { id: "composerCaptureAppshot", group: "thread", nativeId: "composer.captureAppshot", label: "捕获应用快照", description: "截取前台应用窗口快照到当前输入框。", action: "Capture appshot", defaultBinding: "" },
   { id: "composerAddPhotos", group: "thread", nativeId: "composer.addPhotos", label: "添加照片", description: "从本地选择图片附入当前输入框。", action: "Add photos", defaultBinding: "" },
   { id: "composerAddFiles", group: "thread", nativeId: "composer.addFiles", label: "添加文件附件", description: "打开文件选择器将附件添加到当前输入框。", action: "Add files", defaultBinding: "Mod+U" },

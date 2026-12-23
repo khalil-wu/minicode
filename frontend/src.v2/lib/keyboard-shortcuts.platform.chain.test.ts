@@ -69,6 +69,16 @@ describe("platform modifiers and the native shortcut contract", () => {
     expect(keys([{ command: "modelMenu", key: "Alt+ArrowRight F8" }]).forward).toEqual(["Ctrl+Shift+Minus"]);
   });
 
+  it.each(["MacIntel", "Win32", "Linux x86_64"])("yields the implicit background shortcut to a saved CmdOrCtrl+Enter owner on %s", value => {
+    platform(value);
+    const key = value === "MacIntel" ? "Command+Enter" : "Ctrl+Enter";
+    expect(resolveShortcutKeymap([]).composerSubmitInBackground).toEqual(["Mod+Enter"]);
+    expect(resolveShortcutKeymap([{ command: "modelMenu", key }]).composerSubmitInBackground).toEqual([]);
+    expect(resolveShortcutKeymap([{ command: "composerSubmit", key }]).composerSubmitInBackground).toEqual([]);
+    expect(resolveShortcutKeymap([{ command: "modelMenu", key: key + " B" }]).composerSubmitInBackground).toEqual([]);
+    expect(resolveShortcutKeymap([{ command: "composerSubmitInBackground", key: null }]).composerSubmitInBackground).toEqual([]);
+  });
+
   it("reserves the macOS file command for Command and preserves Control for list navigation", () => {
     platform("MacIntel");
     expect(nativeShortcutAction(fileKey({ metaKey: true }), DEFAULT_SHORTCUT_BINDINGS, false)).toBe("globalSearch");

@@ -577,6 +577,74 @@ describe("actual composer durable admission boundary", () => {
     expect((screen.getByRole("textbox", { name: "消息输入" }) as HTMLTextAreaElement).value).toBe("server rejected transport receipt");
   });
 
+  it.each(["shortcut", "command"])("starts a first turn in the background from the home %s without opening the thread", async trigger => {
+    useAppStore.setState({ conversationId: null, activeConversationDraftId: null, conversations: [], messages: [], homeConversationDraftIds: {} });
+    const id = useAppStore.getState().startConversationDraft({ workspaceRoot: root, bindWorkspace: true, sidebarSectionId: "work" });
+    await useAppStore.getState().refreshConversationDraftSelection(id);
+    useAppStore.setState({ draft: "first in background", agentMode: "plan" });
+    wire.holdCreation = true;
+    const view = render(<><MessageList /><Composer /></>);
+    const input = () => screen.getByRole("textbox", { name: "消息输入" }) as HTMLTextAreaElement;
+    input().focus();
+    if (trigger === "shortcut") fireEvent.keyDown(input(), { key: "Enter", code: "Enter", ctrlKey: true });
+    else act(() => { window.dispatchEvent(new Event("composer:submit-in-background")); });
+    const next = useAppStore.getState().activeConversationDraftId!;
+    expect(next).toBeTruthy();
+    expect(next).not.toBe(id);
+    expect(useAppStore.getState().conversationDrafts[next]).toMatchObject({ workspaceRoot: root, sidebarSectionId: "work" });
+    expect(useAppStore.getState()).toMatchObject({ conversationId: null, agentMode: "plan", draft: "" });
+    expect(view.container.querySelector(".user-cell-bubble")).toBeNull();
+    fireEvent.change(input(), { target: { value: "a new unsent idea" } });
+    await waitFor(() => expect(wire.resources.filter(c => c.type === "conversation.create")).toHaveLength(1));
+    const created = wire.resources.find(c => c.type === "conversation.create")!;
+    expect(created).toMatchObject({ activate: false });
+    await act(async () => handleCommandResultEvent({ type: "command.result", command: created.type,
+      client_command_id: created.client_command_id, client_command_type: created.type, level: "success", message: "",
+      data: { conversation_id: created.conversation_id, execution_cwd: root, created: true, activated: false } }));
+    await waitFor(() => expect(wire.commands).toHaveLength(1));
+    const command = wire.commands[0];
+    expect(command).toMatchObject({ conversation_id: created.conversation_id, display_content: "first in background", agent_mode: "plan" });
+    await act(async () => { started(command, command.conversation_id); handleCommandResultEvent(receipt(command, { admitted: true })); });
+    expect(wire.resources.some(c => c.type === "conversation.switch")).toBe(false);
+    expect(useAppStore.getState()).toMatchObject({ conversationId: null, activeConversationDraftId: next, draft: "a new unsent idea", messages: [], isStreaming: false });
+    expect(useAppStore.getState().conversationDrafts[id]).toMatchObject({ adopted: true, conversationId: command.conversation_id });
+    expect(useAppStore.getState().conversationWorkbenchStates[command.conversation_id!].draft).toBe("");
+    expect(input().value).toBe("a new unsent idea");
+    expect((await coldRecords()).find(record => record.owner.id === next)?.draft.draft).toBe("a new unsent idea");
+  });
+
+  it("keeps an existing conversation and its draft untouched by the background command", async () => {
+    useAppStore.setState({ draft: "already in an existing thread", activeConversationDraftId: null });
+    render(<Composer />);
+    await act(async () => { window.dispatchEvent(new Event("composer:submit-in-background")); });
+    expect(wire.commands).toHaveLength(0);
+    expect(wire.resources).toHaveLength(0);
+    expect(useAppStore.getState().draft).toBe("already in an existing thread");
+  });
+
+  it("keeps a rejected background prompt recoverable alongside newer home input", async () => {
+    useAppStore.setState({ conversationId: null, activeConversationDraftId: null, conversations: [], messages: [], homeConversationDraftIds: {} });
+    const id = useAppStore.getState().startConversationDraft({ workspaceRoot: root, bindWorkspace: true });
+    await useAppStore.getState().refreshConversationDraftSelection(id);
+    useAppStore.getState().setDraft("failed background prompt");
+    wire.holdCreation = true;
+    render(<Composer />);
+    act(() => { window.dispatchEvent(new Event("composer:submit-in-background")); });
+    const next = useAppStore.getState().activeConversationDraftId;
+    fireEvent.change(screen.getByRole("textbox", { name: "消息输入" }), { target: { value: "another draft" } });
+    await waitFor(() => expect(wire.resources.some(c => c.type === "conversation.create")).toBe(true));
+    const created = wire.resources.find(c => c.type === "conversation.create")!;
+    await act(async () => handleCommandResultEvent({ type: "command.result", command: created.type,
+      client_command_id: created.client_command_id, client_command_type: created.type, level: "error", message: "Creation rejected", data: { created: false } }));
+    await waitFor(() => expect(useAppStore.getState().conversationDrafts[id].materializing).toBe(false));
+    expect(wire.commands).toHaveLength(0);
+    expect(useAppStore.getState().draft).toBe("another draft");
+    const failed = Object.values(useAppStore.getState().retainedComposerInputs)[0];
+    expect(failed).toMatchObject({ owner: { id: next }, draft: { draft: "failed background prompt" }, message: { deliveryStatus: "failed" } });
+    act(() => { expect(restoreRetainedComposerInput(failed.message.id)).toBe(true); });
+    expect(useAppStore.getState()).toMatchObject({ draft: "failed background prompt", retainedInputEdit: { backup: { draft: "another draft" } } });
+  });
+
   it.each(["enter", "button"])("%s consumes the first draft before creation and carries one user identity into the real conversation", async method => {
     useAppStore.setState({ conversationId: null, activeConversationDraftId: null, conversations: [], messages: [] });
     const draftId = useAppStore.getState().startConversationDraft({ workspaceRoot: root, bindWorkspace: true });

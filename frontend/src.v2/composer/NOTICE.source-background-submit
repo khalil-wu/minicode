@@ -1,0 +1,31 @@
+Background submission in the home composer, 2026-12-23
+
+Read-only source in the installed Codex Desktop 26.1209.32027 webview.asar,
+/Applications/ChatGPT.app/Contents/Resources/webview.asar, webview/assets/async.
+The archive and its declarations are unchanged. No license declaration was
+present in the inspected functions. The paths below describe the behavior
+adapted to MiniCode's existing input controller and conversation transport.
+
+897228.632c8444fa.js declares composer.submitInBackground with CmdOrCtrl+Enter.
+251775.aad25624c3.js resolves explicit assignments before implicit defaults,
+including a saved command claiming the first chord. SHA-256
+94a32f3fca504ec4d55ef223de6a1ff26f658401b2a6cddc8ced798a5ab9c857
+586229.735d144946.js registers the focused new-home composer command. It
+excludes code blocks and dictation and defers to cmdAlways and multiline
+cmdIfMultiline. The callback submits with background navigation and composer
+focus. Its local submit path gives the new thread a separate identity, keeps
+the mode and skips foreground onMessageAdded. SHA-256
+b63c5d8af6bde305ca09d412523c0507b3ad1f5810ebccbbd05154e49dda1c6d
+676334.24dc2dd468.js lH also excludes temporary chats and follow-ups.
+868961.35670e016a.js retains the ordinary editor Mod-Enter path, including
+exitCode. The running-turn alternate action belongs to that separate path.
+
+ComposerTextarea handles the focused key while the palette command still
+enters via composer:submit-in-background. Both use Composer's submission lock,
+materializeConversationDraft, conversation.create with activate false and the
+existing user_message admission and recovery flow. The next home draft owns
+new typing while the prior resource receives the first turn. Evidence under
+output/parity-1223/panels/granted-background-* uses the production Electron
+host, local backend and loopback chat completion fixture. It covers two
+consecutive submissions, separate streamed replies, restart and later draft
+recovery. It does not measure remote, cloud, worktree or original app tabs.

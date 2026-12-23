@@ -400,7 +400,8 @@ export const useKeyboardShortcuts = () => {
         "gitMergePullRequest", "gitOpenPullRequest", "gitToggleBlame",
         "screenshotToCurrentChat", "screenshotToNewChat",
         "browserToggleAnnotationMode", "browserBookmarkPage",
-        "composerSubmitInBackground", "composerCaptureAppshot", "composerAddPhotos", "composerAddFiles",
+        // Only the focused home composer owns the background submission chord.
+        "composerCaptureAppshot", "composerAddPhotos", "composerAddFiles",
         "composerToggleDictation", "composerStartVoiceMode", "toggleTraceRecording", "toggleDebugModal",
         "forceReloadSkills", "openSkills", "manageTasks", "mcpSettings", "personalitySettings",
         "importExternalAgent", "openAvatarOverlay",
@@ -446,7 +447,7 @@ export const useKeyboardShortcuts = () => {
       const state = useAppStore.getState();
       const owner = captureThreadActionOwner();
       const modalContext = isTopLevelModalOpen(state) || isModalTarget(event.target);
-      const enabled = (action: ShortcutActionId) => (state.appMode === "code" || !isCodeShortcut(action))
+      const enabled = (action: ShortcutActionId) => action !== "composerSubmitInBackground" && (state.appMode === "code" || !isCodeShortcut(action))
         && (!modalContext || MODAL_SHORTCUT_ACTIONS.has(action) || (isHistoryAction(action) && canNavigateSettingsHistory(state, event.target)))
         && (!THREAD_ACTION_IDS.includes(action as ThreadActionId)
           || owner !== null && !modalContext && canExecuteThreadAction(action as ThreadActionId, owner));
