@@ -2010,31 +2010,6 @@ def thread_collaboration_prompt(config, snapshot, mode: str, instructions: str |
     }
 
 
-def validate_and_normalize_additional_context(raw_ctx: Any) -> list[dict[str, str]]:
-    """Validate turn/start & turn/steer `additionalContext` entries (Untrusted / Application)."""
-    if raw_ctx is None:
-        return []
-    if not isinstance(raw_ctx, list):
-        raise ValueError("additionalContext must be an array of context items")
-    normalized: list[dict[str, str]] = []
-    for entry in raw_ctx:
-        if not isinstance(entry, Mapping):
-            raise ValueError("each additionalContext item must be an object")
-        raw_kind = str(entry.get("type") or entry.get("source") or "").strip().lower()
-        if raw_kind not in {"untrusted", "application"}:
-            raise ValueError(f"additionalContext item must specify type/source 'untrusted' or 'application', got {raw_kind!r}")
-        raw_text = entry.get("text") if "text" in entry else entry.get("content")
-        if not isinstance(raw_text, str) or not raw_text.strip():
-            raise ValueError("additionalContext item requires non-empty text/content")
-        normalized_entry: dict[str, str] = {"source": raw_kind, "content": raw_text}
-        if isinstance(entry.get("key"), str) and entry["key"].strip():
-            normalized_entry["key"] = entry["key"].strip()
-        if isinstance(entry.get("name"), str) and entry["name"].strip():
-            normalized_entry["name"] = entry["name"].strip()
-        normalized.append(normalized_entry)
-    return normalized
-
-
 def validate_and_normalize_output_schema(raw_schema: Any) -> dict[str, Any] | None:
     if raw_schema is None:
         return None
@@ -4804,15 +4779,11 @@ async def run_thread_turn(
                 if isinstance(recovery_pending_input.get("tool_output"), Mapping)
                 else None
             )
-            additional_context_items = [
-                copy.deepcopy(dict(c))
-                for c in (recovery_pending_input.get("additional_context") or [])
-                if isinstance(c, Mapping)
-            ]
+            additional_context_items = copy.deepcopy(recovery_pending_input.get("additional_context"))
         elif is_recovery_turn:
             prompt, attachments, selected_skills = "", [], []
             tool_output_spec = None
-            additional_context_items = []
+            additional_context_items = None
         else:
             prompt, attachments, selected_skills = _parse_turn_input(params.get("input"), cwd=cwd)
             has_non_empty_input = bool(prompt.strip() or attachments or selected_skills)
@@ -4820,7 +4791,7 @@ async def run_thread_turn(
                 params.get("toolOutput"),
                 has_non_empty_input=has_non_empty_input,
             )
-            additional_context_items = validate_and_normalize_additional_context(params.get("additionalContext"))
+            additional_context_items = params.get("additionalContext")
         output_schema = validate_and_normalize_output_schema(params.get("outputSchema"))
         has_sandbox_param = (
             ("sandboxPolicy" in params and params["sandboxPolicy"] is not None)
@@ -5325,8 +5296,9 @@ async def run_thread_turn(
                 workspace_root=cwd, skill_manager=turn_skill_manager,
                 memory_manager=run_memory_manager,
             )
-        for ctx_entry in additional_context_items:
-            context_builder.append_additional_context_entry(ctx_entry)
+        context_builder.append_client_additional_context(additional_context_items,
+            untrusted_as_tool_output=config.feature_flags.enabled("untrusted_as_tool_output", True),
+            truncation_policy=getattr(model_execution.model_info, "truncation_policy", None))
         if tool_output_spec is not None:
             tool_out_msg = build_turn_tool_output_message(tool_output_spec)
             context_builder._history_store.append(tool_out_msg, raw_content=tool_out_msg.content)
@@ -7762,11 +7734,7 @@ async def run_thread_turn(
             for item in next_steer.preceding_response_items:
                 context_builder.append_injected_response(item)
             next_cmd_map = raw_next_data if isinstance(raw_next_data, Mapping) else {}
-            next_additional = next_cmd_map.get("additional_context")
-            if isinstance(next_additional, list):
-                for ctx_entry in next_additional:
-                    if isinstance(ctx_entry, Mapping):
-                        context_builder.append_additional_context_entry(ctx_entry)
+            context_builder.append_client_additional_context(next_cmd_map.get("additional_context"))
             next_resp_meta = next_cmd_map.get("responsesapi_client_metadata")
             if isinstance(next_resp_meta, Mapping) and next_resp_meta:
                 merged_meta = dict(turn_base_metadata.get("_source_responses_metadata") or {})
@@ -7975,7 +7943,7 @@ async def run_thread_turn(
                         **({"input": copy.deepcopy(init_state["input"])} if "input" in init_state else {}),
                         "attachments": copy.deepcopy(init_state.get("attachments") or []),
                         "selected_skills": copy.deepcopy(init_state.get("selected_skills") or []),
-                        "additional_context": copy.deepcopy(init_state.get("additional_context") or []),
+                        "additional_context": copy.deepcopy(init_state.get("additional_context")),
                         "tool_output": copy.deepcopy(init_state.get("tool_output")),
                         "client_user_message_id": str(init_state.get("client_user_message_id") or ""),
                         "responsesapi_client_metadata": copy.deepcopy(init_state.get("responsesapi_client_metadata")),
@@ -8060,11 +8028,8 @@ async def run_thread_turn(
                         continue
                     content = str(cmd_data.get("content") or "")
                     cmd_attachments = [dict(a) for a in (cmd_data.get("attachments") or []) if isinstance(a, Mapping)]
-                    cmd_additional = cmd_data.get("additional_context")
-                    if isinstance(cmd_additional, list) and live_cb is not None:
-                        for ctx_entry in cmd_additional:
-                            if isinstance(ctx_entry, Mapping):
-                                live_cb.append_additional_context_entry(ctx_entry)
+                    if live_cb is not None:
+                        live_cb.append_client_additional_context(cmd_data.get("additional_context"))
                     if not content.strip() and not cmd_attachments:
                         continue
                     if live_cb is not None and callable(getattr(live_cb, "append_user", None)):

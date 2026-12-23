@@ -1,0 +1,12 @@
+Client additional context follows OpenAI Codex source revision
+097a2c3a077df104c771fd85e4707ed8030b0579.
+Copyright 2025 OpenAI. Licensed under the Apache License, Version 2.0.
+See ../agent/codex_prompt_resources/LICENSE.txt.
+
+Under codex-rs, app-server-protocol/src/protocol/v2/turn.rs defines the
+optional map, entry fields, and experimental capability. The turn processor
+and core/src/session/turn_input.rs validate and deliver submissions.
+core/src/context/world_state/additional_context.rs and mod.rs define the
+bounded rendering, stable hashes, active item IDs and history restoration.
+core/src/session/mod.rs, core/src/context_manager/history.rs and
+protocol/src/protocol.rs define the history truncation token override.
