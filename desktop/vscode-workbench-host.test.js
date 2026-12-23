@@ -106,17 +106,19 @@ test("an unavailable original public startup result does not substitute readines
   assert.equal(f.views[0].webContents.isDestroyed(), true);
 });
 
+function folderNavigationInstall(view, script) {
+  const location = new URL(view.url);
+  const window = { location: { href: location.href }, navigation: { addEventListener(name, listener) {
+    assert.equal(name, "navigate"); view.navigate = listener;
+  } } };
+  view.navigationBridge = window;
+  return runInNewContext(script, { URL, window, document: { getElementById: () => ({
+    getAttribute: () => JSON.stringify({ remoteAuthority: location.host }),
+  }) } });
+}
+
 test("the installed original-navigation gate distinguishes ew from saved workspaces and payloads", async t => {
-  const f = await setup(t, { folderNavigationInstall(view, script) {
-    const location = new URL(view.url);
-    const window = { location: { href: location.href }, navigation: { addEventListener(name, listener) {
-      assert.equal(name, "navigate"); view.navigate = listener;
-    } } };
-    view.navigationBridge = window;
-    return runInNewContext(script, { URL, window, document: { getElementById: () => ({
-      getAttribute: () => JSON.stringify({ remoteAuthority: location.host }),
-    }) } });
-  } });
+  const f = await setup(t, { folderNavigationInstall });
   await f.show();
   const source = f.views[0], origin = new URL(source.url);
   const navigate = (query, cancelable = true, base = origin) => {
@@ -149,6 +151,112 @@ test("the installed original-navigation gate distinguishes ew from saved workspa
   bridge.finish(reuse.sequence); bridge.finish(folder.sequence);
   bridge.finish(two.sequence, false); bridge.finish(one.sequence, true);
   assert.deepEqual(await Promise.all([first, second]), [true, false]);
+});
+
+function commitOriginalPage(view, query) {
+  view.url = new URL(query, view.url).href;
+  view.webContents.emit("did-navigate", {}, view.url, 200, "OK");
+}
+
+test("saved workspace returns to its own original empty window or folder without replacing the owner", async t => {
+  const f = await setup(t, { folderNavigationInstall });
+  for (const root of ["", f.workspaceA]) {
+    await f.show(root);
+    const view = f.views.at(-1);
+    commitOriginalPage(view, "?workspace=/test.code-workspace");
+    await new Promise(setImmediate);
+    const bridge = view.navigationBridge;
+    const navigate = query => {
+      let prevented = false;
+      view.navigate({ destination: { url: new URL(query, view.url).href }, cancelable: true, preventDefault() { prevented = true; } });
+      return prevented;
+    };
+    const back = root ? "?" + new URLSearchParams({ folder: recentFolderPath(root) }) : "?ew=true";
+    assert.equal(navigate(back), false, "the current owner needs the original provider's reload and veto");
+    assert.equal(navigate("?folder=/other"), true, "another owner still needs MiniCode admission");
+    commitOriginalPage(view, back);
+    await new Promise(setImmediate);
+    assert.notEqual(view.navigationBridge, bridge);
+    assert.equal(navigate("?folder=/other"), true);
+    assert.equal(f.host.getState(f.owner).workspaceRoot, root);
+  }
+});
+
+test("saved workspace replaces the source document, retains its owner and restores navigation after original startup", async t => {
+  const startup = deferred(), opened = [];
+  const f = await setup(t, { folderNavigationNext: nextRestoredNavigation,
+    startupFacade: view => new URL(view.url).searchParams.has("workspace") ? startup.promise : [],
+    executeJavaScript: () => true });
+  const folderNavigation = { ownerId: "stable-window", requestOwner: { session_id: "session", conversation_id: "task" },
+    isCurrent: () => true, openWindow: async target => { opened.push(target); return true; } };
+  const original = await f.show(f.workspaceA, { folderNavigation });
+  const source = f.views[0];
+  await source.navigate({ folder: recentFolderPath(f.workspaceB) });
+  const old = f.owner.sent.shift().payload;
+  const previous = source.navigate;
+  const saved = recentFolderPath(path.join(f.workspaceA, "test + 雪 %23.code-workspace"));
+  commitOriginalPage(source, "?" + new URLSearchParams({ workspace: saved }));
+  await new Promise(setImmediate);
+  assert.equal(f.host.claimWorkspaceFolderRequest(f.owner, old.requestId), null);
+  assert.equal(source.navigate, previous);
+  assert.equal(source.scripts.filter(s => s.includes("retrievePerformanceMarks")).length, 2);
+  startup.resolve([]);
+  await new Promise(setImmediate);
+  assert.notEqual(source.navigate, previous);
+  assert.equal(source.scripts.filter(s => s.includes("async function installSourceWindows")).length, 2);
+  assert.deepEqual(source.openHandler({ url: source.url }), { action: "deny" });
+  assert.equal(f.host.getState(f.owner).serverPid, original.serverPid);
+  assert.equal(f.host.getState(f.owner).presentationId, original.presentationId);
+  assert.equal(f.owner.sent.length, 0, "a workspace descriptor does not select or trust a folder");
+  await source.navigate({ ew: "true" }, { newWindow: true });
+  assert.deepEqual(opened, [""]);
+  await source.navigate({ ew: "true" });
+  const request = f.owner.sent.shift().payload;
+  assert.equal(request.kind, "empty");
+  assert.equal(request.sourceWorkspaceRoot, f.workspaceA);
+  assert.deepEqual(await f.host.claimWorkspaceFolderRequest(f.owner, request.requestId), request);
+});
+
+test("saved workspace keeps replaced or foreign documents out of the original source streams", async t => {
+  const late = deferred(), old = deferred();
+  const f = await setup(t, { folderNavigationNext: view => view.scripts.filter(s => s.includes("].next()")).length === 1 ? old.promise : undefined,
+    startupFacade: view => new URL(view.url).searchParams.has("workspace") ? late.promise : [] });
+  const folderNavigation = { ownerId: "stable-window", requestOwner: { session_id: "session", conversation_id: "task" },
+    isCurrent: () => true, openWindow: async () => true };
+  await f.show(f.workspaceA, { folderNavigation });
+  const source = f.views[0], local = new URL(source.url).origin;
+  commitOriginalPage(source, "?workspace=/test.code-workspace");
+  await new Promise(setImmediate);
+  for (const url of ["?workspace=//server/file.code-workspace", "?workspace=/test.code-workspace&payload=[]",
+    "?workspace=/test.code-workspace&ew=true", "?workspace=other.code-workspace", "?workspace=/test.code-workspace#data",
+    "/other?workspace=/test.code-workspace", "https://example.invalid/?workspace=/test.code-workspace"]) {
+    commitOriginalPage(source, new URL(url, local).href);
+  }
+  late.resolve([]);
+  old.resolve({ sequence: 1, url: local + "/?ew=true" });
+  await new Promise(setImmediate);
+  assert.equal(source.scripts.filter(s => s.includes("retrievePerformanceMarks")).length, 2);
+  assert.equal(source.scripts.filter(s => s.includes("Navigation API unavailable")).length, 1);
+  assert.equal(source.scripts.filter(s => s.includes("async function installSourceWindows")).length, 1);
+  assert.equal(f.owner.sent.length, 0);
+});
+
+test("saved workspace reinstalls the original macOS title controls without accepting the prior document's clicks", { skip: process.platform !== "darwin" }, async t => {
+  const reads = [];
+  const f = await setup(t, { chromeInstall: () => ({ height: 35, sourceRevision: reads.length ? 1 : 8 }),
+    chromeNext() { const next = deferred(); reads.push(next); return next.promise; } });
+  f.runtime.chromeReady = true;
+  const { presentationId: epoch } = await f.show();
+  commitOriginalPage(f.views[0], "?workspace=/test.code-workspace");
+  await new Promise(setImmediate);
+  assert.equal(reads.length, 2);
+  assert.equal(f.host.getState(f.owner).chrome.sourceRevision, 1);
+  const click = { epoch, actions: [{ kind: "toggle-chat", epoch }] };
+  reads[0].resolve(click);
+  reads[1].resolve(click);
+  await new Promise(setImmediate);
+  assert.equal(f.owner.sent.filter(e => e.channel.endsWith(":shellAction")).length, 1);
+  assert.equal(reads.length, 3);
 });
 
 test("New Window uses the current provider's target without reusing or unloading its source", async t => {

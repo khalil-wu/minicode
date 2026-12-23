@@ -376,6 +376,15 @@ flush before WorkspaceProvider.open writes the sole ew=true query. The same
 Navigation API adapter recognizes that exact target as an empty-window request;
 saved .code-workspace descriptors, including files with no roots, do not become
 empty windows. Payloads retain their separate integration boundary.
+For a saved workspace the original WorkspaceProvider.open in the pinned
+src/vs/code/browser/workbench/workbench.ts replaces the document on reuse.
+ConfigurationService in src/vs/workbench/services/configuration/browser/
+configurationService.ts still resolves its contents and folder identities.
+The host retires the old document's callbacks only on committed main-frame
+navigation. On a successful local workspace-only load at the same verified
+workbench endpoint it awaits original startup and reinstalls the titlebar,
+navigation and window provider for that document. Opening a workspace file
+does not itself grant MiniCode access to any root or change its conversation.
 The existing main-window claim owns its request/sequence once and invokes the
 existing _minicode.checkWindowClose command. That original hasShutdownVeto path
 retains BrowserWorkingCopyBackupTracker's hot-exit/current-version backup veto.
