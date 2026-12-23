@@ -8,7 +8,7 @@ import { SETTINGS_SHORTCUT_DEFINITIONS, shortcutSettingsCopy, SHORTCUT_SECTIONS,
 import { DEFAULT_SHORTCUT_BINDINGS, allowsShortcutSequences, canShortcutsCoexist, findShortcutConflicts, formatShortcutForDisplay, hasNumberShortcutConflicts, isCodeShortcut, isDesktopOnlyShortcut, shortcutFromEvent, shortcutsEqual, toElectronAccelerator, translateShortcutLabel, type ShortcutActionId } from "../lib/keyboard-shortcuts";
 import { useAppStore } from "../stores";
 import { composerSubmitDisabled, composerSubmitUsesShiftEnter, shortcutKeymapActions, type ShortcutBindingUpdate } from "../lib/shortcut-keymap";
-import { EXTERNAL_BROWSER_SHORTCUT_SETTING as externalSetting } from "./settingsSearch";
+import { EXTERNAL_BROWSER_SHORTCUT_SETTING as externalSetting, settingsEntryMatcher } from "./settingsSearch";
 import { showConfirm } from "./DialogService";
 import { pushToast } from "./ToastContainer";
 import { SelectMenu } from "../components/SelectMenu";
@@ -58,7 +58,25 @@ function ShortcutPencil({ binding, label, disabled, buttonRef, onStart, sourceLa
   </div>;
 }
 
-export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { searchTarget?: string; active?: boolean; toolbarHost?: HTMLElement | null }) => {
+// fwVb.ej renders the active accelerators without any editor controls or settings anchors.
+function ShortcutSummary({ action, label, description, keys }: {
+  action?: ShortcutActionId; label: string; description: string; keys: readonly string[];
+}) {
+  const { t: tr } = useI18n();
+  return <div className="mc-shortcuts-help-row" data-shortcut-id={action}>
+    <div className="mc-shortcuts-help-copy">
+      <div className="mc-shortcuts-help-label">{label}</div>
+      {description && <div className="mc-shortcuts-help-description">{description}</div>}
+    </div>
+    <div className="mc-shortcuts-help-keys">
+      {keys.length ? <div>{keys.map(key => <kbd key={key} className="mc-kbd">{key}</kbd>)}</div> : <span>{tr("未分配")}</span>}
+    </div>
+  </div>;
+}
+
+export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost, readOnly = false }: {
+  searchTarget?: string; active?: boolean; toolbarHost?: HTMLElement | null; readOnly?: boolean;
+}) => {
   const language = useI18n();
   const { t: tr, locale, formatMessage } = language;
   const { preferences, update, pendingKeys } = useDesktopPreferences();
@@ -128,6 +146,7 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
   const focusRestore = useRef<{ action: ShortcutActionId; binding: string | null } | null>(null);
   const pencilRefs = useRef(new Map<string, HTMLButtonElement>());
   const searchRef = useRef<HTMLInputElement>(null);
+  const dialogResults = useRef<HTMLDivElement>(null);
   const bindings = useAppStore(state => state.shortcutBindings);
   const keymap = useAppStore(state => state.shortcutKeymap);
   const appMode = useAppStore(state => state.appMode);
@@ -209,9 +228,10 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
     button?.focus();
   }, [recording, bindings, focusRequest, active]);
   const trimmedQuery = query.trim();
-  const normalizedQuery = trimmedQuery.toLowerCase();
-  const showPreference = (text: string) => isDesktop() && preferences !== null && !byKeystrokes
-    && (!normalizedQuery || text.toLowerCase().includes(normalizedQuery));
+  const queryScore = useMemo(() => settingsEntryMatcher(byKeystrokes ? "" : trimmedQuery), [byKeystrokes, trimmedQuery]);
+  const matchesText = (value: string) => queryScore(value) > 0;
+  const showPreference = (...fields: string[]) => desktopEnv && preferences !== null && !byKeystrokes
+    && (!trimmedQuery || fields.some(matchesText));
   const showReset = customized.length > 0
     || numberPresetOverride === "recentChats"
     || sendShortcut !== "enter"
@@ -229,25 +249,28 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
   const effectiveGroupFilter = groupFilter === "all" || availableGroups.has(groupFilter) ? groupFilter : "all";
   // fwVb passes the selected section and trimmed query to jxU8.P's scrollResetKey.
   useLayoutEffect(() => {
-    const panel = searchRef.current?.closest<HTMLElement>(".settings-center-main");
+    const panel = dialogResults.current ?? searchRef.current?.closest<HTMLElement>(".settings-center-main");
     if (panel && !searchRef.current?.closest("[hidden]")) panel.scrollTop = 0;
   }, [effectiveGroupFilter, trimmedQuery]);
   const sectionShortcuts = effectiveGroupFilter === "all" ? availableShortcuts
     : availableShortcuts.filter(shortcut => shortcut.section === effectiveGroupFilter);
   const sendCommand = sectionShortcuts.find(shortcut => shortcut.id === "composerSubmit");
   const showSendPreference = sendCommand
-    && (!normalizedQuery || (byKeystrokes
+    && (!trimmedQuery || (byKeystrokes
       ? !sendDisabled && sendChoices.find(choice => choice.id === sendShortcut)?.keys.some(key =>
         !(shiftEnterSends && key === "Enter") && matchesLabel(formatShortcutForDisplay(key), query.trim()))
       : [sendTitle, sendDescription, sendCommand.description, ...sendChoices.map(choice => choice.label)]
-        .some(label => label.toLowerCase().includes(normalizedQuery))));
-  const showDictationModePreference = !byKeystrokes && (!normalizedQuery || `${copy.dictationMode} ${copy.dictationModeDescription}`.toLowerCase().includes(normalizedQuery));
-  const showNumberPreference = showPreference(`${copy.number} ${copy.numberDescription} ${copy.tabs} ${copy.chats} ${copy.recentChats}`);
-  const showExternalPreference = showPreference(`${externalTitle} ${externalDescription} ${selectedExternal?.label ?? ""}`);
-  const shortcuts = sectionShortcuts
-    .filter(shortcut => !normalizedQuery || (byKeystrokes
-      ? visibleBindings(shortcut.id).some(binding => matchesLabel(formatShortcutForDisplay(binding), query.trim()))
-      : `${shortcut.id} ${shortcut.commandId} ${shortcut.label} ${shortcut.description} ${shortcut.action} ${formatShortcutForDisplay(visibleBindings(shortcut.id))}`.toLowerCase().includes(normalizedQuery)));
+        .some(matchesText)));
+  const showDictationModePreference = !readOnly && !byKeystrokes && (!trimmedQuery || [copy.dictationMode, copy.dictationModeDescription].some(matchesText));
+  const showNumberPreference = !readOnly && showPreference(copy.number, copy.numberDescription, copy.tabs, copy.chats, copy.recentChats);
+  const showExternalPreference = showPreference(externalTitle, externalDescription, selectedExternal?.label ?? "");
+  const shortcuts = sectionShortcuts.filter(shortcut => {
+    if (!trimmedQuery) return true;
+    if (byKeystrokes) return visibleBindings(shortcut.id).some(binding => matchesLabel(formatShortcutForDisplay(binding), trimmedQuery));
+    // Match fields independently. Also retain direct lookup of a displayed accelerator in settings.
+    return [shortcut.commandId, shortcut.label, shortcut.description].some(matchesText)
+      || (!readOnly && visibleBindings(shortcut.id).some(binding => formatShortcutForDisplay(binding).toLowerCase() === trimmedQuery.toLowerCase()));
+  });
 
   const persistFailedMessage = tr("无法保存快捷键更改，请检查存储空间后重试。");
   const applyShortcutUpdate = (action: ShortcutActionId, updateSpec: ShortcutBindingUpdate): boolean => {
@@ -507,7 +530,9 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
   };
   const resetAction = <button type="button" className="settings-action-button settings-shortcut-reset" disabled={sendPending}
     onClick={() => void reset()}>{tr("全部恢复默认")}</button>;
-  const externalPreference = showExternalPreference && <div className="settings-row settings-shortcut-row settings-shortcut-external-row"
+  const externalPreference = showExternalPreference && (readOnly
+    ? <ShortcutSummary label={externalTitle} description={externalDescription} keys={selectedExternal ? [selectedExternal.label] : []} />
+    : <div className="settings-row settings-shortcut-row settings-shortcut-external-row"
     id={externalSetting.settingId} data-settings-search-entry={externalSetting.settingId} tabIndex={-1}>
     <div className="settings-row-copy">
       <div className="settings-row-title">{externalTitle}</div>
@@ -525,7 +550,7 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
         {externalChoices.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
       </SelectMenu>
     </div>
-  </div>;
+  </div>);
 
   const sections = SHORTCUT_SECTIONS.filter(({ key }) => availableGroups.has(key))
     .map(({ key, titleId }) => ({ id: key, label: formatMessage({ id: titleId }) }));
@@ -573,7 +598,10 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
       </SelectMenu>
     </div>
   );
-  const sendPreference = showSendPreference && <div className="settings-row settings-shortcut-send-row">
+  const sendPreference = showSendPreference && (readOnly
+    ? <ShortcutSummary label={sendTitle} description={sendDescription} keys={[sendDisabled
+      ? formatMessage({ id: "settings.keyboardShortcuts.send.disabled" }) : sendChoices.find(choice => choice.id === sendShortcut)!.label]} />
+    : <div className="settings-row settings-shortcut-send-row">
     <div className="settings-row-copy">
       <div className="settings-row-title">{sendTitle}</div>
       <div className="settings-row-description">{sendDescription}</div>
@@ -587,10 +615,12 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
         {sendChoices.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}
       </SelectMenu>
     </div>
-  </div>;
+  </div>);
   const renderShortcut = (shortcut: typeof shortcuts[number]) => {
     const customSend = shortcut.id === "composerSubmit";
     const actionBindings = visibleBindings(shortcut.id);
+    if (readOnly) return <ShortcutSummary key={shortcut.id} action={shortcut.id} label={shortcut.label}
+      description={shortcut.description} keys={actionBindings.map(formatShortcutForDisplay)} />;
     const sourceLabels = customSend || shortcut.section === "browser";
     const clearLabel = sourceLabels
       ? formatMessage({ id: "settings.hotkeySetter.clearAriaLabel", defaultMessage: locale === "zh-CN" ? "清除“{hotkeyName}”的快捷键" : "Clear shortcut for {hotkeyName}" }, { hotkeyName: shortcut.label })
@@ -629,7 +659,9 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
       })}</div>
     </div>;
   };
-  const noMatches = <div className="settings-empty-inline">{formatMessage({ id: "settings.keyboardShortcuts.noMatches" })}</div>;
+  const noMatches = readOnly
+    ? <div className="mc-shortcuts-help-empty" role="status">{formatMessage({ id: "settings.keyboardShortcuts.noMatches" })}</div>
+    : <div className="settings-empty-inline">{formatMessage({ id: "settings.keyboardShortcuts.noMatches" })}</div>;
   const results = sections.map(({ id, label }) => {
     if (effectiveGroupFilter !== "all" && id !== effectiveGroupFilter) return null;
     const rows = shortcuts.filter(shortcut => shortcut.section === id);
@@ -637,9 +669,9 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
     const last = id === "browser" ? externalPreference : id === "navigation" ? numberPreference : id === "voice" ? dictationPreference : null;
     const empty = !first && !rows.length && !last;
     if (empty && effectiveGroupFilter === "all") return null;
-    return <section key={id} className="settings-group" data-shortcut-section={id}>
-      <h2 className="settings-group-title">{label}</h2>
-      <div className="settings-card settings-shortcuts-card">
+    return <section key={id} className={readOnly ? undefined : "settings-group"} data-shortcut-section={id}>
+      {readOnly ? <h3>{label}</h3> : <h2 className="settings-group-title">{label}</h2>}
+      <div className={readOnly ? "mc-shortcuts-help-card" : "settings-card settings-shortcuts-card"}>
         {first}
         {rows.map(renderShortcut)}
         {last}
@@ -649,12 +681,12 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
   }).filter(Boolean);
 
   return <>
-    {toolbarHost && active && showReset && createPortal(resetAction, toolbarHost)}
-    <section className="settings-group settings-shortcuts">
+    {!readOnly && toolbarHost && active && showReset && createPortal(resetAction, toolbarHost)}
+    <section className={readOnly ? "settings-shortcuts" : "settings-group settings-shortcuts"}>
       <div className="settings-shortcut-controls">
-        <div className="settings-shortcut-search" data-shortcut-recording={active && byKeystrokes ? "true" : undefined}>
+        <div className={readOnly ? "settings-shortcut-search mc-shortcuts-help-search" : "settings-shortcut-search"} data-shortcut-recording={active && byKeystrokes ? "true" : undefined}>
           <SettingsHotkeySourceIcon icon="search" size={18} />
-          <input ref={searchRef} type="text" autoComplete="off" value={query} readOnly={byKeystrokes}
+          <input ref={searchRef} autoFocus={readOnly} type="text" autoComplete="off" value={query} readOnly={byKeystrokes}
             onChange={event => setQuery(event.currentTarget.value)}
             placeholder={formatMessage({ id: byKeystrokes ? "settings.keyboardShortcuts.keystrokeSearch.placeholder" : "settings.keyboardShortcuts.search.placeholder" })}
             aria-label={byKeystrokes
@@ -680,9 +712,9 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
           {query && !byKeystrokes && <button type="button" className="settings-shortcut-clear"
             aria-label={formatMessage({ id: "skills.pageSearchInput.clear", defaultMessage: locale === "zh-CN" ? "清空搜索" : "Clear search" })}
             onClick={() => { setQuery(""); searchRef.current!.focus(); }}><SettingsHotkeySourceIcon icon="clear" /></button>}
-          <button type="button" className="settings-shortcut-search-action" aria-label={tr("按键搜索")} title={tr("按键搜索")}
+          <Tip content={tr("按键搜索")}><button type="button" className="settings-shortcut-search-action" aria-label={tr("按键搜索")}
             aria-pressed={byKeystrokes} onMouseDown={event => event.preventDefault()}
-            onClick={() => { cancelCapture(); setQuery(""); setByKeystrokes(!byKeystrokes); searchRef.current!.focus(); }}><SettingsHotkeySourceIcon icon="record" size={18} /></button>
+            onClick={() => { cancelCapture(); setQuery(""); setByKeystrokes(!byKeystrokes); searchRef.current!.focus(); }}><SettingsHotkeySourceIcon icon="record" size={18} /></button></Tip>
         </div>
         <div role="group" aria-label={formatMessage({ id: "settings.keyboardShortcuts.sectionFilters.label" })} className="settings-shortcut-category-pills">
           {groupTabs.map(tab => (
@@ -700,7 +732,9 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
           ))}
         </div>
       </div>
-      {results.length ? results : <div className="settings-card">{noMatches}</div>}
+      {readOnly ? <div ref={dialogResults} className="mc-shortcuts-help-list">
+        {results.length ? results : <div className="mc-shortcuts-help-card">{noMatches}</div>}
+      </div> : results.length ? results : <div className="settings-card">{noMatches}</div>}
     </section>
   </>;
 };

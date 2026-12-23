@@ -337,15 +337,19 @@ export function settingsPanelTab(tab: Tab): Tab {
     : tab === "features" ? "config" : tab;
 }
 
+/** 103493.DDOY.aM normalizes en dashes in the query and in each candidate. */
+export function settingsEntryMatcher(query: string) {
+  const match = createNativeTextMatcher(query.replaceAll("–", "-"));
+  return (text: string) => match(text.replaceAll("–", "-"));
+}
+
 /** 610328.151e4d736b.js E0CP.e6: exact sections, DDOY.s9 entries, then partial sections. */
 export function rankSettingsSearchResults(panels: readonly SettingsSearchPanel[], options: readonly SearchableSettingsOption[], query: string, locale?: string): SettingsSearchResult[] {
   const trimmed = query.trim();
   if (trimmed.length === 0) return [];
   const normalized = trimmed.toLocaleLowerCase(locale);
   const pageScore = createNativeTextMatcher(trimmed);
-  // DDOY.aM folds en dashes for title and keyword matches only.
-  const matchEntry = createNativeTextMatcher(trimmed.replaceAll("–", "-"));
-  const queryScore = (text: string) => matchEntry(text.replaceAll("–", "-"));
+  const queryScore = settingsEntryMatcher(trimmed);
   const panelByTab = new Map(panels.map(panel => [panel.tab, panel]));
   const destination = (tab: Tab) => {
     const panelTab = settingsPanelTab(tab);
