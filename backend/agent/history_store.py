@@ -109,8 +109,8 @@ def repair_tool_messages(
         )
 
     repaired: list[LLMMessage] = []
-    pending_ids: dict[str, str] = {}
-    pending_order: list[str] = []
+    # Search and ordinary calls occupy distinct slots even with a shared ID.
+    pending: dict[tuple[str, bool], str] = {}
     inserted = 0
     dropped = 0
 
@@ -124,13 +124,10 @@ def repair_tool_messages(
 
     def flush_pending() -> None:
         nonlocal inserted
-        if not pending_order:
-            return
-        for call_id in list(pending_order):
-            repaired.append(make_placeholder(call_id, pending_ids.get(call_id, "unknown")))
+        for (call_id, _), name in pending.items():
+            repaired.append(make_placeholder(call_id, name))
             inserted += 1
-        pending_ids.clear()
-        pending_order.clear()
+        pending.clear()
 
     for index, message in enumerate(messages):
         if typed_results:
@@ -145,18 +142,16 @@ def repair_tool_messages(
             flush_pending()
             repaired.append(message)
             for tool_call in message.tool_calls or []:
-                if tool_call.native_type == "tool_search_call" and typed_results.get(tool_call.id, -1) > index:
-                    pending_search.add(tool_call.id)
-                # Older snapshots may omit native_type. A sibling function
-                # can share the search ID, even inside this same message.
-                if tool_call.id in pending_search:
-                    if tool_call.native_type == "tool_search_call" or (tool_call.name == "tool_search" and any(
+                is_search = tool_call.native_type == "tool_search_call" or (
+                    tool_call.name == "tool_search" and any(
                         item.get("type") == "tool_search_call" and item.get("call_id") == tool_call.id
                         for item in message.provider_items or ()
-                    )):
-                        continue
-                pending_ids[tool_call.id] = tool_call.name
-                pending_order.append(tool_call.id)
+                    )
+                )
+                if is_search and typed_results.get(tool_call.id, -1) > index:
+                    pending_search.add(tool_call.id)
+                    continue
+                pending[tool_call.id, is_search] = tool_call.name
             continue
         if message.role == "tool":
             call_id = str(message.tool_call_id or "").strip()
@@ -171,10 +166,13 @@ def repair_tool_messages(
                 repaired.append(message)
                 pending_search.remove(call_id)
                 continue
-            if call_id and call_id in pending_ids:
+            # Legacy search results and repair markers have no typed payload.
+            key = (call_id, message.name == "tool_search")
+            if key not in pending:
+                key = (call_id, not key[1])
+            if call_id and key in pending:
                 repaired.append(message)
-                pending_ids.pop(call_id, None)
-                pending_order = [pending for pending in pending_order if pending != call_id]
+                del pending[key]
             else:
                 dropped += 1
             continue
