@@ -27,6 +27,10 @@ class ResponsesModelCatalogEntry:
     persistent_instructions: str | None = field(default=None, repr=False)
     experimental_supported_tools: tuple[str, ...] | None = None
     native_model_info: Mapping[str, Any] | None = field(default=None, repr=False, hash=False)
+    provider_ids: tuple[str, ...] = ()
+
+    def belongs_to(self, provider_id: str) -> bool:
+        return not self.provider_ids or provider_id in self.provider_ids
 
     @property
     def reasoning_effort_wire_map(self) -> dict[str, str]:
@@ -296,8 +300,15 @@ def resolve_custom_model_catalog_from_settings(
     if not candidate.is_absolute():
         anchor = base_dir.expanduser().resolve() if isinstance(base_dir, Path) else Path.cwd().resolve()
         candidate = (anchor / candidate).resolve()
+    from backend.config_helpers import _configured_provider_raw, get_active_provider_id
+
     entries = load_custom_model_catalog_json(candidate)
-    return candidate, {slug: entry for slug, entry in entries.items()}
+    # A legacy built-in can also be presented through its generated profile id.
+    settings = dict(settings_data)
+    selected = get_active_provider_id(settings)
+    configured = _configured_provider_raw(settings).lower()
+    owners = (selected, configured) if configured in {"openai", "custom"} and configured != selected else (selected,)
+    return candidate, {slug: replace(entry, provider_ids=owners) for slug, entry in entries.items()}
 
 
 def is_custom_model_catalog_scoped() -> bool:
