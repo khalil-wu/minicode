@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 from datetime import timedelta
 import json
+import logging
 import os
 import sys
 from types import SimpleNamespace
@@ -13,8 +14,9 @@ from mcp.client.streamable_http import streamablehttp_client
 import pytest
 
 from backend.environments import EnvironmentManager
+from backend.mcp.client import MCPClient
 from backend.mcp.executor_http import executor_mcp_http_client_factory
-from backend.mcp.executor_stdio import executor_stdio_client
+from backend.mcp.executor_stdio import _ProcessReader, executor_stdio_client
 from backend.mcp.environment_runtime import remote_mcp_environment_policy
 from backend.skills.environment_catalog import (
     ExecutorCapabilityRoot, ExecutorRootDiscovery, ExecutorSkillCatalog, discover_executor_roots,
@@ -142,20 +144,47 @@ async def test_source_executor_stdio_drives_real_mcp_sdk_and_final_unterminated_
 
 
 @pytest.mark.asyncio
+async def test_executor_reader_reports_bad_lines_and_drains_buffered_messages_at_eof(caplog):
+    caplog.set_level(logging.DEBUG, logger="backend.mcp.executor_stdio")
+    reader = _ProcessReader(SimpleNamespace(subscribe_events=lambda: None), "fixture")
+    reader.output(1, "stdout", b'private-bro')
+    reader.output(2, "stdout", b'ken-json\r\n\r\n{"jsonrpc":"2.0","method":"notifications/first"}\r\n')
+    reader.output(3, "stdout", b'{"private-field":"private-value"}\n{"jsonrpc":"2.0","method":"notifications/last"}')
+    reader.closed = True
+    assert [event.message.root.method async for event in reader.messages()] == [
+        "notifications/first", "notifications/last"]
+    errors = [record for record in caplog.records if record.name == "backend.mcp.executor_stdio"]
+    assert len(errors) == 2
+    assert all(record.levelno == logging.DEBUG and "Ignoring non-JSON line from remote MCP server (fixture)" in
+               record.getMessage() for record in errors)
+    assert "private-" not in caplog.text
+
+
+@pytest.mark.asyncio
 @pytest.mark.skipif(not os.environ.get("MINICODE_SOURCE_EXECUTOR"), reason="requires explicit owned Source executor")
-async def test_source_executor_stdio_delivers_original_parse_error_to_sdk_instead_of_silently_dropping_frame(tmp_path, caplog):
+async def test_source_executor_stdio_logs_bad_lines_without_disconnecting_sdk(tmp_path, caplog):
+    caplog.set_level(logging.DEBUG, logger="backend.mcp.executor_stdio")
     peer = tmp_path / "malformed_mcp.py"
-    peer.write_bytes(b'import sys\nsys.stdout.buffer.write(b\'broken-json\\n{"jsonrpc":"2.0","method":"notifications/owned"}\\n\');sys.stdout.buffer.flush()\n')
+    peer.write_text('import sys\nprint("broken-json")\n'
+        'print(\'{"jsonrpc":"2.0","method":"notifications/owned"}\')\n'
+        'print(\'{"jsonrpc":"2.0","method":false}\', flush=True)\n' + MCP_STDIO_SERVER, encoding="utf-8")
     manager = _native_manager(tmp_path)
     lease = manager.borrow("remote")
     try:
         async with executor_stdio_client(lease, [sys.executable, str(peer)], tmp_path.as_uri(), env={},
             env_policy=remote_mcp_environment_policy(())) as streams:
-            error = await streams[0].receive()
             message = await streams[0].receive()
-            assert isinstance(error, ValueError)
             assert message.message.root.method == "notifications/owned"
-            assert "Failed to parse remote MCP server message" in caplog.text
+            client = MCPClient("owned")
+            async with ClientSession(*streams, read_timeout_seconds=timedelta(seconds=10),
+                                     message_handler=client._sdk_message_handler) as session:
+                assert (await session.initialize()).serverInfo.name == "source-stdio-sdk"
+                assert [tool.name for tool in (await session.list_tools()).tools] == ["finish"]
+                assert client._disconnect_error is None
+            messages = [record.getMessage() for record in caplog.records
+                        if record.name == "backend.mcp.executor_stdio"]
+            assert sum("Ignoring non-JSON line from remote MCP server" in message for message in messages) == 2
+            assert not any(value in " ".join(messages) for value in ("broken-json", "private-value"))
     finally:
         await lease.aclose()
         await manager.close()
