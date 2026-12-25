@@ -847,7 +847,7 @@ it("retires synthetic context immediately across A-to-B-to-A and ignores an olde
     useAppStore.setState({ conversationId: "menu-owner" });
   });
   expect(screen.queryByRole("menu")).toBeNull();
-  await act(async () => finish([{ name: "stale.txt", path: "C:/old/stale.txt", kind: "file" }]));
+  await act(async () => finish([{ name: "stale.txt", path: "C:/menu-project/owned-file/stale.txt", kind: "file" }]));
   expect(screen.queryByRole("menuitem", { name: /stale/ })).toBeNull();
   expect(useAppStore.getState().selectedMentions).toEqual([]);
   expect(useAppStore.getState().draft).toBe("keep owned-file");
@@ -857,7 +857,7 @@ it("retires synthetic context immediately across A-to-B-to-A and ignores an olde
 it("invalidates the old query before a new source result arrives and reuses the current workspace query cache", async () => {
   let finishOld!: (value: Array<{ name: string; path: string; kind: string }>) => void;
   remote.search.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }))
-    .mockResolvedValueOnce([{ name: "current.txt", path: "C:/menu-project/current.txt", kind: "file" }]);
+    .mockResolvedValueOnce([{ name: "current.txt", path: "C:/menu-project/current-query/current.txt", kind: "file" }]);
   const { input, view, insert, open } = queryComposer("keep ");
   const menu = open(); insert("first-query");
   expect(remote.search).not.toHaveBeenCalled();
@@ -865,7 +865,9 @@ it("invalidates the old query before a new source result arrives and reuses the 
   act(() => view.dispatch(view.state.tr.insertText("current-query", 6, view.state.selection.from)));
   expect(menu.getAttribute("data-query")).toBe("current-query");
   await screen.findByRole("menuitem", { name: /current\.txt/ });
-  await act(async () => finishOld([{ name: "stale.txt", path: "C:/old/stale.txt", kind: "file" }]));
+  // Both queries match the stale path, so filtering alone cannot hide a late response.
+  await act(async () => finishOld([{ name: "stale.txt", path: "C:/menu-project/first-query/current-query/stale.txt", kind: "file" }]));
+  expect(screen.getByRole("menuitem", { name: /current\.txt/ })).toBeTruthy();
   expect(screen.queryByRole("menuitem", { name: /stale\.txt/ })).toBeNull();
   expect(remote.search).toHaveBeenCalledTimes(2);
   fireEvent.keyDown(input, { key: "Escape" });

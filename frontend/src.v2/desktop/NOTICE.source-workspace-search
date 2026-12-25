@@ -14,4 +14,13 @@ and its original notices are unchanged.
 MiniCode maps a mixed request to the existing searchFilesByKind bridge
 with kind "all". Without this argument the IPC handler defaults to files.
 The original preload fallback remains available for older desktop builds.
-This change does not replace the search implementation or ranking rules.
+The desktop bridge and the web search endpoint retain their shared order.
+
+For nonempty composer queries only, MenuOverlay follows JRie.D and JRie.G
+from the same archive. D strips an initial ./ before a nonempty suffix.
+G excludes generated and version-control path segments and uses cKy9.r to
+match the label or path. Files with a label match precede the remaining
+matches. Each group sorts by descending label score and ascending label,
+preserving ties. MiniCode reuses composerSuggestionMatcher for this step.
+LAOr derives the displayed relative path in 182679.127b0c668f.js
+SHA-256 a944b39a1b74c7452ff6aa51cccf841f2e78e8ec803c93223534e1402d11c327

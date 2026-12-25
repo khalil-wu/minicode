@@ -5,7 +5,7 @@ import { Archive, AtSign, BarChart3, Bot, Brain, Bug, ChevronRight, Code2, Cpu, 
 import { SourcePetIcon } from "../pets/SourcePetIcon";
 import { chatFileIcon } from "../lib/chat-file-icons";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { isDesktop, fsListTree, fsSearchFiles } from "../desktop/runtime";
+import { isDesktop, fsListTree, fsSearchFiles, type FsSearchResult } from "../desktop/runtime";
 import { useAppStore } from "../stores";
 import { listWorkspaceTree, searchWorkspaceFiles } from "../protocol/workspace";
 import { fuzzyFilter } from "../lib/fuzzy-match";
@@ -26,7 +26,7 @@ const workbenchContextReference = (source: "problems" | "git" | "terminal" | "co
 });
 import { browserOwnerId, readBrowserWorkbench } from "../stores/browser-workbench";
 import { ContextUsageGlyph, projectContextUsage } from "../shell/UsageRing";
-import { rankComposerSuggestions, type ComposerSuggestionCandidate, type ComposerSuggestionSection } from "./composer-suggestion-match";
+import { composerSuggestionMatcher, rankComposerSuggestions, type ComposerSuggestionCandidate, type ComposerSuggestionSection } from "./composer-suggestion-match";
 import type { ComposerSuggestionSource } from "./RichComposerEditor";
 import { appendComposerTokenAnchor } from "./inputSelection";
 
@@ -161,7 +161,7 @@ function relativeWorkspaceSubpath(rawPath: string, workspaceRoot: string): strin
   return normPath;
 }
 
-function isHiddenSuggestionEntry(name: string, rawPath: string, isFolder: boolean, workspaceRoot: string, query: string): boolean {
+function isHiddenTreeEntry(name: string, rawPath: string, workspaceRoot: string): boolean {
   const rel = relativeWorkspaceSubpath(rawPath || name, workspaceRoot);
   // Only inspect segments inside the workspace (never ancestor folders like ~/.codex/worktrees or /private/var).
   const isUnresolvedAbsolute = rel.startsWith("/") || rel.startsWith("~/") || /^[a-zA-Z]:\//.test(rel);
@@ -175,10 +175,7 @@ function isHiddenSuggestionEntry(name: string, rawPath: string, isFolder: boolea
   if (!base) return true;
   if (HIDDEN_VCS_OR_SYSTEM_NAMES.has(base.toLowerCase())) return true;
   if (segments.some((seg) => HIDDEN_VCS_OR_SYSTEM_NAMES.has(seg.toLowerCase()))) return true;
-  if (isFolder && (base.startsWith(".") || segments.some((seg) => seg.startsWith(".")))) return true;
-  const allowDotFiles = query.trim().startsWith(".");
-  if (!allowDotFiles && (base.startsWith(".") || segments.some((seg) => seg.startsWith(".")))) return true;
-  return false;
+  return base.startsWith(".") || segments.some(seg => seg.startsWith("."));
 }
 
 function formatWorkspaceParentDirectory(rawPath: string, workspaceRoot: string): string {
@@ -195,6 +192,26 @@ function formatWorkspaceParentDirectory(rawPath: string, workspaceRoot: string):
     return "";
   }
   return parent;
+}
+
+// JRie.G ranks the composer's file source before combining it with other sections.
+const EXCLUDED_MENTION_PATH = /(?:^|\/)(?:\.(?:git|hg|next|pnpm-store|svn|turbo|yarn)|build|coverage|dist|node_modules)(?:\/|$)/;
+
+function rankMentionFiles(files: FsSearchResult[], query: string, root: string, section: string): FileItem[] {
+  const score = composerSuggestionMatcher(query);
+  return files.map(file => {
+    const path = relativeWorkspaceSubpath(file.path, root);
+    const name = file.name || path.split("/").pop() || file.path;
+    const folder = file.kind === "folder" || /[/\\]$/.test(file.path);
+    const labelScore = score(name);
+    return { file, path, name, folder, labelScore, fileHit: !folder && labelScore > 0 };
+  }).filter(({ path, labelScore }) => !EXCLUDED_MENTION_PATH.test(path) && (labelScore > 0 || score(path) > 0))
+    .sort((a, b) => Number(b.fileHit) - Number(a.fileHit) || b.labelScore - a.labelScore
+      || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    .map(({ file, folder, name }) => {
+      const type = folder ? "folder" : "file";
+      return { name, type, section, description: formatWorkspaceParentDirectory(file.path, root), path: type + ":" + file.path };
+    });
 }
 
 const rememberMentionResults = (cache: Map<string, FileItem[]>, key: string, results: FileItem[]) => {
@@ -542,7 +559,7 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
           .then((entries) => {
             if (searchId !== searchSequenceRef.current) return; // Stale result
             const results = (entries ?? [])
-              .filter((entry) => !isHiddenSuggestionEntry(entry.name || "", entry.path || "", Boolean(entry.isDirectory), root, ""))
+              .filter((entry) => !isHiddenTreeEntry(entry.name || "", entry.path || "", root))
               .slice(0, 8)
               .map((entry) => {
                 const type = entry.isDirectory ? "folder" as const : "file" as const;
@@ -573,7 +590,7 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
           if (searchId !== searchSequenceRef.current) return; // Stale result
           const children = tree?.children ?? [];
           const results = children
-            .filter((node) => !isHiddenSuggestionEntry(node.name || "", node.path || "", Boolean(node.is_dir), root, ""))
+            .filter((node) => !isHiddenTreeEntry(node.name || "", node.path || "", root))
             .slice(0, 8)
             .map((node) => ({
               name: node.name || node.path,
@@ -597,7 +614,9 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
       return invalidate;
     }
 
-    const cacheKey = `${cacheScope}:search:${mentionSearchQuery}`;
+    // JRie.D keeps a bare ./ intact, but searches ./name as a relative path.
+    const fileQuery = mentionSearchQuery.replace(/^\.\/(?=.)/, "");
+    const cacheKey = `${cacheScope}:search:${fileQuery}`;
     const cached = mentionSearchCache.get(cacheKey);
     if (cached) {
       setFileResults(cached);
@@ -610,57 +629,22 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
     const timer = window.setTimeout(() => {
       if (searchId !== searchSequenceRef.current) return;
 
-      if (desktopMode) {
-        fsSearchFiles(workingDirectory || "", mentionSearchQuery, 10, "all")
-          .then((files) => {
-            if (searchId !== searchSequenceRef.current) return; // Stale result
-            const results = files
-              .filter((f) => {
-                const isFolder = f.kind === "folder" || f.path.endsWith("/") || f.path.endsWith("\\");
-                return !isHiddenSuggestionEntry(f.name || "", f.path || "", isFolder, root, mentionSearchQuery);
-              })
-              .map((f) => {
-                const type = f.kind === "folder" || f.path.endsWith("/") || f.path.endsWith("\\") ? "folder" as const : "file" as const;
-                return { name: f.name || f.path, description: formatWorkspaceParentDirectory(f.path, root), type, section: tr("文件"), path: `${type}:${f.path}` };
-              });
-            rememberMentionResults(mentionSearchCache, cacheKey, results);
-            setFileResults(results);
-          })
-          .catch((error: unknown) => {
-            if (searchId !== searchSequenceRef.current) return;
-            setFileResults([]);
-            setFileSearchError(error instanceof Error ? error.message : tr("文件搜索失败，请重试。"));
-          })
-          .finally(() => {
-            if (searchId !== searchSequenceRef.current) return;
-            setSearching(false);
-          });
-      } else {
-        searchWorkspaceFiles(workingDirectory, mentionSearchQuery, 10, "all")
-          .then((files) => {
-            if (searchId !== searchSequenceRef.current) return; // Stale result
-            const results = files
-              .filter((f) => !isHiddenSuggestionEntry(f.name || "", f.path || "", f.kind === "folder", root, mentionSearchQuery))
-              .map((f) => ({
-                name: f.name || f.path,
-                description: formatWorkspaceParentDirectory(f.path, root),
-                type: f.kind === "folder" ? "folder" as const : "file" as const,
-                section: tr("文件"),
-                path: `${f.kind === "folder" ? "folder" : "file"}:${f.path}`,
-              }));
-            rememberMentionResults(mentionSearchCache, cacheKey, results);
-            setFileResults(results);
-          })
-          .catch((error: unknown) => {
-            if (searchId !== searchSequenceRef.current) return;
-            setFileResults([]);
-            setFileSearchError(error instanceof Error ? error.message : tr("文件搜索失败，请重试。"));
-          })
-          .finally(() => {
-            if (searchId !== searchSequenceRef.current) return;
-            setSearching(false);
-          });
-      }
+      const request = desktopMode
+        ? fsSearchFiles(root, fileQuery, 10, "all")
+        : searchWorkspaceFiles(root, fileQuery, 10, "all");
+      request.then(files => {
+        if (searchId !== searchSequenceRef.current) return;
+        const results = rankMentionFiles(files, fileQuery, root, tr("文件"));
+        rememberMentionResults(mentionSearchCache, cacheKey, results);
+        setFileResults(results);
+      }).catch((error: unknown) => {
+        if (searchId !== searchSequenceRef.current) return;
+        setFileResults([]);
+        setFileSearchError(error instanceof Error ? error.message : tr("文件搜索失败，请重试。"));
+      }).finally(() => {
+        if (searchId !== searchSequenceRef.current) return;
+        setSearching(false);
+      });
     }, MENTION_SEARCH_DEBOUNCE_MS);
 
     return () => { window.clearTimeout(timer); invalidate(); };
