@@ -91,3 +91,27 @@ async def test_custom_websocket_omits_admission_metadata_without_mutating_host_i
         assert "internal_chat_message_metadata_passthrough" not in admitted
         assert admitted["content"] == [{"type": "input_text", "text": "hello"}]
     assert message.accepted_input == facts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_function", [False, True])
+async def test_server_search_never_claims_a_client_execution_slot(with_function):
+    search = {"type": "tool_search_call", "id": "search", "execution": "server",
+              "call_id": "shared", "arguments": {"query": "inspect"}}
+    function = {"type": "function_call", "id": "fn", "call_id": "shared", "name": "inspect", "arguments": "{}"}
+    items = [search, function] if with_function else [search]
+
+    async def respond(socket, request, index):
+        for position, item in enumerate(items):
+            for phase in ("added", "done"):
+                await socket.send(json.dumps({"type": f"response.output_item.{phase}",
+                                              "output_index": position, "item": item}))
+        await socket.send(json.dumps(terminal(str(index), output=items)))
+
+    async with endpoint(respond) as (adapter, _, _):
+        events = await collect(adapter, [LLMMessage(role="user", content="Read.")])
+    assert events[-1].type == StreamEventType.DONE, events[-1].raw
+    assert events[-1].provider_items == items
+    expected = ["inspect"] if with_function else []
+    assert [e.tool_call_start.name for e in events if e.tool_call_start] == expected
+    assert [c.name for e in events if e.tool_calls_committed for c in e.tool_calls] == expected

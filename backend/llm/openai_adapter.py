@@ -1663,6 +1663,13 @@ def _responses_provider_items_from_response(
     return items
 
 
+def _responses_client_tool_item(item_type: str, item: Any) -> bool:
+    # Server searches belong to provider history, never to a local dispatch slot.
+    return item_type in {"function_call", "custom_tool_call"} or (
+        item_type == "tool_search_call" and _get_attr_or_item(item, "execution", "client") == "client"
+    )
+
+
 def _responses_tool_calls_from_provider_items(
     provider_items: list[dict[str, Any]],
     custom_fields: dict[str, str] | None = None,
@@ -1671,7 +1678,7 @@ def _responses_tool_calls_from_provider_items(
     tool_calls: list[ToolCallEvent] = []
     for item in provider_items:
         if item.get("type") == "tool_search_call":
-            if item.get("execution", "client") == "client":
+            if _responses_client_tool_item(item["type"], item):
                 tool_calls.append(ToolCallEvent(id=item["call_id"], name="tool_search", arguments=deepcopy(item["arguments"]), native_type="tool_search_call"))
             continue
         if item.get("type") == "custom_tool_call":
@@ -5711,11 +5718,10 @@ class OpenAIAdapter(LLMAdapter):
                             content_kind="text",
                             lifecycle="start",
                         )
-                    elif item_type in {"function_call", "custom_tool_call", "tool_search_call"}:
+                    elif _responses_client_tool_item(item_type, item):
                         item_id = str(_get_attr_or_item(item, "id", "") or "").strip()
                         call_id = str(_get_attr_or_item(item, "call_id", "") or (item_id if item_type == "tool_search_call" else "")).strip()
                         name = "tool_search" if item_type == "tool_search_call" else str(_get_attr_or_item(item, "name", "") or "").strip()
-                        key = call_id
                         if not call_id:
                             yield _responses_tool_protocol_error(
                                 "missing_function_call_id",
@@ -5761,9 +5767,7 @@ class OpenAIAdapter(LLMAdapter):
                         )
                         if isinstance(initial_arguments, str) and initial_arguments:
                             slot["arguments"] = initial_arguments
-                        response_tool_items[key] = slot
-                        if call_id:
-                            response_tool_items[call_id] = slot
+                        response_tool_items[call_id] = slot
                         if item_id:
                             response_tool_items[item_id] = slot
                         if name:
@@ -5908,7 +5912,7 @@ class OpenAIAdapter(LLMAdapter):
                             provider_items=[completed_message],
                             content_token_count=content_token_count,
                         )
-                    if item_type in {"function_call", "custom_tool_call", "tool_search_call"}:
+                    if _responses_client_tool_item(item_type, item):
                         tool_call, protocol_error = finalize_response_function_call(
                             item,
                             event_type=event_type,
