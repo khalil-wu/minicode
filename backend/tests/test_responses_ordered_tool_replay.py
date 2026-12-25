@@ -438,3 +438,40 @@ async def test_shared_function_and_custom_call_replay(tmp_path, custom_first, re
             assert trim_compaction_input(history) == []
     finally:
         await adapter.aclose()
+
+
+@pytest.mark.asyncio
+async def test_completed_custom_call_does_not_retype_a_later_function_with_reused_id(tmp_path):
+    class Inspect(WorkTool):
+        def get_schema(self):
+            schema = super().get_schema()
+            schema.parameters["properties"]["text"] = {"type": "string"}
+            schema.freeform = {"input_field": "text", "description": "Inspect", "format": {"type": "text"}}
+            return schema
+
+    calls = [{"type": "custom_tool_call", "id": "ctc_1", "call_id": "call-1",
+              "name": "inspect", "input": "first", "status": "completed"}, function_call()]
+
+    async def respond(request, _reader, writer):
+        output = calls[request.index - 1:request.index]
+        frames = [{"type": "response.output_item.done", "output_index": 0, "item": item} for item in output]
+        await send_sse(writer, [*frames, terminal(f"response-{request.index}", output=output or None)])
+
+    async with http_endpoint(respond) as endpoint, httpx.AsyncClient(trust_env=False) as client:
+        settings = LLMSettings(api_key="fixture", provider="openai", model="fixture-model", supports_custom_tools=True,
+                               base_url=endpoint.url + "/v1", wire_api="responses", proxy_mode="direct")
+        tool = Inspect("inspect")
+        adapter = OpenAIAdapter(settings, http_client=client)
+        try:
+            state, context, _ = await run_case(tmp_path, adapter, [tool])
+            assert state.terminal_status == "completed", state.stopped_reason
+            assert tool.executions == 2
+            restored = ContextBuilder(llm=adapter, workspace_root=tmp_path)
+            restored.load_snapshot(json.loads(json.dumps(context.export_snapshot())))
+            for replay in (endpoint.requests[2].body["input"], adapter._build_responses_input(restored._history)):
+                paired = [item for item in replay if item.get("call_id") == "call-1"]
+                assert [i["type"] for i in paired] == ["custom_tool_call", "custom_tool_call_output",
+                                                       "function_call", "function_call_output"]
+                assert all("inspect finished" in item["output"] for item in paired[1::2])
+        finally:
+            await adapter.aclose()
