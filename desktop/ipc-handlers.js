@@ -1115,6 +1115,9 @@ function registerIpcHandlers() {
   ipcMain.on("minicode:window:unload:capture", withMainSyncSender("minicode:window:unload:capture", null, (event) => {
     event.returnValue = ctx.captureUnloadIntent(getWin(event));
   }));
+  ipcMain.handle("minicode:window:unload:cancel", withMainSender("minicode:window:unload:cancel", (event, intentId) => {
+    return ctx.cancelUnload(getWin(event), intentId);
+  }));
   ipcMain.handle("minicode:window:unload:resume", withMainSender("minicode:window:unload:resume", (event, intentId) => {
     return ctx.resumeUnload(getWin(event), intentId);
   }));

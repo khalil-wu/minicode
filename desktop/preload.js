@@ -550,6 +550,7 @@ const runtimeConfig = {
       maximize: () => ipcRenderer.invoke("minicode:window:maximize"),
       close: (source) => source === "keyboard" || source === "button" ? ipcRenderer.invoke("minicode:window:close", source) : ipcRenderer.invoke("minicode:window:close"),
       captureUnloadIntent: () => ipcRenderer.sendSync("minicode:window:unload:capture"),
+      cancelUnload: (id) => ipcRenderer.invoke("minicode:window:unload:cancel", id),
       resumeUnload: (id) => ipcRenderer.invoke("minicode:window:unload:resume", id),
     },
     notify: (payload) => ipcRenderer.invoke("minicode:notify", payload),

@@ -8,6 +8,7 @@ import { buildUpdateActivitySnapshot } from "../desktop/updateActivityMirror";
 const close = vi.fn(async () => true);
 let intent: { id: string; action: "close" | "reload"; ignoreCache: boolean; sourceUnloadRequired?: boolean };
 const captureUnloadIntent = vi.fn(() => intent);
+const cancelUnload = vi.fn(async (id: string) => id === intent.id);
 const resumeUnload = vi.fn(async (id: string) => id === intent.id);
 const attemptUnload = () => {
   const event = new Event("beforeunload", { cancelable: true });
@@ -18,9 +19,9 @@ beforeEach(async () => {
   await waitComposerDraftRecovery();
   await resetComposerDraftStorageForTests();
   close.mockClear();
-  captureUnloadIntent.mockClear(); resumeUnload.mockClear();
+  captureUnloadIntent.mockClear(); resumeUnload.mockClear(); cancelUnload.mockClear();
   intent = { id: "fixture-close", action: "close", ignoreCache: false };
-  window.__MINICODE_RUNTIME__ = { windowOwnerId: "primary", desktop: { windowControls: { close, captureUnloadIntent, resumeUnload } } as never };
+  window.__MINICODE_RUNTIME__ = { windowOwnerId: "primary", desktop: { windowControls: { close, captureUnloadIntent, resumeUnload, cancelUnload } } as never };
   useAppStore.setState({ ...emptyComposerDraft(), workingDirectory: "", conversationId: null, conversations: [],
     workspaceComposerDrafts: {}, conversationWorkbenchStates: {}, sideChats: {},
     composerDraftsReady: true, editorTabs: [], activeTabPath: null, activeEditorPath: null });
@@ -64,6 +65,7 @@ describe("composer recovery close and update boundary", () => {
     await vi.waitFor(() => expect(console.error).toHaveBeenCalledWith("Window remains open because authored drafts did not commit", expect.anything()));
     expect(close).not.toHaveBeenCalled();
     expect(resumeUnload).not.toHaveBeenCalled();
+    expect(cancelUnload).toHaveBeenCalledExactlyOnceWith(intent.id);
     expect(useAppStore.getState().draft).toBe("最后一段未发送内容");
     failing.mockRestore();
     attemptUnload();

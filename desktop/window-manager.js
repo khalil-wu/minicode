@@ -1058,6 +1058,24 @@ function reloadWindow(window, ignoreCache = false) {
   else window.webContents.reload();
 }
 
+// A prevented unload can still resume after a successful flush. Only the
+// renderer holding the current intent can report a terminal commit failure.
+function cancelUnload(window, intentId) {
+  const record = getWindowRecord(window);
+  const intent = record?.unloadIntent;
+  if (!intent || intent.id !== intentId) return false;
+  record.unloadIntent = null;
+  if (intent.action === "close") {
+    record.nativeCloseAttempt = false;
+    record.closeConfirmed = false;
+    record.parentDraftsCommitted = false;
+    record.sourceUnloadRequired = false;
+    window.emit("close-cancelled");
+    onMainWindowCloseCancelled(window);
+  }
+  return true;
+}
+
 function resumeUnload(window, intentId) {
   const record = getOwnedWindowRecord(window);
   const intent = record.unloadIntent;
@@ -1399,6 +1417,7 @@ module.exports = {
   getWindowRecordByInstanceId,
   getFocusedMainWindow,
   captureUnloadIntent,
+  cancelUnload,
   resumeUnload,
   reloadWindow,
   setMainWindow,

@@ -507,9 +507,11 @@ if (typeof window !== "undefined") {
     event.preventDefault();
     event.returnValue = "";
     if (desktop && intent) void Promise.all([composerRecovery, flushComposerDrafts(), flushEditorDrafts(), dictationController.settle()])
-      .then(() => desktop.windowControls.resumeUnload(intent.id)).catch(error => {
-      console.error("Window remains open because authored drafts did not commit", error);
-    });
+      .then(() => desktop.windowControls.resumeUnload(intent.id), error => {
+        console.error("Window remains open because authored drafts did not commit", error);
+        return desktop.windowControls.cancelUnload?.(intent.id);
+      })
+      .catch(error => console.error("Failed to acknowledge window unload", error));
   });
   (window as typeof window & { __zustandStore?: typeof useAppStore }).__zustandStore = useAppStore;
   const initialState = useAppStore.getState();

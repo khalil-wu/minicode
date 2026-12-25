@@ -1850,6 +1850,7 @@ export interface MiniCodeDesktop {
     maximize(): Promise<void>;
     close(source?: DesktopWindowCloseSource): Promise<void>;
     captureUnloadIntent(): { id: string; action: "close" | "reload"; ignoreCache: boolean; sourceUnloadRequired?: boolean };
+    cancelUnload?(id: string): Promise<boolean>;
     resumeUnload(id: string): Promise<boolean>;
   };
   notify(payload: {
