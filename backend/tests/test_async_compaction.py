@@ -109,13 +109,17 @@ async def finish(f):
 @pytest.mark.parametrize("override,targeted", [('{"review_target":"RC"}', True), ('{"timestamp":1750000000}', False)])
 async def test_background_compaction_cannot_consume_a_reviewed_target(fixture, override, targeted):
     f = fixture
-    f.metadata["_source_responses_metadata"] = {"request_kind": "turn", "origin": "fixture",
+    f.metadata["_source_responses_metadata"] = {"request_kind": "turn", "thread_id": "owned-thread", "origin": "fixture",
                                                 "misalignment_override": override}
     original = deepcopy(f.metadata)
+    window = f.builder._context_window_state.window_id
     launch(f)
+    f.builder._context_window_state.advance()
     await finish(f)
     [request] = f.endpoint.requests
     canonical = json.loads(request["client_metadata"]["x-codex-turn-metadata"])
+    assert canonical["window_id"] == request["client_metadata"]["x-codex-window-id"] == "owned-thread:0"
+    assert canonical["context_window_id"] == window and canonical["window_number"] == 0
     assert canonical["origin"] == "fixture"
     assert canonical["compaction"]["implementation"] == "responses_compaction_v2"
     if targeted:

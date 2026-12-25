@@ -101,3 +101,13 @@ core/src/compact_remote_v2_attempt.rs capture a fresh standalone compact
 turn. MiniCode's V2 path resolves that turn's selected executor and network
 policy before assembling the dispatch metadata. Its environment snapshot
 owns any pending Git enrichment until the compaction task ends.
+
+core/src/session/mod.rs::current_window_from_state and session/session.rs::
+with_window_and_fork_metadata attach the thread's numbered window and the
+active context ID to model and compaction requests. See also session/
+startup_prewarm.rs and core/src/responses_metadata.rs::compatibility_headers.
+MiniCode shares the initial ContextWindowState ID across the desktop startup
+prefix and the first turn, then reads the committed window from the existing
+snapshot. A compaction names its input window. Subsequent requests see the
+next window only after replacement. Native extension and unscoped requests
+do not inherit the thread window.

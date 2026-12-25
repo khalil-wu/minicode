@@ -9482,7 +9482,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         checker = PermissionChecker(config.permissions, cwd)
         permission = build_thread_permission_context(record, {}, permission_checker=checker, cwd=cwd, thread_id=tid)
         builder = build_restored_context_builder(record, llm=adapter, workspace_root=cwd,
-            config=config, restore_history=False)
+            config=config, restore_history=False, thread_runtime=owner)
         run = RunContext(model_execution=execution, active_model_execution=execution,
             context_builder=builder, environment_thread_runtime=owner, conversation_repository=self.repository)
         async with AsyncExitStack() as stack:
@@ -9520,6 +9520,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 "query_source": "user", "_source_hosted_web_search_tool": run.toolset_policy.hosted_web_search_tool}
             source = thread_responses_metadata(record, owner.history_initialization)
             source["agent_name"] = AgentPath.main(tid).logical_name
+            source.update(builder._context_window_state.responses_metadata(tid))
             source.update(turn_sandbox_metadata(run, permission, execution, cwd))
             stored = (record.context_snapshot or {}).get("app_server_settings") or {}
             source.update(responses_review_metadata(execution.model_info, routes_approval_policy_to_guardian(
@@ -9696,6 +9697,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     llm=llm_adapter,
                     workspace_root=cwd,
                     config=config,
+                    thread_runtime=thread_rt_for_compact,
                     memory_manager=compact_memory_manager,
                 )
                 if active_turn is None and context_builder.history_length == 0:

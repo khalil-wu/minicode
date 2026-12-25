@@ -6,6 +6,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 import json
 import subprocess
 import sys
+from uuid import UUID
 
 import pytest
 from websockets.asyncio.server import serve
@@ -13,7 +14,7 @@ from websockets.asyncio.server import serve
 from backend.app_server.service import AppServerService
 from backend.config import SettingsError, _configured_responses_api_metadata
 from backend.conversations.repository import ConversationRepository
-from backend.tests.guardian_http_fixture import http_endpoint, send_sse
+from backend.tests.guardian_http_fixture import http_endpoint, send_json, send_sse
 from backend.tests.test_app_server_message_phase import (
     _desktop_socket, _isolate_settings_env, _responses, _write_phase_settings,
 )
@@ -134,6 +135,18 @@ async def test_metadata_decode_precedes_capability_and_thread_lookup(tmp_path, m
         await service.shutdown()
 
 
+def _window(body, tid, number, headers=None):
+    client = body["client_metadata"]
+    meta = json.loads(client["x-codex-turn-metadata"])
+    assert meta["window_id"] == client["x-codex-window-id"] == f"{tid}:{number}"
+    assert meta["window_number"] == number and UUID(meta["context_window_id"]).version == 7
+    assert not {"context_window_id", "window_id", "window_number"} & client.keys()
+    if headers is not None:
+        assert headers["x-codex-window-id"] == meta["window_id"]
+        assert json.loads(headers["x-codex-turn-metadata"]) == meta
+    return meta["context_window_id"]
+
+
 def _turn_metadata(body, tid, source, *, prewarm=False):
     client = body["client_metadata"]
     encoded = client["x-codex-turn-metadata"]
@@ -153,10 +166,12 @@ def _turn_metadata(body, tid, source, *, prewarm=False):
 
 
 @asynccontextmanager
-async def _responses_socket(settings, workspace):
+async def _responses_socket(settings, workspace, *, handshakes=None):
     received = []
 
     async def respond(socket):
+        if handshakes is not None:
+            handshakes.append(socket.request.headers)
         async for raw in socket:
             body = json.loads(raw)
             received.append(body)
@@ -536,7 +551,8 @@ async def test_metadata_in_websocket_prewarm_real_turn_and_cold_resume(tmp_path,
     settings = _isolate_settings_env(monkeypatch, tmp_path)
     workspace, store = tmp_path / "workspace", tmp_path / "store"
     workspace.mkdir()
-    async with _responses_socket(settings, workspace) as received:
+    handshakes = []
+    async with _responses_socket(settings, workspace, handshakes=handshakes) as received:
         async with _desktop_socket(workspace, store) as (rpc, receive, _):
             tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture",
                              threadSource=source))["thread"]["id"]
@@ -545,6 +561,10 @@ async def test_metadata_in_websocket_prewarm_real_turn_and_cold_resume(tmp_path,
             await rpc("thread/resume", threadId=tid)
             assert (await _run_turn(rpc, receive, tid, "Continue."))["status"] == "completed"
     assert len(received) == 4
+    assert len(handshakes) == 2
+    contexts = {_window(body, tid, 0, handshakes[i // 2] if i % 2 == 0 else None)
+                for i, body in enumerate(received)}
+    assert len(contexts) == 1
     for i, request in enumerate(received):
         meta = _turn_metadata(request, tid, source, prewarm=i % 2 == 0)
         assert meta["history_initialization"] == ("new" if i < 2 else "cold_resume")
@@ -651,6 +671,7 @@ async def test_ephemeral_fork_shares_cache_but_keeps_its_session_identity(tmp_pa
         bodies = endpoint if websocket else [r.body for r in endpoint.requests]
         expected = [parent, parent, child, child, parent] if websocket else [parent, child, parent]
         assert child != parent
+        assert len({_window(body, tid, 0) for body, tid in zip(bodies, expected, strict=True)}) == 1
         for i, (body, tid) in enumerate(zip(bodies, expected, strict=True)):
             assert body["prompt_cache_key"] == parent
             client = body["client_metadata"]
@@ -710,6 +731,66 @@ async def test_fork_initialization_and_cutoff_survive_reconnect_and_reload(tmp_p
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["completed", "failed", "interrupted"])
+async def test_native_compaction_window_changes_only_after_commit(tmp_path, monkeypatch, status):
+    from backend.tests.test_app_server_message_phase import _compaction_response
+
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    started, disconnected = asyncio.Event(), asyncio.Event()
+
+    async def respond(request, reader, writer):
+        if request.index != 2:
+            await send_sse(writer, _responses([(f"answer-{request.index}", "final_answer", "Done.")]))
+            return
+        assert request.body["input"][-1] == {"type": "compaction_trigger"}
+        started.set()
+        if status == "interrupted":
+            assert await reader.read() == b""
+            disconnected.set()
+        elif status == "failed":
+            await send_json(writer, {"error": {"message": "invalid compaction", "type": "invalid_request_error"}}, 400)
+        else:
+            await send_sse(writer, _compaction_response())
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        config = json.loads(settings.read_text())
+        config["model_providers"]["phase_fixture"]["capabilities"] = {"remote_compaction": "v2"}
+        settings.write_text(json.dumps(config))
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            assert (await _run_turn(rpc, receive, tid))["status"] == "completed"
+            mark = len(events)
+            await rpc("thread/compact/start", threadId=tid)
+            await asyncio.wait_for(started.wait(), 10)
+            if status == "interrupted":
+                while not (begin := [e for e in events[mark:] if e.get("method") == "turn/started"]):
+                    await receive()
+                await rpc("turn/interrupt", threadId=tid, turnId=begin[0]["params"]["turn"]["id"])
+                await asyncio.wait_for(disconnected.wait(), 5)
+            while not (ends := [e for e in events[mark:] if e.get("method") == "turn/completed"]):
+                await receive()
+            assert ends[0]["params"]["turn"]["status"] == status
+            last = (await rpc("thread/read", threadId=tid, includeTurns=True))["thread"]["turns"][-1]
+            assert last["status"] == status
+            assert [item["type"] for item in last["items"]] == (["contextCompaction"] if status == "completed" else [])
+            assert (await _run_turn(rpc, receive, tid, "After compact."))["status"] == "completed"
+        async with _desktop_socket(workspace, store) as (rpc, receive, _):
+            await rpc("thread/resume", threadId=tid)
+            assert (await _run_turn(rpc, receive, tid, "After reconnect."))["status"] == "completed"
+    first, compact, after, restored = endpoint.requests
+    old = _window(first.body, tid, 0, first.headers)
+    assert _window(compact.body, tid, 0, compact.headers) == old
+    number = int(status == "completed")
+    new = _window(after.body, tid, number, after.headers)
+    assert _window(restored.body, tid, number, restored.headers) == new
+    assert (new != old) == (status == "completed")
+    assert ("fixture-window" in json.dumps(after.body["input"])) == (status == "completed")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("websocket", [True, False])
 @pytest.mark.parametrize("forked", [False, True])
 async def test_manual_compaction_owns_a_separate_turn_in_the_same_thread(tmp_path, monkeypatch, websocket, forked):
@@ -743,6 +824,9 @@ async def test_manual_compaction_owns_a_separate_turn_in_the_same_thread(tmp_pat
             assert after["status"] == "completed"
         bodies = endpoint if websocket else [r.body for r in endpoint.requests]
         previous, request, following = bodies[-3:]
+        old = _window(previous, tid, 0)
+        assert _window(request, tid, 0) == old
+        assert _window(following, tid, 1) != old
         source = "temporary" if forked else "feature:parity"
         assert _turn_metadata(previous, tid, source)["turn_id"] == before["id"]
         assert _turn_metadata(following, tid, source)["turn_id"] == after["id"]
@@ -796,6 +880,9 @@ async def test_pre_turn_compaction_reserves_review_target_for_the_user_request(t
                 pass
             assert end["params"]["turn"]["status"] == "completed"
         _, compact, sampling = endpoint.requests
+        old = _window(endpoint.requests[0].body, tid, 0)
+        assert _window(compact.body, tid, 0, compact.headers) == old
+        assert _window(sampling.body, tid, 1, sampling.headers) != old
         canonical = json.loads(compact.body["client_metadata"]["x-codex-turn-metadata"])
         final = _turn_metadata(sampling.body, tid, "feature:parity")
         assert canonical["request_kind"] == "compaction" and canonical["compaction"]["phase"] == "pre_turn"
