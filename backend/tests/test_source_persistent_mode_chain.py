@@ -670,3 +670,85 @@ def test_retained_legacy_developer_fragments_require_replacement_or_removal(acti
     saved = {"persistent_mode": PersistentModeState("current").snapshot()}
     _, update = current.render_diff(saved, None, [LLMMessage(role="user", content=previous)])
     assert (update.content if update else None) == (_block("current") if active else None)
+
+
+async def _await_exec_approval(root):
+    """Child process intentionally killed while the first request is pending."""
+    with pytest.MonkeyPatch.context() as patch:
+        _isolate_settings_env(patch, root)
+        workspace = root / "workspace"
+        async with _permission_socket(workspace, root / "store") as (rpc, receive, _, events):
+            opened = await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture", model="gpt-5.5",
+                               approvalPolicy="on-request", sandbox="workspace-write")
+            tid = opened["thread"]["id"]
+            turn = await rpc("turn/start", threadId=tid, effort="persistent", input=[{"type": "text", "text": "Begin."}])
+            while not (requests := [e for e in events if e.get("method") == "item/commandExecution/requestApproval"]):
+                assert (await receive()).get("method") != "turn/completed", events
+            assert [r["params"]["itemId"] for r in requests] == ["cmd1"]
+            assert [e["params"]["item"]["id"] for e in events if e.get("method") == "item/started"
+                    and e["params"]["item"]["type"] == "commandExecution"] == ["cmd1"]
+            assert [e["method"] for e in events if e.get("method") == "item/commandExecution/requestApproval"
+                    or (e.get("method") == "item/started" and e["params"]["item"]["id"] == "cmd1")] == [
+                "item/started", "item/commandExecution/requestApproval",
+            ]
+            print("APPROVAL", tid, turn["turn"]["id"], flush=True)
+            await asyncio.Event().wait()
+
+
+@pytest.mark.asyncio
+async def test_killed_exec_approval_with_queued_call_cold_resume(tmp_path, monkeypatch):
+    import sys
+
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setenv("MINICODE_MAX_TOOL_CONCURRENCY", "1")
+
+    async def respond(request, _, writer):
+        if request.index == 1:
+            args = {"cmd": "touch unexpected", "login": False, "sandbox_permissions": "require_escalated",
+                    "justification": "Request approval before running the fixture."}
+            calls = [{"type": "function_call", "id": f"fn{i}", "call_id": f"cmd{i}", "status": "completed",
+                      "name": "exec_command", "arguments": json.dumps(args)} for i in (1, 2)]
+            frames = _provider_tool_item(1, calls[0])
+            frames[-1]["response"]["output"] = calls
+            frames[-1:-1] = [{**f, "output_index": 1} for f in _provider_tool_item(1, calls[1])[1:-1]]
+        else:
+            frames = _provider_final("resp2", "Done.")
+        await send_sse(writer, frames)
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        child = await asyncio.create_subprocess_exec(
+            sys.executable, "-B", "-c", "import asyncio, sys, pathlib; "
+            "from backend.tests.test_source_persistent_mode_chain import _await_exec_approval; "
+            "asyncio.run(_await_exec_approval(pathlib.Path(sys.argv[1])))", str(tmp_path),
+            stdout=asyncio.subprocess.PIPE,
+        )
+        try:
+            async with asyncio.timeout(20):
+                while line := await child.stdout.readline():
+                    if line.startswith(b"APPROVAL "):
+                        _, tid, turn_id = line.decode().split()
+                        break
+                else:
+                    pytest.fail("Approval process exited before request")
+        finally:
+            if child.returncode is None:
+                child.kill()
+            await child.wait()
+        async with _permission_socket(workspace, tmp_path / "store") as (rpc, receive, _, events):
+            [turn] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
+            assert turn["id"] == turn_id and turn["status"] == "interrupted", turn
+            assert [item["type"] for item in turn["items"]] == ["userMessage"]
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "After restart."}])
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed"
+            assert not any(e.get("method") == "item/commandExecution/requestApproval" for e in events)
+    assert not (workspace / "unexpected").exists()
+    _, followup = endpoint.requests
+    items = followup.body["input"]
+    assert not [i for i in items if i.get("type") in {"function_call", "function_call_output"}]
+    inputs = [i["content"][0]["text"] for i in items if i.get("role") == "user"]
+    assert [text for text in inputs if text in {"Begin.", "After restart."}] == ["Begin.", "After restart."]
