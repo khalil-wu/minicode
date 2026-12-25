@@ -711,7 +711,7 @@ async function sourceCloseFixture({ check, confirm = false, response = 0, before
     onMainWindowCloseCancelled() { cancelled += 1; manager.resetAppQuitting(); },
     onMainWindowUnloadPrevented: unloadPrevented,
   });
-  return { manager, win: await manager.createNewWindow(),
+  return { manager, electron, win: await manager.createNewWindow(),
     state: () => ({ cancelled, closed, dialogs }),
     settle: () => new Promise(resolve => setImmediate(resolve)),
   };
@@ -966,4 +966,146 @@ test("a later parent draft barrier notifies the existing source recovery owner w
   f.manager.resumeUnload(f.win, intent.id);
   await f.settle();
   assert.equal(f.win.isDestroyed(), true);
+});
+
+// Exercise the registered before-quit callback and the real window-manager
+// close listeners together. The sync application alert has no window parent.
+async function reviewQuitFixture(options = {}) {
+  const f = await sourceCloseFixture(options);
+  const { manager, electron } = f;
+  const events = [], alerts = [];
+  const app = new EventEmitter();
+  electron.app.getName = () => "MiniCode";
+  electron.app.getLocale = () => options.locale || "en-US";
+  const quit = () => {
+    const event = { prevented: false, preventDefault() { this.prevented = true; } };
+    app.emit("before-quit", event);
+    assert.equal(event.prevented, true);
+  };
+  electron.dialog.showMessageBoxSync = (...args) => {
+    alerts.push(args);
+    return options.answer?.(quit) ?? 0;
+  };
+  const source = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
+  const before = source.match(/app.on\("before-quit", \(event\) => \{[\s\S]*?\n\}\);/)[0];
+  const cancelled = source.slice(source.indexOf("  onMainWindowCloseCancelled:"), source.indexOf("  onMainWindowUnloadPrevented:"));
+  const context = {
+    app, windowManager: manager, appQuitRequested: false, quitCleanupStarted: false, quitCleanupComplete: false,
+    rollbackPreparationInProgress: false, appendDesktopLog() {}, browserHistory: { flushSync() {} }, browserBookmarks: { flushSync() {} },
+    embeddedBrowserManager: {}, utils: {}, vscodeWorkbenchHost: { restoreAfterCloseCancelled() { events.push("restore"); } },
+    backendSidecar: { requestBackendStop() { events.push("stop"); }, resetStopRequested() { events.push("reset"); } },
+    dictationSetup: { dispose() { events.push("dictation"); }, cancelClose() {} },
+    miniQuickChat: { prepareClose() { events.push("mini"); }, cancelClose() {} },
+  };
+  require("node:vm").runInNewContext(before + "\nwindowManager.init({" + cancelled + "});", context);
+  return { ...f, quit, alerts, events };
+}
+
+test("app quit asks once for all local review drafts before touching any primary, Mini or backend", async () => {
+  let answer = 0;
+  const f = await reviewQuitFixture({ confirm: true, answer: () => answer });
+  const other = await f.manager.createNewWindow(), mini = new f.win.constructor();
+  f.manager.registerAuxiliaryWindow(mini, { kind: "mini" });
+  const draft = { count: 2, conversationId: "local", summary: "private draft" };
+  f.manager.setUnsentReviewComments(other, draft);
+  f.quit();
+  assert.deepEqual(f.events, []);
+  assert.deepEqual([f.win, other, mini].map(win => win.closeAttempts), [0, 0, 0]);
+  assert.equal(f.manager.getAppQuitting(), false);
+  assert.deepEqual({ ...f.manager.getWindowRecord(other).unsentReviewComments }, draft);
+  assert.equal(f.alerts.length, 1);
+  assert.equal(f.alerts[0].length, 1);
+  const [box] = f.alerts[0];
+  assert.deepEqual({ ...box, buttons: [...box.buttons] }, { type: "warning", message: "Quit MiniCode?",
+    detail: "Quitting will discard unsent Git review comments.", buttons: ["Cancel", "Quit"], defaultId: 0, cancelId: 0, noLink: true });
+  f.manager.setUnsentReviewComments(f.win, { count: 1 });
+  answer = 1;
+  f.quit();
+  assert.equal(f.alerts.length, 2);
+  assert.equal(f.state().dialogs, 0, "the application confirmation covers both windows");
+  assert.deepEqual(f.events, ["dictation", "stop", "mini"]);
+  assert.deepEqual([f.win, other, mini].map(win => win.isDestroyed()), [true, true, true]);
+});
+
+test("app quit rejects a failed, reentrant or stale review confirmation and retries with current drafts", async () => {
+  let step = 0;
+  const f = await reviewQuitFixture({ locale: "zh-CN", answer(quit) {
+    if (++step === 1) throw new Error("dialog unavailable");
+    if (step === 2) { quit(); f.manager.setUnsentReviewComments(f.win, { count: 2 }); }
+    return 1;
+  } });
+  f.manager.setUnsentReviewComments(f.win, { count: 1 });
+  f.quit(); f.quit();
+  assert.equal(f.alerts.length, 2);
+  assert.equal(f.alerts[0][0].message, "退出 MiniCode？");
+  assert.equal(f.alerts[0][0].detail, "退出后，尚未发送的 Git 审阅评论将被丢弃。");
+  assert.deepEqual([...f.alerts[0][0].buttons], ["取消", "退出"]);
+  assert.deepEqual(f.events, []);
+  assert.equal(f.win.closeAttempts, 0);
+  f.quit();
+  assert.equal(f.alerts.length, 3);
+  assert.equal(f.win.isDestroyed(), true);
+});
+
+test("app quit preserves source veto and renews review approval after a cancelled close", async () => {
+  let allowed = false, checks = 0;
+  const f = await reviewQuitFixture({ answer: () => 1, check: async () => { checks++; return allowed; } });
+  f.manager.setUnsentReviewComments(f.win, 1);
+  f.quit(); f.quit();
+  await f.settle();
+  assert.equal(f.alerts.length, 1);
+  assert.equal(checks, 1);
+  assert.equal(f.win.isDestroyed(), false);
+  assert.equal(f.manager.getAppQuitting(), false);
+  assert.deepEqual(f.events, ["dictation", "stop", "mini", "reset", "restore"]);
+  allowed = true;
+  f.quit(); await f.settle();
+  assert.equal(f.alerts.length, 2);
+  assert.equal(checks, 2);
+  assert.equal(f.win.isDestroyed(), true);
+});
+
+test("app quit does not race an ordinary close dialog or alert for cleared review drafts", async () => {
+  let resolve;
+  const f = await reviewQuitFixture({ messageBox: () => new Promise(done => { resolve = done; }) });
+  f.manager.setUnsentReviewComments(f.win, 1);
+  f.win.close(); f.quit();
+  assert.equal(f.state().dialogs, 1);
+  assert.equal(f.alerts.length, 0);
+  assert.deepEqual(f.events, []);
+  resolve({ response: 0 }); await f.settle();
+  assert.equal(f.win.isDestroyed(), false);
+  f.manager.setUnsentReviewComments(f.win, 0);
+  f.quit();
+  assert.equal(f.alerts.length, 0);
+  assert.equal(f.win.isDestroyed(), true);
+});
+
+test("app quit approval cannot discard a replacement draft while the source close check is pending", async () => {
+  const f = await reviewQuitFixture({ answer: () => 1, check: async () => true });
+  f.manager.setUnsentReviewComments(f.win, { count: 1, conversationId: "first" });
+  f.quit();
+  f.manager.setUnsentReviewComments(f.win, { count: 1, conversationId: "second" });
+  await f.settle();
+  assert.equal(f.alerts.length, 1);
+  assert.equal(f.state().dialogs, 1, "the later review still requires the window's own confirmation");
+  assert.equal(f.win.isDestroyed(), false);
+  assert.equal(f.manager.getAppQuitting(), false);
+  assert.equal(f.manager.getWindowRecord(f.win).unsentReviewComments.conversationId, "second");
+  f.quit(); await f.settle();
+  assert.equal(f.alerts.length, 2);
+  assert.equal(f.win.isDestroyed(), true);
+});
+
+test("app quit retries a pending Code check without restarting shutdown or approving a newer veto", async () => {
+  let checks = 0;
+  const f = await reviewQuitFixture({ answer: () => 1, check: async () => ++checks === 1 });
+  f.manager.setUnsentReviewComments(f.win, 1);
+  f.quit(); f.quit();
+  await f.settle();
+  assert.equal(f.alerts.length, 1);
+  assert.equal(checks, 2);
+  assert.equal(f.win.isDestroyed(), false);
+  assert.equal(f.manager.getAppQuitting(), false);
+  assert.deepEqual(f.events, ["dictation", "stop", "mini", "reset", "restore"]);
 });

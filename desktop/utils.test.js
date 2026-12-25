@@ -810,7 +810,8 @@ test("W8DT1-12: local app-host bridges (tabDragPreview, getKeyboardLayout, openC
   // Verify window-manager close handler intercepts close when unsentReviewComments.count > 0
   const wmSource = fs.readFileSync(path.join(__dirname, "window-manager.js"), "utf8");
   assert.match(wmSource, /const unsentCount = Number\(record\.unsentReviewComments\?\.count\) \|\| 0;/);
-  assert.match(wmSource, /if \(!record\.closeConfirmed && \(unsentCount > 0 \|\| needsClosePref\)\)/);
+  assert.match(wmSource, /const needsReviewConfirmation = unsentCount > 0 && !approvedQuitReviews\.has\(record\.unsentReviewComments\);/);
+  assert.match(wmSource, /if \(!record\.closeConfirmed && \(needsReviewConfirmation \|\| needsClosePref\)\)/);
   const preloadSource = fs.readFileSync(path.join(__dirname, "preload.js"), "utf8");
   assert.match(preloadSource, /appHost:\s*\{[\s\S]*tabDragPreview:[\s\S]*onKeyboardLayoutChanged:[\s\S]*openConfigToml:[\s\S]*setUnsentReviewComments:/);
 });

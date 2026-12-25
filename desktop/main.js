@@ -2954,22 +2954,29 @@ async function prepareAutomaticRollback() {
 app.on("before-quit", (event) => {
   if (quitCleanupComplete) return;
   event.preventDefault();
-  if (rollbackPreparationInProgress) return;
-  appQuitRequested = true;
-  windowManager.markAppQuitting?.();
-  dictationSetup.dispose();
-  try { browserHistory.flushSync(); } catch (error) { appendDesktopLog(`[desktop] browser history flush failed: ${error.message}`); }
-  try { browserBookmarks.flushSync(); } catch (error) { appendDesktopLog(`[desktop] browser bookmarks flush failed: ${error.message}`); }
-  try { embeddedBrowserManager.persistWindowSnapshots?.(); } catch (error) { appendDesktopLog(`[desktop] browser page snapshots flush failed: ${error.message}`); }
-  try { utils.flushDesktopLogSync(); } catch { /* ignore shutdown flush errors */ }
-  backendSidecar.requestBackendStop();
+  if (rollbackPreparationInProgress || quitCleanupStarted) return;
+  if (!appQuitRequested && !windowManager.confirmAppQuit()) return;
   const windows = [...windowManager.getMainWindows(), ...windowManager.getAuxiliaryWindows()];
-  if (windows.length > 0) {
-    miniQuickChat.prepareClose();
-    for (const window of windows) window.close();
+  if (!appQuitRequested) {
+    appQuitRequested = true;
+    windowManager.markAppQuitting?.();
+    dictationSetup.dispose();
+    try { browserHistory.flushSync(); } catch (error) { appendDesktopLog(`[desktop] browser history flush failed: ${error.message}`); }
+    try { browserBookmarks.flushSync(); } catch (error) { appendDesktopLog(`[desktop] browser bookmarks flush failed: ${error.message}`); }
+    try { embeddedBrowserManager.persistWindowSnapshots?.(); } catch (error) { appendDesktopLog(`[desktop] browser page snapshots flush failed: ${error.message}`); }
+    try { utils.flushDesktopLogSync(); } catch { /* ignore shutdown flush errors */ }
+    backendSidecar.requestBackendStop();
+    if (windows.length) miniQuickChat.prepareClose();
+  }
+  if (windows.length) {
+    // Repeated quits still ask a pending Code owner to recheck its latest
+    // working copies. A synchronous veto cancels the remaining closes.
+    for (const window of windows) {
+      if (!appQuitRequested) break;
+      window.close();
+    }
     return;
   }
-  if (quitCleanupStarted) return;
   quitCleanupStarted = true;
   void drainDesktopResources().then(() => {
     try { utils.flushDesktopLogSync(); } catch { /* ignore shutdown flush errors */ }
