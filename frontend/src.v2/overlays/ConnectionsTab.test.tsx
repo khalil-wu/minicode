@@ -186,6 +186,23 @@ describe("desktop remote connection controls", () => {
     await waitFor(() => expect(api.connect).toHaveBeenCalledOnce());
   });
 
+  it("keeps the SSH editor and its draft when Escape arrives before the first picker frame", async () => {
+    render(<ConnectionsTab active />);
+    await screen.findByText("Build server");
+    fireEvent.click(screen.getByRole("button", { name: "添加" }));
+    fireEvent.click(await screen.findByRole("button", { name: "手动添加" }));
+    const input = screen.getByLabelText("显示名称") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "保留焦点" } });
+    const trigger = screen.getByRole("button", { name: "更改连接颜色" });
+    trigger.focus();
+    fireEvent.click(trigger);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "连接颜色" })).toBeNull();
+    expect(screen.getByLabelText("显示名称")).toBe(input);
+    expect(input.value).toBe("保留焦点");
+    expect(document.activeElement).toBe(trigger);
+  });
+
   it("loops the modal picker, restores its trigger and dismisses only the top layer", async () => {
     const view = render(<ConnectionsTab active />);
     await screen.findByText("Build server");
