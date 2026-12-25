@@ -278,6 +278,17 @@ export const mergeToolCallResultRecord = (
 
 const normalizedProjectionValue = (value: string | undefined): string => String(value || "").trim().toLowerCase();
 
+/** Codex code-mode-protocol PUBLIC_TOOL_NAME/WAIT_TOOL_NAME and the older
+ * MiniCode spellings. A server can publish an unrelated tool of either name. */
+export function codeModeToolKind(
+  tool: string | Pick<ToolCallRecord, "name" | "mcpSource" | "activityKind"> | undefined,
+): "exec" | "wait" | undefined {
+  if (typeof tool === "object" && (tool.mcpSource || tool.activityKind === "mcpToolCall")) return;
+  const name = typeof tool === "string" ? tool : tool?.name;
+  if (name === "exec" || name === "tool_exec") return "exec";
+  if (name === "wait" || name === "tool_wait") return "wait";
+}
+
 export const isCommandToolRecord = (record: ToolCallRecord): boolean => {
   const name = normalizedProjectionValue(record.name);
   return normalizedProjectionValue(record.activityKind) === "commandexecution"

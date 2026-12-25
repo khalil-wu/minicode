@@ -20,6 +20,9 @@ describe("readableToolLabel", () => {
   });
 
   it("renders built-in tool identifiers as concise Chinese actions", () => {
+    expect(readableToolLabel("exec")).toBe(readableToolLabel("tool_exec"));
+    expect(readableToolLabel("wait", true)).toBe(readableToolLabel("tool_wait", true));
+    expect(readableToolLabel("Wait for agents")).toBe(readableToolLabel("wait_agent"));
     expect(readableToolLabel("run_command")).toBe("运行");
     expect(readableToolLabel("write_file")).toBe("编辑");
     expect(readableToolLabel("read_file")).toBe("读取");

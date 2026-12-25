@@ -7,7 +7,7 @@ import {
   isFinalAnswerBlock,
   isLegacyTextBlock,
 } from "./content-blocks";
-import { isImageViewToolRecord, isTerminalToolCallStatus, isToolCallExecuting, type ToolCallRecord } from "./tool-call-reducer";
+import { codeModeToolKind, isImageViewToolRecord, isTerminalToolCallStatus, isToolCallExecuting, type ToolCallRecord } from "./tool-call-reducer";
 import { isBrowserScreenshotRecord } from "./artifact-projection";
 import { isProviderRequestProgress, isProviderStreamError, providerProgressLabel, providerRetryCounter } from "./provider-progress";
 import { commandActionKind, isAgentWaitRecord, isHiddenAgentWaitRecord, readableRecordLabel, taskResultAgentIds } from "../chat/cells/activityCellHelpers";
@@ -477,10 +477,10 @@ export function projectTurn(
   blocks.forEach((block, index) => {
     // A typed lifecycle owns its persisted progress mirror.
     if (block.type === "progress" && block.toolCallId && typedToolIds.has(block.toolCallId)) return;
-    const codeModeWrapper = block.type === "tool_call" && ["tool_exec", "tool_wait"].includes(block.record.name);
+    const codeModeWrapper = block.type === "tool_call" && codeModeToolKind(block.record);
     const imageView = block.type === "tool_call" && block.record.status === "success" && isImageViewToolRecord(block.record);
     const transientProgress = block.type === "progress" && (
-      ["tool_exec", "tool_wait"].includes(block.toolName || "")
+      codeModeToolKind(block.toolName)
       || (isProviderRequestProgress(block) && !isProviderStreamError(block)
         && !(block.status === "failed" && block.errorMessage?.trim()))
     );
@@ -577,7 +577,7 @@ export function projectTurn(
       // Provider request/retry lifecycle belongs to the transient status
       // surface, never to the transcript; typed tool activity (MCP/image) is
       // not classified as this lifecycle.
-      if (["tool_exec", "tool_wait"].includes(block.toolName || "")) return;
+      if (codeModeToolKind(block.toolName)) return;
       if (isProviderRequestProgress(block)) {
         if (block.status === "failed" && block.errorMessage?.trim()) {
           markPostFinalActivity();

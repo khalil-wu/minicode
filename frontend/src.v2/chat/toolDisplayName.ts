@@ -1,3 +1,5 @@
+import { codeModeToolKind } from "../lib/tool-call-reducer";
+
 const BUILTIN_TOOL_LABELS: Record<string, string> = {
   apply_patch: "Edit",
   edit_file: "Edit",
@@ -163,6 +165,8 @@ const FAILURE_CHROME: Record<string, string> = { failed: "失败", blocked: "已
  * replay export, and diagnostics. */
 export function readableToolLabel(value: string | undefined, isRunning = false): string {
   const text = (value ?? "").trim();
+  // Native names also occur in ordinary labels such as "Wait for agents".
+  if (codeModeToolKind(text)) return actionChrome("Run code", isRunning);
   const completion = text.match(/^Completed:\s*(.+)$/i);
   if (completion) return readableToolLabel(completion[1], isRunning);
   const failure = text.match(/^(Failed|Blocked|Cancelled|Timed out):\s*(.+)$/i);

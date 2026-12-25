@@ -205,6 +205,32 @@ const childHeader = (state: SubagentState) => {
 };
 
 describe("real child journal facts owned by an earlier code cell", () => {
+  it.each(["cancelled", "failed", "success"])("routes a native exec %s result to its original completed turn", status => {
+    const messages = hydrateMessages(childSnapshot(13).messages);
+    const [parent, nested] = getToolCallsFromMessage(messages[1]);
+    parent.name = "exec";
+    const initial = applySubagentTranscriptEvents(messages, childDelta(24))!;
+    const delta = structuredClone(childDelta(25));
+    const record = delta.events[0].payload.record as Record<string, unknown>;
+    record.status = status;
+    const updated = applySubagentTranscriptEvents(initial, delta)!;
+    expect(updated).not.toBeNull();
+    expect(getToolCallsFromMessage(updated[1])).toMatchObject([{ name: "exec", status: "success" },
+      { id: nested.id, callSource: nested.callSource, status }]);
+    expect(updated[1]).toMatchObject({ terminalStatus: "completed", isStreaming: false, content: initial[1].content });
+    expect(updated.at(-1)).toBe(initial.at(-1));
+    expect(updated.at(-1)?.isStreaming).toBe(true);
+  });
+
+  it.each(["wait", "mcp__example__exec", "exec"])("rejects a receipt from an unrelated %s call", name => {
+    const messages = hydrateMessages(childSnapshot(13).messages);
+    const [parent] = getToolCallsFromMessage(messages[1]);
+    parent.name = name;
+    if (name === "exec") parent.mcpSource = { server: "example", tool: "exec", result_meta: {} };
+    const initial = applySubagentTranscriptEvents(messages, childDelta(24))!;
+    expect(applySubagentTranscriptEvents(initial, childDelta(25))).toBeNull();
+  });
+
   it.each([1, 3])("keeps the current child lifecycle and applies mixed journals and the original result (current epoch %i)", epoch => {
     seedChild();
     useAppStore.getState().updateSubagent(childId, { mailboxEpoch: epoch, model: "current-model", summary: "Current turn work" }, owner);
