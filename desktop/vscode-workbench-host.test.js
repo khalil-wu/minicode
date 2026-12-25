@@ -2975,6 +2975,69 @@ test("a replacement workspace document must finish original startup before accep
   assert.equal(f.host.getInputSurface(f.owner), "workbench");
 });
 
+test("file geometry waits for a validated replacement page without delaying normal resize or granting an early open", async t => {
+  const startup = deferred(), entered = deferred();
+  const f = await setup(t, { startupFacade(view) {
+    if (new URL(view.url).searchParams.has("workspace")) { entered.resolve(); return startup.promise; }
+  } });
+  const first = await f.show(), view = f.views[0];
+  const presentation = { id: first.presentationId, epoch: 1 };
+  commitOriginalPage(view, "?workspace=/test.code-workspace");
+  await entered.promise;
+  let settled = false;
+  const result = Promise.resolve(f.host.resize(f.owner, { ...bounds, presentation: { ...presentation, waitForSourcePage: true } }))
+    .then(state => { settled = true; return state; });
+  try {
+    assert.equal(f.host.resize(f.owner, { ...bounds, width: 820, presentation }), undefined);
+    assert.equal(view.bounds.width, 820);
+    await new Promise(setImmediate);
+    assert.equal(settled, false);
+    await assert.rejects(f.host.openFile(f.owner, { workspaceRoot: f.workspaceA, path: path.join(f.workspaceA, "a.ts") }), /file owner is no longer active/);
+    assert.equal(view.focusCalls, 1);
+  } finally { startup.resolve([]); }
+  const state = await result;
+  assert.equal(state.presentationId, first.presentationId);
+  assert.equal(state.serverPid, first.serverPid);
+  assert.equal(state.workspaceRoot, f.workspaceA);
+  assert.equal(state.status, "ready");
+  assert.equal(state.visible, true);
+  assert.equal(view.focusCalls, 1);
+});
+
+for (const change of ["hidden", "covered", "replaced", "failed", "closing", "timed out"]) {
+  test("file geometry releases a pending request without acknowledging a replacement page that was " + change, async t => {
+    const startup = deferred(), entered = deferred(), closing = deferred();
+    const f = await setup(t, { startupFacade(view) {
+      if (new URL(view.url).searchParams.get("workspace") === "/first.code-workspace") { entered.resolve(); return startup.promise; }
+    }, executeJavaScript: () => true, close() { closing.resolve(); } });
+    const first = await f.show(), view = f.views[0];
+    commitOriginalPage(view, "?workspace=/first.code-workspace");
+    await entered.promise;
+    if (change === "timed out") t.mock.timers.enable({ apis: ["setTimeout"] });
+    const presentation = { id: first.presentationId, epoch: 1, waitForSourcePage: true };
+    const result = f.host.resize(f.owner, { ...bounds, presentation });
+    let close;
+    try {
+      if (change === "hidden") f.host.hide(f.owner);
+      if (change === "covered") f.host.resize(f.owner, { ...bounds, width: 0, height: 0, presentation: { id: first.presentationId, epoch: 2 } });
+      if (change === "replaced") commitOriginalPage(view, "?workspace=/second.code-workspace");
+      if (change === "failed") startup.resolve(false);
+      if (change === "closing") { close = f.host.closeWindowSources(f.owner); await closing.promise; }
+      if (change === "timed out") t.mock.timers.tick(5001);
+      const state = await result;
+      assert.equal(state.visible, false);
+      assert.notEqual(state.status, "ready");
+      assert.equal(view.focusCalls, 1);
+      assert.equal(view.scripts.some(s => s.includes("_workbench.open") || s.includes("async function revealInSourceExplorer")), false);
+    } finally {
+      if (change === "timed out") t.mock.timers.reset();
+      startup.resolve([]);
+      if (close) { view.webContents.emit("will-prevent-unload"); assert.equal(await close, false); }
+      await new Promise(setImmediate);
+    }
+  });
+}
+
 test("a native close holds file admission and focus until the original renderer vetoes it", async t => {
   const gate = deferred(), closing = deferred();
   const f = await setup(t, { executeJavaScript(_view, script) {

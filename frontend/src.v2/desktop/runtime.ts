@@ -1123,7 +1123,7 @@ interface VSCodeWorkbenchRect {
 export interface VSCodeWorkbenchBounds extends VSCodeWorkbenchRect {
   /** Initial viewport of the detached source view, independent of visibility. */
   startupBounds?: VSCodeWorkbenchRect & { integrated?: VSCodeWorkbenchRect };
-  presentation?: { id: string; epoch: number };
+  presentation?: { id: string; epoch: number; waitForSourcePage?: boolean };
   occlusion?: VSCodeWorkbenchOcclusionOwner;
 }
 

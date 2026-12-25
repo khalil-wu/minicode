@@ -572,6 +572,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     const contents = record.contents;
     if (!contents || contents.isDestroyed()) return Promise.resolve(true);
     record.pendingUnload = contents;
+    record.cancelFileWait?.();
     record.unload = new Promise((resolve, reject) => {
       let timer, settled = false, timedOut = false, nativeCloseDispatched = false;
       const finish = (allowed, error, stillPending = false) => {
@@ -1124,7 +1125,8 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       else if (!previous.saved || !(record.workspaceRoot
         ? url.searchParams.get("folder") === sourceFolderPath(record.workspaceRoot)
         : url.searchParams.get("ew") === "true")) return;
-      record.promise = installSourcePage(owner, record).then(async () => {
+      page.startup = installSourcePage(owner, record);
+      record.promise = page.startup.then(async () => {
         if (record.sourcePage !== page || owner.disposed) return;
         rememberWorkspace(owner, record);
         await installWindowProvider(record);
@@ -1230,6 +1232,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
   }
 
   async function closeView(owner, record) {
+    record.cancelFileWait?.();
     cancelOcclusionCapture(record);
     if (owner.intent?.record === record) setTitlebarHeight(owner.win, null);
     if (record.closing) return record.closing;
@@ -1464,6 +1467,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     };
     owner.intent = intent;
     for (const record of owner.records.values()) {
+      record.cancelFileWait?.();
       cancelOcclusionCapture(record);
       if (record.view && !record.contents.isDestroyed()) record.view.setVisible(false);
       record.visible = false;
@@ -1655,15 +1659,19 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     return crypto.createHash("sha256").update(JSON.stringify(event)).digest("hex");
   }
 
+  function ownsFilePage(owner, record, contents, page, intent) {
+    return record?.visible && owner.active === record && page?.ready && record.sourcePage === page
+      && !record.pendingUnload && !owner.unloadCommit && !owner.controller.signal.aborted
+      && ownsChrome(owner, record, contents, intent);
+  }
+
   async function openFile(win, request = {}) {
     const owner = owners.get(win), record = owner?.active, intent = owner?.intent;
     const contents = record?.contents, page = record?.sourcePage;
     // A mode switch can present the same view again. WorkspaceProvider can
     // also replace its document without changing the view or presentation.
     const assertCurrent = () => {
-      if (!record?.visible || owner.active !== record || record.workspaceRoot !== request.workspaceRoot
-        || !page?.ready || record.sourcePage !== page || record.pendingUnload || owner.unloadCommit
-        || owner.controller.signal.aborted || !ownsChrome(owner, record, contents, intent)) {
+      if (!ownsFilePage(owner, record, contents, page, intent) || record.workspaceRoot !== request.workspaceRoot) {
         throw new Error("The Code workbench file owner is no longer active.");
       }
     };
@@ -1707,6 +1715,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     owner.intent = null;
     setTitlebarHeight(win, null);
     for (const record of owner.records.values()) {
+      record.cancelFileWait?.();
       cancelOcclusionCapture(record);
       cancelMigration(owner, record);
       record.visible = false;
@@ -1717,9 +1726,10 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
   function resize(win, bounds) {
     const normalized = normalizeBounds(bounds);
     const owner = owners.get(win);
+    const waitForSourcePage = bounds.presentation?.waitForSourcePage === true;
     if (!owner || owner.disposed || !owner.intent) {
       if (bounds.occlusion) reportOcclusionCapture({ outcome: "inactive-owner" });
-      return;
+      return waitForSourcePage ? Promise.resolve(publicState()) : undefined;
     }
     const record = owner.intent.record;
     if (bounds.occlusion && (!bounds.presentation || bounds.presentation.id !== bounds.occlusion.presentationId
@@ -1729,8 +1739,9 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       if (typeof id !== "string" || !Number.isSafeInteger(epoch) || epoch < 0) throw new TypeError("Invalid Code geometry presentation.");
       if (record?.presentationId !== id || owner.intent.chromeEpoch !== id || epoch < record.resizeEpoch) {
         if (bounds.occlusion) reportOcclusionCapture({ outcome: "stale-geometry", epoch, currentEpoch: record?.resizeEpoch });
-        return;
+        return waitForSourcePage ? Promise.resolve(publicState()) : undefined;
       }
+      if (epoch !== record.resizeEpoch) record.cancelFileWait?.();
       record.resizeEpoch = epoch;
     }
     if (bounds.occlusion) return captureOcclusion(owner, record, normalized, bounds.occlusion);
@@ -1738,6 +1749,26 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     owner.intent.bounds = normalized;
     cancelOcclusionCapture(record);
     if (record?.status === "ready") present(owner, record, normalized);
+    if (!record?.visible) record?.cancelFileWait?.();
+    if (waitForSourcePage && record?.visible && !record.sourcePage?.ready) {
+      // A workspace navigation retains the view and presentation. Only the
+      // file queue waits for this document's original startup. Resize stays
+      // immediate, and the subsequent openFile IPC rechecks filesystem trust.
+      const { sourcePage: page, contents } = record, { intent } = owner;
+      if (!page?.startup || record.pendingUnload || owner.unloadCommit) return Promise.resolve(publicState());
+      record.cancelFileWait?.();
+      return new Promise(resolve => {
+        const finish = ready => {
+          if (record.cancelFileWait !== cancel) return;
+          delete record.cancelFileWait;
+          clearTimeout(timer);
+          resolve(publicState(ready && ownsFilePage(owner, record, contents, page, intent) ? record : undefined));
+        };
+        const cancel = record.cancelFileWait = () => finish(false);
+        const timer = setTimeout(cancel, startupTimeoutMs);
+        page.startup.then(() => finish(true), cancel);
+      });
+    }
   }
 
   function cancelOcclusionCapture(record) {

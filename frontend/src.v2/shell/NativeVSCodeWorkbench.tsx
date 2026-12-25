@@ -345,12 +345,13 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
       setPresentation("failed");
       setError(cause instanceof Error ? cause.message : String(cause));
     };
-    const applyResize = async () => {
+    const applyResize = async (waitForSourcePage = false) => {
       if (!owned() || !api) return;
       cancelAnimationFrame(frame);
       const epoch = occlusionEpoch.current, source = sourcePresentation.current;
       const occlusionId = `${source?.id ?? ""}:${epoch}`;
-      const result = await api.resize({ ...bounds(), ...(source ? { presentation: { id: source.id, epoch } } : {}),
+      const result = await api.resize({ ...bounds(), ...(source ? { presentation: { id: source.id, epoch,
+        ...(waitForSourcePage ? { waitForSourcePage: true } : {}) } } : {}),
         ...(occludedRef.current && source && !errorOrigin.current ? { occlusion: {
           workspaceRoot, serverPid: source.serverPid, presentationId: source.id, occlusionId, epoch,
         } } : {}) });
@@ -367,7 +368,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => { void applyResize().catch(failed); });
     };
-    const sourceGeometry = { schedule: resize, apply: applyResize };
+    const sourceGeometry = { schedule: resize, apply: () => applyResize(true) };
     resizeSource.current = sourceGeometry;
     const observer = new ResizeObserver(resize);
     observer.observe(node);
