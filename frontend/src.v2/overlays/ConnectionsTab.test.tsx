@@ -660,6 +660,58 @@ describe("desktop remote connection controls", () => {
     expect(within(dialog).queryByText("stale-version")).toBeNull();
   });
 
+  it.each(["success", "error"])("invalidates an outstanding path check on edit and ignores late %s", async outcome => {
+    const older = deferred<{ valid: boolean; normalizedPath: string }>();
+    const newer = deferred<{ valid: boolean; normalizedPath: string }>();
+    api.validatePath.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+    render(<ConnectionsTab active />);
+    fireEvent.click(await screen.findByRole("button", { name: "Build server的连接操作" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "详情" }));
+    const detail = within(screen.getByRole("dialog", { name: "Build server" }));
+    const input = detail.getByLabelText("远程项目路径校验");
+    const check = detail.getByRole("button", { name: "校验路径" }) as HTMLButtonElement;
+    fireEvent.change(input, { target: { value: "/before" } });
+    fireEvent.click(check);
+    expect(check.disabled).toBe(true);
+    fireEvent.change(input, { target: { value: "/after" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(api.validatePath.mock.calls).toEqual([["host-one", "/before"], ["host-one", "/after"]]);
+    await act(async () => {
+      if (outcome === "success") older.resolve({ valid: true, normalizedPath: "/before" });
+      else older.reject(new Error("Old path error"));
+    });
+    expect(check.disabled).toBe(true);
+    expect(detail.queryByRole("status")).toBeNull();
+    expect(detail.queryByRole("alert")).toBeNull();
+    await act(async () => newer.resolve({ valid: true, normalizedPath: "/after" }));
+    expect(check.disabled).toBe(false);
+    expect(detail.getByRole("status").textContent).toContain("/after");
+  });
+
+  it("keeps path input but drops stale validation on a live connection transition", async () => {
+    const host = { id: "path-owner", kind: "ssh", displayName: "Remote", sshHost: "box", status: "connected" };
+    api.list.mockResolvedValueOnce([host]);
+    const pending = deferred<{ valid: boolean }>();
+    api.validatePath.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ valid: false, code: "connect_first" });
+    render(<ConnectionsTab active />);
+    fireEvent.click(await screen.findByRole("button", { name: "Remote的连接操作" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "详情" }));
+    const update = api.onChanged.mock.calls[0][0];
+    const detail = within(screen.getByRole("dialog", { name: "Remote" }));
+    const input = detail.getByLabelText("远程项目路径校验") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "~/workspace" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    act(() => update([{ ...host, status: "disconnected" }]));
+    await act(async () => pending.resolve({ valid: true }));
+    expect(input.value).toBe("~/workspace");
+    expect(detail.queryByRole("status")).toBeNull();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect((await detail.findByRole("alert")).textContent).toContain("请先连接");
+    act(() => update([host]));
+    expect(detail.queryByRole("alert")).toBeNull();
+    expect(input.value).toBe("~/workspace");
+  });
+
   it("updates an open details dialog from real producer status and version events", async () => {
     const connection = { id: "live-owner", kind: "ssh", source: "manual", sshHost: "alice@live", displayName: "Live", status: "disconnected" };
     api.list.mockResolvedValue([connection]);

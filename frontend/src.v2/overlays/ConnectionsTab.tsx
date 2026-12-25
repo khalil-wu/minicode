@@ -741,6 +741,15 @@ function ConnectionDetails({ active = true, connection, defaultColor, api, editD
   const [remotePathInput, setRemotePathInput] = useState("");
   const [validatingPath, setValidatingPath] = useState(false);
   const [pathValidation, setPathValidation] = useState<RemotePathValidationResult | null>(null);
+  // An IPC reply belongs to the path and live host that were checked. Keep
+  // the draft across reconnects, but discard the old host's result.
+  const pathCheck = useRef(0);
+  useLayoutEffect(() => {
+    setPathValidation(null);
+    setValidatingPath(false);
+    return () => { pathCheck.current++; };
+  }, [active, connection.id, connection.kind, connection.status, connection.alias, connection.sshHost,
+    connection.sshPort, connection.identity, connection.distribution, remotePathInput]);
   const fields: Array<{ label: string; value: string | null | undefined }> = connection.kind === "wsl" ? [{ label: tr("发行版"), value: connection.distribution }] : [
     ...(connection.source === "discovered" && connection.alias?.trim() ? [{ label: tr("别名"), value: connection.alias.trim() }] : []),
     { label: tr("主机"), value: connection.sshHost },
@@ -758,18 +767,21 @@ function ConnectionDetails({ active = true, connection, defaultColor, api, editD
   const status = connectionStatusText(connection, tr, locale);
   const validateRemotePath = async () => {
     if (typeof api.validatePath !== "function" || validatingPath) return;
+    const check = ++pathCheck.current;
     setValidatingPath(true);
+    setPathValidation(null);
     try {
       const result = await api.validatePath(connection.id, remotePathInput);
-      setPathValidation(result);
+      if (check === pathCheck.current) setPathValidation(result);
     } catch (reason) {
+      if (check !== pathCheck.current) return;
       setPathValidation({
         valid: false,
         code: "error",
         error: stripIpcErrorPrefix(reason instanceof Error ? reason.message : String(reason || "")),
       });
     } finally {
-      setValidatingPath(false);
+      if (check === pathCheck.current) setValidatingPath(false);
     }
   };
   if (!active) return null;
@@ -803,10 +815,7 @@ function ConnectionDetails({ active = true, connection, defaultColor, api, editD
               id="remote-connection-validate-path"
               value={remotePathInput}
               placeholder={connection.kind === "wsl" ? "/home/user/project" : "/path/to/project"}
-              onChange={(event) => {
-                setRemotePathInput(event.target.value);
-                if (pathValidation) setPathValidation(null);
-              }}
+              onChange={event => setRemotePathInput(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !isImeComposing(event)) {
                   event.preventDefault();
