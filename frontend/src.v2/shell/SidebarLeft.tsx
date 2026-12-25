@@ -22,6 +22,7 @@ import { currentNewConversationOptions } from "../lib/new-conversation";
 import { visitNavigationRoot } from "../lib/page-navigation";
 import { SidebarMarqueeText } from "./SidebarMarqueeText";
 import { SidebarNewChatIcon } from "./SidebarNewChatIcon";
+import { HeaderShortcutTip } from "./HeaderShortcutTip";
 import { SidebarSearchIcon } from "./SidebarSearchIcon";
 import { AccountRailAvatar, ProfileAccountMenu } from "./AccountMenu";
 import "./ShellMenus.css";
@@ -96,7 +97,9 @@ export const SidebarLeft = ({
     return () => window.removeEventListener("sidebar:toggle-activity-view", onToggleActivity);
   }, [toggleActivityView]);
   const [needsAttention, setNeedsAttention] = useState(false);
-  const activityLabel = activityView ? tr("关闭活动视图") : needsAttention ? tr("查看活动，有聊天需要关注") : tr("查看活动");
+  const shortcutBindings = useAppStore(state => state.shortcutBindings);
+  const activityHint = activityView ? tr("关闭活动视图") : tr("查看活动");
+  const activityLabel = !activityView && needsAttention ? tr("查看活动，有聊天需要关注") : activityHint;
   const modeTrigger = useRef<HTMLButtonElement>(null);
   const { sidebarRef, isOpen, contentTotalWidth, resizeHandleProps } = useLeftSidebarResize({ embedded, withGlobalRail });
   useEffect(() => {
@@ -164,15 +167,21 @@ export const SidebarLeft = ({
         </SourceNavigationButton>
       )}</span>
       <div className="mc-sidebar-heading-actions">
-        {!skillsMarketplaceOpen && <button type="button" className="btn-ghost mc-icon-button mc-sidebar-bell" aria-label={activityLabel}
-          title={activityLabel} aria-pressed={activityView} onClick={toggleActivityView}>{!activityView && needsAttention ? <BellBadge size={16} /> : <Bell size={16} />}</button>}
-        {(skillsMarketplaceOpen || globalSearchEnabled) && <button ref={catalogSearchTrigger} type="button" className="btn-ghost mc-icon-button" aria-label={skillsMarketplaceOpen ? tr("搜索已安装插件") : tr("搜索")} title={skillsMarketplaceOpen ? tr("搜索已安装插件") : tr("搜索任务与命令")}
-          aria-haspopup={skillsMarketplaceOpen ? undefined : "dialog"}
-          aria-expanded={skillsMarketplaceOpen ? catalogQuery !== null : undefined} aria-controls={skillsMarketplaceOpen ? "customize-installed-search" : undefined}
-          aria-pressed={skillsMarketplaceOpen ? catalogQuery !== null : undefined} onClick={() => {
-          if (skillsMarketplaceOpen) setCatalogQuery(query => query === null ? "" : null);
-          else navigate(() => toggleCommandPalette());
-        }}>{skillsMarketplaceOpen ? <Search size={16} /> : <SidebarSearchIcon />}</button>}
+        {!skillsMarketplaceOpen && <HeaderShortcutTip title={activityHint} bindings={shortcutBindings.togglePriorityFilter}>
+          <SourceNavigationButton className="mc-sidebar-bell" aria-label={activityLabel} aria-pressed={activityView}
+            selected={false} onClick={toggleActivityView}>
+            {!activityView && needsAttention ? <BellBadge size={16} /> : <Bell size={16} />}
+          </SourceNavigationButton>
+        </HeaderShortcutTip>}
+        {skillsMarketplaceOpen ? <button ref={catalogSearchTrigger} type="button" className="btn-ghost mc-icon-button"
+          aria-label={tr("搜索已安装插件")} title={tr("搜索已安装插件")} aria-expanded={catalogQuery !== null}
+          aria-controls="customize-installed-search" aria-pressed={catalogQuery !== null}
+          onClick={() => setCatalogQuery(query => query === null ? "" : null)}><Search size={16} /></button>
+        : globalSearchEnabled && <HeaderShortcutTip title={tr("搜索")} bindings={shortcutBindings.commandPalette}>
+          <SourceNavigationButton aria-label={tr("搜索")} aria-haspopup="dialog" onClick={() => navigate(toggleCommandPalette)}>
+            <SidebarSearchIcon />
+          </SourceNavigationButton>
+        </HeaderShortcutTip>}
       </div>
       </div>
 
