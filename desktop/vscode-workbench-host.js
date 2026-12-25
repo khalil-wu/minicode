@@ -696,7 +696,22 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     return !!owner && !owner.disposed && readyRecords(owner).length > 0;
   }
 
-  function checkWindowClose(win) {
+  function checkWindowClose(win, { quitting = false } = {}) {
+    if (quitting) {
+      // Preflight every Code owner before the first parent starts unloading.
+      // Share only pending per-window checks. Each later native close still
+      // asks the original working-copy tracker about its latest version.
+      const sources = () => [...owners.values()].filter(owner => !owner.disposed).flatMap(readyRecords);
+      const records = sources();
+      const checks = [...owners.keys()].filter(hasReadySources).map(window => checkWindowClose(window));
+      return Promise.allSettled(checks).then(results => {
+        const failure = results.find(result => result.status === "rejected");
+        if (failure) throw failure.reason;
+        const current = sources();
+        return results.every(result => result.value === true)
+          && records.length === current.length && records.every(record => current.includes(record));
+      });
+    }
     const owner = owners.get(win);
     if (!owner || owner.disposed) return true;
     const ready = () => readyRecords(owner);

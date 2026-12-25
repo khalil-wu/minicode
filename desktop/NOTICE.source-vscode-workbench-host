@@ -240,7 +240,9 @@ beforeUnload, invoke doShutdown/onWillShutdown, suspend backups or dispose the
 workbench. The final native beforeUnload still checks the latest source veto. The original
 BrowserWorkingCopyBackupTracker.onFinalBeforeShutdown remains the current-version
 backup veto consumer. MiniCode first checks every ready source, including hidden
-workspaces, after its user confirmation and macOS hide branches. The original
+workspaces, after its user confirmation and macOS hide branches. For application
+quit this preflight includes every Code window before the first parent unloads.
+An individual close still checks only the requesting window. The original
 parent captureUnloadIntent/resumeUnload acknowledgement then completes the
 existing composer/editor/dictation flush barrier. Its sourceUnloadRequired flag
 carries no authored content. The existing main record identity, parentDraftsCommitted and sourceUnloadRequired
