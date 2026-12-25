@@ -804,7 +804,7 @@ export function WorkbookEditor({
     onClose();
   };
 
-  return (
+  const renderDialog = (body: React.ReactNode) => (
     <div
       className="mc-art-editor-backdrop"
       role="dialog"
@@ -812,6 +812,40 @@ export function WorkbookEditor({
       aria-label={isEn ? "Workbook Editor" : "电子表格编辑器"}
       data-testid="workbook-editor"
     >
+      {body}
+    </div>
+  );
+  const closeButton = (
+    <button
+      type="button"
+      className="mc-art-btn"
+      aria-label={isEn ? "Close workbook editor" : "关闭电子表格编辑器"}
+      onClick={() => void handleClose()}
+    >
+      <X size={14} aria-hidden="true" />
+    </button>
+  );
+  if (loading || error) {
+    return renderDialog(
+      <>
+        <div className="mc-art-editor-topbar">
+          <div className="mc-art-editor-title-group">
+            <Table2 size={16} aria-hidden="true" />
+            <h2 className="mc-art-editor-title">{title || (isEn ? "Workbook" : "电子表格")}</h2>
+          </div>
+          <div className="mc-art-editor-actions">{closeButton}</div>
+        </div>
+        {loading ? (
+          <div className="mc-wtabs-empty">{isEn ? "Loading workbook…" : "正在加载工作簿…"}</div>
+        ) : (
+          <div className="mc-wtabs-empty" role="alert">{error}</div>
+        )}
+      </>
+    );
+  }
+
+  return renderDialog(
+    <>
       <div className="mc-art-editor-topbar">
         <div className="mc-art-editor-title-group">
           <Table2 size={16} aria-hidden="true" />
@@ -869,14 +903,7 @@ export function WorkbookEditor({
             <Save size={13} aria-hidden="true" />
             {saving ? (isEn ? "Saving…" : "保存中…") : (isEn ? "Save" : "保存")}
           </button>
-          <button
-            type="button"
-            className="mc-art-btn"
-            aria-label={isEn ? "Close workbook editor" : "关闭电子表格编辑器"}
-            onClick={() => void handleClose()}
-          >
-            <X size={14} aria-hidden="true" />
-          </button>
+          {closeButton}
         </div>
       </div>
 
@@ -999,11 +1026,6 @@ export function WorkbookEditor({
         </button>
       </form>
 
-      {loading ? (
-        <div className="mc-wtabs-empty">{isEn ? "Loading workbook…" : "正在加载工作簿…"}</div>
-      ) : error ? (
-        <div className="mc-wtabs-empty" role="alert">{error}</div>
-      ) : (
         <div className="mc-wb-workspace">
           <div
             ref={gridWrapRef}
@@ -1219,7 +1241,6 @@ export function WorkbookEditor({
             )}
           </aside>
         </div>
-      )}
 
       <div className="mc-wb-sheet-tabs" role="tablist" aria-label={isEn ? "Worksheets" : "工作表"}>
         {sheets.map((sheet) => (
@@ -1256,6 +1277,6 @@ export function WorkbookEditor({
           {isEn ? "Add sheet" : "新建工作表"}
         </button>
       </div>
-    </div>
+    </>
   );
 }

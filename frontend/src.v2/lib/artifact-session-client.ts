@@ -1036,7 +1036,8 @@ export async function parseXlsxBytesToState(bytes: Uint8Array): Promise<Spreadsh
     const charts: SpreadsheetChartRecord[] = [];
     const objects: SpreadsheetObjectRecord[] = [];
 
-    if (sheetBytes) {
+    if (!sheetBytes?.length) throw new Error(`Invalid XLSX file: missing or empty ${sheetPath}.`);
+    {
       const sheetXml = decoder.decode(sheetBytes);
       const cellRe = /<c\b([^>]*)(?:\/>|>([\s\S]*?)<\/c>)/g;
       let cm: RegExpExecArray | null;
@@ -1139,13 +1140,14 @@ export async function parsePptxBytesToState(bytes: Uint8Array): Promise<Presenta
   while ((sidm = sldIdRe.exec(presXml)) !== null) {
     const a = parseXmlAttributes(sidm[1]);
     const rel = presRels.get(a["r:id"] || a.id || "");
-    if (rel) slideTargets.push(resolveZipPath("ppt/presentation.xml", rel.target));
+    if (!rel) throw new Error("Invalid PPTX file: unresolved slide relationship.");
+    slideTargets.push(resolveZipPath("ppt/presentation.xml", rel.target));
   }
 
   const slides: PresentationSlideRecord[] = [];
   slideTargets.forEach((slidePath, idx) => {
     const sBytes = entries.get(slidePath);
-    if (!sBytes) return;
+    if (!sBytes?.length) throw new Error(`Invalid PPTX file: missing or empty ${slidePath}.`);
     const sXml = decoder.decode(sBytes);
     const sRelsPath = slidePath.replace(/\/([^/]+)$/, "/_rels/$1.rels");
     const sRels = parseZipRelationships(entries.get(sRelsPath) ? decoder.decode(entries.get(sRelsPath)!) : "");
@@ -1776,7 +1778,7 @@ export const artifactSessionClient = {
         normalizedPath,
         payload.delimiter,
       );
-      if (effectiveBase64 && effectiveBase64.trim()) {
+      if (effectiveBase64 != null) {
         const bytes = base64ToBytes(effectiveBase64);
         if (payload.artifactType === "spreadsheet") {
           if (effectiveFormat === "csv" || effectiveFormat === "tsv") {

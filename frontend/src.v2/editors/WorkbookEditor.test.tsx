@@ -25,6 +25,18 @@ afterEach(() => {
 });
 
 describe("WorkbookEditor parity (FE-004, FE-005, FE-006)", () => {
+  it.each(["", "YmFk"])("keeps invalid Office input %j out of the editor", async (sourceBytesBase64) => {
+    const onClose = vi.fn();
+    render(<WorkbookEditor filePath="/repo/broken.xlsx" sourceBytesBase64={sourceBytesBase64} onClose={onClose} />);
+    expect((await screen.findByRole("alert")).textContent).toContain("Invalid Office archive");
+    expect(screen.queryByTestId("workbook-sync-state")).toBeNull();
+    expect(screen.queryByRole("button", { name: /保存|Save/ })).toBeNull();
+    expect(screen.queryByText("XLSX")).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /关闭|Close/ }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  });
+
   it("retains a dirty workspace XLSX when the browser has no file writer", async () => {
     const filePath = "/repo/existing.xlsx";
     const sourceBytesBase64 = bytesToBase64(buildXlsxBytesFromState(buildInitialSpreadsheetFromCsv("Item,Value\nQ1,150", "Sheet1")));
