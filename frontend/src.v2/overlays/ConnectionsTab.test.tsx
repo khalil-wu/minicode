@@ -639,6 +639,9 @@ describe("desktop remote connection controls", () => {
 
     fireEvent.click(within(details).getByRole("button", { name: "编辑连接" }));
     const editDialog = await screen.findByRole("dialog", { name: "编辑连接" });
+    const colorTrigger = within(editDialog).getByRole("button", { name: "颜色" });
+    await waitFor(() => expect(document.activeElement).toBe(colorTrigger));
+    expect(colorTrigger.querySelector("svg")?.getAttribute("data-source-icon")).toBe("globe-light-16");
     const hostInput = within(editDialog).getByLabelText("别名") as HTMLInputElement;
     expect(hostInput.disabled).toBe(true);
     const editName = within(editDialog).getByLabelText("显示名称") as HTMLInputElement;

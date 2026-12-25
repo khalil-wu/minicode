@@ -1,5 +1,5 @@
 /** JNtf's default animateHeight observes the actual body and clears only its own inline styles. */
-export function observeVisualizationDialogHeight(content: HTMLElement, body: HTMLElement) {
+export function observeDialogHeight(content: HTMLElement, body: HTMLElement) {
   if (typeof ResizeObserver === "undefined") return undefined;
   let measurementFrame: number | null = null;
   let readyFrame: number | null = null;
