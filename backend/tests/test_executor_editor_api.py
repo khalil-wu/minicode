@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
+import errno
 import json
 import socket
 import os
@@ -564,24 +565,54 @@ async def test_real_ws_checkpoint_list_keeps_healthy_record_and_reports_corrupti
 
 
 @pytest.mark.parametrize("executor_host", ["source"], indirect=True)
+@pytest.mark.parametrize("cleanup_pending", [False, True])
 @pytest.mark.asyncio
-async def test_independent_executor_reports_real_target_server_start_failure_without_controller_server(editor_server, monkeypatch):
+async def test_independent_executor_reports_real_target_server_start_failure_without_controller_server(
+    editor_server, monkeypatch, cleanup_pending,
+):
     from backend.lsp.editor import EditorLanguageProcess, editor_language_servers
+    from backend.lsp.executor_editor import ExecutorLanguageProcess
+
     async def no_controller_server(*args, **kwargs):
         raise AssertionError("An independent executor document cannot enter the controller LSP client")
     monkeypatch.setattr(EditorLanguageProcess, "spawn_interactive", no_controller_server)
+    cleanup = ExecutorLanguageProcess.cleanup
+    attempts = []
+
+    async def record_cleanup(runner):
+        attempts.append(runner)
+        if cleanup_pending and len(attempts) == 1:
+            return False
+        return await cleanup(runner)
+
+    monkeypatch.setattr(ExecutorLanguageProcess, "cleanup", record_cleanup)
     directory = editor_server.host.workspace / ".minicode"
     directory.mkdir()
     (directory / "language-servers.json").write_text(json.dumps({"language_servers": {
         "python": {"argv": ["minicode-owned-missing-target-language-server"]}}}), encoding="utf-8")
-    response = await editor_server.client.post("/api/workspace/language", params=editor_server.params,
-        headers={"x-minicode-window-binding-token": "owned-editor-binding"}, json={
-            "method": "hover", "window_owner_id": "owned-editor-owner", "window_instance_id": "owned-editor-window",
-            "client_id": "owned-editor-client", "snapshot_revision": 1, "documents": [{"path": "same.py", "content": "unsaved = True",
-                "document_id": "owned-model", "model_version": 1, "language": "python"}], "line": 0, "character": 1})
-    assert response.status_code == 502, response.text
-    assert response.json()["detail"] == {"message": "program not found", "executor_code": -32603}
-    await editor_language_servers.shutdown()
+    try:
+        response = await editor_server.client.post("/api/workspace/language", params=editor_server.params,
+            headers={"x-minicode-window-binding-token": "owned-editor-binding"}, json={
+                "method": "hover", "window_owner_id": "owned-editor-owner", "window_instance_id": "owned-editor-window",
+                "client_id": "owned-editor-client", "snapshot_revision": 1, "documents": [{"path": "same.py", "content": "unsaved = True",
+                    "document_id": "owned-model", "model_version": 1, "language": "python"}], "line": 0, "character": 1})
+        assert response.status_code == 502, response.text
+        # exec-server/src/local_process.rs returns err.to_string() from the
+        # real peer, which runs on this machine with its native spawn errors.
+        message = "program not found" if os.name == "nt" else f"{os.strerror(errno.ENOENT)} (os error {errno.ENOENT})"
+        assert response.json()["detail"] == {"message": message, "executor_code": -32603}
+        runner, = attempts
+        assert not editor_language_servers.operations
+        if cleanup_pending:
+            client, = editor_language_servers.clients.values()
+            assert client._sandbox_runner is runner and client.startup_cleanup_pending
+            assert not runner.lease.released
+        else:
+            assert runner.lease.released and not editor_language_servers.clients
+    finally:
+        await editor_language_servers.shutdown()
+    assert attempts == [runner] * (2 if cleanup_pending else 1)
+    assert runner.lease.released and not editor_language_servers.clients
 
 
 def test_signed_workspace_raw_owner_cannot_be_retargeted(monkeypatch):

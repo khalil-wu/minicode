@@ -919,7 +919,18 @@ class EditorLanguageServers:
                         if server_language == "yaml" else {})
                 self.clients[key] = client
                 client.settings = settings
-                await self._await_document_operation(key, documents, snapshot_revision, client.start)
+
+                async def start_client():
+                    try:
+                        await client.start()
+                    except BaseException:
+                        # LSPClient.start reports whether its runner completed
+                        # cleanup. Retain unconfirmed launches for release/retry.
+                        if getattr(client, "startup_cleanup_pending", True) is False:
+                            self.clients.pop(key, None)
+                        raise
+
+                await self._await_document_operation(key, documents, snapshot_revision, start_client)
                 await client._send_notification("workspace/didChangeConfiguration", {"settings": settings})
             # A close can arrive while startup is awaiting the server. Retire
             # that snapshot before publishing any didOpen/didChange message.
