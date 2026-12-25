@@ -66,61 +66,10 @@ function init(deps) {
 // Workspace search (internal helpers)
 // ---------------------------------------------------------------------------
 
-const MAX_WORKSPACE_SEARCH_DEPTH =
-  Number(process.env.MINICODE_WORKSPACE_SEARCH_MAX_DEPTH) > 0
-    ? Math.floor(Number(process.env.MINICODE_WORKSPACE_SEARCH_MAX_DEPTH))
-    : 12;
-const MAX_WORKSPACE_SEARCH_ENTRIES =
-  Number(process.env.MINICODE_WORKSPACE_SEARCH_MAX_ENTRIES) > 0
-    ? Math.floor(Number(process.env.MINICODE_WORKSPACE_SEARCH_MAX_ENTRIES))
-    : 50_000;
 const MAX_WORKSPACE_SEARCH_MS =
   Number(process.env.MINICODE_WORKSPACE_SEARCH_MAX_MS) > 0
     ? Math.floor(Number(process.env.MINICODE_WORKSPACE_SEARCH_MAX_MS))
     : 1_500;
-
-const WORKSPACE_SEARCH_IGNORED_DIRS = new Set([
-  ".git", ".idea", ".vscode", ".venv", "venv",
-  "node_modules", "__pycache__", "dist", "build",
-]);
-
-function scoreWorkspaceSearchMatch(relativePath, query) {
-  const normalizedQuery = String(query || "").trim().toLowerCase();
-  const normalizedPath = relativePath.replace(/\\/g, "/").toLowerCase();
-  if (!normalizedQuery) {
-    return { score: 1, matched_indices: [] };
-  }
-
-  let queryIndex = 0;
-  const matchedIndices = [];
-  let score = 0;
-  for (let pathIndex = 0; pathIndex < normalizedPath.length && queryIndex < normalizedQuery.length; pathIndex += 1) {
-    if (normalizedPath[pathIndex] !== normalizedQuery[queryIndex]) {
-      continue;
-    }
-
-    matchedIndices.push(pathIndex);
-    score += 1;
-    if (pathIndex === 0 || ["/", "\\", "-", "_", "."].includes(relativePath[pathIndex - 1])) {
-      score += 10;
-    }
-    if (matchedIndices.length > 1 && matchedIndices[matchedIndices.length - 2] === pathIndex - 1) {
-      score += 5;
-    }
-    queryIndex += 1;
-  }
-
-  if (queryIndex < normalizedQuery.length) {
-    return null;
-  }
-
-  const fileName = path.basename(relativePath).toLowerCase();
-  if (fileName.includes(normalizedQuery)) {
-    score += 50;
-  }
-
-  return { score, matched_indices: matchedIndices };
-}
 
 function isAbsoluteSearchQuery(value) {
   const trimmed = String(value || "").trim();
@@ -359,7 +308,6 @@ function createResidentSearchWorker(workerFilename, { buildCancelledResult } = {
       let timer = null;
       try {
         const scheduleFn = typeof setTimeout === "function" ? setTimeout : globalThis.setTimeout;
-        const clearFn = typeof clearTimeout === "function" ? clearTimeout : globalThis.clearTimeout;
         timer = scheduleFn(() => {
           if (!pending.has(requestId)) return;
           pending.delete(requestId);
