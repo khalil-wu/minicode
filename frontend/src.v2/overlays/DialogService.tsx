@@ -32,7 +32,7 @@ const isImeComposing = (e: KeyboardEvent<HTMLElement>): boolean =>
   );
 
 interface ConfirmOptions {
-  variant?: "priority-archive" | "thread-archive";
+  variant?: "priority-archive" | "thread-archive" | "thread-delete";
   pendingLabel?: string;
   title?: string;
   titleContent?: ReactNode;
@@ -296,7 +296,7 @@ const ConfirmDialog = ({
           {pending && pendingLabel ? pendingLabel : confirmLabel ?? tr("确认")}
         </button>
       </div>
-      {(variant === "priority-archive" || variant === "thread-archive") && <button type="button" className="mc-icon-btn" aria-label={tr("关闭对话框")} onClick={handleDismiss}>
+      {variant && <button type="button" className="mc-icon-btn" aria-label={tr("关闭对话框")} onClick={handleDismiss}>
         <SettingsHotkeySourceIcon icon="close" />
       </button>}
     </Backdrop>

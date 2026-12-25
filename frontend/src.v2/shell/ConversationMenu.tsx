@@ -19,6 +19,7 @@ export interface SelectedChatMenu {
   onSectionChange?: ConversationMenuProps["onSectionChange"];
   onNewSection?: ConversationMenuProps["onNewSection"];
   onArchive: () => void;
+  onDelete?: () => void;
 }
 
 export interface ConversationMenuProps {
