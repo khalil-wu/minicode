@@ -2861,6 +2861,60 @@ test("source Explorer reveals use the workspace URI without opening or replacing
   await assert.rejects(f.host.openFile(f.owner, { workspaceRoot: f.workspaceB, path: f.workspaceB, revealInExplorer: true }), /owner is no longer active/);
 });
 
+test("saved Code workspace reveals use the active configuration URI and only its live member roots", async t => {
+  const commands = new Map(), selections = [];
+  let workspace;
+  const contextService = {
+    getWorkspace: () => workspace,
+    isInsideWorkspace: resource => workspace.folders.some(({ uri }) =>
+      resource.scheme === uri.scheme && resource.authority === uri.authority &&
+      (resource.path === uri.path || resource.path.startsWith(uri.path + "/"))),
+  };
+  const source = { IWorkbenchLayoutService: {}, CommandsRegistry: { registerCommand(id, handler) {
+    commands.set(id, handler); return { dispose: () => commands.delete(id) };
+  } }, commands: { executeCommand(id, resource) {
+    if (id === "revealInExplorer") {
+      assert.equal(commands.size, 0);
+      selections.push(resource);
+      return;
+    }
+    return commands.get(id)({ get: () => ({ contextService }) });
+  } } };
+  const f = await setup(t, { executeJavaScript(view, script) {
+    if (!script.includes("async function revealInSourceExplorer")) return;
+    const remoteAuthority = new URL(view.url).host;
+    return runInNewContext(script.replace(/const source = await import[^;]+;/, ""), {
+      source, crypto: { randomUUID: () => "reveal" },
+      document: { getElementById: () => ({ getAttribute: () => JSON.stringify({ remoteAuthority }) }) },
+    });
+  } });
+  await f.show();
+  const view = f.views[0], authority = new URL(view.url).host;
+  const saved = recentFolderPath(path.join(f.workspaceA, "雪 + %.code-workspace"));
+  commitOriginalPage(view, "?" + new URLSearchParams({ workspace: saved }));
+  await new Promise(setImmediate);
+  const configuration = { scheme: "vscode-remote", authority, path: saved, with(change) { return { ...this, ...change }; } };
+  const first = path.join(f.workspaceA, "sub"), second = path.join(f.workspaceA, "second");
+  const file = path.join(second, "a # %23 雪.ts");
+  const folder = dir => ({ uri: configuration.with({ path: recentFolderPath(dir) }) });
+  workspace = { configuration, folders: [folder(first), folder(second)] };
+  const reveal = target => f.host.openFile(f.owner, { workspaceRoot: f.workspaceA, path: target, revealInExplorer: true });
+  await reveal(first);
+  await reveal(file);
+  workspace.folders.shift();
+  await reveal(second);
+  assert.deepEqual(selections, [first, file, second].map(p => configuration.with({ path: recentFolderPath(p) })));
+  for (const target of [first, path.join(f.workspaceA, "second-old"), f.workspaceA]) {
+    await assert.rejects(reveal(target), /Unable to reveal/);
+  }
+  for (const change of [{ path: saved + ".new" }, { authority: "another" }, { scheme: "file" }, { query: "stale" }, { fragment: "x" }]) {
+    workspace.configuration = configuration.with(change);
+    await assert.rejects(reveal(file), /Unable to reveal/);
+  }
+  assert.equal(commands.size, 0);
+  assert.equal(selections.length, 3);
+});
+
 test("a late source file result cannot restore focus after its native owner is hidden", async t => {
   const gate = deferred();
   const f = await setup(t, { executeJavaScript: () => gate.promise });
