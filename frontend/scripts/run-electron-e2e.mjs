@@ -92,6 +92,15 @@ async function checkDirectory(directory) {
   return current;
 }
 
+async function checkDestination(requested) {
+  for (let dir = requested; ; dir = path.dirname(dir)) {
+    try { await checkDirectory(dir); break; }
+    catch (error) {
+      if (error.code !== "ENOENT" || path.dirname(dir) === dir) throw error;
+    }
+  }
+}
+
 async function configureOutput() {
   const isOutput = (value) => value === "--output" || value.startsWith("--output=");
   const index = playwrightArgs.findIndex(isOutput);
@@ -107,14 +116,9 @@ async function configureOutput() {
   const supplied = index < 0 ? "test-results" : separate ? playwrightArgs[index + 1] : playwrightArgs[index].slice(9);
   if (!supplied?.trim() || (separate && supplied.startsWith("-"))) throw new Error("--output requires a directory");
   const requested = path.resolve(frontendRoot, supplied);
+  await checkDestination(requested);
   // Playwright clears its output on startup. Reserve a unique name even when
   // two jobs see an empty or missing directory at the same time.
-  for (let dir = requested; ; dir = path.dirname(dir)) {
-    try { await checkDirectory(dir); break; }
-    catch (error) {
-      if (error.code !== "ENOENT" || path.dirname(dir) === dir) throw error;
-    }
-  }
   const output = path.join(requested, "run-" + randomUUID());
   console.warn("Preserving the Playwright output root. This run will write to " + output);
   if (index < 0) playwrightArgs.unshift("--output", output);
@@ -189,6 +193,9 @@ try {
   scratch = await mkdtemp(path.join(parent, "minicode-e2e-"));
   identity = await checkDirectory(scratch);
   await configureOutput();
+  const cache = env.PWTEST_CACHE_DIR
+    ? path.resolve(frontendRoot, env.PWTEST_CACHE_DIR) : path.join(scratch, "playwright-cache");
+  await checkDestination(cache);
   shutdown.signal.throwIfAborted();
   const interrupted = new Promise((_, reject) => {
     shutdown.signal.addEventListener("abort", () => reject(shutdown.signal.reason), { once: true });
@@ -221,7 +228,7 @@ try {
       ...env,
       MINICODE_E2E_EXTERNAL_SERVER: "1",
       MINICODE_E2E_PORT: String(port),
-      PWTEST_CACHE_DIR: env.PWTEST_CACHE_DIR || path.join(scratch, "playwright-cache"),
+      PWTEST_CACHE_DIR: cache,
     },
     stdio: "inherit",
   });

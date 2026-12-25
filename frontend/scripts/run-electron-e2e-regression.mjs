@@ -42,7 +42,7 @@ const playwright = `
 for (const [scenario, code] of [
   ["success", 0], ["failure", 7], ["early", 1],
   ...(process.platform === "win32" ? [] : [["cancel", 143]]),
-  ["ci", 0], ["separate", 0], ["equals", 0], ["symlink", 1], ["file", 1], ["duplicate", 1], ["trailing", 1],
+  ["ci", 0], ["separate", 0], ["equals", 0], ["symlink", 1], ["cache-link", 1], ["file", 1], ["duplicate", 1], ["trailing", 1],
 ]) {
   test("Electron E2E cleanup / " + scenario, async (t) => {
     const parent = await realpath(tmpdir());
@@ -66,15 +66,17 @@ for (const [scenario, code] of [
     if (scenario === "duplicate") args.push("--output=" + evidence, "--", "--output=ignored");
     if (scenario === "trailing") args.push("--", "--output=" + evidence);
     if (scenario === "file") args.push("--output", path.join(evidence, "keep"));
-    if (scenario === "symlink") {
+    let cache = scenario === "equals" ? evidence : "";
+    if (scenario === "symlink" || scenario === "cache-link") {
       const link = path.join(root, "alias");
       await symlink(evidence, link, "junction");
-      args.push("--output", path.join(link, "new"));
+      if (scenario === "cache-link") cache = path.join(link, "cache");
+      else args.push("--output", path.join(link, "new"));
     }
     const child = spawn(process.execPath, args, {
       cwd: root, stdio: ["ignore", "pipe", "pipe"],
       env: { ...process.env, SCENARIO: scenario, CI: scenario === "ci" ? "1" : "",
-        TMPDIR: temp, TMP: temp, TEMP: temp, MINICODE_E2E_PORT: "", MINICODE_E2E_FRONTEND_FILE: "", PWTEST_CACHE_DIR: scenario === "equals" ? evidence : "" },
+        TMPDIR: temp, TMP: temp, TEMP: temp, MINICODE_E2E_PORT: "", MINICODE_E2E_FRONTEND_FILE: "", PWTEST_CACHE_DIR: cache },
     });
     let log = "";
     child.stdout.on("data", (chunk) => {
@@ -93,7 +95,7 @@ for (const [scenario, code] of [
     assert.deepEqual(await readdir(temp), []);
     assert.equal(await readFile(path.join(evidence, "keep"), "utf8"), "original");
     if (scenario === "equals") assert.equal(await readFile(path.join(evidence, "hit"), "utf8"), "ok");
-    if (["file", "symlink", "duplicate", "trailing"].includes(scenario)) {
+    if (["file", "symlink", "cache-link", "duplicate", "trailing"].includes(scenario)) {
       assert.match(log, /directory|ENOTDIR|Pass --output once/);
       return;
     }
