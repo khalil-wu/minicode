@@ -262,3 +262,39 @@ async def test_snapshot_repair_preserves_delayed_native_search_result(tmp_path, 
         assert replay[-2]["role"] == "assistant"
     finally:
         await adapter.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("compacted", [False, True])
+@pytest.mark.parametrize("custom", [False, True])
+async def test_delayed_search_does_not_consume_another_call_with_same_id(tmp_path, compacted, custom):
+    adapter = OpenAIAdapter(LLMSettings(api_key="fixture", wire_api="responses", supports_custom_tools=True))
+    try:
+        context = ContextBuilder(llm=adapter, workspace_root=tmp_path)
+        search = {"type": "tool_search_call", "call_id": "shared", "execution": "client",
+                  "arguments": {"query": "inspect"}}
+        if compacted:
+            window = {"type": "responses_compaction", "origin": adapter.native_context_origin,
+                      "output": [{"type": "compaction", "encrypted_content": "fixture"}, search]}
+            context._history_store.append(LLMMessage(role="assistant", content="", provider_items=[window]))
+        else:
+            context.append_assistant_tool_calls([
+                ToolCallEvent("shared", "tool_search", search["arguments"], native_type="tool_search_call"),
+            ], provider_items=[search])
+        call = ({"type": "custom_tool_call", "call_id": "shared", "name": "apply_patch", "input": "patch"}
+                if custom else {**function_call(), "call_id": "shared"})
+        context.append_assistant_tool_calls([ToolCallEvent("shared", call["name"], {})], provider_items=[call])
+        context.append_tool_result("shared", call["name"], ToolResult("done"))
+        tools = [{"type": "function", "name": "inspect"}]
+        context.append_tool_result("shared", "tool_search", ToolResult("", tool_search_output=tools))
+        restored = ContextBuilder(llm=adapter, workspace_root=tmp_path)
+        restored.load_snapshot(json.loads(json.dumps(context.export_snapshot())))
+        for builder in (restored, context):
+            replay = adapter._build_responses_input(builder._history)
+            assert [i["type"] for i in replay if i.get("call_id") == "shared"] == [
+                "tool_search_call", call["type"], call["type"] + "_output", "tool_search_output",
+            ]
+            assert replay[-2]["output"] == "done"
+            assert replay[-1]["tools"] == tools
+    finally:
+        await adapter.aclose()
