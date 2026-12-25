@@ -17,6 +17,8 @@ from backend.agent.turn_state import (
     complete_agent_message_block,
     start_agent_message_block,
     project_context_compaction_item,
+    is_sleep_item_event,
+    project_sleep_item,
     record_user_input_block,
 )
 from backend.ws.event_log import is_raw_provider_reasoning_event
@@ -492,7 +494,9 @@ def apply_stream_event(
         "runtime.span",
     }:
         state["phase"] = "tool"
-    if event_type == "item.started":
+    if is_sleep_item_event(event_type, payload):
+        project_sleep_item(_stream_content_blocks(state), payload)
+    elif event_type == "item.started":
         item = payload.get("item") if isinstance(payload.get("item"), dict) else {}
         if item.get("type") == "agent_message":
             start_agent_message_block(
