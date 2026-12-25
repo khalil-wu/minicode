@@ -3,11 +3,22 @@ import type { ConversationMeta } from "../stores/types";
 import type { MiniCodeDesktop } from "../desktop/runtime";
 import { pushToast } from "../overlays/ToastContainer";
 
+export interface SelectedChatMenu {
+  ids: string[];
+  isCurrent: () => boolean;
+  pinned: boolean;
+  hasUnreadTurn: boolean;
+  onPin?: () => void;
+  onReadState?: () => void;
+  onArchive: () => void;
+}
+
 export interface ConversationMenuProps {
   anchor: HTMLElement | null;
   position?: { x: number; y: number };
   nativeMenu?: MiniCodeDesktop["menu"]["showContextMenu"];
   onNativeMenuFallback?: () => void;
+  selected?: SelectedChatMenu;
   focusFirst?: boolean;
   menuId: string;
   conversationId: string;

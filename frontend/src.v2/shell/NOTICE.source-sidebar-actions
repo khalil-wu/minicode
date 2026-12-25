@@ -190,3 +190,18 @@ existing IPC, keeping file and URL interpretation out of the main process.
 Electron receives escaped ampersands and registerAccelerator set to false.
 Local reference factories, main-process template captures and alpha
 comparisons are in output/ui-1225/independent/icons-* in the UI worktree.
+
+Selected sidebar chats, ChatGPT Desktop 26.1218.51550
+
+Read-only webview.asar, /webview/assets/async/509236.9d5822ab29.js
+cqWs.j, Z14h.L and h95v.n / w capture the list order and use the action
+of the clicked chat for pin and read state. bEt4.L records individual pin
+changes. x6Wz.q, m5nC.r, L23R.P and cBUX.Q share the selected archive
+confirmation, groups of eight requests and one undo for successful chats.
+The seven selected archive messages use the same chunk and indexes 43162,
+43168, 43171 and 43173–43176 of the bundled zh-CN.keys.9a4479b386f00385
+locale. MiniCode uses its existing scoped desktop and sidecar operations.
+Local captures of the original factories, menu callbacks, selected row,
+dialog and isolated desktop actions are in output/ui-1225/independent/
+under native-range-ref-* and range-action-*. Original resources and
+their declarations remain unchanged.
