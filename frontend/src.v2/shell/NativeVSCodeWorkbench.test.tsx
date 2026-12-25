@@ -962,6 +962,27 @@ describe("complete source workbench presentation", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it.each([
+    ["Error: ENOENT: no such file or directory, lstat '/Users/demo/private.txt'", "文件不存在或已移动"],
+    ["TypeError: Code file is outside the trusted workspace.", "请求尝试访问当前工作区之外的路径，已被阻止。请切换到正确的工作区，或使用工作区内的路径。"],
+    ["Error: EACCES: permission denied, stat '/Users/demo/ENOENT.txt'", "无法读取工作区文件，请重试。"],
+    ["Error: The Code workbench file owner is no longer active.", "无法读取工作区文件，请重试。"],
+  ])("keeps the file selection for Retry without exposing openFile IPC details for %s", async (detail, message) => {
+    const request: EditorOpenRequest = { id: "retry-selection", path: "list/restored.txt", line: 1, column: 2, preview: false };
+    fixture.state.editorOpenRequests = [request];
+    fixture.openFile.mockRejectedValueOnce(new Error("Error invoking remote method 'minicode:vscodeWorkbench:openFile': " + detail));
+    render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    const alert = await screen.findByRole("alert");
+    expect(alert.querySelector("p")?.textContent).toBe(message);
+    expect(fixture.state.editorOpenRequests).toEqual([request]);
+    expect(fixture.state.consumeEditorOpenRequest).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "重试" })); });
+    expect(fixture.openFile).toHaveBeenCalledTimes(2);
+    expect(fixture.openFile.mock.calls[1]).toEqual(fixture.openFile.mock.calls[0]);
+    expect(fixture.state.consumeEditorOpenRequest).toHaveBeenCalledExactlyOnceWith(request.id);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("restores native bounds when a replacement workbench recovers while the error is visible", async () => {
     const poll = captureStatePoll(), chromeChange = vi.fn();
     const { container } = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" onChromeChange={chromeChange} />);
@@ -1066,6 +1087,26 @@ describe("complete source workbench presentation", () => {
     expect(fixture.pushToast).toHaveBeenCalledExactlyOnceWith("File no longer exists", "error");
     expect(view.container.firstElementChild?.getAttribute("data-source-status")).toBe("ready");
     expect(fixture.openFile.mock.calls.map(([intent]) => intent.path)).toEqual(["deleted", "src/current.ts"]);
+  });
+
+  it("localizes rejected Explorer links and still reveals the next folder without hiding dirty editors", async () => {
+    const prefix = "Error invoking remote method 'minicode:vscodeWorkbench:openFile': ";
+    fixture.state.fileTreeRevealRequests = ["missing", "outside", "unknown", "present"].map(path => ({
+      id: path, path, kind: "folder", workspaceRoot: "/workspace",
+    }));
+    fixture.openFile.mockRejectedValueOnce(new Error(prefix + "Error: ENOTDIR: not a directory, stat '/Users/demo/file/sub'"))
+      .mockRejectedValueOnce(new Error(prefix + "Error: Cannot reveal a path outside the Code workspace."))
+      .mockRejectedValueOnce("Error: " + prefix + "Error: " + prefix + "TypeError: /Users/demo/private.txt");
+    const view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.state.fileTreeRevealRequests).toEqual([]));
+    expect(fixture.pushToast.mock.calls).toEqual([
+      ["文件不存在或已移动", "error"],
+      ["请求尝试访问当前工作区之外的路径，已被阻止。请切换到正确的工作区，或使用工作区内的路径。", "error"],
+      ["无法读取工作区文件，请重试。", "error"],
+    ]);
+    expect(fixture.openFile.mock.calls.map(([intent]) => intent.path)).toEqual(["missing", "outside", "unknown", "present"]);
+    expect(view.container.firstElementChild?.getAttribute("data-source-status")).toBe("ready");
+    expect(fixture.state.editorTabs[0].content).toBe("unsaved source");
   });
 
   it("retains foreign and late file intents instead of consuming them under a new source owner", async () => {
