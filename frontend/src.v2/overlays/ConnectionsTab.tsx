@@ -1,6 +1,6 @@
 import { type KeyboardEvent, type RefObject, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, Copy, Info, Laptop, LogIn, LogOut, Monitor, MoreHorizontal, Pencil, Plus, Server, X } from "../lib/icons";
+import { AlertTriangle, CheckmarkBold, Copy, Info, Laptop, LogIn, LogOut, Monitor, MoreHorizontal, Pencil, Plus, Server, X } from "../lib/icons";
 import { desktop, type RemoteDesktopConnection, type RemoteConnectionColor } from "../desktop/runtime";
 import { remoteHostColors } from "../lib/remote-host-colors";
 import { PROJECT_COLORS } from "../lib/project-appearance";
@@ -946,7 +946,7 @@ function SshDiscovery({ returnFocus, active = true, aliases, selectedAliases, re
                   aria-checked={checked} disabled={saving}
                   onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }}
                   onClick={event => { event.stopPropagation(); onToggle(alias); }}>
-                  {checked && <SettingsSourceIcon icon="checkboxMark" size={12} />}
+                  {checked && <CheckmarkBold size={12} aria-hidden="true" />}
                 </button>
               </div>
             </div>;

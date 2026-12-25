@@ -154,6 +154,9 @@ export {
   Microphone as Mic,
   ArchiveBox as Archive,
   Hook as Webhook,
+  HookReviewIcon,
+  CheckmarkBold,
+  ChevronDownSmall,
   WifiSignal as Wifi,
   // W10ICO-04 & W10ICO-05: Tool timeline, Slash menu, StatusIcon & Settings native Codex filled-path icons
   BookOpenIcon as BookOpenText,

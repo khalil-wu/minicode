@@ -10,6 +10,7 @@ import { getWebSocket } from "../hooks/useWebSocket";
 import { SelectMenu } from "../components/SelectMenu";
 import { desktop, isDesktop, openManagedSettingsTarget } from "../desktop/runtime";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { CheckmarkBold } from "../lib/icons";
 import { ResourceRawCloseIcon } from "../lib/conversation-resource-icons";
 import { dismissToast, pushToast, ToastLoadingIndicator } from "./ToastContainer";
 import { STORAGE_SETTINGS, translateSettingsOptionDescription, translateSettingsOptionTitle } from "./settingsSearch";
@@ -530,7 +531,7 @@ function StorageReviewDialog({ review, trigger, onClose, onConfirm }: {
                     <span className="settings-storage-review-checkbox">
                       <input type="checkbox" checked={!excluded.has(chat.id)} aria-label={title} onChange={event => setChecked(chat.id, event.currentTarget.checked)} />
                       {/* 897228.632c8444fa.js NXhR.S, checkmark-lg-bold-12 */}
-                      <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path fill="currentColor" d="M9.24375 2.025c0.234375-0.3375 0.703125-0.43125 1.05-0.196875 0.3375 0.24375 0.421875 0.703125 0.1875 1.05l-4.790625 6.9375 0 0c-0.290625 0.421875-0.890625 0.478125-1.25625 0.121875l-2.840625-2.821875c-0.290625-0.290625-0.290625-0.76875 0-1.059375 0.290625-0.290625 0.759375-0.290625 1.059375 0l2.259375 2.240625 4.33125-6.271875z" /></svg>
+                      <CheckmarkBold size={12} aria-hidden="true" />
                     </span>
                   </span>
                 </div>;

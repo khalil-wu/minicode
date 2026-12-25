@@ -227,6 +227,7 @@ describe("composer hook review from the current host's workspace", () => {
     const trigger = await screen.findByRole("button", { name: "审查钩子" });
     expect(trigger.getAttribute("aria-description")).toBe("审查钩子 · 2 个待批准");
     expect(trigger.textContent).toBe("");
+    expect(trigger.querySelector('[data-source-icon="hook-light-20"]')?.getAttribute("width")).toBe("20");
     fireEvent.click(trigger);
     const box = screen.getByRole("checkbox", { name: "钩子 1 新建" });
     expect(screen.getAllByRole("checkbox")).toHaveLength(2);
@@ -236,8 +237,10 @@ describe("composer hook review from the current host's workspace", () => {
     expect(screen.queryByText("echo inspect")).toBeNull();
     fireEvent.click(screen.getAllByRole("button", { name: "详情" })[0]);
     expect(screen.getByText("echo inspect")).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "详情" })[0].querySelector('[data-source-icon="chevron-down-sm-light-16"]')).toBeTruthy();
     expect(selected).toHaveProperty("disabled", true);
     fireEvent.click(box);
+    expect(box.querySelector('[data-source-icon="checkmark-lg-bold-12"]')?.getAttribute("width")).toBe("12");
     expect(selected).toHaveProperty("disabled", false);
     fireEvent.click(screen.getByRole("button", { name: "以后再说" }));
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -272,6 +275,8 @@ describe("composer hook review from the current host's workspace", () => {
     const submit = screen.getByRole("button", { name: "允许所选项" });
     fireEvent.click(submit);
     fireEvent.click(submit);
+    expect(screen.getByRole("button", { name: "允许所选项" })).toBe(submit);
+    expect(submit.querySelector('[data-source-icon="loading-indicator-24"]')?.getAttribute("width")).toBe("12");
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.getByRole("button", { name: "以后再说" })).toHaveProperty("disabled", true);
     expect(writes).toEqual([{ workspace_root: root, updates: [{ key: "b", trusted_hash: "hash-b" }] }]);
