@@ -52,6 +52,7 @@ describe("MenuOverlay mentions", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ plugins: [] }))));
     __clearMentionFileCacheForTests();
     useAppStore.setState({
+      appMode: "cowork",
       workingDirectory: "",
       conversations: [],
       selectedSkills: [],
@@ -352,6 +353,74 @@ describe("MenuOverlay mentions", () => {
     fireEvent.keyDown(document, { key: "ArrowDown" });
     fireEvent.keyDown(document, { key: "Enter" });
     expect(select).toHaveBeenCalledWith("folder:evidence-folder");
+  });
+
+  it.each([true, false])("ranks Code mentions by full relative path and keeps the same cached Work results (desktop=%s)", async desktop => {
+    isDesktop.mockReturnValue(desktop);
+    const search = desktop ? fsSearchFiles : searchWorkspaceFiles;
+    search.mockResolvedValue([
+      { name: "evidence-folder", path: "/repo/evidence-folder", kind: "folder" },
+      { name: "evidence-file.md", path: "evidence-file.md", kind: "file" },
+      { name: "deep.md", path: "evidence-folder/deep.md", kind: "file" },
+    ]);
+    const select = vi.fn(), complete = vi.fn();
+    const menu = (filter: string) => <MenuOverlay open kind="mention" workspaceRoot="/repo" filter={filter} onSelect={select} onCompleteQuery={complete} />;
+    const { rerender } = render(menu("@evidence"));
+    const labels = async () => (await screen.findAllByRole("option")).map(row => row.querySelector(".composer-menu-name")?.textContent);
+    expect(await labels()).toEqual(["evidence-file.md", "evidence-folder", "deep.md"]);
+    act(() => useAppStore.setState({ appMode: "code" }));
+    expect(await labels()).toEqual(["evidence-folder", "evidence-file.md", "deep.md"]);
+    fireEvent.keyDown(document, { key: "Tab" });
+    expect(complete).toHaveBeenCalledWith("evidence-folder/", "@evidence");
+    expect(select).not.toHaveBeenCalled();
+    rerender(menu("@./evidence"));
+    expect(await labels()).toContain("deep.md");
+    expect(search).toHaveBeenCalledTimes(1);
+    rerender(menu("@evidence-folder/"));
+    expect(await labels()).toEqual(["deep.md"]);
+  });
+
+  it.each([true, false])("completes only the highlighted directory with Tab and inserts plain files (desktop=%s)", async desktop => {
+    isDesktop.mockReturnValue(desktop);
+    const search = desktop ? fsSearchFiles : searchWorkspaceFiles;
+    search.mockResolvedValue([
+      { name: "core", path: "C:\\repo\\src\\core\\", kind: "folder" },
+      { name: "core.ts", path: "src/core.ts", kind: "file" },
+    ]);
+    const select = vi.fn(), complete = vi.fn();
+    render(<MenuOverlay open kind="mention" workspaceRoot="C:/repo" filter="@./core" onSelect={select} onCompleteQuery={complete} />);
+    const rows = await screen.findAllByRole("option");
+    expect(rows[0].textContent).toContain("core.ts");
+    fireEvent.keyDown(document, { key: "Tab" });
+    expect(select.mock.calls).toEqual([["file:src/core.ts"]]);
+    fireEvent.keyDown(document, { key: "ArrowDown" });
+    fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
+    fireEvent.keyDown(document, { key: "Tab", isComposing: true });
+    expect(complete).not.toHaveBeenCalled();
+    expect(fireEvent.keyDown(document, { key: "Tab" })).toBe(false);
+    expect(complete.mock.calls).toEqual([["src/core/", "@./core"]]);
+    expect(select).toHaveBeenCalledOnce();
+    expect(screen.getByRole("tab", { name: "全部" }).getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(document, { key: "Enter" });
+    expect(select).toHaveBeenLastCalledWith("folder:C:\\repo\\src\\core\\");
+  });
+
+  it("keeps the current mention category and ignores stale folders while a new query is pending or empty", async () => {
+    const select = vi.fn(), complete = vi.fn();
+    const requests: Array<(results: unknown[]) => void> = [];
+    fsSearchFiles.mockImplementation(() => new Promise(resolve => { requests.push(resolve); }));
+    const { rerender } = render(<MenuOverlay open kind="mention" workspaceRoot="/repo" filter="@src" onSelect={select} onCompleteQuery={complete} />);
+    await waitFor(() => expect(fsSearchFiles).toHaveBeenCalledTimes(1));
+    rerender(<MenuOverlay open kind="mention" workspaceRoot="/repo" filter="@src/missing/" onSelect={select} onCompleteQuery={complete} />);
+    await act(async () => requests[0]([{ name: "src", path: "src", kind: "folder" }]));
+    expect(screen.queryByRole("option")).toBeNull();
+    expect(fireEvent.keyDown(document, { key: "Tab" })).toBe(false);
+    await waitFor(() => expect(fsSearchFiles).toHaveBeenCalledTimes(2));
+    await act(async () => requests[1]([]));
+    expect(fireEvent.keyDown(document, { key: "Tab" })).toBe(false);
+    expect(screen.getByRole("tab", { name: "全部" }).getAttribute("aria-selected")).toBe("true");
+    expect(complete).not.toHaveBeenCalled();
+    expect(select).not.toHaveBeenCalled();
   });
 
   it.each([true, false])("searches ./ paths relative to the root and preserves stable file-name ties (desktop=%s)", async desktop => {

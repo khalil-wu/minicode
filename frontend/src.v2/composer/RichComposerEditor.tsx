@@ -51,6 +51,7 @@ export interface RichComposerInputHandle extends ComposerInputHandle {
   toggleContextSuggestions(forceOpen?: boolean): void;
   closeContextSuggestions(): void;
   clearContextSuggestion(): void;
+  completeSuggestionQuery(query: string, expectedToken: string): void;
   setContextSuggestionSource(source: ComposerSuggestionSource | null): void;
 }
 export type ComposerSuggestionSource = "files" | "plugins" | "threads";
@@ -70,6 +71,7 @@ interface TrackedContextSuggestion {
   source: ComposerSuggestionSource | null;
 }
 type ContextSuggestionAction = { type: "open-synthetic"; from: number } | { type: "close" }
+  | { type: "complete-query"; from: number; query: string }
   | { type: "set-source"; source: ComposerSuggestionSource | null };
 const contextSuggestionKey = new PluginKey<TrackedContextSuggestion | null>("composer-context-suggestion");
 const contextSuggestionPlugin = new Plugin<TrackedContextSuggestion | null>({
@@ -79,6 +81,8 @@ const contextSuggestionPlugin = new Plugin<TrackedContextSuggestion | null>({
     apply(transaction, previous, _oldState, state) {
       const action = transaction.getMeta(contextSuggestionKey) as ContextSuggestionAction | undefined;
       if (action?.type === "close") return null;
+      if (action?.type === "complete-query") return { activation: "typed", from: action.from, to: state.selection.from,
+        query: action.query, source: previous?.source ?? null };
       if (action?.type === "open-synthetic") return { activation: "synthetic", from: action.from, to: action.from, query: "", source: null };
       if (!previous) return null;
       if (!transaction.docChanged && !transaction.selectionSet && !action) return previous;
@@ -494,6 +498,20 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
       const transaction = view.state.tr.insertText("", suggestion.from, suggestion.to);
       transaction.setSelection(TextSelection.between(transaction.doc.resolve(suggestion.from), transaction.doc.resolve(suggestion.from), -1));
       view.dispatch(transaction.setMeta(contextSuggestionKey, { type: "close" } satisfies ContextSuggestionAction));
+    },
+    completeSuggestionQuery(query, expectedToken) {
+      const view = viewRef.current!;
+      const { selection, doc } = view.state;
+      if (!view.editable || view.composing || composing.current || !selection.empty || !expectedToken.startsWith("@")) return;
+      const active = contextSuggestionKey.getState(view.state);
+      if (active && (active.activation !== "typed" || active.to !== selection.from)) return;
+      const from = active?.from ?? selection.from - expectedToken.length;
+      if (from < selection.$from.start() || doc.textBetween(from, selection.from, "\n", "\n") !== expectedToken) return;
+      // Keep the typed @ and replace just the query in a single editor transaction.
+      const transaction = view.state.tr.insertText(query, from + 1, selection.from);
+      transaction.setSelection(TextSelection.create(transaction.doc, from + 1 + query.length));
+      view.dispatch(transaction.setMeta(contextSuggestionKey, { type: "complete-query", from, query } satisfies ContextSuggestionAction));
+      view.focus();
     },
     setContextSuggestionSource(source) {
       const view = viewRef.current!, suggestion = contextSuggestionKey.getState(view.state);

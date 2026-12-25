@@ -3312,6 +3312,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
           kind={slashPanelOpen ? "slash" : skillPanelOpen ? "skill" : "mention"}
           filter={menuFilter}
           onSelect={handleMenuSelect}
+          onCompleteQuery={(query, token) => contextInput()?.completeSuggestionQuery(query, token)}
           placement={minimal ? "below" : "above"}
           ownerKey={contextSuggestionOwner}
           source={contextSuggestion?.source}

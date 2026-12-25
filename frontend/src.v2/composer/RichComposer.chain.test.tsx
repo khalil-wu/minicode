@@ -739,6 +739,27 @@ it.each(["synthetic", "typed"] as const)("uses distinct %s query and replacement
   expect(document.activeElement).toBe(input);
 });
 
+it.each([true, false])("completes only the active @ range and keeps its next query editable (synthetic start=%s)", synthetic => {
+  useAppStore.setState({ draft: "pre  suffix", richDraft: undefined });
+  const handle = { current: null as RichComposerInputHandle | null }, onSuggestion = vi.fn();
+  render(<ContextSuggestionHarness handle={handle} onSuggestion={onSuggestion} />);
+  const input = screen.getByRole("textbox");
+  act(() => { handle.current!.setSelectionRange(4, 4); if (synthetic) handle.current!.toggleContextSuggestions(); });
+  paste(input, "@sr");
+  act(() => handle.current!.completeSuggestionQuery("src folder/", "@sr"));
+  expect(useAppStore.getState().draft).toBe("pre @src folder/ suffix");
+  expect(onSuggestion.mock.lastCall![0]).toMatchObject({ activation: "typed", query: "src folder/",
+    replacementRange: { from: 4, to: 16 }, queryRange: { from: 5, to: 16 } });
+  expect(handle.current!.selectionStart).toBe(16);
+  expect(handle.current!.selectionEnd).toBe(16);
+  expect(document.activeElement).toBe(input);
+  expect(useAppStore.getState().selectedMentions).toEqual([]);
+  act(() => handle.current!.completeSuggestionQuery("wrong/", "@sr"));
+  paste(input, "deep");
+  expect(useAppStore.getState().draft).toBe("pre @src folder/deep suffix");
+  expect(onSuggestion.mock.lastCall![0]).toMatchObject({ query: "src folder/deep" });
+});
+
 it("reports composition state without consuming IME Enter and keeps a closed context closed after focus", () => {
   useAppStore.setState({ draft: "keep ", richDraft: undefined });
   const handle = { current: null as RichComposerInputHandle | null }, onSuggestion = vi.fn();

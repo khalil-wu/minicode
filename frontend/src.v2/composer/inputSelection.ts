@@ -1,9 +1,16 @@
+import type { ComposerContextSuggestion } from "./RichComposerEditor";
+
 export interface ComposerSelection { start: number; end: number; composing?: boolean; }
 export interface ComposerToken { kind: "mention" | "skill"; value: string; start: number; end: number; }
 
 /** Only the token immediately before a collapsed caret belongs to a picker. */
-export function composerTokenAtSelection(value: string, selection: ComposerSelection): ComposerToken | null {
+export function composerTokenAtSelection(value: string, selection: ComposerSelection,
+  suggestion?: ComposerContextSuggestion | null): ComposerToken | null {
   if (selection.composing || selection.start !== selection.end) return null;
+  // The editor tracks a completed directory even when its path contains spaces.
+  if (suggestion?.activation === "typed" && suggestion.replacementRange.to === selection.start) {
+    return { kind: "mention", value: "@" + suggestion.query, start: suggestion.replacementRange.from, end: selection.start };
+  }
   const before = value.slice(0, selection.start);
   const line = before.slice(before.lastIndexOf("\n") + 1);
   const match = line.match(/(?:^|\s)(@[^\s@]*|\$[A-Za-z0-9_.:/\\-]*)$/u);

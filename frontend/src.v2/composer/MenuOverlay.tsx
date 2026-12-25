@@ -46,6 +46,7 @@ interface Props {
   kind: "slash" | "mention" | "skill";
   filter?: string;
   onSelect: (value: string, reference?: InlineComposerReference) => void;
+  onCompleteQuery?: (query: string, expectedToken: string) => void;
   placement?: "above" | "below";
   workspaceRoot?: string;
   ownerKey?: string;
@@ -222,7 +223,7 @@ const rememberMentionResults = (cache: Map<string, FileItem[]>, key: string, res
   cache.set(key, results);
 };
 
-export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above", workspaceRoot, ownerKey, variant, source, composing = false,
+export const MenuOverlay = ({ open, kind, filter, onSelect, onCompleteQuery, placement = "above", workspaceRoot, ownerKey, variant, source, composing = false,
   leadingItems = [], onLeadingItemSelect }: Props) => {
   const { t: tr, locale } = useI18n();
   const isEn = locale === "en-US";
@@ -654,9 +655,16 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
     key: item.path ?? item.name, label: item.displayName ?? item.name.replace(/^@/, ""), detail: item.description,
     searchTerms: item.keywords, value: item,
   });
+  const rankingContext = appMode === "cowork" && !source ? "work" : "code";
+  // ziuA supplies the display path even when the query matches only a parent.
+  // Keep ./ out of the shared IPC cache and restore it for the final scoring pass.
+  const filePrefix = mentionSearchQuery.startsWith("./") && mentionSearchQuery.length > 2 ? "./" : "";
+  const fileCandidates = fileResults.map(item => ({ ...candidate(item),
+    searchTerms: [filePrefix + relativeWorkspaceSubpath(item.path.replace(/^(file|folder):/, ""), workingDirectory)],
+  }));
   const allMentionSections: ComposerSuggestionSection<MenuItem>[] = [
     { id: "plugins", title: tr("插件"), showTitle: true, items: mentionPluginItems.map(candidate) },
-    { id: "files", title: tr("文件"), showTitle: true, queryMatchMode: "source-ranked", items: fileResults.map(candidate) },
+    { id: "files", title: tr("文件"), showTitle: true, queryMatchMode: rankingContext === "work" ? "source-ranked" : undefined, items: fileCandidates },
     { id: "threads", title: tr("聊天"), showTitle: true, items: mentionConversationItems.map(candidate) },
     ...(mentionLiveAgentItems.length ? [{ id: "live-agents", title: isEn ? "Active agents" : "活跃子代理", showTitle: true, items: mentionLiveAgentItems.map(candidate) }] : []),
     ...(mentionCustomAgentItems.length ? [{ id: "custom-agents", title: isEn ? "Custom agents" : "自定义代理", showTitle: true, items: mentionCustomAgentItems.map(candidate) }] : []),
@@ -671,7 +679,6 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
     key: item.key, label: item.label, detail: item.detail, searchTerms: item.searchTerms, searchKeywords: item.searchKeywords, group: tr("添加"),
     value: { name: item.label, description: item.detail ?? "", leading: item, menuKey: item.id, path: item.key },
   }));
-  const rankingContext = appMode === "cowork" && !source ? "work" : "code";
   const rankedMentionSections = rankComposerSuggestions(mentionSections, mentionSearchQuery, leadingCandidates, rankingContext,
     document.documentElement.lang || navigator.language, Boolean(source));
   const mentionItems = rankedMentionSections.flatMap(section => section.items.map(item => ({ ...item.value,
@@ -738,7 +745,9 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
       if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
       // E9M9 → R2HH → OOvA leaves selectOnTab at its false default.
       if (variant === "add" && e.key === "Tab") return;
-      if (e.key === "Tab" && kind === "mention" && variant !== "add" && !source) {
+      // An empty root picker has category navigation. A typed query is handled by
+      // Cew3 → uRwE as complete-query, falling back to insertion on ordinary items.
+      if (e.key === "Tab" && kind === "mention" && !source && !mentionQuery) {
         e.preventDefault();
         e.stopPropagation();
         setMentionTab((current) => current === "all" ? "files" : current === "files" ? "threads" : "all");
@@ -771,6 +780,11 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
         e.preventDefault();
         const selected = items[activeIndex];
         if (selected && !selected.disabled && !selected.leading?.disabled) {
+          if (e.key === "Tab" && kind === "mention" && selected.type === "folder" && selected.path && onCompleteQuery) {
+            const path = relativeWorkspaceSubpath(selected.path.replace(/^folder:/, ""), workingDirectory);
+            if (path) onCompleteQuery(path + "/", filter ?? "");
+            return;
+          }
           selectItem(selected);
         }
       } else if (e.key === "Escape") {
@@ -778,7 +792,7 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
         onSelect("");
       }
     },
-    [open, items, enabledIndices, activeIndex, onSelect, composing, selectionScope, onLeadingItemSelect, variant, kind, source],
+    [open, items, enabledIndices, activeIndex, onSelect, onCompleteQuery, filter, mentionQuery, workingDirectory, composing, selectionScope, onLeadingItemSelect, variant, kind, source],
   );
 
   useEffect(() => {
