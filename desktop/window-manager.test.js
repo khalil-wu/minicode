@@ -1055,6 +1055,86 @@ test("app quit rejects a failed, reentrant or stale review confirmation and retr
   assert.equal(f.win.isDestroyed(), true);
 });
 
+test("a peer's cancellation revokes the pending Code close and its repeated Quit", async () => {
+  let finish, checks = 0;
+  const f = await reviewQuitFixture({ answer: () => 1, check: () => {
+    checks++;
+    return new Promise(resolve => { finish = resolve; });
+  } });
+  const peer = await f.manager.createNewWindow();
+  f.quit(); f.quit();
+  f.manager.setUnsentReviewComments(peer, 1);
+  peer.close(); await f.settle();
+  assert.equal(f.manager.getAppQuitting(), false);
+  finish(true); await f.settle();
+  assert.equal(checks, 1);
+  assert.equal(f.win.closeAttempts, 2);
+  assert.equal(f.win.isDestroyed(), false);
+  assert.deepEqual(f.events, ["reset", "restore"]);
+});
+
+test("a peer veto during the native commit cannot resume the parent close", async () => {
+  let intent, finish, recovered = 0;
+  const f = await reviewQuitFixture({ check: (_, record) => {
+    record.sourceUnloadRequired = true;
+    return record.parentDraftsCommitted ? new Promise(resolve => { finish = resolve; }) : Promise.resolve(true);
+  }, beforeUnload: () => { intent = f.manager.captureUnloadIntent(f.win); },
+  unloadPrevented: () => { recovered++; } });
+  const peer = await f.manager.createNewWindow();
+  f.win.beforeUnloadVeto = true;
+  f.quit(); await f.settle();
+  f.manager.resumeUnload(f.win, intent.id);
+  assert.equal(recovered, 1);
+  f.manager.setUnsentReviewComments(peer, 1);
+  peer.close(); await f.settle();
+  const record = f.manager.getWindowRecord(f.win);
+  assert.equal(record.parentDraftsCommitted, false);
+  assert.equal(record.sourceUnloadRequired, false);
+  f.win.beforeUnloadVeto = false;
+  finish(true); await f.settle();
+  assert.equal(recovered, 2);
+  assert.equal(f.win.isDestroyed(), false);
+  assert.equal(f.manager.getAppQuitting(), false);
+});
+
+test("a late Code result cannot close or cancel a new quit after a peer veto", async t => {
+  for (const result of [true, false, new Error("old check")]) await t.test(String(result), async () => {
+    const checks = [];
+    const f = await reviewQuitFixture({ answer: () => 1, check: window => window !== f.win ||
+      new Promise((resolve, reject) => checks.push({ resolve, reject })) });
+    const peer = await f.manager.createNewWindow();
+    f.quit();
+    f.manager.setUnsentReviewComments(peer, 1);
+    peer.close(); await f.settle();
+    f.quit();
+    if (result instanceof Error) checks[0].reject(result); else checks[0].resolve(result);
+    await f.settle();
+    assert.equal(f.manager.getAppQuitting(), true);
+    assert.equal(checks.length, 2);
+    assert.equal(f.win.isDestroyed(), false);
+    checks[1].resolve(true); await f.settle();
+    assert.equal(f.win.isDestroyed(), true);
+    assert.equal(peer.isDestroyed(), true);
+  });
+});
+
+test("a peer veto revokes the outstanding parent draft acknowledgement", async () => {
+  let intent;
+  const f = await reviewQuitFixture({ check: async (_, record) => {
+    record.sourceUnloadRequired = true;
+    return true;
+  }, beforeUnload: () => { intent = f.manager.captureUnloadIntent(f.win); } });
+  const peer = await f.manager.createNewWindow();
+  f.win.beforeUnloadVeto = true;
+  f.quit(); await f.settle();
+  assert.equal(intent.sourceUnloadRequired, true);
+  f.manager.setUnsentReviewComments(peer, 1);
+  peer.close(); await f.settle();
+  assert.equal(f.manager.getAppQuitting(), false);
+  assert.equal(f.manager.resumeUnload(f.win, intent.id), false);
+  assert.equal(f.win.isDestroyed(), false);
+});
+
 test("a late Code veto keeps an earlier primary, Mini, dictation and backend restart eligible until retry", async () => {
   let code, resolve, allow = false;
   const f = await reviewQuitFixture({ answer: () => 1, hasReadySources: window => window === code,
