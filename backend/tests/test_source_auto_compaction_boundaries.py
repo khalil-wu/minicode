@@ -758,9 +758,17 @@ async def test_early_async_request_does_not_publish_a_foreground_run(case_factor
 
 
 @pytest.mark.asyncio
-async def test_actual_query_compacts_at_exact_limit_and_keeps_experimental_tools_off(case_factory):
-    case = case_factory()
-    await accepted_sample(case, AUTO_LIMIT - 500, 500)
+@pytest.mark.parametrize("boundary", ["exact-limit", "token-budget-disabled-at-step", "async-ready"])
+async def test_actual_query_compacts_before_admission_and_keeps_experimental_tools_off(case_factory, boundary):
+    pending_change = boundary == "token-budget-disabled-at-step"
+    background = boundary == "async-ready"
+    case = case_factory(options={"features": {"token_budget": True}} if pending_change else None,
+                        async_enabled=background)
+    await accepted_sample(case, 176_300 if background else AUTO_LIMIT - 500, 500)
+    if background:
+        launch_background(case)
+        await asyncio.gather(*case.owner.pending_tasks())
+        assert case.owner.ready(case.builder, case.execution)
     case.endpoint.input_tokens, case.endpoint.output_tokens = 3_000, 250
     artifacts = ArtifactStore(storage_dir=case.workspace / "artifacts")
     registry = ToolRegistry()
@@ -769,6 +777,15 @@ async def test_actual_query_compacts_at_exact_limit_and_keeps_experimental_tools
         permission_checker=checker, agent_settings=case.config.agent, token_budget=case.config.token_budget,
         context_builder=case.builder, async_compaction=case.owner)
     owner = RunContext(model_execution=case.execution, user_shell={"name": "zsh", "path": "/bin/zsh"})
+    if pending_change:
+        updated = case_factory().config
+
+        async def apply_pending_change():
+            assert case.builder.token_budget_enabled
+            owner.model_execution = replace(case.execution, config=updated)
+            owner.apply_pending_turn_settings = None
+
+        owner.apply_pending_turn_settings = apply_pending_change
     state = AgentState(user_message="Continue the accepted task", workspace_root=case.workspace,
         conversation_id="boundary-conversation")
     try:
@@ -779,6 +796,10 @@ async def test_actual_query_compacts_at_exact_limit_and_keeps_experimental_tools
         assert state.terminal_status == "completed"
         assert sum(event.type == "context_compacted" for event in events) == 1
         assert len(case.endpoint.compaction_requests()) == 1
+        [compact] = case.endpoint.compaction_requests()
+        assert state.user_message not in str(compact["body"]["input"])
+        assert str(case.endpoint.requests[-1]["body"]["input"]).count(state.user_message) == 1
+        assert case.owner.current is None
         assert registry.get_tool("new_context") is None and registry.get_tool("get_context_remaining") is None
         assert case.builder.context_window_status()["active_context_tokens"] == 3_250
         assert not case.builder.token_budget_enabled

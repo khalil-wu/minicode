@@ -140,3 +140,10 @@ core/src/compact.rs uses client_common.rs::Prompt::default for local
 summarization. This disables parallel tool calls even on capable models.
 See compact_remote_v2_attempt.rs and client.rs for the separate V2 setting
 and the Responses Lite restriction.
+
+core/src/session/turn.rs::run_hooks_and_record_inputs preserves submitted
+input on pre-sampling compaction errors before any skill activation or
+context update for the new step. See also core/src/tasks/regular.rs for
+prewarm interruption and core/src/session/async_compaction.rs for ready
+candidate adoption. MiniCode reads the active TokenBudget configuration
+after applying pending turn settings at this boundary.

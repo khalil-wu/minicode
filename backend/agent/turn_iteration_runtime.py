@@ -612,14 +612,15 @@ class TurnIterationRuntime:
         initial_turn_pending: bool,
         pending_turn_context: list[str],
         step: TurnIterationPreparation | None = None,
+        preserve_only: bool = False,
     ) -> TurnIterationPreparation:
         from backend.agent.turn_trace import turn_trace_shared
 
         if step is None:
             step = await self.prepare_step(previous_tool_schema_state=previous_tool_schema_state,
                                            initial_turn_pending=initial_turn_pending)
-            if self.context.token_budget_enabled and self.state.stopped_reason:
-                return step
+        if self.context.token_budget_enabled and self.state.stopped_reason:
+            return step
         run_context = self.tool_context.run_context
         trace = turn_trace_shared(f"turn[{getattr(self.tool_context, 'conversation_id', '') or ''}]")
         tool_schemas, schema_state, events = step.tool_schemas, step.tool_schema_state, step.events
@@ -691,7 +692,7 @@ class TurnIterationRuntime:
                     or run_context.skill_manager
                     or self.skill_manager
                 )
-                if active_skill_manager is not None:
+                if active_skill_manager is not None and not preserve_only:
                     self.skill_manager = active_skill_manager
                     primary = run_context.turn_environments.primary() if run_context.turn_environments is not None else None
                     async for skill_event in activate_turn_skills(
@@ -732,7 +733,18 @@ class TurnIterationRuntime:
                             submitted_input.get("responsesapi_client_metadata_patch"),
                         )
                     goal_steering = bool(self.metadata.get("_goal_continuation")) and boundary_input.consumed_steer is None
-                    if goal_steering:
+                    if preserve_only:
+                        # session/turn.rs::run_hooks_and_record_inputs preserves
+                        # the input but starts no skills, MCP installs or model step.
+                        agent_inputs = self.state.prompt_context.pop("agent_input_messages", None)
+                        if agent_inputs:
+                            admitted_message = self.context.append_agent_input_messages(agent_inputs)
+                        else:
+                            admitted_message = self.context.append_preserved_input(
+                                boundary_input.content, self.state.attachments,
+                                input_role="developer" if goal_steering else "user",
+                                app_turn_input=self.state.prompt_context.pop("app_turn_input", None))
+                    elif goal_steering:
                         admitted_message = await self.context.start_turn(boundary_input.content, self.state, input_role="developer")
                     else:
                         admitted_message = await self.context.start_turn(boundary_input.content, self.state)
@@ -823,6 +835,9 @@ class TurnIterationRuntime:
             for content in pending_turn_context:
                 self.context.append_user_context(content)
             pending_turn_context.clear()
+
+        if preserve_only:
+            return step
 
         # Claude collects completed AsyncHookRegistry responses for every
         # model query, not only when the next user turn starts.  Poll the

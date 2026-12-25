@@ -2163,17 +2163,26 @@ class ContextBuilder:
         self._history_store.append(admitted_message, raw_content=user_turn_content)
         return admitted_message
 
+    def append_preserved_input(self, prompt: str, attachments: list[dict[str, Any]], *,
+        input_role: str = "user", app_turn_input: dict[str, Any] | None = None,
+        additional_context: Any = None, model_execution: Any = None) -> LLMMessage:
+        """Keep the accepted input without constructing a sampling step's world state."""
+        plan = self._user_attachment_plan(attachments, conversation_id=self._conversation_id,
+            workspace_root=self._workspace_root)
+        content = self._with_attachment_text_fallback(prompt, plan)
+        if additional_context is not None:
+            self.append_client_additional_context(additional_context,
+                untrusted_as_tool_output=(model_execution.config.feature_flags.enabled("untrusted_as_tool_output", True)
+                    if model_execution is not None else None),
+                truncation_policy=getattr(getattr(model_execution, "model_info", None), "truncation_policy", None))
+        return self._append_user_input(content, attachments, plan, input_role=input_role, app_turn_input=app_turn_input)
+
     def record_interrupted_input(self, prompt: str, attachments: list[dict[str, Any]], *,
         turn_id: str, message_id: str, additional_context: Any, model_execution: Any) -> None:
         # tasks/regular.rs::Cancelled records an accepted input without
         # running the first sampling step or capturing its world state.
-        plan = self._user_attachment_plan(attachments, conversation_id=self._conversation_id,
-            workspace_root=self._workspace_root)
-        content = self._with_attachment_text_fallback(prompt, plan)
-        self.append_client_additional_context(additional_context,
-            untrusted_as_tool_output=model_execution.config.feature_flags.enabled("untrusted_as_tool_output", True),
-            truncation_policy=getattr(model_execution.model_info, "truncation_policy", None))
-        message = self._append_user_input(content, attachments, plan)
+        message = self.append_preserved_input(prompt, attachments,
+            additional_context=additional_context, model_execution=model_execution)
         self.record_admitted_user_input(message, text=prompt, turn_id=turn_id, message_id=message_id,
             acceptance_order=self.guardian_evidence.reserve_order())
 

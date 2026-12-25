@@ -561,6 +561,24 @@ async def test_pre_turn_limit_excludes_incoming_items(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("interrupt", [False, True])
 async def test_pre_turn_compaction_preserves_unclaimed_input_on_failure_or_interrupt(tmp_path, monkeypatch, interrupt):
+    from backend.agent import turn_iteration_runtime
+    from backend.agent.context import ContextBuilder
+
+    # run_hooks_and_record_inputs preserves the accepted prompt on failure.
+    # It must not start skill/MCP activation or inject new world state.
+    activations, sampling_inputs = [], []
+    activate, start_turn = turn_iteration_runtime.activate_turn_skills, ContextBuilder.start_turn
+
+    def observed_activation(manager, text, *args, **kwargs):
+        activations.append(text)
+        return activate(manager, text, *args, **kwargs)
+
+    async def observed_start(builder, text, *args, **kwargs):
+        sampling_inputs.append(text)
+        return await start_turn(builder, text, *args, **kwargs)
+
+    monkeypatch.setattr(turn_iteration_runtime, "activate_turn_skills", observed_activation)
+    monkeypatch.setattr(ContextBuilder, "start_turn", observed_start)
     settings = _isolate_settings_env(monkeypatch, tmp_path)
     workspace, store = tmp_path / "workspace", tmp_path / "store"
     workspace.mkdir()
@@ -607,6 +625,7 @@ async def test_pre_turn_compaction_preserves_unclaimed_input_on_failure_or_inter
             saved = (await rpc("thread/resume", threadId=tid))["thread"]["turns"][-1]
             assert saved["items"] == [user] and saved["id"] == turn_id and saved["status"] == turn["status"]
             assert (await _run_turn(rpc, receive, tid, "Another attempt."))["status"] == "completed"
+            assert activations == sampling_inputs == ["Begin sampling.", "Another attempt."]
             assert [k for k, _ in requests[3:]] == ["ws", "sse", "sse"]
             for _, body in requests[3:]:
                 assert str(body["input"]).count("Pending message.") == str(body["input"]).count("Pending text.") == 1
