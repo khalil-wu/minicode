@@ -354,13 +354,15 @@ def _responses_function_call_input_item(tc: ToolCallEvent) -> dict[str, Any]:
 _SYNTHETIC_OUTPUT_ID_NAMESPACE = UUID("90d38d3e-6a5b-4d52-bfe2-2f1e634bfac4")
 
 
-def insert_missing_tool_output(items: list[dict[str, Any]], call_id: str) -> bool:
+def insert_missing_tool_output(items: list[dict[str, Any]], call_id: str, *, search: bool) -> bool:
     """Replace a history repair marker on the wire, next to its source call."""
     for index in range(len(items) - 1, -1, -1):
         call = items[index]
         if call.get("call_id") != call_id:
             continue
         kind = call.get("type")
+        if (kind == "tool_search_call") != search:
+            continue
         if kind == "tool_search_call":
             prefix = "tso"
             output = {"type": "tool_search_output", "call_id": call_id,

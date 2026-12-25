@@ -6917,13 +6917,15 @@ class OpenAIAdapter(LLMAdapter):
                 # normalize.rs:37–94, 171–233 pairs search results across the full
                 # prompt. A later typed result takes precedence over legacy text.
                 # A function and a search may share an ID in either order.
-                if (msg.tool_call_id in search_call_ids and msg.tool_call_id not in pending_function_ids
+                if (msg.tool_call_id in search_call_ids
+                        and (msg.tool_call_id not in pending_function_ids or msg.name == "tool_search")
                         and msg.tool_search_output is None
                         and msg.content_kind != "code_mode.notify"):
                     untyped_search_results.add(msg.tool_call_id)
                     continue
                 if (msg.content_kind == "history.missing_tool_output" and msg.tool_call_id
-                        and insert_missing_tool_output(result, msg.tool_call_id)):
+                        and insert_missing_tool_output(result, msg.tool_call_id, search=False)):
+                    pending_function_ids.discard(msg.tool_call_id)
                     continue
                 output_item = _responses_function_call_output_item(msg)
                 if msg.content_kind == "code_mode.notify":
@@ -6947,7 +6949,7 @@ class OpenAIAdapter(LLMAdapter):
                 if item.get("type") == "tool_search_output":
                     untyped_search_results.discard(item.get("call_id"))
             for call_id in untyped_search_results:
-                insert_missing_tool_output(result, call_id)
+                insert_missing_tool_output(result, call_id, search=True)
         from backend.llm.audio_preparation import prepare_response_items
 
         result = strip_audio_when_unsupported(result, input_modalities=input_modalities)

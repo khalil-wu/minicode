@@ -362,3 +362,36 @@ async def test_parallel_search_and_function_shared_id_across_websocket_restart(t
             assert len(paired) == 4
             assert paired[2 if result_first else 3]["tools"] == tools
             assert paired[3 if result_first else 2]["output"] == "done"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("search_first", [False, True])
+@pytest.mark.parametrize("recorded", ["inspect", "tool_search", None])
+async def test_shared_id_repairs_only_the_missing_variant(tmp_path, search_first, recorded):
+    adapter = OpenAIAdapter(LLMSettings(api_key="fixture", wire_api="responses"))
+    try:
+        context = ContextBuilder(llm=adapter, workspace_root=tmp_path)
+        search = {"type": "tool_search_call", "call_id": "call-1", "execution": "client", "arguments": {}}
+        items = [search, function_call()] if search_first else [function_call(), search]
+        context.append_assistant_tool_calls([
+            ToolCallEvent("call-1", item.get("name", "tool_search"), {},
+                          native_type="tool_search_call" if item is search else "") for item in items
+        ], provider_items=items)
+        tools = [{"type": "function", "name": "inspect"}]
+        if recorded:
+            value = ToolResult("done") if recorded == "inspect" else ToolResult("", tool_search_output=tools)
+            context.append_tool_result("call-1", recorded, value)
+        assert context._history_store.repair() == (1 if recorded else 2)
+        restored = ContextBuilder(llm=adapter, workspace_root=tmp_path)
+        restored.load_snapshot(json.loads(json.dumps(context.export_snapshot())))
+        for builder in (context, restored):
+            assert builder._history_store.repair() == 0
+            replay = adapter._build_responses_input(builder._get_history_within_budget())
+            paired = [item for item in replay if item.get("call_id") == "call-1"]
+            assert len(paired) == 4
+            assert [i["tools"] for i in paired if i["type"] == "tool_search_output"] == [
+                tools if recorded == "tool_search" else []]
+            assert [i["output"] for i in paired if i["type"] == "function_call_output"] == [
+                "done" if recorded == "inspect" else "aborted"]
+    finally:
+        await adapter.aclose()
