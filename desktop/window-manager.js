@@ -182,6 +182,22 @@ function markAppQuitting() {
 function resetAppQuitting() {
   isAppQuitting = false;
   approvedQuitReviews.clear();
+  for (const record of mainWindows.values()) {
+    if (!record.quitClose) continue;
+    record.quitClose = false;
+    // Another window may have cancelled while this Code owner was checking
+    // backups, flushing parent drafts or committing its native sources.
+    const pending = record.sourceClosePending;
+    if (pending) {
+      pending.cancelled = true;
+      pending.repeat = false;
+    }
+    if (record.unloadIntent?.action === "close") record.unloadIntent = null;
+    record.parentDraftsCommitted = false;
+    record.sourceUnloadRequired = false;
+    record.nativeCloseAttempt = false;
+    invalidateCloseDialog(record);
+  }
 }
 
 function getAppQuitting() {
@@ -199,13 +215,25 @@ function invalidateCloseDialog(record) {
 function deferSourceWindowClose(window, record, event, resumed) {
   if (!onBeforeMainWindowClose || resumed) return false;
   if (record.sourceClosePending) {
-    record.sourceCloseRepeat = true;
+    record.sourceClosePending.repeat = true;
     event.preventDefault();
     return true;
   }
+  const pending = { cancelled: false, repeat: false };
+  const retireCancelled = () => {
+    if (!pending.cancelled) return false;
+    record.sourceClosePending = null;
+    if (!window.isDestroyed?.()) {
+      // The host shares in-flight checks. Wait for the revoked check to
+      // settle before dispatching a close requested after cancellation.
+      onMainWindowUnloadPrevented(window, record);
+      if (pending.repeat) window.close();
+    }
+    return true;
+  };
   const cancel = error => {
-    record.sourceClosePending = false;
-    record.sourceCloseRepeat = false;
+    if (retireCancelled()) return;
+    record.sourceClosePending = null;
     record.closeConfirmed = false;
     record.nativeCloseAttempt = false;
     record.parentDraftsCommitted = false;
@@ -220,15 +248,15 @@ function deferSourceWindowClose(window, record, event, resumed) {
   catch (error) { event.preventDefault(); cancel(error); return true; }
   if (first === true) return false;
   event.preventDefault();
-  record.sourceClosePending = true;
-  record.sourceCloseRepeat = false;
+  record.sourceClosePending = pending;
   void (async () => {
     let allowed = await first;
-    while (allowed === true && record.sourceCloseRepeat && !window.isDestroyed?.()) {
-      record.sourceCloseRepeat = false;
+    while (!pending.cancelled && allowed === true && pending.repeat && !window.isDestroyed?.()) {
+      pending.repeat = false;
       allowed = await onBeforeMainWindowClose(window, record);
     }
-    record.sourceClosePending = false;
+    if (retireCancelled()) return;
+    record.sourceClosePending = null;
     if (window.isDestroyed?.()) return;
     if (allowed !== true) { cancel(); return; }
     // This allowance applies to this synchronous retry only. A parent draft
@@ -668,6 +696,7 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
       event.preventDefault();
       return;
     }
+    record.quitClose = getAppQuitting();
     const unsentCount = Number(record.unsentReviewComments?.count) || 0;
     // Installed Codex's close listener bypasses this preference during app quit.
     // The existing parent-draft and original source unload checks still run.
