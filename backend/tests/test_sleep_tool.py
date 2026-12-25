@@ -40,6 +40,27 @@ def test_sleep_is_cancel_aware() -> None:
         asyncio.run(SleepTool().execute({"duration_ms": 5000}, context=context))
 
 
+@pytest.mark.asyncio
+async def test_cancelled_sleep_has_no_completed_item():
+    # Codex handlers/sleep.rs emits completion after awaiting the timer or
+    # input notification. Cancelling the handler drops that future entirely.
+    started, stop = asyncio.Event(), asyncio.Event()
+    events = []
+
+    async def emit(kind, payload):
+        events.append((kind, payload))
+        started.set()
+
+    context = ToolExecutionContext(permission=PermissionContext(), tool_call_id="waiting",
+        cancel_event=stop, emit_event=emit)
+    task = asyncio.create_task(SleepTool().execute({"duration_ms": 30_000}, context=context))
+    await asyncio.wait_for(started.wait(), 2)
+    stop.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 2)
+    assert [kind for kind, _ in events] == ["item.started"]
+
+
 @pytest.mark.parametrize("supports_search_tool", [False, True])
 def test_sleep_exposure_follows_selected_model_search_capability(tmp_path, supports_search_tool) -> None:
     config = AppConfig(llm=LLMSettings(api_key="fixture"), config_layer_stack=ConfigLayerStack((ConfigLayer(ConfigLayerSource("user"),

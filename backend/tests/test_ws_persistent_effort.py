@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 import json
+import re
 
 from fastapi.testclient import TestClient
 import pytest
@@ -15,9 +16,10 @@ from backend.llm.provider_contracts import ModelDefinition
 from backend.llm.reasoning_effort import reasoning_effort_wire_map, reasoning_effort_wire_value
 from backend.main import app
 from backend.tests.guardian_http_fixture import http_endpoint, send_sse
+from backend.tests.test_app_server_dynamic_rpc import _provider_tool_item
 from backend.tests.test_app_server_message_phase import _isolate_settings_env, _write_phase_settings
 from backend.tests.test_app_server_provider_permission_tool_chain import _provider_final
-from backend.tests.websocket_fixture import live_websocket, live_websocket_workspace, send_user, wait_idle
+from backend.tests.websocket_fixture import live_websocket, live_websocket_workspace, receive_done, send_user, wait_idle
 from tests.test_conversations import _receive_until_event
 
 
@@ -92,3 +94,77 @@ async def test_desktop_retains_requested_effort_but_sends_resolved_responses_val
     for event in selections:
         assert event["reasoning_effort_levels"] == levels
         assert event["reasoning_effort_wire_map"] == {"persistent": "disabled"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interrupt", [False, True])
+async def test_desktop_steer_wakes_sleep_and_user_stop_retains_aborted_output(
+    live_websocket_workspace, tmp_path, monkeypatch, interrupt,
+):
+    workspace = live_websocket_workspace
+    store = tmp_path / "conversations"
+    monkeypatch.setattr("backend.ws.handler.CONVERSATION_DATA_DIR", store)
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    catalog = tmp_path / "models.json"
+    catalog.write_text(json.dumps({"models": [{"slug": "sleep-local", "supported_reasoning_levels": ["low", "persistent"]}]}))
+
+    async def respond(request, _, writer):
+        if request.index == 1:
+            frames = _provider_tool_item(1, {"type": "function_call", "id": "fn1", "call_id": "sleep1",
+                "status": "completed", "namespace": "clock", "name": "sleep", "arguments": '{"duration_ms":30000}'})
+        else:
+            frames = _provider_final(f"resp-{request.index}", "Done.")
+        await send_sse(writer, frames)
+
+    def run():
+        with TestClient(app) as client, live_websocket(client, "sleep-test") as ws:
+            _receive_until_event(ws, "llm.model.updated")
+            session = _state.ws_manager.get_session("sleep-test")
+            conv = session.conversation_repo.create_conversation(
+                title="Sleep", workspace_root=str(workspace), memory_mode="none", permission_mode="bypass")
+            session.active_conversation_id = conv.id
+            ws.send_json({"type": "llm.config.set", "provider": "phase_fixture", "conversation_id": conv.id,
+                "reasoning_effort": "persistent", "source": "frontend.footer", "client_command_id": "config"})
+            _receive_until_event(ws, "command.result", client_command_id="config")
+            ws.send_json({"type": "user_message", "conversation_id": conv.id, "content": "Begin.",
+                "user_message_id": "user", "assistant_message_id": "answer", "client_command_id": "initial"})
+            started = _receive_until_event(ws, "item.started", tool_call_id="sleep1", max_attempts=200)
+            assert started["item"] == {"type": "sleep", "id": "sleep1", "duration_ms": 30000}
+            if interrupt:
+                ws.send_json({"type": "interrupt", "conversation_id": conv.id, "client_command_id": "stop",
+                    "turn_id": started["turn_id"]})
+            else:
+                ws.send_json({"type": "user_message", "conversation_id": conv.id, "content": "Continue.",
+                    "user_message_id": "steer-user", "assistant_message_id": "steer-answer", "client_command_id": "steer",
+                    "streaming_behavior": "steer", "expected_turn_id": started["turn_id"]})
+            events = receive_done(ws, "answer")
+            wait_idle(client, session, conv.id)
+            assert events[-1]["turn_id"] == started["turn_id"]
+            assert events[-1]["status"] == ("cancelled" if interrupt else "completed")
+            items = [e["item"] for e in events if e["type"] == "item.completed"]
+            assert [i["type"] for i in items] == ([] if interrupt else ["sleep", "user_message", "agent_message"])
+            restored = ConversationRepository(store).get_conversation(conv.id)
+            [result] = [m for m in restored.context_snapshot["history"] if m.get("tool_call_id") == "sleep1"]
+            continued = send_user(ws, conv.id, user_id="later", answer_id="next", content="After stop or wake.")
+            wait_idle(client, session, conv.id)
+            assert continued[-1]["status"] == "completed"
+            return result["content"]
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        config = json.loads(settings.read_text())
+        config.update(model="sleep-local", model_catalog_json=str(catalog))
+        config["features"]["sleep_tool"] = {"mode": "always_on"}
+        settings.write_text(json.dumps(config))
+        saved_output = await asyncio.to_thread(run)
+    assert len(endpoint.requests) == (2 if interrupt else 3)
+    for request in endpoint.requests[1:]:
+        assert request.body["reasoning"]["effort"] == "disabled"
+        [result] = [i for i in request.body["input"] if i["type"] == "function_call_output"]
+        assert result["call_id"] == "sleep1" and result["output"] == saved_output
+        if interrupt:
+            assert re.fullmatch(r"aborted by user after [0-9]+[.][0-9]s", saved_output)
+        else:
+            assert saved_output.endswith(" seconds\nSleep interrupted by new input.")
+            assert sum(part.get("text") == "Continue." for item in request.body["input"]
+                if item.get("role") == "user" for part in item["content"]) == 1

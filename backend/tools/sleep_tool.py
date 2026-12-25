@@ -175,6 +175,7 @@ class SleepTool(BaseTool):
         cancel_task: asyncio.Task[Any] | None = None
         sleep_task: asyncio.Task[Any] | None = None
         interrupted = False
+        cancelled = False
         has_pending_input = queue is not None and bool(queue.pending_count())
 
         if queue is not None and not has_pending_input:
@@ -239,12 +240,17 @@ class SleepTool(BaseTool):
                     interrupted = bool(activity_task.result())
             else:
                 await asyncio.sleep(duration_seconds)
+        except asyncio.CancelledError:
+            # handlers/sleep.rs:105–143 only completes a sleep that returned
+            # from its timer or input wait. User Stop drops the handler.
+            cancelled = True
+            raise
         finally:
             for waiter in waiters:
                 if not waiter.done():
                     waiter.cancel()
             await asyncio.gather(*waiters, return_exceptions=True)
-            if callable(emit_event):
+            if not cancelled and callable(emit_event):
                 with anyio.CancelScope(shield=True):
                     await emit_event("item.completed", {"item": dict(sleep_item)})
 

@@ -1879,6 +1879,7 @@ async def run_tool_with_timeout(
                 )
                 raise asyncio.TimeoutError
     except asyncio.CancelledError:
+        cancelled_after_seconds = max(time.perf_counter() - t0, 0.1)
         cancellation_receipt = await cancel_and_drain_receipt(
             [execution_task],
             timeout=CANCELLATION_DRAIN_TIMEOUT_SECONDS,
@@ -1924,6 +1925,20 @@ async def run_tool_with_timeout(
             )
         else:
             tool_ctx.cleanup_tasks_by_call.pop(tc.id, None)
+            # Codex parallel.rs:374–427,497–506 and context.rs:390–421.
+            # A user-aborted tool gets an output in the next request, without
+            # publishing a completed item. Dynamic calls own their own result.
+            if (execution_task.cancelled() and cancel_event is not None and cancel_event.is_set()
+                    and getattr(tool_ctx.run_context, "cancel_reason", None) == "user_interrupted"
+                    and tool_ctx.result_sink is None and tool_ctx.source_for_call(tc.id).kind == "direct"
+                    and not getattr(_tool_for_call(tc, tool_registry), "is_dynamic_tool", False)):
+                command = tc.name == "exec_command" and tc.native_namespace in ("", "functions")
+                message = (f"Wall time: {elapsed:.1f} seconds\naborted by user" if command
+                           else f"aborted by user after {cancelled_after_seconds:.1f}s")
+                tool_ctx.cancelled_tool_results.setdefault(tc.id, ToolResult(
+                    content=message, status="cancelled", is_error=True,
+                    tool_search_output=[] if tc.native_type == "tool_search_call" else None,
+                ))
         raise
     except asyncio.TimeoutError as exc:
         if timeout_cleanup_receipt is None:
