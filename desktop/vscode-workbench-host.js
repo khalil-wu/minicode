@@ -182,11 +182,31 @@ async function installSourceFileWrites(source, base, key, ignoreCase) {
         }
       },
     };
+    const resolveTarget = async resource => {
+      // FileService.writeFile creates missing parents. Resolve the deepest
+      // existing ancestor so a new file under a symlink keeps the same key
+      // when another window sees it after creation but before close.
+      let probe = resource;
+      for (;;) {
+        try {
+          const canonical = await service.realpath(probe);
+          if (!canonical?.path) return resource.path;
+          const suffix = resource.path.slice(probe.path.length);
+          return canonical.path.replace(/\/$/, "") + suffix;
+        } catch (error) {
+          // Only walk past missing entries. Leave access checks and the
+          // original error for all other failures to the source write.
+          const missing = error?.code === "ENOENT" || error?.code === "EntryNotFound"
+            || error?.name === "EntryNotFound (FileSystemError)";
+          if (!missing) return resource.path;
+          const slash = probe.path.lastIndexOf("/");
+          if (slash <= 0) return resource.path;
+          probe = resource.with({ path: probe.path.slice(0, slash) });
+        }
+      }
+    };
     const identify = async resource => {
-      // Resolve aliases through the original provider. A missing or inaccessible
-      // target still goes through the original validation and error handling.
-      const canonical = await service.realpath(resource).catch(() => undefined);
-      const file = canonical?.path || resource.path;
+      const file = await resolveTarget(resource);
       const bytes = new TextEncoder().encode(ignoreCase ? file.toLowerCase() : file);
       const digest = await crypto.subtle.digest("SHA-256", bytes);
       return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");

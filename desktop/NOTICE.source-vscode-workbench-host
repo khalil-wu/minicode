@@ -24,7 +24,11 @@ resourceLocks map. See src/vs/server/node/remoteFileSystemProviderServer.ts
 and src/vs/platform/files/node/diskFileSystemProvider.ts, createResourceLock,
 open and close. The host serializes calls to the original FileService.writeFile
 (src/vs/platform/files/common/fileService.ts) across its windows by a hash of
-the provider's real path, falling back to the requested path for new files.
+the provider's real path. For new files, the nearest existing ancestor
+and the missing path suffix identify the same target before and after
+FileService creates the directories. See FileService.realpath, mkdirp,
+src/vs/platform/files/common/files.ts (FileSystemProviderErrorCode), and
+src/vs/base/node/pfs.ts (realpath). Other errors retain the requested path.
 Only a request number and path digest leave the source page. FileService owns
 validation, conflict handling, buffers and write options. The original provider
 retains its lock, permissions, symlink and atomic-write rules. This coordinates
