@@ -82,8 +82,9 @@ def repair_tool_messages(
 ) -> tuple[list[LLMMessage], int, int]:
     """Pair assistant tool_calls with their tool results.
 
-    Tool result messages are only legal as replies to the immediately
-    preceding assistant message's tool_calls. Interrupted streams and older
+    Ordinary results belong to the immediately preceding assistant calls.
+    Native search results pair by ID across retained Responses items.
+    Interrupted streams and older
     snapshots can leave either dangling assistant tool_calls or orphan tool
     messages. Returns ``(repaired, inserted, dropped)`` where ``inserted``
     counts synthesized placeholders for dangling calls and ``dropped`` counts
@@ -113,6 +114,14 @@ def repair_tool_messages(
     inserted = 0
     dropped = 0
 
+    # Codex normalize.rs:37–94, 171–233. Retain the original position of
+    # typed search outputs, including calls retained by native compaction.
+    typed_results = {
+        m.tool_call_id: index for index, m in enumerate(messages)
+        if m.role == "tool" and m.tool_call_id and m.tool_search_output is not None
+    }
+    pending_search: set[str] = set()
+
     def flush_pending() -> None:
         nonlocal inserted
         if not pending_order:
@@ -123,11 +132,23 @@ def repair_tool_messages(
         pending_ids.clear()
         pending_order.clear()
 
-    for message in messages:
+    for index, message in enumerate(messages):
+        if typed_results:
+            for provider_item in message.provider_items or ():
+                items = (provider_item,)
+                if provider_item.get("type") == "responses_compaction":
+                    items = provider_item.get("output") or ()
+                for item in items:
+                    if item.get("type") == "tool_search_call" and typed_results.get(item.get("call_id"), -1) > index:
+                        pending_search.add(item["call_id"])
         if message.role == "assistant":
             flush_pending()
             repaired.append(message)
             for tool_call in message.tool_calls or []:
+                if tool_call.native_type == "tool_search_call" and typed_results.get(tool_call.id, -1) > index:
+                    pending_search.add(tool_call.id)
+                if tool_call.id in pending_search:
+                    continue
                 pending_ids[tool_call.id] = tool_call.name
                 pending_order.append(tool_call.id)
             continue
@@ -139,6 +160,10 @@ def repair_tool_messages(
             if is_standalone_named_tool_output(message):
                 flush_pending()
                 repaired.append(message)
+                continue
+            if message.tool_search_output is not None and call_id in pending_search:
+                repaired.append(message)
+                pending_search.remove(call_id)
                 continue
             if call_id and call_id in pending_ids:
                 repaired.append(message)
