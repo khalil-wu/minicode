@@ -1034,7 +1034,8 @@ function ConnectionColorPicker({ color, defaultColor, disabled, onChange }: { co
         }}>
         <div id={id + "-title"}>{formatMessage({ id: "codex.remoteHostColorPicker.title" })}</div>
         <div role="group" aria-label={formatMessage({ id: "codex.remoteHostColorPicker.colors" })}>
-          {connectionColors.map(value => <button key={value} type="button" aria-pressed={(color ?? "black") === value}
+          {/* Move focus before the next animation frame so a fast Escape belongs to the picker. */}
+          {connectionColors.map(value => <button key={value} type="button" autoFocus={value === "black"} aria-pressed={(color ?? "black") === value}
             aria-label={value === "black" ? formatMessage({ id: "codex.remoteHostColorPicker.reset" }) : formatMessage({ id: "codex.projectAppearance.color.option.aria_label" }, {
               colorName: formatMessage({ id: "codex.projectAppearance.color.option." + value }),
             })}
