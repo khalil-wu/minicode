@@ -13,6 +13,26 @@ from backend.tests.test_responses_websocket import collect, endpoint, terminal
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("duplicate", [False, True])
+async def test_websocket_keeps_distinct_tool_names_when_a_namespace_split_changes(duplicate):
+    item = {"type": "function_call", "id": "fn1", "call_id": "call1", "status": "completed",
+            "namespace": "sample", "name": "group__read", "arguments": "{}"}
+    changed = {**item, "namespace": "sample__group", "name": "read"}
+
+    async def respond(socket, request, index):
+        for value in ([item, changed] if duplicate else [item]):
+            await socket.send(json.dumps({"type": "response.output_item.done", "output_index": 0, "item": value}))
+        await socket.send(json.dumps(terminal(str(index), output=[changed])))
+
+    async with endpoint(respond) as (adapter, _, _):
+        events = await collect(adapter, [LLMMessage(role="user", content="Read.")])
+    assert events[-1].type == StreamEventType.ERROR
+    assert events[-1].raw["protocol_error_code"] == (
+        "conflicting_function_call_done" if duplicate else "terminal_function_call_mismatch")
+    assert not any(event.type == StreamEventType.TOOL_CALL and event.tool_calls_final for event in events)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("provider", ["custom", "openai"])
 async def test_http_cleans_only_internal_item_fields_and_keeps_encrypted_context(provider):
     metadata = {"turn_id": "turn-original", "content_item_kinds": ["user.text"]}

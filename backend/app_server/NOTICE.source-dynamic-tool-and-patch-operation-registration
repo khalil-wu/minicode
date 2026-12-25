@@ -79,3 +79,10 @@ core/src/tools/spec_plan.rs::is_directly_visible. Search text follows
 tools/src/tool_search.rs::default_tool_search_text on the projected function
 and its namespace. Search results retain the original namespace description
 and set defer_loading. They do not add the declaration to the direct tools.
+
+Names follow protocol/src/tool_name.rs and core/src/tools/registry.rs.
+Validation and Responses dispatch keep the namespace and leaf separate,
+including names containing double underscores. The legacy registry string
+is retained for unambiguous tools. Ambiguous namespaces use a private key
+and preserve the original provider and desktop identities. Unknown pairs
+return unsupported_tool_call_message without invoking a dynamic handler.

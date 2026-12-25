@@ -204,7 +204,7 @@ async def test_dynamic_search_indexes_parameter_text_and_keeps_result_deferred_a
     schema = {"properties": {"term": {"type": "string", "description": "zebraline"}}}
     catalog = [{"type": "namespace", "name": "sample", "description": " Demo ", "tools": [
         {"type": "function", "name": "slow", "description": "Query records", "inputSchema": schema, "deferLoading": True},
-    ]}]
+    ]}, {"type": "function", "name": "sample__slow", "description": "Independent function", "inputSchema": {}}]
 
     async def respond(request, _, writer):
         if request.index == 1:
@@ -241,6 +241,7 @@ async def test_dynamic_search_indexes_parameter_text_and_keeps_result_deferred_a
         body = request.body
         assert any(t["type"] == "tool_search" for t in body["tools"])
         assert all(t.get("name") != "sample" for t in body["tools"])
+        assert any(t.get("name") == "sample__slow" for t in body["tools"])
         if request.index > 1:
             [discovery] = [item for item in body["input"] if item.get("type") == "tool_search_output"]
             assert discovery["call_id"] == "search1"
@@ -250,6 +251,109 @@ async def test_dynamic_search_indexes_parameter_text_and_keeps_result_deferred_a
         if request.index > 2:
             [result] = [i for i in body["input"] if i.get("type") == "function_call_output" and i["call_id"] == "invoke1"]
             assert "Received." in str(result["output"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_dynamic_names_preserve_each_namespace_split_through_execution_and_replay(tmp_path, monkeypatch, reverse):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    names = [(None, "sample__group__read"), ("sample", "group__read"), ("sample__group", "read")]
+    catalog = []
+    for namespace, name in names:
+        function = {"type": "function", "name": name, "description": name, "inputSchema": {}}
+        catalog.append({"type": "namespace", "name": namespace, "description": " Demo ", "tools": [function]}
+                       if namespace else function)
+    if reverse:
+        catalog.reverse()
+
+    async def respond(request, _, writer):
+        if request.index <= len(names):
+            namespace, name = names[request.index - 1]
+            frames = _provider_tool_item(request.index, {"type": "function_call", "id": f"fn{request.index}",
+                "call_id": f"call{request.index}", "status": "completed", "name": name, "arguments": "{}",
+                **({"namespace": namespace} if namespace else {})})
+        else:
+            frames = _provider_final(f"resp{request.index}", "Done.")
+        await send_sse(writer, frames)
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        config = json.loads(settings.read_text())
+        config["agent"]["max_iterations"] = 4
+        settings.write_text(json.dumps(config))
+        async with _permission_socket(workspace, store) as (rpc, receive, answer, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture", model="gpt-5.5",
+                             dynamicTools=catalog))["thread"]["id"]
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Call all three tools."}])
+            for namespace, name in names:
+                while (call := await receive()).get("method") != "item/tool/call":
+                    assert call.get("method") != "turn/completed"
+                assert (call["params"].get("namespace"), call["params"]["tool"]) == (namespace, name)
+                await answer(call, {"success": True, "contentItems": [{"type": "inputText", "text": f"handled {name}"}]})
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed"
+            for method in ("item/started", "item/completed"):
+                items = [e["params"]["item"] for e in events if e.get("method") == method
+                         and e["params"]["item"]["type"] == "dynamicToolCall"]
+                assert [(i.get("namespace"), i["tool"]) for i in items] == names
+        async with _permission_socket(workspace, store) as (rpc, receive, _, _):
+            [turn] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
+            assert [i for i in turn["items"] if i["type"] == "dynamicToolCall"] == items
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Continue."}])
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed"
+    assert len(endpoint.requests) == 5
+    for request in endpoint.requests:
+        tools = {tool["name"]: tool for tool in request.body["tools"] if tool.get("name", "").startswith("sample")}
+        assert set(tools) == {"sample__group__read", "sample", "sample__group"}
+        assert tools["sample__group__read"]["type"] == "function"
+        assert tools["sample"]["tools"][0]["name"] == "group__read"
+        assert tools["sample__group"]["tools"][0]["name"] == "read"
+        inputs = request.body["input"]
+        assert [(i.get("namespace"), i["name"]) for i in inputs if i.get("type") == "function_call"] == names[:request.index - 1]
+        outputs = [i["output"] for i in inputs if i.get("type") == "function_call_output"]
+        for (_, name), output in zip(names[:request.index - 1], outputs, strict=True):
+            assert f"handled {name}" in str(output)
+
+
+@pytest.mark.asyncio
+async def test_missing_top_level_name_does_not_call_the_namespaced_tool_or_emit_a_dynamic_item(tmp_path, monkeypatch):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    catalog = [{**SPEC, "name": "read", "namespace": "sample"},
+               {**SPEC, "name": "shell_command"}, {**SPEC, "name": "exec_command"}]
+
+    async def respond(request, _, writer):
+        if request.index == 1:
+            frames = _provider_function_call("resp1", "fn1", "call1", "sample__read", {})
+        else:
+            frames = _provider_final("resp2", "Done.")
+        await send_sse(writer, frames)
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        async with _permission_socket(workspace, store) as (rpc, receive, _, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture", model="gpt-5.5",
+                             dynamicTools=catalog))["thread"]["id"]
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Try the missing tool."}])
+            while (end := await receive()).get("method") != "turn/completed":
+                assert end.get("method") != "item/tool/call"
+            assert end["params"]["turn"]["status"] == "completed"
+            assert not any(e.get("params", {}).get("item", {}).get("type") == "dynamicToolCall" for e in events)
+        async with _permission_socket(workspace, store) as (rpc, _, _, _):
+            [turn] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
+            assert not any(i["type"] == "dynamicToolCall" for i in turn["items"])
+    first, final = [r.body for r in endpoint.requests]
+    assert any(t.get("name") == "sample" for t in first["tools"])
+    assert not any(t.get("name") in {"shell_command", "exec_command"} and t["description"] == SPEC["description"]
+                   for t in first["tools"])
+    [result] = [i for i in final["input"] if i.get("type") == "function_call_output"]
+    assert result["output"] == "unsupported call: sample__read"
 
 
 @pytest.mark.asyncio

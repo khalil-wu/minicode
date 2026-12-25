@@ -31,6 +31,7 @@ from backend.agent.terminal_projection import TurnTerminalProjection
 from backend.agent.turn_trace import turn_trace_shared
 from backend.agent.tool_stream_tracker import StreamingToolTracker
 from backend.llm.base import StreamEvent, StreamEventType, UsageInfo, safe_stream_chat_with_request_metadata
+from backend.tools.catalog import resolve_dynamic_tool_call
 
 
 Degrade = Callable[..., AsyncIterator[AgentEvent | TurnTerminalProjection]]
@@ -209,6 +210,10 @@ async def stream_provider_response(
                     break
                 event = wait_result.event
                 if event is None: raise RuntimeError("provider wait produced an empty event")
+                if event.tool_call_start is not None:
+                    event.tool_call_start = resolve_dynamic_tool_call(event.tool_call_start, tool_registry)
+                if event.tool_calls:
+                    event.tool_calls = [resolve_dynamic_tool_call(call, tool_registry) for call in event.tool_calls]
                 if event.usage is not None:
                     usage = event.usage
                     stream_state.usage = usage

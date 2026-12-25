@@ -1188,21 +1188,20 @@ def _dynamic_tool_identity_map_from_record(
     record: Any,
 ) -> dict[str, tuple[str | None, str]]:
     """Build call_id and registered-name -> (namespace, tool) lookup from a thread's snapshot."""
+    from .dynamic_tools import dynamic_tool_registrations
+
     snapshot = getattr(record, "context_snapshot", None)
     if not isinstance(snapshot, Mapping):
         return {}
     identities: dict[str, tuple[str | None, str]] = {}
     raw_tools = snapshot.get("app_server_dynamic_tools")
     if isinstance(raw_tools, list):
-        for spec in raw_tools:
-            if not isinstance(spec, Mapping):
-                continue
+        for reg_name, spec in dynamic_tool_registrations(raw_tools):
             raw_name = str(spec.get("name") or "").strip()
             if not raw_name:
                 continue
             raw_ns = spec.get("namespace")
             ns = str(raw_ns).strip() if isinstance(raw_ns, str) and raw_ns.strip() else None
-            reg_name = f"{ns}__{raw_name}" if ns else raw_name
             identities[reg_name] = (ns, raw_name)
     raw_calls = snapshot.get("app_server_dynamic_tool_calls")
     if isinstance(raw_calls, Mapping):
@@ -9505,13 +9504,15 @@ class AppServerService(AppServerExtendedHandlersMixin):
         from backend.agent.loop_session import active_toolset_policy_for_context
         from backend.agent.token_budget_activation import register_context_window_tools
         from backend.agent.turn_iteration_runtime import ModelToolSchemas
+        from backend.app_server.dynamic_tools import dynamic_tool_registrations
         from backend.app_server.turn_bridge import _dynamic_tool_declaration
         from backend.tools.plugin_install import plugin_install_declarations
 
         run, registry, cwd = context.run_context, context.tool_registry, context.workspace_root
         execution, config = run.model_execution, run.model_execution.config
-        for spec in (record.context_snapshot or {}).get("app_server_dynamic_tools") or ():
-            declaration = _dynamic_tool_declaration(spec)
+        catalog = (record.context_snapshot or {}).get("app_server_dynamic_tools") or ()
+        for registered_name, spec in dynamic_tool_registrations(catalog):
+            declaration = _dynamic_tool_declaration(spec, registered_name=registered_name)
             if declaration is None:
                 continue
             tool = declaration()

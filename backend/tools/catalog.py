@@ -12,6 +12,24 @@ if TYPE_CHECKING:
 BRIDGE_TOOL_NAMES = {"tool_search"}
 
 
+def resolve_dynamic_tool_call(call: Any, registry: ToolRegistry) -> Any:
+    """Resolve deferred functions, which have no direct schema in the adapter."""
+    if not call.native_name:
+        return call
+    namespace = call.native_namespace or "functions"
+    tool = registry.get_tool(call.name)
+    if tool is not None and not getattr(tool, "is_dynamic_tool", False):
+        return call
+    if tool is not None and (tool.dynamic_namespace or "functions", tool.dynamic_tool_name) == (namespace, call.native_name):
+        return call
+    # A flattened name can be a different top-level function. Only use the
+    # matching qualified entry, leaving unknown pairs for the ordinary guard.
+    qualified = f"{namespace}.{call.native_name}"
+    if tool is None and not getattr(registry.get_tool(qualified), "is_dynamic_tool", False):
+        return call
+    return replace(call, name=qualified)
+
+
 def canonical_tool_policy_name(name: str, tool_registry: "ToolRegistry | None") -> str:
     """Bind an exact known tool rule to its durable raw identity.
 
