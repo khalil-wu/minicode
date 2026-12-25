@@ -894,7 +894,7 @@ describe('ConversationsTab project navigation', () => {
     expect(awaitResult).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'conversation.archive', conversation_id: 'read' }), 'conversation.archive')
   })
 
-  it('limits priority archives to eight, restores failures in place and undoes only successful chats', async () => {
+  it('settles each group of eight priority archives and undoes the successful chats in completion order', async () => {
     localStorage.removeItem('minicode.sidebar.activityOptions')
     const history = await import('../composer/queued-message-undo')
     history.resetQueuedMessageHistoryForTests()
@@ -915,7 +915,11 @@ describe('ConversationsTab project navigation', () => {
         if (id === 'priority-3') return { type: 'command.result', command: command.type, level: 'error', message: 'busy', data: {} }
         useAppStore.setState(s => ({ conversations: s.conversations.map(c => c.id === id ? { ...c, archived: true } : c) }))
       }
-      if (command.type === 'conversation.unarchive') undos.push(command.conversation_id)
+      if (command.type === 'conversation.unarchive') {
+        const id = command.conversation_id
+        undos.push(id)
+        await new Promise<void>(resolve => release.set(id, resolve))
+      }
       return { type: 'command.result', command: command.type, level: 'success', message: '', data: {} }
     })
     showConfirmMock.mockImplementationOnce(submitConfirm)
@@ -927,16 +931,68 @@ describe('ConversationsTab project navigation', () => {
     expect(commands.map(c => c.id)).toEqual(conversations.slice(0, 8).map(c => c.id))
     expect(visible()).toEqual(['priority-8', 'priority-9', 'priority-10'])
     for (const index of [3, 1, 6]) await act(async () => release.get('priority-' + index)!())
+    expect(commands).toHaveLength(8)
+    expect(visible()).toEqual(['priority-1', 'priority-3', 'priority-8', 'priority-9', 'priority-10'])
+    for (const index of [0, 2, 4, 5]) await act(async () => release.get('priority-' + index)!())
+    expect(commands).toHaveLength(8)
+    await act(async () => release.get('priority-7')!())
     expect(commands).toHaveLength(11)
     expect(commands.filter(c => c.navigation)).toEqual([{ id: 'priority-9', navigation: 'home' }])
     expect(visible()).toEqual(['priority-1', 'priority-3'])
-    await act(async () => { for (const resolve of release.values()) resolve() })
+    for (const index of [8, 9, 10]) await act(async () => release.get('priority-' + index)!())
     expect(visible()).toEqual(['priority-1', 'priority-3'])
     expect(screen.getByText('Thread 11')).toBeTruthy()
     expect(pushToast).toHaveBeenCalledWith('已归档 9 个优先聊天；2 个无法归档', 'error', 5000, expect.objectContaining({ label: '撤销' }))
-    expect(history.dispatchQueuedMessageHistory('undo')).toBe(true)
-    await history.waitForQueuedMessageHistory()
-    expect(undos).toEqual(conversations.filter((_, i) => ![1, 3, 11].includes(i)).map(c => c.id))
+    // Pe47.e4 records undo callbacks as each request succeeds. cBUX.Q
+    // submits those same callbacks in bounded groups on undo and redo.
+    const succeeded = [6, 0, 2, 4, 5, 7, 8, 9, 10].map(index => 'priority-' + index)
+    for (const action of ['undo', 'redo'] as const) {
+      release.clear()
+      commands.length = 0
+      const dispatched = () => action === 'undo' ? undos : commands.map(c => c.id)
+      await act(async () => { expect(history.dispatchQueuedMessageHistory(action)).toBe(true) })
+      await waitFor(() => expect(dispatched()).toEqual(succeeded.slice(0, 8)))
+      for (const id of succeeded.slice(0, 7)) await act(async () => release.get(id)!())
+      expect(dispatched()).toHaveLength(8)
+      await act(async () => release.get(succeeded[7])!())
+      expect(dispatched()).toEqual(succeeded)
+      await act(async () => { release.get(succeeded[8])!(); await history.waitForQueuedMessageHistory() })
+    }
+    expect(new Set(undos)).toEqual(new Set(conversations.filter((_, i) => ![1, 3, 11].includes(i)).map(c => c.id)))
+    expect(commands.every(command => !command.navigation)).toBe(true)
+    expect(archive.mock.calls.filter(([command]) => command.type === 'conversation.unarchive')
+      .every(([command]) => 'restore_pin' in command && command.restore_pin)).toBe(true)
+    expect(pushToast).toHaveBeenLastCalledWith('聊天已恢复', 'success')
+    history.resetQueuedMessageHistoryForTests()
+  })
+
+  it.each(['undo', 'redo'] as const)('stops priority archive %s after a failed group and drops the failed history entry', async action => {
+    localStorage.removeItem('minicode.sidebar.activityOptions')
+    const history = await import('../composer/queued-message-undo')
+    history.resetQueuedMessageHistoryForTests()
+    const conversations = Array.from({ length: 9 }, (_, i) => ({
+      id: 'priority-' + i, title: 'Thread ' + i, updatedAt: new Date(Date.now() - i * 1000).toISOString(), hasUnreadTurn: true,
+    }))
+    useAppStore.setState({ conversationId: null, conversations })
+    showConfirmMock.mockImplementationOnce(submitConfirm)
+    render(<ConversationsTab conversationId="" activityView onSetConfirmDialog={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: '活动视图选项' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '归档聊天' }))
+    await waitFor(() => expect(history.queuedMessageHistorySnapshot().undo).toBe(true))
+    const run = async (direction: 'undo' | 'redo') => act(async () => {
+      expect(history.dispatchQueuedMessageHistory(direction)).toBe(true)
+      await history.waitForQueuedMessageHistory()
+    })
+    if (action === 'redo') await run('undo')
+    const archive = vi.mocked(sendClientCommandAwaitResult).mockClear()
+    if (action === 'undo') archive.mockRejectedValueOnce(new Error('connection closed'))
+    else archive.mockResolvedValueOnce({ type: 'command.result', command: 'conversation.archive', level: 'error', message: 'busy', data: {} })
+    await run(action)
+    expect(archive).toHaveBeenCalledTimes(8)
+    expect(archive.mock.calls.map(([command]) => 'conversation_id' in command && command.conversation_id))
+      .toEqual(conversations.slice(0, 8).map(c => c.id))
+    expect(pushToast).toHaveBeenLastCalledWith(action === 'undo' ? '未成功恢复已归档的聊天' : '归档聊天未成功', 'error')
+    expect(history.queuedMessageHistorySnapshot()).toEqual({ undo: false, redo: false })
     history.resetQueuedMessageHistoryForTests()
   })
 

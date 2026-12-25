@@ -189,6 +189,15 @@ Priority archive, ChatGPT.app 26.1218.51550
   dispatched items, restore failed items in place and group only successes
   for undo. MiniCode sends its existing conversation.archive and
   conversation.unarchive commands through setConversationArchived.
+509236.9d5822ab29.js, pN9j.o and cBUX.Q, and 78481.69e4ce3223.js, w3uT
+  Each group settles before the next group starts. The undo collector
+  retains completion order across successful items. Undo and redo reuse
+  that order and stop before the next group on a failed transition.
+509236.9d5822ab29.js, L23R.P and boa1.g, and 182679.127b0c668f.js,
+aUAr.v and EXss.T
+  Undo requests pin restoration. A failed undo or redo drops the history
+  entry. cBUX.Q supplies the undo label and the two failure messages, and
+  EXss.T displays the success label only on undo.
 946952.edf0b1fbea.js, RSO8.l_
   A successful archive of the active chat opens a new chat. MiniCode
   requests the existing home projection for that reader only. A partial

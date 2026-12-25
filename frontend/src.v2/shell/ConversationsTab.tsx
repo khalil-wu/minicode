@@ -87,31 +87,13 @@ const runMenuCommand = async (command: ClientCommand): Promise<CommandResultEven
   }
 };
 
-// Codex Desktop 26.1218.51550 Pe47.e4/e8/e6: dispatch at most eight at a
-// time, keep each result at its original position and undo only successes.
-async function updatePriorityArchives(ids: readonly string[], archived: boolean, onPending?: (id: string, pending: boolean) => void) {
-  const active = useAppStore.getState().conversationId;
-  const succeeded = new Set<string>();
-  const queue = ids.values();
-  const worker = async () => {
-    for (const id of queue) {
-      onPending?.(id, true);
-      try {
-        // RSO8.l_ goes home only for the archived reader. Use the existing
-        // owner-scoped projection so later navigation can supersede this one.
-        const live = useAppStore.getState();
-        const goHome = archived && id === active && id === live.conversationId && !live.pendingConversationSwitchId;
-        const result = await setConversationArchived(id, archived, goHome ? "home" : undefined);
-        if (wsOutbox.commandResultSucceeded(result)) succeeded.add(id);
-      } catch {
-        // A transport failure belongs to this row. Continue the rest of the batch.
-      } finally {
-        onPending?.(id, false);
-      }
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(ids.length, 8) }, worker));
-  return ids.filter(id => succeeded.has(id));
+// Pe47.e4 and cBUX.Q both use pN9j.o. Each group starts only after the
+// previous one succeeds. Only the original action absorbs per-row failures.
+const PRIORITY_ARCHIVE_BATCH_SIZE = 8;
+async function runPriorityArchiveBatches(ids: readonly string[], execute: (id: string) => Promise<void>) {
+  for (let offset = 0; offset < ids.length; offset += PRIORITY_ARCHIVE_BATCH_SIZE) {
+    await Promise.all(ids.slice(offset, offset + PRIORITY_ARCHIVE_BATCH_SIZE).map(execute));
+  }
 }
 
 const REMOTE_HOST_APPEARANCE_KEY = "minicode:remote-host-appearance:v1";
@@ -1063,8 +1045,17 @@ export const ConversationsTab = memo(function ConversationsTab({
         conversationStreaming: live.conversationStreaming,
       }));
     };
-    let archivedIds: string[] = [];
+    const archivedIds: string[] = [];
     let started = false;
+    const archive = async (id: string, goHome = false) => {
+      markArchivePending(id, true);
+      try {
+        const result = await setConversationArchived(id, true, goHome ? "home" : undefined);
+        if (!wsOutbox.commandResultSucceeded(result)) throw new Error(result.message);
+      } finally {
+        markArchivePending(id, false);
+      }
+    };
     // RSO8.l_ and m5nC.r keep the original count and the modal until the
     // entire archive operation settles, including out-of-order failures.
     const confirmOptionsFor = (runningNow: boolean) => ({
@@ -1077,7 +1068,18 @@ export const ConversationsTab = memo(function ConversationsTab({
       onConfirm: async () => {
         if (!runningNow && hasRunningPriorityTargets()) return;
         started = true;
-        archivedIds = await updatePriorityArchives(targetIds, true, markArchivePending);
+        const active = useAppStore.getState().conversationId;
+        await runPriorityArchiveBatches(targetIds, async id => {
+          // RSO8.l_ opens a new chat only on the original archive. A newer
+          // navigation can supersede this reader while earlier groups settle.
+          const live = useAppStore.getState();
+          try {
+            await archive(id, id === active && id === live.conversationId && !live.pendingConversationSwitchId);
+            archivedIds.push(id); // cBUX.Q records undo callbacks in completion order.
+          } catch {
+            // A transport or command failure only affects this row.
+          }
+        });
       },
     });
     let confirmedRunning = hasRunningPriorityTargets();
@@ -1095,24 +1097,28 @@ export const ConversationsTab = memo(function ConversationsTab({
       confirmedRunning = true;
     }
     const archived = archivedIds.length;
-    const isEn = locale === "en-US";
     if (archivedIds.length > 0) {
       recordAppUndo({
         ownerId: `batch-archive:priority:${archivedIds[0]}`,
         expiresAfterMs: 60_000,
         switchToOwnerOnRestore: false,
-        undoToast: isEn ? `Restored ${archivedIds.length} archived chats` : `已恢复 ${archivedIds.length} 个已归档聊天`,
-        redoToast: isEn ? `Re-archived ${archivedIds.length} chats` : `已重新归档 ${archivedIds.length} 个聊天`,
+        undoToast: tr("聊天已恢复"),
+        redoToast: null,
         undo: async () => {
-          const restored = await updatePriorityArchives(archivedIds, false);
-          if (restored.length !== archivedIds.length) {
-            throw new Error(tr("无法取消归档聊天，请重试。"));
+          try {
+            await runPriorityArchiveBatches(archivedIds, async id => {
+              const result = await setConversationArchived(id, false, undefined, { restorePin: true });
+              if (!wsOutbox.commandResultSucceeded(result)) throw new Error(result.message);
+            });
+          } catch {
+            throw new Error(tr("未成功恢复已归档的聊天"));
           }
         },
         redo: async () => {
-          const rearchived = await updatePriorityArchives(archivedIds, true, markArchivePending);
-          if (rearchived.length !== archivedIds.length) {
-            throw new Error(tr("聊天操作未完成，请重试。"));
+          try {
+            await runPriorityArchiveBatches(archivedIds, id => archive(id));
+          } catch {
+            throw new Error(tr("归档聊天未成功"));
           }
         },
       });
