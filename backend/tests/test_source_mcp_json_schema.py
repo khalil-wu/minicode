@@ -83,6 +83,47 @@ def test_source_subset_errors_are_not_lossily_repaired(raw):
         parse_tool_input_schema(raw)
 
 
+@pytest.mark.parametrize("raw,reason", [
+    (None, "invalid type: null, expected struct JsonSchema"),
+    (42, "invalid type: number, expected struct JsonSchema"),
+    ({"properties": {"private_field": 7}}, "invalid type: number, expected struct JsonSchema"),
+    ({"properties": "private_payload"}, "invalid type: string, expected a map"),
+    ({"required": 4}, "invalid type: number, expected a sequence"),
+    ({"required": [7]}, "invalid type: number, expected a string"),
+    ({"$ref": 1}, "invalid type: number, expected a string"),
+    ({"type": "array", "minItems": -1}, "invalid number"),
+    ({"type": "array", "minItems": []}, "invalid type: sequence, expected usize"),
+    ({"type": "string", "encrypted": 2}, "invalid type: number, expected a boolean"),
+    ({"$ref": "private_payload", "type": "private_field"},
+     "data did not match any variant of untagged enum JsonSchemaType"),
+    ({"additionalProperties": 2}, "data did not match any variant of untagged enum AdditionalProperties"),
+    ({"type": "null"}, "tool input schema must not be a singleton null type"),
+    ({"items": [{}]}, "invalid type: map, expected a string"),
+    ([], "invalid length 0, expected struct JsonSchema with 15 elements"),
+    ([None] * 16, "invalid length 16, expected fewer elements in array"),
+])
+def test_dynamic_schema_errors_keep_mcp_diagnostics_and_omit_argument_values(raw, reason):
+    with pytest.raises(ToolInputSchemaError) as direct:
+        parse_tool_input_schema(raw)
+    with pytest.raises(ToolInputSchemaError) as wire:
+        parse_tool_input_schema(raw, allow_positional=True)
+    assert str(wire.value) == str(direct.value)
+    assert wire.value.reason == reason
+    assert "private_" not in repr(wire.value) + wire.value.reason
+
+
+def test_positional_json_schema_decoding_is_opt_in_and_preserves_the_raw_entry():
+    raw = {"items": [None, "integer", "Count"] + [None] * 12}
+    original = deepcopy(raw)
+    with pytest.raises(ToolInputSchemaError, match="expected a JSON Schema object"):
+        parse_tool_input_schema(raw)
+    assert parse_tool_input_schema(raw, allow_positional=True) == {
+        "type": "array", "items": {"type": "integer", "description": "Count"},
+    }
+    assert parse_tool_input_schema([None] * 15, allow_positional=True) == {}
+    assert raw == original
+
+
 def test_source_ref_reachability_including_cycles_escaped_and_nested_pointers():
     raw = {"type": "object", "properties": {
         "description": {"$ref": "#/$defs/User%20Name/properties/name"},
