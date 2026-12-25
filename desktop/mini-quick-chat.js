@@ -283,6 +283,11 @@ function createMiniQuickChat({
     } catch (error) { win.destroy(); throw error; }
     return win;
   };
+  // Codex 26.1218.51550, early-bootstrap-601 dQ. Frontmost-window
+  // discovery is optional, including when the native helper is unavailable.
+  const readFrontmostWindow = async () => {
+    try { return await frontmostWindow(); } catch { return null; }
+  };
   const open = async () => {
     if (!isEnabled() || disposing) return false;
     const requestId = ++focusRequest;
@@ -292,7 +297,7 @@ function createMiniQuickChat({
       focusedNow && windowManager?.getMainWindows?.()?.includes(focusedNow),
     );
     // Resolve the actual external target before this window can take focus.
-    const externalTarget = focusedMainWindow ? null : await frontmostWindow();
+    const externalTarget = focusedMainWindow ? null : await readFrontmostWindow();
     if (requestId !== focusRequest || disposing) return false;
     if (!window) creating ??= createWindow().finally(() => { creating = null; });
     const win = creating ? await creating : window;
@@ -433,7 +438,7 @@ function createMiniQuickChat({
       const focused = BrowserWindow.getFocusedWindow();
       if (!isEnabled() || !getAppshotState().hasAcceptedIntro || !isOpen() || !ready || !route?.allowed || !route.canAccept
         || !preferVisibleMini && focused && focused !== win) return false;
-      const selectedTarget = Promise.resolve(target ?? previousExternalTarget ?? frontmostWindow());
+      const selectedTarget = Promise.resolve(target ?? previousExternalTarget ?? readFrontmostWindow());
       void selectedTarget.then(externalTarget => {
         if (!externalTarget || window !== win || win.isDestroyed() || !isEnabled() || !getAppshotState().hasAcceptedIntro
           || !ready || !route?.allowed || !route.canAccept || !isOpen()) {

@@ -510,3 +510,36 @@ test("cancelling before detection resolves registers once, reports OS failure an
   assert.equal(retry.conflict, null);
   assert.deepEqual(attempts, ["Alt+Space", "Alt+Space"]);
 });
+
+test("missing Appshot support leaves Quick Chat usable without reusing a previous external target", async t => {
+  const restored = [];
+  const f = fixture(t, { restoreExternalFocus: item => restored.push(item) });
+  await f.manager.open();
+  f.manager.hide();
+  f.control.frontmost = async () => { throw Object.assign(new Error("missing native helper"), { code: "ENOENT" }); };
+  assert.equal((await f.manager.toggleFromHotkey()).state, "opened");
+  f.manager.publishRoute(route);
+  let unavailable = 0;
+  assert.equal(f.manager.handleQuickChatAppshotShortcut(null, {
+    preferVisibleMini: true, onUnavailable: () => unavailable++,
+  }), true);
+  await tick();
+  assert.equal(unavailable, 1);
+  assert.equal(f.sent.some(event => event.channel === "minicode:appshots:shortcut"), false);
+  assert.equal((await f.manager.toggleFromHotkey()).restoredExternalFocus, false);
+  assert.deepEqual(restored, []);
+  f.control.frontmost = async () => target;
+  assert.equal(await f.manager.open(), true);
+  assert.equal((await f.manager.toggleFromHotkey()).restoredExternalFocus, true);
+  assert.deepEqual(restored, [target]);
+});
+
+test("a late frontmost lookup failure cannot reopen a dismissed Mini", async t => {
+  const f = fixture(t), lookup = deferred();
+  f.control.frontmost = async () => { await lookup.promise; throw new Error("Appshot helper stopped"); };
+  const opening = f.manager.open();
+  f.manager.hide();
+  lookup.resolve();
+  assert.equal(await opening, false);
+  assert.equal(f.windows.length, 0);
+});
