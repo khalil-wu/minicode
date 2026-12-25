@@ -30,14 +30,14 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-function Rows({ recent = true, count = 2, projectName = "Same name" }: { recent?: boolean; count?: number; projectName?: string }) {
+function Rows({ recent = true, section = false, count = 2, projectName = "Same name" }: { recent?: boolean; section?: boolean; count?: number; projectName?: string }) {
   const [owner, setOwner] = useState<string | null>(null);
   return <StrictMode>{["one", "two"].map(id => <SessionRow key={id} {...events}
     rowId={id} recentRow={recent} conversation={{ id, title: id, updatedAt: "today", readState: { revision: "1", firstUnread: null } }}
     sessionStatus="idle" active={false} menuOpen={owner === id} onSetMenuFor={setOwner}
     renaming={false} renameValue="" waitingLabel={null} currentProject=""
     projectOptions={Array.from({ length: count }, (_, i) => ({ id: "project-" + i, name: projectName }))}
-    currentSection="alpha" sectionOptions={[{ id: "alpha", name: "Alpha" }]} />)}</StrictMode>;
+    onRemoveFromSection={section ? vi.fn() : undefined} currentSection="alpha" sectionOptions={[{ id: "alpha", name: "Alpha" }]} />)}</StrictMode>;
 }
 const owner = (name = "one") => screen.getByRole("button", { name });
 const context = async (name = "one") => {
@@ -136,6 +136,19 @@ it.each(["F10", "ContextMenu"])("opens one native menu from %s on the recent row
   expect(document.activeElement).toBe(title);
   expect(events.onSwitch).not.toHaveBeenCalled();
   expect(events.onArchive).not.toHaveBeenCalled();
+});
+
+it("keeps the native context menu and keyboard anchor after a move into a section", async () => {
+  render(<Rows recent={false} section />);
+  const title = owner();
+  vi.spyOn(title.closest("[data-session-row]")!, "getBoundingClientRect").mockReturnValue(new DOMRect(48, 112, 174, 30));
+  title.focus();
+  await act(async () => { fireEvent.keyDown(title, { key: "F10", shiftKey: true }); });
+  expect(host.show).toHaveBeenCalledExactlyOnceWith(expect.any(Array), { x: 48, y: 142 });
+  const current = entry("移至分区").submenu!.find(item => item.label === "✓ Alpha")!;
+  await finish(current.id!);
+  expect(events.onSectionChange).toHaveBeenCalledExactlyOnceWith("one", null);
+  expect(events.onSwitch).not.toHaveBeenCalled();
 });
 
 it("keeps duplicate project names distinct and resolves the action for the original owner", async () => {
