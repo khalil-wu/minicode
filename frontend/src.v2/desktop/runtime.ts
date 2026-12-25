@@ -1439,6 +1439,7 @@ export interface PresentationSlideRecord {
 }
 
 export interface PresentationArtifactState {
+  aspectRatio?: string;
   activeSlideId: string;
   slides: PresentationSlideRecord[];
 }
@@ -1662,6 +1663,7 @@ export interface MiniCodeDesktop {
     openSlideshow(payload: {
       sessionId: string;
       title?: string;
+      aspectRatio?: string;
       slides?: PresentationSlideRecord[];
       currentSlideIndex?: number;
       withNotes?: boolean;
@@ -1669,6 +1671,7 @@ export interface MiniCodeDesktop {
     }): Promise<ArtifactSlideshowState>;
     syncSlideshow(payload: {
       sessionId: string;
+      aspectRatio?: string;
       slides?: PresentationSlideRecord[];
       currentSlideIndex?: number;
       withNotes?: boolean;

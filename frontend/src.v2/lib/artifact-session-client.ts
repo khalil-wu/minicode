@@ -1982,6 +1982,7 @@ export const artifactSessionClient = {
   async openSlideshow(payload: {
     sessionId: string;
     title?: string;
+    aspectRatio?: string;
     slides: PresentationSlideRecord[];
     currentSlideIndex?: number;
     withNotes?: boolean;
@@ -2007,6 +2008,7 @@ export const artifactSessionClient = {
 
   async syncSlideshow(payload: {
     sessionId: string;
+    aspectRatio?: string;
     slides?: PresentationSlideRecord[];
     currentSlideIndex?: number;
     withNotes?: boolean;

@@ -247,6 +247,7 @@ describe("actual editor review ownership and native Undo chains", () => {
       createdAt: 1,
       updatedAt: 1,
       state: {
+        aspectRatio: "4:3",
         activeSlideId: "slide-1",
         slides: [
           { id: "slide-1", background: "#ffffff", elements: [], speakerNotes: "Intro notes" },
@@ -329,14 +330,18 @@ describe("actual editor review ownership and native Undo chains", () => {
       fireEvent.click(screen.getByTestId("presentation-start-slideshow"));
       await waitFor(() => expect(openSlideshow).toHaveBeenCalledWith(expect.objectContaining({
         sessionId: "art-pres-1",
+        aspectRatio: "4:3",
         withNotes: true,
         fullscreen: true,
       })));
       expect(await screen.findByTestId("presentation-slideshow-banner")).toBeTruthy();
 
+      expect(screen.getByTestId("presentation-slideshow-canvas").style.height).toBe("600px");
+      expect(screen.getByTestId("presentation-slideshow-next-canvas").style.height).toBe("600px");
       fireEvent.click(screen.getByRole("button", { name: /下一页|Next/ }));
       await waitFor(() => expect(syncSlideshow).toHaveBeenCalledWith(expect.objectContaining({
         sessionId: "art-pres-1",
+        aspectRatio: "4:3",
         currentSlideIndex: 1,
       })));
       act(() => {
