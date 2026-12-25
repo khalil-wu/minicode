@@ -19,6 +19,19 @@ from backend.ws.stream_state import apply_stream_event, create_stream_state, get
 from tests.test_conversations import _receive_until_event
 
 
+def test_sleep_replay_after_completion_preserves_order_and_fills_only_missing_time():
+    stream = create_stream_state("thread", "message", "turn")
+    streams = {"thread": stream}
+    stream["content_blocks"] = [{"type": "thread_item", "item": value} for value in (None, [], {"type": "sleep"})]
+    event = {"item": {"type": "sleep", "id": "s", "duration_ms": 10}, "turn_id": "turn", "message_id": "message"}
+    apply_stream_event(streams, "thread", "item.completed", {**event, "completed_at_ms": 35})
+    assert get_stream_content_blocks(stream)[-1]["item"]["startedAtMs"] is None
+    for timestamp in (20, 25):
+        apply_stream_event(streams, "thread", "item.started", {**event, "started_at_ms": timestamp})
+    assert get_stream_content_blocks(stream)[3:] == [{"type": "thread_item", "item": {
+        "id": "s", "type": "sleep", "durationMs": 10, "startedAtMs": 20, "completedAtMs": 35}}]
+
+
 @pytest.mark.asyncio
 async def test_sleep_ws_reconnect_and_reopened_store_share_the_runtime_item(live_websocket_workspace, tmp_path, monkeypatch):
     workspace = live_websocket_workspace
