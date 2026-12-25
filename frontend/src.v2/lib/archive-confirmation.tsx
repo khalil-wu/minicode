@@ -6,7 +6,7 @@ import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protoco
 import { isConversationRunning } from "../shell/sessionStatus";
 import { useAppStore } from "../stores";
 import { subscribeSchedulerChanges } from "./automations-navigation";
-import { executeArchiveWithUndo } from "./thread-undo";
+import { executeArchiveWithUndo, isActiveArchiveTarget } from "./thread-undo";
 
 // U4R8.P, LJc3.B — one host inventory per renderer. Keep only the names
 // needed for archive warnings, never the active workspace's tasks or runs.
@@ -119,7 +119,7 @@ export async function archiveThreadWithConfirmation(
   const isCurrentScope = () => scope === archiveScope();
   const canArchive = () => {
     const live = useAppStore.getState();
-    if (!isCurrentScope() || (headerScope !== undefined && (live.conversationId !== id || live.pendingConversationSwitchId))) return false;
+    if (!isCurrentScope() || (headerScope !== undefined && !isActiveArchiveTarget(id))) return false;
     return live.conversations.some(chat => chat.id === id && !chat.archived);
   };
   const key = JSON.stringify([scope, id]);
