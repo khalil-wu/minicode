@@ -496,6 +496,8 @@ def validate_session_projection_payload(payload: dict[str, Any]) -> None:
             for index, block in enumerate(blocks):
                 record = _record(block, f"content_blocks[{index}]")
                 _text(record.get("type"), f"content_blocks[{index}].type", 128, required=True)
+        if "requested_reasoning_effort" in payload:
+            _text(payload["requested_reasoning_effort"], "requested_reasoning_effort", 256, required=True)
         for name, maximum in (("turn_id", MAX_ID_CHARS), ("phase", 256), ("stream_status", 256), ("last_event_type", 256)):
             if name in payload and payload[name] is not None:
                 _optional_text(payload[name], name, maximum)

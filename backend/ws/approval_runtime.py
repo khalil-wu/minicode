@@ -1029,6 +1029,7 @@ class SessionApprovalRuntimeMixin:
                         "stream_status": str(stream_state.get("status") or "running"),
                         "event_seq": int(stream_state.get("event_seq") or 0),
                         "started_at": stream_state.get("started_at"),
+                        "requested_reasoning_effort": stream_state.get("requested_reasoning_effort"),
                         "last_event_type": str(stream_state.get("last_event_type") or ""),
                     })
                     # Freeze and enqueue all pages under conversation_stream_lock so newer live

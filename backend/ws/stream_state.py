@@ -478,8 +478,12 @@ def apply_stream_event(
     state["event_seq"] = int(state.get("event_seq") or 0) + 1
     state["last_event_type"] = str(event_type or "")
     state["last_event_at"] = int(time.time() * 1000)
-    if event_type == "agent.run.started" and payload.get("role") == "main" and payload.get("started_at") is not None:
-        state["started_at"] = payload["started_at"]
+    if event_type == "agent.run.started" and payload.get("role") == "main":
+        if payload.get("started_at") is not None:
+            state["started_at"] = payload["started_at"]
+        effort = payload.get("requested_reasoning_effort")
+        if isinstance(effort, str) and effort.strip() and len(effort) <= 256:
+            state.setdefault("requested_reasoning_effort", effort.strip())
     if payload.get("turn_id"):
         state["turn_id"] = str(payload["turn_id"])
     if payload.get("phase") is not None:

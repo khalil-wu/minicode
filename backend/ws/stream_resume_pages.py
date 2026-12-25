@@ -28,6 +28,7 @@ def stream_resume_pages(
         turn_id=snapshot["turn_id"], phase=snapshot["phase"],
         stream_status=snapshot["stream_status"], event_seq=snapshot["event_seq"],
         started_at=snapshot.get("started_at"),
+        requested_reasoning_effort=snapshot.get("requested_reasoning_effort"),
         last_event_type=snapshot["last_event_type"],
         record_string_budget=PUBLIC_RECORD_TEXT_BUDGET,
         **({"snapshot_id": snapshot_id, "snapshot_part": part,

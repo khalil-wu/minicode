@@ -1828,6 +1828,7 @@ class AgentEvent:
         stream_status: str = "",
         event_seq: int | None = None,
         started_at: int | None = None,
+        requested_reasoning_effort: str | None = None,
         last_event_type: str = "",
         tool_states: list[dict[str, Any]] | None = None,
         snapshot_id: str = "",
@@ -1928,6 +1929,7 @@ class AgentEvent:
             ("phase", phase, 256),
             ("stream_status", stream_status, 256),
             ("last_event_type", last_event_type, 256),
+            ("requested_reasoning_effort", requested_reasoning_effort, 256),
         ):
             clean_value = _optional_event_text(
                 raw_value,
