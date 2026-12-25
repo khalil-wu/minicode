@@ -126,22 +126,6 @@ export function resolvePreferredFileViewer(
   return undefined;
 }
 
-/** Compute preference storage key for a file based on the longest matched extension. */
-export function preferredViewerKeyForFile(
-  hostId: string,
-  filename: string,
-  catalog: readonly PluginFileViewer[] = [],
-): string | null {
-  const best = matchingFileViewers(filename, catalog)[0];
-  let extension = best ? matchViewerExtension(filename, best) : "";
-  if (!extension) {
-    const base = fileViewerBasename(filename).toLowerCase();
-    const dot = base.lastIndexOf(".");
-    if (dot > 0 && dot < base.length - 1) extension = base.slice(dot + 1);
-  }
-  return extension ? JSON.stringify([hostId, extension]) : null;
-}
-
 /** Extensions saved for `hostId` in `preferredViewers` (sorted, deduplicated). */
 export function savedViewerExtensionsForHost(
   hostId: string,
