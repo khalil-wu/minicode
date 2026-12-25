@@ -683,6 +683,32 @@ describe('ConversationsTab project navigation', () => {
     expect(screen.queryByRole('button', { name: '新建任务', exact: true })).toBeNull()
   })
 
+  it('keeps activity options with the first heading when priority or the whole list is empty', () => {
+    localStorage.removeItem('minicode.sidebar.activityOptions')
+    try {
+      useAppStore.setState({ conversationId: null, conversationStreaming: {}, conversations: [
+        { id: 'idle', title: 'Idle chat', updatedAt: new Date().toISOString() },
+      ] })
+      render(<ConversationsTab conversationId="" activityView onSetConfirmDialog={vi.fn()} />)
+      const group = (name: string) => within(screen.getByRole('region', { name }))
+      const trigger = group('优先事项').getByRole('button', { name: '活动视图选项' })
+      expect(group('优先事项').getByText('暂无需要关注的聊天')).toBeTruthy()
+      expect(group('今天').getByText('Idle chat')).toBeTruthy()
+      expect(screen.queryByText('活动', { exact: true })).toBeNull()
+      expect(screen.queryByRole('button', { name: '退出活动过滤' })).toBeNull()
+      fireEvent.click(trigger)
+      const menu = screen.getByRole('menu', { name: '活动视图选项' })
+      fireEvent.click(within(menu).getByRole('menuitemcheckbox', { name: '优先事项部分' }))
+      expect(group('今天').getByRole('button', { name: '活动视图选项' })).toBe(trigger)
+      act(() => useAppStore.setState({ conversations: [] }))
+      expect(screen.queryByText('暂无需要关注的聊天')).toBeNull()
+      expect(group('今天').getByRole('button', { name: '活动视图选项' })).toBe(trigger)
+      expect(screen.getByRole('menu', { name: '活动视图选项' })).toBe(menu)
+      fireEvent.keyDown(menu, { key: 'Escape' })
+      expect(document.activeElement).toBe(trigger)
+    } finally { localStorage.removeItem('minicode.sidebar.activityOptions') }
+  })
+
   it('opens actual named project creation on an empty sidebar and closes compact navigation without selecting a folder', async () => {
     useAppStore.setState({ conversations: [], recentWorkspaces: [] })
     const onNavigate = vi.fn()
@@ -735,6 +761,31 @@ describe('ConversationsTab project navigation', () => {
     expect(screen.queryByRole('region', { name: '普通任务' })).toBeNull()
   })
 
+  it('opens activity options on primary press or ArrowDown and returns focus on Escape', () => {
+    localStorage.removeItem('minicode.sidebar.activityOptions')
+    render(<ConversationsTab conversationId="" activityView onSetConfirmDialog={vi.fn()} />)
+    const trigger = screen.getByRole('button', { name: '活动视图选项' })
+    fireEvent.pointerDown(trigger, { button: 2 })
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: true })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(fireEvent.pointerDown(trigger, { button: 0 })).toBe(false)
+    const menu = screen.getByRole('menu', { name: '活动视图选项' })
+    expect(trigger.getAttribute('aria-controls')).toBe(menu.id)
+    expect(document.activeElement).toBe(menu)
+    fireEvent.click(trigger, { detail: 1 })
+    expect(screen.getByRole('menu')).toBe(menu)
+    fireEvent.keyDown(menu, { key: 'Escape' })
+    expect(document.activeElement).toBe(trigger)
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' })
+    const priority = screen.getByRole('menuitemcheckbox', { name: '优先事项部分' })
+    expect(document.activeElement).toBe(priority)
+    fireEvent.keyDown(priority, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(screen.getByRole('menuitemcheckbox', { name: '置顶' }))
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(document.activeElement).toBe(trigger)
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
   it('applies the Codex activity view display options', async () => {
     localStorage.removeItem('minicode.sidebar.activityOptions')
     const today = new Date().toISOString()
@@ -759,8 +810,8 @@ describe('ConversationsTab project navigation', () => {
     expect(within(screen.getByRole('region', { name: '优先事项' })).getByText('Running chat')).toBeTruthy()
     expect(within(screen.getByRole('region', { name: '今天' })).getByText('Pinned chat')).toBeTruthy()
     expect(screen.queryByText('Scheduled chat')).toBeNull()
-    choose('已置顶')
-    expect(within(screen.getByRole('region', { name: '已置顶' })).getByText('Pinned chat')).toBeTruthy()
+    choose('置顶')
+    expect(within(screen.getByRole('region', { name: '置顶' })).getByText('Pinned chat')).toBeTruthy()
     choose('定时任务')
     expect(within(screen.getByRole('region', { name: '今天' })).getByText('Scheduled chat')).toBeTruthy()
     choose('优先事项部分')
@@ -785,7 +836,7 @@ describe('ConversationsTab project navigation', () => {
     act(() => useAppStore.setState({ conversations: [{ ...chat, hasUnreadTurn: false }] }))
     fireEvent.click(screen.getByRole('button', { name: '活动视图选项' }))
     const menu = screen.getByRole('menu', { name: '活动视图选项' })
-    fireEvent.click(within(menu).getByRole('menuitemcheckbox', { name: '已置顶' }))
+    fireEvent.click(within(menu).getByRole('menuitemcheckbox', { name: '置顶' }))
     expect(within(screen.getByRole('region', { name: '优先事项' })).getByText(chat.title)).toBeTruthy()
     expect(screen.getByRole('button', { name: '清除已读聊天' })).toBeTruthy()
     fireEvent.click(within(menu).getByRole(action === '定时任务' ? 'menuitemcheckbox' : 'menuitem', { name: action }))
@@ -807,7 +858,10 @@ describe('ConversationsTab project navigation', () => {
     act(() => useAppStore.setState({ conversations: [{ id: 'unread', title: 'Unread chat', updatedAt: today, hasUnreadTurn: false }] }))
     expect(within(screen.getByRole('region', { name: '优先事项' })).getByText('Unread chat')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '清除已读聊天' }))
-    expect(screen.queryByRole('region', { name: '优先事项' })).toBeNull()
+    const cleared = within(screen.getByRole('region', { name: '优先事项' }))
+    expect(cleared.queryByText('Unread chat')).toBeNull()
+    expect(cleared.getByText('暂无需要关注的聊天')).toBeTruthy()
+    expect(cleared.queryByRole('button', { name: '清除已读聊天' })).toBeNull()
     expect(within(screen.getByRole('region', { name: '今天' })).getByText('Unread chat')).toBeTruthy()
   })
 
@@ -891,7 +945,7 @@ describe('ConversationsTab project navigation', () => {
       expect(screen.queryByText('Older task')).toBeNull()
       expect(screen.getByText('At boundary')).toBeTruthy()
       expect(within(screen.getByRole('region', { name: '优先事项' })).getByText('Old unread')).toBeTruthy()
-      expect(within(screen.getByRole('region', { name: '已置顶' })).getByText('Old pinned')).toBeTruthy()
+      expect(within(screen.getByRole('region', { name: '置顶' })).getByText('Old pinned')).toBeTruthy()
       fireEvent.click(screen.getByRole('button', { name: '活动视图选项' }))
       fireEvent.click(screen.getByRole('menuitemcheckbox', { name: '优先事项部分' }))
       expect(screen.getByText('Old unread')).toBeTruthy()
@@ -1340,26 +1394,6 @@ describe('ConversationsTab project navigation', () => {
     } finally {
       resetDotUnreadForTests()
     }
-  })
-
-  it('W14A-HOLD-01 (W8FE1-16): toggles activity view on sidebar:toggle-activity-view and exits cleanly via reset button', () => {
-    const today = new Date().toISOString()
-    useAppStore.setState({
-      conversationId: 'conv-act-1',
-      conversations: [
-        { id: 'conv-act-1', title: 'Attention chat', updatedAt: today, hasUnreadTurn: true },
-      ],
-    })
-    render(<ConversationsTab conversationId="conv-act-1" onSetConfirmDialog={vi.fn()} />)
-    expect(screen.queryByTestId('sidebar-activity-heading')).toBeNull()
-
-    act(() => {
-      window.dispatchEvent(new CustomEvent('sidebar:toggle-activity-view', { cancelable: true }))
-    })
-    expect(screen.getByTestId('sidebar-activity-heading')).toBeTruthy()
-
-    fireEvent.click(screen.getByTestId('sidebar-activity-exit'))
-    expect(screen.queryByTestId('sidebar-activity-heading')).toBeNull()
   })
 
   it.each([false, true])('waits for the sidebar fork owner and handles superseded=%s after the fork result', async (superseded) => {

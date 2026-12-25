@@ -727,6 +727,7 @@ describe("ContextMenu keyboard navigation", () => {
               setOptions(next);
             }}
             onRefresh={onRefresh}
+            hasReadPriority={false}
             canMarkAllRead
             canArchive
             onMarkAllRead={vi.fn()}
@@ -743,7 +744,7 @@ describe("ContextMenu keyboard navigation", () => {
 
     // The display choices stay open when customization adds the reset button.
     const menu = screen.getByRole("menu");
-    const pinnedItem = screen.getByRole("menuitemcheckbox", { name: "已置顶" });
+    const pinnedItem = screen.getByRole("menuitemcheckbox", { name: "置顶" });
     fireEvent.click(pinnedItem);
     expect(readActivityViewOptions()).toEqual({ priority: true, pinned: true, scheduled: false });
     expect(onRefresh).not.toHaveBeenCalled();
@@ -792,6 +793,7 @@ describe("ContextMenu keyboard navigation", () => {
             options={options}
             onChange={setOptions}
             onRefresh={onRefresh}
+            hasReadPriority={false}
             canMarkAllRead={false}
             canArchive={false}
             onMarkAllRead={vi.fn()}
@@ -817,7 +819,7 @@ describe("ContextMenu keyboard navigation", () => {
 
     // Arrow navigation continues working and Escape closes the menu returning focus to trigger.
     fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
-    expect(document.activeElement).toBe(screen.getByRole("menuitemcheckbox", { name: "已置顶" }));
+    expect(document.activeElement).toBe(screen.getByRole("menuitemcheckbox", { name: "置顶" }));
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     expect(screen.queryByRole("menu")).toBeNull();
     expect(document.activeElement).toBe(trigger);

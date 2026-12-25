@@ -61,7 +61,6 @@ import { SidebarArchivedChats } from "./SidebarArchivedChats";
 import { useDotUnreadConversationIds } from "../chat/completionNotifications";
 import { dispatchQueuedMessageHistory, recordAppUndo } from "../composer/queued-message-undo";
 import { executeArchiveWithUndo, executePinWithUndo } from "../lib/thread-undo";
-import { EraserBadge } from "../lib/codex-source-icons";
 import { ActivityViewOptions, readActivityViewOptions, writeActivityViewOptions, type ActivityViewOptionsState } from "./ActivityViewOptions";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { useSidebarSections, type SidebarSection } from "../protocol/thread-metadata";
@@ -406,8 +405,7 @@ export const ConversationsTab = memo(function ConversationsTab({
   onNavigate,
   onSetConfirmDialog,
   showRecent = true,
-  activityView: activityViewProp = false,
-  onExitActivityView,
+  activityView = false,
   onAttentionChange,
 }: {
   conversationId: string;
@@ -415,24 +413,9 @@ export const ConversationsTab = memo(function ConversationsTab({
   onSetConfirmDialog: (dialog: { title: string; message: string; confirmLabel: string; danger?: boolean; onConfirm: () => void }) => void;
   showRecent?: boolean;
   activityView?: boolean;
-  onExitActivityView?: () => void;
   onAttentionChange?: (needsAttention: boolean) => void;
 }) {
   const { t: tr, locale, formatMessage } = useI18n();
-  const [localActivityOverride, setLocalActivityOverride] = useState<boolean | null>(null);
-  useEffect(() => {
-    setLocalActivityOverride(null);
-  }, [activityViewProp]);
-  const activityView = localActivityOverride ?? activityViewProp;
-  useEffect(() => {
-    const onToggleActivity = (event: Event) => {
-      if (event.defaultPrevented) return;
-      event.preventDefault();
-      setLocalActivityOverride((prev) => !(prev ?? activityViewProp));
-    };
-    window.addEventListener("sidebar:toggle-activity-view", onToggleActivity);
-    return () => window.removeEventListener("sidebar:toggle-activity-view", onToggleActivity);
-  }, [activityViewProp]);
   const [remoteConnections, setRemoteConnections] = useState<RemoteDesktopConnection[]>([]);
   const dictationRowBadgeKey = useSyncExternalStore(
     dictationController.subscribe,
@@ -974,9 +957,9 @@ export const ConversationsTab = memo(function ConversationsTab({
     yesterday.setDate(yesterday.getDate() - 1);
     type ActivityGroup = { key: string; label: string; items: TreeConversation[] };
     const priorityGroup: ActivityGroup = { key: "priority", label: tr("优先事项"), items: [] };
-    const pinnedGroup: ActivityGroup = { key: "pinned", label: tr("已置顶"), items: [] };
-    const todayGroup: ActivityGroup = { key: "today", label: tr("今天"), items: [] };
-    const yesterdayGroup: ActivityGroup = { key: "yesterday", label: tr("昨天"), items: [] };
+    const pinnedGroup: ActivityGroup = { key: "pinned", label: formatMessage({ id: "sidebarElectron.pinnedThreads" }), items: [] };
+    const todayGroup: ActivityGroup = { key: "today", label: formatMessage({ id: "sidebarElectron.priorityThreads.recent.today" }), items: [] };
+    const yesterdayGroup: ActivityGroup = { key: "yesterday", label: formatMessage({ id: "sidebarElectron.priorityThreads.recent.yesterday" }), items: [] };
     const pinnedInActivity = (item: EnrichedConversation) => activityOptions.pinned && item.pinned;
     const snapshot = new Set([...retainedPriority, ...livePriorityIds]);
     const priorityOrder = new Map([...snapshot].map((id, index) => [id, index]));
@@ -1002,12 +985,17 @@ export const ConversationsTab = memo(function ConversationsTab({
         days.get(date)!.items.push(item);
       }
     }
+    // Pe47.eB keeps an enabled Priority section even with no attention items.
+    // RSO8.mQ leaves the options on Today if no other section is visible.
+    const groups = [pinnedGroup, todayGroup, yesterdayGroup, ...days.values()].filter(group => group.items.length > 0);
+    if (activityOptions.priority) groups.unshift(priorityGroup);
+    if (!groups.length) groups.push(todayGroup);
     return {
-      activityGroups: [priorityGroup, pinnedGroup, todayGroup, yesterdayGroup, ...days.values()].filter((group) => group.items.length > 0),
+      activityGroups: groups,
       activityPriority: fullPriority,
       activityCount: ordered.length,
     };
-  }, [activityWeekStart, activityCandidates, activityLimit, tr, locale, activityOptions, retainedPriority, livePriorityIds]);
+  }, [activityWeekStart, activityCandidates, activityLimit, tr, formatMessage, locale, activityOptions, retainedPriority, livePriorityIds]);
   const activityUnread = activityPriority.filter(conversation => conversation.hasUnreadTurn && canUpdateThreadReadState(conversation));
   const hasReadPriority = activityPriority.some(conversation => attentionRank(conversation) === 3);
   const archivePriorityChats = async () => {
@@ -1940,29 +1928,6 @@ export const ConversationsTab = memo(function ConversationsTab({
           </div>
         </div>
       )}
-      {activityView && <div className="mc-sidebar-project-heading mc-sidebar-activity-heading" data-testid="sidebar-activity-heading">
-        <span className="mc-sidebar-project-label">{tr("活动")}</span>
-        <ActivityViewOptions options={activityOptions} onChange={changeActivityOptions} onRefresh={refreshActivity}
-          canMarkAllRead={activityUnread.length > 0} canArchive={activityPriority.length > 0}
-          onMarkAllRead={() => { for (const conversation of activityUnread) setReadState(conversation.id, false, conversation.readState?.revision); }}
-          onArchive={() => { void archivePriorityChats(); }} />
-        {hasReadPriority && <button type="button" className="btn-ghost mc-icon-button mc-sidebar-activity-options" aria-label={tr("清除已读聊天")}
-          title={tr("清除已读聊天")} onClick={refreshActivity}>
-          <EraserBadge size={16} aria-hidden="true" /></button>}
-        <button
-          type="button"
-          className="btn-ghost mc-icon-button mc-sidebar-activity-options"
-          data-testid="sidebar-activity-exit"
-          aria-label={isEn ? "Reset activity filter" : "退出活动过滤"}
-          title={isEn ? "Reset activity filter" : "退出活动过滤"}
-          onClick={() => {
-            if (onExitActivityView) onExitActivityView();
-            else setLocalActivityOverride(false);
-          }}
-        >
-          <X size={14} aria-hidden="true" />
-        </button>
-      </div>}
       <SidebarThreadSelection.Provider value={threadSelection.selection}>
       <div
         ref={listRef}
@@ -2035,7 +2000,6 @@ export const ConversationsTab = memo(function ConversationsTab({
           }} onReorder={async (section, moved, before, visible) => (await sectionAction("/sections/reorder", {
             section_id: section?.id ?? null, moved_id: moved, before_id: before, visible_ids: visible,
           })) !== undefined} onMoveAcrossSections={moveItemAcrossSections} />}
-        {activityView && filtered.length === 0 && <div className="mc-sidebar-activity-empty">{tr("暂无需要关注的聊天")}</div>}
         {!activityView && (pinnedConversations.length > 0 || hasPinnedFiles) && <SidebarSectionFrame label={tr("已固定")} className="mc-sidebar-pinned"
           collapsed={pinnedCollapsed} onToggle={() => toggleGroup("builtin:pinned")}>
           <PinnedWorkspaceFiles />
@@ -2178,17 +2142,32 @@ export const ConversationsTab = memo(function ConversationsTab({
           })}
         </SidebarSectionFrame>}
 
-        {activityView && activityGroups.map((group) => <section key={group.key} aria-label={group.label} className="mc-sidebar-activity-group">
-          <div className="mc-sidebar-project-heading"><span className="mc-sidebar-project-label">{group.label}</span></div>
-          {group.items.map((conversation) => {
-            return <div key={conversation.id} className="mc-sidebar-activity-task">
-              {renderSessionRow(conversation, `activity-${group.key}`)}
-              <ActivitySummary summary={conversation.summary} />
-            </div>;
-          })}
-        </section>)}
-        {activityView && loadingDirectory === null && (activityCount > activityLimit || activityCursor) &&
-          <ActivityListEnd key={activityLimit + ":" + (activityCursor ?? "")} onLoad={loadMoreActivity} />}
+        {activityView && <div className="mc-sidebar-activity-list">
+          {activityGroups.map((group, index) => (
+            // Keep one menu owner through display changes, even if the first group changes.
+            <section key={index === 0 ? "activity-first" : group.key} aria-label={group.label} className="mc-sidebar-activity-group">
+              <div className="mc-sidebar-activity-heading" data-sidebar-sticky-heading="true"
+                data-testid={index === 0 ? "sidebar-activity-heading" : undefined}>
+                <span className="mc-sidebar-project-label">{group.label}</span>
+                {index === 0 && <ActivityViewOptions options={activityOptions} onChange={changeActivityOptions} onRefresh={refreshActivity}
+                  hasReadPriority={hasReadPriority} canMarkAllRead={activityUnread.length > 0} canArchive={activityPriority.length > 0}
+                  onMarkAllRead={() => { for (const conversation of activityUnread) setReadState(conversation.id, false, conversation.readState?.revision); }}
+                  onArchive={() => { void archivePriorityChats(); }} />}
+              </div>
+              <div className="mc-sidebar-activity-content" key={group.key}>
+                <div className="mc-sidebar-activity-clip"><div className="mc-sidebar-activity-rows">
+                  {group.key === "priority" && !group.items.length && <div className="mc-sidebar-activity-empty">{tr("暂无需要关注的聊天")}</div>}
+                  {group.items.map(conversation => <div key={conversation.id} className="mc-sidebar-activity-task">
+                    {renderSessionRow(conversation, `activity-${group.key}`)}
+                    <ActivitySummary summary={conversation.summary} />
+                  </div>)}
+                </div></div>
+              </div>
+            </section>
+          ))}
+          {loadingDirectory === null && (activityCount > activityLimit || activityCursor) &&
+            <ActivityListEnd key={activityLimit + ":" + (activityCursor ?? "")} onLoad={loadMoreActivity} />}
+        </div>}
         {!activityView && showsRecents && <SidebarSectionFrame label={showArchivedChats ? formatMessage({ id: "sidebar.recents.filterArchived" }) : tr("最近")} className="mc-sidebar-recents"
           collapsed={recentsCollapsed} onToggle={() => toggleGroup("builtin:recents")}
           actions={<>

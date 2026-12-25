@@ -211,7 +211,6 @@ export const SidebarLeft = ({
             onSetConfirmDialog={setConfirmDialog}
             showRecent
             activityView={activityView}
-            onExitActivityView={() => { writeLS(ACTIVITY_VIEW_KEY, "false"); setActivityView(false); }}
             onAttentionChange={setNeedsAttention}
           />
       </div>

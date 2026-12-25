@@ -192,6 +192,35 @@ describe("SidebarLeft session status", () => {
     } finally { cleanup(); vi.unstubAllGlobals(); }
   });
 
+  it("W14A-HOLD-01 (W8FE1-16) toggles the activity list and bell together and exits via the bell", () => {
+    useAppStore.setState({
+      conversationId: "conv-act-1", draft: "Keep my draft",
+      conversations: [{ id: "conv-act-1", title: "Attention chat", updatedAt: new Date().toISOString(), hasUnreadTurn: true }],
+    });
+    renderSidebarShell();
+    const toggle = () => {
+      const event = new CustomEvent("sidebar:toggle-activity-view", { cancelable: true });
+      act(() => { window.dispatchEvent(event); });
+      expect(event.defaultPrevented).toBe(true);
+    };
+    const bell = screen.getByRole("button", { name: "查看活动" });
+    expect(screen.queryByTestId("sidebar-activity-heading")).toBeNull();
+    toggle();
+    expect(screen.getByTestId("sidebar-activity-heading")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "关闭活动视图" })).toBe(bell);
+    expect(bell.getAttribute("aria-pressed")).toBe("true");
+    expect(localStorage.getItem("minicode.sidebar.activityView")).toBe("true");
+    fireEvent.click(bell);
+    expect(screen.queryByTestId("sidebar-activity-heading")).toBeNull();
+    expect(localStorage.getItem("minicode.sidebar.activityView")).toBe("false");
+    toggle();
+    expect(screen.getByTestId("sidebar-activity-heading")).toBeTruthy();
+    toggle();
+    expect(screen.queryByTestId("sidebar-activity-heading")).toBeNull();
+    expect(bell.getAttribute("aria-pressed")).toBe("false");
+    expect(useAppStore.getState().draft).toBe("Keep my draft");
+  });
+
   it("marks the Codex activity toggle when another chat needs attention", () => {
     localStorage.removeItem("minicode.sidebar.activityView");
     useAppStore.setState({ conversationId: "open", conversations: [
