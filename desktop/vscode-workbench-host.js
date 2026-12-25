@@ -528,6 +528,8 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
         const target = new URL(event.destination.url);
         if (target.origin !== location.origin || target.pathname !== location.pathname
           || !event.cancelable) return;
+        // BrowserHostService.reload uses location.reload(), including Welcome.
+        if (event.navigationType === "reload" && target.href === location.href) return;
         const parameters = [...target.searchParams.keys()];
         const folder = parameters.length === 1 && parameters[0] === 'folder';
         const empty = parameters.length === 1 && parameters[0] === 'ew' && target.searchParams.get('ew') === 'true';
@@ -550,6 +552,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       || configuration.remoteAuthority !== actual.host || actual.hostname !== "127.0.0.1") {
       throw new Error("Unable to prepare the original Code folder navigation.");
     }
+    page.href = actual.href;
     record.folderNavigationConfiguration = configuration;
     const contents = record.contents;
     const read = async () => {
@@ -1297,9 +1300,13 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       if (!URL.canParse(href) || contents.getURL() !== href) return;
       const url = new URL(href);
       if (url.origin !== source.origin || url.pathname !== source.pathname || url.host !== source.remoteAuthority
-        || url.username || url.password || url.hash || url.searchParams.size !== 1) return;
+        || url.username || url.password || url.hash) return;
       const saved = url.searchParams.get("workspace");
-      if (saved?.startsWith("/") && !/^[/\\]{2}/.test(saved) && !/[\0-\x1f\x7f]/.test(saved)
+      // A committed reload replaces every listener even when the server,
+      // presentation and admitted workspace URL all remain the same.
+      if (previous.href === href) page.saved = previous.saved;
+      else if (url.searchParams.size !== 1) return;
+      else if (saved?.startsWith("/") && !/^[/\\]{2}/.test(saved) && !/[\0-\x1f\x7f]/.test(saved)
         && saved.toLowerCase().endsWith(".code-workspace")) page.saved = saved;
       else if (!previous.saved || !(record.workspaceRoot
         ? url.searchParams.get("folder") === sourceFolderPath(record.workspaceRoot)

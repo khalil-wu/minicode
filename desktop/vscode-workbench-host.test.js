@@ -604,6 +604,38 @@ test("saved workspace keeps replaced or foreign documents out of the original so
   assert.equal(f.owner.sent.length, 0);
 });
 
+for (const empty of [false, true]) {
+  test(`original ${empty ? "empty window" : "folder"} reload restores the title controls and navigation`, { skip: process.platform !== "darwin" }, async t => {
+    const reads = [];
+    const f = await setup(t, { folderNavigationInstall,
+      afterLoad(view) {
+        // WebClientServer redirects the initial request to its clean URL.
+        const url = new URL(view.url);
+        url.searchParams.delete("tkn");
+        view.url = url.href;
+      },
+      chromeInstall: () => ({ height: 35 }),
+      chromeNext() { const next = deferred(); reads.push(next); return next.promise; } });
+    f.runtime.chromeReady = true;
+    const { presentationId: epoch } = await f.show(empty ? "" : f.workspaceA);
+    const source = f.views[0], original = source.navigate;
+    source.navigate({ navigationType: "reload", destination: { url: source.url }, cancelable: true,
+      preventDefault() { assert.fail("a reload must reach the original unload lifecycle"); } });
+    commitOriginalPage(source, source.url);
+    await new Promise(setImmediate);
+    assert.notEqual(source.navigate, original);
+    assert.equal(reads.length, 2);
+    const click = { epoch, actions: [{ kind: "toggle-chat", epoch }] };
+    reads[0].resolve(click);
+    reads[1].resolve(click);
+    await new Promise(setImmediate);
+    assert.equal(f.owner.sent.filter(e => e.channel.endsWith(":shellAction")).length, 1);
+    commitOriginalPage(source, "?payload=unexpected");
+    await new Promise(setImmediate);
+    assert.equal(reads.length, 3, "a different URL cannot inherit the reload path");
+  });
+}
+
 test("saved workspace reinstalls the original macOS title controls without accepting the prior document's clicks", { skip: process.platform !== "darwin" }, async t => {
   const reads = [];
   const f = await setup(t, { chromeInstall: () => ({ height: 35, sourceRevision: reads.length ? 1 : 8 }),
