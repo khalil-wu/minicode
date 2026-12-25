@@ -7,7 +7,7 @@ import { typescript as ts } from "monaco-editor/languages/features/typescript/li
 import { WorkspaceTypeScriptService } from "./workspaceTypeScriptService";
 import { WORKSPACE_TYPESCRIPT_METADATA_URI } from "./workspaceTypeScriptContract";
 import { workspaceTypeScriptCodeActionProvider } from "./workspaceTypeScriptCodeActions";
-import { installWorkspaceBulkEditUndo } from "./workspaceBulkEditUndo";
+import { installStandaloneBulkEditSnippetSupport, installWorkspaceBulkEditUndo } from "./workspaceBulkEditUndo";
 import { useAppStore } from "../stores";
 import { bindWorkspaceOwnerRuntime } from "../protocol/workspace-owner";
 
@@ -24,6 +24,7 @@ const marker = { startLineNumber: 3, startColumn: 9, endLineNumber: 3, endColumn
 const range = new monaco.Range(3, 9, 3, 18);
 const context = { markers: [marker], trigger: monaco.languages.CodeActionTriggerType.Invoke };
 const bulk = () => StandaloneServices.get<BulkEditService>(IBulkEditService);
+beforeEach(installStandaloneBulkEditSnippetSupport);
 beforeEach(() => useAppStore.setState({ workingDirectory: root, editorTabs: [], activeTabPath: null, activeEditorPath: null, editorOpenRequests: [] }));
 afterEach(() => {
   monaco.editor.getModels().forEach(model => model.dispose());
@@ -81,6 +82,24 @@ describe("workspace TypeScript code actions through real native models", () => {
     await expect(bulk().apply(action.edit!)).rejects.toThrow("model changed");
     expect(primary.getValue()).toBe(mainText);
     expect(target!.getValue()).not.toContain("increment()");
+  });
+
+  it("rejects a pending fix for a reopened model and applies a fresh fix with native undo", async () => {
+    const { primary, target, provide } = fixture();
+    const stale = methodFix(await provide());
+    const version = target!.getVersionId();
+    target!.dispose();
+    const text = "// reopened file\n" + targetText;
+    const reopened = monaco.editor.createModel(text, "typescript", uri("model.ts"));
+    expect(reopened.getVersionId()).toBe(version);
+    await expect(bulk().apply(stale.edit!)).rejects.toThrow("model changed");
+    expect(reopened.getValue()).toBe(text);
+    expect(primary.getValue()).toBe(mainText);
+    const fresh = methodFix(await provide());
+    await bulk().apply(fresh.edit!);
+    expect(reopened.getValue()).toContain("increment()");
+    await reopened.undo();
+    expect(reopened.getValue()).toBe(text);
   });
 
   it.each(["command", "new-file", "readonly", "outside"])("rejects the entire mixed %s fix before loading or editing targets", async kind => {
