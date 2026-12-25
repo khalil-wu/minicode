@@ -2309,12 +2309,16 @@ windowManager.init({
         }
       }
     }
-    if ((appQuitRequested || process.platform !== "darwin") && windowManager.getMainWindows().length === 0 && windowManager.getAuxiliaryWindows().length === 0) {
+    if (appQuitRequested && _mainWindow === quitCodeWindow) {
+      // This owner has passed both the parent draft and native source barriers.
+      app.quit();
+    } else if ((appQuitRequested || process.platform !== "darwin") && windowManager.getMainWindows().length === 0 && windowManager.getAuxiliaryWindows().length === 0) {
       dictationSetup.dispose();
       app.quit();
     }
   },
   onMainWindowCloseCancelled: mainWindow => {
+    quitCodeWindow = null;
     appQuitRequested = false;
     quitCleanupStarted = false;
     windowManager.resetAppQuitting?.();
@@ -2855,6 +2859,7 @@ app.on("open-file", (event, filePath) => {
 let quitCleanupComplete = false;
 let quitCleanupStarted = false;
 let appQuitRequested = false;
+let quitCodeWindow = null;
 let rollbackPreparationInProgress = false;
 
 async function drainDesktopResources() {
@@ -2956,10 +2961,24 @@ app.on("before-quit", (event) => {
   event.preventDefault();
   if (rollbackPreparationInProgress || quitCleanupStarted) return;
   if (!appQuitRequested && !windowManager.confirmAppQuit()) return;
-  const windows = [...windowManager.getMainWindows(), ...windowManager.getAuxiliaryWindows()];
-  if (!appQuitRequested) {
+  const mains = windowManager.getMainWindows();
+  const windows = [...mains, ...windowManager.getAuxiliaryWindows()];
+  const starting = !appQuitRequested;
+  if (starting) {
     appQuitRequested = true;
     windowManager.markAppQuitting?.();
+  }
+  // A Code owner can veto asynchronously even after its parent saved drafts.
+  // Keep the other windows and the sidecar restart timer intact until closed.
+  // Repeated Quit targets that same owner even as its sources are unloading.
+  if (starting || quitCodeWindow) {
+    if (!mains.includes(quitCodeWindow)) {
+      quitCodeWindow = mains.find(window => vscodeWorkbenchHost.hasReadySources(window)) ?? null;
+    }
+    if (quitCodeWindow) {
+      quitCodeWindow.close();
+      return;
+    }
     dictationSetup.dispose();
     try { browserHistory.flushSync(); } catch (error) { appendDesktopLog(`[desktop] browser history flush failed: ${error.message}`); }
     try { browserBookmarks.flushSync(); } catch (error) { appendDesktopLog(`[desktop] browser bookmarks flush failed: ${error.message}`); }
