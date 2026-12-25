@@ -1953,3 +1953,24 @@ it.each(["csv", "tsv"] as const)("uses the current %s bytes for both import and 
       sourceFormat: ext, delimiter, sourceBytesBase64: btoa(current), initialCsvContent: undefined }));
   } finally { closeArtifactEditor(); }
 });
+
+it.each([
+  { selection: { source: "staged" as const }, isDeleted: false },
+  { selection: { source: "commit" as const, commitSha: "historical" }, isDeleted: true },
+])("pages through the selected $selection.source binary without reading the working tree", async ({ selection, isDeleted }) => {
+  const owner = { scopeId: "home:/project", conversationId: null, executionCwd: "/project", browserRoot: "/project" };
+  const path = "firmware.bin";
+  mocks.comparisonPreview.mockResolvedValue({ path, file_name: path, content: "", media_type: "application/octet-stream", kind: "binary", truncated: false });
+  mocks.comparisonOriginal.mockResolvedValue(new Blob(["FIRST".padEnd(4096, "."), "LAST"]));
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}"));
+  try {
+    const id = useAppStore.getState().openWorkspaceFileTab(owner, path, undefined, undefined, { comparisonTarget: selection, isDeleted, transient: true });
+    render(<FileViewerPanel tabId={id} />);
+    await screen.findByText(/^FIRST/);
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    await screen.findByText("LAST");
+    expect(mocks.comparisonOriginal).toHaveBeenCalledWith(owner, path, selection, isDeleted ? "old" : "new", expect.any(AbortSignal), "/project");
+    expect(mocks.comparisonOriginal).toHaveBeenCalledTimes(1);
+    expect(fetchSpy.mock.calls.some(([url]) => String(url).includes("/api/workspace/hex"))).toBe(false);
+  } finally { fetchSpy.mockRestore(); }
+});
