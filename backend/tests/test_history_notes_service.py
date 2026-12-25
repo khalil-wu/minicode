@@ -356,23 +356,33 @@ for line in sys.stdin:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["text", "server-error", "empty", "rpc-error"])
-async def test_legacy_bridge_uses_real_registered_mcp_rpc_metadata_and_source_text_join(tmp_path, mode):
+@pytest.mark.parametrize("mode,conversation_id,wire_thread", [
+    ("text", "trusted-conversation", "trusted-conversation"),
+    ("server-error", "trusted-conversation", "trusted-conversation"),
+    ("empty", "trusted-conversation", "trusted-conversation"),
+    ("rpc-error", "trusted-conversation", "trusted-conversation"),
+    ("text", "", "trusted-thread"),
+])
+async def test_legacy_bridge_uses_real_registered_mcp_rpc_metadata_and_source_text_join(
+    tmp_path, mode, conversation_id, wire_thread,
+):
     manager = manager_fixture(tmp_path)
     config, receipt = legacy_notes_config(tmp_path, mode=mode)
     await manager.start_server(config)
     client = manager.get_client("notes")
     owners = []
+    bridge_meta = []
     original_call = client.call_tool
 
     async def capture_call(*args, **kwargs):
         owners.append(kwargs["request_owner"])
+        bridge_meta.append(dict(kwargs["request_meta"]))
         return await original_call(*args, **kwargs)
 
     client.call_tool = capture_call
     try:
         hint = await contribute_legacy_notes_thread_context(manager, thread_id="trusted-thread",
-            owner_session_id="trusted-websocket", conversation_id="trusted-conversation")
+            owner_session_id="trusted-websocket", conversation_id=conversation_id)
         if mode in {"text", "server-error"}:
             assert hint == "legacy-first-line\nlegacy-second-line\n \n" + "x" * 5000
             assert len(hint.encode("utf-8")) > 4000
@@ -381,9 +391,13 @@ async def test_legacy_bridge_uses_real_registered_mcp_rpc_metadata_and_source_te
         [request] = [json.loads(line) for line in receipt.read_text(encoding="utf-8").splitlines()]
         assert request["method"] == "tools/call"
         assert request["params"]["name"] == "thread_hint"
-        assert request["params"]["_meta"] == {"threadId": "trusted-thread", "progressToken": "mcp:notes:1"}
+        # MCPClient overlays non-empty executor IDs on the bridge's thread hint.
+        assert bridge_meta == [{"threadId": "trusted-thread"}]
+        assert request["params"]["_meta"] == {
+            "threadId": wire_thread, "sessionId": "trusted-websocket", "progressToken": "mcp:notes:1",
+        }
         assert "arguments" not in request["params"]
-        assert owners == [{"session_id": "trusted-websocket", "conversation_id": "trusted-conversation", "mcp_manager": manager}]
+        assert owners == [{"session_id": "trusted-websocket", "conversation_id": conversation_id, "mcp_manager": manager}]
     finally:
         await manager.stop_all()
 
