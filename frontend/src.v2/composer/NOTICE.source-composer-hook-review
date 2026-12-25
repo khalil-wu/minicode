@@ -1,0 +1,20 @@
+Composer hook review
+
+Adapted from the installed ChatGPT desktop 26.1218.51550 (48034),
+/Applications/ChatGPT.app/Contents/Resources/webview.asar, webview/assets/async/.
+
+647747.79f6dafb28.js and 122011.3c9ec7e5cd.js place the review control
+among composer permission actions. 551120.2bd655b7a2.js (aEpt) takes a
+snapshot on click, filtering enabled, unmanaged, untrusted or modified
+hooks by cwd before deduplicating by key. The hook-light-20 path is from
+953835.37b8cf3858.js (jjIW). The dialog, title and embedded details follow
+631812.9dba741c2b.js (Zfr6, qIZW and IfId). English defaults and zh-CN
+messages come from the corresponding source modules and message catalog.
+
+509236.9d5822ab29.js (we1R, PDjh) reads hooks/list and writes trust by
+key and current hash through config/batchWrite. MiniCode uses its existing
+host-scoped read-hooks and update-hooks settings bridge with workspace_root,
+snake_case fields and the returned snapshot. Approval leaves enabled alone.
+The service also supports legacy flat project lists and configuration
+warnings. The desktop rollout flag has no local equivalent. The normal
+composer uses the current connected workspace. Minimal composers omit it.

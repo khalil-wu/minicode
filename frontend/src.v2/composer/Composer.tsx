@@ -57,7 +57,6 @@ import {
   type ComposerDragKind,
 } from "./pastedText";
 import { TurnPlanProgress } from "../chat/components/TurnPlanProgress";
-import { ComposerHooksReviewBanner } from "./ComposerHooksReviewBanner";
 import { MessageQuote } from "../chat/components/MessageQuote";
 import { SelectionQuoteStrip } from "../chat/SelectedTextOverlay";
 import { ThreadReferencePicker, ThreadReferenceStrip } from "./ThreadReferencePicker";
@@ -104,7 +103,7 @@ import {
 } from "../lib/runtime-commands";
 import { buildInterruptCommand, hasInterruptFence } from "../lib/interrupt-command";
 import { dictationController } from "./dictation-controller";
-import { normalizeWorkspaceRoot, workspaceFilePathsEqual, workspaceRootsEqual } from "../lib/workspace-path";
+import { workspaceFilePathsEqual, workspaceRootsEqual } from "../lib/workspace-path";
 import { hasBlockingComposerPrompt, hasLocalPendingPromptForConversation } from "../lib/pending-prompts";
 import { uniqueMessageId, updateMessagesForConversation } from "../stores/shared-helpers";
 import { activeComposerOwnerKey, composerDraftOf, composerWorkspaceKey, isComposerConversationDeleted, isEphemeralConversation } from "../stores/composer-drafts";
@@ -3103,15 +3102,9 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     uploadComposerFiles(files);
   };
 
-  const hooksReviewOwnerKey = JSON.stringify([
-    currentSettingsHost().id || "local",
-    workingDirectory.trim() ? normalizeWorkspaceRoot(workingDirectory.trim()) : "",
-  ]);
-
   return (
     <>
       {!minimal && <TurnPlanProgress wide={wideMode} />}
-      {!minimal && <ComposerHooksReviewBanner key={hooksReviewOwnerKey} wide={wideMode} />}
       {!minimal && Boolean(
         subagents.length > 0
         || showWorktreeSuggestionBanner

@@ -1,3 +1,4 @@
+import { ComposerHookReview } from "./ComposerHookReview";
 import { useI18n, type Translate, type TranslationKey } from "../i18n";
 import { ArrowUp, ListChecks, ShieldAlert, StopFill, X, Zap } from "../lib/icons";
 import { memo, useEffect, useId, useMemo, useRef, useState, type ComponentProps, type ComponentType } from "react";
@@ -973,6 +974,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
             onSelect={(mode) => { void switchPermissionMode(mode); }}
           />
 
+          {!minimal && <ComposerHookReview />}
           {agentMode === "plan" && <button type="button" className="composer-plan-chip" disabled={modeControlsBusy} aria-label={tr("关闭计划模式")} title={tr("计划模式")} onClick={() => setAgentMode("build")}><ListChecks size={15} /><span>{tr("计划")}</span><X size={13} /></button>}
           {goalMode && <button type="button" className="composer-goal-mode" disabled={modeControlsBusy} aria-label={tr("清除目标")} title={tr("清除目标")}
             onClick={clearGoalMode}><Target className="goal-mode-target" size={14} /><X className="goal-mode-clear" size={14} />{tr("目标")}</button>}
