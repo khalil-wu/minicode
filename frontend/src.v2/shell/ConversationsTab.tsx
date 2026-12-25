@@ -7,6 +7,7 @@ import {
   FolderOpen,
   Globe,
   Laptop,
+  LoaderCircle,
   MoreHorizontal,
   Plus,
   RefreshCw,
@@ -235,6 +236,63 @@ function attentionRank(conversation: EnrichedConversation) {
   if (conversation.sessionStatus === "waiting" || conversation.rowSessionStatus === "error") return 0;
   if (conversation.hasUnreadTurn) return 1;
   return conversation.sessionStatus === "running" ? 2 : 3;
+}
+
+const ACTIVITY_PAGE_SIZE = 10;
+
+async function appendDirectoryPage(cursor: string, limit: number, projectKey?: string, signal?: AbortSignal) {
+  const sessionId = getWebSocket()?.sessionId;
+  if (!sessionId) return false;
+  try {
+    const page = await fetchConversationDirectory({ cursor, limit,
+      sidebar_scope: projectKey === undefined ? "recent" : "project", sidebar_project: projectKey }, sessionId, signal);
+    const current = useAppStore.getState().conversationDirectory;
+    const pending = projectKey === undefined ? current?.nextCursor : current?.projectCursors[projectKey];
+    if (signal?.aborted || page.next_cursor === cursor || pending !== cursor) return false;
+    return publishDirectoryPage(page, sessionId, { projectKey });
+  } catch (error) {
+    if (!signal?.aborted) pushToast(error instanceof Error ? error.message : String(error), "error");
+    return false;
+  }
+}
+
+/** eIBB.D observes a one-pixel tail once per visible page. Keep ownership of
+ * the in-flight directory read here so leaving the view aborts the request. */
+function ActivityListEnd({ onLoad }: { onLoad: (signal: AbortSignal) => Promise<boolean> }) {
+  const { t } = useI18n();
+  const target = useRef<HTMLDivElement>(null);
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const element = target.current;
+    if (!element || failed) return;
+    setLoading(false);
+    const controller = new AbortController();
+    let requested = false;
+    const load = async () => {
+      if (requested || controller.signal.aborted) return;
+      requested = true;
+      setLoading(true);
+      const success = await onLoad(controller.signal);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+        setFailed(!success);
+      }
+    };
+    const observer = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        observer?.disconnect();
+        void load();
+      }
+    });
+    if (observer) observer.observe(element);
+    else void load();
+    return () => { controller.abort(); observer?.disconnect(); };
+  }, [failed, onLoad]);
+  if (failed) return <button type="button" className="mc-sidebar-more-recents" onClick={() => setFailed(false)}>{t("重试")}</button>;
+  return <div ref={target} className="mc-sidebar-activity-next" role="status" aria-busy={loading}>
+    {loading && <LoaderCircle size={12} className="session-status-spinner" aria-hidden="true" />}
+  </div>;
 }
 
 export interface WorkspaceConversationGroup {
@@ -470,6 +528,8 @@ export const ConversationsTab = memo(function ConversationsTab({
   const [renaming, setRenaming] = useState<string | null>(null);
   const [renamingRow, setRenamingRow] = useState<string | null>(null);
   const [recentLimit, setRecentLimit] = useState(20);
+  const [activityLimit, setActivityLimit] = useState(ACTIVITY_PAGE_SIZE);
+  useEffect(() => { if (!activityView) setActivityLimit(ACTIVITY_PAGE_SIZE); }, [activityView]);
   const [expandedProjects, setExpandedProjects] = useState<Set<string>>(() => new Set());
   const [renameValue, setRenameValue] = useState("");
   const initialUiState = useMemo(readConversationUiState, []);
@@ -907,8 +967,8 @@ export const ConversationsTab = memo(function ConversationsTab({
     writeActivityViewOptions(options);
     setActivityOptions(options);
   }, []);
-  const { activityGroups, activityPriority } = useMemo(() => {
-    if (activityWeekStart === null) return { activityGroups: [], activityPriority: [] };
+  const { activityGroups, activityPriority, activityCount } = useMemo(() => {
+    if (activityWeekStart === null) return { activityGroups: [], activityPriority: [], activityCount: 0 };
     const today = new Date();
     const yesterday = new Date(today);
     yesterday.setDate(yesterday.getDate() - 1);
@@ -929,7 +989,7 @@ export const ConversationsTab = memo(function ConversationsTab({
     const fullPriority = ordered.filter(priority);
     const weekday = new Intl.DateTimeFormat(locale, { weekday: "long" });
     const days = new Map<string, ActivityGroup>();
-    for (const conversation of ordered.slice(0, recentLimit)) {
+    for (const conversation of ordered.slice(0, activityLimit)) {
       const item = { ...conversation, treeDepth: 0 };
       const updated = new Date(conversation.updatedAt);
       const date = updated.toDateString();
@@ -945,8 +1005,9 @@ export const ConversationsTab = memo(function ConversationsTab({
     return {
       activityGroups: [priorityGroup, pinnedGroup, todayGroup, yesterdayGroup, ...days.values()].filter((group) => group.items.length > 0),
       activityPriority: fullPriority,
+      activityCount: ordered.length,
     };
-  }, [activityWeekStart, activityCandidates, recentLimit, tr, locale, activityOptions, retainedPriority, livePriorityIds]);
+  }, [activityWeekStart, activityCandidates, activityLimit, tr, locale, activityOptions, retainedPriority, livePriorityIds]);
   const activityUnread = activityPriority.filter(conversation => conversation.hasUnreadTurn && canUpdateThreadReadState(conversation));
   const hasReadPriority = activityPriority.some(conversation => attentionRank(conversation) === 3);
   const archivePriorityChats = async () => {
@@ -1387,20 +1448,24 @@ export const ConversationsTab = memo(function ConversationsTab({
   const loadDirectoryPage = async (projectKey?: string) => {
     const scope = projectKey ?? "recent";
     const cursor = projectKey === undefined ? directory?.nextCursor : directory?.projectCursors[projectKey];
-    const sessionId = getWebSocket()?.sessionId;
-    if (!cursor || !sessionId || loadingDirectory !== null) return;
+    if (!cursor || loadingDirectory !== null) return;
     setLoadingDirectory(scope);
     try {
-      const page = await fetchConversationDirectory({ cursor, limit: 25,
-        sidebar_scope: projectKey === undefined ? "recent" : "project", sidebar_project: projectKey }, sessionId);
-      if (publishDirectoryPage(page, sessionId, { projectKey })) {
+      if (await appendDirectoryPage(cursor, 25, projectKey)) {
         if (projectKey === undefined) setRecentLimit(count => count + 25);
         else setExpandedProjects(current => new Set([...current, projectKey]));
       }
-    } catch (error) {
-      pushToast(error instanceof Error ? error.message : String(error), "error");
     } finally { setLoadingDirectory(null); }
   };
+  const activityCursor = directory?.nextCursor;
+  const loadMoreActivity = useCallback(async (signal: AbortSignal) => {
+    const nextLimit = activityLimit + ACTIVITY_PAGE_SIZE;
+    if (activityCount < nextLimit && activityCursor) {
+      if (!await appendDirectoryPage(activityCursor, ACTIVITY_PAGE_SIZE, undefined, signal) || signal.aborted) return false;
+    }
+    setActivityLimit(nextLimit);
+    return true;
+  }, [activityCount, activityCursor, activityLimit]);
   const showMoreRecent = () => {
     if (directory?.nextCursor) void loadDirectoryPage();
     else setRecentLimit(count => count + 20);
@@ -2122,7 +2187,8 @@ export const ConversationsTab = memo(function ConversationsTab({
             </div>;
           })}
         </section>)}
-        {activityView && (filtered.length > recentLimit || directory?.nextCursor) && <button type="button" className="mc-sidebar-more-recents" disabled={loadingDirectory === "recent"} onClick={showMoreRecent}>{tr("显示更多")}</button>}
+        {activityView && loadingDirectory === null && (activityCount > activityLimit || activityCursor) &&
+          <ActivityListEnd key={activityLimit + ":" + (activityCursor ?? "")} onLoad={loadMoreActivity} />}
         {!activityView && showsRecents && <SidebarSectionFrame label={showArchivedChats ? formatMessage({ id: "sidebar.recents.filterArchived" }) : tr("最近")} className="mc-sidebar-recents"
           collapsed={recentsCollapsed} onToggle={() => toggleGroup("builtin:recents")}
           actions={<>

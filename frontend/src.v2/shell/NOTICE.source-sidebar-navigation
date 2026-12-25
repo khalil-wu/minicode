@@ -132,3 +132,17 @@ eL, eZ, tt, tn and th
   MiniCode maps existing runtime approval, error, unread, streaming and
   automation metadata to these roles. It uses its existing session switch
   and read-state handlers, including the active-chat badge exclusion.
+
+Activity pagination, ChatGPT.app 26.1218.51550
+
+657527.841353d60c.js, Pe47.eZ, eB, eH, eD and e0
+  Start at 10 visible items and increase by 10 per page. Count the included
+  items across sections and use a pending read only when loaded rows do not
+  cover the next page. Ordinary Recents uses its own limit.
+946952.edf0b1fbea.js, RSO8.mQ, and 509236.9d5822ab29.js, eIBB.D
+  mQ keys the observer by visible count. eIBB.D observes the one-pixel end
+  of the activity list, disconnects before invoking the next load, and
+  shows a centered loading indicator while waiting. MiniCode uses its
+  existing recent directory cursor, session validation and publication
+  path. A failed read exposes a manual retry to avoid polling a failed
+  backend. Closing activity aborts the outstanding request.

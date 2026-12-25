@@ -37,6 +37,21 @@ import { pushToast } from '../overlays/ToastContainer'
 import { handleRuntimeEvent } from '../chat/runtimeEvents'
 import { LanguageProvider } from '../i18n'
 
+function mockActivityIntersections() {
+  const observations: Array<(visible: boolean) => void> = []
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private notify: IntersectionObserverCallback) {}
+    observe(target: Element) {
+      if (target.classList.contains('mc-sidebar-activity-next')) {
+        observations.push(isIntersecting => this.notify([{ target, isIntersecting } as IntersectionObserverEntry], this as unknown as IntersectionObserver))
+      }
+    }
+    unobserve() {}
+    disconnect() {}
+  })
+  return observations
+}
+
 describe('ConversationsTab project navigation', () => {
   beforeEach(() => {
     localStorage.removeItem('minicode.sidebar.conversations.state')
@@ -908,15 +923,73 @@ describe('ConversationsTab project navigation', () => {
     } finally { localStorage.removeItem('minicode.sidebar.activityOptions') }
   })
 
-  it('retains the existing twenty-row more pagination in the activity view', () => {
-    useAppStore.setState({ conversations: Array.from({ length: 25 }, (_, index) => ({
-      id: `activity-${index}`, title: `Activity ${index}`, updatedAt: new Date().toISOString(),
+  it('pages activity ten rows at a time on intersection, independently of visible Recents and hidden jobs', () => {
+    const observations = mockActivityIntersections()
+    const props = { conversationId: '', onSetConfirmDialog: vi.fn() }
+    useAppStore.setState({ recentWorkspaces: [], conversations: Array.from({ length: 28 }, (_, index) => ({
+      id: 'activity-' + index, title: 'Activity ' + index, updatedAt: new Date().toISOString(),
+      threadSource: index >= 25 ? 'automation' as const : 'user' as const,
     })) })
-    const { container } = render(<ConversationsTab conversationId="conv-represented" activityView onSetConfirmDialog={vi.fn()} />)
-    expect(container.querySelectorAll('[data-session-row="true"]')).toHaveLength(20)
-    fireEvent.click(screen.getByRole('button', { name: '显示更多' }))
-    expect(container.querySelectorAll('[data-session-row="true"]')).toHaveLength(25)
-    expect(screen.queryByRole('button', { name: '显示更多' })).toBeNull()
+    try {
+      const { container, rerender } = render(<ConversationsTab {...props} activityView />)
+      const visibleRows = () => container.querySelectorAll('[data-session-row="true"]')
+      expect(visibleRows()).toHaveLength(10)
+      expect(screen.queryByRole('button', { name: '显示更多' })).toBeNull()
+      act(() => observations.at(-1)!(false))
+      expect(visibleRows()).toHaveLength(10)
+      const first = observations.at(-1)!
+      act(() => { first(true); first(true) })
+      expect(visibleRows()).toHaveLength(20)
+      act(() => observations.at(-1)!(true))
+      expect(visibleRows()).toHaveLength(25)
+      expect(screen.queryByRole('button', { name: '显示更多' })).toBeNull()
+      expect(container.querySelector('.mc-sidebar-activity-next')).toBeNull()
+      expect(screen.queryByText('Activity 27')).toBeNull()
+      rerender(<ConversationsTab {...props} />)
+      expect(visibleRows()).toHaveLength(20)
+      fireEvent.click(screen.getByRole('button', { name: '显示更多' }))
+      expect(visibleRows()).toHaveLength(28)
+      rerender(<ConversationsTab {...props} activityView />)
+      expect(visibleRows()).toHaveLength(10)
+      act(() => first(true))
+      expect(visibleRows()).toHaveLength(10)
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('retries a failed activity cursor once on demand and discards the result after leaving the view', async () => {
+    const directory = await import('../protocol/conversation-directory')
+    const socket = await import('../hooks/useWebSocket')
+    const observations = mockActivityIntersections()
+    const props = { conversationId: '', onSetConfirmDialog: vi.fn() }
+    const previous = useAppStore.getState().conversationDirectory
+    useAppStore.setState({ conversations: [], conversationDirectory: { nextCursor: 'next', projectCursors: {} } })
+    let resolvePage!: (page: Awaited<ReturnType<typeof directory.fetchConversationDirectory>>) => void
+    const getWebSocket = vi.spyOn(socket, 'getWebSocket').mockReturnValue({ sessionId: 'activity-test' } as never)
+    const request = vi.spyOn(directory, 'fetchConversationDirectory')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockImplementationOnce(() => new Promise(resolve => { resolvePage = resolve }))
+    const publish = vi.spyOn(directory, 'publishDirectoryPage')
+    try {
+      const { rerender } = render(<ConversationsTab {...props} activityView />)
+      await act(async () => observations.at(-1)!(true))
+      expect(request).toHaveBeenCalledExactlyOnceWith({ cursor: 'next', limit: 10, sidebar_scope: 'recent' }, 'activity-test', expect.any(AbortSignal))
+      expect(pushToast).toHaveBeenCalledWith('offline', 'error')
+      const failed = observations.at(-1)!
+      fireEvent.click(screen.getByRole('button', { name: '重试' }))
+      act(() => { failed(true); observations.at(-1)!(true) })
+      expect(request).toHaveBeenCalledTimes(2)
+      expect(screen.getByRole('status').getAttribute('aria-busy')).toBe('true')
+      const signal = request.mock.calls[1][2]!
+      expect(signal.aborted).toBe(false)
+      rerender(<ConversationsTab {...props} />)
+      expect(signal.aborted).toBe(true)
+      await act(async () => resolvePage({ data: [], next_cursor: null, backwards_cursor: null, inventory_instance_id: 'late', inventory_revision: 1 }))
+      expect(publish).not.toHaveBeenCalled()
+      expect(useAppStore.getState().conversationDirectory?.nextCursor).toBe('next')
+    } finally {
+      request.mockRestore(); publish.mockRestore(); getWebSocket.mockRestore()
+      vi.unstubAllGlobals(); useAppStore.setState({ conversationDirectory: previous })
+    }
   })
 
   it('projects producer role summaries as real plain assistant text without inventing missing previews', () => {

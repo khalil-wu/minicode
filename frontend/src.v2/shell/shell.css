@@ -489,6 +489,8 @@ html[data-theme="light"] .mc-desktop-shell:not([data-app-mode="code"]) {
 .mc-sidebar-project-add { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; color: var(--text-muted); border-radius: 6px; }
 .mc-sidebar-project-add:hover, .mc-sidebar-project-add:focus-visible { background: var(--workbench-hover); color: var(--text-primary); }
 .mc-sidebar-more-project-sessions { padding-left: 40px; }
+.mc-sidebar-activity-next { min-height: 1px; width: 100%; }
+.mc-sidebar-activity-next[aria-busy="true"] { display: flex; justify-content: center; padding: 12px 0; color: var(--text-secondary); }
 .mc-sidebar-activity-group { display: grid; gap: 4px; padding-top: 16px; --conversation-row-indent: 10px; }
 .mc-sidebar-activity-group > .mc-sidebar-project-heading { padding: 6px 10px; }
 .mc-sidebar-activity-task { min-width: 0; }
