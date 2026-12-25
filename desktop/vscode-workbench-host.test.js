@@ -1806,6 +1806,32 @@ test("concurrent closes share only their pending original check and the next att
   assert.equal(f.views[0].scripts.filter(script => script.includes("_minicode.checkWindowClose")).length, 2);
 });
 
+test("app quit waits for a hidden workspace veto in a second Code window before closing the first", async t => {
+  const veto = deferred(), entered = deferred();
+  let checks = 0;
+  const f = await setup(t, { executeJavaScript(view, script) {
+    if (view !== f.views[1] || !script.includes("_minicode.checkWindowClose")) return true;
+    assert.doesNotMatch(script, /commitOriginalState/);
+    entered.resolve();
+    return ++checks === 1 ? veto.promise : true;
+  } });
+  await f.show();
+  const peer = f.newOwner();
+  for (const workspaceRoot of [f.workspaceA, f.workspaceB]) {
+    await f.host.show(peer, { workspaceRoot, bounds, windowKey: "other-window" });
+  }
+  assert.equal(await f.host.checkWindowClose(f.owner), true);
+  assert.equal(checks, 0);
+  const quit = f.host.checkWindowClose(f.owner, { quitting: true });
+  assert.equal(await Promise.race([entered.promise.then(() => "pending"), quit]), "pending");
+  veto.resolve(false);
+  assert.equal(await quit, false);
+  assert.deepEqual(f.views.map(view => view.visible), [true, false, true]);
+  assert.ok(f.views.every(view => !view.webContents.isDestroyed()));
+  assert.equal(await f.host.checkWindowClose(f.owner, { quitting: true }), true);
+  assert.equal(checks, 2);
+});
+
 test("a stalled hidden workspace expires its close preflight and its late approval cannot authorize a retry", async t => {
   const stale = deferred(), retry = deferred();
   let checks = 0;
