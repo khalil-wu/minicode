@@ -725,6 +725,13 @@ async def test_killed_exec_approval_with_queued_call_cold_resume(tmp_path, monke
     workspace.mkdir()
     monkeypatch.setenv("MINICODE_MAX_TOOL_CONCURRENCY", "1")
 
+    queued = [
+        {"type": "custom_tool_call", "id": "ctc_2", "call_id": "patch", "status": "completed",
+         "name": "apply_patch", "input": "*** Begin Patch\n*** Add File: unexpected\n+unexpected\n*** End Patch"},
+        {"type": "tool_search_call", "id": "tsc_3", "call_id": "search", "execution": "client",
+         "status": "completed", "arguments": {"query": "inspect"}},
+    ]
+
     async def respond(request, _, writer):
         if request.index == 1:
             args = {"cmd": "touch unexpected", "login": False, "sandbox_permissions": "require_escalated",
@@ -742,6 +749,10 @@ async def test_killed_exec_approval_with_queued_call_cold_resume(tmp_path, monke
                 )
                 first = dict(args, cmd=command, yield_time_ms=10000)
             frames = _exec_pair_frames([first, args], streamed=True)
+            if stage == "running":
+                for index, item in enumerate(queued, 2):
+                    frames[-1]["response"]["output"].append(item)
+                    frames[-1:-1] = [{**f, "output_index": index} for f in _provider_tool_item(1, item)[1:-1]]
         else:
             frames = _provider_final("resp2", "Done.")
         await send_sse(writer, frames)
@@ -798,6 +809,12 @@ async def test_killed_exec_approval_with_queued_call_cold_resume(tmp_path, monke
              "id": "fco_82e88a9a-8fcc-50ba-870b-2a70f4be4571"},
             {"type": "function_call_output", "call_id": "cmd2", "output": "aborted",
              "id": "fco_a85e2414-d9dc-5a2e-b933-bbf4e3cb9583"},
+        ]
+        assert [i for i in items if i.get("call_id") in {"patch", "search"}] == [
+            queued[0], {"type": "custom_tool_call_output", "call_id": "patch", "output": "aborted",
+                        "id": "ctco_8d1690d6-ba73-55d8-bf57-8655de999df5"},
+            queued[1], {"type": "tool_search_output", "call_id": "search", "status": "completed",
+                        "execution": "client", "tools": [], "id": "tso_ee3d0693-5559-52d3-b0a2-e77eac42fe12"},
         ]
     inputs = [i["content"][0]["text"] for i in items if i.get("role") == "user"]
     assert [text for text in inputs if text in {"Begin.", "After restart."}] == ["Begin.", "After restart."]
