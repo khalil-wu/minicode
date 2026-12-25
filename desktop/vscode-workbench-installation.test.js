@@ -31,6 +31,10 @@ async function createArtifact(root, marker) {
     await fs.writeFile(filename, relative === frame ? iframe : relative === "License.txt" ? marker
       : relative === "extensions/references-view/package.json" ? JSON.stringify(browserManifest) : relative);
   }
+  if (process.platform !== "win32") {
+    await fs.chmod(path.join(root, "node"), 0o755);
+    await fs.chmod(path.join(root, verifier, "bin/vsce-sign"), 0o755);
+  }
   await fs.writeFile(path.join(root, "package.json"), JSON.stringify({ version: source.version }));
   await fs.writeFile(path.join(root, "product.json"), JSON.stringify({ commit: source.commit, version: source.version, ...gallery }));
   const receiptFiles = await productionArtifactFiles(root);
@@ -170,4 +174,99 @@ test("an interrupted swap retains both recovery copies outside the cleaned works
   assert.equal(await fs.readFile(path.join(previous, "License.txt"), "utf8"), "old runtime");
   const candidate = options.destinationRoot + `-candidate-${process.pid}`;
   assert.equal(await fs.readFile(path.join(candidate, "License.txt"), "utf8"), "new runtime");
+});
+
+test("repeated installs validate the full runtime and ignore only build timing, retaining explicit output", async t => {
+  const options = await workspaceFixture(t);
+  const { root, destinationRoot } = options;
+  const receiptPath = path.join(destinationRoot, production.receiptFile);
+  let elapsedMs = 0;
+  const build = async (directory, tmp) => {
+    const result = await buildFixture(directory, tmp);
+    const pathname = path.join(directory, `vscode-reh-web-${process.platform}-${process.arch}`, production.receiptFile);
+    const receipt = JSON.parse(await fs.readFile(pathname));
+    await fs.writeFile(pathname, JSON.stringify({ ...receipt, elapsedMs: ++elapsedMs }));
+    return result;
+  };
+  await withProductionWorkspace(options, build);
+  const installed = await fs.lstat(destinationRoot);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const result = await withProductionWorkspace(options, build);
+    assert.equal(result.previousRoot, undefined);
+    assert.equal((await fs.lstat(destinationRoot)).ino, installed.ino);
+  }
+  assert.deepEqual((await fs.readdir(root)).sort(), ["runtime", "shared"]);
+  const explicit = await withProductionWorkspace({ ...options, buildRoot: path.join(root, "output") }, build);
+  assert.equal(explicit.previousRoot, undefined);
+  assert.equal(JSON.parse(await fs.readFile(path.join(explicit.artifact, production.receiptFile))).elapsedMs, 5);
+  assert.equal(JSON.parse(await fs.readFile(receiptPath)).elapsedMs, 1);
+  assert.deepEqual(await fs.readdir(options.temporaryRoot), ["keep"]);
+});
+
+test("equal file digests alone cannot hide a changed receipt or executable permission", async t => {
+  const { root, destinationRoot } = await workspaceFixture(t);
+  const artifact = await createArtifact(path.join(root, "artifact"), "same");
+  await createArtifact(destinationRoot, "same");
+  const filename = path.join(destinationRoot, production.receiptFile);
+  await fs.writeFile(filename, JSON.stringify({ ...JSON.parse(await fs.readFile(filename)), task: "different build" }));
+  const previous = path.join(root, "previous");
+  assert.equal(await installProductionArtifact(artifact, destinationRoot, previous), previous);
+  assert.equal(JSON.parse(await fs.readFile(path.join(previous, production.receiptFile))).task, "different build");
+  if (process.platform !== "win32") {
+    await fs.chmod(path.join(destinationRoot, "node"), 0o644);
+    const preserved = path.join(root, "non-executable");
+    assert.equal(await installProductionArtifact(artifact, destinationRoot, preserved), preserved);
+    assert.equal((await fs.stat(path.join(preserved, "node"))).mode & 0o111, 0);
+    assert.equal((await fs.stat(path.join(destinationRoot, "node"))).mode & 0o111, 0o111);
+    await fs.chmod(path.join(artifact, "node"), 0o644);
+    await assert.rejects(installProductionArtifact(artifact, destinationRoot, path.join(root, "recovery")), { code: "EACCES" });
+    await assert.rejects(fs.lstat(destinationRoot + `-candidate-${process.pid}`), { code: "ENOENT" });
+  }
+});
+
+test("known installation conflicts and dangling links never create a candidate or replace existing data", async t => {
+  const { root, destinationRoot } = await workspaceFixture(t);
+  const artifact = await createArtifact(path.join(root, "artifact"), "new");
+  const previous = path.join(root, "previous");
+  const candidate = destinationRoot + `-candidate-${process.pid}`;
+  const install = () => installProductionArtifact(artifact, destinationRoot, previous);
+  const missing = path.join(root, "missing");
+  await fs.symlink(missing, destinationRoot, "junction");
+  await assert.rejects(install, /Existing Code runtime/);
+  assert.equal(await fs.readlink(destinationRoot), missing);
+  await assert.rejects(fs.lstat(candidate), { code: "ENOENT" });
+  await fs.unlink(destinationRoot);
+  await createArtifact(destinationRoot, "old");
+  await fs.mkdir(previous);
+  await assert.rejects(install, /recovery path already exists/);
+  await assert.rejects(fs.lstat(candidate), { code: "ENOENT" });
+  await fs.rmdir(previous);
+  await fs.symlink(missing, previous, "junction");
+  await assert.rejects(install, /recovery path already exists/);
+  await assert.rejects(fs.lstat(candidate), { code: "ENOENT" });
+  await fs.unlink(previous);
+  await fs.symlink(missing, candidate, "junction");
+  await assert.rejects(install, /candidate differs/);
+  assert.equal(await fs.readlink(candidate), missing);
+  await fs.unlink(candidate);
+  await fs.writeFile(path.join(destinationRoot, "License.txt"), "unrecorded change");
+  await assert.rejects(install, /Existing Code runtime/);
+  await assert.rejects(fs.lstat(candidate), { code: "ENOENT" });
+  assert.equal(await fs.readFile(path.join(destinationRoot, "License.txt"), "utf8"), "unrecorded change");
+});
+
+test("preparation refuses redirected temporary parents and preserves a replacement empty parent", async t => {
+  const options = await workspaceFixture(t);
+  const link = path.join(options.root, "redirect");
+  await fs.symlink(options.temporaryRoot, link, "junction");
+  await assert.rejects(withProductionWorkspace({ ...options, temporaryRoot: path.join(link, "new") },
+    () => assert.fail("wrote through a redirected temporary parent")), /project volume/);
+  assert.deepEqual(await fs.readdir(options.temporaryRoot), ["keep"]);
+  const temporaryRoot = path.join(options.root, "created");
+  await assert.rejects(withProductionWorkspace({ ...options, temporaryRoot }, async () => {
+    await fs.rename(temporaryRoot, path.join(options.root, "moved"));
+    await fs.mkdir(temporaryRoot);
+    throw new Error("parent replaced");
+  }), /changed during the build/);
+  assert.deepEqual(await fs.readdir(temporaryRoot), []);
 });

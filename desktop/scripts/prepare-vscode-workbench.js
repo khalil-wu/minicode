@@ -1,10 +1,11 @@
 "use strict";
 
 const fs = require("node:fs/promises");
+const fsSync = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { execFile, spawn } = require("node:child_process");
-const { promisify } = require("node:util");
+const { isDeepStrictEqual, promisify } = require("node:util");
 const source = require("../vscode-workbench-source.json");
 const gallery = require("../vscode-workbench-gallery.json");
 const configuration = require("../vscode-workbench-configuration.json");
@@ -194,30 +195,92 @@ async function copyBuildDirectory(from, to) {
   else await fs.cp(from, to, { recursive: true, verbatimSymlinks: true, errorOnExist: true, force: false });
 }
 
+async function entryAt(filename) {
+  try { return await fs.lstat(filename); }
+  catch (error) { if (error.code !== "ENOENT") throw error; }
+}
+
+// Inspect the nearest existing ancestor before creating anything. A symlink or
+// mount must not redirect a build, its installation or the later cleanup.
+async function projectDirectory(directory, created) {
+  directory = path.resolve(directory);
+  let entry = await entryAt(directory);
+  if (!entry && created && path.dirname(directory) !== directory) {
+    await projectDirectory(path.dirname(directory), created);
+    let owned = false;
+    try { await fs.mkdir(directory); owned = true; }
+    catch (error) { if (error.code !== "EEXIST") throw error; }
+    entry = await fs.lstat(directory);
+    if (owned) created.unshift({ directory, entry });
+  }
+  if (!entry?.isDirectory() || entry.dev !== fsSync.statSync(__dirname).dev || await fs.realpath(directory) !== directory) {
+    throw new Error(`Expected an unredirected directory on the project volume: ${directory}`);
+  }
+  return entry;
+}
+
+// Full runtime admission hashes every file but excludes the receipt itself,
+// permission bits and empty directories. Compare those before reusing an install.
+function sameVerifiedRuntime(incoming, installed) {
+  if (incoming.artifactSHA256 !== installed.artifactSHA256) return false;
+  const receipt = root => {
+    const value = JSON.parse(fsSync.readFileSync(path.join(root, production.receiptFile), "utf8"));
+    // The duration of two builds can differ even when all inputs and outputs agree.
+    if (Number.isSafeInteger(value.elapsedMs) && value.elapsedMs >= 0) value.elapsedMs = 0;
+    return value;
+  };
+  if (!isDeepStrictEqual(receipt(incoming.sourceRoot), receipt(installed.sourceRoot))) return false;
+  const sameLayout = (left, right) => {
+    const a = fsSync.lstatSync(left), b = fsSync.lstatSync(right);
+    if (a.mode !== b.mode || a.isSymbolicLink() || b.isSymbolicLink()) return false;
+    if (a.isFile()) return true;
+    if (!a.isDirectory()) return false;
+    const names = fsSync.readdirSync(left).sort();
+    return isDeepStrictEqual(names, fsSync.readdirSync(right).sort()) &&
+      names.every(name => sameLayout(path.join(left, name), path.join(right, name)));
+  };
+  return sameLayout(incoming.sourceRoot, installed.sourceRoot);
+}
+
 async function installProductionArtifact(artifact, destinationRoot, previousRoot) {
   const { resolveProductionVSCodeWorkbenchRuntime } = require("../vscode-workbench-runtime");
-  if (!resolveProductionVSCodeWorkbenchRuntime(artifact)) throw new Error("Original production artifact verification failed; preserve its build output.");
-  await fs.mkdir(path.dirname(destinationRoot), { recursive: true });
+  const verify = root => resolveProductionVSCodeWorkbenchRuntime(root, { verifyFullClosure: true });
+  const incoming = verify(artifact);
+  if (!incoming) throw new Error("Original production artifact verification failed; preserve its build output.");
+  if (process.platform !== "win32") {
+    await fs.access(incoming.nodeExecutable, fsSync.constants.X_OK);
+    await fs.access(path.join(artifact, "node_modules", production.signatureVerification.packageName, "bin/vsce-sign"), fsSync.constants.X_OK);
+  }
   const candidate = destinationRoot + `-candidate-${process.pid}`;
-  try { await fs.lstat(candidate); throw new Error("Existing Code runtime candidate differs; preserve it before installation."); }
-  catch (error) { if (error.code !== "ENOENT") throw error; }
+  await projectDirectory(path.dirname(destinationRoot), []);
+  await projectDirectory(path.dirname(previousRoot));
+  if (await entryAt(previousRoot)) throw new Error("The previous runtime recovery path already exists.");
+  const before = await entryAt(destinationRoot);
+  if (await entryAt(candidate)) throw new Error("Existing Code runtime candidate differs; preserve it before installation.");
+  const installed = before && verify(destinationRoot);
+  if (before && !installed) throw new Error("Existing Code runtime differs; preserve it before installation.");
+  if (installed && sameVerifiedRuntime(incoming, installed)) return;
   await copyBuildDirectory(artifact, candidate);
-  if (!resolveProductionVSCodeWorkbenchRuntime(candidate)) throw new Error("Copied production artifact verification failed; preserve its candidate.");
+  const copied = verify(candidate);
+  if (!copied || !sameVerifiedRuntime(incoming, copied)) throw new Error("Copied production artifact verification failed; preserve its candidate.");
   let movedPreviousRuntime = false;
-  try {
-    await fs.access(destinationRoot);
-    if (!resolveProductionVSCodeWorkbenchRuntime(destinationRoot)) throw new Error("Existing Code runtime differs; preserve it before installation.");
-    try { await fs.lstat(previousRoot); throw new Error("The previous runtime recovery path already exists."); }
-    catch (error) { if (error.code !== "ENOENT") throw error; }
+  if (installed) {
+    // The copy can be slow. A concurrent install must not become our backup.
+    const current = await entryAt(destinationRoot);
+    if (current?.dev !== before.dev || current.ino !== before.ino || verify(destinationRoot)?.artifactSHA256 !== installed.artifactSHA256) {
+      throw new Error("Existing Code runtime changed during installation. Preserve both versions.");
+    }
+    if (await entryAt(previousRoot)) throw new Error("The previous runtime recovery path already exists.");
     await fs.rename(destinationRoot, previousRoot);
     movedPreviousRuntime = true;
-  } catch (error) { if (error.code !== "ENOENT") throw error; }
+  }
   try {
+    if (await entryAt(destinationRoot)) throw new Error("A different Code runtime appeared during installation.");
     await fs.rename(candidate, destinationRoot);
   } catch (installError) {
     if (movedPreviousRuntime) {
       try {
-        await fs.access(destinationRoot);
+        await fs.lstat(destinationRoot);
         throw new Error("A different Code runtime appeared during installation; the previous verified runtime remains in its recovery path.");
       } catch (destinationError) {
         if (destinationError.code !== "ENOENT") {
@@ -225,6 +288,8 @@ async function installProductionArtifact(artifact, destinationRoot, previousRoot
         }
       }
       try {
+        const recovery = await entryAt(previousRoot);
+        if (recovery?.dev !== before.dev || recovery.ino !== before.ino) throw new Error("The recovery directory changed during installation.");
         await fs.rename(previousRoot, destinationRoot);
       } catch (restoreError) {
         throw new AggregateError([installError, restoreError], "New Code runtime installation failed; the previous verified runtime remains in its recovery path.");
@@ -262,14 +327,15 @@ class BuildStillRunning extends Error {}
 async function withProductionWorkspace({ temporaryRoot, buildRoot, destinationRoot, signal }, build) {
   signal?.throwIfAborted();
   if (buildRoot) {
-    try { await fs.lstat(buildRoot); throw new Error("The requested production build directory already exists."); }
-    catch (error) { if (error.code !== "ENOENT") throw error; }
+    await projectDirectory(path.dirname(buildRoot));
+    if (await entryAt(buildRoot)) throw new Error("The requested production build directory already exists.");
   }
-  let created, directory, identity;
+  const created = [];
+  let directory, identity;
   try {
-    created = await fs.mkdir(temporaryRoot, { recursive: true });
-    directory = await fs.mkdtemp((await fs.realpath(temporaryRoot)) + path.sep);
-    identity = await fs.lstat(directory);
+    await projectDirectory(temporaryRoot, created);
+    directory = await fs.mkdtemp(path.resolve(temporaryRoot) + path.sep);
+    identity = await projectDirectory(directory);
     const tmp = path.join(directory, "t");
     await fs.mkdir(tmp, { mode: 0o700 });
     signal?.throwIfAborted();
@@ -280,6 +346,7 @@ async function withProductionWorkspace({ temporaryRoot, buildRoot, destinationRo
     if (buildRoot) {
       // Reserve exclusively only when publication is ready. Never reuse a
       // directory that may have appeared during the build.
+      await projectDirectory(path.dirname(buildRoot));
       await fs.mkdir(buildRoot);
       await fs.rename(artifact, path.join(buildRoot, name));
       artifact = path.join(buildRoot, name);
@@ -303,16 +370,18 @@ async function withProductionWorkspace({ temporaryRoot, buildRoot, destinationRo
         await fs.rm(directory, { recursive: true, maxRetries: 4 });
       }
     } finally {
-      // mkdir returns the first directory we created, or undefined when the
-      // caller already owned the parent. Never remove shared contents.
-      if (created) {
-        for (let dir = temporaryRoot; ; dir = path.dirname(dir)) {
-          try { await fs.rmdir(dir); }
-          catch (error) {
-            if (["ENOENT", "ENOTEMPTY", "EEXIST"].includes(error.code)) break;
-            throw error;
-          }
-          if (dir === created) break;
+      // Remove empty parents only when both their path and identity still
+      // match directories this invocation actually created.
+      for (const { directory: parent, entry } of created) {
+        const current = await entryAt(parent);
+        if (!current) continue;
+        if (!current.isDirectory() || current.dev !== entry.dev || current.ino !== entry.ino || await fs.realpath(parent) !== parent) {
+          throw new Error(`Production staging parent changed during the build. Preserving ${parent}.`);
+        }
+        try { await fs.rmdir(parent); }
+        catch (error) {
+          if (["ENOENT", "ENOTEMPTY", "EEXIST"].includes(error.code)) break;
+          throw error;
         }
       }
     }
