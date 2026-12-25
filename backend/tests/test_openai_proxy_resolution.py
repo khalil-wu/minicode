@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import pytest
+
 from backend.llm.openai_adapter import _normalized_openai_base_url, _proxy_url_for_base_url
 from backend.llm.openai_adapter import OpenAIAdapter
 from backend.config import LLMSettings
+from backend.network.native import SourceTransportError
+from backend.tests.test_source_native_application_http import Endpoint, endpoint_factory, tls_material  # noqa: F401
 
 
 def _clear_proxy_env(monkeypatch) -> None:
@@ -38,22 +42,32 @@ def test_https_proxy_is_used_for_https_provider(monkeypatch) -> None:
     assert _proxy_url_for_base_url("https://api.example.test/v1") == "http://127.0.0.1:7897"
 
 
-def test_default_openai_endpoint_resolves_proxy_using_its_actual_https_scheme(monkeypatch):
-    import asyncio
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
+@pytest.mark.asyncio
+async def test_default_openai_endpoint_resolves_proxy_using_its_actual_https_scheme(monkeypatch, endpoint_factory):
     _clear_proxy_env(monkeypatch)
-    monkeypatch.setenv("HTTP_PROXY", "http://wrong.test:8080")
-    monkeypatch.setenv("HTTPS_PROXY", "http://correct.test:8080")
-    captured = {}
-    def client(**kwargs):
-        captured.update(kwargs)
-        return SimpleNamespace(aclose=AsyncMock())
-    monkeypatch.setattr("backend.llm.openai_adapter.httpx.AsyncClient", client)
+    http, http_url = endpoint_factory()
+    https, https_url = endpoint_factory()
+    target, local_url = endpoint_factory(tls=True)
+    monkeypatch.setenv("HTTP_PROXY", http_url)
+    monkeypatch.setenv("HTTPS_PROXY", https_url)
+    connects = []
+
+    def reject_tunnel(request):
+        connects.append((request.server, request.path))
+        request.send_error(502)
+
+    monkeypatch.setattr(Endpoint, "do_CONNECT", reject_tunnel, raising=False)
     adapter = OpenAIAdapter(LLMSettings(api_key="fixture", provider="openai", base_url=""))
-    assert captured["proxy"] == "http://correct.test:8080"
-    assert _proxy_url_for_base_url(adapter._responses_url()) == captured["proxy"]
-    asyncio.run(adapter.aclose())
+    try:
+        assert adapter._responses_url() == "https://api.openai.com/v1/responses"
+        assert _proxy_url_for_base_url(adapter._responses_url()) == https_url
+        # Exercise the owned native client on the same scheme, entirely on loopback.
+        with pytest.raises(SourceTransportError):
+            await adapter._http_client.get(local_url)
+        assert connects == [(https, "localhost:" + str(target.server_port))]
+        assert not http.received and not target.received
+    finally:
+        await adapter.aclose()
 
 
 def test_no_proxy_bypasses_explicit_and_environment_proxy(monkeypatch) -> None:
