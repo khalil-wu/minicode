@@ -135,3 +135,8 @@ tools first, then admits that input once across success, error and user
 interruption. A failed pre-turn compaction has no completed history item.
 MiniCode keeps the crash-recovery prewrite and inserts a successful compact
 item before that same turn's user row on its first durable write.
+
+core/src/compact.rs uses client_common.rs::Prompt::default for local
+summarization. This disables parallel tool calls even on capable models.
+See compact_remote_v2_attempt.rs and client.rs for the separate V2 setting
+and the Responses Lite restriction.

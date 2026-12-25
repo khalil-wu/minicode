@@ -851,6 +851,7 @@ async def test_native_compaction_uses_the_foreground_websocket(tmp_path, monkeyp
             assert len(connections) == (1 if status == "completed" else 2)
     first, compact, after = requests
     assert compact["type"] == "response.create" and compact["input"][-1] == {"type": "compaction_trigger"}
+    assert all(body["parallel_tool_calls"] is True for body in (first, compact, after))
     assert "extra_headers" not in compact and "previous_response_id" not in after
     assert all("x-codex-turn-state" not in body["client_metadata"] for body in requests)
     old = _window(first, tid, 0)
@@ -894,6 +895,8 @@ async def test_manual_compaction_owns_a_separate_turn_in_the_same_thread(tmp_pat
             assert after["status"] == "completed"
         bodies = endpoint if websocket else [r.body for r in endpoint.requests]
         previous, request, following = bodies[-3:]
+        assert request["parallel_tool_calls"] is False
+        assert previous["parallel_tool_calls"] is following["parallel_tool_calls"] is True
         if websocket:
             assert len(handshakes) == 1 + int(forked)
             assert "previous_response_id" not in request and "previous_response_id" not in following
@@ -954,6 +957,8 @@ async def test_pre_turn_compaction_reserves_review_target_for_the_user_request(t
                 pass
             assert end["params"]["turn"]["status"] == "completed"
         _, compact, sampling = endpoint.requests
+        assert compact.body["parallel_tool_calls"] is False
+        assert sampling.body["parallel_tool_calls"] is True
         old = _window(endpoint.requests[0].body, tid, 0)
         assert _window(compact.body, tid, 0, compact.headers) == old
         assert _window(sampling.body, tid, 1, sampling.headers) != old

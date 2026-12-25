@@ -102,6 +102,7 @@ def test_local_compaction_uses_normal_http_model_reasoning_cache_and_accounting(
             assert "max_output_tokens" not in request
             assert "format" not in request.get("text", {})
             assert request["tools"] == []
+            assert request["parallel_tool_calls"] is False
             assert request["client_metadata"]["session_id"] == "root-session"
             assert request["client_metadata"]["turn_id"] == "source-turn"
             source = json.loads(request["client_metadata"]["x-codex-turn-metadata"])
@@ -122,6 +123,7 @@ def test_local_compaction_uses_normal_http_model_reasoning_cache_and_accounting(
             assert record["retry_count"] == 0 and len(record["requests"]) == 1
             # The final answer still retains its captured output schema.
             normal, _, _ = model._responses_request_payload(history, [], metadata)
+            assert normal["parallel_tool_calls"] is True
             assert normal["text"]["format"]["schema"] == {"type": "object"}
         finally:
             await model.aclose()
