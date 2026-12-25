@@ -63,7 +63,8 @@
 }
 .mc-mcp-approval-content { max-width: 576px; gap: 12px; }
 .mc-mcp-approval-content > svg { color: var(--text-secondary); }
-.mc-mcp-approval-content > img { width: 32px; height: 32px; object-fit: contain; border-radius: var(--radius-2xs, 2px); }
+.mc-mcp-approval-content > :is(svg, img) { width: 32px; height: 32px; border-radius: var(--radius-2xs, 2px); }
+.mc-mcp-approval-content > img { object-fit: contain; }
 .mc-mcp-approval-detail { gap: 8px; }
 .mc-mcp-approval-detail h1 { margin: 0; font: inherit; font-weight: 500; overflow-wrap: anywhere; color: inherit; }
 .mc-mcp-approval-detail > .mc-tip { width: min(448px, 100%); }
