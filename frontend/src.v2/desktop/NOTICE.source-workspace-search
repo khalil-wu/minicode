@@ -1,0 +1,17 @@
+Composer file mentions and desktop search
+
+Source inspected in ChatGPT.app 26.1218.51550, Contents/Resources/webview.asar
+webview/assets/async/509236.9d5822ab29.js
+SHA-256 415579242dff28b125fdd2a0d8cdff71efb98f25672e9cfc6e53eb98190f424a
+
+The ziuA composer mention section sets includeDirectories to true at byte
+7504530. It distinguishes directory completion from mention insertion at
+7505699. JRie creates the fuzzy search session at 8265684 and filters
+files and directories by the caller's selection in G at 8272361.
+The referenced functions have no separate license header. The archive
+and its original notices are unchanged.
+
+MiniCode maps a mixed request to the existing searchFilesByKind bridge
+with kind "all". Without this argument the IPC handler defaults to files.
+The original preload fallback remains available for older desktop builds.
+This change does not replace the search implementation or ranking rules.

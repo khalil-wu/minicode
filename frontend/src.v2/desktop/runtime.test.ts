@@ -39,6 +39,34 @@ describe("desktop filesystem error projection", () => {
   });
 });
 
+describe("desktop file search before a conversation starts", () => {
+  afterEach(() => { delete window.__MINICODE_RUNTIME__; });
+
+  it("requests both files and folders for composer mentions", async () => {
+    const results = [
+      { path: "src/demo", name: "demo", kind: "folder", score: 1000 },
+      { path: "src/demo.ts", name: "demo.ts", kind: "file", score: 797 },
+    ];
+    const searchFiles = vi.fn().mockResolvedValue({ results: results.slice(1) });
+    const searchFilesByKind = vi.fn().mockResolvedValue({ results });
+    window.__MINICODE_RUNTIME__ = { desktop: { fs: { searchFiles, searchFilesByKind } } as never };
+
+    await expect(fsSearchFiles("C:/repo", "demo", 10, "all")).resolves.toEqual(results);
+    expect(searchFilesByKind).toHaveBeenCalledExactlyOnceWith("C:/repo", "demo", 10, "all");
+    expect(searchFiles).not.toHaveBeenCalled();
+  });
+
+  it("retains the original file search for preloads without kind support", async () => {
+    const searchFiles = vi.fn().mockResolvedValue([{ path: "src/demo.ts" }]);
+    window.__MINICODE_RUNTIME__ = { desktop: { fs: { searchFiles } } as never };
+
+    await expect(fsSearchFiles("C:/repo", "demo", 10, "all")).resolves.toEqual([
+      { path: "src/demo.ts", name: "demo.ts", kind: "file" },
+    ]);
+    expect(searchFiles).toHaveBeenCalledExactlyOnceWith("C:/repo", "demo", 10);
+  });
+});
+
 describe("desktop PTY owner normalization", () => {
   beforeEach(() => {
     vi.clearAllMocks();
