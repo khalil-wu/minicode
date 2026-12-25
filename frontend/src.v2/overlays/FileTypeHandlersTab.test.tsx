@@ -297,6 +297,23 @@ describe("FileTypeHandlersTab UI & persistence", () => {
     expect(selected.querySelector(".mc-select-option-icon svg")).toBeTruthy();
   });
 
+  it("retries a failed file preference when its checked menu item is selected again", async () => {
+    const { stub, getPrefs } = createDesktopStub({
+      catalogs: { local: { hostId: "local", fileViewers: [ALPHA_VIEWER], urlViewers: [] } },
+      failSetOnce: true,
+    });
+    render(<LanguageProvider locale="zh-CN"><FileTypeHandlersTab /></LanguageProvider>);
+    const trigger = await screen.findByRole("button", { name: /^选择 \.csv 文件的查看器/ });
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "Sheet Alpha" }));
+    await screen.findByRole("alert");
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "Sheet Alpha", checked: true }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    await waitFor(() => expect(stub.preferences.set).toHaveBeenCalledTimes(2));
+    expect(getPrefs().preferredViewers).toEqual({ [preferredViewerStorageKey("local", "csv")]: pluginViewerIdentity(ALPHA_VIEWER) });
+  });
+
   it("keeps an unavailable compound extension independent from its shorter suffix in Settings", async () => {
     const csv = preferredViewerStorageKey("local", "csv");
     const compound = preferredViewerStorageKey("local", "data.csv");
