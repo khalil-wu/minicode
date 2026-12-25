@@ -6,6 +6,7 @@ import json
 import httpx
 import pytest
 
+from backend.agent.compaction import trim_compaction_input
 from backend.agent.context import ContextBuilder
 from backend.agent.run_context import RunContext
 from backend.config import LLMSettings
@@ -299,3 +300,20 @@ async def test_delayed_search_does_not_consume_another_call_with_same_id(tmp_pat
             assert replay[-1]["tools"] == tools
     finally:
         await adapter.aclose()
+
+
+@pytest.mark.parametrize("search_first", [False, True])
+@pytest.mark.parametrize("output_first", [False, True])
+def test_overflow_trimming_pairs_search_by_type_and_id(search_first, output_first):
+    search = LLMMessage(role="assistant", content="", tool_calls=[
+        ToolCallEvent("shared", "tool_search", {}, native_type="tool_search_call"),
+    ])
+    result = LLMMessage(role="tool", content="", tool_call_id="shared", tool_search_output=[])
+    ordinary = LLMMessage(role="assistant", content="", tool_calls=[ToolCallEvent("shared", "inspect", {})])
+    done = LLMMessage(role="tool", content="done", tool_call_id="shared")
+    removed, kept = (search, result), (ordinary, done)
+    if not search_first:
+        removed, kept = kept, removed
+    if output_first:
+        removed = removed[::-1]
+    assert trim_compaction_input([removed[0], *kept, removed[1]]) == list(kept)
