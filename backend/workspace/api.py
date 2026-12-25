@@ -247,6 +247,7 @@ def create_workspace_router() -> APIRouter:
         from backend.services.workspace_api_service import capture_workspace_execution
         from backend.workspace.executor_editor import ExecutorEditorService
         from backend.workspace.executor_paths import ExecutorPath
+        from backend.workspace.trust import is_workspace_trusted
 
         params = request.query_params
         session_id, conversation_id = params.get("session_id", ""), params.get("conversation_id", "")
@@ -301,13 +302,18 @@ def create_workspace_router() -> APIRouter:
                 if browser_root is not None:
                     editor_root = ExecutorPath.resolve(browser_root, cwd_uri=scope.cwd_uri,
                         platform_os=scope.platform_os, user_home_uri=scope.user_home_uri)
-                if not context.turn_environment.is_remote:
-                    from backend.workspace.trust import is_workspace_trusted
+                if context.turn_environment.is_remote:
+                    # A local conversation can attach an independent executor.
+                    # Recheck its native owner even for requests using the peer's
+                    # URI. Never resolve the peer's own URI on this machine.
+                    local_root = Path(bound) if bound and not bound.startswith("file:") else None
+                else:
                     local_root = ExecutorPath.parse(scope.cwd_uri).to_local_path()
-                    if not is_workspace_trusted(local_root):
-                        raise HTTPException(403, "Workspace folder is not trusted.")
-                    if editor_root is None and browser and not conversation.workspace_root and not conversation.worktree_path and conversation.projectless_browser_root:
-                        editor_root = ExecutorPath.parse(_browser_service(session_id, conversation_id, root).workspace_root_path().as_uri())
+                if local_root is not None and not await to_thread_cancel_safe(is_workspace_trusted, local_root):
+                    raise HTTPException(403, "Workspace folder is not trusted.")
+                if (not context.turn_environment.is_remote and editor_root is None and browser
+                        and not conversation.workspace_root and not conversation.worktree_path and conversation.projectless_browser_root):
+                    editor_root = ExecutorPath.parse(_browser_service(session_id, conversation_id, root).workspace_root_path().as_uri())
                 application_config = session.config
                 if request.url.path in {"/api/workspace/inline-completion", "/api/workspace/next-edit"}:
                     from backend.config import load_config
