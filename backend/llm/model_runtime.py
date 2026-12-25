@@ -4119,8 +4119,8 @@ class ModelRuntime:
         from backend.llm.model_catalog import scoped_custom_model_catalog
 
         with scoped_custom_model_catalog(self._custom_model_catalog):
-            wire_effort = reasoning_effort_wire_value(model.id if model is not None else "", effective_effort)
-            wire_map = reasoning_effort_wire_map(model.id if model is not None else "")
+            wire_effort = reasoning_effort_wire_value(model.id if model is not None else "", effective_effort, wire_api)
+            wire_map = reasoning_effort_wire_map(model.id if model is not None else "", levels, wire_api)
         return {
             "provider_id": clean_id,
             "model_metadata": {model.id: copy_model_info_metadata(model.extra)} if model is not None else {},

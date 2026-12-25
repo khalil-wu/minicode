@@ -89,7 +89,10 @@ def model_thinking_levels(
     if isinstance(mapping, Mapping):
         unmapped_levels = declared or ("off", "minimal", "low", "medium", "high")
         levels: list[str] = []
-        for level in REASONING_LEVEL_ORDER:
+        for level in (*REASONING_LEVEL_ORDER, "persistent"):
+            # Keep persistent out of the ordered fallback for ordinary effort.
+            if level == "persistent" and level not in declared:
+                continue
             has_mapping = level in mapping
             mapped_value = mapping.get(level) if has_mapping else None
             if has_mapping and mapped_value is None:
@@ -137,6 +140,7 @@ def apply_model_thinking_level(adapter: Any, model: Any, requested: Any) -> str:
     effective = str(requested or "").strip().lower()
     model_id = model.id if model is not None else ""
     mapping = getattr(model, "thinking_level_map", None)
+    wire_api = getattr(model, "api", "")
     provider_level = effective
     if isinstance(mapping, Mapping) and effective in mapping:
         provider_level = str(mapping.get(effective) or "").strip().lower()
@@ -150,7 +154,7 @@ def apply_model_thinking_level(adapter: Any, model: Any, requested: Any) -> str:
                     mapping.get(canonical, canonical)
                     if isinstance(mapping, Mapping)
                     else canonical
-                ).strip().lower())
+                ).strip().lower(), wire_api)
             )
             and not (
                 canonical == "off"
@@ -162,7 +166,7 @@ def apply_model_thinking_level(adapter: Any, model: Any, requested: Any) -> str:
             )
         )
     )
-    wire_effort = reasoning_effort_wire_value(model_id, provider_level)
+    wire_effort = reasoning_effort_wire_value(model_id, provider_level, wire_api)
     if effective == "off" and not (
         isinstance(mapping, Mapping)
         and "off" in mapping

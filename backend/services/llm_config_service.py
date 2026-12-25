@@ -243,11 +243,11 @@ def llm_model_updated_payload(
         "configured_reasoning_effort": configured_reasoning_effort,
         "effective_reasoning_effort": effective_reasoning_effort,
         "wire_reasoning_effort": (
-            reasoning_effort_wire_value(selected_model, effective_reasoning_effort)
+            reasoning_effort_wire_value(selected_model, effective_reasoning_effort, wire_api)
             if reasoning_effort_supported and effective_reasoning_effort != "off"
             and wire_api != "anthropic" else ""
         ),
-        "reasoning_effort_wire_map": reasoning_effort_wire_map(selected_model),
+        "reasoning_effort_wire_map": reasoning_effort_wire_map(selected_model, reasoning_levels, wire_api),
         "reasoning_effort_supported": reasoning_effort_supported,
         "reasoning_effort_levels": reasoning_levels,
         "context_window": context_window,

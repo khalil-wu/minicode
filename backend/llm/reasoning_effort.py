@@ -1,6 +1,8 @@
 """Reasoning-effort capability resolution and validation."""
 from __future__ import annotations
 
+from collections.abc import Collection
+
 from backend.llm.model_catalog import (
     responses_model_catalog_entry,
     responses_model_catalog_exact,
@@ -12,13 +14,20 @@ def _exact_reasoning_entry(model: str):
     return responses_model_catalog_entry(model) if responses_model_catalog_exact(model) else None
 
 
-def reasoning_effort_wire_map(model: str) -> dict[str, str]:
+def reasoning_effort_wire_map(
+    model: str, levels: Collection[str] = (), wire_api: str = "responses",
+) -> dict[str, str]:
     entry = _exact_reasoning_entry(model)
-    return entry.reasoning_effort_wire_map if entry is not None else {}
+    aliases = entry.reasoning_effort_wire_map if entry is not None else {}
+    # ModelInfo::resolve_reasoning_effort (37103d7f). This alias belongs to
+    # Responses requests, never to the list of choices a model admits.
+    if wire_api in {"responses", "openai-responses"} and "persistent" in levels:
+        aliases["persistent"] = "disabled"
+    return aliases
 
 
-def reasoning_effort_wire_value(model: str, effort: str) -> str:
-    return reasoning_effort_wire_map(model).get(effort, effort)
+def reasoning_effort_wire_value(model: str, effort: str, wire_api: str = "responses") -> str:
+    return reasoning_effort_wire_map(model, (effort,), wire_api).get(effort, effort)
 
 
 def _known_reasoning_effort_levels(model: str, wire_api: str) -> tuple[str, ...]:
