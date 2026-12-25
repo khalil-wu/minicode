@@ -734,6 +734,7 @@ async def test_fork_initialization_and_cutoff_survive_reconnect_and_reload(tmp_p
 @pytest.mark.parametrize("status", ["completed", "failed", "interrupted"])
 async def test_native_compaction_window_changes_only_after_commit(tmp_path, monkeypatch, status):
     from backend.tests.test_app_server_message_phase import _compaction_response
+    from backend.tests.test_app_server_dynamic_result_formats import SPEC
 
     settings = _isolate_settings_env(monkeypatch, tmp_path)
     workspace, store = tmp_path / "workspace", tmp_path / "store"
@@ -760,7 +761,8 @@ async def test_native_compaction_window_changes_only_after_commit(tmp_path, monk
         config["model_providers"]["phase_fixture"]["capabilities"] = {"remote_compaction": "v2"}
         settings.write_text(json.dumps(config))
         async with _desktop_socket(workspace, store) as (rpc, receive, events):
-            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture",
+                             dynamicTools=[SPEC]))["thread"]["id"]
             assert (await _run_turn(rpc, receive, tid))["status"] == "completed"
             mark = len(events)
             await rpc("thread/compact/start", threadId=tid)
@@ -781,6 +783,10 @@ async def test_native_compaction_window_changes_only_after_commit(tmp_path, monk
             await rpc("thread/resume", threadId=tid)
             assert (await _run_turn(rpc, receive, tid, "After reconnect."))["status"] == "completed"
     first, compact, after, restored = endpoint.requests
+    assert any(tool.get("name") == SPEC["name"] for tool in first.body["tools"])
+    assert first.body["tools"] == compact.body["tools"] == after.body["tools"] == restored.body["tools"]
+    assert compact.body["input"][:-2] == first.body["input"]
+    assert compact.body["input"][-2]["role"] == "assistant"
     old = _window(first.body, tid, 0, first.headers)
     assert _window(compact.body, tid, 0, compact.headers) == old
     number = int(status == "completed")
@@ -791,8 +797,11 @@ async def test_native_compaction_window_changes_only_after_commit(tmp_path, monk
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", ["completed", "failed", "interrupted"])
-async def test_native_compaction_uses_the_foreground_websocket(tmp_path, monkeypatch, status):
+@pytest.mark.parametrize("status,changed", [
+    ("completed", False), ("failed", False), ("interrupted", False), ("completed", True),
+])
+async def test_native_compaction_uses_the_foreground_websocket(tmp_path, monkeypatch, status, changed):
+    from backend.tests.test_app_server_dynamic_result_formats import SPEC
     from backend.tests.test_app_server_message_phase import _compaction_response
 
     settings = _isolate_settings_env(monkeypatch, tmp_path)
@@ -831,9 +840,16 @@ async def test_native_compaction_uses_the_foreground_websocket(tmp_path, monkeyp
         config = json.loads(settings.read_text())
         config["model_providers"]["phase_fixture"]["capabilities"] = {"remote_compaction": "v2"}
         settings.write_text(json.dumps(config))
-        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+        service = AppServerService(repository=ConversationRepository(store), default_workspace=workspace)
+        async with _desktop_socket(workspace, store, service=service) as (rpc, receive, events):
             tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
             assert (await _run_turn(rpc, receive, tid))["status"] == "completed"
+            if changed:
+                # Session::replace_dynamic_tools is a host operation. A rejected
+                # change must leave the already accepted catalog in force.
+                await service.replace_dynamic_tools(tid, [SPEC], allow_persistent_updates=True)
+                with pytest.raises(PermissionError):
+                    await service.replace_dynamic_tools(tid, [], allow_persistent_updates=False)
             mark = len(events)
             await rpc("thread/compact/start", threadId=tid)
             if status == "interrupted":
@@ -851,6 +867,15 @@ async def test_native_compaction_uses_the_foreground_websocket(tmp_path, monkeyp
             assert len(connections) == (1 if status == "completed" else 2)
     first, compact, after = requests
     assert compact["type"] == "response.create" and compact["input"][-1] == {"type": "compaction_trigger"}
+    assert compact["tools"] == after["tools"]
+    if changed:
+        assert not any(tool.get("name") == SPEC["name"] for tool in first["tools"])
+        assert any(tool.get("name") == SPEC["name"] for tool in compact["tools"])
+        assert "previous_response_id" not in compact and "Begin sampling." in str(compact["input"])
+    else:
+        assert compact["tools"] == first["tools"]
+        assert compact["input"] == [{"type": "compaction_trigger"}]
+        assert compact["previous_response_id"] == "resp_1"
     assert all(body["parallel_tool_calls"] is True for body in (first, compact, after))
     assert "extra_headers" not in compact and "previous_response_id" not in after
     assert all("x-codex-turn-state" not in body["client_metadata"] for body in requests)

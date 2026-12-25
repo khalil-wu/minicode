@@ -50,8 +50,9 @@ def _responses(messages):
 
 
 @asynccontextmanager
-async def _desktop_socket(workspace, store, *, mcp_apps=None):
-    service = AppServerService(repository=ConversationRepository(store), default_workspace=workspace, mcp_apps=mcp_apps)
+async def _desktop_socket(workspace, store, *, mcp_apps=None, service=None):
+    if service is None:
+        service = AppServerService(repository=ConversationRepository(store), default_workspace=workspace, mcp_apps=mcp_apps)
 
     async def handle(connection):
         session = JsonRpcSession(WebSocketServerTransport(connection), on_disconnect=lambda: service.unbind(session))

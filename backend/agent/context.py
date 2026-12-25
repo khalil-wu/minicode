@@ -6301,7 +6301,8 @@ class ContextBuilder:
 
     async def compact(
         self, focus: str = "", restore_state: AgentState | None = None,
-        *, replacement_budget: TokenBudget | None = None,
+        *, prompt_state: AgentState | None = None,
+        replacement_budget: TokenBudget | None = None,
         replacement_llm: LLMAdapter | None = None,
         manual: bool = False,
         tool_schemas: list[dict[str, Any]] | None = None,
@@ -6314,7 +6315,7 @@ class ContextBuilder:
         await self._ensure_environment_project_instructions()
         if self.token_budget_enabled:
             return self.start_new_context_window(
-                restore_state or AgentState(user_message="", conversation_id=self._conversation_id, workspace_root=self._workspace_root),
+                prompt_state or restore_state or AgentState(user_message="", conversation_id=self._conversation_id, workspace_root=self._workspace_root),
                 replacement_budget=replacement_budget, replacement_llm=replacement_llm,
             )
         if request_metadata is None and self._tool_execution_context is not None:
@@ -6357,6 +6358,7 @@ class ContextBuilder:
             try:
                 return await self._compact_native_context(
                     focus, restore_state, replacement_budget=replacement_budget,
+                    prompt_state=prompt_state,
                     replacement_llm=replacement_llm,
                     tool_schemas=tool_schemas,
                     request_metadata=request_metadata,
@@ -6376,6 +6378,7 @@ class ContextBuilder:
                     return await self.compact(
                         focus=focus,
                         restore_state=restore_state,
+                        prompt_state=prompt_state,
                         replacement_budget=replacement_budget,
                         replacement_llm=None,
                         manual=manual,
@@ -6758,13 +6761,17 @@ class ContextBuilder:
 
     async def _compact_native_context(
         self, focus: str, restore_state: AgentState | None, *,
+        prompt_state: AgentState | None = None,
         replacement_budget: TokenBudget | None = None,
         replacement_llm: LLMAdapter | None = None,
         tool_schemas: list[dict[str, Any]] | None = None,
         request_metadata: dict[str, Any] | None = None,
         wait_for_background: bool = True,
     ) -> str:
-        state = restore_state or AgentState(user_message="", conversation_id=self._conversation_id, workspace_root=self._workspace_root)
+        # Standalone steps supply prompt settings without a live query to
+        # restore files, commands or mailbox deliveries into.
+        state = prompt_state or restore_state or AgentState(
+            user_message="", conversation_id=self._conversation_id, workspace_root=self._workspace_root)
         if self._async_compaction is not None and replacement_llm is None:
             candidate = await self._async_compaction.take(self, self._async_compaction_execution, wait=wait_for_background)
             if candidate is not None:

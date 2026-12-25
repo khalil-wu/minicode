@@ -9461,22 +9461,16 @@ class AppServerService(AppServerExtendedHandlersMixin):
     async def _schedule_thread_prefix(self, record, execution, cwd: Path, owner):
         from contextlib import AsyncExitStack
         from backend.agent.agent_identity import AgentPath
-        from backend.agent.environment_runtime import prepare_environment_companions
-        from backend.agent.loop_components import capture_mcp_catalog
-        from backend.agent.loop_session import active_toolset_policy_for_context
         from backend.agent.prompting import PromptBuilderV2
         from backend.agent.reference_context import turn_sandbox_metadata
         from backend.agent.run_context import RunContext
-        from backend.agent.token_budget_activation import register_context_window_tools
-        from backend.agent.turn_iteration_runtime import ModelToolSchemas
-        from backend.app_server.turn_bridge import _dynamic_tool_declaration, build_thread_permission_context
+        from backend.app_server.turn_bridge import build_thread_permission_context
         from backend.artifact.store import ArtifactStore
         from backend.llm.base import LLMMessage
         from backend.llm.responses_metadata import responses_review_metadata, routes_approval_policy_to_guardian
         from backend.permissions.checker import PermissionChecker
         from backend.permissions.context import ToolExecutionContext
         from backend.services.tool_registry_factory import build_tool_registry
-        from backend.tools.plugin_install import plugin_install_declarations
 
         config, adapter, tid = execution.config, execution.llm, record.id
         checker = PermissionChecker(config.permissions, cwd)
@@ -9492,25 +9486,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
             stack.push_async_callback(run.close_environment_snapshots)
             registry = build_tool_registry(artifacts, workspace_root=cwd, config=config,
                 llm_provider=adapter, mcp_manager=self.mcp_manager)
-            for spec in (record.context_snapshot or {}).get("app_server_dynamic_tools") or ():
-                tool = _dynamic_tool_declaration(spec)()
-                if registry.get_tool(tool.name) is None:
-                    registry.register(tool, owner="app_server_dynamic")
-            state = await self._capture_thread_step(record, cwd, permission, run, "",
-                registry=registry, artifact_store=artifacts)
-            await prepare_environment_companions(run, registry, None, config_stack=config.config_layer_stack)
-            register_context_window_tools(registry, builder._context_window_config,
-                model_messages=config.llm.model_messages)
-            mcp_version, mcp_instructions = await capture_mcp_catalog(registry, run)
-            registry = registry.fork()
-            for tool in await plugin_install_declarations(run, execution, cwd, approvals_available=True):
-                registry.register(tool, owner="plugin-install-suggestions")
             context = ToolExecutionContext(permission=permission, permission_checker=checker, run_context=run,
                 model_execution=execution, workspace_root=cwd, conversation_id=tid, llm=adapter, tool_registry=registry)
-            schemas = ModelToolSchemas().derive(tool_context=context, tool_registry=registry, state=state,
-                permission_checker=checker, workspace_root=cwd, llm=adapter, code_mode_only=config.agent.code_mode_only,
-                base_policy=active_toolset_policy_for_context(permission_context=permission),
-                mcp_version=mcp_version, mcp_instructions=mcp_instructions)
+            state, schemas = await self._capture_thread_model_tools(record, context, artifacts)
             model_messages, has_model = builder._captured_prompt_model_messages()
             prompt = PromptBuilderV2().build(state=state, model_slug=execution.model,
                 base_instructions=builder._base_instructions, personality=builder._role_personality,
@@ -9529,7 +9507,40 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 source["reasoning_effort"] = execution.thinking_level
             metadata["_source_responses_metadata"] = source
             return adapter.schedule_session_prewarm([LLMMessage(role="system", content=prompt)],
-                schemas.tool_schemas, metadata)
+                schemas, metadata)
+
+    async def _capture_thread_model_tools(self, record, context, artifact_store):
+        """Capture the current model-visible inventory for a prewarm or V2 compact step."""
+        from backend.agent.environment_runtime import prepare_environment_companions
+        from backend.agent.loop_components import capture_mcp_catalog
+        from backend.agent.loop_session import active_toolset_policy_for_context
+        from backend.agent.token_budget_activation import register_context_window_tools
+        from backend.agent.turn_iteration_runtime import ModelToolSchemas
+        from backend.app_server.turn_bridge import _dynamic_tool_declaration
+        from backend.tools.plugin_install import plugin_install_declarations
+
+        run, registry, cwd = context.run_context, context.tool_registry, context.workspace_root
+        execution, config = run.model_execution, run.model_execution.config
+        for spec in (record.context_snapshot or {}).get("app_server_dynamic_tools") or ():
+            tool = _dynamic_tool_declaration(spec)()
+            if registry.get_tool(tool.name) is None:
+                registry.register(tool, owner="app_server_dynamic")
+        state = await self._capture_thread_step(record, cwd, context.permission, run, context.turn_id or "",
+            registry=registry, artifact_store=artifact_store)
+        await prepare_environment_companions(run, registry, None, config_stack=config.config_layer_stack)
+        register_context_window_tools(registry, run.context_builder._context_window_config,
+            model_messages=config.llm.model_messages)
+        mcp_version, mcp_instructions = await capture_mcp_catalog(registry, run)
+        registry = registry.fork()
+        for tool in await plugin_install_declarations(run, execution, cwd, approvals_available=True):
+            registry.register(tool, owner="plugin-install-suggestions")
+        context.tool_registry = run.active_tool_registry = registry
+        schemas = ModelToolSchemas().derive(tool_context=context, tool_registry=registry, state=state,
+            permission_checker=context.permission_checker, workspace_root=cwd, llm=execution.llm,
+            code_mode_only=config.agent.code_mode_only,
+            base_policy=active_toolset_policy_for_context(permission_context=context.permission),
+            mcp_version=mcp_version, mcp_instructions=mcp_instructions)
+        return state, schemas.tool_schemas
 
     async def _capture_thread_step(self, record, cwd: Path, permission, run, turn_id: str,
             *, registry, artifact_store):
@@ -9712,7 +9723,6 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 from backend.app_server.turn_bridge import build_thread_permission_context
                 from backend.artifact.store import ArtifactStore
                 from backend.hooks.manager import HookEvent, load_hook_manager_for_workspace
-                from backend.llm.capabilities import capabilities_for_adapter
                 from backend.llm.responses_metadata import responses_review_metadata, routes_approval_policy_to_guardian
                 from backend.permissions.checker import PermissionChecker
                 from backend.permissions.context import ToolExecutionContext
@@ -9779,54 +9789,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
                         perm_ctx.approval_policy, stored.get("approvals_reviewer"))))
                 compact_run = RunContext(context_builder=context_builder, hook_manager=hook_manager,
                     mcp_app_runtime=thread_rt_for_compact.mcp_app_runtime,
-                    environment_thread_runtime=thread_rt_for_compact, turn_kind="compact", responses_workspaces={})
+                    environment_thread_runtime=thread_rt_for_compact, turn_kind="compact", responses_workspaces={},
+                    conversation_repository=self.repository, model_execution=execution, active_model_execution=execution)
                 compact_request_metadata["_source_responses_metadata"]["workspaces"] = compact_run.responses_workspaces
-                compact_state = None
-                if capabilities_for_adapter(llm_adapter).native_compaction:
-                    # Native compaction still gets the fresh standalone turn's
-                    # selected local filesystem for asynchronous Git metadata.
-                    # Keep capture below the MCP and skill activation path.
-                    from backend.agent.environment_runtime import (
-                        prepare_run_environments, start_workspace_metadata_enrichment,
-                    )
-                    from backend.agent.loop_bootstrap import execution_policy_load
-                    from backend.network.runtime import prepare_environment_network_step
-
-                    compact_run.environment_manager = self.environment_manager()
-                    if isinstance(stored.get("environments"), list) or isinstance(
-                        stored.get("runtime_workspace_roots"), list
-                    ):
-                        compact_run.environment_requests = thread_environment_requests(
-                            compact_run.environment_manager, cwd.as_uri(), stored,
-                        )
-                    compact_snapshot = await prepare_run_environments(
-                        compact_run, agent_session=None, permission_context=perm_ctx,
-                        config_stack=config.config_layer_stack, workspace_root=cwd,
-                        conversation_id=record.id,
-                    )
-                    owner = thread_rt_for_compact.exec_policy_owner
-                    if (load_policy := execution_policy_load(owner, config.config_layer_stack)) is not None:
-                        owner = await load_policy
-                        thread_rt_for_compact.exec_policy_owner = owner
-                    compact_run.exec_policy_owner = owner
-                    compact_run.network_step = await prepare_environment_network_step(
-                        environment_manager=compact_run.environment_manager,
-                        snapshot=compact_snapshot, config_stack=config.config_layer_stack,
-                        exec_policy_sources=owner.sources,
-                    )
-                    start_workspace_metadata_enrichment(compact_run, perm_ctx, compact_snapshot)
-                else:
-                    compact_run.model_execution = compact_run.active_model_execution = execution
-                    compact_state = await self._capture_thread_step(
-                        record, cwd, perm_ctx, compact_run, compact_turn_id,
-                        registry=compact_tool_registry, artifact_store=compact_artifact_store,
-                    )
-                compact_request_metadata["_source_responses_metadata"].update(
-                    turn_sandbox_metadata(compact_run, perm_ctx, execution, cwd))
-                compact_tool_schemas = compact_tool_registry.get_schemas(
-                    permission_checker=perm_checker,
-                    permission_context=perm_ctx,
-                )
                 hook_context = ToolExecutionContext(
                     permission=perm_ctx,
                     permission_checker=perm_checker,
@@ -9836,10 +9801,29 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     workspace_root=cwd,
                     turn_id=compact_turn_id,
                     llm=llm_adapter,
+                    model_execution=execution,
                     emit_event=_emit_compact_event,
                     run_context=compact_run,
                     metadata=hook_metadata,
                 )
+                if llm_adapter.remote_compaction_v2:
+                    # CompactTask captures a new step. Reuse its actual tool
+                    # policy, never the last sampling call's possibly stale list.
+                    prompt_state, compact_tool_schemas = await self._capture_thread_model_tools(
+                        record, hook_context, compact_artifact_store)
+                    compact_state = None
+                    compact_tool_registry = hook_context.tool_registry
+                    compact_request_metadata["_source_hosted_web_search_tool"] = (
+                        compact_run.toolset_policy.hosted_web_search_tool)
+                else:
+                    prompt_state = None
+                    compact_state = await self._capture_thread_step(
+                        record, cwd, perm_ctx, compact_run, compact_turn_id,
+                        registry=compact_tool_registry, artifact_store=compact_artifact_store,
+                    )
+                    compact_tool_schemas = []
+                compact_request_metadata["_source_responses_metadata"].update(
+                    turn_sandbox_metadata(compact_run, perm_ctx, execution, cwd))
                 hook_manager.bind_runtime(
                     llm=llm_adapter,
                     tool_registry=compact_tool_registry,
@@ -9862,6 +9846,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 summary = await context_builder.compact(
                     focus=focus,
                     restore_state=compact_state,
+                    prompt_state=prompt_state,
                     manual=True,
                     tool_schemas=compact_tool_schemas,
                     request_metadata=compact_request_metadata,
