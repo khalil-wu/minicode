@@ -11,7 +11,10 @@ import { defaultThemePreferences } from "../lib/appearance-themes";
 import { pushToast } from "./ToastContainer";
 import { desktop, type DesktopPreferencesPatch, type DockIconPreviews } from "../desktop/runtime";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
+import { APPEARANCE_SETTING_IDS } from "./settingsSearch";
 import "./AppearancePlatform.css";
+
+const searchAnchor = (id: string) => ({ id, "data-settings-search-entry": id, tabIndex: -1 });
 
 const onRadioGroupKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
   if (!["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp", "Home", "End"].includes(event.key)) return;
@@ -174,13 +177,13 @@ function AppearanceSettings({ active }: { active: boolean }) {
               tabIndex={motion === item.id ? 0 : -1} onClick={() => useAppStore.getState().setReducedMotionPreference(item.id)}>{item.label}</button>)}
           </div>
         </div>
-        <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("分别设置浅色和深色模式")}</div><div className="settings-row-description">{t("分别选择各自的主题、颜色和字体")}</div></div>
+        <div className="settings-row" {...searchAnchor(APPEARANCE_SETTING_IDS.separateModes)}><div className="settings-row-copy"><div className="settings-row-title">{t("分别设置浅色和深色模式")}</div><div className="settings-row-description">{t("分别选择各自的主题、颜色和字体")}</div></div>
           <button type="button" className="settings-toggle" role="switch" aria-label={t("分别设置浅色和深色模式")} aria-checked={separateModes} data-active={separateModes} onClick={() => setSeparateModes(!separateModes)}><span /></button>
         </div>
       </div></section>
       {variants.map(variant => <AppearanceColors advanced key={variant} variant={variant} separateModes={separateModes} active={active} />)}
       <section className="settings-group"><div className="settings-card">
-        <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("差异标记")}</div><div className="settings-row-description">{t("使用颜色或 +/- 标记显示更改")}</div></div>
+        <div className="settings-row" {...searchAnchor(APPEARANCE_SETTING_IDS.diffMarkers)}><div className="settings-row-copy"><div className="settings-row-title">{t("差异标记")}</div><div className="settings-row-description">{t("使用颜色或 +/- 标记显示更改")}</div></div>
           <div className="appearance-segmented" role="radiogroup" aria-label={t("差异标记")} onKeyDown={onRadioGroupKeyDown}>
             {([{ id: "color", label: t("颜色") }, { id: "symbols", label: "+/-" }] as const).map(item => <button key={item.id} type="button" role="radio" aria-checked={markers === item.id} tabIndex={markers === item.id ? 0 : -1}
               onClick={() => useAppStore.getState().setDiffMarkerStyle(item.id)}>{item.label}</button>)}
@@ -190,7 +193,7 @@ function AppearanceSettings({ active }: { active: boolean }) {
           <button type="button" className="settings-toggle" role="switch" aria-label={t("使用指针光标")} aria-checked={pointer} data-active={pointer} disabled={!active || desktopPointerCursors && !preferences}
             onClick={() => { void setPointerCursors(); }}><span /></button>
         </div>
-        <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("拼写检查")}</div><div className="settings-row-description">{t("输入时自动为拼写错误的单词添加下划线")}</div></div>
+        <div className="settings-row" {...searchAnchor(APPEARANCE_SETTING_IDS.spellCheck)}><div className="settings-row-copy"><div className="settings-row-title">{t("拼写检查")}</div><div className="settings-row-description">{t("输入时自动为拼写错误的单词添加下划线")}</div></div>
           <button type="button" className="settings-toggle" role="switch" aria-label={t("拼写检查")} aria-checked={spellCheck} data-active={spellCheck} disabled={!active || desktopSpellCheck && !preferences}
             onClick={() => { void setSpellCheck(); }}><span /></button>
         </div>

@@ -1353,6 +1353,27 @@ describe("SettingsCenter reasoning effort visibility", () => {
     }
   });
 
+  it("focuses registered appearance rows without activating their switches or radios", async () => {
+    render(<SettingsCenter />);
+    const search = screen.getByRole("searchbox", { name: "搜索设置" });
+    for (const [title, id, role] of [
+      ["拼写检查", "general-composer-spell-check", "switch"],
+      ["差异标记", "appearance-diff-markers", "radiogroup"],
+      ["分别设置浅色和深色模式", "appearance-separate-modes", "switch"],
+    ] as const) {
+      fireEvent.change(search, { target: { value: title } });
+      fireEvent.click(screen.getByRole("button", { name: title + "，外观" }));
+      const control = await screen.findByRole(role, { name: title });
+      const row = control.closest<HTMLElement>(".settings-row")!;
+      expect(row.id).toBe(id);
+      expect(row.dataset.settingsSearchEntry).toBe(id);
+      await waitFor(() => expect(document.activeElement).toBe(row));
+      expect(row.classList.contains("settings-search-highlight")).toBe(true);
+      if (role === "switch") expect(control.getAttribute("aria-checked")).toBe(title === "拼写检查" ? "true" : "false");
+      else expect(within(control).getByRole("radio", { name: "颜色", checked: true })).toBeTruthy();
+    }
+  });
+
   it("finds reduced motion by an animation synonym and focuses the real option", async () => {
     render(<SettingsCenter />);
     fireEvent.change(screen.getByRole("searchbox", { name: "搜索设置" }), { target: { value: "减少动画" } });
