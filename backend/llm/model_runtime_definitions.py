@@ -1058,10 +1058,29 @@ def _base_model(
     settings: Mapping[str, Any],
     origin: ModelOrigin = ModelOrigin.SYNTHETIC,
 ) -> ModelDefinition:
+    from backend.llm.model_catalog import custom_model_catalog_snapshot
     from backend.llm.model_metadata import source_guardian_model_metadata, source_model_metadata_source
 
-    metadata = get_provider_model_metadata(settings, model_id)
     declared = get_declared_provider_model_metadata(settings, model_id)
+    # A prefix match can supply context limits, never instructions or tools.
+    custom = custom_model_catalog_snapshot().get(model_id.lower()) if api == "openai-responses" else None
+    if custom is not None and custom.native_model_info is not None and not declared:
+        record = custom.native_model_info
+        if record["slug"] == model_id:
+            return _native_catalog_model(provider_id, record,
+                {**settings, "base_url": base_url, "max_tokens": max_tokens}, origin=ModelOrigin.EXPLICIT_CONFIG)
+    metadata = get_provider_model_metadata(settings, model_id)
+    extra = {
+        **source_guardian_model_metadata(model_id),
+        **({"model_messages": metadata["model_messages"]} if metadata["model_messages"] is not None else {}),
+        **copy_model_info_metadata(declared),
+    }
+    if custom is not None and custom.native_model_info is None:
+        if (custom.persistent_instructions is not None and extra.get("model_messages") is not None
+                and "persistent_instructions" not in (declared.get("model_messages") or {})):
+            extra["model_messages"] = {**extra["model_messages"], "persistent_instructions": custom.persistent_instructions}
+        if custom.experimental_supported_tools is not None and "experimental_supported_tools" not in declared:
+            extra["experimental_supported_tools"] = list(custom.experimental_supported_tools)
     try:
         configured_thinking_budget = int(settings.get("thinking_budget") or 0)
     except (TypeError, ValueError):
@@ -1114,11 +1133,7 @@ def _base_model(
         truncation_policy=metadata["truncation_policy"],
         supports_image_detail_original=metadata["supports_image_detail_original"],
         supports_search_tool=metadata["supports_search_tool"],
-        extra={
-            **source_guardian_model_metadata(model_id),
-            **({"model_messages": metadata["model_messages"]} if metadata["model_messages"] is not None else {}),
-            **copy_model_info_metadata(declared),
-        },
+        extra=extra,
         source_model_metadata=source_model_metadata_source(model_id),
         origin=origin,
         supports_hosted_web_search=metadata["supports_hosted_web_search"],

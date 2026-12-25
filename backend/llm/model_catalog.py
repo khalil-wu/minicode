@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import json
 from pathlib import Path
 import threading
@@ -24,6 +24,9 @@ class ResponsesModelCatalogEntry:
     default_reasoning_effort: str
     default_reasoning_summary: str
     multi_agent_reasoning_effort: str = ""
+    persistent_instructions: str | None = field(default=None, repr=False)
+    experimental_supported_tools: tuple[str, ...] | None = None
+    native_model_info: Mapping[str, Any] | None = field(default=None, repr=False, hash=False)
 
     @property
     def reasoning_effort_wire_map(self) -> dict[str, str]:
@@ -165,8 +168,34 @@ _SCOPED_CUSTOM_MODEL_CATALOG: ContextVar[Any] = ContextVar(
 
 
 def _parse_custom_catalog_entry(slug: str, raw: Any) -> ResponsesModelCatalogEntry:
+    from backend.services.llm_provider_helpers import _NATIVE_MODEL_REQUIRED_FIELDS, parse_native_model_catalog
+
     if not isinstance(raw, Mapping):
         raise ValueError(f"Custom model catalog entry for '{slug}' must be an object")
+    # core/config/mod.rs::load_catalog_json decodes a complete ModelsResponse.
+    # Keep its ModelInfo for the thread adapter. Legacy compact entries can
+    # still supply a template without claiming to be native descriptors.
+    if _NATIVE_MODEL_REQUIRED_FIELDS.issubset(raw):
+        native = parse_native_model_catalog({"models": [raw]}, explicit=True)[0]
+        context_window = native.get("context_window") or MODEL_CONTEXT_WINDOW_DEFAULT
+        return ResponsesModelCatalogEntry(
+            context_window=context_window,
+            max_context_window=native.get("max_context_window") or context_window,
+            reasoning_effort_levels=tuple(item["effort"] for item in native["supported_reasoning_levels"]),
+            default_reasoning_effort=native.get("default_reasoning_level") or "",
+            default_reasoning_summary=native["default_reasoning_summary"],
+            multi_agent_reasoning_effort=native.get("multi_agent_reasoning_effort") or "",
+            native_model_info=native,
+        )
+    messages = raw.get("model_messages")
+    if messages is not None and not isinstance(messages, Mapping):
+        raise ValueError(f"Custom model '{slug}' model_messages must be an object")
+    persistent = (messages or {}).get("persistent_instructions")
+    if persistent is not None and not isinstance(persistent, str):
+        raise ValueError(f"Custom model '{slug}' persistent_instructions must be a string")
+    tools = raw.get("experimental_supported_tools")
+    if tools is not None and (not isinstance(tools, list) or any(not isinstance(tool, str) for tool in tools)):
+        raise ValueError(f"Custom model '{slug}' experimental_supported_tools must be a list of strings")
     raw_ctx = raw.get("context_window", MODEL_CONTEXT_WINDOW_DEFAULT)
     if isinstance(raw_ctx, bool) or not isinstance(raw_ctx, int) or raw_ctx < 1:
         raise ValueError(f"Custom model '{slug}' context_window must be a positive integer")
@@ -206,6 +235,8 @@ def _parse_custom_catalog_entry(slug: str, raw: Any) -> ResponsesModelCatalogEnt
         default_reasoning_effort=default_effort,
         default_reasoning_summary=default_summary,
         multi_agent_reasoning_effort=multi_agent_effort,
+        persistent_instructions=persistent,
+        experimental_supported_tools=tuple(tools) if tools is not None else None,
     )
 
 
