@@ -1,4 +1,5 @@
-import { defineConfig, loadEnv } from "vite";
+/// <reference types="vitest/config" />
+import { defineConfig, loadEnv, type Plugin, type UserConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import fs from "fs";
 import path from "path";
@@ -40,7 +41,30 @@ const devCspRelaxPlugin = {
   },
 };
 
-export default defineConfig(async ({ command, mode }) => {
+// Mini has its own renderer. Loading main synchronously can initialize shared
+// services before the main window's settings host exists. Check emitted static
+// imports, including transitive shared chunks, without rejecting lazy imports.
+const miniEntryIsolation: Plugin = {
+  name: "minicode-mini-entry-isolation",
+  apply: "build",
+  generateBundle(_options, bundle) {
+    const entries = Object.values(bundle).filter((item) => item.type === "chunk" && item.isEntry);
+    const main = entries.find((item) => item.name === "main");
+    const mini = entries.find((item) => item.name === "miniQuickChat");
+    if (!main || !mini) this.error("Expected main and miniQuickChat renderer entries");
+    const paths = new Map([[mini.fileName, [mini.fileName]]]);
+    for (const [fileName, route] of paths) {
+      if (fileName === main.fileName) this.error(`Mini statically imports main: ${route.join(" -> ")}`);
+      const chunk = bundle[fileName];
+      if (chunk?.type !== "chunk") continue;
+      for (const dependency of chunk.imports) {
+        if (!paths.has(dependency)) paths.set(dependency, [...route, dependency]);
+      }
+    }
+  },
+};
+
+export default defineConfig(async ({ command, mode }): Promise<UserConfig> => {
   const desktopRelease = mode === "desktop-release";
   // Always resolve env files from the frontend project directory.
   const env = loadEnv(mode, import.meta.dirname, "");
@@ -87,7 +111,7 @@ export default defineConfig(async ({ command, mode }) => {
     ...(command === "serve" && process.env.MINICODE_E2E_VITE_CACHE_DIR
       ? { cacheDir: process.env.MINICODE_E2E_VITE_CACHE_DIR } : {}),
     worker: { format: "es" },
-    plugins: [react(), devCspRelaxPlugin],
+    plugins: [react(), devCspRelaxPlugin, miniEntryIsolation],
     // The workspace TypeScript service lives behind a Worker URL. Include its
     // import graph in the initial scan so opening the editor cannot replace
     // optimized React dependencies while a lazy panel is being loaded.
@@ -253,7 +277,10 @@ export default defineConfig(async ({ command, mode }) => {
                     || normalized.endsWith("/src.v2/lib/markdown-clipboard.ts")
                     || (
                       normalized.includes("/src.v2/chat/visualizations/")
-                      && !normalized.endsWith("/src.v2/chat/visualizations/visualization-state-projection.ts")
+                      // The Mini entry needs the projection and its data dependencies via
+                      // sendChatMessage. Bundling them with MarkdownRenderer pulls the
+                      // main window back into Mini before its settings host is initialized.
+                      && !/\/chat\/visualizations\/visualization-(?:state-projection|service|primitives|reference)\.ts$/.test(normalized)
                     )
                   );
                 },
