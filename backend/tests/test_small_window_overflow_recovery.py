@@ -20,7 +20,7 @@ from backend.agent.error_withholding import is_context_overflow_error
 from backend.agent.loop import run_agent_loop
 from backend.artifact.store import ArtifactStore
 from backend.config import AgentSettings, PermissionSettings, TokenBudget
-from backend.llm.base import LLMAdapter, StreamEvent, StreamEventType, ToolCallEvent, estimate_llm_context_tokens
+from backend.llm.base import LLMAdapter, LLMMessage, StreamEvent, StreamEventType, ToolCallEvent, estimate_llm_context_tokens
 from backend.llm.errors import classify_llm_error, sanitize_llm_error_message
 from backend.permissions.checker import PermissionChecker
 from backend.permissions.context import PermissionContext
@@ -86,6 +86,86 @@ def test_compaction_uses_the_provider_error_type_and_stops_at_the_prompt(
     assert [len(messages) for messages in requests] == request_lengths
     assert builder.export_snapshot()["history"] == before["history"]
     assert builder.export_snapshot()["compaction_count"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("old_calls", [("TRIM_OLD_TOOL",), ("TRIM_OLD_TOOL", "sibling")])
+async def test_compaction_retries_without_orphaned_tool_results(tmp_path: Path, old_calls: tuple[str, ...]) -> None:
+    from backend.tests.test_local_compaction_agent_inputs_chain import chat_receiver
+
+    async with chat_receiver(tmp_path / "wire", overflow_marker="TRIM_OLD_TOOL",
+            response_text="Reviewed the files.") as (adapter, requests, errors):
+        builder = ContextBuilder(llm=adapter, base_instructions="Source base")
+        for batch in (old_calls, ("recent",)):
+            builder.append_assistant_tool_calls([
+                ToolCallEvent(id=call_id, name="big_read", arguments={"file": call_id}) for call_id in batch])
+            for call_id in reversed(batch):
+                builder.append_tool_result(call_id, "big_read", ToolResult(content=f"Read {call_id}."))
+        builder.append_user("Keep this constraint.")
+        active = builder.append_assistant_tool_calls([ToolCallEvent(id="inflight", name="big_read", arguments={})])
+
+        assert await builder.compact() == "Reviewed the files."
+        assert not errors and len(requests) == 2
+        assert "TRIM_OLD_TOOL" in json.dumps(requests[0])
+        retry = requests[1]["messages"]
+        assert "TRIM_OLD_TOOL" not in json.dumps(retry)
+        assert [item["tool_call_id"] for item in retry if item["role"] == "tool"] == ["recent"]
+        assert [call["id"] for item in retry for call in item.get("tool_calls", [])] == ["recent"]
+        assert retry[-2]["content"] == "Keep this constraint."
+        assert "inflight" not in json.dumps(requests)
+        assert builder._history[-1] is active
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["call_first", "output_first", "unmatched_output"])
+async def test_overflow_removes_only_matching_history_items(order: str) -> None:
+    class Model:
+        async def stream_chat(self, messages, tools=None, metadata=None):
+            if any(item.content == "Old output" for item in messages):
+                raise _qwen_overflow(REAL_WINDOW + 1)
+            yield StreamEvent(type=StreamEventType.TEXT_CHUNK, content="Recovered.")
+            yield StreamEvent(type=StreamEventType.DONE)
+
+    call = LLMMessage(role="assistant", tool_calls=[ToolCallEvent(id="old", name="big_read", arguments={})])
+    output = LLMMessage(role="tool", tool_call_id="old", content="Old output")
+    standalone = LLMMessage(role="tool", name="context", client_authored=True, content="Independent context")
+    history = [call, standalone, output] if order == "call_first" else [output, standalone]
+    if order == "output_first":
+        history.append(call)
+    history.append(LLMMessage(role="user", content="Keep this request."))
+    accepted = []
+    builder = ContextBuilder(llm=Model(), base_instructions="Source base")
+    assert await builder._summarize_early(history, summarized_input=accepted) == "Recovered."
+    assert accepted == [standalone, history[-1]]
+    assert output in history
+
+
+@pytest.mark.asyncio
+async def test_cancelled_overflow_retry_preserves_the_original_tool_history() -> None:
+    requests = []
+
+    class Model:
+        async def stream_chat(self, messages, tools=None, metadata=None):
+            requests.append(messages)
+            if len(requests) == 1:
+                raise _qwen_overflow(REAL_WINDOW + 1)
+            if len(requests) == 2:
+                raise asyncio.CancelledError
+            yield StreamEvent(type=StreamEventType.TEXT_CHUNK, content="Recovered.")
+            yield StreamEvent(type=StreamEventType.DONE)
+
+    builder = ContextBuilder(llm=Model(), base_instructions="Source base")
+    builder.append_assistant_tool_calls([ToolCallEvent(id="old", name="big_read", arguments={})])
+    builder.append_tool_result("old", "big_read", ToolResult(content="Original output"))
+    builder.append_code_mode_notification(tool_call_id="old", cell_id="cell", text="Independent notice")
+    before = builder.export_snapshot()
+    with pytest.raises(asyncio.CancelledError):
+        await builder.compact()
+    assert builder.export_snapshot()["history"] == before["history"]
+    assert builder.export_snapshot()["compaction_count"] == 0
+    assert [item.content for item in requests[1][1:-1]] == ["Independent notice"]
+    assert await builder.compact() == "Recovered."
+    assert requests[2] == requests[0]
 
 
 def _qwen_overflow(tokens: int) -> httpx.HTTPStatusError:

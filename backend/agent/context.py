@@ -28,6 +28,7 @@ from backend.agent.compaction import (
     parse_compaction_output,
     restore_native_input_context,
     retain_user_inputs,
+    trim_compaction_input,
 )
 from backend.agent.context_window import CONTEXT_TOOL_NAMES, ContextWindowConfig, ContextWindowState
 from backend.agent.context_ledger import (
@@ -7184,11 +7185,12 @@ class ContextBuilder:
                     overflow = (exc.error_type == "prompt_too_long" if isinstance(exc, _CompactionStreamError)
                         else is_context_overflow_error(exc))
                     if overflow and working_messages:
+                        remaining = trim_compaction_input(working_messages)
                         logger.warning(
                             "Context window exceeded while compacting; removing oldest history item (%d -> %d). Error: %s",
-                            len(working_messages), len(working_messages) - 1, exc,
+                            len(working_messages), len(remaining), exc,
                         )
-                        working_messages.pop(0)
+                        working_messages = remaining
                         continue
                     logger.debug("LLM summarization failed: %s", exc)
                     raise
