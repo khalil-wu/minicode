@@ -15,6 +15,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from backend.agent.context import ContextBuilder
 from backend.agent.error_withholding import is_context_overflow_error
 from backend.agent.loop import run_agent_loop
 from backend.artifact.store import ArtifactStore
@@ -57,6 +58,34 @@ def test_provider_overflow_wordings_enter_reactive_compaction(message: str) -> N
 )
 def test_throttling_that_mentions_tokens_is_not_an_overflow(message: str) -> None:
     assert classify_llm_error(message).error_type != "prompt_too_long"
+
+
+@pytest.mark.parametrize(
+    "provider_error_type,diagnostic,request_lengths",
+    [
+        ("prompt_too_long", "Request rejected", [3, 2]),
+        ("auth", "Prompt too long", [3]),
+    ],
+)
+def test_compaction_uses_the_provider_error_type_and_stops_at_the_prompt(
+    provider_error_type: str, diagnostic: str, request_lengths: list[int],
+) -> None:
+    requests = []
+
+    class RejectingModel:
+        async def stream_chat(self, messages, tools=None, metadata=None):
+            requests.append(messages)
+            yield StreamEvent(type=StreamEventType.ERROR, content=diagnostic,
+                raw={"provider_error_type": provider_error_type})
+
+    builder = ContextBuilder(llm=RejectingModel(), base_instructions="Source base")
+    builder.append_user("Keep my original request.")
+    before = builder.export_snapshot()
+    with pytest.raises(RuntimeError, match=diagnostic):
+        asyncio.run(builder.compact())
+    assert [len(messages) for messages in requests] == request_lengths
+    assert builder.export_snapshot()["history"] == before["history"]
+    assert builder.export_snapshot()["compaction_count"] == 0
 
 
 def _qwen_overflow(tokens: int) -> httpx.HTTPStatusError:
