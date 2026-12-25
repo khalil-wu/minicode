@@ -332,6 +332,45 @@ describe("MenuOverlay mentions", () => {
     expect(await screen.findByRole("option", { name: /app/ })).toBeTruthy();
   });
 
+  it.each([true, false])("orders @ file-name matches before folders and path-only hits (desktop=%s)", async desktop => {
+    isDesktop.mockReturnValue(desktop);
+    const search = desktop ? fsSearchFiles : searchWorkspaceFiles;
+    search.mockResolvedValue([
+      { name: "evidence-folder", path: "evidence-folder", kind: "folder" },
+      { name: "evidence-file.md", path: "evidence-file.md", kind: "file" },
+      { name: "deep.md", path: "evidence-folder/deep.md", kind: "file" },
+      { name: "evidence.md", path: "src/dist/evidence.md", kind: "file" },
+      { name: "other.md", path: "other.md", kind: "file" },
+    ]);
+    const select = vi.fn();
+    render(<MenuOverlay open kind="mention" workspaceRoot="/repo" filter="@evidence" onSelect={select} />);
+    const rows = await screen.findAllByRole("option");
+    expect(rows.map(row => row.querySelector(".composer-menu-name")?.textContent)).toEqual([
+      "evidence-file.md", "evidence-folder", "deep.md",
+    ]);
+    expect(rows[0].getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(document, { key: "ArrowDown" });
+    fireEvent.keyDown(document, { key: "Enter" });
+    expect(select).toHaveBeenCalledWith("folder:evidence-folder");
+  });
+
+  it.each([true, false])("searches ./ paths relative to the root and preserves stable file-name ties (desktop=%s)", async desktop => {
+    isDesktop.mockReturnValue(desktop);
+    const search = desktop ? fsSearchFiles : searchWorkspaceFiles;
+    const paths = ["evidence-z.md", "Z/evidence-a.md", "A/evidence-a.md", "evidence-A.md", "evidence-long.md",
+      "build/evidence.md", "a\\coverage\\evidence.md", "src/.next/evidence.md", ".github/evidence.md", "src/buildable/evidence.md"];
+    search.mockResolvedValue(paths.map(path => ({ name: path.split(/[/\\]/).pop(), path: "C:/dist/project/" + path, kind: "file" })));
+    const select = vi.fn();
+    render(<MenuOverlay open kind="mention" workspaceRoot="C:/dist/project" filter="@./evidence#L2" onSelect={select} />);
+    const rows = await screen.findAllByRole("option");
+    expect(search).toHaveBeenCalledWith("C:/dist/project", "evidence", 10, "all");
+    expect(rows.map(row => row.textContent)).toEqual([
+      "evidence.md.github", "evidence.mdsrc/buildable", "evidence-A.md", "evidence-a.mdZ", "evidence-a.mdA", "evidence-z.md", "evidence-long.md",
+    ]);
+    fireEvent.click(rows[3]);
+    expect(select).toHaveBeenCalledWith("file:C:/dist/project/Z/evidence-a.md");
+  });
+
   it.each(["tree", "search"])("keeps the %s cache with its composer owner even in a shared workspace", async mode => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     const source = mode === "tree" ? fsListTree : fsSearchFiles;
