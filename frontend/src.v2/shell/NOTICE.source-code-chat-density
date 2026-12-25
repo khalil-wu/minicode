@@ -25,10 +25,13 @@ main-home illustration, project selector and text keep their consumers.
 The main-home scroll gutter yields to the primitive's own inline padding
 only while that empty state is present.
 
-The footer uses the existing SideChatPanel.css 6px control gap and shared
-model-control shrink rules. The model copy and its existing stack may shrink
-within their host; attachment, permission, model, effort, voice and send
-controls retain their existing event handlers, menus and owners.
+The footer uses the existing SideChatPanel.css control structure and the
+source Code toolbar's compact two pixel lane at widths below 240px. The
+primary attachment, permission and hook controls stay in a full-width row so
+their 28px and 26px hit targets remain intact. Usage, model, effort, voice and
+send controls use the second row and retain their existing event handlers,
+menus and owners. This is a scoped density adaptation for the retained Code
+host, not a new composer implementation.
 
 All rules are scoped to .mc-native-vscode-chat. Main ChatPane, Composer,
 conversation/draft stores and transport code are reused without a parallel

@@ -20,6 +20,34 @@
 .mc-native-vscode-chat .composer-model-controls { flex: 0 1 auto; }
 .mc-native-vscode-chat .composer-model-trigger-stack,
 .mc-native-vscode-chat .composer-model-trigger-copy { max-width: 100%; }
+/* Code's embedded chat keeps the same controls and handlers as the main
+ * composer. At narrow sash widths, preserve each 28px target and let the
+ * model/usage row move below the action row instead of compressing buttons
+ * under one another. The source Code toolbar uses a compact two pixel lane. */
+@container composer (max-width: 240px) {
+  .mc-native-vscode-chat .composer-container .composer-footer {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    column-gap: 2px;
+    row-gap: 2px;
+  }
+  .mc-native-vscode-chat .composer-footer-primary {
+    flex: 0 0 100%;
+    max-width: 100%;
+    margin-inline-end: auto;
+  }
+  .mc-native-vscode-chat .composer-footer-spacer { display: none; }
+  .mc-native-vscode-chat .composer-footer > .mc-tip { flex: 0 0 auto; }
+  .mc-native-vscode-chat .composer-model-controls {
+    flex: 1 1 48px;
+    max-width: max-content;
+  }
+  .mc-native-vscode-chat .composer-model-trigger-effort {
+    flex-shrink: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
 .mc-native-vscode-chat-sash { position: relative; flex: 0 0 4px; width: 4px; min-height: 0; --vscode-sash-hoverBorder: var(--focus-ring, #007fd4); }
 .mc-native-vscode-status { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 12px; padding: 24px; box-sizing: border-box; color: var(--text-primary); }
 .mc-native-vscode-status p { margin: 0; }
