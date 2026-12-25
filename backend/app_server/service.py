@@ -9679,6 +9679,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 pre_compact_snapshot = _strip_app_server_snapshot_keys(context_builder.export_snapshot())
                 focus = str(params.get("focus") or "").strip()
 
+                from backend.agent.agent_identity import AgentPath
                 from backend.agent.context_compaction_hooks import run_context_compaction_hook
                 from backend.agent.provider_protocol import build_llm_request_metadata
                 from backend.agent.run_context import RunContext
@@ -9737,6 +9738,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     run_id=compact_turn_id,
                     conversation_id=tid,
                 )
+                # Session::compaction_responses_metadata_for_window uses the
+                # standalone turn's identity, without the previous step's model
+                # settings, client extras or tool inventory.
+                source = thread_responses_metadata(record, thread_rt_for_compact.history_initialization)
+                source.update(session_id=tid, thread_id=tid, agent_name=AgentPath.main(tid).logical_name,
+                              turn_id=compact_turn_id, root_turn_id=compact_turn_id,
+                              turn_started_at_unix_ms=started_ms)
+                compact_request_metadata["_source_responses_metadata"] = source
                 compact_run = RunContext(context_builder=context_builder, hook_manager=hook_manager,
                     environment_thread_runtime=thread_rt_for_compact, turn_kind="compact")
                 compact_state = None
