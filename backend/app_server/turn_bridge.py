@@ -3835,6 +3835,22 @@ def _extend_recovered_history(
     return result
 
 
+def compaction_retry_notification(thread_id: str, turn_id: str, event_type: str,
+                                  data: Mapping[str, Any]) -> tuple[str, dict[str, Any]] | None:
+    """Project direct compaction callbacks for standalone and inline turns."""
+    if data.get("query_source") != "compact":
+        return None
+    if event_type == "system_notice" and data.get("level") == "warning":
+        return "warning", {"threadId": thread_id, "message": data["message"]}
+    if event_type == "error" and data.get("recoverable") and data.get("error_type") == "response_stream_disconnected":
+        from backend.conversations.public_projection import build_structured_turn_error
+
+        error = build_structured_turn_error(data["message"], error_type=data["error_type"],
+                                            additional_details=data.get("additional_details"))
+        return "error", {"threadId": thread_id, "turnId": turn_id, "error": v2_turn_error(error), "willRetry": True}
+    return None
+
+
 def thread_model_config(config: AppConfig, *, record: Any, selected_model: str, selected_provider: str,
         selected_effort: str, effective_summary: str | None, effective_service_tier: str | None,
         output_schema: dict[str, Any] | None = None) -> AppConfig:
@@ -6721,6 +6737,9 @@ async def run_thread_turn(
 
         async def _on_runtime_emit(event_type: str, event_data: Mapping[str, Any]) -> None:
             if not isinstance(event_data, Mapping):
+                return
+            if retry := compaction_retry_notification(thread_id, turn_id, event_type, event_data):
+                await _notify_turn(*retry)
                 return
             if is_review_task and event_type == "item.completed":
                 emitted_item = event_data.get("item")

@@ -1517,6 +1517,8 @@ class ResponsesStreamError(RuntimeError):
         self.body["message"] = diagnostic
         self.raw["provider_error"] = self.body
         self.status_code = self.raw.get("status_code")
+        self.retry_after_seconds = self.raw.get("retry_after_seconds")
+        self.retry_after_source = self.raw.get("retry_after_source")
         from backend.llm.response_debug_context import (
             ResponseDebugContext,
             extract_response_debug_context_from_headers,
@@ -3049,13 +3051,14 @@ class OpenAIAdapter(LLMAdapter):
     def has_compaction_route(self, metadata) -> bool:
         return self._responses_turn_owner(metadata) in self._responses_turn_states
 
-    async def compact_context_v2(self, messages, *, tools=None, metadata=None, turn_context=None, background=False, prepared=None):
+    async def compact_context_v2(self, messages, *, tools=None, metadata=None, turn_context=None, background=False,
+                                 prepared=None, on_retry=None):
         if not self.remote_compaction_v2:
             raise ValueError("Remote compaction V2 is not enabled for this provider")
         from backend.llm.compaction_v2 import compact
 
         return await compact(self, messages, tools=tools, metadata=metadata,
-            turn_context=turn_context, background=background, prepared=prepared)
+            turn_context=turn_context, background=background, prepared=prepared, on_retry=on_retry)
 
     async def compact_context(
         self, messages: list[LLMMessage], *, turn_context: LLMTurnContext | None = None,
@@ -6340,12 +6343,9 @@ class OpenAIAdapter(LLMAdapter):
             raw = _adapter_error_raw(exc, "openai_responses")
             # responses_websocket.rs:682–686,1036–1040. A peer close is a
             # stream failure even if the peer sent a normal close frame.
-            disconnected = websocket_request is not None and websocket_request.close_code is not None
+            disconnected = websocket_request.disconnect_reason if websocket_request is not None else None
             if disconnected:
-                raw.update(event_type="websocket_closed", provider_error_message=(
-                    "WebSocket protocol error: Connection reset without closing handshake"
-                    if websocket_request.close_code == 1006 else "websocket closed by server before response.completed"
-                ))
+                raw.update(event_type="websocket_closed", provider_error_message=disconnected)
             yield StreamEvent(
                 type=StreamEventType.ERROR,
                 content=_adapter_error_content("LLM 流式响应异常", exc),

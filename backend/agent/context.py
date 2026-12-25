@@ -6733,6 +6733,20 @@ class ContextBuilder:
             window.fallback_delivered = True
             self._history_store.append(LLMMessage(role="developer", content=config.auto_compact_fallback_prompt))
 
+    async def _emit_compaction_retry(self, retry: int, limit: int, detail: str) -> None:
+        execution = self._tool_execution_context
+        if execution is None or execution.emit_event is None:
+            return
+        if retry:
+            event = AgentEvent.error(f"Reconnecting... {retry}/{limit}",
+                                     error_type="response_stream_disconnected", recoverable=True)
+            event.data["additional_details"] = detail
+        else:
+            message = f"Falling back from WebSockets to HTTPS transport. {detail}"
+            event = AgentEvent(type="system_notice", data={"level": "warning", "message": message, "content": message})
+        event.data["query_source"] = "compact"
+        await execution.emit_event(event.type, event.data)
+
     async def _compact_native_context(
         self, focus: str, restore_state: AgentState | None, *,
         replacement_budget: TokenBudget | None = None,
@@ -6799,6 +6813,7 @@ class ContextBuilder:
             replacement = await self._llm.compact_context_v2(messages, tools=tools,
                 metadata=effective_metadata,
                 turn_context=self._llm_turn_context,
+                on_retry=self._emit_compaction_retry,
                 prepared=prepared_v2)
         else:
             replacement = await self._llm.compact_context(messages, turn_context=self._llm_turn_context)

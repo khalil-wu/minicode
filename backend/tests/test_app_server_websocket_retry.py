@@ -384,12 +384,21 @@ async def test_reconnect_keeps_only_finished_websocket_messages(tmp_path, monkey
 
 
 @asynccontextmanager
-async def _fallback_server(settings, workspace, *, sse_failures):
+async def _fallback_server(settings, workspace, *, sse_failures, compact_retries=None):
     requests = []
 
     def generate(kind, body):
         requests.append((kind, body))
         index = len(requests)
+        if compact_retries is not None:
+            from backend.tests.test_app_server_message_phase import _compaction_response
+
+            if body["input"][-1].get("type") != "compaction_trigger":
+                return _provider_final(f"resp_{index}", "Done.")
+            frames = _compaction_response()
+            if kind == "ws" or sum(k == "sse" for k, _ in requests) <= sse_failures:
+                return frames[:-1]
+            return frames
         frames = _responses([(f"msg_{index}", "final_answer", f"Message {index}.")])
         for frame in frames:
             if "response" in frame:
@@ -418,6 +427,11 @@ async def _fallback_server(settings, workspace, *, sse_failures):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         _write_websocket_settings(settings, workspace, listener.getsockname()[1])
+        if compact_retries is not None:
+            config = json.loads(settings.read_text())
+            config["model_providers"]["phase_fixture"].update(
+                capabilities={"remote_compaction": "v2"}, stream_max_retries=compact_retries)
+            settings.write_text(json.dumps(config))
         task = asyncio.create_task(server.serve(sockets=[listener]))
         try:
             async with asyncio.timeout(5):
@@ -427,6 +441,54 @@ async def _fallback_server(settings, workspace, *, sse_failures):
         finally:
             server.should_exit = True
             await asyncio.wait_for(task, 5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit,sse_failures", [(0, 0), (2, 1), (5, 3)])
+async def test_v2_compact_exhaustion_restarts_the_http_retry_budget_once(tmp_path, monkeypatch, limit, sse_failures):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    retries = min(limit, 2)
+    async with _fallback_server(settings, workspace, sse_failures=sse_failures, compact_retries=limit) as requests:
+        async with _desktop_socket(workspace, tmp_path / "store") as (rpc, receive, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            assert (await _run_turn(rpc, receive, tid))["status"] == "completed"
+            mark = len(events)
+            await rpc("thread/compact/start", threadId=tid)
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            turn = end["params"]["turn"]
+            success = sse_failures <= retries
+            assert turn["status"] == ("completed" if success else "failed")
+            assert [kind for kind, _ in requests[1:]] == ["ws"] * (1 + retries) + ["sse"] * min(sse_failures + 1, retries + 1)
+            compact = [body for _, body in requests[1:]]
+            assert all(body["input"][-1] == {"type": "compaction_trigger"} for body in compact)
+            assert all(body["input"] == compact[0]["input"] and "previous_response_id" not in body for body in compact)
+            assert all(body["client_metadata"]["turn_id"] == turn["id"] for body in compact)
+            notices = [e for e in events[mark:] if e.get("method") in {"error", "warning"}]
+            assert [e["method"] for e in notices] == ["error"] * int(retries == 2) + ["warning"] + ["error"] * sse_failures
+            disconnected = "stream disconnected before completion: websocket closed by server before response.completed"
+            if retries == 2:
+                assert notices.pop(0)["params"] == {
+                    "threadId": tid, "turnId": turn["id"], "willRetry": True,
+                    "error": {"message": "Reconnecting... 2/2", "misalignment": None,
+                              "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": None}},
+                              "additionalDetails": disconnected},
+                }
+            assert notices.pop(0)["params"] == {"threadId": tid,
+                "message": f"Falling back from WebSockets to HTTPS transport. {disconnected}"}
+            for n, entry in enumerate(notices[:retries], 1):
+                assert entry["params"]["willRetry"] is True
+                assert entry["params"]["error"]["message"] == f"Reconnecting... {n}/{retries}"
+                assert entry["params"]["error"]["additionalDetails"] == (
+                    "stream disconnected before completion: stream closed before response.completed")
+            if not success:
+                assert notices[-1]["params"]["willRetry"] is False
+                assert notices[-1]["params"]["error"] == turn["error"]
+            assert (await _run_turn(rpc, receive, tid, "After compaction."))["status"] == "completed"
+            assert requests[-1][0] == "sse"
+            assert ("fixture-window" in str(requests[-1][1]["input"])) == success
 
 
 @pytest.mark.asyncio

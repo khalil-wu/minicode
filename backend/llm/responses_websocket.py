@@ -198,6 +198,14 @@ class ResponsesWebSocketRequest:
         return bool(items and self.response and self.response.get("status", "completed") == "completed"
                     and self.response.get("output") == items)
 
+    @property
+    def disconnect_reason(self) -> str | None:
+        if self.close_code is None:
+            return None
+        if self.close_code == 1006:
+            return "WebSocket protocol error: Connection reset without closing handshake"
+        return "websocket closed by server before response.completed"
+
     async def interrupt(
         self,
         *,

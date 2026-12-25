@@ -415,7 +415,7 @@ def prepare_request(
     )
 
 
-async def compact(adapter, messages, *, tools, metadata, turn_context, background=False, prepared=None):
+async def compact(adapter, messages, *, tools, metadata, turn_context, background=False, prepared=None, on_retry=None):
     from backend.llm.openai_adapter import _responses_detach_provider_json, _get_attr_or_item, ResponsesStreamError
 
     request = prepared if prepared is not None else prepare_request(adapter, messages, tools=tools, metadata=metadata)
@@ -428,19 +428,38 @@ async def compact(adapter, messages, *, tools, metadata, turn_context, backgroun
     )
     options = SideQueryOptions(operation="compact", enable_prompt_cache=False,
         max_retries=0 if background else foreground_retries, query_source="compact")
+    foreground_websocket = settings.responses_websocket and not background
+    disconnect_reason = None
+
+    async def report_retry(error, attempt):
+        from backend.llm.errors import sanitize_llm_error_message
+
+        # Release builds hide the first WebSocket reconnect. A switch is
+        # announced after Retry-After, before the first HTTP attempt.
+        if attempt and (not disconnect_reason or (attempt == 1 and adapter.responses_stream_transport == "websocket")):
+            return
+        detail = (f"stream disconnected before completion: {disconnect_reason}" if disconnect_reason
+                  else sanitize_llm_error_message(error, include_provider_details=False))
+        await on_retry(attempt, foreground_retries, detail)
 
     async def complete(_messages, *, context):
+        nonlocal disconnect_reason
+        disconnect_reason = None
         adapter.annotate_side_call(context, provider=settings.provider, model_id=settings.model)
         request_metadata = {**(metadata or {}), **context.request_metadata()}
         # compact_remote_v2.rs::run_remote_compaction_request_v2 uses the
         # foreground client's transport. Background work takes a read-only
         # copy of the turn route and never leases the foreground websocket.
-        if settings.responses_websocket and not background:
+        if foreground_websocket:
             async with aclosing(await adapter._acquire_responses_websocket(request_metadata)) as websocket:
                 stream = adapter._emit_responses_websocket_events(payload, request=websocket,
                     metadata=request_metadata, wire_payload_sink=None, base_headers=request.headers,
                     request_url=request.request_url, proxy_mode=settings.proxy_mode)
-                return await collect(stream, context=context, websocket=websocket)
+                try:
+                    return await collect(stream, context=context, websocket=websocket)
+                finally:
+                    if websocket.disconnect_reason:
+                        disconnect_reason = websocket.disconnect_reason
         wire = await adapter._prepare_http_request(payload, metadata=request_metadata,
             base_headers=request.headers)
         stream = adapter._emit_responses_http_stream_events(payload, metadata=request_metadata,
@@ -448,6 +467,7 @@ async def compact(adapter, messages, *, tools, metadata, turn_context, backgroun
         return await collect(stream, context=context)
 
     async def collect(stream, *, context, websocket=None):
+        nonlocal disconnect_reason
         items = []
         completed = None
         async with aclosing(stream):
@@ -465,9 +485,13 @@ async def compact(adapter, messages, *, tools, metadata, turn_context, backgroun
                     break
                 elif kind in {"error", "response.error", "response.failed"}:
                     response = _get_attr_or_item(event, "response", event)
-                    raise ResponsesStreamError(kind, _get_attr_or_item(response, "error", response),
-                        fallback="Remote compaction V2 failed")
+                    # Wrapped WebSocket failures may carry status and Retry-After
+                    # beside the error object. Preserve both layers for parsing.
+                    error = _get_attr_or_item(response, "error", None)
+                    raise ResponsesStreamError(kind, error if isinstance(error, str) else response,
+                                               fallback="Remote compaction V2 failed")
         if completed is None:
+            disconnect_reason = "stream closed before response.completed"
             raise RuntimeError("Remote compaction V2 stream closed before response.completed")
         outputs = [item for item in items if item.get("type") == "compaction"]
         if len(outputs) != 1:
@@ -494,4 +518,6 @@ async def compact(adapter, messages, *, tools, metadata, turn_context, backgroun
         context.record["compaction_output_items"] = len(window["output"])
         return LLMMessage(role="assistant", provider_items=[window])
 
-    return await adapter._run_auxiliary_call(messages, options=options, turn_context=turn_context, complete=complete)
+    return await adapter._run_auxiliary_call(messages, options=options, turn_context=turn_context, complete=complete,
+        switch_transport=adapter.try_fallback_transport if foreground_websocket else None,
+        on_retry=report_retry if on_retry is not None and not background else None)
