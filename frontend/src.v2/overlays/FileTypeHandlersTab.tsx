@@ -23,7 +23,29 @@ import {
   usePluginViewerPreferences,
 } from "../lib/plugin-viewer-store";
 import { SettingsHostIcon } from "./SettingsHostIcon";
+import { SettingsSourceIcon } from "./SettingsSourceIcon";
 import "./FileTypeHandlersTab.css";
+
+function RetryButton({ pending, onRetry, describedBy }: {
+  pending: boolean;
+  onRetry: () => void;
+  describedBy?: string;
+}) {
+  const { formatMessage } = useI18n();
+  return (
+    <button
+      type="button"
+      className="settings-action-button file-type-handlers-retry"
+      aria-describedby={describedBy}
+      aria-busy={pending || undefined}
+      disabled={pending}
+      onClick={onRetry}
+    >
+      {pending && <span className="settings-refresh-spinner"><SettingsSourceIcon icon="spinner" size={12} /></span>}
+      {formatMessage({ id: "common.retry", defaultMessage: "Retry" })}
+    </button>
+  );
+}
 
 interface FileExtensionRowProps {
   hostId: string;
@@ -38,7 +60,7 @@ function FileExtensionRow({
   catalog,
   preferredViewers,
 }: FileExtensionRowProps) {
-  const { t: tr } = useI18n();
+  const { t: tr, formatMessage } = useI18n();
   const labelId = useId();
   const [attempt, setAttempt] = useState<{
     selection: string;
@@ -65,8 +87,8 @@ function FileExtensionRow({
 
   const selectedLabel =
     displayedSelection === BUILT_IN_VIEWER_SELECTION
-      ? tr("内置")
-      : selectedViewer?.title ?? tr("未设置");
+      ? formatMessage({ id: "settings.fileTypeHandlers.default" })
+      : selectedViewer?.title ?? formatMessage({ id: "settings.fileTypeHandlers.unset" });
 
   const selectValue =
     displayedSelection === BUILT_IN_VIEWER_SELECTION
@@ -87,53 +109,51 @@ function FileExtensionRow({
   };
 
   return (
-    <div className="file-type-handlers-row" data-file-viewer-extension={extension}>
-      <div className="file-type-handlers-row-main">
-        <div className="settings-row-copy">
+    <div className="settings-row" data-file-viewer-extension={extension}>
+      <div className="settings-row-copy">
+        <div className="settings-row-title">
           <span id={labelId} className="file-type-handlers-ext">.{extension}</span>
-          {attempt?.showRetry && (
-            <div className="file-type-handlers-alert" role="alert">
-              {tr("无法保存你的文件处理程序偏好设置")}
-            </div>
-          )}
         </div>
-        <div className="file-type-handlers-controls">
-          {attempt?.showRetry && (
-            <button
-              type="button"
-              className="settings-action-button"
-              aria-describedby={labelId}
-              aria-busy={attempt.pending || undefined}
-              disabled={attempt.pending}
-              onClick={() => void commitSelection(attempt.selection, true)}
-            >
-              {tr("重试")}
-            </button>
-          )}
-          <SelectMenu
-            className="settings-select file-type-handlers-select"
-            ariaLabel={tr("选择 .{v0} 文件的查看器", { v0: extension })}
-            value={selectValue}
-            selectedLabel={selectedLabel}
-            align="end"
-            menuWidth={220}
-            sideOffset={6}
-            onValueChange={(nextValue) => {
-              if (!nextValue || nextValue === displayedSelection) return;
-              void commitSelection(nextValue);
-            }}
-          >
-            <option value={BUILT_IN_VIEWER_SELECTION}>{tr("内置")}</option>
-            {matching.map((viewer) => {
-              const identity = pluginViewerIdentity(viewer);
-              return (
-                <option key={identity} value={identity}>
-                  {viewer.title}
-                </option>
-              );
-            })}
-          </SelectMenu>
-        </div>
+        {attempt?.showRetry && (
+          <div className="settings-row-description">
+            <span role="alert">{formatMessage({ id: "settings.fileTypeHandlers.saveFailed" })}</span>
+          </div>
+        )}
+      </div>
+      <div className="settings-row-control">
+        {attempt?.showRetry && (
+          <RetryButton
+            describedBy={labelId}
+            pending={attempt.pending}
+            onRetry={() => void commitSelection(attempt.selection, true)}
+          />
+        )}
+        <SelectMenu
+          className="settings-select settings-select-regular"
+          popoverClassName="file-type-handlers-menu"
+          itemRole="menuitemradio"
+          triggerChevron="regular"
+          ariaLabel={tr("选择 .{v0} 文件的查看器", { v0: extension })}
+          value={selectValue}
+          selectedLabel={selectedLabel}
+          align="end"
+          sideOffset={5}
+          menuMaxHeight="viewport"
+          onValueChange={(nextValue) => {
+            if (!nextValue || nextValue === displayedSelection) return;
+            void commitSelection(nextValue);
+          }}
+        >
+          <option value={BUILT_IN_VIEWER_SELECTION}>{formatMessage({ id: "settings.fileTypeHandlers.default" })}</option>
+          {matching.map((viewer) => {
+            const identity = pluginViewerIdentity(viewer);
+            return (
+              <option key={identity} value={identity}>
+                {viewer.title}
+              </option>
+            );
+          })}
+        </SelectMenu>
       </div>
     </div>
   );
@@ -256,7 +276,7 @@ function UrlOriginRow({
 }
 
 export const FileTypeHandlersTab = ({ active = true }: { active?: boolean }) => {
-  const { t: tr } = useI18n();
+  const { t: tr, formatMessage } = useI18n();
   const { hosts, hostId, error: hostError, loadHosts, selectHost } = useSettingsHost(active);
   const { preferredViewers, preferredUrlViewers } = usePluginViewerPreferences();
   const catalogState = usePluginViewerCatalog(hostId, active);
@@ -326,13 +346,9 @@ export const FileTypeHandlersTab = ({ active = true }: { active?: boolean }) => 
           className="file-type-handlers-section"
           data-settings-section="file-type-handlers-files"
         >
-          <header className="settings-section-heading-row">
-            <div>
-              <div className="settings-section-title">{tr("文件")}</div>
-              <p className="settings-section-description">
-                {tr("选择用于打开特定扩展名文件的插件。")}
-              </p>
-            </div>
+          <header className="settings-section-heading">
+            <div className="settings-section-title">{formatMessage({ id: "settings.viewers.files" })}</div>
+            <p className="settings-section-description">{formatMessage({ id: "settings.viewers.filesDescription" })}</p>
           </header>
           <div className="settings-card">
             {extensions.map((extension) => (
@@ -344,28 +360,26 @@ export const FileTypeHandlersTab = ({ active = true }: { active?: boolean }) => 
                 preferredViewers={preferredViewers}
               />
             ))}
-            {catalogState.isError ? (
-              <div className="file-type-handlers-status-row" role="alert">
-                <span>{tr("无法加载文件处理程序")}</span>
-                <button
-                  type="button"
-                  className="settings-action-button"
-                  aria-busy={catalogState.isFetching}
-                  disabled={catalogState.isFetching}
-                  onClick={catalogState.refetch}
-                >
-                  {tr("重试")}
-                </button>
-              </div>
-            ) : showCatalogLoading ? (
-              <div className="file-type-handlers-status-row" role="status">
-                <span className="file-type-handlers-loading">
-                  <LoaderCircle className="settings-spin" aria-hidden="true" />
-                  <span>{tr("正在加载文件处理程序")}</span>
-                </span>
-              </div>
-            ) : null}
           </div>
+          {catalogState.isError ? (
+            <div className="settings-row">
+              <div className="settings-row-copy">
+                <div className="settings-row-title">
+                  <span role="alert">{formatMessage({ id: "settings.fileTypeHandlers.loadFailed" })}</span>
+                </div>
+              </div>
+              <div className="settings-row-control">
+                <RetryButton pending={catalogState.isFetching} onRetry={catalogState.refetch} />
+              </div>
+            </div>
+          ) : showCatalogLoading ? (
+            <div className="file-type-handlers-status-row" role="status">
+              <span className="file-type-handlers-loading">
+                <LoaderCircle className="settings-spin" aria-hidden="true" />
+                <span>{formatMessage({ id: "settings.fileTypeHandlers.loading" })}</span>
+              </span>
+            </div>
+          ) : null}
         </section>
       )}
 
