@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.agent.codex_prompts import codex_collaboration_mode, codex_model_instructions
 from backend.agent.context import ContextBuilder
 from backend.agent.message import AgentEvent
 from backend.agent.state import AgentState
@@ -2812,6 +2813,21 @@ def test_conversation_transcript_marks_process_blocks_failed_on_agent_error(monk
     assert blocks[0]["status"] == "failed"
 
 
+def _assert_inherited_context(messages, title, body, user_input) -> None:
+    assert [m.role for m in messages] == ["system", "developer", "developer", "user"]
+    system, environment, mode, user = messages
+    assert system.content == codex_model_instructions()
+    assert environment.content.startswith("## Environment\n")
+    for value in (title, body):
+        assert environment.content.count(value) == 1
+        assert all(value not in m.content for m in (system, mode, user))
+    assert mode.content_kind == "collaboration_mode.instructions"
+    assert mode.content == codex_collaboration_mode("default")
+    assert user.content.startswith("<system-reminder>")
+    assert "<environment_context>" in user.content
+    assert user.content.endswith(user_input)
+
+
 def test_context_builder_restores_inherited_summary_memory(tmp_path) -> None:
     builder = ContextBuilder()
     builder.load_snapshot(
@@ -2835,10 +2851,10 @@ def test_context_builder_restores_inherited_summary_memory(tmp_path) -> None:
         )
     )
 
-    assert messages[0].role == "system"
-    assert "Inherited conversation memory" in messages[0].content
-    assert "external MCP first" in messages[0].content
-    assert all(msg.role != "user" or "Inherited conversation memory" not in msg.content for msg in messages[1:])
+    _assert_inherited_context(
+        messages, "Inherited conversation memory",
+        "User prefers concise progress updates and external MCP first.", "Continue the refactor",
+    )
 
 
 def test_context_builder_injects_profile_memory_without_visible_transcript(tmp_path) -> None:
@@ -2870,14 +2886,9 @@ def test_context_builder_injects_profile_memory_without_visible_transcript(tmp_p
         )
     )
 
-    assert messages[0].role == "system"
-    assert "Inherited user profile" in messages[0].content
-    assert "Likes concise Chinese responses" in messages[0].content
-    assert [message.role for message in messages] == ["system", "developer", "user"]
-    assert "<collaboration_mode>" in messages[1].content
-    assert messages[2].content.startswith("<system-reminder>")
-    assert "<environment_context>" in messages[2].content
-    assert messages[-1].content.endswith("Start a new session")
+    _assert_inherited_context(
+        messages, "Inherited user profile", memory.read_file("user_profile.md").strip(), "Start a new session",
+    )
 
 
 async def _admit_fake_turn(kwargs) -> None:

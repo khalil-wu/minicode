@@ -31,46 +31,38 @@ def test_context_builder_uses_layered_prompt_contract() -> None:
     state.tool_runtime_guidance = "Runtime contract: stable tool routing belongs in the system context."
 
     messages = asyncio.run(ContextBuilder().build(state.user_message, state))
-    system = messages[0].content
-    runtime_messages = [message for message in messages
-        if message.role == "developer" and state.tool_runtime_guidance in message.content]
-    assert len(runtime_messages) == 1
-    developer = runtime_messages[0]
-    user = messages[-1].content
-
-    assert system.startswith(codex_model_instructions())
-    assert SYSTEM_PROMPT_DYNAMIC_BOUNDARY in system
-    assert "Runtime contract" not in system
-    assert developer.role == "developer"
-    assert "Runtime contract" in developer.content
-    assert messages[1].content == codex_collaboration_mode("default")
-    assert messages.index(developer) > 1
-    assert user.startswith("<system-reminder>")
-    assert "Runtime contract" not in user
-    assert user.endswith("write README")
-    assert "<routing>" not in system
+    assert [m.role for m in messages] == ["system", "developer", "developer", "user"]
+    system, environment, mode, user = messages
+    assert system.content == codex_model_instructions()
+    assert "<routing>" not in system.content
+    assert environment.content.startswith("## Environment\n")
+    assert mode.content_kind == "collaboration_mode.instructions"
+    assert mode.content == codex_collaboration_mode("default")
+    assert user.content.startswith("<system-reminder>")
+    assert "<environment_context>" in user.content
+    assert user.content.endswith("write README")
+    assert all("Runtime contract" not in m.content for m in messages)
+    assert all(SYSTEM_PROMPT_DYNAMIC_BOUNDARY not in m.content for m in messages)
 
 
 def test_prompt_dynamic_boundary_keeps_system_prefix_stable() -> None:
     clear_system_prompt_sections()
     state = AgentState(user_message="write README")
     state.tool_runtime_guidance = "Runtime guidance belongs after the cache boundary."
-    first = PromptBuilderV2().build(state=state)
-    second = PromptBuilderV2().build(state=state)
+    first = PromptBuilderV2().build(state=state, persistent_context="First context")
+    second = PromptBuilderV2().build(state=state, persistent_context="Second context")
 
-    first_static = first.render_system().split(SYSTEM_PROMPT_DYNAMIC_BOUNDARY)[0]
-    second_static = second.render_system().split(SYSTEM_PROMPT_DYNAMIC_BOUNDARY)[0]
-
-    assert first_static == second_static
-    assert "Runtime guidance belongs after the cache boundary." not in first.render_system()
+    # The separator belongs to the cache rendering, never the provider input.
+    for parts, expected in ((first, "First context"), (second, "Second context")):
+        stable, dynamic = parts.render_system().split(f"\n\n{SYSTEM_PROMPT_DYNAMIC_BOUNDARY}\n\n")
+        assert stable == codex_model_instructions()
+        assert dynamic == parts.context and dynamic.endswith(expected)
+        assert state.tool_runtime_guidance not in parts.render_system()
 
     messages = asyncio.run(ContextBuilder().build(state.user_message, state))
-    assert messages[1].role == "developer"
-    assert messages[1].content == codex_collaboration_mode("default")
-    runtime_messages = [message for message in messages
-        if message.role == "developer" and state.tool_runtime_guidance in message.content]
-    assert len(runtime_messages) == 1 and messages.index(runtime_messages[0]) > 1
-    assert "Runtime guidance belongs after the cache boundary." not in messages[-1].content
+    assert messages[0].content == first.stable == second.stable
+    assert all(state.tool_runtime_guidance not in m.content for m in messages)
+    assert all(SYSTEM_PROMPT_DYNAMIC_BOUNDARY not in m.content for m in messages)
 
 
 def test_prompt_ignores_removed_legacy_harness_guidance_field() -> None:
