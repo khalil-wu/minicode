@@ -1,56 +1,56 @@
 import { _electron } from "playwright";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { createServer } from "node:http";
-import { createServer as createPortServer } from "node:net";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { runAudit } from "./audit-runtime.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const label = process.argv[2] || "current";
 const dist = path.resolve(root, process.argv[3] || "frontend/dist");
 const evidence = path.join(root, "output/playwright/interaction-performance-20261024", label);
-const profile = process.argv[4] || await mkdtemp(path.join(tmpdir(), "minicode-interaction-profile-"));
-const workspace = path.join(profile, "workspace");
-await mkdir(evidence, { recursive: true });
-await mkdir(workspace, { recursive: true });
-await mkdir(path.join(profile, "data"), { recursive: true });
-await mkdir(path.join(profile, "managed"), { recursive: true });
-await writeFile(path.join(workspace, "example.ts"), "export function sum(a: number, b: number) { return a + b; }\n");
-await writeFile(path.join(profile, "desktop-preferences.json"), JSON.stringify({ localeOverride: "zh-CN", questionNotifications: false, turnCompletionNotifications: "never" }));
-await writeFile(path.join(profile, "data/active_workspace.json"), JSON.stringify({ root: workspace }));
-const trustedRoots = process.argv[4] ? JSON.parse(await readFile(path.join(profile, "data/trusted_workspaces.json"), "utf8")).roots : [];
-await writeFile(path.join(profile, "data/trusted_workspaces.json"), JSON.stringify({ version: 1, roots: [...trustedRoots, workspace] }));
-await writeFile(path.join(profile, "settings.json"), JSON.stringify({ agent: { code_mode_only: true }, memory: { enabled: false } }));
+const example = "export function sum(a: number, b: number) { return a + b; }\n";
+let profile, workspace, providerUrl, backendPort, evidenceReady = false;
+let entry = path.join(root, "desktop/main.js");
 
-const markdown = Array.from({ length: 16 }, (_, section) => `## Section ${section + 1}\n\nThis is a controlled long conversation for measuring buttons and layout.\n\n| Item | Result |\n| --- | --- |\n${Array.from({ length: 6 }, (_, row) => `| Entry ${row} | Verified renderer fixture |`).join("\n")}\n\n\`\`\`typescript\n${Array.from({ length: 16 }, (_, line) => `const item${line} = ${line} + ${section};`).join("\n")}\n\`\`\`\n`).join("\n");
-const provider = createServer(async (request, response) => {
-  if (request.method === "GET") { response.setHeader("content-type", "application/json"); response.end(JSON.stringify({ data: [{ id: "interaction-fixture" }] })); return; }
-  const chunks = [];
-  for await (const chunk of request) chunks.push(chunk);
-  const body = JSON.parse(Buffer.concat(chunks).toString());
-  const isTask = Boolean(body.tools?.length);
-  response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-  const content = isTask ? markdown : "Interaction performance fixture";
-  response.write(`data: ${JSON.stringify({ id: "interaction-reply", choices: [{ index: 0, delta: { content }, finish_reason: null }] })}\n\n`);
-  response.write(`data: ${JSON.stringify({ id: "interaction-reply", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n`);
-  response.end("data: [DONE]\n\n");
-});
-await new Promise(resolve => provider.listen(0, "127.0.0.1", resolve));
-const providerUrl = `http://127.0.0.1:${provider.address().port}/v1`;
-const portServer = createPortServer();
-await new Promise(resolve => portServer.listen(0, "127.0.0.1", resolve));
-const backendPort = portServer.address().port;
-await new Promise(resolve => portServer.close(resolve));
-const { ELECTRON_RUN_AS_NODE: ignoredNodeMode, ...environment } = process.env;
-const errors = [], wire = [], checks = [], measurements = [], logs = [];
-let app;
-try {
-  let entry = path.join(root, "desktop/main.js");
+// A supplied profile reuses an existing benchmark fixture and its conversations.
+// Never initialize a user's profile or add a workspace to its trust list.
+async function verifyFixture() {
+  for (const relative of ["workspace/example.ts", "data/active_workspace.json", "data/trusted_workspaces.json"]) {
+    const file = path.join(profile, relative);
+    assert.equal(await realpath(file), file, "Expected a local performance fixture");
+  }
+  const active = JSON.parse(await readFile(path.join(profile, "data/active_workspace.json"), "utf8"));
+  const trusted = JSON.parse(await readFile(path.join(profile, "data/trusted_workspaces.json"), "utf8"));
+  assert.equal(path.resolve(active.root), workspace, "Expected the performance workspace");
+  assert(trusted.roots.some(root => path.resolve(root) === workspace), "Expected a trusted performance workspace");
+  assert(await readFile(path.join(workspace, "example.ts"), "utf8") === example, "Expected the performance fixture");
+}
+
+async function setup(audit) {
+  profile = process.argv[4] ? await realpath(process.argv[4]) : await audit.temp("minicode-interaction-profile-");
+  workspace = path.join(profile, "workspace");
+  if (process.argv[4]) {
+    await verifyFixture();
+  } else {
+    await mkdir(workspace);
+    await mkdir(path.join(profile, "data"));
+    await mkdir(path.join(profile, "managed"));
+    await writeFile(path.join(workspace, "example.ts"), example);
+    await writeFile(path.join(profile, "desktop-preferences.json"), JSON.stringify({ localeOverride: "zh-CN", questionNotifications: false, turnCompletionNotifications: "never" }));
+    await writeFile(path.join(profile, "data/active_workspace.json"), JSON.stringify({ root: workspace }));
+    await writeFile(path.join(profile, "data/trusted_workspaces.json"), JSON.stringify({ version: 1, roots: [workspace] }));
+    await writeFile(path.join(profile, "settings.json"), JSON.stringify({ agent: { code_mode_only: true }, memory: { enabled: false } }));
+  }
+  await mkdir(evidence, { recursive: true });
+  evidenceReady = true;
+  const server = await audit.serve(handleProvider);
+  providerUrl = `${server.providerUrl}/v1`;
+  backendPort = server.backendPort;
   if (process.env.MINICODE_PERF_PROFILE_BACKEND === "1") {
-    const worker = path.join(evidence, "profile-worker.py");
+    const scripts = await audit.temp("minicode-interaction-worker-");
+    const worker = path.join(scripts, "profile-worker.py");
     await writeFile(worker, `import cProfile, functools, json, pathlib, runpy, time
 from backend.ws.handler import WebSocketSession
 destination = pathlib.Path(${JSON.stringify(evidence)})
@@ -68,13 +68,32 @@ def measured(self, *args, **kwargs):
 WebSocketSession.runtime_capabilities_payload = measured
 runpy.run_module("backend", run_name="__main__")
 `);
-    entry = path.join(evidence, "profile-entry.cjs");
+    entry = path.join(scripts, "profile-entry.cjs");
     await writeFile(entry, `const cp = require("node:child_process"); const spawn = cp.spawn;
 cp.spawn = (command, args, options) => spawn(command, args[0] === "-m" && args[1] === "backend"
   ? [${JSON.stringify(worker)}] : args, options);
 require(${JSON.stringify(path.join(root, "desktop/main.js"))});\n`);
   }
-  app = await _electron.launch({
+}
+
+const markdown = Array.from({ length: 16 }, (_, section) => `## Section ${section + 1}\n\nThis is a controlled long conversation for measuring buttons and layout.\n\n| Item | Result |\n| --- | --- |\n${Array.from({ length: 6 }, (_, row) => `| Entry ${row} | Verified renderer fixture |`).join("\n")}\n\n\`\`\`typescript\n${Array.from({ length: 16 }, (_, line) => `const item${line} = ${line} + ${section};`).join("\n")}\n\`\`\`\n`).join("\n");
+async function handleProvider(request, response) {
+  if (request.method === "GET") { response.setHeader("content-type", "application/json"); response.end(JSON.stringify({ data: [{ id: "interaction-fixture" }] })); return; }
+  const chunks = [];
+  for await (const chunk of request) chunks.push(chunk);
+  const body = JSON.parse(Buffer.concat(chunks).toString());
+  const isTask = Boolean(body.tools?.length);
+  response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+  const content = isTask ? markdown : "Interaction performance fixture";
+  response.write(`data: ${JSON.stringify({ id: "interaction-reply", choices: [{ index: 0, delta: { content }, finish_reason: null }] })}\n\n`);
+  response.write(`data: ${JSON.stringify({ id: "interaction-reply", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n`);
+  response.end("data: [DONE]\n\n");
+}
+
+const { ELECTRON_RUN_AS_NODE: ignoredNodeMode, ...environment } = process.env;
+const errors = [], wire = [], checks = [], measurements = [], logs = [];
+async function exercise(audit) {
+  const app = await audit.launch(() => _electron.launch({
     executablePath: createRequire(path.join(root, "desktop/package.json"))("electron"),
     args: [entry], cwd: path.join(root, "desktop"),
     env: { ...environment, MINICODE_USER_DATA_DIR: profile, MINICODE_BACKEND_PORT: String(backendPort),
@@ -84,7 +103,7 @@ require(${JSON.stringify(path.join(root, "desktop/main.js"))});\n`);
       MINICODE_MANAGED_SETTINGS_DIR: path.join(profile, "managed"), LLM_PROVIDER: "custom", CUSTOM_API_KEY: "loopback-fixture",
       CUSTOM_BASE_URL: providerUrl, CUSTOM_MODEL: "interaction-fixture", CUSTOM_WIRE_API: "chat", CUSTOM_REASONING_EFFORT: "", CUSTOM_SMALL_FAST_MODEL: "",
       OPENAI_API_KEY: "", OPENAI_BASE_URL: "", OPENAI_MODEL: "", ANTHROPIC_API_KEY: "", ANTHROPIC_BASE_URL: "", ANTHROPIC_MODEL: "" },
-  });
+  }));
   app.process().stdout.on("data", chunk => logs.push(String(chunk)));
   app.process().stderr.on("data", chunk => logs.push(String(chunk)));
   const page = await app.firstWindow();
@@ -234,15 +253,17 @@ require(${JSON.stringify(path.join(root, "desktop/main.js"))});\n`);
   assert.deepEqual(errors, []);
   checks.push("No renderer page errors");
   }
-} catch (error) {
-  errors.push(error.stack || String(error));
-  console.error(error);
-  process.exitCode = 1;
-} finally {
-  await writeFile(path.join(evidence, "results.json"), JSON.stringify({ label, dist, profile, workspace, hardwareAcceleration: true, checks, measurements, errors }, null, 2));
-  await writeFile(path.join(evidence, "desktop.log"), logs.join(""));
-  await writeFile(path.join(evidence, "wire.json"), JSON.stringify(wire, null, 2));
-  if (app) await app.close();
-  await writeFile(path.join(evidence, "close.json"), JSON.stringify({ closed: true }));
-  await new Promise(resolve => provider.close(resolve));
 }
+
+async function report(error, closed) {
+  if (!evidenceReady) return;
+  if (error) errors.push(error.stack || String(error));
+  await Promise.all([
+    writeFile(path.join(evidence, "results.json"), JSON.stringify({ label, dist, profile, workspace, hardwareAcceleration: true, checks, measurements, errors }, null, 2)),
+    writeFile(path.join(evidence, "desktop.log"), logs.join("")),
+    writeFile(path.join(evidence, "wire.json"), JSON.stringify(wire, null, 2)),
+    writeFile(path.join(evidence, "close.json"), JSON.stringify({ closed })),
+  ]);
+}
+
+await runAudit(import.meta.url, { setup, exercise, report });
