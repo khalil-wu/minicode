@@ -2133,7 +2133,7 @@ function resolveZipRelativePath(basePartPath, target) {
 
 // The editor rewrites the package on save. Reject incomplete XML before
 // the content extractors can turn a damaged part into an empty sheet or slide.
-function readOfficeXml(entries, part, root, visit) {
+function readOfficeXml(entries, part, root, visit, onText) {
   const bytes = entries.get(part);
   if (!bytes?.length) throw makeHostError(`Invalid Office file: missing or empty ${part}.`, "ERR_IMPORT_FAILED");
   const { SaxesParser } = require("saxes");
@@ -2145,6 +2145,10 @@ function readOfficeXml(entries, part, root, visit) {
     stack.push(name);
   });
   parser.on("closetag", () => stack.pop());
+  if (onText) {
+    parser.on("text", text => onText(text, stack));
+    parser.on("cdata", text => onText(text, stack));
+  }
   try {
     const xml = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     parser.write(xml).close();
@@ -2398,20 +2402,16 @@ function parseXlsxBufferToState(buffer) {
 
   // Parse shared strings table if present
   const sharedStrings = [];
-  const sstBuf = entries.get("xl/sharedStrings.xml");
-  if (sstBuf) {
-    const sstXml = sstBuf.toString("utf8");
-    const siRe = /<si\b[^>]*>([\s\S]*?)<\/si>/g;
-    let sm;
-    while ((sm = siRe.exec(sstXml)) !== null) {
-      const tParts = [];
-      const tRe = /<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g;
-      let tm;
-      while ((tm = tRe.exec(sm[1])) !== null) {
-        tParts.push(decodeXmlEntities(tm[1]));
+  if (entries.has("xl/sharedStrings.xml")) {
+    // Each si occupies an index, even <si/>. Phonetic runs are annotations.
+    readOfficeXml(entries, "xl/sharedStrings.xml", "sst", (name, _attrs, stack) => {
+      if (name === "si" && stack.length === 1) sharedStrings.push("");
+    }, (text, stack) => {
+      if (stack[1] === "si" && stack.at(-1) === "t" &&
+          (stack.length === 3 || (stack.length === 4 && stack[2] === "r"))) {
+        sharedStrings[sharedStrings.length - 1] += text;
       }
-      sharedStrings.push(tParts.join(""));
-    }
+    });
   }
 
   const resolveStyle = parseXlsxStylesXml(entries.get("xl/styles.xml")?.toString("utf8") || "");
@@ -2492,10 +2492,11 @@ function parseXlsxBufferToState(buffer) {
 
           let value = null;
           if (tAttr === "s" && rawV !== null) {
-            const sstIdx = Number.parseInt(rawV, 10);
-            value = Number.isInteger(sstIdx) && sstIdx >= 0 && sstIdx < sharedStrings.length
-              ? sharedStrings[sstIdx]
-              : "";
+            const sstIdx = Number(rawV.trim());
+            if (!/^\d+$/.test(rawV.trim()) || sstIdx >= sharedStrings.length) {
+              throw makeHostError(`Invalid shared string at ${sheetName}!${ref}.`, "ERR_IMPORT_FAILED");
+            }
+            value = sharedStrings[sstIdx];
           } else if (tAttr === "inlineStr") {
             const isParts = [];
             const tRe = /<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g;
@@ -2730,21 +2731,18 @@ function parsePptxBufferToState(buffer) {
     for (const sRel of slideRels.values()) {
       if (!sRel.type.includes("/notesSlide")) continue;
       const notesPath = resolveZipRelativePath(slidePath, sRel.target);
-      const notesBuf = entries.get(notesPath);
-      if (notesBuf) {
-        const notesXml = notesBuf.toString("utf8");
-        const pTexts = [];
-        const pRe = /<a:p\b[\s\S]*?<\/a:p>/g;
-        let pm;
-        while ((pm = pRe.exec(notesXml)) !== null) {
-          const runs = [];
-          const tRe = /<a:t>([\s\S]*?)<\/a:t>/g;
-          let tm;
-          while ((tm = tRe.exec(pm[0])) !== null) runs.push(decodeXmlEntities(tm[1]));
-          if (runs.length > 0) pTexts.push(runs.join(""));
-        }
-        speakerNotes = pTexts.join("\n").trim();
+      const notesXml = readOfficeXml(entries, notesPath, "p:notes");
+      const pTexts = [];
+      const pRe = /<a:p\b[\s\S]*?<\/a:p>/g;
+      let pm;
+      while ((pm = pRe.exec(notesXml)) !== null) {
+        const runs = [];
+        const tRe = /<a:t>([\s\S]*?)<\/a:t>/g;
+        let tm;
+        while ((tm = tRe.exec(pm[0])) !== null) runs.push(decodeXmlEntities(tm[1]));
+        if (runs.length > 0) pTexts.push(runs.join(""));
       }
+      speakerNotes = pTexts.join("\n").trim();
       break;
     }
 
