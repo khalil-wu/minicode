@@ -7,7 +7,7 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal
 
-from backend.llm.base import LLMMessage, estimate_text_tokens
+from backend.llm.base import LLMMessage, ToolCallEvent, estimate_text_tokens
 from backend.memory.text_utils import truncate_middle_tokens
 from backend.llm.native_compaction import native_compaction_windows
 from backend.llm.responses_metadata import is_targeted_continuation
@@ -65,22 +65,31 @@ def trim_compaction_input(messages: list[LLMMessage]) -> list[LLMMessage]:
     normalize.rs::remove_corresponding_for. MiniCode stores a parallel call
     batch in one assistant message, including its native replay data.
     """
+    # Legacy search results have no typed payload and still pair by ID.
+    typed_search_ids = {item.tool_call_id for item in messages if item.tool_search_output is not None}
+
+    def call_key(call: ToolCallEvent) -> tuple[str, bool]:
+        return call.id, call.native_type == "tool_search_call" and call.id in typed_search_ids
+
+    def output_key(item: LLMMessage) -> tuple[str, bool]:
+        return item.tool_call_id or "", item.tool_search_output is not None
+
     first, *remaining = messages
     consumed = None
     if first.role == "tool" and first.tool_call_id and first.content_kind != "code_mode.notify":
-        consumed = first.tool_call_id
+        consumed = output_key(first)
         for index, item in enumerate(remaining):
-            if any(call.id == consumed for call in item.tool_calls or ()):
+            if any(call_key(call) == consumed for call in item.tool_calls or ()):
                 first = remaining.pop(index)
                 break
 
-    pending = {call.id for call in first.tool_calls or () if call.id and call.id != consumed}
+    pending = {call_key(call) for call in first.tool_calls or () if call.id} - {consumed}
     if not pending:
         return remaining
     retained = []
     for item in remaining:
-        if item.role == "tool" and item.content_kind != "code_mode.notify" and item.tool_call_id in pending:
-            pending.remove(item.tool_call_id)
+        if item.role == "tool" and item.content_kind != "code_mode.notify" and output_key(item) in pending:
+            pending.remove(output_key(item))
         else:
             retained.append(item)
     return retained
