@@ -1883,3 +1883,22 @@ it("AUDIT261205-FE-010: loads real cross-file code previews with highlights and 
     fetchSpy.mockRestore();
   }
 });
+
+it.each([
+  ["xlsx", "document", "spreadsheet"],
+  ["pptx", "presentation", "presentation"],
+])("opens parsed %s previews with the original bytes and keeps the text preview", async (ext, kind, artifactType) => {
+  const { closeArtifactEditor, getArtifactEditorRoute } = await import("../lib/artifact-editor-navigation");
+  const path = "report." + ext;
+  const owner = { scopeId: "home:/project", conversationId: null, executionCwd: "/project", browserRoot: "/project" };
+  mocks.preview.mockResolvedValue({ path, file_name: path, kind, media_type: "application/octet-stream", content: "parsed text", truncated: true });
+  mocks.original.mockResolvedValue({ arrayBuffer: async () => new Uint8Array([80, 75, 3]).buffer });
+  const id = useAppStore.getState().openWorkspaceFileTab(owner, path);
+  render(<FileViewerPanel tabId={id} active />);
+  await findFileText("parsed text");
+  try {
+    fireEvent.click(screen.getByTestId("file-viewer-open-rich-editor"));
+    await waitFor(() => expect(getArtifactEditorRoute()).toMatchObject({ open: true, artifactType, filePath: "/project/" + path,
+      sourceFormat: ext, sourceBytesBase64: "UEsD" }));
+  } finally { closeArtifactEditor(); }
+});

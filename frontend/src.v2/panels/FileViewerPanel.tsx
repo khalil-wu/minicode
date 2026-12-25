@@ -896,6 +896,52 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     </button>
   </Tip>;
   const action = (label: string, icon: ReactNode, onClick: () => void, pressed?: boolean) => <Tip content={label}><button type="button" aria-label={label} aria-pressed={pressed} onClick={onClick}>{icon}</button></Tip>;
+  const artifactKind = detectArtifactTypeForPath(tab.path);
+  const richEditorButton = artifactKind && (
+    <button
+      type="button"
+      data-testid="file-viewer-open-rich-editor"
+      disabled={openingRichEditor}
+      onClick={() => {
+        if (openingRichEditor) return;
+        setOpeningRichEditor(true);
+        void (async () => {
+          try {
+            const blob = await readOriginal();
+            const bytes = new Uint8Array(await blob.arrayBuffer());
+            const sourceBytesBase64 = bytesToBase64(bytes);
+            openArtifactEditor({
+              artifactType: artifactKind,
+              filePath: absolutePath,
+              workspaceRoot: tab.owner.executionCwd,
+              title: tab.title,
+              sourceFormat: artifactKind === "presentation" ? "pptx" : "xlsx",
+              sourceBytesBase64,
+            });
+          } catch (reason) {
+            pushToast(reason instanceof Error ? reason.message : String(reason), "error");
+          } finally {
+            setOpeningRichEditor(false);
+          }
+        })();
+      }}
+      style={{
+        height: 30,
+        padding: "0 12px",
+        borderRadius: 8,
+        border: "1px solid var(--border-subtle)",
+        background: "var(--surface-base)",
+        color: "var(--text-primary)",
+        fontSize: 12,
+        cursor: openingRichEditor ? "wait" : "pointer",
+      }}
+    >
+      {artifactKind === "spreadsheet"
+        ? (isEn ? "Open in Workbook Editor" : "在电子表格编辑器中打开")
+        : (isEn ? "Open in Presentation Editor" : "在演示文稿编辑器中打开")}
+    </button>
+
+  );
   const compactMarkdown = Boolean(tab.isPreview) && media === "text/markdown" && !treeVisible;
 
   return <section className="mc-file-viewer" tabIndex={-1} data-compact-markdown={compactMarkdown || undefined} data-word-wrap={wordWrap || undefined} aria-label={t("文件查看器：{v0}", { v0: tab.title })} onKeyDown={event => {
@@ -1044,6 +1090,12 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
         {preview?.parse_warning && <div className="mc-file-viewer-message">{preview.parse_warning}</div>}
         {preview?.parse_error && <div className="mc-file-viewer-message" role="status">{preview.parse_error}</div>}
         {preview?.truncated && <div className="mc-file-viewer-message">{t("文件较大，仅显示可预览的内容。")}</div>}
+        {previewCurrent && showSource && /\.(xlsx|pptx)$/i.test(tab.path) && !tab.comparisonTarget && !tab.isDeleted
+          && !runtime()?.remoteHost && (!tab.owner.environmentId || tab.owner.environmentId === "local") && (
+          <div style={{ display: "flex", justifyContent: "flex-end", padding: "6px 12px", borderBottom: "1px solid var(--border-subtle)" }}>
+            {richEditorButton}
+          </div>
+        )}
         {mediaUrl && media.startsWith("image/") ? (
           <div className="mc-file-viewer-media" style={{ display: "flex", flexDirection: "column" }}>
             <ImagePreviewWorkspace
@@ -1099,7 +1151,6 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
           : mediaUrl && media.startsWith("audio/") ? <audio className="mc-file-viewer-media" controls src={mediaUrl} />
           : mediaUrl && media.startsWith("video/") ? <video className="mc-file-viewer-media" controls src={mediaUrl} />
           : preview?.kind === "binary" ? (() => {
-            const artifactKind = detectArtifactTypeForPath(tab.path);
             const sessionId = getWebSocket()?.sessionId?.trim() || "";
             const ownerConversationId = tab.owner.conversationId?.trim() || "";
             const binaryOwner = sessionId && ownerConversationId
@@ -1131,48 +1182,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
               <div className="mc-file-viewer-message" style={{ flexDirection: "column", gap: 10 }}>
                 <div>{describeUnsupportedBinaryFile(tab.path, media, isEn)}</div>
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center" }}>
-                  <button
-                    type="button"
-                    data-testid="file-viewer-open-rich-editor"
-                    disabled={openingRichEditor}
-                    onClick={() => {
-                      if (openingRichEditor) return;
-                      setOpeningRichEditor(true);
-                      void (async () => {
-                        try {
-                          const blob = await readOriginal();
-                          const bytes = new Uint8Array(await blob.arrayBuffer());
-                          const sourceBytesBase64 = bytesToBase64(bytes);
-                          openArtifactEditor({
-                            artifactType: artifactKind,
-                            filePath: absolutePath,
-                            workspaceRoot: tab.owner.executionCwd,
-                            title: tab.title,
-                            sourceFormat: artifactKind === "presentation" ? "pptx" : "xlsx",
-                            sourceBytesBase64,
-                          });
-                        } catch (reason) {
-                          pushToast(reason instanceof Error ? reason.message : String(reason), "error");
-                        } finally {
-                          setOpeningRichEditor(false);
-                        }
-                      })();
-                    }}
-                    style={{
-                      height: 30,
-                      padding: "0 12px",
-                      borderRadius: 8,
-                      border: "1px solid var(--border-subtle)",
-                      background: "var(--surface-base)",
-                      color: "var(--text-primary)",
-                      fontSize: 12,
-                      cursor: openingRichEditor ? "wait" : "pointer",
-                    }}
-                  >
-                    {artifactKind === "spreadsheet"
-                      ? (isEn ? "Open in Workbook Editor" : "在电子表格编辑器中打开")
-                      : (isEn ? "Open in Presentation Editor" : "在演示文稿编辑器中打开")}
-                  </button>
+                  {richEditorButton}
                   <button
                     type="button"
                     className="btn-ghost"
