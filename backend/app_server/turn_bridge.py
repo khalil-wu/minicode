@@ -8034,6 +8034,14 @@ async def run_thread_turn(
                 return
             result = None
             if prompt_hook_manager is not None and prompt_hook_manager.has_hooks(HookEvent.USER_PROMPT_SUBMIT):
+                # The query normally materializes this transcript before
+                # preflight. An interrupted prefix has no provider claim.
+                if journal is not None:
+                    from backend.agent.query_journal import turn_started_entry
+
+                    initial = turn_started_entry(conversation_id=thread_id, run_id=effective_run_id,
+                        turn_id=turn_id, snapshot=context_builder.export_snapshot())
+                    await to_thread_cancel_safe(journal.append_once_many, [initial])
                 _bind_teardown_hooks(prompt_hook_manager)
                 result = await prompt_hook_manager.run_user_prompt_submit(prompt)
                 if result.blocked:

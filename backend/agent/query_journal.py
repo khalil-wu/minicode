@@ -21,6 +21,18 @@ if TYPE_CHECKING:
     from backend.agent.turn_kernel import TurnKernel
 
 
+def turn_started_entry(*, conversation_id: str, run_id: str, turn_id: str,
+    snapshot: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
+    """The initial transcript fact is independent of a later provider claim."""
+    return ("system", {
+        "lifecycle": "turn_started",
+        "conversation_id": conversation_id,
+        "run_id": run_id,
+        "turn_id": turn_id,
+        "context_snapshot": snapshot,
+    }, uuid4().hex)
+
+
 def _live_thread_code_calls(code_store: CodeExecutionStore | None, *, status: str, turn_id: str) -> frozenset[str]:
     if code_store is None:
         return frozenset()
@@ -89,13 +101,10 @@ class QueryJournalRecorder:
             return
         records = []
         if not continuing:
-            records.append(("system", {
-                "lifecycle": "turn_started",
-                "conversation_id": self.conversation_id,
-                "run_id": str(self.metadata.get("run_id") or ""),
-                "turn_id": str(self.metadata.get("turn_id") or self.metadata.get("run_id") or ""),
-                "context_snapshot": self.projection_base_snapshot,
-            }, uuid4().hex))
+            records.append(turn_started_entry(conversation_id=self.conversation_id,
+                run_id=str(self.metadata.get("run_id") or ""),
+                turn_id=str(self.metadata.get("turn_id") or self.metadata.get("run_id") or ""),
+                snapshot=self.projection_base_snapshot))
         records.append(("system", {
             "lifecycle": "provider_claimed",
             "conversation_id": self.conversation_id,

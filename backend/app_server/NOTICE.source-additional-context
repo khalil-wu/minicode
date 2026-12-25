@@ -21,6 +21,11 @@ core/src/session/turn.rs (1188–1316) and core/src/tasks/admission.rs
 (88–166) record submitted context with its admitted input. A blocked
 prompt neither replaces the previous context nor contributes history.
 core/src/hook_runtime.rs (732–817) inspects input before publishing it.
+core/src/tasks/regular.rs (72–109) still runs that inspection when a
+user interrupts startup prewarm. core/src/session/mod.rs (6444–6463)
+materializes the thread transcript for hooks. The app server supplies
+the current execution journal, including on this early cancellation,
+and keeps the path absent for ephemeral threads.
 hooks/src/engine/mod.rs (228–255) and hooks/src/events/user_prompt_submit.rs
 (190–246) define the stable handler ID and blocked feedback entries.
 core/src/tasks/mod.rs (1286–1349) records an interruption marker even

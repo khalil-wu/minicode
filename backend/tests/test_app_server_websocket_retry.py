@@ -137,7 +137,7 @@ async def test_interrupt_pending_prewarm_records_only_admitted_input(tmp_path, m
         _write_websocket_settings(settings, workspace, server.sockets[0].getsockname()[1])
         async with _desktop_socket(workspace, store) as (rpc, receive, events):
             if hook:
-                await _install_prompt_hook(settings, workspace, rpc)
+                await _install_prompt_hook(settings, workspace, rpc, inspect_transcript=True)
             tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
             await asyncio.wait_for(started.wait(), 5)
             first = await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": prompt}],
@@ -165,6 +165,12 @@ async def test_interrupt_pending_prewarm_records_only_admitted_input(tmp_path, m
             if accepted:
                 assert saved["items"][0]["clientId"] == "client-first"
             assert (await _run_turn(rpc, receive, tid, "Next prompt."))["status"] == "completed"
+            if hook:
+                before, after = [json.loads(line) for line in (workspace / "submit.events").read_text().splitlines()]
+                assert before["path"] == after["path"] and before["rows"]
+                assert prompt not in str(before) and "Private guidance." not in str(before)
+                assert (prompt in str(after)) is accepted and ("Private guidance." in str(after)) is accepted
+                assert "<turn_aborted>" in str(after) and "Next prompt." not in str(after)
             warmup, actual = requests
             assert warmup["generate"] is False and len(sockets) == 2
             assert "generate" not in actual and "previous_response_id" not in actual
