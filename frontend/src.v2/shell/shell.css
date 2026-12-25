@@ -491,8 +491,97 @@ html[data-theme="light"] .mc-desktop-shell:not([data-app-mode="code"]) {
 .mc-sidebar-more-project-sessions { padding-left: 40px; }
 .mc-sidebar-activity-next { min-height: 1px; width: 100%; }
 .mc-sidebar-activity-next[aria-busy="true"] { display: flex; justify-content: center; padding: 12px 0; color: var(--text-secondary); }
-.mc-sidebar-activity-group { display: grid; gap: 4px; padding-top: 16px; --conversation-row-indent: 10px; }
-.mc-sidebar-activity-group > .mc-sidebar-project-heading { padding: 6px 10px; }
+/* RSO8.m3/mF, w3cH.R and BX62 in NOTICE.source-sidebar-navigation. */
+.mc-sidebar-activity-list {
+  --activity-heading-height: 30px;
+  --activity-mask-start: 0px;
+  --activity-mask-distance: 2px;
+  --conversation-row-indent: 10px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.mc-sidebar-activity-group { display: flex; flex-direction: column; min-width: 0; }
+.mc-sidebar-activity-group + .mc-sidebar-activity-group { margin-top: 16px; }
+.mc-sidebar-activity-heading {
+  position: sticky;
+  top: var(--activity-mask-start);
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+  gap: 8px;
+  height: var(--activity-heading-height);
+  padding-inline: 8px 6px;
+}
+.mc-sidebar-activity-heading > .mc-sidebar-project-label {
+  flex: 1;
+  min-width: 0;
+  color: var(--codex-text-foreground-tertiary, var(--text-tertiary));
+  font-weight: var(--fw-medium);
+  font-size: calc(14px * var(--app-text-scale));
+  line-height: 1.5;
+}
+.mc-sidebar-activity-actions { display: flex; align-items: center; flex: none; gap: 4px; }
+#root .mc-sidebar-activity-actions .mc-source-navigation-button {
+  --accent-icon: initial;
+  --navigation-button-text: var(--codex-text-foreground-tertiary, var(--text-tertiary));
+  --navigation-button-hover-background: var(--codex-background-secondary-ghost-hover);
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  min-height: 24px;
+}
+#root .mc-sidebar-activity-actions .mc-source-navigation-button[aria-expanded="true"]:not(:active)::before { opacity: .6; }
+.mc-sidebar-activity-rows { display: flex; flex-direction: column; gap: 1px; }
+.mc-sidebar-activity-empty {
+  padding: 8px;
+  color: var(--codex-text-foreground-tertiary, var(--text-tertiary));
+  font-size: calc(14px * var(--app-text-scale));
+  line-height: 1.5;
+  text-align: start;
+  opacity: .5;
+  user-select: none;
+}
+@supports (animation-timeline: view(block)) {
+  .mc-sidebar-activity-content {
+    view-timeline-name: --activity-sticky-section;
+    view-timeline-axis: block;
+    view-timeline-inset: calc(var(--activity-mask-start) + var(--activity-heading-height)) 0px;
+    overflow: hidden;
+  }
+  .mc-sidebar-activity-clip, .mc-sidebar-activity-rows, .mc-sidebar-activity-heading {
+    animation-duration: auto;
+    animation-timing-function: linear;
+    animation-fill-mode: both;
+  }
+  .mc-sidebar-activity-clip, .mc-sidebar-activity-rows {
+    animation-timeline: --activity-sticky-section;
+    animation-range: exit-crossing;
+  }
+  .mc-sidebar-activity-clip {
+    margin-top: -4px;
+    padding-top: 4px;
+    animation-name: activity-clip-window, activity-clearance;
+    animation-range: exit-crossing, exit-crossing 0px exit-crossing 4px;
+    mask-image: linear-gradient(to bottom, transparent, black 4px);
+    mask-position: 0 -4px;
+    mask-repeat: no-repeat;
+    mask-size: 100% calc(100% + 4px);
+    overflow: hidden;
+  }
+  .mc-sidebar-activity-rows { animation-name: activity-clip-content; }
+  .mc-sidebar-activity-heading {
+    animation-name: activity-heading-fade;
+    animation-timeline: view(block calc(var(--activity-mask-start) + var(--activity-mask-distance)) 0px);
+    animation-range: exit 0% exit 8px;
+  }
+}
+@keyframes activity-clip-window { to { transform: translateY(100%); } }
+@keyframes activity-clip-content { to { transform: translateY(calc(-100% - 4px)); } }
+@keyframes activity-clearance { from { mask-position: 0 -4px; } to { mask-position: 0 0; } }
+@keyframes activity-heading-fade { to { opacity: 0; } }
 .mc-sidebar-activity-task { min-width: 0; }
 .mc-sidebar-activity-summary { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; margin: 0 10px 10px; overflow: hidden; color: var(--text-muted); font-size: var(--text-xs); line-height: 1.6; }
 .mc-sidebar-heading-actions > button[aria-pressed="true"] { background: var(--workbench-active); color: var(--text-primary); }
@@ -2023,7 +2112,6 @@ html[data-reduced-motion="true"] .session-status-spinner {
   width: 14px !important;
   height: 14px !important;
 }
-.mc-sidebar-activity-empty { padding: 8px; color: var(--text-muted); font-size: var(--text-base); text-align: start; opacity: .5; user-select: none; }
 /* Navigation icons follow the navigation text, as in Codex `.Navigation`. */
 #root .mc-sidebar-left .mc-workspace-folder-icon { color: var(--mc-sidebar-nav-text); }
 /* The titlebar tab strip sits on the titlebar; only the tab itself is a surface. */
@@ -2053,12 +2141,35 @@ html[data-reduced-motion="true"] .session-status-spinner {
 #root .mc-sidebar-left .session-status-spinner { color: var(--text-secondary); }
 /* Codex bell badge reads the accent icon colour. */
 .mc-sidebar-left { --accent-icon: var(--accent-primary); }
-/* Activity title row: Codex keeps the activity view options at the trailing edge. */
-.mc-sidebar-project-heading.mc-sidebar-activity-heading { display: flex; align-items: center; gap: 4px; padding-inline-end: 4px; }
-.mc-sidebar-activity-heading > .mc-sidebar-project-label { flex: 1; min-width: 0; }
-.mc-sidebar-activity-heading > .mc-sidebar-activity-options { --mc-icon-button-size: 24px; flex: none; }
-.mc-activity-options-section { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; padding: 0 2px 0 8px; color: var(--text-muted); font-size: var(--mc-font-caption, 12px); }
-.mc-activity-options-section > .mc-icon-button { --mc-icon-button-size: 24px; }
+.context-menu-surface.mc-activity-options-menu:not(.mc-editor-menu-surface) {
+  --menu-shadow: var(--section-menu-ring), 0 8px 16px -4px #0000001f;
+  border-radius: 16px;
+  font-size: var(--text-chrome);
+  line-height: 1.4285714286;
+}
+:root[data-theme="dark"] .context-menu-surface.mc-activity-options-menu:not(.mc-editor-menu-surface) {
+  --menu-shadow: inset var(--section-menu-ring), 0 8px 16px -4px #0000001f;
+}
+.mc-activity-options-section {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline-end: 6px;
+  color: var(--text-secondary);
+}
+.mc-activity-options-section > span:first-child { padding: 4px 8px; }
+.mc-activity-options-section .mc-icon-button {
+  --mc-icon-button-size: 20px;
+  --mc-icon-size: 14px;
+  border: 0;
+  border-radius: 9999px;
+  color: var(--codex-text-foreground-tertiary, var(--text-tertiary));
+}
+.mc-activity-options-section .mc-icon-button:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: transparent;
+}
+.mc-activity-options-menu .mc-dropdown-check { display: inline-flex; height: 16px; flex: 0 0 16px; }
 /* Header Git actions dropdown trigger (Cowork / conversation header) */
 .mc-header-git-actions-trigger {
   display: inline-flex;

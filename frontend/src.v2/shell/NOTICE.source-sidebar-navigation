@@ -146,3 +146,24 @@ Activity pagination, ChatGPT.app 26.1218.51550
   existing recent directory cursor, session validation and publication
   path. A failed read exposes a manual retry to avoid polling a failed
   backend. Closing activity aborts the outstanding request.
+
+Activity headings, ChatGPT.app 26.1218.51550
+
+946952.edf0b1fbea.js, RSO8.mQ, m3, mF, lw, ly, lC and lv
+  The options belong to Priority or the first visible heading. With no
+  sections the Today heading still hosts them. An enabled, empty Priority
+  group has its own empty state even when recent days contain rows. The
+  bell and the existing sidebar shortcut own entry and exit. The menu
+  uses pVJk.W.Trigger, also used for RSO8.lM, with the shared renderer
+  trigger and compact dropdown positioning. The original message IDs
+  and English and Chinese strings are kept in the source catalogs.
+509236.9d5822ab29.js, w3cH.R, and 8ede4fdf3d50.css, BX62
+  The 30px sticky heading, 16px between groups, 1px row gap, scrolling
+  mask, clip transforms and heading fade follow the native activity list.
+953835.37b8cf3858.js, AJUW and zJfi, and zeOu.Fi/M4
+  FileViewOptionsIcon already contains the 16px sliders paths. The clear
+  button uses the original eraser-badge-light-16 asset including its accent
+  fallback. The two uniform secondary ghost buttons have 24px targets.
+  The restore action uses arrow-rotate-counterclockwise-light-16 inside
+  a 14px slot. The dropdown follows MenuList in 7132d46ae795.css and
+  the overlay ring, inset dark stroke and shadow in c1686baad7bb.css.
