@@ -2499,6 +2499,8 @@ class MCPClient:
                             cleaned_icon["mimeType"] = raw_icon["mimeType"].strip()
                         if isinstance(raw_icon.get("sizes"), list):
                             cleaned_icon["sizes"] = [str(s) for s in raw_icon["sizes"] if isinstance(s, str)]
+                        if raw_icon.get("theme") is not None:
+                            cleaned_icon["theme"] = raw_icon["theme"]
                         icons.append(cleaned_icon)
             tools.append(
                 MCPToolDef(

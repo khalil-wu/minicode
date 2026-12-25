@@ -40,6 +40,10 @@ def _normalize_icon_list(raw_icons: Any) -> list[dict[str, Any]]:
                 entry["mimeType"] = item["mimeType"].strip()
             if isinstance(item.get("sizes"), list):
                 entry["sizes"] = [str(s) for s in item["sizes"] if isinstance(s, str) and s.strip()]
+            if item.get("theme") is not None:
+                if item["theme"] not in ("light", "dark"):
+                    continue
+                entry["theme"] = item["theme"]
             result.append(entry)
         elif isinstance(item, str) and item.strip():
             result.append({"src": item.strip()})
@@ -174,29 +178,31 @@ def _is_viewer_eligible(config: Any, tool_meta: Mapping[str, Any] | None, plugin
 _is_file_viewer_eligible = _is_viewer_eligible
 
 
+def _server_info(client: Any) -> Any:
+    info = getattr(client, "server_info", None)
+    try:
+        return info() if callable(info) else info
+    except Exception:
+        return None
+
+
 def _resolve_server_title(
     server_name: str,
     config: Any,
-    client: Any,
+    info: Any,
     tool_meta: Mapping[str, Any] | None,
 ) -> str:
     if isinstance(tool_meta, Mapping):
         connector_name = tool_meta.get("connector_name")
         if isinstance(connector_name, str) and connector_name.strip():
             return connector_name.strip()
-    if client is not None:
-        info = getattr(client, "server_info", None)
-        if callable(info):
-            try:
-                info = info()
-            except Exception:
-                info = None
+    if info is not None:
         if isinstance(info, Mapping):
             for key in ("title", "name"):
                 val = info.get(key)
                 if isinstance(val, str) and val.strip():
                     return val.strip()
-        elif info is not None:
+        else:
             for attr in ("title", "name"):
                 val = getattr(info, attr, None)
                 if isinstance(val, str) and val.strip():
@@ -282,6 +288,10 @@ def discover_plugin_viewers(manager: Any, *, host_id: str = "local") -> dict[str
             continue
         client = get_client(server_name) if callable(get_client) else None
 
+        info = _server_info(client)
+        server_icons = _normalize_icon_list(
+            info.get("icons") if isinstance(info, Mapping) else getattr(info, "icons", None)
+        )
         for tool in tools:
             tool_meta = getattr(tool, "meta", None)
             if not isinstance(tool_meta, Mapping):
@@ -305,7 +315,7 @@ def discover_plugin_viewers(manager: Any, *, host_id: str = "local") -> dict[str
             plugin_id = _resolve_plugin_id(config, tool_meta)
             if not _is_viewer_eligible(config, tool_meta, plugin_id):
                 continue
-            server_title = _resolve_server_title(server_name, config, client, tool_meta)
+            server_title = _resolve_server_title(server_name, config, info, tool_meta)
             icons = _resolve_icons(tool_meta, tool=tool)
             icon = icons[0] if icons else None
 
@@ -326,6 +336,7 @@ def discover_plugin_viewers(manager: Any, *, host_id: str = "local") -> dict[str
                     "pluginId": plugin_id,
                     "title": tool_title,
                     "extensions": extensions,
+                    **({"serverIcons": server_icons} if server_icons else {}),
                     "icon": icon,
                     **({"icons": icons} if icons else {}),
                 })
