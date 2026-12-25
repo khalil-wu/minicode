@@ -1063,10 +1063,23 @@ export const ConversationsTab = memo(function ConversationsTab({
         conversationStreaming: live.conversationStreaming,
       }));
     };
-    const confirmOptionsFor = (runningNow: boolean) => (runningNow
-      ? { title: tr("停止并归档 {count} 个聊天？", { count }), message: tr("归档会停止所有正在进行的工作。你可以稍后在设置中恢复已归档的聊天。"),
-        confirmLabel: tr("停止并归档"), danger: true }
-      : { title: tr("要归档 {count} 个优先聊天吗？", { count }), message: tr("最近的聊天不会被归档"), confirmLabel: tr("归档") });
+    let archivedIds: string[] = [];
+    let started = false;
+    // RSO8.l_ and m5nC.r keep the original count and the modal until the
+    // entire archive operation settles, including out-of-order failures.
+    const confirmOptionsFor = (runningNow: boolean) => ({
+      variant: "priority-archive" as const,
+      pendingLabel: tr("正在归档…"),
+      ...(runningNow
+        ? { title: tr("停止并归档 {count} 个聊天？", { count }), message: tr("归档会停止所有正在进行的工作。你稍后可以在设置中恢复这些聊天。"),
+          confirmLabel: tr("停止并归档"), danger: true }
+        : { title: tr("要归档 {count} 个优先聊天吗？", { count }), message: tr("最近的聊天不会被归档"), confirmLabel: tr("归档") }),
+      onConfirm: async () => {
+        if (!runningNow && hasRunningPriorityTargets()) return;
+        started = true;
+        archivedIds = await updatePriorityArchives(targetIds, true, markArchivePending);
+      },
+    });
     let confirmedRunning = hasRunningPriorityTargets();
     while (true) {
       const confirmed = await showConfirm({
@@ -1078,13 +1091,9 @@ export const ConversationsTab = memo(function ConversationsTab({
         },
       });
       if (!confirmed) return;
-      if (!confirmedRunning && hasRunningPriorityTargets()) {
-        confirmedRunning = true;
-        continue;
-      }
-      break;
+      if (started) break;
+      confirmedRunning = true;
     }
-    const archivedIds = await updatePriorityArchives(targetIds, true, markArchivePending);
     const archived = archivedIds.length;
     const isEn = locale === "en-US";
     if (archivedIds.length > 0) {

@@ -4,6 +4,7 @@ import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef,
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import { synchronizeVisibleSpin } from "../components/loading-animation";
 import { GoalLoadingIcon } from "../composer/goal-source-icons";
+import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
 import "./DialogService.css";
 
 function DialogConfirmLoadingIndicator() {
@@ -31,6 +32,8 @@ const isImeComposing = (e: KeyboardEvent<HTMLElement>): boolean =>
   );
 
 interface ConfirmOptions {
+  variant?: "priority-archive";
+  pendingLabel?: string;
   title?: string;
   titleContent?: ReactNode;
   message: ReactNode;
@@ -100,7 +103,9 @@ export function showPrompt(options: PromptOptions): Promise<string | null> {
 
 // --- Dialog Components ---
 
-const Backdrop = ({ children, label, wide, onDismiss }: { children: ReactNode; label: string; wide?: boolean; onDismiss: () => void }) => {
+const Backdrop = ({ children, label, wide, variant, onDismiss }: {
+  children: ReactNode; label: string; wide?: boolean; variant?: ConfirmOptions["variant"]; onDismiss: () => void;
+}) => {
   const dialogRef = useFocusTrap(true);
   return (
     <div
@@ -115,6 +120,7 @@ const Backdrop = ({ children, label, wide, onDismiss }: { children: ReactNode; l
         aria-label={label}
         tabIndex={-1}
         className="mc-dialog-panel mc-service-dialog-panel"
+        data-confirm-variant={variant}
         data-wide={wide ? "true" : undefined}
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
@@ -169,6 +175,8 @@ const ConfirmDialog = ({
   }, [liveOptions.danger, liveOptions.cancelDisabled]);
 
   const {
+    variant,
+    pendingLabel,
     title,
     titleContent,
     message,
@@ -179,7 +187,7 @@ const ConfirmDialog = ({
     dismissLabel,
     cancelDisabled,
     danger,
-    initialFocus = danger ? "cancel" : "confirm",
+    initialFocus = danger || variant === "priority-archive" ? "cancel" : "confirm",
     onConfirm,
   } = liveOptions;
 
@@ -234,7 +242,7 @@ const ConfirmDialog = ({
   };
 
   return (
-    <Backdrop label={title || tr("确认操作")} onDismiss={handleDismiss}>
+    <Backdrop label={title || tr("确认操作")} variant={variant} onDismiss={handleDismiss}>
       {title && <div className="mc-service-dialog-title">{titleIcon}{titleContent ?? title}</div>}
       <div className="mc-service-dialog-message">{message}</div>
       {preview && <div className="mc-service-dialog-preview">{preview}</div>}
@@ -265,16 +273,19 @@ const ConfirmDialog = ({
         <button
           type="button"
           className="mc-dialog-btn"
-          data-variant={danger ? "danger" : "primary"}
+          data-variant={danger || variant === "priority-archive" ? "danger" : "primary"}
           disabled={pending}
           aria-busy={pending || undefined}
           onClick={handleConfirm}
           autoFocus={initialFocus === "confirm"}
         >
-          {pending && <DialogConfirmLoadingIndicator />}
-          {confirmLabel ?? tr("确认")}
+          {pending && !pendingLabel && <DialogConfirmLoadingIndicator />}
+          {pending && pendingLabel ? pendingLabel : confirmLabel ?? tr("确认")}
         </button>
       </div>
+      {variant === "priority-archive" && <button type="button" className="mc-icon-btn" aria-label={tr("关闭对话框")} onClick={handleDismiss}>
+        <SettingsHotkeySourceIcon icon="close" />
+      </button>}
     </Backdrop>
   );
 };
