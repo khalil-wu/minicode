@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
 import json
+import subprocess
 import sys
 
 import pytest
@@ -208,6 +209,104 @@ async def test_review_metadata_tracks_configured_reviewer_and_catalog(tmp_path, 
         assert meta["auto_review_enabled"] is route
         assert meta["node_repl_auto_review_required"] is True
         assert meta["node_repl_disabled"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish", ["complete", "clean", "hold", "failure"])
+async def test_workspace_enrichment_never_holds_sampling_or_outlives_its_turn(tmp_path, monkeypatch, finish):
+    from backend.workspace import executor_git
+
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    repo, store = tmp_path / "repo 空", tmp_path / "store"
+    workspace = repo / "nested"
+    workspace.mkdir(parents=True)
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q")
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+        "commit", "--allow-empty", "-m", "initial")
+    head = git("rev-parse", "HEAD")
+    if finish == "complete":
+        (repo / "untracked").write_text("work in progress")
+    issued, deliver, probing, resume = (asyncio.Event() for _ in range(4))
+    real_git = executor_git.run_executor_git_metadata
+    owners = []
+
+    async def observe(service, args, **kwargs):
+        if args == ("status", "--porcelain"):
+            owners.append(service.context.run_context)
+            probing.set()
+            await resume.wait()
+            if finish == "failure":
+                raise TimeoutError("optional status unavailable")
+        return await real_git(service, args, **kwargs)
+
+    monkeypatch.setattr(executor_git, "run_executor_git_metadata", observe)
+
+    async def respond(request, reader, writer):
+        if request.index == 1:
+            issued.set()
+        await send_sse(writer, _responses([(f"answer-{request.index}", "final_answer", "Done.")]),
+                       gate=deliver if request.index == 1 else None, reader=reader)
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        async with _desktop_socket(workspace, store) as (rpc, receive, _):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            turn = (await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Look."}],
+                              responsesapiClientMetadata={"workspaces": "spoof"}))["turn"]
+            try:
+                await asyncio.wait_for(issued.wait(), 10)
+                first = endpoint.requests[0]
+                assert "workspaces" not in json.loads(first.headers["x-codex-turn-metadata"])
+                await asyncio.wait_for(probing.wait(), 5)
+                task = owners[0].git_enrichment_task
+                if finish != "hold":
+                    resume.set()
+                    await asyncio.wait_for(asyncio.shield(task), 10)
+                    await rpc("turn/steer", threadId=tid, expectedTurnId=turn["id"],
+                              input=[{"type": "text", "text": "Continue."}], responsesapiClientMetadata={})
+            finally:
+                deliver.set()
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed"
+        assert len(owners) == 1 and task.done()
+        if finish == "hold":
+            assert task.cancelled() and len(endpoint.requests) == 1
+        else:
+            first, later = endpoint.requests
+            expected = {"latest_git_commit_hash": head}
+            if finish != "failure":
+                expected["has_changes"] = finish == "complete"
+            assert "workspaces" not in json.loads(first.body["client_metadata"]["x-codex-turn-metadata"])
+            assert json.loads(later.headers["x-codex-turn-metadata"])["workspaces"] == {str(repo.resolve()): expected}
+
+
+@pytest.mark.asyncio
+async def test_workspace_enrichment_skips_prewarm_and_no_available_executor(tmp_path, monkeypatch):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "repo", tmp_path / "store"
+    workspace.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=workspace, check=True)
+    (workspace / "pending").write_text("local-only")
+    queries = []
+    from backend.agent import turn_metadata
+
+    async def observe(*args):
+        queries.append(args)
+
+    monkeypatch.setattr(turn_metadata, "enrich_turn_workspaces", observe)
+    async with _responses_socket(settings, workspace) as received:
+        async with _desktop_socket(workspace, store) as (rpc, receive, _):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture",
+                             environments=[]))["thread"]["id"]
+            assert (await _run_turn(rpc, receive, tid))["status"] == "completed"
+    assert not queries and len(received) == 2
+    for body in received:
+        assert "workspaces" not in json.loads(body["client_metadata"]["x-codex-turn-metadata"])
 
 
 @pytest.mark.asyncio

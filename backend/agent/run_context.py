@@ -120,6 +120,8 @@ class RunContext:
     environment_thread_runtime: ConversationThreadRuntime | None = None
     node_repl_owner: Any | None = None
     initial_turn_environments: TurnEnvironmentSnapshot | None = None
+    responses_workspaces: dict[str, Any] | None = None
+    git_enrichment_task: asyncio.Task[None] | None = None
     captured_turn_context_item: dict[str, Any] | None = None
     turn_environments: TurnEnvironmentSnapshot | None = None
     context_builder: ContextBuilder | None = None
@@ -253,6 +255,9 @@ class RunContext:
         return captured
 
     async def close_environment_snapshots(self) -> None:
+        if (task := self.git_enrichment_task) is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         if self.code_execution is not None and self.code_execution.pending_tasks():
             self.code_store.retire(self.code_execution, self._close_environment_snapshots)
             return

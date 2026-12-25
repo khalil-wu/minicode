@@ -9772,7 +9772,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     execution.model_info, routes_approval_policy_to_guardian(
                         perm_ctx.approval_policy, stored.get("approvals_reviewer"))))
                 compact_run = RunContext(context_builder=context_builder, hook_manager=hook_manager,
-                    environment_thread_runtime=thread_rt_for_compact, turn_kind="compact")
+                    environment_thread_runtime=thread_rt_for_compact, turn_kind="compact", responses_workspaces={})
+                compact_request_metadata["_source_responses_metadata"]["workspaces"] = compact_run.responses_workspaces
                 compact_state = None
                 if not capabilities_for_adapter(llm_adapter).native_compaction:
                     compact_run.model_execution = compact_run.active_model_execution = execution

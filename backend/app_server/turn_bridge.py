@@ -6005,6 +6005,7 @@ async def run_thread_turn(
             permission_context.approval_policy, effective_reviewer))
         run_context = RunContext(
             app_server_message_phases=True,
+            responses_workspaces={},
             response_item_id_generator=(
                 (lambda prefix: f"{prefix}_{new_uuid7()}") if model_resources.owned_adapter is not None else None
             ),
@@ -6903,6 +6904,7 @@ async def run_thread_turn(
         source_metadata = thread_turn_responses_metadata(
             record, thread_runtime.history_initialization, turn_id, turn_started_at_ms)
         source_metadata["request_kind"] = "turn"
+        source_metadata["workspaces"] = run_context.responses_workspaces
         source_metadata.update(responses_review_metadata(model_execution.model_info, model_execution.responses_auto_review_enabled))
         turn_base_metadata["_source_responses_metadata"] = source_metadata
         update_responses_client_metadata(turn_base_metadata, raw_responses_meta,

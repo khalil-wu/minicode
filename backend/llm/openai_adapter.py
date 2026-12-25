@@ -1180,6 +1180,8 @@ def _responses_client_metadata(
         # projection. Dispatch facts and product extras live in the canonical
         # turn blob, rather than becoming arbitrary top-level wire keys.
         source = dict(source_metadata)
+        if not source.get("workspaces"):
+            source.pop("workspaces", None)
         kind = source.get("request_kind")
         if configured and kind in ("turn", "prewarm", "compaction"):
             extra = configured_turn_metadata(configured)
