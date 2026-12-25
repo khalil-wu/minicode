@@ -20,6 +20,26 @@ DEFAULT_DEFERRED_CATALOG_SCOPE = "default"
 _CATALOG_CACHE_MAX_ENTRIES = 32
 
 
+def dynamic_tool_search_text(namespace: str | None, namespace_description: str,
+                             name: str, description: str, parameters: dict[str, Any]) -> str:
+    """tools/src/tool_search.rs::default_tool_search_text on a projected function."""
+    parts = [namespace or "", namespace_description, name, name.replace("_", " "), description]
+
+    def append_schema(schema: dict[str, Any]) -> None:
+        if "description" in schema:
+            parts.append(schema["description"])
+        for key, nested in schema.get("properties", {}).items():
+            parts.append(key)
+            append_schema(nested)
+        if "items" in schema:
+            append_schema(schema["items"])
+        for variant in schema.get("anyOf", ()):
+            append_schema(variant)
+
+    append_schema(parameters)
+    return " ".join(part.strip() for part in parts if part.strip())
+
+
 def _freeze_cache_value(value: Any) -> Any:
     if value is None or isinstance(value, (bool, int, float, str, bytes)):
         return value
@@ -199,8 +219,10 @@ def _loadable_tools(registry: Any, entries: list[DeferredToolEntry], *, policy: 
                 if isinstance(custom_leaf, str) and custom_leaf.strip()
                 else entry.name
             )
-            ns_description = str(ns_meta.get("description") or "").strip()
-            if not ns_description and ns_meta.get("description_fallback") is not False:
+            ns_description = str(ns_meta.get("description") or "")
+            if not getattr(runtime, "is_dynamic_tool", False):
+                ns_description = ns_description.strip()
+            if not ns_description.strip() and ns_meta.get("description_fallback") is not False:
                 ns_description = f"Tools in the {namespace_name} namespace."
         elif isinstance(runtime, MCPToolProxy):
             namespace_name = runtime.model_namespace
@@ -386,6 +408,7 @@ class ToolSearchTool(BaseTool):
         tools = _loadable_tools(registry, entries, policy=policy, checker=checker, permission=permission)
         state = context.metadata.get("_agent_state") if context is not None else None
         if state is not None:
-            state.loaded_deferred_tools.update(entry.name for entry in entries)
+            state.loaded_deferred_tools.update(entry.name for entry in entries
+                if not getattr(registry.get_tool(entry.name), "is_dynamic_tool", False))
         return ToolResult(json.dumps(tools, ensure_ascii=False), display_summary=f"Found {len(entries)} tools",
                           tool_search_output=tools)

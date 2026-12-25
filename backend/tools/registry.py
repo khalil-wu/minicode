@@ -535,6 +535,8 @@ class CapabilityRegistry:
 
     def _build_catalog_text(self, name: str, tool: BaseTool, spec: Any, model_description: str) -> str:
         """Return lightweight search text without materializing JSON schema."""
+        if spec.is_dynamic_tool:
+            return tool.search_hint
         parts = [
             name,
             getattr(tool, "search_hint", "") or "",

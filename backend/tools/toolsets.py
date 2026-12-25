@@ -493,6 +493,10 @@ class ToolsetPolicy:
                 return False
             if self.code_mode_only and spec.exposure not in {"direct_model_only", "deferred_model_only"} and spec.name not in CODE_MODE_DIRECT_TOOLS:
                 return False
+            # DynamicToolHandler::from_parts assigns Deferred independently of
+            # model search support. Discovery carries the schema in the result.
+            if spec.is_dynamic_tool and spec.exposure in {"deferred", "deferred_model_only"}:
+                return False
         if any(name in self.enabled_tools for name in spec.policy_names):
             return True
         if not self.enabled_toolsets:

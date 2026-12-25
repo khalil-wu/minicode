@@ -73,3 +73,9 @@ handlers/dynamic.rs::from_parts for projection and namespace descriptions.
 Startup, ordinary turns and standalone V2 compaction use the same declaration.
 The stored input schema remains intact. A saved declaration that cannot be
 projected is skipped, as in core/src/tools/spec_plan.rs::append_dynamic_tool_runtimes.
+
+Deferred dynamic declarations follow core/src/tools/handlers/dynamic.rs and
+core/src/tools/spec_plan.rs::is_directly_visible. Search text follows
+tools/src/tool_search.rs::default_tool_search_text on the projected function
+and its namespace. Search results retain the original namespace description
+and set defer_loading. They do not add the declaration to the direct tools.
