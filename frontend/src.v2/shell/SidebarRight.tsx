@@ -80,7 +80,6 @@ import { PanelSkeleton } from "./PanelSkeleton";
 import { ChunkErrorBoundary, SafeBoundary } from "./ChunkErrorBoundary";
 import { PanelErrorFallback } from "../components/PanelErrorFallback";
 import { ScrollablePanel } from "./SidebarShared";
-import { ActivityTab } from "./tabs/ActivityTab";
 import { PanelVisibilityContext, usePanelVisible } from "./panelVisibility";
 import { closeMcpAppPanel, McpAppPanelSlot, mcpAppTabId, useMcpAppPanels } from "../chat/mcp-apps/app-surfaces";
 import {
@@ -183,6 +182,7 @@ const LazySubagentsTab = lazy(() =>
   import("./tabs/SubagentsTab").then((module) => ({ default: memo(module.SubagentsTab) })),
 );
 const LazySourcesTab = lazy(() => import("./tabs/SourcesTab").then(module => ({ default: memo(module.SourcesTab) })));
+const LazyActivityTab = lazy(() => import("./tabs/ActivityTab").then(module => ({ default: module.ActivityTab })));
 const LazyArtifactsTab = lazy(() =>
   import("./tabs/ArtifactsTab").then((module) => ({ default: memo(module.ArtifactsTab) })),
 );
@@ -1875,7 +1875,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
           )}
           {panelTab === "goal" && goalsEnabled && <Suspense fallback={<PanelSkeleton kind="inspector" />}><LazyGoalPanel key={conversationId || ""}
             active={ownerVisible && activeTab === "goal"} onClose={closeGoalEditor} /></Suspense>}
-          {panelTab === "tasks" && <ScrollablePanel><ActivityTab /></ScrollablePanel>}
+          {panelTab === "tasks" && <Suspense fallback={<PanelSkeleton kind="inspector" />}><ScrollablePanel><LazyActivityTab /></ScrollablePanel></Suspense>}
           {panelTab === "diff" && (
             <ChunkErrorBoundary>
               <Suspense fallback={<PanelSkeleton kind="diff" />}>
