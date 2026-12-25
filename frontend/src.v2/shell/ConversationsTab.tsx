@@ -230,6 +230,13 @@ export type EnrichedConversation = ConversationMeta & {
   hasError: boolean;
 };
 
+// GX41.O orders the initial priority snapshot before the activity view holds it.
+function attentionRank(conversation: EnrichedConversation) {
+  if (conversation.sessionStatus === "waiting" || conversation.rowSessionStatus === "error") return 0;
+  if (conversation.hasUnreadTurn) return 1;
+  return conversation.sessionStatus === "running" ? 2 : 3;
+}
+
 export interface WorkspaceConversationGroup {
   path: string;
   baseLabel: string;
@@ -794,11 +801,13 @@ export const ConversationsTab = memo(function ConversationsTab({
     });
   }, [conversations, conversationId, isStreaming, conversationStreaming, waitingInfoByConversation, runtimeWaitingLabels, failedConversationIds]);
 
-  // Codex marks the activity toggle when another chat is unread, waiting for a reply, or errored.
-  const needsAttention = enrichedConversations.some(conversation => !conversation.archived && conversation.id !== conversationId
-    && (conversation.hasUnreadTurn || conversation.sessionStatus === "waiting" || conversation.rowSessionStatus === "error"));
-  useEffect(() => { onAttentionChange?.(needsAttention); }, [needsAttention, onAttentionChange]);
   const filtered = useMemo(() => enrichedConversations.filter((conversation) => !conversation.archived && !conversation.attachedToThreadId), [enrichedConversations]);
+  const [activityOptions, setActivityOptions] = useState(readActivityViewOptions);
+  const activityCandidates = useMemo(() => activityOptions.scheduled ? filtered : filtered.filter(item => item.threadSource !== "automation"),
+    [filtered, activityOptions.scheduled]);
+  // The bell uses the same source filter as the list. Running alone does not badge the bell.
+  const needsAttention = activityCandidates.some(item => item.id !== conversationId && attentionRank(item) < 2);
+  useEffect(() => { onAttentionChange?.(needsAttention); }, [needsAttention, onAttentionChange]);
   const sidebarProjects = useMemo(() => recentWorkspaces.filter(project => project.pinned !== false
     || sectionProjectKeys.has(workspaceGroupIdentity(project.path))), [recentWorkspaces, sectionProjectKeys]);
 
@@ -877,25 +886,29 @@ export const ConversationsTab = memo(function ConversationsTab({
     ? orderSidebarItems(recentCandidates, sidebarOrder?.recent_thread_ids ?? [], item => item.id) : recentCandidates)
     .slice(0, recentLimit).map((conversation) => ({ ...conversation, treeDepth: 0 })),
     [recentCandidates, recentLimit, sidebarOrder, sidebarSortMode]);
-  const [activityOptions, setActivityOptions] = useState(readActivityViewOptions);
-  // Codex keeps an activity snapshot: chats that were priority stay there after being read
-  // until "清除已读聊天" (or reopening the view) drops the ones that no longer need attention.
-  const needsPriority = (conversation: { sessionStatus?: string; rowSessionStatus?: string; hasUnreadTurn?: boolean }) =>
-    conversation.sessionStatus !== "idle" || conversation.rowSessionStatus === "error" || Boolean(conversation.hasUnreadTurn);
-  const livePriorityKey = activityView ? filtered.filter(needsPriority).map(conversation => conversation.id).join("\n") : "";
+  // Pe47.tt takes six local days off the start of the activation day, including across DST changes.
+  const activityWeekStart = useMemo(() => {
+    if (!activityView) return null;
+    const opened = new Date();
+    return new Date(opened.getFullYear(), opened.getMonth(), opened.getDate() - 6).getTime();
+  }, [activityView]);
+  const livePriorityIds = useMemo(() => !activityView ? [] : activityCandidates
+    .filter(item => attentionRank(item) < 3)
+    .sort((a, b) => attentionRank(a) - attentionRank(b) || Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+    .map(item => item.id), [activityView, activityCandidates]);
+  // Pe47.eZ keeps held priority chats in place until refresh or leaving activity.
   const [retainedPriority, setRetainedPriority] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => {
-    const live = livePriorityKey ? livePriorityKey.split("\n") : [];
     if (!activityView) setRetainedPriority(previous => previous.size ? new Set() : previous);
-    else setRetainedPriority(previous => live.every(id => previous.has(id)) ? previous : new Set([...previous, ...live]));
-  }, [activityView, livePriorityKey]);
-  const refreshActivity = () => setRetainedPriority(new Set(livePriorityKey ? livePriorityKey.split("\n") : []));
+    else setRetainedPriority(previous => livePriorityIds.every(id => previous.has(id)) ? previous : new Set([...previous, ...livePriorityIds]));
+  }, [activityView, livePriorityIds]);
+  const refreshActivity = () => setRetainedPriority(new Set(livePriorityIds));
   const changeActivityOptions = useCallback((options: ActivityViewOptionsState) => {
     writeActivityViewOptions(options);
     setActivityOptions(options);
   }, []);
   const { activityGroups, activityPriority } = useMemo(() => {
-    if (!activityView) return { activityGroups: [], activityPriority: [] };
+    if (activityWeekStart === null) return { activityGroups: [], activityPriority: [] };
     const today = new Date();
     const yesterday = new Date(today);
     yesterday.setDate(yesterday.getDate() - 1);
@@ -904,22 +917,17 @@ export const ConversationsTab = memo(function ConversationsTab({
     const pinnedGroup: ActivityGroup = { key: "pinned", label: tr("已置顶"), items: [] };
     const todayGroup: ActivityGroup = { key: "today", label: tr("今天"), items: [] };
     const yesterdayGroup: ActivityGroup = { key: "yesterday", label: tr("昨天"), items: [] };
-    const earlierGroup: ActivityGroup = { key: "earlier", label: tr("更早"), items: [] };
-    const pinnedInActivity = (conversation: { pinned?: boolean }) => activityOptions.pinned && Boolean(conversation.pinned);
-    // Codex priority: unread, running or waiting for a reply; pinned items move to the pinned section when enabled.
-    const priority = (conversation: { id: string; sessionStatus?: string; hasUnreadTurn?: boolean; pinned?: boolean }) =>
-      activityOptions.priority
-      && !pinnedInActivity(conversation)
-      && (needsPriority(conversation) || retainedPriority.has(conversation.id));
-    const ordered = filtered.filter(conversation => activityOptions.scheduled || conversation.threadSource !== "automation").sort((a, b) =>
-      Number(priority(b)) - Number(priority(a))
-      || Number(pinnedInActivity(b)) - Number(pinnedInActivity(a))
-      || new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
-    const fullPriority = ordered
-      .filter(priority)
-      .map((conversation) => ({ ...conversation, treeDepth: 0 }));
+    const pinnedInActivity = (item: EnrichedConversation) => activityOptions.pinned && item.pinned;
+    const snapshot = new Set([...retainedPriority, ...livePriorityIds]);
+    const priorityOrder = new Map([...snapshot].map((id, index) => [id, index]));
+    const priority = (item: EnrichedConversation) => activityOptions.priority && !pinnedInActivity(item) && snapshot.has(item.id);
+    const order = (item: EnrichedConversation) => priority(item) ? priorityOrder.get(item.id)!
+      : pinnedInActivity(item) ? snapshot.size : snapshot.size + 1;
+    const ordered = activityCandidates
+      .filter(item => pinnedInActivity(item) || snapshot.has(item.id) || Date.parse(item.updatedAt) >= activityWeekStart)
+      .sort((a, b) => order(a) - order(b) || Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+    const fullPriority = ordered.filter(priority);
     const weekday = new Intl.DateTimeFormat(locale, { weekday: "long" });
-    const weekStart = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6).getTime();
     const days = new Map<string, ActivityGroup>();
     for (const conversation of ordered.slice(0, recentLimit)) {
       const item = { ...conversation, treeDepth: 0 };
@@ -929,18 +937,18 @@ export const ConversationsTab = memo(function ConversationsTab({
       else if (priority(conversation)) priorityGroup.items.push(item);
       else if (date === today.toDateString()) todayGroup.items.push(item);
       else if (date === yesterday.toDateString()) yesterdayGroup.items.push(item);
-      else if (updated.getTime() >= weekStart) {
+      else if (Number.isFinite(updated.getTime())) {
         if (!days.has(date)) days.set(date, { key: `day:${date}`, label: weekday.format(updated), items: [] });
         days.get(date)!.items.push(item);
-      } else earlierGroup.items.push(item);
+      }
     }
     return {
-      activityGroups: [priorityGroup, pinnedGroup, todayGroup, yesterdayGroup, ...days.values(), earlierGroup].filter((group) => group.items.length > 0),
+      activityGroups: [priorityGroup, pinnedGroup, todayGroup, yesterdayGroup, ...days.values()].filter((group) => group.items.length > 0),
       activityPriority: fullPriority,
     };
-  }, [activityView, filtered, recentLimit, tr, locale, activityOptions, retainedPriority]);
+  }, [activityWeekStart, activityCandidates, recentLimit, tr, locale, activityOptions, retainedPriority, livePriorityIds]);
   const activityUnread = activityPriority.filter(conversation => conversation.hasUnreadTurn && canUpdateThreadReadState(conversation));
-  const hasReadPriority = activityPriority.some(conversation => !needsPriority(conversation));
+  const hasReadPriority = activityPriority.some(conversation => attentionRank(conversation) === 3);
   const archivePriorityChats = async () => {
     const targetIds = activityPriority.map(conversation => conversation.id);
     const count = targetIds.length;

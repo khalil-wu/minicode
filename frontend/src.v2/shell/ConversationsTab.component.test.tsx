@@ -844,16 +844,68 @@ describe('ConversationsTab project navigation', () => {
     expect(within(priority).getByText('Unread task')).toBeTruthy()
     expect(within(priority).getByLabelText('等待回复')).toBeTruthy()
     expect(within(priority).getAllByLabelText('任务运行中')).toHaveLength(1)
+    expect([...priority.querySelectorAll('[data-session-thread-id]')].map(row => row.getAttribute('data-session-thread-id'))).toEqual(['waiting', 'unread', 'running'])
     expect(within(screen.getByRole('region', { name: '今天' })).getByText('Today task')).toBeTruthy()
     expect(within(screen.getByRole('region', { name: '昨天' })).getByText('Yesterday task')).toBeTruthy()
     expect(within(screen.getByRole('region', { name: new Intl.DateTimeFormat('zh-CN', { weekday: 'long' }).format(new Date(2026, 9, 3, 10)) })).getByText('Earlier task')).toBeTruthy()
-    expect(within(screen.getByRole('region', { name: '更早' })).getByText('Older task')).toBeTruthy()
+    expect(screen.queryByRole('region', { name: '更早' })).toBeNull()
+    expect(screen.queryByText('Older task')).toBeNull()
     expect(screen.queryByText('Archived task')).toBeNull()
     expect(container.querySelectorAll('.mc-sidebar-activity-summary')).toHaveLength(1)
     expect(screen.getByText('Recorded summary only')).toBeTruthy()
     fireEvent.click(screen.getByText('Today task').closest('button')!)
     expect(sendClientCommandMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: 'conversation.switch', conversation_id: 'today' }))
     expect(useAppStore.getState().conversationId).toBe('conv-represented')
+  })
+
+  it('keeps attention and pinned tasks outside the seven local days without losing older ordinary chats from Recents', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 9, 5, 12))
+    const start = new Date(2026, 8, 29)
+    const justBefore = new Date(start.getTime() - 1).toISOString()
+    localStorage.setItem('minicode.sidebar.activityOptions', JSON.stringify({ pinned: true }))
+    useAppStore.setState({ conversationStreaming: {}, conversations: [
+      { id: 'older', title: 'Older task', updatedAt: justBefore },
+      { id: 'edge', title: 'At boundary', updatedAt: start.toISOString() },
+      { id: 'unread', title: 'Old unread', updatedAt: justBefore, hasUnreadTurn: true },
+      { id: 'pinned', title: 'Old pinned', updatedAt: justBefore, pinned: true },
+    ] })
+    const props = { conversationId: '', onSetConfirmDialog: vi.fn() }
+    try {
+      const { rerender } = render(<ConversationsTab {...props} activityView />)
+      expect(screen.queryByText('Older task')).toBeNull()
+      expect(screen.getByText('At boundary')).toBeTruthy()
+      expect(within(screen.getByRole('region', { name: '优先事项' })).getByText('Old unread')).toBeTruthy()
+      expect(within(screen.getByRole('region', { name: '已置顶' })).getByText('Old pinned')).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: '活动视图选项' }))
+      fireEvent.click(screen.getByRole('menuitemcheckbox', { name: '优先事项部分' }))
+      expect(screen.getByText('Old unread')).toBeTruthy()
+      expect(screen.queryByText('Older task')).toBeNull()
+      rerender(<ConversationsTab {...props} />)
+      expect(within(screen.getByRole('region', { name: '最近' })).getByText('Older task')).toBeTruthy()
+    } finally { localStorage.removeItem('minicode.sidebar.activityOptions') }
+  })
+
+  it('does not badge the sidebar for hidden scheduled or attached chats and updates the badge when the filter changes', () => {
+    localStorage.removeItem('minicode.sidebar.activityOptions')
+    const attention = vi.fn()
+    const updatedAt = new Date().toISOString()
+    useAppStore.setState({ conversations: [
+      { id: 'child', title: 'Hidden child', updatedAt, hasUnreadTurn: true, attachedToThreadId: 'parent' },
+      { id: 'job', title: 'Scheduled job', updatedAt, hasUnreadTurn: true, threadSource: 'automation' },
+    ] })
+    try {
+      render(<ConversationsTab conversationId="" activityView onSetConfirmDialog={vi.fn()} onAttentionChange={attention} />)
+      expect(attention).toHaveBeenLastCalledWith(false)
+      expect(screen.queryByText('Hidden child')).toBeNull()
+      expect(screen.queryByText('Scheduled job')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: '活动视图选项' }))
+      fireEvent.click(screen.getByRole('menuitemcheckbox', { name: '定时任务' }))
+      expect(attention).toHaveBeenLastCalledWith(true)
+      expect(screen.getByText('Scheduled job')).toBeTruthy()
+      fireEvent.click(screen.getByRole('menuitemcheckbox', { name: '定时任务' }))
+      expect(attention).toHaveBeenLastCalledWith(false)
+    } finally { localStorage.removeItem('minicode.sidebar.activityOptions') }
   })
 
   it('retains the existing twenty-row more pagination in the activity view', () => {
