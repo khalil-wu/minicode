@@ -35,3 +35,8 @@ thread_processor.rs::resume_running_thread, resume_thread_from_history and
 thread_resume_inner. Supplied items seed a new session's model history.
 Only its initial resume reply uses the supplied user input as a preview.
 The named thread is checked for a running owner without opening its store.
+
+thread_processor.rs::preview_from_rollout_items and protocol/src/protocol.rs::
+user_message_preview define the first textual or media preview. Supplied
+user/developer messages retain the original ordered ResponseItem content,
+while the existing native tool output field carries structured results.
