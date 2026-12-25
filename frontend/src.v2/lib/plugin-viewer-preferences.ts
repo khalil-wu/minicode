@@ -1,6 +1,12 @@
 export const BUILT_IN_VIEWER_SELECTION = "default";
 export const MCP_DEEP_LINK_SERVER_PREFIX = "mcp-deep-link-server:";
 
+interface ViewerIconSource {
+  src?: string;
+  sizes?: string[] | null;
+  theme?: "light" | "dark" | null;
+}
+
 export interface PluginFileViewer {
   hostId: string;
   server: string;
@@ -14,7 +20,40 @@ export interface PluginFileViewer {
   pluginId: string | null;
   title: string;
   extensions: string[];
-  icon?: { src?: string } | null;
+  icon?: ViewerIconSource | null;
+  icons?: ViewerIconSource[];
+  serverIcons?: ViewerIconSource[];
+}
+
+// Codex 26.1218.51550, 509236.9d5822ab29.js znOG.p and BqxU.O.
+function viewerLogo(icons?: ViewerIconSource[]) {
+  const best = new Map<ViewerIconSource["theme"], { src: string; score: number }>();
+  if (!Array.isArray(icons)) return;
+  for (const icon of icons) {
+    if (typeof icon?.src !== "string") continue;
+    const src = icon.src.trim();
+    if (!src.startsWith("https://") && !src.startsWith("data:")) continue;
+    const { sizes, theme = null } = icon;
+    if (theme !== null && theme !== "light" && theme !== "dark") continue;
+    if (sizes != null && (!Array.isArray(sizes) || sizes.some(size => typeof size !== "string"))) continue;
+    const score = sizes == null || sizes.some(size => size.trim().toLowerCase() === "any")
+      ? Infinity
+      : sizes.reduce((area, size) => {
+          const match = /^([0-9]+)x([0-9]+)$/u.exec(size.trim());
+          return match ? Math.max(area, Number(match[1]) * Number(match[2])) : area;
+        }, 0);
+    if (score > (best.get(theme)?.score ?? -1)) best.set(theme, { src, score });
+  }
+  const light = (best.get("light") ?? best.get(null))?.src;
+  const dark = (best.get("dark") ?? best.get(null))?.src;
+  const logoUrl = light ?? dark;
+  if (logoUrl) return { logoUrl, logoDarkUrl: dark ?? logoUrl };
+}
+
+export function pluginViewerIcon(viewer: Pick<PluginFileViewer, "icons" | "icon" | "serverIcons">) {
+  const tool = viewerLogo(viewer.icons ?? (viewer.icon ? [viewer.icon] : []));
+  const serverIcon = viewerLogo(viewer.serverIcons);
+  return tool && serverIcon ? { ...tool, serverIcon } : tool ?? serverIcon;
 }
 
 export interface PluginUrlViewerServer {

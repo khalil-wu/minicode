@@ -21,6 +21,7 @@ class _FakeTool:
     description: str = ""
     input_schema: dict = field(default_factory=dict)
     meta: dict = field(default_factory=dict)
+    icons: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -95,6 +96,7 @@ def test_discover_plugin_viewers_separates_file_and_url_viewers_and_respects_ena
                 _FakeTool(
                     name="open_sheet",
                     title="Sheet Alpha",
+                    icons=[{"src": "data:tool", "theme": "dark", "sizes": ["32x32"]}],
                     meta={
                         "ui": {"resourceUri": "ui://sheet-alpha/viewer.html"},
                         "openai/ui": {
@@ -148,6 +150,7 @@ def test_discover_plugin_viewers_separates_file_and_url_viewers_and_respects_ena
             "non-plugin-server": _FakeServerConfig(name="non-plugin-server", enabled=True, plugin_id=None),
         },
         clients={
+            "sheet-alpha": _FakeClient(server_info={"icons": [{"src": "data:server", "theme": "light"}]}),
             "owned-app": _FakeClient(server_info={"title": "Owned App"}),
         },
     )
@@ -160,6 +163,9 @@ def test_discover_plugin_viewers_separates_file_and_url_viewers_and_respects_ena
     assert payload["fileViewers"][0]["extensions"] == ["csv", "tsv"]
     assert payload["fileViewers"][0]["resourceUri"] == "ui://sheet-alpha/viewer.html"
 
+    viewer = payload["fileViewers"][0]
+    assert viewer["tool"]["icons"] == [{"src": "data:tool", "theme": "dark", "sizes": ["32x32"]}]
+    assert viewer["serverIcons"] == [{"src": "data:server", "theme": "light"}]
     assert len(payload["urlViewers"]) == 1
     assert payload["urlViewers"][0]["serverKey"] == '["owned-app"]'
     assert payload["urlViewers"][0]["serverTitle"] == "Owned App"

@@ -12,6 +12,7 @@ import {
   MCP_DEEP_LINK_SERVER_PREFIX,
   preferredViewerStorageKey,
   pluginViewerIdentity,
+  pluginViewerIcon,
   BUILT_IN_VIEWER_SELECTION,
   type PluginFileViewer,
   type PluginUrlViewerServer,
@@ -350,7 +351,7 @@ export async function openPluginFileViewerApp(
     });
   }, fallback ? {
     path: params.path, extension: matchedExtension, plugin: viewer.serverTitle ?? viewer.server,
-    icon: viewer.icon?.src, fallback,
+    icon: pluginViewerIcon(viewer), fallback,
     save: builtIn => savePreferredFileViewer(hostId, matchedExtension,
       builtIn ? BUILT_IN_VIEWER_SELECTION : pluginViewerIdentity(viewer)),
   } : undefined);
