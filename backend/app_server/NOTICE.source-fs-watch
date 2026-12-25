@@ -20,6 +20,12 @@ paths follow the nearest existing directory, one non-recursive watch at a time.
 On macOS the watchdog 6 FSEvents adapter in backend/workspace/file_watcher.py
 retains direct child directory events for non-recursive watches.
 
+As in notify_subscribers and changed_path_for_matched_path, a notification
+for an ancestor can advance a missing watch or report the requested path.
+Watchdog also sends synthetic parent modifications. Recheck the target on
+these without announcing unrelated children. The adapter checks again after
+registration to cover changes while the underlying observer starts.
+
 The separately installed Codex 0.177.3 app-server was used to compare stdio
 responses and real macOS file events. Its binary and the source revision above
 are distinct references.
