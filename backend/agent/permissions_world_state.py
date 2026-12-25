@@ -5,7 +5,7 @@ renderer and execution-policy owner provide facts; this section owns diffs.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
 import json
@@ -84,30 +84,22 @@ def matches_saved_prefix_fragment(role: str, text: str) -> bool:
     return role == "developer" and text.lstrip(_RUST_WHITESPACE).startswith(SAVED_PREFIX_MARKER)
 
 
-def retained_permissions_fragments(history: Sequence[LLMMessage]) -> list[str]:
+def retained_developer_texts(history: Sequence[LLMMessage]) -> Iterator[str]:
     # world_state/mod.rs checks each retained Message/InputText component,
     # including bundled developer items. Native windows replace their carrier.
-    retained = []
     for message in history:
-        if not native_compaction_windows(message) and message.annotated_content is not None:
-            message._validate_annotated_content()
-            for part in message.annotated_content:
-                content = part.content
-                if content.get("type") == "input_text" and matches_permissions_fragment(
-                    message.role, content.get("text", "")
-                ):
-                    retained.append(content["text"])
-            continue
         windows = native_compaction_windows(message)
-        if not windows and matches_permissions_fragment(message.role, message.content):
-            retained.append(message.content)
+        if not windows and message.role == "developer":
+            yield from message.user_text_parts()
         items = [item for window in windows for item in window["output"]] if windows else message.provider_items
         for item in items:
             if item.get("type") == "message" and item.get("role") == "developer":
-                retained.extend(part["text"] for part in item.get("content", ())
-                    if isinstance(part, dict) and part.get("type") == "input_text"
-                    and matches_permissions_fragment("developer", part.get("text", "")))
-    return retained
+                yield from (part["text"] for part in item.get("content", ())
+                    if isinstance(part, dict) and part.get("type") == "input_text" and isinstance(part.get("text"), str))
+
+
+def retained_permissions_fragments(history: Sequence[LLMMessage]) -> list[str]:
+    return [text for text in retained_developer_texts(history) if matches_permissions_fragment("developer", text)]
 
 
 @dataclass(frozen=True, slots=True)
