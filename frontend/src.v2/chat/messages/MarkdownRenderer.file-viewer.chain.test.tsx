@@ -6,7 +6,7 @@ import type { McpAppReceipt } from "../../protocol/mcp-app-types";
 import { useAppStore } from "../../stores";
 import type { WorkspaceFileOwner } from "../../stores/types";
 import { ToastContainer } from "../../overlays/ToastContainer";
-import { clearPluginViewerCatalogCache } from "../../lib/plugin-viewer-store";
+import { clearPluginViewerCatalogCache, fetchPluginViewerCatalog } from "../../lib/plugin-viewer-store";
 import { pluginViewerIdentity, preferredViewerStorageKey, type PluginFileViewer, type PluginViewerCatalog } from "../../lib/plugin-viewer-preferences";
 import { closeMcpAppPanel, McpAppPanelSlot, useMcpAppSurfaces } from "../mcp-apps/app-surfaces";
 import { MarkdownRenderer } from "./MarkdownRenderer";
@@ -293,6 +293,30 @@ describe("SIDEBAR-VIEWER-01: real Markdown file click to viewer request and pane
     await act(async () => { catalog.resolve(CATALOG); await catalog.promise; });
     expect(openViewer).not.toHaveBeenCalled();
     await waitFor(() => expect(useAppStore.getState().workspaceFileTabs[0]).toMatchObject({ owner: OWNER }));
+  });
+
+  it("discards an obsolete catalog response after the registry changes", async () => {
+    const { readCatalog, openViewer } = installDesktop();
+    const pending = deferred<PluginViewerCatalog>();
+    readCatalog.mockReturnValueOnce(pending.promise);
+    fireEvent.click(fileChip());
+    await waitFor(() => expect(readCatalog).toHaveBeenCalledTimes(1));
+    useAppStore.setState({ runtimeCapabilities: { mcp_registry_version: 2 } });
+    pending.resolve(CATALOG);
+    await waitFor(() => expect(useAppStore.getState().workspaceFileTabs[0]).toMatchObject({ owner: OWNER }));
+    expect(openViewer).not.toHaveBeenCalled();
+  });
+
+  it("ignores a cached viewer uninstalled while the settings page was closed", async () => {
+    const { readCatalog, openViewer } = installDesktop();
+    useAppStore.setState({ runtimeCapabilities: { mcp_registry_version: 1 } });
+    await fetchPluginViewerCatalog("local", OWNER.executionCwd);
+    readCatalog.mockResolvedValue({ ...CATALOG, fileViewers: [] });
+    useAppStore.setState({ runtimeCapabilities: { mcp_registry_version: 2 } });
+    fireEvent.click(fileChip());
+    await waitFor(() => expect(readCatalog).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(useAppStore.getState().workspaceFileTabs[0]).toMatchObject({ owner: OWNER }));
+    expect(openViewer).not.toHaveBeenCalled();
   });
 
   it("retains the built-in owner when the saved plugin has been uninstalled", async () => {

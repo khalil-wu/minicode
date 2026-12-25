@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { desktop, getDesktopPreferences, isDesktop } from "../desktop/runtime";
+import { useAppStore } from "../stores";
 import { currentSettingsHost, settingsRequest } from "../protocol/settings-host";
 import type { McpAppReceipt } from "../protocol/mcp-app-types";
 import { mountAndOpenMcpAppPanel, openMcpFileViewer } from "../chat/mcp-apps/app-surfaces";
@@ -34,7 +35,9 @@ const queueOwner = {
   fileRevision: 0,
 };
 const listeners = new Set<() => void>();
-const catalogCache = new Map<string, PluginViewerCatalog>();
+// File links can open without a mounted settings hook to refresh the catalog.
+const registryVersion = () => useAppStore.getState().runtimeCapabilities?.mcp_registry_version ?? 0;
+const catalogCache = new Map<string, { version: number; catalog: PluginViewerCatalog }>();
 const catalogFetchSeq = new Map<string, number>();
 let catalogClearEpoch = 0;
 
@@ -250,7 +253,8 @@ export function getCachedPluginViewerCatalog(
   hostId = currentSettingsHost().id,
   workspaceRoot?: string | null,
 ): PluginViewerCatalog | undefined {
-  return catalogCache.get(catalogCacheKey(hostId, workspaceRoot));
+  const entry = catalogCache.get(catalogCacheKey(hostId, workspaceRoot));
+  return entry?.version === registryVersion() ? entry.catalog : undefined;
 }
 
 export function clearPluginViewerCatalogCache(hostId?: string, workspaceRoot?: string | null) {
@@ -275,6 +279,7 @@ export async function fetchPluginViewerCatalog(
   signal?: AbortSignal,
 ): Promise<PluginViewerCatalog> {
   const key = catalogCacheKey(hostId, workspaceRoot);
+  const version = registryVersion();
   const clearEpoch = catalogClearEpoch;
   const seq = (catalogFetchSeq.get(key) ?? 0) + 1;
   catalogFetchSeq.set(key, seq);
@@ -284,13 +289,14 @@ export async function fetchPluginViewerCatalog(
     workspaceRoot ? { workspace_root: workspaceRoot } : undefined,
     signal,
   );
+  if (registryVersion() !== version) return emptyPluginViewerCatalog(hostId);
   const catalog: PluginViewerCatalog = {
     hostId: raw?.hostId || hostId,
     fileViewers: Array.isArray(raw?.fileViewers) ? raw.fileViewers : [],
     urlViewers: Array.isArray(raw?.urlViewers) ? raw.urlViewers : [],
   };
   if (!signal?.aborted && clearEpoch === catalogClearEpoch && catalogFetchSeq.get(key) === seq) {
-    catalogCache.set(key, catalog);
+    catalogCache.set(key, { version, catalog });
   }
   return catalog;
 }
@@ -299,7 +305,7 @@ export async function resolveHostViewerCatalog(
   hostId = currentSettingsHost().id,
   workspaceRoot?: string | null,
 ): Promise<PluginViewerCatalog> {
-  const cached = catalogCache.get(catalogCacheKey(hostId, workspaceRoot));
+  const cached = getCachedPluginViewerCatalog(hostId, workspaceRoot);
   if (cached) return cached;
   try {
     return await fetchPluginViewerCatalog(hostId, workspaceRoot);
