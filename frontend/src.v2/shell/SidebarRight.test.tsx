@@ -7,6 +7,7 @@ import type { TerminalPanelHandle, TerminalPanelProps } from "../panels/Terminal
 import type { BrowserPanelHandle, BrowserPanelProps } from "../panels/BrowserPanel";
 import { createPortal } from "react-dom";
 import { openNewSideChat, setSkipSideChatCloseConfirm } from "../chat/openSideChat";
+import { registerComposerPromptInput } from "../composer/composer-prompt-input";
 
 const {
   sendMock,
@@ -1104,6 +1105,106 @@ describe("SidebarRight activity", () => {
     await waitFor(() => expect(screen.queryByRole("tab", { name: "浏览器", exact: true })).toBeNull());
     expect(browserCloseMock).toHaveBeenCalledExactlyOnceWith("fixture-browser-1");
     expect(useAppStore.getState()).toMatchObject({ rightStackTab: "diff", draft: "Keep keyboard draft" });
+  });
+
+  it("returns Delete focus to the selected tab without activating it again", async () => {
+    browserFixtureCount = 3;
+    useAppStore.setState({ rightStackTab: "browser", appMode: "cowork" });
+    render(<SidebarRight />);
+    const selected = await screen.findByRole("tab", { name: "浏览器", exact: true });
+    const closed = await screen.findByRole("tab", { name: "浏览器 2" });
+    const click = vi.fn();
+    selected.addEventListener("click", click);
+    closed.focus();
+    fireEvent.keyDown(closed, { key: "Delete" });
+    await waitFor(() => expect(document.activeElement).toBe(selected));
+    expect(click).not.toHaveBeenCalled();
+    expect(selected.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("waits for a single pending Delete and preserves external focus after a retry", async () => {
+    browserFixtureCount = 2;
+    let finish!: (closed: boolean) => void;
+    const pending = () => new Promise<boolean>(resolve => { finish = resolve; });
+    browserCloseMock.mockImplementationOnce(pending).mockImplementationOnce(pending);
+    useAppStore.setState({ rightStackTab: "browser", appMode: "cowork" });
+    render(<><input aria-label="other editor" /><SidebarRight /></>);
+    const first = await screen.findByRole("tab", { name: "浏览器", exact: true });
+    const other = screen.getByLabelText("other editor");
+    first.focus();
+    fireEvent.keyDown(first, { key: "Delete" });
+    fireEvent.keyDown(first, { key: "Delete", repeat: true });
+    expect(browserCloseMock).toHaveBeenCalledTimes(1);
+    await act(async () => finish(false));
+    expect(document.activeElement).toBe(first);
+    expect(first.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(first, { key: "Delete" });
+    expect(browserCloseMock).toHaveBeenCalledTimes(2);
+    other.focus();
+    await act(async () => finish(true));
+    await waitFor(() => expect(screen.queryByRole("tab", { name: "浏览器", exact: true })).toBeNull());
+    await act(async () => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+    expect(document.activeElement).toBe(other);
+  });
+
+  it.each([true, false])("returns final Delete focus only to an available composer (ready=%s)", async ready => {
+    useAppStore.setState({ rightStackTab: "tasks" });
+    render(<><textarea aria-label="main draft" defaultValue="Keep draft" /><SidebarRight /></>);
+    const input = screen.getByLabelText("main draft") as HTMLTextAreaElement;
+    const release = registerComposerPromptInput({ input, workspaceRoot: "/test", isPrimaryComposer: true,
+      isInputActive: () => ready, appendPromptText: vi.fn() });
+    try {
+      const tab = screen.getByRole("tab", { name: "打开上下文" });
+      tab.focus();
+      fireEvent.keyDown(tab, { key: "Delete" });
+      await waitFor(() => expect(useAppStore.getState().rightPanelOpen).toBe(false));
+      await act(async () => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+      expect(document.activeElement === input).toBe(ready);
+      expect(input.value).toBe("Keep draft");
+    } finally { release(); }
+  });
+
+  it("keeps a pinned Delete on the original trigger after cancellation", async () => {
+    const pins = "minicode:right-pinned-tabs:v1";
+    const pinned = { A: ["browser:fixture-browser-2"] };
+    localStorage.setItem(pins, JSON.stringify(pinned));
+    browserFixtureCount = 2;
+    useAppStore.setState({ conversationId: "A", rightStackTab: "browser", appMode: "cowork" });
+    try {
+      render(<SidebarRight />);
+      const tab = await screen.findByRole("tab", { name: "浏览器 2" });
+      tab.focus();
+      fireEvent.keyDown(tab, { key: "Delete" });
+      const cancel = within(await screen.findByRole("dialog")).getByRole("button", { name: "取消" });
+      expect(document.activeElement).toBe(cancel);
+      await act(async () => { fireEvent.click(cancel); });
+      expect(document.activeElement).toBe(tab);
+      expect(browserCloseMock).not.toHaveBeenCalled();
+      expect(JSON.parse(localStorage.getItem(pins)!)).toEqual(pinned);
+    } finally { localStorage.removeItem(pins); }
+  });
+
+  it("skips disabled and inert tabs in both directions without reactivating the same target", async () => {
+    browserFixtureCount = 4;
+    useAppStore.setState({ rightStackTab: "browser", appMode: "cowork" });
+    render(<SidebarRight />);
+    await screen.findByRole("tab", { name: "浏览器 4" });
+    const [first, disabled, inert, last] = screen.getAllByRole("tab");
+    disabled.setAttribute("disabled", "");
+    inert.parentElement!.setAttribute("inert", "");
+    const click = vi.fn();
+    first.addEventListener("click", click);
+    first.focus();
+    fireEvent.keyDown(first, { key: "Home" });
+    expect(click).not.toHaveBeenCalled();
+    fireEvent.keyDown(first, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(last);
+    screen.getByRole("tablist", { name: "右侧栏面板" }).style.direction = "rtl";
+    inert.parentElement!.removeAttribute("inert");
+    fireEvent.keyDown(last, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(inert);
+    fireEvent.keyDown(inert, { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(last);
   });
 
   it("mixes browser pages and panels in one draggable keyboard order without remounting owners", async () => {

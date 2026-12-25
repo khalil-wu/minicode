@@ -59,3 +59,9 @@ Installed Codex Desktop 26.1218.51550, webview/assets/async/509236.9d5822ab29.js
   modifier check uses hauU.r in 182679.127b0c668f.js (1400047) before any
   tab action. MiniCode checks the shared row's enabled close control so
   an inert row or pending terminal close cannot dispatch another request.
+  XHx2.G (4281141) skips inert and disabled rows, avoids reactivation and
+  focuses the selected or first available tab after a keyboard close.
+  XHx2.t (4282323) respects external focus, then uses the tab panel
+  (4017575, 4200900, tabIndex -1) or LywJ.x (7096168, 7086857) with the
+  active composer lookup (7089775). MiniCode waits for existing owners to
+  confirm a successful close and uses its registered composer inputs.
