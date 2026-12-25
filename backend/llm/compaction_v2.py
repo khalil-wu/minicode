@@ -287,8 +287,10 @@ def _select_retained_input(
                 or (message.accepted_input or {}).get("kind") in {"user.goal", "user.goal.omitted"}):
             seq = _message_sequence(message)
             accepted_id = (message.accepted_input or {}).get("model_item_id")
-            retained_message = message if accepted_id is not None else replace(message,
-                content=message.user_text_parts()[-1], runtime_context="")
+            if accepted_id is not None or message.input_origin == "supplied_history":
+                retained_message = message
+            else:
+                retained_message = replace(message, content=message.user_text_parts()[-1], runtime_context="")
             items = adapter._build_responses_input([retained_message])
             candidates.extend(
                 ({"type": "message", **item}, seq)

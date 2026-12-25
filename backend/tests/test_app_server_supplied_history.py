@@ -170,3 +170,77 @@ async def test_history_is_decoded_then_gated_before_accessing_thread_state(tmp_p
     finally:
         await rpc.close()
         await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_supplied_history_preserves_ordered_user_and_tool_content_across_restart(tmp_path, monkeypatch):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    items = [
+        {"type": "message", "role": "developer", "id": "msg_developer",
+         "content": [{"type": "input_text", "text": "From developer."}]},
+        {"type": "message", "role": "user", "id": "msg_frozen_user", "content": [
+            {"type": "input_text", "text": "First part."},
+            {"type": "input_image", "file_id": "file-local-fixture"},
+            {"type": "input_text", "text": "After the picture."},
+        ]},
+        {"type": "function_call", "name": "fixture_local", "id": "fc_example", "arguments": "{}", "call_id": "example"},
+        {"type": "function_call_output", "id": "fco_example", "call_id": "example", "output": [
+            {"type": "input_text", "text": "From a supplied tool."},
+            {"type": "input_image", "file_id": "file-tool-fixture"},
+        ]},
+    ]
+    async with _responses_socket(settings, workspace) as requests:
+        async with _desktop_socket(workspace, store) as (rpc, receive, _):
+            unknown = {"type": "unknown", "role": "user", "content": "Not a user message."}
+            supplied = await rpc("thread/resume", threadId="", history=[*items, unknown], cwd=str(workspace),
+                                 modelProvider="phase_fixture")
+            assert supplied["thread"]["preview"] == "First part.After the picture."
+            tid = supplied["thread"]["id"]
+            assert (await _run_turn(rpc, receive, tid, "Continue here."))["status"] == "completed"
+        async with _desktop_socket(workspace, store) as (rpc, receive, _):
+            restored = await rpc("thread/resume", threadId=tid)
+            assert "file-tool-fixture" not in str(restored["thread"]["turns"])
+            assert (await _run_turn(rpc, receive, tid, "After restart."))["status"] == "completed"
+    warmup, initial, cold, resumed = requests
+    for body in (warmup, cold):
+        assert "file-local-fixture" not in str(body["input"])
+    for body in (initial, resumed):
+        assert "Not a user message." not in str(body["input"])
+        ids = {item["id"] for item in items}
+        original = [item for item in body["input"] if item.get("id") in ids]
+        assert original == items
+        assert str(body["input"]).count("First part.") == str(body["input"]).count("From a supplied tool.") == 1
+
+
+@pytest.mark.asyncio
+async def test_history_retention_charges_native_items_once_and_bounds_compacted_text():
+    from backend.agent.compaction import retain_user_inputs
+    from backend.agent.context import ContextBuilder
+    from backend.app_server.service import _decode_resume_history_items, _supplied_history_preview
+    from backend.llm.base import estimate_llm_message_tokens, estimate_responses_item_tokens
+    from backend.llm.compaction_v2 import retained_input
+    from backend.llm.openai_adapter import OpenAIAdapter
+    from backend.tests.test_native_compaction_v2 import settings
+
+    media = {"type": "input_image", "file_id": "file-local-fixture"}
+    image = {"type": "message", "role": "user", "content": [media]}
+    rich = {"type": "message", "role": "user", "content": [
+        {"type": "input_text", "text": "Long history. " * 200}, media,
+    ]}
+    assert _supplied_history_preview([image]) == "[Image]"
+    assert _supplied_history_preview([{**image, "content": [{"type": "input_audio", "file_id": "f"}]}]) == "[Audio]"
+    assert _supplied_history_preview(_history("Context ## My request for Codex:  actual request  ")) == "actual request"
+    messages = ContextBuilder.deserialize_snapshot_history(_decode_resume_history_items([image, rich]))
+    assert estimate_llm_message_tokens(messages[1]) == estimate_responses_item_tokens(rich)
+    adapter = OpenAIAdapter(settings())
+    try:
+        assert retained_input(adapter, messages) == [image, rich]
+        [bounded] = retain_user_inputs(messages, 100)
+        [item] = adapter._build_responses_input([bounded])
+        assert item["content"] == [{"type": "input_text", "text": bounded.content}]
+        assert "tokens truncated" in bounded.content and "file-local-fixture" not in str(item)
+        assert adapter._build_responses_input(messages) == [image, rich]
+    finally:
+        await adapter.aclose()

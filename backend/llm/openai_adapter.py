@@ -6745,6 +6745,8 @@ class OpenAIAdapter(LLMAdapter):
                 continue
             if role == "system":
                 continue
+            elif role in ("user", "developer") and msg.input_origin == "supplied_history" and msg.provider_items:
+                result.extend(deepcopy(msg.provider_items))
             elif role == "developer":
                 result.append(message_response_item(msg, {"role": "developer",
                     "content": _message_content_text(msg.content)}))

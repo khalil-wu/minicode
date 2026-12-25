@@ -1073,7 +1073,7 @@ def estimate_llm_message_tokens(message: LLMMessage, content: Any | None = None)
     if windows:
         # The adapter emits each returned window and skips its local carrier.
         return sum(_estimate_responses_window_tokens(window["output"]) for window in windows)
-    if message.input_origin == "agent" and message.provider_items:
+    if message.input_origin in ("agent", "supplied_history") and message.provider_items:
         return _estimate_responses_window_tokens(message.provider_items)
     if message.role == "tool":
         return estimate_responses_item_tokens(_responses_function_call_output_item(message))

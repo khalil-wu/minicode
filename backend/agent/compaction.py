@@ -144,7 +144,10 @@ def retain_user_inputs(messages: list[LLMMessage], max_tokens: int) -> list[LLMM
         if not message.is_user_input or not message.content:
             continue
         content = truncate_middle_tokens(message.content, remaining)
-        retained.append(replace(message, content=content, images=[], documents=[], attachment_refs=[], runtime_context=""))
+        # Local compaction keeps a bounded text copy. Replaying the original
+        # provider body here would restore the dropped text and attachments.
+        retained.append(replace(message, content=content, images=[], documents=[], attachment_refs=[], runtime_context="",
+            provider_items=[] if message.input_origin == "supplied_history" else message.provider_items))
         if estimate_text_tokens(message.content) > remaining:
             break
         remaining -= estimate_text_tokens(content)

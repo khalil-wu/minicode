@@ -3410,22 +3410,31 @@ def _extract_response_item_text(content: Any) -> str:
     return str(content)
 
 
-def _decode_resume_history_items(raw_history: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """Decode Codex v2 `ResponseItem[]` (or native `LLMMessage` dicts) for `thread/resume.history`.
+def _supplied_history_preview(history: list[Mapping[str, Any]]) -> str:
+    """thread_processor.rs::preview_from_rollout_items, protocol.rs::user_message_preview."""
+    for item in history:
+        if item.get("type") != "message" or item.get("role") != "user":
+            continue
+        parts = item["content"]
+        text = "".join(part["text"] for part in parts if part["type"] == "input_text")
+        preview = text.split("## My request for Codex:", 1)[-1].strip()
+        if preview:
+            return preview
+        if any(part["type"] == "input_image" for part in parts):
+            return "[Image]"
+        if any(part["type"] == "input_audio" for part in parts):
+            return "[Audio]"
+    return ""
 
-    Native `LLMMessage` dicts (containing `role` and no Responses item `type`) are
-    preserved verbatim. Codex `ResponseItem` entries (`message`, `function_call`,
-    `function_call_output`, `custom_tool_call`, `custom_tool_call_output`,
-    `reasoning`) are converted into valid `LLMMessage.to_dict()` structures so
-    `sanitize_snapshot_history` never corrupts tool calls or reasoning items into
-    empty `user` messages.
-    """
+
+def _decode_resume_history_items(raw_history: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Project supplied ResponseItems into the private model history, preserving wire content."""
     decoded: list[dict[str, Any]] = []
     for raw in raw_history:
         item = copy.deepcopy(dict(raw))
-        raw_type = str(item.get("type") or "").strip()
-        if raw_type not in _RESPONSE_ITEM_TYPES:
-            decoded.append(item)
+        raw_type = item["type"]
+        if not isinstance(raw_type, str) or raw_type not in _RESPONSE_ITEM_TYPES:
+            # ResponseItem::Other cannot become a user message by default.
             continue
 
         if raw_type == "message":
@@ -3446,19 +3455,24 @@ def _decode_resume_history_items(raw_history: list[Mapping[str, Any]]) -> list[d
             }
             if role == "user":
                 msg["is_user_input"] = True
+            if role == "developer":
+                msg["content_kind"] = "client_injected"
+            if role in ("user", "developer"):
+                # This is replay of a ResponseItem, with no new admission.
+                # A scalar projection loses file references and part ordering.
+                msg["input_origin"] = "supplied_history"
+                msg["provider_items"] = [{key: item[key] for key in (
+                    "type", "id", "role", "content", "phase", "status", "encrypted_content",
+                    "internal_chat_message_metadata_passthrough",
+                ) if key in item}]
             if is_client_authored:
                 msg["client_authored"] = True
                 if role == "developer":
-                    msg["content_kind"] = "client_injected"
                     msg["content_metadata"] = {"client_authored": True}
             phase = str(item.get("phase") or "").strip()
             if phase:
                 msg["phase"] = phase
             if role == "assistant":
-                wire_item = copy.deepcopy(item)
-                wire_item.pop("metadata", None)
-                msg["provider_items"] = [wire_item]
-            elif role == "developer" and is_client_authored:
                 wire_item = copy.deepcopy(item)
                 wire_item.pop("metadata", None)
                 msg["provider_items"] = [wire_item]
@@ -3521,8 +3535,13 @@ def _decode_resume_history_items(raw_history: list[Mapping[str, Any]]) -> list[d
             }
             if item.get("name"):
                 tool_msg["name"] = str(item["name"])
+            if isinstance(raw_output, (str, list)):
+                tool_msg["native_tool_output"] = raw_output
+            if isinstance(item.get("id"), str) and item["id"]:
+                tool_msg["content_metadata"] = {"model_item_id": item["id"]}
             if is_client_authored:
                 tool_msg["client_authored"] = True
+            if is_client_authored or (not call_id and item.get("name")):
                 wire_item = copy.deepcopy(item)
                 wire_item.pop("metadata", None)
                 tool_msg["provider_items"] = [wire_item]
@@ -7130,8 +7149,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if raw_history is not None:
             # Only the initial resume reply previews the supplied input. The
             # public timeline is built from this thread's own committed turns.
-            thread["preview"] = next((_extract_message_text_for_preview(item) for item in raw_history
-                if item.get("type") == "message" and item.get("role") == "user"), "")
+            thread["preview"] = _supplied_history_preview(raw_history)
         if not exclude_turns:
             thread["turns"] = turns
         replay_usage = None
