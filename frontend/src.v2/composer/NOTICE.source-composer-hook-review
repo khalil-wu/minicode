@@ -18,3 +18,9 @@ snake_case fields and the returned snapshot. Approval leaves enabled alone.
 The service also supports legacy flat project lists and configuration
 warnings. The desktop rollout flag has no local equivalent. The normal
 composer uses the current connected workspace. Minimal composers omit it.
+
+182679.127b0c668f.js (HWHJ.S and JNtf) supplies checkmark-lg-bold-12
+and the ResizeObserver height behavior shared via lib/dialog-height.
+226176.2d3c9fe3ee.js (CFNR) supplies chevron-down-sm-light-16. The
+loading button keeps its label and adds the 12 px loading indicator
+with a 4 px gap. Height transitions follow 900f986371e1.css.

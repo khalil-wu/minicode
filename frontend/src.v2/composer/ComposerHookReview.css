@@ -22,7 +22,7 @@
   background: transparent;
   color: var(--hook-icon-color);
   font: inherit;
-  cursor: pointer;
+  cursor: var(--cursor-interaction, default);
   corner-shape: round;
   user-select: none;
 }
@@ -52,9 +52,10 @@
 }
 .composer-hook-dialog {
   position: fixed;
+  outline: none;
   top: 50%;
   left: 50%;
-  transform: translate(-50%, -50%);
+  translate: -50% -50%;
   width: min(680px, 92vw);
   overflow: hidden;
   border-radius: 20px;
@@ -63,6 +64,14 @@
   font: 430 14px/21px var(--font-ui);
   backdrop-filter: blur(24px);
   box-shadow: 0 0 0 .5px var(--codex-border-default), 0 4px 8px -2px color-mix(in srgb, black 10%, transparent);
+}
+:root[data-reduced-motion="false"] .composer-hook-dialog[data-dialog-height-ready] {
+  transition: height var(--transition-duration-relaxed, .3s) var(--ease-enter-snappy, cubic-bezier(.23, 1, .32, 1));
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduced-motion]) .composer-hook-dialog[data-dialog-height-ready] {
+    transition: height var(--transition-duration-relaxed, .3s) var(--ease-enter-snappy, cubic-bezier(.23, 1, .32, 1));
+  }
 }
 .composer-hook-dialog form {
   padding: 20px;
@@ -74,9 +83,10 @@
 }
 .composer-hook-dialog :is(h2, p, dl, dt, dd) { margin: 0; }
 .composer-hook-dialog h2 { font: 600 18px/28px var(--font-ui); color: inherit; user-select: none; }
-.composer-hook-dialog button:disabled { cursor: default; opacity: .4; }
+.composer-hook-dialog footer > button:disabled { cursor: default; opacity: .4; }
+.composer-hook-dialog button[role="checkbox"]:disabled { cursor: not-allowed; }
 .composer-hook-list { display: flex; flex-direction: column; gap: 8px; min-height: 44px; overflow-y: auto; }
-.composer-hook-item { min-width: 0; border-radius: 10px; border: 1px solid var(--codex-border-default); cursor: pointer; }
+.composer-hook-item { min-width: 0; border-radius: 10px; border: 1px solid var(--codex-border-default); cursor: var(--cursor-interaction, default); }
 .composer-hook-item:has([role="checkbox"]:disabled) { cursor: default; }
 .composer-hook-item:has([role="checkbox"]:enabled):hover, .composer-hook-item[data-selected] { background: var(--codex-surface-secondary); }
 .composer-hook-item[data-selected] { border-color: var(--hook-outline); }
@@ -90,7 +100,7 @@
   box-shadow: 0 1px 2px -1px color-mix(in srgb, black 8%, transparent);
 }
 .composer-hook-row button[aria-checked="true"] { background: var(--codex-background-control); }
-.composer-hook-row label { display: flex; flex: 1; min-width: 0; align-items: center; gap: 12px; font: 500 13px/1.42857 var(--font-ui); user-select: none; cursor: pointer; }
+.composer-hook-row label { display: flex; flex: 1; min-width: 0; align-items: center; gap: 12px; font: 500 13px/1.42857 var(--font-ui); user-select: none; cursor: var(--cursor-interaction, default); }
 .composer-hook-row label > :first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .composer-hook-row [data-modified] {
   display: inline-flex;
@@ -113,12 +123,12 @@
 .composer-hook-details code { font: 430 12px/16px var(--font-mono); word-break: break-all; }
 .composer-hook-details .hook-command { display: block; white-space: pre-wrap; }
 .composer-hook-dialog form > p { font-size: 13px; line-height: 1.42857; color: var(--state-warning); overflow-wrap: anywhere; }
-.composer-hook-dialog form > p[role="alert"] { color: var(--state-danger); }
+.composer-hook-dialog form > p[role="alert"] { color: var(--color-text-danger); }
 .composer-hook-dialog footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; }
 .composer-hook-dialog footer p { flex: 1 1 0; min-width: 0; font: 430 12px/16px var(--font-ui); color: var(--text-secondary); user-select: none; }
 .composer-hook-dialog footer p button { display: inline; vertical-align: baseline; color: inherit; text-decoration: underline; text-underline-offset: 2px; border: none; border-radius: 6px; }
 .composer-hook-dialog footer > button {
-  position: relative;
+  gap: 4px;
   padding: 6px 16px;
   border-radius: 10px;
   background: color-mix(in oklab, var(--text-primary) 5%, transparent);
@@ -129,8 +139,6 @@
 .composer-hook-dialog footer > button:not(:disabled):hover { background: color-mix(in oklab, var(--text-primary) 10%, transparent); }
 .composer-hook-dialog footer > button[type="submit"] { color: var(--codex-surface-elevated-secondary); background: var(--text-primary); border-color: var(--codex-border-default); }
 .composer-hook-dialog footer > button[type="submit"]:not(:disabled):hover { background: var(--codex-background-primary-solid-hover); }
-.composer-hook-dialog footer > button[aria-busy="true"] > span { visibility: hidden; }
-.composer-hook-dialog footer > button > svg { position: absolute; }
 @media (max-width: 639px) {
   .composer-hook-dialog footer p { flex-basis: 100%; }
 }

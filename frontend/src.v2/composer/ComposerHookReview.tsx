@@ -1,10 +1,11 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Tip } from "../components/Tooltip";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { useSettingsHostStore } from "../hooks/useSettingsHost";
 import { useI18n } from "../i18n";
-import { Check, ChevronDown, LoaderCircle } from "../lib/icons";
+import { observeDialogHeight } from "../lib/dialog-height";
+import { CheckmarkBold, ChevronDownSmall, HookReviewIcon, LoaderCircle } from "../lib/icons";
 import { normalizeWorkspaceRoot, workspaceRootsEqual } from "../lib/workspace-path";
 import { currentSettingsHost, settingsRequest } from "../protocol/settings-host";
 import { useAppStore } from "../stores";
@@ -105,9 +106,7 @@ function WorkspaceHookReview({ hostId, root, ownerKey }: Owner) {
     <Tip content={tooltip} side="top">
       <button type="button" className="composer-hook-review" aria-description={tooltip}
         aria-label={formatMessage({ id: "composer.hooks.review.label" })} onClick={() => setReview(pending)}>
-        <svg aria-hidden="true" data-source-icon="hook-light-20" width="20" height="20" viewBox="0 0 20 20">
-          <path d="M10 1.98438c1.75 0 3.17188 1.42187 3.17188 3.17187 0 1.51563-1.07813 2.78125-2.5 3.09375v5.54688c0 1.46875 1.1875 2.65625 2.65625 2.65625 1.46875 0.01562 2.67187-1.1875 2.67187-2.65625v-1.34375l-1.23437 0.90625c-0.29688 0.21875-0.71875 0.14062-0.92188-0.15625-0.21875-0.29688-0.15625-0.70313 0.14063-0.92188l1.92187-1.40625c0.59375-0.42187 1.42188 0 1.42188 0.73438v2.1875c0 2.20312-1.79688 4-4.01563 4-1.39062-0.01563-2.60937-0.71875-3.3125-1.79688-0.71875 1.0625-1.9375 1.78125-3.32812 1.78125-2.21875 0-4-1.79687-4-4v-2.17187c0-0.6875 0.71875-1.10938 1.29687-0.79688l0.125 0.0625 1.92188 1.40625c0.29687 0.21875 0.35937 0.625 0.14062 0.92188-0.20312 0.29687-0.625 0.375-0.92187 0.15625l-1.23438-0.90625v1.32812c0 1.46875 1.1875 2.67188 2.67188 2.67188 1.46875 0 2.65625-1.20313 2.65625-2.67188v-5.53125c-1.42188-0.3125-2.5-1.57812-2.5-3.09375 0-1.75 1.42187-3.17187 3.17187-3.17187zM10 3.3125c-1.01562 0-1.82812 0.82813-1.82812 1.84375 0 1.01563 0.8125 1.82813 1.82812 1.82813 1.01563 0 1.82813-0.8125 1.82813-1.82813 0-1.01562-0.8125-1.84375-1.82813-1.84375z" fillRule="evenodd" clipRule="evenodd" fill="currentColor"/>
-        </svg>
+        <HookReviewIcon size={20} aria-hidden="true" />
         <span aria-hidden="true" />
       </button>
     </Tip>
@@ -152,6 +151,10 @@ function HookReviewDialog({ review, hostId, root, onClose, onSaved }: {
   const { formatMessage, formatRichMessage } = useI18n();
   const id = useId();
   const dialog = useFocusTrap(true);
+  const form = useRef<HTMLFormElement>(null);
+  useLayoutEffect(() => {
+    if (dialog.current && form.current) return observeDialogHeight(dialog.current, form.current);
+  }, [dialog]);
   const [expanded, setExpanded] = useState(new Set<string>());
   const [selected, setSelected] = useState(new Set<string>());
   const [busy, setBusy] = useState<Action | null>(null);
@@ -183,7 +186,7 @@ function HookReviewDialog({ review, hostId, root, onClose, onSaved }: {
     onClick={event => { event.stopPropagation(); if (event.target === event.currentTarget) close(); }}>
     <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby={id} tabIndex={-1}
       data-composer-overlay="true" className="composer-hook-dialog">
-      <form onSubmit={event => { event.preventDefault(); event.stopPropagation(); void approve("selected"); }}>
+      <form ref={form} onSubmit={event => { event.preventDefault(); event.stopPropagation(); void approve("selected"); }}>
         <h2 id={id}>{text("title")}</h2>
         <div className="composer-hook-list">
           {review.hooks.map((hook, index) => {
@@ -207,13 +210,13 @@ function HookReviewDialog({ review, hostId, root, onClose, onSaved }: {
               }}>
               <div className="composer-hook-row">
                 <button type="button" role="checkbox" id={inputId} aria-checked={checked} disabled={!!busy}
-                  aria-labelledby={inputId + "-label"} onClick={() => select(!checked)}>{checked && <Check size={12} />}</button>
+                  aria-labelledby={inputId + "-label"} onClick={() => select(!checked)}>{checked && <CheckmarkBold size={12} aria-hidden="true" />}</button>
                 <label id={inputId + "-label"} htmlFor={inputId}>
                   <span title={title}>{title}</span>{" "}<span data-modified={modified}>{text(modified ? "changed" : "new")}</span>
                 </label>
                 <Tip content={text("details")}><button type="button" aria-label={text("details")} aria-expanded={open}
                   aria-controls={inputId + "-details"} onClick={() => setExpanded(previous => withKey(previous, key, !open))}>
-                  <ChevronDown size={16} />
+                  <ChevronDownSmall size={16} aria-hidden="true" />
                 </button></Tip>
               </div>
               <div id={inputId + "-details"} className="composer-hook-details" hidden={!open}>
@@ -234,10 +237,10 @@ function HookReviewDialog({ review, hostId, root, onClose, onSaved }: {
             }}>{children}</button> })}</p>
           <button type="button" disabled={!!busy} onClick={onClose}>{text("notNow")}</button>
           <button type="button" disabled={!review.hooks.length || !!busy} aria-busy={busy === "all"} onClick={() => void approve("all")}>
-            {busy === "all" && <LoaderCircle size={16} />}<span>{text("allowAll")}</span>
+            {busy === "all" && <LoaderCircle size={12} aria-hidden="true" />}<span>{text("allowAll")}</span>
           </button>
           <button type="submit" disabled={!selected.size || !!busy} aria-busy={busy === "selected"}>
-            {busy === "selected" && <LoaderCircle size={16} />}<span>{text("allow")}</span>
+            {busy === "selected" && <LoaderCircle size={12} aria-hidden="true" />}<span>{text("allow")}</span>
           </button>
         </footer>
       </form>
