@@ -1209,7 +1209,7 @@ function closeAllPresentationSlideshows() {
   return closed;
 }
 
-function openPresentationSlideshowWindow({
+async function openPresentationSlideshowWindow({
   sessionId,
   title = "Presentation",
   aspectRatio = "16:9",
@@ -1260,9 +1260,6 @@ function openPresentationSlideshowWindow({
       windowOwnerId: ownerRec?.windowOwnerId || `presentation-${role}-${id}`,
       runtime: ownerRec?.runtime || {},
     });
-    if (typeof win.loadURL === "function") {
-      void Promise.resolve(win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildSlideshowWindowHtml(role, title))}`)).catch(() => {});
-    }
     return win;
   };
 
@@ -1328,13 +1325,32 @@ function openPresentationSlideshowWindow({
   };
   stageWindow.on?.("closed", () => onWindowClosed("stage"));
   notesWindow?.on?.("closed", () => onWindowClosed("notes"));
-  stageWindow.webContents?.once?.("did-finish-load", () => {
-    if (!entry.closing && presentationSlideshows.get(id) === entry) broadcastSlideshowState(entry, "synced");
-  });
-  notesWindow?.webContents?.once?.("did-finish-load", () => {
-    if (!entry.closing && presentationSlideshows.get(id) === entry) broadcastSlideshowState(entry, "synced");
-  });
-
+  // Keep the pair registered during navigation so owner and quit cleanup can cancel it.
+  const load = async (win, role) => {
+    const html = buildSlideshowWindowHtml(role, title);
+    try {
+      await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    } catch (error) {
+      // The presenter can dismiss notes while the stage is still loading.
+      if (role === "notes" && !entry.notesWindow) return;
+      throw error;
+    }
+  };
+  try {
+    await Promise.all([load(stageWindow, "stage"), notesWindow && load(notesWindow, "notes")]);
+  } catch (error) {
+    if (presentationSlideshows.get(id) === entry) {
+      closePresentationSlideshow(id);
+      throw error;
+    }
+  }
+  const current = presentationSlideshows.get(id);
+  if (current !== entry) {
+    // A late IPC reply must not reset the owner's replacement slideshow.
+    return current && current.ownerWindow === entry.ownerWindow
+      ? { type: "synced", ...serializeSlideshowState(current) }
+      : { type: "closed", ...serializeSlideshowState(entry) };
+  }
   return broadcastSlideshowState(entry, "opened");
 }
 

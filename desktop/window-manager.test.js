@@ -359,6 +359,7 @@ test("W11SET-03: dual-screen presentation slideshow syncs slides/notes/timer and
 
   const createdWindows = [];
   let failNotes = false;
+  let load = async () => {};
   class FakeSlideshowWindow extends EventEmitter {
     constructor(options) {
       super();
@@ -375,7 +376,7 @@ test("W11SET-03: dual-screen presentation slideshow syncs slides/notes/timer and
       });
       createdWindows.push(this);
     }
-    loadURL(url) { this.loadedUrls.push(url); return Promise.resolve(); }
+    loadURL(url) { this.loadedUrls.push(url); return load(this.options.title); }
     isDestroyed() { return this.destroyed; }
     close() { if (!this.destroyed) { this.destroyed = true; this.emit("closed"); } }
   }
@@ -417,7 +418,7 @@ test("W11SET-03: dual-screen presentation slideshow syncs slides/notes/timer and
     isDestroyed: () => false,
     webContents: { mainFrame: { url: "file:///minicode/index.html" }, getURL: () => "file:///minicode/index.html", send: (ch, p) => ownerSent.push({ ch, p }) },
   };
-  const opened = wm.openPresentationSlideshowWindow({
+  const opened = await wm.openPresentationSlideshowWindow({
     sessionId: "deck-show-1",
     title: "Board Review",
     slides: [
@@ -472,6 +473,7 @@ test("W11SET-03: dual-screen presentation slideshow syncs slides/notes/timer and
   });
   ipcBox.exports.init({
     artifactSessionHost: host,
+    openPresentationSlideshowWindow: wm.openPresentationSlideshowWindow,
     getWindowForSender: () => ownerWin,
     getWindowRecord: () => ({ windowInstanceId: "art-win-1" }),
   });
@@ -486,7 +488,7 @@ test("W11SET-03: dual-screen presentation slideshow syncs slides/notes/timer and
 
   // W10DW8-02: Slideshow windows attach presentation-slideshow-preload.js, render via safe DOM script (no innerHTML),
   // and closePresentationSlideshowsForOwner / closeAllPresentationSlideshows leave zero orphan windows.
-  const opened2 = wm.openPresentationSlideshowWindow({
+  const opened2 = await wm.openPresentationSlideshowWindow({
     sessionId: "deck-show-2",
     title: "Owner Cleanup Deck",
     slides: [{ id: "s1", background: "#111111", elements: [{ kind: "text", text: "Hello" }], speakerNotes: "Note 1" }],
@@ -509,13 +511,60 @@ test("W11SET-03: dual-screen presentation slideshow syncs slides/notes/timer and
   // The stage already exists when construction of the presenter window fails.
   const retry = { sessionId: "deck-retry", withNotes: true, ownerWindow: ownerWin };
   failNotes = true;
-  assert.throws(() => wm.openPresentationSlideshowWindow(retry), /notes unavailable/);
+  await assert.rejects(wm.openPresentationSlideshowWindow(retry), /notes unavailable/);
   assert.equal(createdWindows.at(-1).isDestroyed(), true, "failed notes must not orphan the stage");
   assert.equal(wm.getAuxiliaryWindows().length, 0);
   assert.equal(wm.getPresentationSlideshowState(retry.sessionId), null);
   failNotes = false;
-  assert.equal(wm.openPresentationSlideshowWindow(retry).notesWindowOpen, true);
+  assert.equal((await wm.openPresentationSlideshowWindow(retry)).notesWindowOpen, true);
   assert.equal(wm.closeAllPresentationSlideshows(), 1);
+  assert.equal(wm.getAuxiliaryWindows().length, 0);
+
+  const openViaIpc = handlers.get("minicode:artifactSession:openSlideshow");
+  for (const role of ["Slideshow", "Presenter Notes"]) {
+    const before = ownerSent.length;
+    load = async (title) => {
+      if (title.endsWith(role)) throw new Error("navigation failed");
+    };
+    await assert.rejects(async () => openViaIpc(ev, retry), /navigation failed/);
+    assert.deepEqual(ownerSent.slice(before).map(({ p }) => p.type), ["closed"]);
+    assert.equal(wm.getPresentationSlideshowState(retry.sessionId), null);
+    assert.equal(wm.getAuxiliaryWindows().length, 0);
+  }
+
+  // A delayed failure from a cancelled opening must leave its replacement alone.
+  let rejectStage;
+  load = (title) => title.endsWith("Slideshow")
+    ? new Promise((_, reject) => { rejectStage = reject; })
+    : Promise.resolve();
+  const oldOpen = openViaIpc(ev, retry);
+  load = async () => {};
+  const replacement = await openViaIpc(ev, retry);
+  assert.equal(replacement.stageWindowOpen, true);
+  const afterReplacement = ownerSent.length;
+  rejectStage(new Error("aborted"));
+  assert.equal((await oldOpen).stageWindowOpen, true);
+  assert.equal(ownerSent.length, afterReplacement);
+  assert.equal(wm.getPresentationSlideshowState(retry.sessionId).notesWindowOpen, true);
+  assert.equal(wm.closeAllPresentationSlideshows(), 1);
+  assert.equal(wm.getAuxiliaryWindows().length, 0);
+
+  let rejectNotes;
+  load = (title) => title.endsWith("Presenter Notes")
+    ? new Promise((_, reject) => { rejectNotes = reject; })
+    : Promise.resolve();
+  const dismissNotes = openViaIpc(ev, retry);
+  createdWindows.at(-1).close();
+  rejectNotes(new Error("aborted"));
+  const stageOnly = await dismissNotes;
+  assert.equal(stageOnly.stageWindowOpen, true);
+  assert.equal(stageOnly.notesWindowOpen, false);
+  assert.equal(wm.closeAllPresentationSlideshows(), 1);
+
+  const cancelled = openViaIpc(ev, retry);
+  assert.equal(wm.closePresentationSlideshowsForOwner(ownerWin), 1);
+  rejectNotes(new Error("aborted"));
+  assert.equal((await cancelled).type, "closed");
   assert.equal(wm.getAuxiliaryWindows().length, 0);
 
   // Verify presentation-slideshow-preload exposes only read-only onSlideshowState
