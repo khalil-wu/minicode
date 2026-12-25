@@ -377,7 +377,10 @@ html[data-diff-marker-style="symbols"] .mc-diff-code-row .mc-diff-code-content {
 }
 .mc-diff-gutter-side > button:not(.mc-diff-comment-utility) { cursor: pointer; }
 .mc-diff-gutter-side > button:not(.mc-diff-comment-utility):hover { color: var(--accent-primary); background: var(--surface-hover); }
+/* 697512.43b321791e.js [data-gutter-utility-slot] aligns to the right
+   of the line number, clear of the right sidebar's resize target. */
 .mc-diff-comment-utility {
+  order: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
