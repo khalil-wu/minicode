@@ -289,7 +289,8 @@ async def test_compaction_preserves_history_appended_while_its_request_is_pendin
 
 
 @pytest.mark.asyncio
-async def test_background_transport_reads_but_does_not_publish_foreground_route():
+@pytest.mark.parametrize("websocket", [True, False])
+async def test_background_transport_reads_but_does_not_publish_foreground_route(websocket):
     metadata = {"session_id": "same-session", "thread_id": "same-thread", "turn_id": "same-turn"}
     seen = []
 
@@ -300,7 +301,7 @@ async def test_background_transport_reads_but_does_not_publish_foreground_route(
         return result
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(send)) as client:
-        adapter = OpenAIAdapter(settings(), http_client=client)
+        adapter = OpenAIAdapter(settings(responses_websocket=websocket), http_client=client)
         adapter.configure_remote_compaction("v2")
         await adapter.compact_context_v2([LLMMessage("user", "work", is_user_input=True)], metadata=metadata, background=True)
         assert not adapter._responses_turn_states

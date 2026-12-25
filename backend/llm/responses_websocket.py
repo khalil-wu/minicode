@@ -149,10 +149,10 @@ class ResponsesWebSocketPool:
     def http_only(self) -> bool:
         return self.fallback_to_http or self.unavailable_status is not None
 
-    def request(self, owner: Owner | None) -> ResponsesWebSocketRequest:
+    def request(self, owner: Owner | None, *, local_compaction: bool = False) -> ResponsesWebSocketRequest:
         if self.closed:
             raise RuntimeError("Responses WebSocket adapter is closed")
-        request = ResponsesWebSocketRequest(self, owner)
+        request = ResponsesWebSocketRequest(self, owner, local_compaction=local_compaction)
         self.active.add(request)
         return request
 
@@ -173,9 +173,12 @@ class ResponsesWebSocketPool:
 
 
 class ResponsesWebSocketRequest:
-    def __init__(self, pool: ResponsesWebSocketPool, owner: Owner | None) -> None:
+    def __init__(self, pool: ResponsesWebSocketPool, owner: Owner | None, *, local_compaction: bool = False) -> None:
         self.pool = pool
         self.owner = owner
+        # compact.rs creates a fresh turn session over the foreground thread's
+        # cached socket. Keep its own routing owner even for inline compaction.
+        self.thread_key = (owner[0], owner[1], "user") if local_compaction and owner else thread_owner(owner)
         self.connection: _Connection | None = None
         self.closed = False
         self.accepted = False
@@ -189,6 +192,11 @@ class ResponsesWebSocketRequest:
         self._interrupt_reusable = False
         self._interrupted_response: dict[str, Any] | None = None
         self.info: dict[str, Any] = {"mode": "websocket", "incremental": False, "connection_reused": False}
+
+    def matches_completed_items(self, items: list[dict[str, Any]]) -> bool:
+        """Only matching terminal and streamed items certify a replay baseline."""
+        return bool(items and self.response and self.response.get("status", "completed") == "completed"
+                    and self.response.get("output") == items)
 
     async def interrupt(
         self,
@@ -297,7 +305,13 @@ class ResponsesWebSocketRequest:
         # Source keeps the completed websocket on the thread between turns.
         # Turn metadata travels on response.create; routing/auth headers still
         # invalidate the transport. The sticky token belongs to one turn only.
-        owner_key = thread_owner(self.owner)
+        owner_key = self.thread_key
+        # The compatibility window header is also sent with response.create.
+        # Only exclude window numbers belonging to this exact thread.
+        window = headers.get("x-codex-window-id")
+        thread, _, number = window.rpartition(":") if isinstance(window, str) else ("", "", "")
+        thread_window = bool(self.owner and thread and thread == self.owner[1] == headers.get("thread-id")
+                             and number.isascii() and number.isdecimal())
         identity = (owner_key, url, proxy, tuple(sorted(
             (key, value) for key, value in headers.items()
             if key.lower() not in {
@@ -306,7 +320,7 @@ class ResponsesWebSocketRequest:
                 "x-minicode-turn-metadata",
                 "traceparent",
                 "tracestate",
-            }
+            } and not (thread_window and key == "x-codex-window-id")
         )))
         connection = self.pool.idle.pop(owner_key, None)
         # No suspension occurs while taking the idle connection. A second
@@ -362,7 +376,7 @@ class ResponsesWebSocketRequest:
         self.connection = None
         self.closed = True
         self.pool.active.discard(self)
-        key = thread_owner(self.owner)
+        key = self.thread_key
         if self.pool.closed or key in self.pool.idle:
             await connection.socket.close()
         else:
@@ -545,7 +559,7 @@ class ResponsesWebSocketRequest:
                                    [*self.payload.get("input", []), *self.response.get("output", [])]]
             connection.response_id = self.response["id"]
             connection.last_request_warmup = self.payload.get("generate") is False
-            key = thread_owner(self.owner)
+            key = self.thread_key
             previous = self.pool.idle.get(key)
             self.pool.idle[key] = connection
             if previous is not None:
@@ -555,7 +569,7 @@ class ResponsesWebSocketRequest:
             # Server accepted response.interrupt (discard_partial_items) AND the
             # old response's terminal completion was fully drained: preserve the
             # clean socket unless a newer request already populated idle.
-            key = thread_owner(self.owner)
+            key = self.thread_key
             if key in self.pool.idle:
                 await connection.socket.close()
             else:

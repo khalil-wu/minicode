@@ -4120,8 +4120,13 @@ class OpenAIAdapter(LLMAdapter):
         self, payload: dict[str, Any], *, request: ResponsesWebSocketRequest,
         metadata: dict[str, Any] | None, wire_payload_sink: dict[str, Any] | None,
         warmup: bool = False,
+        base_headers: dict[str, str] | None = None,
+        request_url: str | None = None,
+        proxy_mode: str | None = None,
     ) -> AsyncIterator[Any]:
-        base_headers = self._responses_headers()
+        base_headers = self._responses_headers() if base_headers is None else dict(base_headers)
+        target_url = request_url if request_url is not None else self._responses_url()
+        proxy_mode = self._settings.proxy_mode if proxy_mode is None else proxy_mode
         if not request.pool.http_only:
             base_headers.setdefault("OpenAI-Beta", WEBSOCKET_BETA)
         sent_payload, headers = await self._prepare_http_request(
@@ -4129,7 +4134,7 @@ class OpenAIAdapter(LLMAdapter):
         )
         if warmup:
             sent_payload["generate"] = False
-        url = urlparse(self._responses_url())
+        url = urlparse(target_url)
         ws_url = url._replace(scheme="wss" if url.scheme == "https" else "ws").geturl()
         async def handshake(status: int, response_headers: dict[str, str]) -> None:
             nonlocal server_reasoning_included
@@ -4152,7 +4157,7 @@ class OpenAIAdapter(LLMAdapter):
                 websocket_payload, url=ws_url, headers=headers,
                 proxy=None,
                 proxy_resolver=lambda destination: _proxy_url_for_base_url(
-                    destination.replace("wss://", "https://", 1).replace("ws://", "http://", 1), self._settings.proxy_mode) or None,
+                    destination.replace("wss://", "https://", 1).replace("ws://", "http://", 1), proxy_mode) or None,
                 wire_payload_sink=wire_payload_sink, on_handshake=handshake,
                 open_timeout=self._websocket_connect_timeout_seconds,
                 interrupt_on_cancel=interrupt_on_cancel,
@@ -4194,7 +4199,7 @@ class OpenAIAdapter(LLMAdapter):
                 if status not in {200, 404, 405, 426, 501}:
                     response = httpx.Response(
                         status, headers=dict(exc.response.headers), content=bytes(exc.response.body),
-                        request=httpx.Request("GET", self._responses_url()),
+                        request=httpx.Request("GET", target_url),
                     )
                     response.raise_for_status()
                     raise
@@ -4215,13 +4220,21 @@ class OpenAIAdapter(LLMAdapter):
         })
         stream = self._emit_responses_http_stream_events(
             sent_payload, metadata=metadata, wire_payload_sink=wire_payload_sink,
-            prepared=(sent_payload, headers),
+            prepared=(sent_payload, headers), request_url=target_url,
         )
         try:
             async for event in stream:
                 yield event
         finally:
             await _close_async_iterator(stream)
+
+    async def _acquire_responses_websocket(self, metadata, *, local_compaction=False):
+        owner = self._responses_turn_owner(metadata)
+        if owner is not None and not owner[1]:
+            owner = None
+        warmup_owner = (*owner[:3], "user") if local_compaction and owner else owner
+        await self._consume_session_warmup(warmup_owner)
+        return self._responses_websocket.request(owner, local_compaction=local_compaction)
 
     async def _stream_responses_api(
         self, messages: list[LLMMessage], tools: list[dict[str, Any]] | None = None,
@@ -4233,14 +4246,16 @@ class OpenAIAdapter(LLMAdapter):
             if (namespace := tool.get("_minicode_namespace")) is not None
         }
         request = None
+        compact_items = None
         if self._settings.responses_websocket:
             routing = metadata or {}
-            thread_id = str(routing.get("thread_id") or routing.get("conversation_id") or "")
-            owner = (str(routing.get("session_id") or ""), thread_id,
-                     str(routing.get("run_id") or routing.get("turn_id") or ""),
-                     str(routing.get("query_source") or "user")) if thread_id else None
-            await self._consume_session_warmup(owner)
-            request = self._responses_websocket.request(owner)
+            source = routing.get("_source_responses_metadata") or {}
+            if (capture_response_items.get() and routing.get("query_source") == "compact"
+                    and not routing.get("internal_session_source") and source.get("request_kind") == "compaction"
+                    and source.get("thread_id") and source["thread_id"] == routing.get("thread_id")
+                    and source.get("session_id") == routing.get("session_id")):
+                compact_items = []
+            request = await self._acquire_responses_websocket(metadata, local_compaction=compact_items is not None)
         stream = self._stream_responses_events(messages, tools, metadata=metadata, websocket_request=request)
         try:
             async for event in stream:
@@ -4251,10 +4266,14 @@ class OpenAIAdapter(LLMAdapter):
                     event = replace(event, tool_calls=[replace(call, name=runtime_tool_names[call.name])
                         if call.name in runtime_tool_names else call for call in event.tool_calls])
                 if request is not None:
+                    if compact_items is not None:
+                        compact_items.extend(event.provider_items)
                     if event.type == StreamEventType.DONE:
                         request.accepted = bool(request.info.get("response_items_complete")) and (
                             event.finish_reason == "completed" or (request.drain_sent and event.finish_reason == "interrupted")
                         )
+                        if compact_items is not None:
+                            request.accepted = request.matches_completed_items(compact_items)
                         # Compaction and sampling return raw output items before
                         # ordinary completion diagnostics are assembled.
                         summary = event.raw.setdefault("request_summary", {})
