@@ -241,11 +241,16 @@ export interface WorkspaceGitState {
   error?: string;
 }
 
+// A Code frame can be remounted for a different task in the same folder.
+// The task is renderer-local and must never replace an explicit IPC owner.
+type EditorRequestTask = { conversationId: string | null; draftId: string | null };
+
 export interface FileTreeRevealRequest {
   id: string;
   path: string;
   kind: "folder";
   workspaceRoot: string;
+  task?: EditorRequestTask;
 }
 
 export interface DiffReviewFile {
@@ -748,6 +753,7 @@ export interface EditorOpenRequest {
   preserveFocus?: boolean;
   id: string;
   path: string;
+  task?: EditorRequestTask;
   exact?: boolean;
   workspaceOwner?: import("../protocol/workspace-owner").WorkspaceRequestOwner;
   retryOnError?: boolean;

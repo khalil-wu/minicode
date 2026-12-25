@@ -1285,6 +1285,7 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
             path,
             kind,
             workspaceRoot: s.workingDirectory,
+            task: { conversationId: s.conversationId, draftId: s.activeConversationDraftId },
           },
         ],
       };

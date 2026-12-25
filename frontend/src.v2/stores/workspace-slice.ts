@@ -1059,7 +1059,8 @@ export const createWorkspaceSlice: StateCreator<AppStore, [], [], WorkspaceSlice
               preview: target?.preview,
               preserveFocus: target?.preserveFocus,
               ...(target?.exact || /[/\\]/.test(path) ? { exact: true } : {}),
-              ...(target?.workspaceOwner ? { workspaceOwner: target.workspaceOwner } : {}),
+              ...(target?.workspaceOwner ? { workspaceOwner: target.workspaceOwner }
+                : { task: { conversationId: s.conversationId, draftId: s.activeConversationDraftId } }),
               ...(target?.retryOnError ? { retryOnError: true } : {}),
               ...(line ? { line } : {}),
               ...(column ? { column } : {}),

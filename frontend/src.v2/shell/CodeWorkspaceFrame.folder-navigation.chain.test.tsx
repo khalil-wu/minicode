@@ -85,6 +85,7 @@ beforeEach(async () => {
     messages: [{ id: "old-message", role: "user", content: "existing history", timestamp: 1, artifacts: [] }],
     conversationMessages: {}, conversationAgentStates: {},
     pendingConversationSwitchId: null, composerDraftsReady: true, editorTabs: [], editorOpenRequests: [],
+    activeEditorOpenRequestId: null, fileTreeRevealRequests: [],
     commandPaletteOpen: false, quickOpenVisible: false, shortcutsHelpOpen: false, liveArtifactsOpen: false,
     taskRunnerOpen: false, testExplorerOpen: false, pullRequestsOpen: false, permissionMode: "confirm", draft: "preserved chat draft" });
   bindWorkspaceOwnerRuntime(() => ({ session_id: "owned-session", conversation_id: useAppStore.getState().conversationId ?? "",
@@ -111,6 +112,42 @@ async function navigateToTrustDialog(navigation = request) {
 }
 
 describe("source workbench navigation through the production Frame and trust dialog", () => {
+  it.each(["conversation", "draft", "adopted draft"])("resumes pending file and Explorer requests only for the same-root %s that issued them", async owner => {
+    const state = useAppStore.getState;
+    const openFile = vi.fn(async () => ({}));
+    Object.assign(desktopRuntime.desktop()!.vscodeWorkbench!, {
+      openFile, resize: async () => ({ status: "ready", visible: true, workspaceRoot: "/workspace", serverPid: 42 }),
+    });
+    const draftId = owner === "conversation" ? null : state().startConversationDraft({ workspaceRoot: "/workspace", appMode: "code" });
+    state().openEditorFile("first/index.ts", undefined, { line: 7, column: 2, preview: false });
+    state().requestFileTreeReveal("first");
+    const { editorOpenRequests, fileTreeRevealRequests } = state();
+    // The old frame can be entirely unmounted while MiniCode's sidebar
+    // selects a task in the same folder. A new frame must not claim its queue.
+    if (draftId) useAppStore.setState({ conversationId: null, activeConversationDraftId: "other-draft" });
+    else useAppStore.setState({ conversationId: "other-conversation" });
+    state().requestFileTreeReveal("second");
+    const frame = render(<CodeWorkspaceFrame />);
+    await waitFor(() => expect(openFile).toHaveBeenCalledWith({ workspaceRoot: "/workspace", path: "second", revealInExplorer: true }));
+    expect(openFile).toHaveBeenCalledOnce();
+    expect(state().editorOpenRequests).toEqual(editorOpenRequests);
+    expect(state().fileTreeRevealRequests).toEqual(fileTreeRevealRequests);
+    frame.unmount();
+    if (draftId && owner === "adopted draft") {
+      const { adoptConversationDraftContent } = await import("../stores/conversation-drafts");
+      adoptConversationDraftContent(draftId, "new-conversation");
+      useAppStore.setState({ conversationId: "new-conversation", activeConversationDraftId: null });
+    } else useAppStore.setState({ conversationId: draftId ? null : "owned-conversation", activeConversationDraftId: draftId });
+    render(<CodeWorkspaceFrame />);
+    await waitFor(() => expect(state().fileTreeRevealRequests).toEqual([]));
+    expect(state().editorOpenRequests).toEqual([]);
+    expect(openFile.mock.calls).toEqual([
+      [{ workspaceRoot: "/workspace", path: "second", revealInExplorer: true }],
+      [expect.objectContaining({ path: "first/index.ts", line: 7, column: 2, preview: false, preserveFocus: false })],
+      [{ workspaceRoot: "/workspace", path: "first", revealInExplorer: true }],
+    ]);
+  });
+
   it("keeps the r6 fractional split's DIP owner through source chrome, collapse, restore and parent zoom", async () => {
     const rect = (x: number, y: number, width: number, height: number): DOMRect => ({ x, y, width, height,
       left: x, top: y, right: x + width, bottom: y + height, toJSON() {} });
