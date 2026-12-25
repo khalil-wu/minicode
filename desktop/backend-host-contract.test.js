@@ -1157,3 +1157,64 @@ test("AUDIT261205-FE-004 & FE-006: artifact-session-host imports real XLSX/PPTX/
   const bigState = buildSpreadsheetStateFromDelimited(bigRows, ",", "Big");
   assert.equal(bigState.sheets[0].cells.AS225.value, "V225_45");
 });
+
+for (const [artifactType, format, edit] of [
+  ["spreadsheet", "xlsx", { type: "cell.set", cell: "A1", value: "Local edit" }],
+  ["presentation", "pptx", { type: "slide.setSpeakerNotes", slideId: "slide-1", speakerNotes: "Local edit" }],
+]) {
+  for (const failure of ["EIO", "EACCES", "deleted", "changed", "changed during staging"]) {
+    test(`AUDIT261205-FE-004: ${format} retains edits on ${failure} and can export and retry`, async (t) => {
+      const { createArtifactSessionHost } = require("./artifact-session-host");
+      const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "save-"));
+      t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+      const host = createArtifactSessionHost();
+      t.after(() => host.dispose());
+      const seed = host.createSession({ artifactType });
+      const sourceBytesBase64 = host.exportSession({ sessionId: seed.sessionId, format }).dataBase64;
+      const filePath = path.join(dir, `source.${format}`);
+      const original = Buffer.from(sourceBytesBase64, "base64");
+      fs.writeFileSync(filePath, original);
+      const { sessionId } = host.createSession({ artifactType, filePath, sourceBytesBase64 });
+      host.applyOps({ sessionId, ops: [edit] });
+      const edited = host.getSession(sessionId);
+      const saves = [];
+      host.onEvent((event) => { if (event.event === "session.saved") saves.push(event); });
+      const external = Buffer.concat([original, Buffer.from("outside")]);
+      let expectedCode = "ERR_EXTERNAL_CONFLICT";
+      let hook;
+      if (failure === "deleted") fs.unlinkSync(filePath);
+      else if (failure === "changed") fs.writeFileSync(filePath, external);
+      else if (failure === "changed during staging") {
+        const write = fs.writeFileSync;
+        hook = t.mock.method(fs, "writeFileSync", (target, ...args) => {
+          write(target, ...args);
+          if (typeof target === "string" && target.endsWith(".tmp")) write(filePath, external);
+        });
+      } else {
+        expectedCode = "ERR_SAVE_FAILED";
+        const read = fs.readFileSync;
+        hook = t.mock.method(fs, "readFileSync", (target, ...args) => {
+          if (target === filePath) throw Object.assign(new Error(failure), { code: failure });
+          return read(target, ...args);
+        });
+      }
+      try {
+        assert.throws(() => host.markSaved({ sessionId }), { code: expectedCode });
+      } finally {
+        hook?.mock.restore();
+      }
+      assert.deepEqual(fs.readdirSync(dir), failure === "deleted" ? [] : [path.basename(filePath)]);
+      if (failure !== "deleted") assert.deepEqual(fs.readFileSync(filePath), failure.startsWith("changed") ? external : original);
+      assert.equal(saves.length, 0);
+      assert.equal(edited.dirty, true);
+      assert.deepEqual(host.getSession(sessionId), edited);
+      const exported = host.exportSession({ sessionId, format });
+      assert.ok(exported.sizeBytes > 0);
+      fs.writeFileSync(filePath, original);
+      assert.equal(host.markSaved({ sessionId }).dirty, false);
+      assert.equal(saves.length, 1);
+      const reopened = host.createSession({ artifactType, filePath });
+      assert.equal(format === "xlsx" ? reopened.state.sheets[0].cells.A1.value : reopened.state.slides[0].speakerNotes, "Local edit");
+    });
+  }
+}
