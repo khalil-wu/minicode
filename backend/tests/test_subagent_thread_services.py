@@ -17,7 +17,7 @@ from backend.llm.base import LLMAdapter, StreamEvent, StreamEventType, ToolCallE
 from backend.sandbox import SandboxPolicy
 from backend.tests.test_subagent_startup_lifecycle import _launch, _prepare_git, _RecordingLLM, startup_case
 from backend.tools.base import BaseTool, PermissionLevel, ToolResult, ToolSchema
-from backend.tools.code_execution import ToolExecTool
+from backend.tools.code_execution import ExecTool, ToolExecTool
 from backend.tools.monitor_tool import MonitorTool
 from backend.tools.swarm_tools import FollowupTaskTool
 from backend.tools.toolsets import SESSION_TOOLSET_POLICY_METADATA_KEY, ToolsetPolicy
@@ -217,27 +217,28 @@ async def test_scope_shutdown_leaves_another_conversations_process_untouched(lif
 
 
 class _ChildCellModel(LLMAdapter):
-    def __init__(self, code):
+    def __init__(self, code, exec_name):
         # Codex requested_tool_mode defaults to direct without a declaration
         # or feature flag. This model owns a cell across two child turns.
         self._settings = LLMSettings(api_key="offline-fixture", provider="openai", model="gpt-5.4",
                                      reasoning_effort="off", tool_mode="code_mode")
         self.calls = 0
         self.code = code
+        self.exec_name = exec_name
         self.new_turn, self.finish_turn = asyncio.Event(), asyncio.Event()
         self.before_final = None
 
     async def stream_chat(self, messages, tools=None, metadata=None):
         self.calls += 1
         if self.calls == 1:
-            assert "tool_exec" in {tool["function"]["name"] for tool in tools}
+            assert self.exec_name in {tool["function"]["name"] for tool in tools}
             yield StreamEvent(StreamEventType.TOOL_CALL, tool_calls=[ToolCallEvent(
-                id="start-child-cell", name="tool_exec", arguments={"code": self.code, "yield_time_ms": 1})])
+                id="start-child-cell", name=self.exec_name, arguments={"code": self.code, "yield_time_ms": 1})])
             yield StreamEvent(StreamEventType.DONE, finish_reason="tool_calls")
             return
         if self.calls > 2:
             self.new_turn.set()
-            await self.finish_turn.wait()
+            await asyncio.wait_for(self.finish_turn.wait(), 20)
         elif self.before_final is not None:
             await asyncio.wait_for(self.before_final.wait(), 10)
         yield StreamEvent(StreamEventType.TEXT_CHUNK, content="The child turn finished.", phase="final_answer")
@@ -251,16 +252,31 @@ class _ChildCellModel(LLMAdapter):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("exec_tool", [ToolExecTool, ExecTool])
 @pytest.mark.parametrize("late_start", [False, True])
-async def test_old_cell_evidence_keeps_its_turn_and_does_not_change_the_resumed_worker(lifetime_case, monkeypatch, late_start):
+async def test_old_cell_evidence_keeps_its_turn_and_does_not_change_the_resumed_worker(
+    lifetime_case, monkeypatch, exec_tool, late_start,
+):
     from backend.tests.test_code_cell_thread_lifetime import ProcessTool
     from backend.agent.code_host import _Connection
 
     case = lifetime_case
     process_tool = ProcessTool()
-    model = _ChildCellModel("const result=await tools.held_process({}); text(result.content);")
+    model = _ChildCellModel("const result=await tools.held_process({}); text(result.content);", exec_tool.name)
     release = asyncio.Event()
-    if late_start:
+    if late_start and exec_tool is ExecTool:
+        # The native host supplies the cell ID before the first yield. Hold
+        # its actual delegate until the originating turn has finished.
+        from backend.agent.code_execution import CodeExecutionRuntime
+
+        dispatch = CodeExecutionRuntime._dispatch
+
+        async def held_dispatch(self, *args, **kwargs):
+            await release.wait()
+            return await dispatch(self, *args, **kwargs)
+
+        monkeypatch.setattr(CodeExecutionRuntime, "_dispatch", held_dispatch)
+    elif late_start:
         original_start = _Connection.start
         async def held_start():
             await release.wait()
@@ -270,15 +286,16 @@ async def test_old_cell_evidence_keeps_its_turn_and_does_not_change_the_resumed_
         model.before_final = process_tool.started
     case.tool._llm_provider = model
     case.context.tool_registry.register(process_tool)
-    case.context.tool_registry.register(ToolExecTool())
+    case.context.tool_registry.register(exec_tool())
     case.context.metadata[SESSION_TOOLSET_POLICY_METADATA_KEY] = ToolsetPolicy.from_iterables(
-        enabled_toolsets=(), enabled_tools=["task", "tool_exec", "held_process"],
+        enabled_toolsets=(), enabled_tools=["task", exec_tool.name, "held_process"],
     )
     try:
         child_id, first = await _launch(case, "foreground")
         assert first.status == "completed", first.content
         session = case.runtime.subagent_session(child_id)
         cell, = session.code_store.cells.values()
+        assert cell.tool_name == exec_tool.name
         release.set()
         started = asyncio.create_task(process_tool.started.wait())
         try:
@@ -336,8 +353,9 @@ async def test_old_cell_evidence_keeps_its_turn_and_does_not_change_the_resumed_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("exec_tool", [ToolExecTool, ExecTool])
 async def test_subagent_cancel_interrupts_previous_turn_code_cells_without_affecting_other_children(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, exec_tool
 ):
     from backend.agent.runtime import AgentRuntime
     from backend.tests import test_subagent_startup_lifecycle as startup
@@ -362,17 +380,18 @@ async def test_subagent_cancel_interrupts_previous_turn_code_cells_without_affec
     process = ProcessTool()
     model = _ChildCellModel(
         "await tools.held_process({}); "
-        "text((await tools.write_file({file_path:'late-child-write.txt',content:'owned old child effect'})).content);"
+        "text((await tools.write_file({file_path:'late-child-write.txt',content:'owned old child effect'})).content);",
+        exec_tool.name,
     )
     try:
         (case.workspace / ".git").mkdir(exist_ok=True)
         model.before_final = process.started
         case.tool._llm_provider = model
         registry = case.context.tool_registry
-        for entry in (process, ToolExecTool(), WriteFileTool()):
+        for entry in (process, exec_tool(), WriteFileTool()):
             registry.register(entry)
         case.context.metadata[SESSION_TOOLSET_POLICY_METADATA_KEY] = ToolsetPolicy.from_iterables(
-            enabled_toolsets=(), enabled_tools=["task", "tool_exec", "held_process", "write_file"],
+            enabled_toolsets=(), enabled_tools=["task", exec_tool.name, "held_process", "write_file"],
         )
         current = replace(case.context.permission, sandbox_mode="danger-full-access")
         case.context.permission = current
@@ -382,6 +401,7 @@ async def test_subagent_cancel_interrupts_previous_turn_code_cells_without_affec
         assert first.status == "completed", first.content
         resident = case.runtime.subagent_session(child_id)
         cell, = resident.code_store.cells.values()
+        assert cell.tool_name == exec_tool.name
         assert process.process.returncode is None
 
         other_session = AgentSession(
