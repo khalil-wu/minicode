@@ -27,7 +27,7 @@ from backend.agent.turn_state import complete_agent_message_block, content_from_
 from backend.async_cleanup import to_thread_cancel_safe
 from backend.ids import new_uuid7
 from .protocol import JsonRpcSession, v2_turn_error
-from .thread_rollout import thread_source_label
+from .thread_rollout import session_source_kind, thread_source_label
 
 logger = logging.getLogger(__name__)
 
@@ -3822,7 +3822,7 @@ def _extend_recovered_history(
     return result
 
 
-def thread_model_config(config: AppConfig, *, selected_model: str, selected_provider: str,
+def thread_model_config(config: AppConfig, *, record: Any, selected_model: str, selected_provider: str,
         selected_effort: str, effective_summary: str | None, effective_service_tier: str | None,
         output_schema: dict[str, Any] | None = None) -> AppConfig:
     """Apply the thread's selection and request preferences before capturing its adapter."""
@@ -3853,6 +3853,12 @@ def thread_model_config(config: AppConfig, *, selected_model: str, selected_prov
             root_service_tier=effective_service_tier,
         )
     policy_updates: dict[str, Any] = {}
+    # session/session.rs:1055–1070,1953. The source routes cache lookups
+    # for root ephemeral forks. Every other identity belongs to the child.
+    if (record is not None and record.ephemeral and record.branch_kind == "fork"
+            and record.parent_conversation_id and not session_source_kind(record).startswith("subAgent")
+            and base_policy.prompt_cache_key_override is None):
+        policy_updates["prompt_cache_key_override"] = record.parent_conversation_id
     if effective_summary is not None:
         policy_updates["reasoning_summary"] = effective_summary
     if config.model_request_policy is not None and effective_service_tier is not None:
@@ -4974,7 +4980,8 @@ async def run_thread_turn(
 
         from backend.llm.model_request_policy import enabled_service_tier, resolve_model_request_policy
 
-        config = thread_model_config(config, selected_model=selected_model, selected_provider=selected_provider,
+        config = thread_model_config(config, record=None if is_review_task else record,
+            selected_model=selected_model, selected_provider=selected_provider,
             selected_effort=selected_effort, effective_summary=effective_summary,
             effective_service_tier=effective_service_tier, output_schema=output_schema)
 
@@ -6884,10 +6891,6 @@ async def run_thread_turn(
             await _publish_user_item(initial_user_item)
 
         turn_base_metadata: dict[str, Any] = {"report_turn_admission": _report_turn_admission}
-        if record.ephemeral and record.branch_kind == "fork" and record.parent_conversation_id and not is_review_task:
-            # session/session.rs:1055–1070,1953. The request reuses its
-            # source's cache route, while all thread and run IDs stay local.
-            turn_base_metadata["llm_request_metadata"] = {"session_id": record.parent_conversation_id}
         if is_goal_continuation:
             turn_base_metadata["_goal_continuation"] = goal_continuation_id
         if raw_client_msg_id:

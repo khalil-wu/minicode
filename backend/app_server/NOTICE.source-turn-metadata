@@ -16,3 +16,7 @@ MiniCode keeps client extras separate from model and turn identity. The
 existing SDK iteration path and post-stream continuation both apply the same
 update when consuming an input. WebSocket startup uses the session source
 label without forwarding the first user's metadata as part of the prefix.
+
+codex-rs/core/src/session/session.rs::Session::new selects fork_cache_key
+for ephemeral root forks independently of the thread and session IDs. The
+MiniCode model policy carries this override on prewarm, turn and compact.
