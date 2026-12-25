@@ -243,7 +243,7 @@ import { activeDraftStorageKey, consumePendingCreateMetadata, materializeConvers
   refreshConversationDraftSelection, savedActiveConversationDraftId, selectConversationDraft, startConversationDraft } from "./conversation-drafts";
 import { isEphemeralConversation } from "./composer-drafts";
 import { rememberSentCommandProjection } from "../protocol/command-projection";
-import { getDiffCommentScope, readDiffCommentState, restoreSubmittedDiffComments } from "../lib/diff-comment-storage";
+import { getDiffCommentScope, readComposerDiffCommentState, restoreSubmittedDiffComments } from "../lib/diff-comment-storage";
 
 function findAgentMessageBlockIndex(blocks: ContentBlock[], itemId: string): number {
   for (let index = blocks.length - 1; index >= 0; index -= 1) {
@@ -620,10 +620,11 @@ export const createChatSlice: StateCreator<AppStore, [], [], ChatSlice> = (set, 
         })();
     const currentRecalled = current.messages[currentTurnStart] ?? currentTarget;
     const commentScopeAtRequest = getDiffCommentScope(current.conversationId, current.workingDirectory);
+    // A pending batch review is separate from the composer until the review is submitted.
     const composerAtRequest = JSON.stringify([
       current.draft, current.attachments.map((attachment) => attachment.id),
       current.selectedMentions, current.selectedSkills, current.quotedMessage,
-      readDiffCommentState(commentScopeAtRequest).comments,
+      readComposerDiffCommentState(commentScopeAtRequest).comments,
     ]);
     const conversationId = current.conversationId || "";
     if (conversationId && currentRecalled.id) {
@@ -705,7 +706,7 @@ export const createChatSlice: StateCreator<AppStore, [], [], ChatSlice> = (set, 
       keptNewInput = composerAtRequest !== JSON.stringify([
         s.draft, s.attachments.map((attachment) => attachment.id),
         s.selectedMentions, s.selectedSkills, s.quotedMessage,
-        readDiffCommentState(commentScopeAtRequest).comments,
+        readComposerDiffCommentState(commentScopeAtRequest).comments,
       ]);
       restored = true;
       return {
