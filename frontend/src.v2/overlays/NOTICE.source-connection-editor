@@ -1,0 +1,19 @@
+SSH connection editor
+
+Source: ChatGPT.app 26.1218.51550, Contents/Resources/webview.asar
+webview/assets/async/406332.d132be6426.js
+SHA-256 8366f7317f011549979e787300c22e5d36f0833f72f738d075a318590b3476e1
+
+gAjp.S validates the trimmed name, target, decimal port, identity and
+display name collision in that order. gAjp.A normalizes the saved fields.
+xupO renders the port as text, validates on submit and change, and shows
+the ordered alert above the fields after submission while not saving.
+The translated labels use the original message IDs and defaults from
+xupO and zh-CN.keys.9a4479b386f00385.1d8f3847cbd1412d.json.codex-gzip
+(entries 40750–40770). The referenced functions contain no separate
+license header. The archive and its notices are unchanged.
+
+Adaptation for MiniCode: id maps to hostId. Discovered targets keep
+their immutable SSH alias and do not validate resolved metadata as
+editable inputs. Keep the existing leading-dash check before IPC and
+the native save validation in RemoteHosts.saveMany for concurrent edits.

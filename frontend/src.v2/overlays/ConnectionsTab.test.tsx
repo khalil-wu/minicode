@@ -371,10 +371,10 @@ describe("desktop remote connection controls", () => {
     fireEvent.click(screen.getByRole("button", { name: "Production的连接操作" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "详情" }));
     fireEvent.click(screen.getByRole("button", { name: "编辑连接" }));
-    expect((screen.getByLabelText("SSH 别名") as HTMLInputElement).disabled).toBe(true);
-    expect((screen.getByLabelText("SSH 别名") as HTMLInputElement).value).toBe("prod");
+    expect((screen.getByLabelText("别名") as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText("别名") as HTMLInputElement).value).toBe("prod");
     expect(screen.queryByLabelText("SSH 端口")).toBeNull();
-    expect(screen.queryByRole("group", { name: "SSH 身份验证方式" })).toBeNull();
+    expect(screen.queryByRole("group")).toBeNull();
     fireEvent.change(screen.getByLabelText("显示名称"), { target: { value: "Production renamed" } });
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -476,7 +476,7 @@ describe("desktop remote connection controls", () => {
     fireEvent.click(edit);
     expect(screen.queryByRole("dialog", { name: "Connected" })).toBeNull();
     expect(screen.getByRole("dialog", { name: "编辑连接" })).toBeTruthy();
-    expect((screen.getByLabelText("SSH 别名") as HTMLInputElement).value).toBe("prod");
+    expect((screen.getByLabelText("别名") as HTMLInputElement).value).toBe("prod");
   });
 
   it("disables the details edit action only while an actual operation is pending", async () => {
@@ -639,7 +639,7 @@ describe("desktop remote connection controls", () => {
 
     fireEvent.click(within(details).getByRole("button", { name: "编辑连接" }));
     const editDialog = await screen.findByRole("dialog", { name: "编辑连接" });
-    const hostInput = within(editDialog).getByLabelText("SSH 别名") as HTMLInputElement;
+    const hostInput = within(editDialog).getByLabelText("别名") as HTMLInputElement;
     expect(hostInput.disabled).toBe(true);
     const editName = within(editDialog).getByLabelText("显示名称") as HTMLInputElement;
     fireEvent.change(editName, { target: { value: "编辑中文草稿" } });
@@ -698,20 +698,90 @@ describe("desktop remote connection controls", () => {
     expect(api.save).not.toHaveBeenCalled();
   });
 
+  it("validates the full manual SSH draft after submit and retains nonnumeric port text until corrected", async () => {
+    render(<ConnectionsTab active />);
+    await screen.findByText("Build server");
+    fireEvent.click(screen.getByRole("button", { name: "添加" }));
+    fireEvent.click(await screen.findByRole("button", { name: "手动添加" }));
+    const dialog = await screen.findByRole("dialog", { name: "添加 SSH 连接" });
+    const form = within(dialog);
+    const change = (label: string, value: string) => fireEvent.change(form.getByLabelText(label), { target: { value } });
+    const save = () => fireEvent.click(form.getByRole("button", { name: "保存" }));
+    const errors = () => [...form.getByRole("alert").children].map(row => row.textContent);
+    change("SSH 端口", "4.2");
+    fireEvent.click(form.getByRole("button", { name: "身份文件" }));
+    expect(form.queryByRole("alert")).toBeNull();
+    save();
+    expect(errors()).toEqual(["显示名称为必填项", "必须填写主机名", "SSH 端口必须是整数", "必须填写身份文件路径"]);
+    expect(form.getByRole("alert").nextElementSibling?.classList.contains("remote-connection-editor-fields")).toBe(true);
+    change("显示名称", "  Build server  ");
+    change("主机名", "offline.invalid");
+    expect(errors()).toEqual(["SSH 端口必须是整数", "必须填写身份文件路径", "使用此显示名称的连接已存在"]);
+    fireEvent.click(form.getByRole("button", { name: "无身份验证" }));
+    for (const value of ["1e2", "not-a-port", "1.0", "-1", "+22"]) {
+      change("SSH 端口", value);
+      expect(form.getByLabelText("SSH 端口")).toHaveProperty("value", value);
+      expect(errors()[0]).toBe("SSH 端口必须是整数");
+    }
+    for (const value of ["0", "65536", "9007199254740992"]) {
+      change("SSH 端口", value);
+      expect(errors()[0]).toBe("SSH 端口必须在 1 到 65535 之间");
+    }
+    change("SSH 端口", " 0022 ");
+    expect(errors()).toEqual(["使用此显示名称的连接已存在"]);
+    save();
+    expect(api.save).not.toHaveBeenCalled();
+    expect(api.connect).not.toHaveBeenCalled();
+    change("显示名称", " build server ");
+    expect(form.queryByRole("alert")).toBeNull();
+    save();
+    await waitFor(() => expect(api.save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      displayName: "build server", sshHost: "offline.invalid", sshPort: 22, identity: null,
+    })));
+  });
+
+  it("excludes the edited host from the name check and revalidates after a conflicting entry arrives", async () => {
+    render(<ConnectionsTab active />);
+    await screen.findByText("Build server");
+    fireEvent.click(screen.getByRole("button", { name: /Build server.*操作/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "详情" }));
+    fireEvent.click(await screen.findByRole("button", { name: "编辑连接" }));
+    const form = within(await screen.findByRole("dialog", { name: "编辑连接" }));
+    const save = () => fireEvent.click(form.getByRole("button", { name: "保存" }));
+    fireEvent.change(form.getByLabelText("SSH 端口"), { target: { value: "22.5" } });
+    save();
+    expect(form.getByRole("alert").textContent).toBe("SSH 端口必须是整数");
+    fireEvent.change(form.getByLabelText("显示名称"), { target: { value: "Spare" } });
+    act(() => api.onChanged.mock.calls[0][0]([
+      { id: "host-one", kind: "ssh", displayName: "Build server", sshHost: "user@build", status: "disconnected" },
+      { id: "host-two", kind: "ssh", displayName: " Spare ", sshHost: "user@other", status: "disconnected" },
+    ]));
+    fireEvent.change(form.getByLabelText("SSH 端口"), { target: { value: "65535" } });
+    expect(form.getByRole("alert").textContent).toBe("使用此显示名称的连接已存在");
+    save();
+    expect(api.save).not.toHaveBeenCalled();
+    fireEvent.change(form.getByLabelText("显示名称"), { target: { value: "Build server" } });
+    expect(form.queryByRole("alert")).toBeNull();
+    save();
+    await waitFor(() => expect(api.save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "host-one", sshPort: 65535 })));
+    expect(api.connect).not.toHaveBeenCalled();
+  });
+
   it("FE-CONNECTION-ERROR-PRESENTATION localizes validation/disk save failures and separates saved-but-connect-failed state", async () => {
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
-      // 1. Duplicate displayName error is localized and retains draft
+      // 1. A duplicate created in another window before the list update is rejected by IPC.
       api.save.mockRejectedValueOnce(new Error("Error invoking remote method 'minicode:connections:save': Error: A connection with this display name already exists"));
       render(<ConnectionsTab active />);
       await screen.findByText("Build server");
       fireEvent.click(screen.getByRole("button", { name: "添加" }));
       fireEvent.click(await screen.findByRole("button", { name: "手动添加" }));
       const addDialog = await screen.findByRole("dialog", { name: "添加 SSH 连接" });
-      fireEvent.change(within(addDialog).getByLabelText("显示名称"), { target: { value: "Build server" } });
+      fireEvent.change(within(addDialog).getByLabelText("显示名称"), { target: { value: "Concurrent host" } });
       fireEvent.change(within(addDialog).getByLabelText("主机名"), { target: { value: "dup@host" } });
       fireEvent.click(within(addDialog).getByRole("button", { name: "保存" }));
       expect((await within(addDialog).findByRole("alert")).textContent).toBe("已存在同名的连接");
+      expect(api.save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ displayName: "Concurrent host" }));
       expect((within(addDialog).getByLabelText("主机名") as HTMLInputElement).value).toBe("dup@host");
       expect(api.connect).not.toHaveBeenCalled();
 
