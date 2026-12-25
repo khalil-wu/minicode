@@ -26,7 +26,7 @@ vi.mock("../chat/conversationMarkdown", async () => {
   mocks.started(); await mocks.ready;
   return { loadConversationMarkdown: mocks.load };
 });
-vi.mock("../desktop/runtime", () => ({ isDesktop: () => false, desktop: () => undefined, revealPath: vi.fn() }));
+vi.mock("../desktop/runtime", () => ({ isDesktop: () => false, runtime: () => undefined, desktop: () => undefined, revealPath: vi.fn() }));
 vi.mock("../workspace/openWorkspaceFolder", () => ({ openWorkspaceFolder: vi.fn() }));
 vi.mock("../protocol/api", async original => ({ ...await original<typeof import("../protocol/api")>(), fetchDraftModelSelection: mocks.selection }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: mocks.toast }));
