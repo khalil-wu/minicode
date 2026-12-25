@@ -1,6 +1,7 @@
 """Map app-server rollout identities to the journal already used by turns and hooks."""
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,62 @@ from backend.agent.execution_journal import ExecutionJournal, execution_journal_
 from backend.app_server.protocol import INVALID_REQUEST, JsonRpcError
 from backend.conversations.models import CONVERSATION_ID_PATTERN, ConversationRecord, ConversationSummary
 from backend.conversations.repository import ConversationRepository
+
+
+def session_source_kind(row: Any) -> str:
+    """Classify the session identity used by sourceKinds, independently of threadSource."""
+    src = str(getattr(row, "thread_source", "") or "").strip().lower()
+    if src in {"", "user", "vscode"}:
+        return "vscode"
+    if src in {"cli", "exec"}:
+        return src
+    if src in {"appserver", "app_server", "app-server", "mcp"}:
+        return "appServer"
+    if src in {"subagentreview", "subagent_review", "subagent:review", "review"}:
+        return "subAgentReview"
+    if src in {"subagentcompact", "subagent_compact", "subagent:compact"}:
+        return "subAgentCompact"
+    if src in {"subagent", "sub_agent", "subagentthreadspawn", "subagent_thread_spawn", "subagent:thread_spawn"}:
+        return "subAgentThreadSpawn" if getattr(row, "parent_conversation_id", "") else "subAgentOther"
+    if src.startswith("subagent"):
+        return "subAgentOther"
+    return "unknown"
+
+
+def session_source(
+    row: Any, lookup: Callable[[str], Any], *, v1: bool = False,
+) -> str | dict[str, Any]:
+    """v1 uses the core enum. v2 renames Mcp and the outer SubAgent tag."""
+    kind = session_source_kind(row)
+    if not kind.startswith("subAgent"):
+        return "mcp" if v1 and kind == "appServer" else kind
+    detail: str | dict[str, Any]
+    if kind == "subAgentThreadSpawn":
+        parent = row.parent_conversation_id
+        ancestor = parent
+        seen = {row.id}
+        while ancestor not in seen:
+            seen.add(ancestor)
+            upstream = lookup(ancestor)
+            if upstream is None or session_source_kind(upstream) != "subAgentThreadSpawn":
+                break
+            ancestor = upstream.parent_conversation_id
+        detail = {"thread_spawn": {
+            "parent_thread_id": parent, "depth": len(seen) - 1,
+            "agent_path": None, "agent_nickname": None, "agent_role": None,
+        }}
+    elif kind == "subAgentOther":
+        detail = {"other": row.thread_source}
+    else:
+        detail = "review" if kind == "subAgentReview" else "compact"
+    return {"subagent" if v1 else "subAgent": detail}
+
+
+def thread_source_label(record: Any) -> str | None:
+    # Local list rows omit the label, even when a live thread has one.
+    meta = (getattr(record, "context_snapshot", None) or {}).get("app_server_meta")
+    label = meta.get("thread_source") if isinstance(meta, Mapping) else None
+    return label if isinstance(label, str) else None
 
 
 def _journal_root() -> Path:

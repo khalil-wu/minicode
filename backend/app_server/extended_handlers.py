@@ -135,7 +135,7 @@ class AppServerExtendedHandlersMixin:
         return {"data": presets}
 
     async def handle_get_conversation_summary(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        from .thread_rollout import resolve_summary, summary_time
+        from .thread_rollout import resolve_summary, session_source, summary_time
 
         summary, transcript_path = await to_thread_cancel_safe(resolve_summary, self.repository, params)
         selection = dict(getattr(summary, "model_selection", {}) or {})
@@ -158,7 +158,7 @@ class AppServerExtendedHandlersMixin:
                 "modelProvider": provider,
                 "cwd": cwd,
                 "cliVersion": "0.1.0",
-                "source": str(getattr(summary, "thread_source", "user") or "user"),
+                "source": session_source(summary, self.repository.get_conversation_summary, v1=True),
                 "gitInfo": _svc._serialize_git_info(summary),
             }
         }
