@@ -342,6 +342,69 @@ describe('ConversationsTab project navigation', () => {
     readerUnchanged()
   })
 
+  it('uses live global heartbeats for a background row, preserves the reader and closes before sending', async () => {
+    const readerUnchanged = prepareOtherWorktree()
+    const { showConfirm } = await vi.importActual<typeof import('../overlays/DialogService')>('../overlays/DialogService')
+    const { publishSchedulerChange } = await import('../lib/automations-navigation')
+    const { watchArchiveSchedules } = await import('../lib/archive-confirmation')
+    showConfirmMock.mockImplementation(showConfirm)
+    const reader = { id: 'reader', kind: 'heartbeat', conversation_id: 'conv-represented', name: 'Reader' }
+    const task = { id: 'one', kind: 'heartbeat', conversation_id: 'conv-other', name: '<script>literal</script>', enabled: false }
+    const other = { ...task, id: 'two', enabled: true, name: 'Keep separate' }
+    const cron = { ...task, id: 'other-kind', kind: 'cron' }
+    let tasks = [reader, cron, task]
+    let openOnDispatch = true
+    const send = vi.mocked(sendClientCommandAwaitResult)
+    send.mockImplementation(async command => {
+      if (command.type === 'conversation.archive') openOnDispatch = !!screen.queryByRole('dialog')
+      return { type: 'command.result', command: command.type, level: 'success', message: '', data: { tasks } }
+    })
+    useAppStore.setState({ isConnected: true, scheduledTasks: [reader] as never })
+    const stop = watchArchiveSchedules()
+    try {
+      render(<ConversationsTab conversationId="conv-represented" showRecent={false} onSetConfirmDialog={vi.fn()} />)
+      await clickOtherMenuAction('归档')
+      const dialog = await screen.findByRole('dialog', { name: '要归档聊天并移除已安排的任务吗？' })
+      expect(send).toHaveBeenCalledExactlyOnceWith({ type: 'scheduler.list', scheduler_scope: 'global' }, 'scheduler.list', { silent: true })
+      const submit = within(dialog).getByRole('button', { name: '归档并移除' })
+      expect(document.activeElement).toBe(submit)
+      expect(dialog.querySelector('strong')?.textContent).toBe(task.name)
+      expect(dialog.querySelector('script')).toBeNull()
+      expect(dialog.textContent).toContain('此聊天有一项定时任务：' + task.name + '。归档此聊天也会移除该任务，并停止其后续运行。')
+      tasks = [reader, cron, task, other]
+      await act(async () => publishSchedulerChange())
+      expect(dialog.getAttribute('aria-label')).toBe('要归档聊天并移除2 项任务吗？')
+      expect(dialog.textContent).toContain('归档此聊天将移除 2 项已安排的任务，并停止其后续运行')
+      expect(dialog.querySelector('strong')).toBeNull()
+      act(() => useAppStore.setState({ conversationStreaming: { 'conv-other': true } }))
+      expect(submit.textContent).toBe('停止并归档')
+      expect(dialog.textContent).toContain('归档将停止正在进行的工作，并移除2 项已安排的任务')
+      tasks = [reader, cron, task]
+      await act(async () => publishSchedulerChange())
+      expect(dialog.textContent).toContain('归档会停止正在进行的工作，并移除定时任务 ' + task.name)
+      expect(dialog.querySelector('strong')?.textContent).toBe(task.name)
+      act(() => useAppStore.setState({ isConnected: false }))
+      expect(dialog.textContent).toContain('归档还会移除与此聊天关联的所有已安排的任务')
+      await act(async () => useAppStore.setState({ isConnected: true, conversationStreaming: {} }))
+      expect(submit.textContent).toBe('归档并移除')
+      fireEvent.click(within(dialog).getByRole('button', { name: '取消' }))
+      expect(send.mock.calls.every(([command]) => command.type === 'scheduler.list')).toBe(true)
+      expect(useAppStore.getState().scheduledTasks).toEqual([reader])
+      readerUnchanged()
+      tasks = [{ ...task, name: '   ' }]
+      await act(async () => publishSchedulerChange())
+      await clickOtherMenuAction('归档')
+      const unnamed = await screen.findByRole('dialog')
+      expect(unnamed.textContent).toContain('此聊天中有一项已安排的任务。归档此聊天还会移除该任务，并停止其后续运行。')
+      expect(unnamed.querySelector('strong')).toBeNull()
+      fireEvent.click(within(unnamed).getByRole('button', { name: '归档并移除' }))
+      await waitFor(() => expect(send).toHaveBeenLastCalledWith({ type: 'conversation.archive', conversation_id: 'conv-other', archived: true }, 'conversation.archive'))
+      expect(openOnDispatch).toBe(false)
+      expect(send.mock.calls.filter(([command]) => command.type === 'conversation.archive')).toHaveLength(1)
+      readerUnchanged()
+    } finally { stop() }
+  })
+
   it('submits the real blank rename to the backend and surfaces its Source rejection', async () => {
     vi.mocked(sendClientCommandAwaitResult).mockResolvedValueOnce({
       type: 'command.result', command: 'conversation.rename', level: 'error', message: 'Thread name must not be empty', data: {},

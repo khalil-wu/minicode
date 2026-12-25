@@ -32,7 +32,7 @@ const isImeComposing = (e: KeyboardEvent<HTMLElement>): boolean =>
   );
 
 interface ConfirmOptions {
-  variant?: "priority-archive";
+  variant?: "priority-archive" | "thread-archive";
   pendingLabel?: string;
   title?: string;
   titleContent?: ReactNode;
@@ -168,11 +168,11 @@ const ConfirmDialog = ({
 
   useEffect(() => {
     const dangerNow = Boolean(liveOptions.danger);
-    if (dangerNow && !previousDangerRef.current && !liveOptions.cancelDisabled) {
+    if (dangerNow && !previousDangerRef.current && !liveOptions.cancelDisabled && liveOptions.initialFocus !== "confirm") {
       (dismissButtonRef.current ?? cancelButtonRef.current)?.focus({ preventScroll: true });
     }
     previousDangerRef.current = dangerNow;
-  }, [liveOptions.danger, liveOptions.cancelDisabled]);
+  }, [liveOptions.danger, liveOptions.cancelDisabled, liveOptions.initialFocus]);
 
   const {
     variant,
@@ -273,8 +273,9 @@ const ConfirmDialog = ({
         <button
           type="button"
           className="mc-dialog-btn"
-          data-variant={danger || variant === "priority-archive" ? "danger" : "primary"}
+          data-variant={danger || variant === "priority-archive" || variant === "thread-archive" ? "danger" : "primary"}
           disabled={pending}
+          data-archive-confirm-button={variant === "thread-archive" || undefined}
           aria-busy={pending || undefined}
           onClick={handleConfirm}
           autoFocus={initialFocus === "confirm"}
@@ -283,7 +284,7 @@ const ConfirmDialog = ({
           {pending && pendingLabel ? pendingLabel : confirmLabel ?? tr("确认")}
         </button>
       </div>
-      {variant === "priority-archive" && <button type="button" className="mc-icon-btn" aria-label={tr("关闭对话框")} onClick={handleDismiss}>
+      {(variant === "priority-archive" || variant === "thread-archive") && <button type="button" className="mc-icon-btn" aria-label={tr("关闭对话框")} onClick={handleDismiss}>
         <SettingsHotkeySourceIcon icon="close" />
       </button>}
     </Backdrop>

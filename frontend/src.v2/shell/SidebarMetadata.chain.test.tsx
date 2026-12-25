@@ -203,6 +203,10 @@ it("undoes and redoes sidebar archive and pin actions on inactive tasks while pr
   show();
   menuFor(screen.getByRole("region", { name: "工作区 A" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "归档", exact: true }));
+  const prompt = await screen.findByRole("dialog", { name: "归档对话？" });
+  expect(prompt.textContent).toContain("归档还会移除与此聊天关联的所有已安排的任务");
+  expect(send).not.toHaveBeenCalled();
+  fireEvent.click(within(prompt).getByRole("button", { name: "归档" }));
   await waitFor(() => expect(send).toHaveBeenCalledWith({ type: "conversation.archive", conversation_id: "task", archived: true }, "conversation.archive"));
   publish({ revision: 2, archived: true });
 

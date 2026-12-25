@@ -175,8 +175,8 @@
   filter: brightness(0.95);
 }
 
-/* m5nC.r → R9U2 compact, xqfF heading + Lw55.T actions. */
-.mc-dialog-panel.mc-service-dialog-panel[data-confirm-variant="priority-archive"] {
+/* m5nC.r and iFYo.P share R9U2 compact and xqfF headings. */
+.mc-dialog-panel.mc-service-dialog-panel:is([data-confirm-variant="priority-archive"], [data-confirm-variant="thread-archive"]) {
   position: fixed;
   top: 50%;
   left: 50%;
@@ -190,15 +190,15 @@
   background: color-mix(in oklab, var(--codex-surface-elevated-secondary) 90%, transparent);
   box-shadow: 0 0 0 .5px var(--color-border), 0 4px 8px -2px rgb(0 0 0 / .1);
 }
-[data-theme="dark"] [data-confirm-variant="priority-archive"] {
+[data-theme="dark"] :is([data-confirm-variant="priority-archive"], [data-confirm-variant="thread-archive"]) {
   --color-border: rgb(from var(--codex-base-ink) r g b / .082);
 }
-[data-confirm-variant="priority-archive"] .mc-service-dialog-title {
+:is([data-confirm-variant="priority-archive"], [data-confirm-variant="thread-archive"]) .mc-service-dialog-title {
   margin-bottom: 4px;
   font-size: var(--text-heading-sm);
 }
-[data-confirm-variant="priority-archive"] .mc-service-dialog-actions { margin-top: 12px; }
-.mc-dialog-panel[data-confirm-variant="priority-archive"] .mc-dialog-btn {
+:is([data-confirm-variant="priority-archive"], [data-confirm-variant="thread-archive"]) .mc-service-dialog-actions { margin-top: 12px; }
+.mc-dialog-panel:is([data-confirm-variant="priority-archive"], [data-confirm-variant="thread-archive"]) .mc-dialog-btn {
   padding: 6px 16px;
   border-radius: var(--radius-lg);
   font-size: var(--text-base);
@@ -211,7 +211,7 @@
 .mc-dialog-panel[data-confirm-variant="priority-archive"] .mc-dialog-btn[data-variant="ghost"]:hover:not(:disabled) {
   background: color-mix(in oklab, var(--text-primary) 10%, transparent);
 }
-[data-confirm-variant="priority-archive"] > .mc-icon-btn {
+:is([data-confirm-variant="priority-archive"], [data-confirm-variant="thread-archive"]) > .mc-icon-btn {
   --mc-icon-size: 16px;
   position: absolute;
   top: 16px;
@@ -223,11 +223,24 @@
   border-radius: var(--radius-xs);
   color: color-mix(in oklab, var(--text-primary) 80%, transparent);
 }
-[data-confirm-variant="priority-archive"] > .mc-icon-btn:hover:not(:disabled) {
+:is([data-confirm-variant="priority-archive"], [data-confirm-variant="thread-archive"]) > .mc-icon-btn:hover:not(:disabled) {
   background: var(--codex-background-secondary-ghost-hover);
   color: color-mix(in oklab, var(--text-primary) 80%, transparent);
 }
-.mc-service-dialog-panel[data-confirm-variant="priority-archive"] :is(.mc-dialog-btn, .mc-icon-btn):focus-visible {
+.mc-service-dialog-panel:is([data-confirm-variant="priority-archive"], [data-confirm-variant="thread-archive"]) :is(.mc-dialog-btn, .mc-icon-btn):focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px var(--codex-ring-secondary);
+}
+[data-confirm-variant="thread-archive"] .mc-service-dialog-title { padding-inline-end: 24px; }
+[data-confirm-variant="thread-archive"] .mc-service-dialog-message { color: var(--codex-text-foreground-tertiary); }
+[data-confirm-variant="thread-archive"] .mc-service-dialog-message strong {
+  color: var(--text-primary);
+  font-weight: var(--fw-semibold);
+}
+.mc-dialog-panel[data-confirm-variant="thread-archive"] .mc-dialog-btn[data-variant="ghost"] {
+  color: var(--codex-text-foreground-tertiary);
+}
+.mc-dialog-panel[data-confirm-variant="thread-archive"] .mc-dialog-btn[data-variant="ghost"]:hover:not(:disabled) {
+  color: var(--codex-text-foreground-tertiary);
+  background: var(--codex-background-secondary-ghost-hover);
 }

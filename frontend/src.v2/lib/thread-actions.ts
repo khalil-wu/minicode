@@ -14,7 +14,8 @@ import { showConfirm, showPrompt } from "../overlays/DialogService";
 import { pushToast } from "../overlays/ToastContainer";
 import { getAppLocale, translateApp as tr } from "../i18n";
 import { copyText } from "./clipboard";
-import { executeArchiveWithUndo, executePinWithUndo } from "./thread-undo";
+import { archiveThreadWithConfirmation } from "./archive-confirmation";
+import { executePinWithUndo } from "./thread-undo";
 import { workspaceRootsEqual } from "./workspace-path";
 
 export const COPY_SESSION_ID_EVENT = "copy-session-id";
@@ -119,16 +120,7 @@ export async function executeThreadAction(action: ThreadActionId, owner: ThreadA
         });
         return;
       case "archiveThread":
-        if (owner.isRunning && !await showConfirm({ title: tr("停止并归档此聊天？"),
-          message: tr("归档会停止所有正在进行的工作。你可以稍后在设置中恢复该聊天。"),
-          confirmLabel: tr("停止并归档"), danger: true })) return;
-        await executeArchiveWithUndo({
-          conversationId: owner.id,
-          archiveNavigation: "home",
-          archiveCommand: setConversationArchived,
-          isSucceeded: commandResultSucceeded,
-          onError: (message) => pushToast(message, "error"),
-        });
+        await archiveThreadWithConfirmation(owner.id, message => pushToast(message, "error"), "home");
         return;
       case "copyDeeplink":
         await copyText(`minicode://conversation?conversation_id=${encodeURIComponent(owner.id)}`, tr("复制深度链接"));
