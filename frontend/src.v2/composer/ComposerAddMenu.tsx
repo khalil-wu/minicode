@@ -1,5 +1,8 @@
 import { useI18n, translateApp } from "../i18n";
 import { useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
+import { useCodeSourceThemeStyle } from "../shell/codeSourceTheme";
+import { usePanelVisible } from "../shell/panelVisibility";
 import { AppWindow, Folder, Globe, Pencil } from "../lib/icons";
 import { PromptSourceIcon } from "../lib/prompt-source-icons";
 import { useAppStore } from "../stores";
@@ -56,7 +59,9 @@ function startRecordSkillDraft(workspaceRoot: string, locale: string) {
 }
 
 export function ComposerAddMenu({ workspaceRoot, planMode, planAvailable, showGoal, goalAvailable, onFiles, onRecordAudio, onSketch, onRemoteFiles, onCaptureAppshot, onRecordSkill, onWorkInProject, onGoal, onPlan, onPlugin, onClose,
-  query = "", source, composing = false, ownerKey, placement = "above", onSelectContext, onClearSuggestion, onSourceChange }: {
+  query = "", source, composing = false, ownerKey, placement = "above", onSelectContext, onClearSuggestion, onSourceChange, triggerRef, surfaceRef }: {
+  triggerRef?: React.RefObject<HTMLButtonElement>;
+  surfaceRef?: React.RefObject<HTMLDivElement>;
   workspaceRoot: string;
   planMode: boolean;
   planAvailable: boolean;
@@ -84,7 +89,11 @@ export function ComposerAddMenu({ workspaceRoot, planMode, planAvailable, showGo
 }) {
   const { t: tr, locale } = useI18n();
   const isEn = locale === "en-US";
-  const menu = useRef<HTMLDivElement>(null);
+  const panelVisible = usePanelVisible();
+  const theme = useCodeSourceThemeStyle();
+  const codeTrigger = triggerRef?.current?.closest('[data-source-code-chat="true"]') ? triggerRef : undefined;
+  const inlineMenu = useRef<HTMLDivElement>(null);
+  const menu = codeTrigger && surfaceRef ? surfaceRef : inlineMenu;
   const focusOwner = useRef(document.activeElement);
   const closing = useRef(false);
   const close = (restoreFocus: boolean) => {
@@ -95,12 +104,13 @@ export function ComposerAddMenu({ workspaceRoot, planMode, planAvailable, showGo
     return true;
   };
   useEffect(() => {
+    if (codeTrigger && !panelVisible) { close(false); return; }
     const handleFocus = (event: FocusEvent) => {
       if (event.target !== focusOwner.current && !menu.current?.contains(event.target as Node)) close(false);
     };
     document.addEventListener("focusin", handleFocus);
     return () => document.removeEventListener("focusin", handleFocus);
-  }, [onClose]);
+  }, [onClose, codeTrigger, panelVisible, menu]);
   const choose = (action: () => void) => {
     if (closing.current) return;
     // L03S/eFVb clearReplacementRange before executing an action.
@@ -157,12 +167,16 @@ export function ComposerAddMenu({ workspaceRoot, planMode, planAvailable, showGo
     } else if (reference?.kind === "plugin") choose(() => onPlugin(reference));
     else if (reference && reference.kind !== "skill") choose(() => useAppStore.getState().addSelectedMention(reference));
   };
-  return <div ref={menu}>
+  if (codeTrigger && !panelVisible) return null;
+  const content = <div ref={menu} data-source-code-add-menu={codeTrigger ? "true" : undefined}
+    data-source-code-theme={codeTrigger && theme ? "true" : undefined} style={codeTrigger ? theme : undefined}>
     <MenuOverlay open kind="mention" variant="add" filter={query} source={source} ownerKey={ownerKey}
+      codeAddTrigger={codeTrigger}
       workspaceRoot={workspaceRoot} placement={placement} composing={composing} leadingItems={leadingItems}
       onSelect={selectContext} onLeadingItemSelect={item => {
         if (item.type === "submenu") onSourceChange?.(item.source);
         else choose(item.action);
       }} />
   </div>;
+  return codeTrigger ? createPortal(content, document.body) : content;
 }

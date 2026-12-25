@@ -63,6 +63,26 @@ the trigger and menu share their existing selection and keyboard handlers.
 The usage tooltip keeps a preferred 156px content width and wraps inside
 the Code pane's collision insets. These are host-specific adaptations.
 
+Add content overlay source references in the same installed archive:
+301472.0e6ebd2251.js at 9390–9950 and 16052–16774 connects the contextual
+suggestions to wEYJ.$ and passes the composer anchor. In
+875137.b17b4e1457.js at 59428–61526, wEYJ.$ renders through MKPB.J at
+the body root, tracks its anchor and uses an 8px default gap.
+182679.127b0c668f.js at 975549–981310, MKPB.J and iz8O.S track scroll
+and resize, flip a side with less than 160px available when the other
+side has more room, and keep 12px viewport insets on a bounded overlay.
+509236.9d5822ab29.js at 6890030–6892380, 7034874–7039230 and
+7951847–7953650, nSlY, U2Gu and zUwx.t render the full-width menu rows
+with clipped overflow and truncatable label and detail. GfJU.s in
+182679 at 1204409–1205510 allows the text content to shrink.
+
+Only Code chat projects this menu onto body. Its actual Add button
+anchors the existing 220–280px menu with a 296px height cap. The original
+composer owns keyboard events, replacement ranges and actions. The
+portal shares positioning observation with the Code permission picker
+and retains its own offsets, limits and preferred placement. The
+existing role-based workbench observer handles native overlap.
+
 Rules are scoped to .mc-native-vscode-chat or its themed body portals.
 Main ChatPane, Composer, conversation/draft stores and transport code
 are reused without a parallel

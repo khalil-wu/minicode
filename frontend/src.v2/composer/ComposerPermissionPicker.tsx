@@ -1,7 +1,8 @@
 // Shared by the main and side composer, matching the original side path:
 // 485738.f1600e23d1.js aB → tR → Tqg2.CodexComposerAdapter.
 // Permission markup and keyboard behavior moved verbatim from FooterRow.
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect } from "react";
+import { useCodeComposerMenuPosition } from "./useCodeComposerMenuPosition";
 import { createPortal } from "react-dom";
 import { useI18n, type Translate, type TranslationKey } from "../i18n";
 import { Check, Folder, Globe, ShieldAlert, Smile, TerminalSquare } from "../lib/icons";
@@ -199,50 +200,10 @@ function CodePermissionMenu({ anchor, surface, title, children }: {
   children: React.ReactNode;
 }) {
   const theme = useCodeSourceThemeStyle();
-  const [position, setPosition] = useState<{ left: number; top: number; width: number; maxHeight: number }>();
-  useLayoutEffect(() => {
-    const trigger = anchor.current?.querySelector<HTMLButtonElement>(":scope > button");
-    const menu = surface.current;
-    if (!trigger || !menu) return;
-    const viewport = window.visualViewport;
-    const place = () => {
-      // G6yb / qb5k and the project picker use start alignment, a 5px gap
-      // and a 6px collision inset. Retain the permission picker's own width.
-      const bounds = trigger.getBoundingClientRect();
-      const x = viewport?.offsetLeft ?? 0;
-      const y = viewport?.offsetTop ?? 0;
-      const vw = viewport?.width ?? window.innerWidth;
-      const vh = viewport?.height ?? window.innerHeight;
-      const width = Math.max(0, Math.min(320, vw - 16));
-      const left = Math.max(x + 6, Math.min(bounds.left, x + vw - width - 6));
-      const above = bounds.top - y - 6 - 5;
-      const below = y + vh - bounds.bottom - 6 - 5;
-      const height = Math.min(menu.scrollHeight, 360);
-      const opensAbove = above >= height || above >= below;
-      const maxHeight = Math.max(0, Math.min(360, vh - 16, opensAbove ? above : below));
-      const top = opensAbove ? bounds.top - Math.min(height, maxHeight) - 5 : bounds.bottom + 5;
-      setPosition(old => old?.left === left && old.top === top && old.width === width && old.maxHeight === maxHeight
-        ? old : { left, top, width, maxHeight });
-    };
-    place();
-    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(place) : undefined;
-    observer?.observe(menu);
-    for (let node: HTMLElement | null = trigger; node; node = node.parentElement) observer?.observe(node);
-    window.addEventListener("resize", place);
-    window.addEventListener("scroll", place, true);
-    viewport?.addEventListener("resize", place);
-    viewport?.addEventListener("scroll", place);
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener("resize", place);
-      window.removeEventListener("scroll", place, true);
-      viewport?.removeEventListener("resize", place);
-      viewport?.removeEventListener("scroll", place);
-    };
-  }, [anchor, surface]);
+  const position = useCodeComposerMenuPosition(anchor, surface, "permission");
   return createPortal(<div ref={surface} className="mc-dropdown-menu composer-picker-menu composer-permission-menu"
     data-source-code-theme={theme ? "true" : undefined} role="listbox" tabIndex={-1} aria-label={title}
-    style={{ ...theme, position: "fixed", ...position, visibility: position ? undefined : "hidden",
+    style={{ ...theme, position: "fixed", ...position?.style, visibility: position ? undefined : "hidden",
       overflowY: "auto", zIndex: "var(--z-dropdown)" }}>{children}</div>, document.body);
 }
 

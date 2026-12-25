@@ -153,8 +153,17 @@ html #root .mc-native-vscode-frame[data-source-chrome="integrated"] .mc-native-v
   background: var(--vscode-input-background, var(--vscode-editor-background));
   color: var(--text-primary);
 }
-#root .mc-native-vscode-frame[data-source-code-theme] :is(.composer-project-scope, .composer-menu-list, .composer-add-menu) {
+#root .mc-native-vscode-frame[data-source-code-theme] :is(.composer-project-scope, .composer-menu-list, .composer-add-menu),
+[data-source-code-add-menu][data-source-code-theme] .composer-add-menu {
   --composer-ghost-hover: var(--vscode-list-hoverBackground, transparent);
+}
+
+[data-source-code-add-menu] .composer-add-menu .composer-menu-item {
+  width: 100%;
+  overflow: hidden;
+}
+[data-source-code-add-menu] .composer-add-menu .composer-menu-row-main > :first-child {
+  max-width: 100%;
 }
 
 :root body .mc-dropdown-menu.composer-project-menu[data-source-code-theme] {

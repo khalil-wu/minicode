@@ -697,6 +697,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   const contextSuggestionOwnerRef = useRef(contextSuggestionOwner);
   contextSuggestionOwnerRef.current = contextSuggestionOwner;
   const contextSuggestionRef = useRef<{ owner: string; state: ComposerContextSuggestion } | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement>(null);
   const [contextSuggestionState, setContextSuggestionState] = useState<{ owner: string; state: ComposerContextSuggestion } | null>(null);
   const contextSuggestion = contextSuggestionState?.owner === contextSuggestionOwner ? contextSuggestionState.state : null;
   const contextInput = () => inputHandleRef.current as RichComposerInputHandle | null;
@@ -2286,7 +2287,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   useEffect(() => {
     const onClickOutside = (e: MouseEvent) => {
       if (!containerRef.current) return;
-      if (!containerRef.current.contains(e.target as Node)) {
+      if (!containerRef.current.contains(e.target as Node) && !contextMenuRef.current?.contains(e.target as Node)) {
         closeContextSuggestions();
         closeSlashPanel();
         closeMentionPanel();
@@ -3332,6 +3333,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         compact={codeLayout}
         minimal={minimal}
         contextSuggestions={{ state: contextSuggestion?.activation === "synthetic" ? contextSuggestion : null,
+          surfaceRef: contextMenuRef,
           ownerKey: contextSuggestionOwner, toggle: toggleContextSuggestions, close: closeContextSuggestions,
           clear: () => contextInput()?.clearContextSuggestion?.(), select: handleMenuSelect,
           setSource: source => contextInput()?.setContextSuggestionSource?.(source) }}

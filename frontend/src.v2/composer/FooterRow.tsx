@@ -100,6 +100,7 @@ interface Props {
   minimal?: boolean;
   contextSuggestions?: {
     state: ComposerContextSuggestion | null;
+    surfaceRef?: React.RefObject<HTMLDivElement>;
     ownerKey: string;
     toggle(forceOpen?: boolean): void;
     close(restoreFocus?: boolean): void;
@@ -205,6 +206,8 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
     else bridge.close(false);
   };
   const footerRef = useRef<HTMLDivElement>(null);
+  const addTriggerRef = useRef<HTMLButtonElement>(null);
+  const addMenuRef = useRef<HTMLDivElement>(null);
   useEffect(() => { setAddOpen(false); setModelOpen(false); setModelView("simple"); setPermissionOpen(false); }, [conversationId, activeDraftId, workingDirectory, pendingConversationSwitchId]);
   useEffect(() => {
     if (modelOpen) return;
@@ -273,7 +276,8 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
       || document.getElementById(modelSpeedMenuId)?.contains(target));
     const close = (e: MouseEvent) => {
       const addOwner = contextSuggestionsRef.current ? footerRef.current?.closest(".composer-container") : footerRef.current;
-      if (addOpen && !addOwner?.contains(e.target as Node)) setAddOpen(false);
+      const addSurface = contextSuggestionsRef.current?.surfaceRef ?? addMenuRef;
+      if (addOpen && !addOwner?.contains(e.target as Node) && !addSurface.current?.contains(e.target as Node)) setAddOpen(false);
       if (modelOpen && dropdownRef.current && !insideModelPicker(e.target)) {
         setModelOpen(false);
       }
@@ -888,6 +892,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
   return (
     <div ref={footerRef} className="flex flex-col gap-0" style={{ position: "relative" }}>
       {addOpen && <LazyComposerAddMenu key={contextSuggestions?.ownerKey} workspaceRoot={workingDirectory} planMode={agentMode === "plan"} planAvailable={!modeControlsBusy}
+        triggerRef={addTriggerRef} surfaceRef={contextSuggestions?.surfaceRef ?? addMenuRef}
         showGoal={capabilityFeatureEnabled(runtimeCapabilities, "goals")} goalAvailable={!modeControlsBusy}
         onFiles={openFilePicker}
         onRecordAudio={audioRecordingAvailable ? () => window.dispatchEvent(new Event("composer:toggle-audio-record")) : undefined}
@@ -945,8 +950,9 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
           onChange={handleFileChange}
         />
         <div className="composer-footer-primary" style={footerLeftStyle}>
-            <button
-              type="button"
+          <button
+            ref={addTriggerRef}
+            type="button"
             title={tr("添加文件等内容")}
             className="composer-attach-btn"
             style={iconBtn}
