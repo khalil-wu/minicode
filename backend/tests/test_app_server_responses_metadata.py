@@ -791,6 +791,75 @@ async def test_native_compaction_window_changes_only_after_commit(tmp_path, monk
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["completed", "failed", "interrupted"])
+async def test_native_compaction_uses_the_foreground_websocket(tmp_path, monkeypatch, status):
+    from backend.tests.test_app_server_message_phase import _compaction_response
+
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    started = asyncio.Event()
+    requests, connections = [], []
+
+    async def respond(socket):
+        connections.append(socket)
+        async for raw in socket:
+            body = json.loads(raw)
+            if body.get("generate") is False:
+                await socket.send(json.dumps({"type": "response.completed", "response": {
+                    "id": "warmup", "status": "completed", "output": [],
+                }}))
+                continue
+            requests.append(body)
+            await socket.send(json.dumps({"type": "response.metadata", "headers": {
+                "x-codex-turn-state": f"route-{len(requests)}"}}))
+            if len(requests) == 2:
+                started.set()
+                if status == "interrupted":
+                    await socket.wait_closed()
+                    return
+                frames = _compaction_response()
+                if status == "failed":
+                    frames.insert(2, frames[1])
+            else:
+                frames = _provider_final(f"resp_{len(requests)}", "Done.")
+            for frame in frames:
+                await socket.send(json.dumps(frame))
+
+    async with serve(respond, "127.0.0.1", 0) as server:
+        _write_websocket_settings(settings, workspace, server.sockets[0].getsockname()[1])
+        config = json.loads(settings.read_text())
+        config["model_providers"]["phase_fixture"]["capabilities"] = {"remote_compaction": "v2"}
+        settings.write_text(json.dumps(config))
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            assert (await _run_turn(rpc, receive, tid))["status"] == "completed"
+            mark = len(events)
+            await rpc("thread/compact/start", threadId=tid)
+            if status == "interrupted":
+                await asyncio.wait_for(started.wait(), 5)
+                while not (begin := [e for e in events[mark:] if e.get("method") == "turn/started"]):
+                    await receive()
+                await rpc("turn/interrupt", threadId=tid, turnId=begin[0]["params"]["turn"]["id"])
+            while not (ends := [e for e in events[mark:] if e.get("method") == "turn/completed"]):
+                await receive()
+            assert ends[0]["params"]["turn"]["status"] == status
+            assert len(requests) == 2 and len(connections) == 1
+            if status != "completed":
+                await asyncio.wait_for(connections[0].wait_closed(), 3)
+            assert (await _run_turn(rpc, receive, tid, "After compact."))["status"] == "completed"
+            assert len(connections) == (1 if status == "completed" else 2)
+    first, compact, after = requests
+    assert compact["type"] == "response.create" and compact["input"][-1] == {"type": "compaction_trigger"}
+    assert "extra_headers" not in compact and "previous_response_id" not in after
+    assert all("x-codex-turn-state" not in body["client_metadata"] for body in requests)
+    old = _window(first, tid, 0)
+    assert _window(compact, tid, 0) == old
+    assert (_window(after, tid, int(status == "completed")) != old) == (status == "completed")
+    assert ("fixture-window" in json.dumps(after["input"])) == (status == "completed")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("websocket", [True, False])
 @pytest.mark.parametrize("forked", [False, True])
 async def test_manual_compaction_owns_a_separate_turn_in_the_same_thread(tmp_path, monkeypatch, websocket, forked):
@@ -801,7 +870,8 @@ async def test_manual_compaction_owns_a_separate_turn_in_the_same_thread(tmp_pat
     async def respond(request, reader, writer):
         await send_sse(writer, _responses([(f"answer-{request.index}", "final_answer", "Done.")]))
 
-    transport = _responses_socket(settings, workspace) if websocket else http_endpoint(respond)
+    handshakes = []
+    transport = _responses_socket(settings, workspace, handshakes=handshakes) if websocket else http_endpoint(respond)
     async with transport as endpoint:
         if not websocket:
             _write_phase_settings(settings, workspace, endpoint)
@@ -824,6 +894,9 @@ async def test_manual_compaction_owns_a_separate_turn_in_the_same_thread(tmp_pat
             assert after["status"] == "completed"
         bodies = endpoint if websocket else [r.body for r in endpoint.requests]
         previous, request, following = bodies[-3:]
+        if websocket:
+            assert len(handshakes) == 1 + int(forked)
+            assert "previous_response_id" not in request and "previous_response_id" not in following
         old = _window(previous, tid, 0)
         assert _window(request, tid, 0) == old
         assert _window(following, tid, 1) != old

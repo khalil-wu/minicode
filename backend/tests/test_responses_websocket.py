@@ -289,7 +289,8 @@ def test_concurrent_requests_have_separate_sockets_without_serializing():
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("change", ["append", "history", "instructions", "credentials", "route", "source", "session"])
+@pytest.mark.parametrize("change", ["append", "history", "instructions", "credentials", "route", "source", "session",
+                                    "foreign-window", "unscoped-compact"])
 def test_next_turn_reuses_thread_connection_with_a_fresh_routing_token(change):
     async def scenario():
         async def respond(socket, request, index):
@@ -310,9 +311,12 @@ def test_next_turn_reuses_thread_connection_with_a_fresh_routing_token(change):
             if change == "route": adapter._default_headers["X-Route"] = "new-route"
             if change == "source": second["query_source"] = "independent-query"
             if change == "session": second["session_id"] = "different-session"
+            if change == "foreign-window": adapter._default_headers["x-codex-window-id"] = "different-thread:1"
+            if change == "unscoped-compact": second["query_source"] = "compact"
             events = [event async for event in adapter.stream_chat(following, metadata=second)]
             assert events[-1].type == StreamEventType.DONE
-            assert len(connections) == (2 if change in {"credentials", "route", "source", "session"} else 1)
+            assert len(connections) == (2 if change in {
+                "credentials", "route", "source", "session", "foreign-window", "unscoped-compact"} else 1)
             assert ("previous_response_id" in requests[1]) == (change == "append")
             assert requests[1]["client_metadata"]["turn_id"] == "two"
             assert "x-codex-turn-state" not in requests[1]["client_metadata"]
@@ -325,6 +329,113 @@ def test_next_turn_reuses_thread_connection_with_a_fresh_routing_token(change):
             assert requests[2]["input"] == [{"type": "message", "role": "user",
                 "content": [{"type": "input_text", "text": "same turn continuation"}]}]
     asyncio.run(scenario())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [False, True])
+async def test_compact_v2_websocket_continues_only_a_matching_prefix(changed):
+    from backend.tests.test_native_compaction_v2 import events
+
+    async def respond(socket, request, index):
+        if index == 1:
+            await socket.send(json.dumps({"type": "response.metadata", "headers": {"x-codex-turn-state": "active"}}))
+            await socket.send(json.dumps(terminal("first", text="answer")))
+        else:
+            for event in events():
+                await socket.send(json.dumps(event))
+
+    async with endpoint(respond) as (adapter, requests, connections):
+        adapter.configure_remote_compaction("v2")
+        messages = [LLMMessage("user", "work", is_user_input=True)]
+        assert (await collect(adapter, messages))[-1].type == StreamEventType.DONE
+        messages.append(LLMMessage("assistant", "edited" if changed else "answer"))
+        replacement = await adapter.compact_context_v2(messages, metadata={"thread_id": "thread", "turn_id": "turn"})
+        assert replacement.provider_items[0]["output"][-1]["encrypted_content"] == "opaque-0"
+        assert len(connections) == 1 and len(requests) == 2
+        assert requests[1]["client_metadata"]["x-codex-turn-state"] == "active"
+        assert requests[1]["input"][-1] == {"type": "compaction_trigger"}
+        if changed:
+            assert "previous_response_id" not in requests[1] and len(requests[1]["input"]) == 3
+        else:
+            assert requests[1]["previous_response_id"] == "first" and len(requests[1]["input"]) == 1
+        assert not adapter._responses_websocket.active and len(adapter._responses_websocket.idle) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["missing-encrypted-state", "terminal-mismatch", "missing-terminal-output"])
+async def test_compact_v2_websocket_drops_an_uncertified_replay_baseline(change):
+    from backend.tests.test_native_compaction_v2 import events
+
+    async def respond(socket, request, index):
+        item, completed = events()
+        if change == "missing-encrypted-state":
+            item["item"].pop("encrypted_content")
+            completed["response"]["output"] = [item["item"]]
+        elif change == "terminal-mismatch":
+            completed["response"]["output"][0]["encrypted_content"] = "conflicting"
+        else:
+            completed["response"].pop("output")
+        await socket.send(json.dumps(item))
+        await socket.send(json.dumps(completed))
+
+    async with endpoint(respond) as (adapter, _, connections):
+        adapter.configure_remote_compaction("v2")
+        call = adapter.compact_context_v2([LLMMessage("user", "work", is_user_input=True)],
+                                          metadata={"thread_id": "thread", "turn_id": "turn"})
+        if change == "missing-encrypted-state":
+            with pytest.raises(ValueError, match="encrypted state"):
+                await call
+        else:
+            # OutputItemDone remains authoritative even when a gateway omits
+            # or changes the terminal copy. That socket cannot be replayed.
+            window = (await call).provider_items[0]
+            assert window["output"][-1]["encrypted_content"] == "opaque-0"
+        assert not adapter._responses_websocket.active and not adapter._responses_websocket.idle
+        await asyncio.wait_for(connections[0].wait_closed(), 3)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [101, 426, 401])
+async def test_compact_v2_websocket_preserves_scheduled_endpoint_and_credentials(status):
+    from backend.llm.compaction_v2 import prepare_request
+    from backend.tests.test_native_compaction_v2 import events, response
+
+    handshakes, http = [], []
+
+    def handshake(socket, request):
+        handshakes.append(request)
+        if status != 101:
+            return Response(status, "Rejected", Headers(), b"")
+
+    async def respond(socket, request, index):
+        for event in events():
+            await socket.send(json.dumps(event))
+
+    def fallback(request):
+        http.append(request)
+        return response(events())
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fallback)) as client:
+        async with endpoint(respond, http_client=client, process_request=handshake) as (adapter, requests, _):
+            adapter.configure_remote_compaction("v2")
+            messages = [LLMMessage("user", "work", is_user_input=True)]
+            prepared = prepare_request(adapter, messages, tools=[], metadata=None)
+            adapter._settings = replace(adapter._settings, base_url="http://127.0.0.1:1/v1", model="later", api_key="later")
+            call = adapter.compact_context_v2(messages, prepared=prepared)
+            if status == 401:
+                with pytest.raises(httpx.HTTPStatusError) as error:
+                    await call
+                assert str(error.value.request.url) == prepared.request_url
+            else:
+                replacement = await call
+                assert replacement.provider_items[0]["model"] == "fixture-model"
+            assert len(handshakes) == 1 and handshakes[0].headers["Authorization"] == "Bearer fixture"
+            assert len(requests) == int(status == 101) and len(http) == int(status == 426)
+            if http:
+                assert str(http[0].url) == prepared.request_url
+                assert http[0].headers["Authorization"] == "Bearer fixture" and "openai-beta" not in http[0].headers
+            assert "OpenAI-Beta" not in prepared.headers
+            assert not adapter._responses_websocket.active and not adapter._responses_websocket.idle
 
 
 def test_concurrent_turns_in_one_thread_lease_separate_sockets():

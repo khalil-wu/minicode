@@ -432,19 +432,29 @@ async def compact(adapter, messages, *, tools, metadata, turn_context, backgroun
     async def complete(_messages, *, context):
         adapter.annotate_side_call(context, provider=settings.provider, model_id=settings.model)
         request_metadata = {**(metadata or {}), **context.request_metadata()}
-        outputs = []
-        completed = None
+        # compact_remote_v2.rs::run_remote_compaction_request_v2 uses the
+        # foreground client's transport. Background work takes a read-only
+        # copy of the turn route and never leases the foreground websocket.
+        if settings.responses_websocket and not background:
+            async with aclosing(await adapter._acquire_responses_websocket(request_metadata)) as websocket:
+                stream = adapter._emit_responses_websocket_events(payload, request=websocket,
+                    metadata=request_metadata, wire_payload_sink=None, base_headers=request.headers,
+                    request_url=request.request_url, proxy_mode=settings.proxy_mode)
+                return await collect(stream, context=context, websocket=websocket)
         wire = await adapter._prepare_http_request(payload, metadata=request_metadata,
             base_headers=request.headers)
         stream = adapter._emit_responses_http_stream_events(payload, metadata=request_metadata,
             prepared=wire, update_turn_state=not background, request_url=request.request_url)
+        return await collect(stream, context=context)
+
+    async def collect(stream, *, context, websocket=None):
+        items = []
+        completed = None
         async with aclosing(stream):
             async for event in stream:
                 kind = _get_attr_or_item(event, "type", "")
                 if kind == "response.output_item.done":
-                    item = _responses_detach_provider_json(event.item)
-                    if item.get("type") == "compaction":
-                        outputs.append(item)
+                    items.append(_responses_detach_provider_json(event.item))
                 elif kind in {"response.completed", "response.incomplete"}:
                     response = event.response
                     adapter.record_non_stream_usage(_get_attr_or_item(response, "usage", None),
@@ -459,6 +469,7 @@ async def compact(adapter, messages, *, tools, metadata, turn_context, backgroun
                         fallback="Remote compaction V2 failed")
         if completed is None:
             raise RuntimeError("Remote compaction V2 stream closed before response.completed")
+        outputs = [item for item in items if item.get("type") == "compaction"]
         if len(outputs) != 1:
             raise ValueError(f"Remote compaction V2 expected exactly one compaction output item, got {len(outputs)}")
         window_output, window_sequences = _insert_summary(
@@ -478,6 +489,8 @@ async def compact(adapter, messages, *, tools, metadata, turn_context, backgroun
         if any(seq is not None for seq in window_sequences):
             window_payload["item_sequences"] = window_sequences
         window = validate_compaction_window(window_payload)
+        if websocket is not None:
+            websocket.accepted = websocket.matches_completed_items(items)
         context.record["compaction_output_items"] = len(window["output"])
         return LLMMessage(role="assistant", provider_items=[window])
 

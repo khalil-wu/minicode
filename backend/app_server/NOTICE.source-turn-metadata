@@ -111,3 +111,12 @@ prefix and the first turn, then reads the committed window from the existing
 snapshot. A compaction names its input window. Subsequent requests see the
 next window only after replacement. Native extension and unscoped requests
 do not inherit the thread window.
+
+core/src/client.rs::ModelClient::new_session and ModelClientSession::drop
+retain the thread's WebSocket across turns with fresh routing state. See
+core/src/compact.rs, compact_remote_v2_attempt.rs and compact_remote_v2.rs::
+run_remote_compaction_request_v2 for local, foreground and background usage.
+MiniCode sends the current compatibility window ID in each response.create
+and checks the existing request prefix before continuing a prior response.
+Only validated compaction completions with matching streamed and terminal
+output items publish a replay prefix. Background V2 stays on HTTP.
