@@ -146,7 +146,7 @@ function FileExtensionRow({
           sideOffset={5}
           menuMaxHeight="viewport"
           onValueChange={(nextValue) => {
-            if (!nextValue || nextValue === displayedSelection) return;
+            if (!nextValue) return;
             void commitSelection(nextValue);
           }}
         >

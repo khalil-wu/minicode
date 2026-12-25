@@ -31,3 +31,7 @@ sPQ7.N supplies viGm.K to the plugin radio options only. The default 16px
 monochrome variant follows 509236 tnXU.X, 182679 m76v.R and ZO90.u (alpha
 or inverted luminance mask), falling back to the existing plugin-light-16
 artwork from 953835.37b8cf3858.js zeOu.Kq / yiP8. The trigger stays text-only.
+
+sPQ7.E forwards every RadioGroup choice to mutate. Selecting the checked
+item again after a failed write starts a new save and clears the alert.
+Only the separate retry button sets isRetry and keeps the alert visible.
