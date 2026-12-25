@@ -192,11 +192,11 @@ test("main.js wires readFeatureGate to desktopPreferences.readDesktopFeatureGate
   assert.equal(quickChatEnabled("darwin", gate => preferences.readDesktopFeatureGate(gate, { preferencesSnapshot: { miniQuickChatEnabled: false }, env: {} })), false);
 });
 
-test("SKL-03 & W11DESK-11: global openAvatarOverlay hotkey registers with macOS conflict fallback, runs 3-state toggle, restores external focus, and guards resize()", async t => {
-  const { detectMacQuickChatHotkeyConflicts, DEFAULT_MAC_HOTKEY, MAC_FALLBACK_HOTKEYS } = require("./mini-quick-chat");
+test("SKL-03 & W11DESK-11: global openAvatarOverlay hotkey clears a conflicting default, runs 3-state toggle, restores external focus, and guards resize()", async t => {
+  const { detectMacQuickChatHotkeyConflictsAsync, DEFAULT_MAC_HOTKEY } = require("./mini-quick-chat");
 
   // 1) macOS conflict detector spots Raycast Option+Space plist
-  const conflict = detectMacQuickChatHotkeyConflicts({
+  const conflict = await detectMacQuickChatHotkeyConflictsAsync({
     platform: "darwin",
     readPlistText: (p) => p.includes("raycast") ? "<key>raycastGlobalHotkey</key><string>Option-49</string>" : "",
   });
@@ -215,9 +215,9 @@ test("SKL-03 & W11DESK-11: global openAvatarOverlay hotkey registers with macOS 
   };
   const f = fixture(t, {
     globalShortcut,
-    detectHotkeyConflicts: () => {
+    detectHotkeyConflictsAsync: async () => {
       detectorCalls += 1;
-      return { conflicted: true, conflicts: ["Raycast"] };
+      return conflict;
     },
     restoreExternalFocus: (extTarget) => { restoredTargets.push(extTarget); },
   });
@@ -226,7 +226,7 @@ test("SKL-03 & W11DESK-11: global openAvatarOverlay hotkey registers with macOS 
   assert.equal(f.manager.resize({ width: 300, height: 100 }), false);
 
   // DESK-019: Default binding (null) + Raycast conflict -> clears default binding (no fallback registered)
-  const hkState = f.manager.registerGlobalHotkey(null);
+  const hkState = await f.manager.registerGlobalHotkeyAsync(null);
   assert.equal(detectorCalls, 1);
   assert.equal(hkState.registeredAccelerator, null);
   assert.equal(hkState.conflict.desired, DEFAULT_MAC_HOTKEY);
@@ -235,7 +235,7 @@ test("SKL-03 & W11DESK-11: global openAvatarOverlay hotkey registers with macOS 
   assert.equal(registered.size, 0);
 
   // DESK-019: Explicit Alt+Space skips default conflict detector and registers Alt+Space directly
-  const explicitState = f.manager.registerGlobalHotkey(DEFAULT_MAC_HOTKEY);
+  const explicitState = await f.manager.registerGlobalHotkeyAsync(DEFAULT_MAC_HOTKEY);
   assert.equal(detectorCalls, 1, "explicit binding must NOT invoke default conflict detector");
   assert.equal(explicitState.registeredAccelerator, DEFAULT_MAC_HOTKEY);
   assert.equal(explicitState.conflict, null);
@@ -277,11 +277,28 @@ test("SKL-03 & W11DESK-11: global openAvatarOverlay hotkey registers with macOS 
   assert.equal(registered.size, 0);
 });
 
+test("DESK-019: the OS rejecting a configured Quick Chat shortcut does not register another key", async t => {
+  const attempts = [];
+  const f = fixture(t, {
+    globalShortcut: { register(acc) { attempts.push(acc); return false; } },
+    detectHotkeyConflictsAsync: async () => assert.fail("explicit shortcuts skip default detection"),
+  });
+  const state = await f.manager.registerGlobalHotkeyAsync("Alt+Space");
+  assert.deepEqual(attempts, ["Alt+Space"]);
+  assert.equal(state.configuredHotkey, "Alt+Space");
+  assert.equal(state.registeredAccelerator, null);
+  assert.equal(state.conflict.reason, "registration-failed");
+  assert.equal(state.conflict.desired, "Alt+Space");
+  const cleared = await f.manager.registerGlobalHotkeyAsync("");
+  assert.equal(cleared.conflict, null);
+  assert.equal(cleared.registeredAccelerator, null);
+  assert.deepEqual(attempts, ["Alt+Space"]);
+});
+
 test("W10DW3-06: cross-platform Super+Alt+P, async plutil binary-plist Alfred/Raycast detection, and clearing stale previousExternalTarget to never hide MiniCode main window", async t => {
   const {
     detectMacQuickChatHotkeyConflictsAsync,
     DEFAULT_OTHER_HOTKEY,
-    MAC_FALLBACK_HOTKEYS,
   } = require("./mini-quick-chat");
 
   // 1) Cross-platform win32/linux registerGlobalHotkeyAsync registers Super+Alt+P

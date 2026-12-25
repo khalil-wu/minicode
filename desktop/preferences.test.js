@@ -321,6 +321,38 @@ test("a newer getter preserves saved change delivery and old feature failure pre
   }
 });
 
+test("a late Quick Chat default conflict cannot unbind a newer explicit shortcut from preferences", async (t) => {
+  let completeDetection;
+  const calls = [];
+  const miniQuickChat = require("./mini-quick-chat").createMiniQuickChat({
+    platform: "darwin",
+    readFeatureGate: () => true,
+    detectHotkeyConflictsAsync: () => new Promise(resolve => { completeDetection = resolve; }),
+    globalShortcut: {
+      register(acc) { calls.push(["register", acc]); return true; },
+      unregister(acc) { calls.push(["unregister", acc]); },
+    },
+  });
+  const ipc = deferredPreferenceIpc(t, { miniQuickChat });
+  const reset = ipc.invoke("quickChat:setHotkey", null);
+  assert.equal(typeof completeDetection, "function");
+  const explicit = ipc.invoke("preferences:set", { miniQuickChatHotkey: "Alt+Space" });
+  await ipc.whenReads(1);
+  ipc.reads[0].resolve({ enabled: false, locked: false });
+  assert.equal((await explicit).miniQuickChatHotkey, "Alt+Space");
+  assert.deepEqual(calls, [["register", "Alt+Space"]]);
+  completeDetection({ conflicted: true, conflicts: ["Raycast"] });
+  await ipc.whenReads(2);
+  ipc.reads[1].resolve({ enabled: false, locked: false });
+  const state = await reset;
+  assert.equal(state.registeredAccelerator, "Alt+Space");
+  assert.equal(state.conflict, null);
+  assert.deepEqual(await ipc.invoke("quickChat:getHotkeyState"), state);
+  assert.deepEqual(calls, [["register", "Alt+Space"]]);
+  preferences.init(ipc.file);
+  assert.equal(preferences.getPreferences().miniQuickChatHotkey, "Alt+Space");
+});
+
 test("a successful write invalidates old feature reads before an awaited native side effect finishes", async (t) => {
   let completeHotkey;
   const ipc = deferredPreferenceIpc(t, { miniQuickChat: { registerGlobalHotkeyAsync: () => new Promise(resolve => { completeHotkey = resolve; }) } });
@@ -402,7 +434,7 @@ test("every existing changed publisher shares fresh snapshot delivery across an 
   for (const [channel, args, assertReceipt] of cases) {
     await t.test(channel, async (t) => {
       const ipc = deferredPreferenceIpc(t, {
-        miniQuickChat: { registerGlobalHotkey: () => ({ registered: true }) },
+        miniQuickChat: { registerGlobalHotkeyAsync: async () => ({ registered: true }) },
         getPetManager: async () => ({ update: async () => petState, setOpenAvatarOverlayShortcut: () => petState, setNotificationMuted: () => petState }),
       });
       if (channel === "notifications:unmuteThread") preferences.muteThread("thread-native");
