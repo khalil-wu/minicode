@@ -181,11 +181,16 @@ export function setDiffComments(scope: string, value: readonly DiffComment[] | (
 }
 
 export function saveDiffComment(scope: string, comment: DiffComment, previous?: DiffComment): void {
-  setDiffComments(scope, comments => {
-    if (!previous) return [...comments, comment];
-    const key = diffCommentKey(previous);
-    return comments.map(item => diffCommentKey(item) === key ? comment : item);
-  });
+  if (!previous) {
+    setDiffComments(scope, comments => [...comments, comment]);
+    return;
+  }
+  const key = diffCommentKey(previous);
+  const { comments } = readDiffCommentState(scope);
+  // A peer may have removed, edited or submitted this comment since the
+  // editor opened. A stale save must not rewrite the peer's storage record.
+  if (!comments.some(item => diffCommentKey(item) === key)) return;
+  setDiffComments(scope, comments.map(item => diffCommentKey(item) === key ? comment : item));
 }
 
 export function removeDiffComment(scope: string, key: string): void {
