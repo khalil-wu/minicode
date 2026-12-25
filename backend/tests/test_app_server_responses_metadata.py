@@ -275,3 +275,57 @@ async def test_fork_initialization_and_cutoff_survive_reconnect_and_reload(tmp_p
         assert meta.get("forked_from_thread_id") == forked
         assert meta.get("forked_from_ordinal_exclusive") == ordinal
         assert ("forked_from_ordinal_exclusive" in meta) == (ordinal is not None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("websocket", [True, False])
+@pytest.mark.parametrize("forked", [False, True])
+async def test_manual_compaction_owns_a_separate_turn_in_the_same_thread(tmp_path, monkeypatch, websocket, forked):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+
+    async def respond(request, reader, writer):
+        await send_sse(writer, _responses([(f"answer-{request.index}", "final_answer", "Done.")]))
+
+    transport = _responses_socket(settings, workspace) if websocket else http_endpoint(respond)
+    async with transport as endpoint:
+        if not websocket:
+            _write_phase_settings(settings, workspace, endpoint)
+        async with _desktop_socket(workspace, store) as (rpc, receive, _):
+            parent = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture",
+                                threadSource="feature:parity"))["thread"]["id"]
+            assert (await _run_turn(rpc, receive, parent))["status"] == "completed"
+            tid = parent
+            if forked:
+                tid = (await rpc("thread/fork", threadId=parent, excludeTurns=True, ephemeral=True,
+                                 threadSource="temporary"))["thread"]["id"]
+            before = await _run_turn(rpc, receive, tid, "Before compacting.")
+            assert before["status"] == "completed"
+            assert await rpc("thread/compact/start", threadId=tid) == {}
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            compact = end["params"]["turn"]
+            assert compact["status"] == "completed", compact
+            after = await _run_turn(rpc, receive, tid, "After compacting.")
+            assert after["status"] == "completed"
+        bodies = endpoint if websocket else [r.body for r in endpoint.requests]
+        previous, request, following = bodies[-3:]
+        source = "temporary" if forked else "feature:parity"
+        assert _turn_metadata(previous, tid, source)["turn_id"] == before["id"]
+        assert _turn_metadata(following, tid, source)["turn_id"] == after["id"]
+        assert len({before["id"], compact["id"], after["id"]}) == 3
+        assert request["prompt_cache_key"] == parent
+        client = request["client_metadata"]
+        meta = json.loads(client["x-codex-turn-metadata"])
+        assert meta["session_id"] == meta["thread_id"] == client["session_id"] == client["thread_id"] == tid
+        assert meta["turn_id"] == meta["root_turn_id"] == client["turn_id"] == client["root_turn_id"] == compact["id"]
+        assert meta["agent_name"] == "/root" and meta["thread_source"] == source
+        assert meta["turn_started_at_unix_ms"] // 1000 == compact["startedAt"]
+        assert meta["history_initialization"] == ("warm_fork" if forked else "new")
+        assert meta.get("forked_from_thread_id") == (parent if forked else None)
+        assert meta.get("forked_from_ordinal_exclusive") == (2 if forked else None)
+        assert meta["request_kind"] == "compaction"
+        assert meta["compaction"] == {"trigger": "manual", "reason": "user_requested", "implementation": "responses",
+                                      "phase": "standalone_turn", "strategy": "memento"}
+        assert not {"model", "reasoning_effort", "tool_namespaces_info"} & meta.keys()

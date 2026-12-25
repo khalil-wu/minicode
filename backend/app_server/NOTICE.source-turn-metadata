@@ -40,3 +40,8 @@ thread_processor.rs::preview_from_rollout_items and protocol/src/protocol.rs::
 user_message_preview define the first textual or media preview. Supplied
 user/developer messages retain the original ordered ResponseItem content,
 while the existing native tool output field carries structured results.
+
+core/src/session/session.rs::compaction_responses_metadata_for_window and
+core/src/turn_metadata.rs::to_responses_metadata supply the standalone
+compaction turn's own identity, start time, history and fork metadata.
+The preceding turn's execution settings and client extras stay local to it.
