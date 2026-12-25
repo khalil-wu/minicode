@@ -12,6 +12,7 @@ export interface DiffComment {
   type: "comment";
   content: Array<{ content_type: "text"; text: string }>;
   position: DiffCommentPosition;
+  localGitReviewDraft?: true;
   localDiffHunk?: string;
   localWorkspaceRoot?: string;
 }

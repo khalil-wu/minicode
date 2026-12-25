@@ -22,6 +22,7 @@ import { closeFeedbackDiagnosticsModal, useFeedbackDiagnosticsState } from "./li
 import { closeArtifactEditor, useArtifactEditorRoute } from "./lib/artifact-editor-navigation";
 import { attachWorkspaceTabsBridge, closeWorkspaceTabsOverview, useWorkspaceTabsOverviewOpen } from "./desktop/workspaceTabsBridge";
 import { attachAppToolsRelay } from "./desktop/appToolsRelay";
+import { attachUnsentReviewComments } from "./desktop/unsentReviewComments";
 import { registerHandoffStoreSnapshotGetter } from "./lib/thread-handoff-state";
 import { bindGitPreferencesEventListener, refreshGitBasedReviewPreference } from "./protocol/git-preferences";
 import {
@@ -92,6 +93,7 @@ const AppContent = () => {
   useKeyboardShortcuts();
   useDesktopEvents();
   useNativeWindowAppearance();
+  useEffect(attachUnsentReviewComments, []);
 
   const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
   const spotlightOpen = useSpotlightStore((s) => s.open);
