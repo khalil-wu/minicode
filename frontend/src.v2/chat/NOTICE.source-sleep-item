@@ -23,3 +23,6 @@ on receipt. Unth.a / YQfv.C select narrow duration units, rounded up for
 sleep and down for elapsed time. iCyO.d controls visibility of the trace.
 The trace and outline styles derive from webview/assets/async/7132d46ae795.css,
 SHA-256 2286756761f603adfaccf56f8cb3a4d4df2d1ea1ef5b2f3a4b8c4771f9c2277f.
+The timer inherits antialiasing and default text rendering from html,:host
+in webview/assets/c1686baad7bb.css (UTF-16 276162), SHA-256
+0a034f7bde494e421a7230b9dc4740dfa463b01d020e6ec926623a1f5752a728.
