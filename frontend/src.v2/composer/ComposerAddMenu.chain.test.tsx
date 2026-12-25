@@ -33,6 +33,8 @@ import { documentPosition } from "./rich-composer-document";
 import { __clearMentionFileCacheForTests } from "./mentionCache";
 import { composerSuggestionMatcher, rankComposerSuggestions } from "./composer-suggestion-match";
 import { LanguageProvider } from "../i18n";
+import { CodeSourceThemeContext } from "../shell/codeSourceTheme";
+import { PanelVisibilityContext } from "../shell/panelVisibility";
 const remote = vi.hoisted(() => ({ pick: vi.fn(), upload: vi.fn(), list: vi.fn(), desktop: false, nativePick: vi.fn(), addPicked: vi.fn(),
   actualEditor: false, tree: vi.fn(), search: vi.fn(), audioUpload: vi.fn() }));
 
@@ -320,6 +322,8 @@ it("keeps composer focus while suggestion arrows loop and Enter activates the hi
   fireEvent.click(trigger);
   const first = screen.getByRole("menuitem", { name: "文件和文件夹" });
   await screen.findByRole("menuitem", { name: /Notes/ });
+  expect(view.container.contains(screen.getByRole("menu"))).toBe(true);
+  expect(screen.getByRole("menu").parentElement?.style.position).toBe("absolute");
   const last = screen.getAllByRole("menuitem").filter(item => !(item as HTMLButtonElement).disabled).at(-1)!;
   expect(document.activeElement).toBe(composer);
   expect(fireEvent.keyDown(composer, { key: "ArrowUp" })).toBe(false);
@@ -344,6 +348,71 @@ it("keeps composer focus while suggestion arrows loop and Enter activates the hi
   expect(document.activeElement).toBe(composer);
   expect(useAppStore.getState().draft).toBe("Keep this draft");
   expect(sendClientCommandAwaitResult).not.toHaveBeenCalled();
+});
+
+it("keeps Code add actions within the viewport while retaining the originating editor, draft and theme", async () => {
+  const viewport = Object.assign(new EventTarget(), { offsetLeft: 0, offsetTop: 0, width: 1440, height: 900 });
+  vi.stubGlobal("visualViewport", viewport);
+  vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(409);
+  const submit = vi.fn();
+  const pane = (visible: boolean, colorScheme: string) => <PanelVisibilityContext.Provider value={visible}>
+    <CodeSourceThemeContext.Provider value={{ colorScheme }}>
+      <div data-source-code-chat="true"><div className="composer-container">
+        <ComposerTextarea value="Keep this draft" onChange={() => {}} onSubmit={submit} />
+        <FooterRow sendState="idle" onSend={submit} />
+      </div></div>
+      <div className="composer-container"><textarea aria-label="Other composer" data-composer-input /></div>
+    </CodeSourceThemeContext.Provider>
+  </PanelVisibilityContext.Provider>;
+  const view = render(pane(true, "dark"));
+  const composer = view.container.querySelector('[data-source-code-chat] textarea')!;
+  const trigger = screen.getByRole("button", { name: "添加文件等内容" });
+  const bounds = vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(new DOMRect(1297, 820, 28, 28));
+  fireEvent.click(trigger);
+  const menu = screen.getByRole("menu", { name: "添加内容" });
+  const popup = menu.parentElement!;
+  expect(popup.parentElement?.parentElement).toBe(document.body);
+  expect(popup.parentElement?.style.colorScheme).toBe("dark");
+  expect([popup.style.position, popup.style.left, popup.style.top, popup.style.maxWidth, popup.style.maxHeight])
+    .toEqual(["fixed", "1148px", "516px", "280px", "296px"]);
+  expect(menu.dataset.placement).toBe("above");
+  await screen.findByRole("menuitem", { name: /Notes/ });
+  const last = screen.getAllByRole("menuitem").filter(item => !item.matches(":disabled")).at(-1)!;
+  expect(document.activeElement).toBe(composer);
+  expect(fireEvent.keyDown(screen.getByRole("textbox", { name: "Other composer" }), { key: "ArrowUp" })).toBe(true);
+  expect(last.dataset.highlighted).toBeUndefined();
+  expect(fireEvent.keyDown(composer, { key: "ArrowUp" })).toBe(false);
+  expect(last.dataset.highlighted).toBe("true");
+  expect(fireEvent.keyDown(composer, { key: "ArrowDown" })).toBe(false);
+  expect(screen.getByRole("menuitem", { name: "文件和文件夹" }).dataset.highlighted).toBe("true");
+  bounds.mockReturnValue(new DOMRect(52, 35, 28, 28));
+  Object.assign(viewport, { width: 230, height: 265, offsetLeft: 20, offsetTop: 10 });
+  act(() => { viewport.dispatchEvent(new Event("resize")); });
+  expect([popup.style.left, popup.style.top, popup.style.maxWidth, popup.style.maxHeight]).toEqual(["32px", "71px", "206px", "192px"]);
+  expect(menu.dataset.placement).toBe("below");
+  view.rerender(pane(true, "light"));
+  expect(screen.getByRole("menu")).toBe(menu);
+  expect(popup.parentElement?.style.colorScheme).toBe("light");
+  expect(fireEvent.keyDown(composer, { key: "Escape" })).toBe(false);
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.activeElement).toBe(composer);
+  fireEvent.click(trigger);
+  fireEvent.mouseDown(document.body);
+  expect(screen.queryByRole("menu")).toBeNull();
+  fireEvent.click(trigger);
+  view.rerender(pane(false, "light"));
+  expect(screen.queryByRole("menu")).toBeNull();
+  view.rerender(pane(true, "light"));
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(trigger);
+  const plan = screen.getByRole("menuitem", { name: /^计划模式/ });
+  expect(fireEvent.mouseDown(plan)).toBe(false);
+  expect(plan.isConnected).toBe(true);
+  fireEvent.click(plan);
+  await waitFor(() => expect(useAppStore.getState().pendingAgentModeChanges).toEqual({}));
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(useAppStore.getState()).toMatchObject({ agentMode: "plan", permissionMode: "auto", draft: "Keep this draft" });
+  expect(submit).not.toHaveBeenCalled();
 });
 
 it("skips disabled actions and leaves typing and Space to the composer rather than menu typeahead", async () => {
@@ -425,7 +494,7 @@ it("omits the plugin section heading when no plugin is enabled", async () => {
 
 // Unlike the literal workflow fixtures above, these cases use Composer → FooterRow
 // → MenuOverlay and the actual ProseMirror transaction/selection implementation.
-const queryComposer = (draft: string, appMode: "code" | "cowork" = "code") => {
+const queryComposer = (draft: string, appMode: "code" | "cowork" = "code", codePane = false) => {
   remote.actualEditor = true;
   const rect = new DOMRect(0, 0, 640, 90);
   Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => [rect] });
@@ -438,7 +507,7 @@ const queryComposer = (draft: string, appMode: "code" | "cowork" = "code") => {
     selectedSkills: [], availableSkills: [], attachments: [], quotedMessage: null,
     slashPanelOpen: false, mentionPanelOpen: false, slashCommands: [], sendShortcut: "enter",
     pendingAskUser: null, askUserQueue: [], pendingDiffReview: null, diffReviewQueue: [] });
-  render(<Composer />);
+  render(codePane ? <div data-source-code-chat="true"><Composer /></div> : <Composer />);
   const input = screen.getByRole("textbox", { name: "消息输入" });
   const view = dispatch.mock.contexts.find(candidate => candidate.dom === input)!;
   expect(view).toBeInstanceOf(EditorView);
@@ -740,6 +809,31 @@ it.each(["unsupported", "minimal"])("omits Audio when the existing recorder is %
   render(<FooterRow minimal={mode === "minimal"} sendState="idle" onSend={() => {}} />);
   fireEvent.click(screen.getByRole("button", { name: "添加文件等内容" }));
   expect(screen.queryByRole("menuitem", { name: /^音频/ })).toBeNull();
+});
+
+it("keeps the Code popup mounted through document mousedown and clears only the chosen real editor query", async () => {
+  const draft = "prefix untouched";
+  const { input, open, caret, insert } = queryComposer(draft, "code", true);
+  caret(7);
+  const menu = open();
+  expect(menu.closest(".composer-container")).toBeNull();
+  insert("计划");
+  expect(menu.dataset.query).toBe("计划");
+  const plan = screen.getByRole("menuitem", { name: /^计划模式/ });
+  expect(fireEvent.mouseDown(plan)).toBe(false);
+  expect(plan.isConnected).toBe(true);
+  expect(document.activeElement).toBe(input);
+  fireEvent.click(plan);
+  await waitFor(() => expect(useAppStore.getState().pendingAgentModeChanges).toEqual({}));
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(useAppStore.getState()).toMatchObject({ agentMode: "plan", draft });
+  expect(sendClientCommandAwaitResult).toHaveBeenCalledWith(expect.objectContaining({
+    type: "conversation.agent_mode.set", conversation_id: "menu-owner", agent_mode: "plan",
+  }), "conversation.agent_mode.set");
+  open();
+  fireEvent.mouseDown(document.body);
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(useAppStore.getState().draft).toBe(draft);
 });
 
 it.each(["code", "cowork"] as const)("filters a real %s synthetic query without deleting the collapsed original selection, then clears only the chosen action range", async mode => {

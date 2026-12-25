@@ -13,6 +13,7 @@ import { buildRuntimeSlashArgMenuItems, buildRuntimeSlashMenuItems, isRuntimeSla
 import { mentionSearchCache, mentionTreeCache, type MentionFileItem } from "./mentionCache";
 import { workspaceFilePathComparisonKey } from "../lib/workspace-path";
 import { useComposerPlugins } from "./useComposerPlugins";
+import { useCodeComposerMenuPosition } from "./useCodeComposerMenuPosition";
 import { ComposerReferenceIcon } from "./ComposerReferenceIcon";
 import { ComposerMentionIcon } from "./ComposerMentionIcon";
 import { composerPluginReference, localizeComposerPluginDescription, type InlineComposerReference } from "./composer-references";
@@ -52,6 +53,7 @@ interface Props {
   workspaceRoot?: string;
   ownerKey?: string;
   variant?: "add";
+  codeAddTrigger?: React.RefObject<HTMLButtonElement>;
   source?: ComposerSuggestionSource | null;
   composing?: boolean;
   leadingItems?: ComposerMenuLeadingItem[];
@@ -225,13 +227,14 @@ const rememberMentionResults = (cache: Map<string, FileItem[]>, key: string, res
 };
 
 export const MenuOverlay = ({ open, kind, filter, onSelect, onCompleteQuery, placement = "above", workspaceRoot, ownerKey, variant, source, composing = false,
-  leadingItems = [], onLeadingItemSelect }: Props) => {
+  leadingItems = [], onLeadingItemSelect, codeAddTrigger }: Props) => {
   const { t: tr, locale } = useI18n();
   const isEn = locale === "en-US";
   const [activeSelection, setActiveSelection] = useState({ scope: "", index: 0, key: null as string | null });
   const [mentionTab, setMentionTab] = useState<"all" | "files" | "threads">("all");
   const [fileState, setFileState] = useState({ key: "", items: [] as FileItem[], searching: false, error: "" });
   const listRef = useRef<HTMLDivElement>(null);
+  const position = useCodeComposerMenuPosition(open ? codeAddTrigger : undefined, listRef, "add", placement);
   const itemRefs = useRef<Array<HTMLElement | null>>([]);
   const searchSequenceRef = useRef(0);
   const storeCommands = useAppStore((s) => s.slashCommands);
@@ -718,10 +721,10 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, onCompleteQuery, pla
   const handleKeyDown = useCallback(
     (e: KeyboardEvent) => {
       if (!open || composing || e.isComposing || e.keyCode === 229 || e.key === "Process") return;
-      const owner = listRef.current?.closest(".composer-container, .user-cell-editor-shell, [data-completion-menu-owner]");
+      const owner = (codeAddTrigger?.current ?? listRef.current)?.closest(".composer-container, .user-cell-editor-shell, [data-completion-menu-owner]");
       const target = e.target instanceof Node ? e.target : null;
       if (owner) {
-        if (!target || !owner.contains(target)) return;
+        if (!target || (!owner.contains(target) && !listRef.current?.contains(target))) return;
       } else if (
         target instanceof Element
         && target !== document.body
@@ -793,7 +796,7 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, onCompleteQuery, pla
         onSelect("");
       }
     },
-    [open, items, enabledIndices, activeIndex, onSelect, onCompleteQuery, filter, mentionQuery, workingDirectory, composing, selectionScope, onLeadingItemSelect, variant, kind, source],
+    [open, items, enabledIndices, activeIndex, onSelect, onCompleteQuery, filter, mentionQuery, workingDirectory, composing, selectionScope, onLeadingItemSelect, variant, kind, source, codeAddTrigger],
   );
 
   useEffect(() => {
@@ -806,7 +809,10 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, onCompleteQuery, pla
 
   return (
     <div
-      style={{
+      style={codeAddTrigger ? {
+        position: "fixed", ...position?.style, width: "max-content", maxWidth: position?.style.width,
+        visibility: position ? undefined : "hidden", zIndex: "var(--z-dropdown)",
+      } : {
         position: "absolute",
         bottom: placement === "above" ? `calc(100% + ${menuGap}px)` : undefined,
         top: placement === "below" ? `calc(100% + ${menuGap}px)` : undefined,
@@ -823,13 +829,14 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, onCompleteQuery, pla
         role={variant === "add" ? "menu" : "listbox"}
         aria-label={variant === "add" ? tr("添加内容") : undefined}
         className={`composer-menu-list mc-dropdown-menu${variant === "add" ? " composer-add-menu" : ""}`}
-        data-placement={placement}
+        data-placement={codeAddTrigger ? position?.placement : placement}
         data-kind={kind}
         data-query={mentionQuery}
         data-source={source ?? "root"}
         data-ranking-context={rankingContext}
         data-skills-picker={skillsPickerActive || explicitSkillPickerActive ? "true" : "false"}
-        style={variant === "add" ? addMenuListStyle : menuListStyle}
+        style={codeAddTrigger ? { ...addMenuListStyle, minWidth: Math.min(220, position?.style.width ?? 220), maxWidth: "inherit", maxHeight: "inherit" }
+          : variant === "add" ? addMenuListStyle : menuListStyle}
         onMouseDown={event => { if (event.target instanceof Element && event.target.closest('[role="menuitem"], [role="option"], [role="tab"]')) event.preventDefault(); }}
       >
         {kind === "mention" && variant !== "add" && !source && (
