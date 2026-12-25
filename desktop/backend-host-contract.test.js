@@ -1162,7 +1162,7 @@ for (const [artifactType, format, edit] of [
   ["spreadsheet", "xlsx", { type: "cell.set", cell: "A1", value: "Local edit" }],
   ["presentation", "pptx", { type: "slide.setSpeakerNotes", slideId: "slide-1", speakerNotes: "Local edit" }],
 ]) {
-  for (const damage of ["empty disk file", "empty preview", "missing part"]) {
+  for (const damage of ["empty disk file", "empty preview", "missing part", "missing relationship", "wrong target", "broken manifest", "broken XML", "duplicate reference"]) {
     test(`AUDIT261205-FE-004: ${format} rejects ${damage} before registering an editable session`, (t) => {
       const host = require("./artifact-session-host").createArtifactSessionHost();
       t.after(() => host.dispose());
@@ -1174,12 +1174,33 @@ for (const [artifactType, format, edit] of [
         ? { type: "sheet.add", sheetId: "sheet-2", name: "Second" }
         : { type: "slide.add", slideId: "slide-2" }] });
       const valid = Buffer.from(host.exportSession({ sessionId, format }).dataBase64, "base64");
-      const bytes = damage === "empty disk file" ? Buffer.alloc(0) : Buffer.from(valid);
+      let bytes = damage === "empty disk file" ? Buffer.alloc(0) : Buffer.from(valid);
       if (damage === "missing part") {
         // Rename just the second part in the ZIP directory, leaving the first readable.
         const offset = bytes.lastIndexOf(format === "xlsx" ? "xl/worksheets/sheet2.xml" : "ppt/slides/slide2.xml");
         assert.ok(offset > 0);
         bytes[offset] = 95;
+      }
+      if (!damage.startsWith("empty ") && damage !== "missing part") {
+        // Repack so the ZIP directory and checksums are valid even when the XML is not.
+        bytes = require("node:child_process").execFileSync(process.env.MINICODE_TEST_PYTHON || "python3", ["-c",
+          `import io, sys, zipfile
+damage, fmt = sys.argv[1:]
+book = fmt == "xlsx"
+main = "xl/workbook.xml" if book else "ppt/presentation.xml"
+rels = "xl/_rels/workbook.xml.rels" if book else "ppt/_rels/presentation.xml.rels"
+part = "xl/worksheets/sheet2.xml" if book else "ppt/slides/slide2.xml"
+out = io.BytesIO()
+with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as src, zipfile.ZipFile(out, "w") as dst:
+    for name in src.namelist():
+        data = src.read(name)
+        if name == rels and damage == "missing relationship": data = data.replace(b'Id="rId2"', b'Id="unrelated"')
+        if name == rels and damage == "wrong target": data = data.replace(part.split("/",1)[1].encode(), main.split("/")[1].encode())
+        if name == main and damage == "duplicate reference": data = data.replace(b'r:id="rId2"', b'r:id="rId1"')
+        if (name == main and damage == "broken manifest") or (name == part and damage == "broken XML"): data = data.rstrip()[:-1]
+        dst.writestr(name, data)
+sys.stdout.buffer.write(out.getvalue())`, damage, format,
+        ], { input: valid });
       }
       fs.writeFileSync(filePath, bytes);
       const options = { sessionId: "import", artifactType, filePath };

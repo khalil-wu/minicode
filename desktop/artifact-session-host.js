@@ -2131,22 +2131,61 @@ function resolveZipRelativePath(basePartPath, target) {
   return parts.join("/");
 }
 
-function parseRelsXml(xmlText) {
-  const map = new Map();
-  if (!xmlText) return map;
-  const re = /<Relationship\b([^>]*)\/?>/g;
-  let m;
-  while ((m = re.exec(xmlText)) !== null) {
-    const attrs = parseXmlAttrs(m[1]);
-    if (attrs.Id && attrs.Target) {
-      map.set(attrs.Id, {
-        id: attrs.Id,
-        type: attrs.Type || "",
-        target: attrs.Target,
-        targetMode: attrs.TargetMode || "",
-      });
-    }
+// The editor rewrites the package on save. Reject incomplete XML before
+// the content extractors can turn a damaged part into an empty sheet or slide.
+function readOfficeXml(entries, part, root, visit) {
+  const bytes = entries.get(part);
+  if (!bytes?.length) throw makeHostError(`Invalid Office file: missing or empty ${part}.`, "ERR_IMPORT_FAILED");
+  const { SaxesParser } = require("saxes");
+  const parser = new SaxesParser();
+  const stack = [];
+  parser.on("opentag", ({ name, attributes }) => {
+    if (!stack.length && name !== root) throw new Error(`expected ${root}`);
+    visit?.(name, attributes, stack);
+    stack.push(name);
+  });
+  parser.on("closetag", () => stack.pop());
+  try {
+    const xml = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    parser.write(xml).close();
+    return xml;
+  } catch (error) {
+    throw makeHostError(`Invalid XML in ${part}: ${error.message}`, "ERR_IMPORT_FAILED");
   }
+}
+
+function readOfficeManifest(entries, workbook) {
+  const main = workbook ? "xl/workbook.xml" : "ppt/presentation.xml";
+  const root = workbook ? "workbook" : "p:presentation";
+  const list = workbook ? "sheets" : "p:sldIdLst";
+  const item = workbook ? "sheet" : "p:sldId";
+  const type = workbook ? "worksheet" : "slide";
+  const relations = parseRelsXml(entries, main);
+  const parts = [];
+  const seen = new Set();
+  const xml = readOfficeXml(entries, main, root, (name, attrs, stack) => {
+    if (name !== item || stack.length !== 2 || stack[1] !== list) return;
+    const rel = relations.get(attrs["r:id"]);
+    if (!rel?.type.endsWith("/" + type) || (rel.targetMode && rel.targetMode !== "Internal")) {
+      throw new Error(`unresolved ${type} relationship`);
+    }
+    const path = resolveZipRelativePath(main, rel.target);
+    if (seen.has(path)) throw new Error(`duplicate ${type} reference`);
+    seen.add(path);
+    parts.push({ path, name: attrs.name });
+  });
+  return { xml, parts };
+}
+
+function parseRelsXml(entries, source) {
+  const map = new Map();
+  const part = source.replace(/([^/]+)$/, "_rels/$1.rels");
+  if (!entries.has(part)) return map;
+  readOfficeXml(entries, part, "Relationships", (name, attrs, stack) => {
+    if (name !== "Relationship" || stack.length !== 1) return;
+    if (!attrs.Id || !attrs.Target || map.has(attrs.Id)) throw new Error("invalid relationship");
+    map.set(attrs.Id, { id: attrs.Id, type: attrs.Type || "", target: attrs.Target, targetMode: attrs.TargetMode });
+  });
   return map;
 }
 
@@ -2355,12 +2394,7 @@ function parseXlsxStylesXml(stylesXml) {
 
 function parseXlsxBufferToState(buffer) {
   const entries = readZipEntries(buffer);
-  const workbookBuf = entries.get("xl/workbook.xml");
-  if (!workbookBuf) {
-    throw makeHostError("Invalid XLSX file: missing xl/workbook.xml.", "ERR_IMPORT_FAILED");
-  }
-  const workbookXml = workbookBuf.toString("utf8");
-  const wbRels = parseRelsXml(entries.get("xl/_rels/workbook.xml.rels")?.toString("utf8") || "");
+  const { parts } = readOfficeManifest(entries, true);
 
   // Parse shared strings table if present
   const sharedStrings = [];
@@ -2383,17 +2417,9 @@ function parseXlsxBufferToState(buffer) {
   const resolveStyle = parseXlsxStylesXml(entries.get("xl/styles.xml")?.toString("utf8") || "");
 
   const sheets = [];
-  const sheetTagRe = /<sheet\b([^>]*)\/?>/g;
-  let sm;
-  let sheetIdx = 0;
-  while ((sm = sheetTagRe.exec(workbookXml)) !== null) {
-    sheetIdx += 1;
-    const attrs = parseXmlAttrs(sm[1]);
-    const sheetName = attrs.name || `Sheet${sheetIdx}`;
-    const rId = attrs["r:id"] || attrs.id || "";
-    const rel = wbRels.get(rId);
-    const sheetPath = rel ? resolveZipRelativePath("xl/workbook.xml", rel.target) : `xl/worksheets/sheet${sheetIdx}.xml`;
-    const sheetBuf = entries.get(sheetPath);
+  for (const [index, { path: sheetPath, name }] of parts.entries()) {
+    const sheetIdx = index + 1;
+    const sheetName = name || `Sheet${sheetIdx}`;
     const cells = {};
     const charts = [];
     const objects = [];
@@ -2402,11 +2428,8 @@ function parseXlsxBufferToState(buffer) {
     const mergedCells = [];
     let freeze = null;
 
-    if (!sheetBuf?.length) {
-      throw makeHostError(`Invalid XLSX file: missing or empty ${sheetPath}.`, "ERR_IMPORT_FAILED");
-    }
     {
-      const sheetXml = sheetBuf.toString("utf8");
+      const sheetXml = readOfficeXml(entries, sheetPath, "worksheet");
 
       // Column widths
       const colRe = /<col\b([^>]*)\/?>/g;
@@ -2500,16 +2523,14 @@ function parseXlsxBufferToState(buffer) {
       }
 
       // Drawings: charts & objects
-      const sheetRelsPath = sheetPath.replace(/\/([^/]+)$/, "/_rels/$1.rels");
-      const sheetRels = parseRelsXml(entries.get(sheetRelsPath)?.toString("utf8") || "");
+      const sheetRels = parseRelsXml(entries, sheetPath);
       for (const sRel of sheetRels.values()) {
         if (!sRel.type.includes("/drawing")) continue;
         const drawingPath = resolveZipRelativePath(sheetPath, sRel.target);
         const drawingBuf = entries.get(drawingPath);
         if (!drawingBuf) continue;
         const drawingXml = drawingBuf.toString("utf8");
-        const drawingRelsPath = drawingPath.replace(/\/([^/]+)$/, "/_rels/$1.rels");
-        const drawingRels = parseRelsXml(entries.get(drawingRelsPath)?.toString("utf8") || "");
+        const drawingRels = parseRelsXml(entries, drawingPath);
 
         const anchorRe = /<xdr:twoCellAnchor\b[\s\S]*?<\/xdr:twoCellAnchor>/g;
         let am;
@@ -2659,12 +2680,7 @@ function parseDrawingBorderFromXml(spPrXml) {
 
 function parsePptxBufferToState(buffer) {
   const entries = readZipEntries(buffer);
-  const presBuf = entries.get("ppt/presentation.xml");
-  if (!presBuf) {
-    throw makeHostError("Invalid PPTX file: missing ppt/presentation.xml.", "ERR_IMPORT_FAILED");
-  }
-  const presXml = presBuf.toString("utf8");
-  const presRels = parseRelsXml(entries.get("ppt/_rels/presentation.xml.rels")?.toString("utf8") || "");
+  const { xml: presXml, parts } = readOfficeManifest(entries, false);
 
   let aspectRatio = "16:9";
   let emuScale = 1 / EMU_PER_PX;
@@ -2683,34 +2699,10 @@ function parsePptxBufferToState(buffer) {
     }
   }
 
-  const slideIds = [];
-  const sldIdRe = /<p:sldId\b([^>]*)\/?>/g;
-  let sidMatch;
-  while ((sidMatch = sldIdRe.exec(presXml)) !== null) {
-    const attrs = parseXmlAttrs(sidMatch[1]);
-    const rId = attrs["r:id"] || attrs.id;
-    const rel = presRels.get(rId);
-    if (!rel) throw makeHostError("Invalid PPTX file: unresolved slide relationship.", "ERR_IMPORT_FAILED");
-    slideIds.push(rel);
-  }
-  if (slideIds.length === 0) {
-    for (const rel of presRels.values()) {
-      if (rel.type.includes("/slide") && !rel.type.includes("slideMaster") && !rel.type.includes("slideLayout")) {
-        slideIds.push(rel);
-      }
-    }
-  }
-
   const slides = [];
-  slideIds.forEach((rel, idx) => {
-    const slidePath = resolveZipRelativePath("ppt/presentation.xml", rel.target);
-    const slideBuf = entries.get(slidePath);
-    if (!slideBuf?.length) {
-      throw makeHostError(`Invalid PPTX file: missing or empty ${slidePath}.`, "ERR_IMPORT_FAILED");
-    }
-    const slideXml = slideBuf.toString("utf8");
-    const slideRelsPath = slidePath.replace(/\/([^/]+)$/, "/_rels/$1.rels");
-    const slideRels = parseRelsXml(entries.get(slideRelsPath)?.toString("utf8") || "");
+  parts.forEach(({ path: slidePath }, idx) => {
+    const slideXml = readOfficeXml(entries, slidePath, "p:sld");
+    const slideRels = parseRelsXml(entries, slidePath);
 
     // Background color / linear gradient
     let background = "#ffffff";
