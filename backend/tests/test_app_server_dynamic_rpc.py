@@ -357,6 +357,69 @@ async def test_missing_top_level_name_does_not_call_the_namespaced_tool_or_emit_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("duration", [1, 0])
+async def test_builtin_sleep_owns_its_item_and_restores_the_requested_duration(tmp_path, monkeypatch, duration):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+
+    async def respond(request, _, writer):
+        if request.index == 1:
+            frames = _provider_tool_item(1, {"type": "function_call", "id": "fn1", "call_id": "call1",
+                "status": "completed", "namespace": "clock", "name": "sleep",
+                "arguments": json.dumps({"duration_ms": duration})})
+        else:
+            frames = _provider_final("resp2", "Done.")
+        await send_sse(writer, frames)
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        config = json.loads(settings.read_text())
+        config["features"]["sleep_tool"] = {"mode": "always_on"}
+        settings.write_text(json.dumps(config))
+        async with _permission_socket(workspace, store) as (rpc, receive, _, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture", model="gpt-5.5"))["thread"]["id"]
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Sleep briefly."}])
+            while (end := await receive()).get("method") != "turn/completed":
+                assert end.get("method") != "item/tool/call"
+            assert end["params"]["turn"]["status"] == "completed"
+            lifecycle = [e for e in events if e.get("method") in {"item/started", "item/completed"}
+                         and e["params"]["item"]["id"] == "call1"]
+            if duration:
+                assert [e["method"] for e in lifecycle] == ["item/started", "item/completed"]
+                start, completion = (e["params"] for e in lifecycle)
+                assert start["item"] == {"type": "sleep", "id": "call1", "durationMs": duration,
+                    "startedAtMs": start["startedAtMs"], "completedAtMs": None}
+                assert completion["item"] == {**start["item"], "completedAtMs": completion["completedAtMs"]}
+                assert completion["completedAtMs"] >= start["startedAtMs"] > 0
+                assert completion["contentTokenCount"] is None
+            else:
+                assert lifecycle == []
+        async with _permission_socket(workspace, store) as (rpc, _, _, _):
+            [turn] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
+            assert [i for i in turn["items"] if i["id"] == "call1"] == ([completion["item"]] if duration else [])
+            listed = (await rpc("thread/items/list", threadId=tid))["data"]
+            if duration:
+                [entry] = [row for row in listed if row["item"]["id"] == "call1"]
+                assert entry["item"] == completion["item"]
+                assert entry["startedAtMs"] == start["startedAtMs"]
+                assert entry["completedAtMs"] == completion["completedAtMs"]
+
+    first, final = (req.body for req in endpoint.requests)
+    [clock] = [t for t in first["tools"] if t.get("name") == "clock"]
+    [sleep] = [t for t in clock["tools"] if t["name"] == "sleep"]
+    assert sleep["description"] == ("Pause execution for a specified duration. The sleep ends early when new input "
+                                    "arrives for the active turn. Returns the elapsed wall-clock time.")
+    assert sleep["parameters"]["properties"]["duration_ms"] == {"type": "number",
+        "description": "How long to sleep in milliseconds. Must be between 1 and 43200000."}
+    [result] = [i for i in final["input"] if i.get("type") == "function_call_output"]
+    if duration:
+        assert result["output"].endswith(" seconds\nSleep completed.")
+    else:
+        assert "duration_ms" in result["output"]
+
+
+@pytest.mark.asyncio
 async def test_unrenderable_historical_schema_is_skipped_without_rewriting_the_snapshot(tmp_path, monkeypatch):
     from backend.conversations.repository import ConversationRepository
     from backend.tests.test_app_server_message_phase import _desktop_socket

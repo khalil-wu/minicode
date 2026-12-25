@@ -636,6 +636,15 @@ def _project_block(value: Any) -> dict[str, Any] | None:
         item_id = public_text(raw_item.get("id"), max_chars=1_024, single_line=True)
         if not item_id:
             return None
+        if item_type == "sleep":
+            duration = _nonnegative_int(raw_item.get("durationMs"))
+            if duration is None or not 1 <= duration <= 43_200_000:
+                return None
+            return {"type": "thread_item", "item": {
+                "id": item_id, "type": "sleep", "durationMs": duration,
+                "startedAtMs": _nonnegative_int(raw_item.get("startedAtMs")),
+                "completedAtMs": _nonnegative_int(raw_item.get("completedAtMs")),
+            }}
         if item_type == "reasoning":
             parts: dict[str, list[str]] = {}
             for field in ("summary", "content"):
