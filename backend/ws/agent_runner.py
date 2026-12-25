@@ -7133,6 +7133,10 @@ class SessionAgentRunnerMixin:
                     await _persist_partial_turn()
 
                 event.data.setdefault("conversation_id", conversation.id)
+                if event.type == "agent.run.started" and event.data.get("role") == "main":
+                    # Capture this admitted turn's canonical choice. The adapter's
+                    # wire value and a later footer selection can both differ.
+                    event.data["requested_reasoning_effort"] = run_thinking_level
                 if event.type in _TURN_MESSAGE_SCOPED_EVENT_TYPES:
                     event.data.setdefault("message_id", assistant_message_id)
                 if event.type in {"agent.run.completed", "done"}:

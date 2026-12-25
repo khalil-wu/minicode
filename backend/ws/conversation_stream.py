@@ -90,5 +90,6 @@ def frozen_stream_pages(conversation_id: str, state: dict[str, Any]) -> list[Any
         "stream_status": str(state.get("status") or "running"),
         "event_seq": int(state.get("event_seq") or 0),
         "started_at": state.get("started_at"),
+        "requested_reasoning_effort": state.get("requested_reasoning_effort"),
         "last_event_type": str(state.get("last_event_type") or ""),
     })

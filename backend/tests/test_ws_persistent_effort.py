@@ -73,6 +73,8 @@ async def test_desktop_retains_requested_effort_but_sends_resolved_responses_val
                 wait_idle(client, session, conv.id)
                 assert events[-1]["status"] == "completed"
                 assert session.conversation_repo.get_conversation_summary(conv.id).model_selection["reasoning_effort"] == effort
+                starts = [e for e in events if e["type"] == "agent.run.started" and e.get("role") == "main"]
+                assert [e.get("requested_reasoning_effort") for e in starts] == [effort]
                 selections.append(selected)
             return conv.id, selections
 

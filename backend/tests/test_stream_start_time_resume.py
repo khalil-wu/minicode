@@ -24,16 +24,16 @@ def _running_state(*, paged: bool) -> dict:
     streams = {OWNER: state}
     apply_stream_event(streams, OWNER, "agent.run.started", {
         "conversation_id": OWNER, "message_id": MESSAGE, "turn_id": TURN,
-        "role": "main", "started_at": STARTED_AT,
+        "role": "main", "started_at": STARTED_AT, "requested_reasoning_effort": "persistent",
     })
     # Neither child work nor a previous turn owns this clock.
     apply_stream_event(streams, OWNER, "agent.run.started", {
         "conversation_id": OWNER, "message_id": MESSAGE, "turn_id": TURN,
-        "role": "subagent", "started_at": STARTED_AT + 9_000,
+        "role": "subagent", "started_at": STARTED_AT + 9_000, "requested_reasoning_effort": "low",
     })
     apply_stream_event(streams, OWNER, "agent.run.started", {
         "conversation_id": OWNER, "message_id": "older-assistant", "turn_id": "older-turn",
-        "role": "main", "started_at": STARTED_AT - 9_000,
+        "role": "main", "started_at": STARTED_AT - 9_000, "requested_reasoning_effort": "medium",
     })
     state["content_blocks"] = [
         {"type": "text", "itemId": f"clock-item-{index}", "content": str(index)}
@@ -68,6 +68,7 @@ def test_owner_and_follower_resume_preserve_the_original_run_clock(paged):
         assert len(owner.sent) == len(observed) == (2 if paged else 1)
         for pages in (owner.sent, observed):
             assert {page["started_at"] for page in pages} == {STARTED_AT}
+            assert {page.get("requested_reasoning_effort") for page in pages} == {"persistent"}
             assert {page["message_id"] for page in pages} == {MESSAGE}
             assert {page["turn_id"] for page in pages} == {TURN}
             if paged:
@@ -82,6 +83,7 @@ def test_resume_without_an_original_start_does_not_invent_a_clock():
     state = create_stream_state(OWNER, MESSAGE, TURN)
     packet = frozen_stream_pages(OWNER, state)[0].to_ws_message()
     assert "started_at" not in packet
+    assert "requested_reasoning_effort" not in packet
 
 
 def test_an_explicit_epoch_start_is_preserved_instead_of_becoming_missing():
@@ -91,3 +93,16 @@ def test_an_explicit_epoch_start_is_preserved_instead_of_becoming_missing():
         "role": "main", "started_at": 0,
     })
     assert frozen_stream_pages(OWNER, state)[0].to_ws_message()["started_at"] == 0
+
+
+def test_start_without_clock_retains_local_effort_across_replay_and_terminal_fence():
+    state = create_stream_state(OWNER, MESSAGE, TURN)
+    base = {"conversation_id": OWNER, "message_id": MESSAGE, "turn_id": TURN, "role": "main"}
+    for effort in (None, [], "", "persistent", "low"):
+        apply_stream_event({OWNER: state}, OWNER, "agent.run.started", {**base, "requested_reasoning_effort": effort})
+    packet = frozen_stream_pages(OWNER, state)[0].to_ws_message()
+    assert packet["requested_reasoning_effort"] == "persistent"
+    assert "started_at" not in packet
+    apply_stream_event({OWNER: state}, OWNER, "done", {**base, "status": "cancelled"})
+    apply_stream_event({OWNER: state}, OWNER, "agent.run.started", {**base, "requested_reasoning_effort": "medium"})
+    assert state["requested_reasoning_effort"] == "persistent"
