@@ -672,7 +672,7 @@ async function sourceCloseFixture({ check, confirm = false, response = 0, before
       const event = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
       this.emit("close", event);
       if (event.defaultPrevented) return;
-      beforeUnload?.();
+      beforeUnload?.(this);
       if (this.beforeUnloadVeto) {
         this.webContents.emit("will-prevent-unload", { preventDefault() {} });
         return;
@@ -1206,6 +1206,45 @@ test("a native Code veto after parent draft acknowledgement leaves the other win
   assert.deepEqual(f.events, ["reset", "restore"]);
   assert.equal(f.manager.getAppQuitting(), false);
   assert.deepEqual([peer.closeAttempts, mini.closeAttempts], [0, 0]);
+});
+
+test("a second Code window veto resets quit and renews review consent for the surviving primary", async () => {
+  let first, second, intent, veto = true;
+  const isCode = window => window === first || window === second;
+  const f = await reviewQuitFixture({ answer: () => 1, hasReadySources: isCode,
+    check: (window, record) => {
+      if (!isCode(window)) return true;
+      record.sourceUnloadRequired = true;
+      return Promise.resolve(window !== second || !record.parentDraftsCommitted || !veto);
+    }, beforeUnload: window => {
+      if (window === second && second.beforeUnloadVeto) intent = f.manager.captureUnloadIntent(second);
+    } });
+  first = await f.manager.createNewWindow();
+  second = await f.manager.createNewWindow();
+  const mini = new f.win.constructor();
+  f.manager.registerAuxiliaryWindow(mini, { kind: "mini" });
+  second.beforeUnloadVeto = true;
+  f.manager.setUnsentReviewComments(f.win, 1);
+  f.quit(); await f.settle();
+  assert.equal(first.isDestroyed(), true);
+  assert.equal(intent.sourceUnloadRequired, true);
+  assert.equal(f.manager.resumeUnload(second, intent.id), true);
+  await f.settle();
+  assert.equal(f.manager.getAppQuitting(), false);
+  assert.equal(second.isDestroyed(), false);
+  assert.deepEqual([f.win.closeAttempts, mini.closeAttempts], [0, 0]);
+  assert.deepEqual(f.events, ["reset", "restore"]);
+  const stale = intent.id;
+  veto = false;
+  f.quit(); await f.settle();
+  assert.equal(f.alerts.length, 2);
+  assert.notEqual(intent.id, stale);
+  assert.equal(f.manager.resumeUnload(second, stale), false);
+  second.beforeUnloadVeto = false;
+  assert.equal(f.manager.resumeUnload(second, intent.id), true);
+  await f.settle();
+  assert.ok([second, f.win, mini].every(window => window.isDestroyed()));
+  assert.deepEqual(f.events.slice(2), ["dictation", "stop", "mini"]);
 });
 
 test("app quit preserves source veto and renews review approval after a cancelled close", async () => {
