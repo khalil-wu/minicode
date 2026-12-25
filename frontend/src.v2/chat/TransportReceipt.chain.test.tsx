@@ -3,6 +3,8 @@ import { act } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ServerEvent } from "../protocol/events";
 import type { ChatMessage } from "../stores/types";
+import type { DiffComment } from "../lib/diff-comments";
+import { readComposerDiffCommentState, readDiffCommentState, saveDiffComment } from "../lib/diff-comment-storage";
 vi.hoisted(() => Object.defineProperty(globalThis, "matchMedia", {
   configurable: true, value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
 }));
@@ -63,6 +65,27 @@ describe("transport receipt and authoritative projection order", () => {
       expect(state.selectedSkills[0]).toMatchObject({ name: "workflow" });
     }
     expect(state.conversationRecallTruncations.A.removedIds).toContain("recalled");
+  });
+
+  it.each([true, false])("distinguishes a pending review from new composer feedback during recall (pending=%s)", async pendingReview => {
+    const comment: DiffComment = { type: "comment", position: { path: "src/app.ts", line: 3, side: "right" },
+      content: [{ content_type: "text", text: "Check this line" }] };
+    const feedback: DiffComment = pendingReview ? { ...comment, localGitReviewDraft: true, pendingReview: true } : comment;
+    useAppStore.setState({ messages: [oldMessage, { ...recalled, contextRefs: [...recalled.contextRefs!,
+      { kind: "diff_comment", name: "app.ts", path: comment.position.path, comment }] }] });
+    const receipt = deferred<{ level: string; command: string; message: string }>();
+    mocks.awaitResult.mockReturnValue(receipt.promise);
+    const pending = useAppStore.getState().recallMessage("recalled");
+    saveDiffComment("A", feedback);
+    await act(async () => receipt.resolve({ level: "success", command: "conversation.truncate", message: "" }));
+    expect(await pending).toBe(true);
+    const state = useAppStore.getState();
+    expect(state.messages.map(item => item.id)).toEqual(["older"]);
+    expect(state.draft).toBe(pendingReview ? "Question to edit" : "");
+    expect(state.attachments.map(item => item.artifactId)).toEqual(pendingReview ? ["artifact-owned"] : []);
+    expect(state.selectedSkills.map(item => item.name)).toEqual(pendingReview ? ["workflow"] : []);
+    expect(readDiffCommentState("A").comments).toEqual(pendingReview ? [feedback, comment] : [feedback]);
+    expect(readComposerDiffCommentState("A").comments).toEqual([comment]);
   });
 
   it("shows a missing truncate receipt without deleting or replacing the input", async () => {
