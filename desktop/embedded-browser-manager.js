@@ -1640,7 +1640,6 @@ function setBrowserSettings(payload = {}) {
     return getBrowserSettings(origin);
   }
   saveBrowserSettings(next);
-  if (origin && permission) for (const entry of views.values()) void presentGuestPermission(entry);
   return getBrowserSettings(origin);
 }
 
