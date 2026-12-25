@@ -147,7 +147,11 @@ def repair_tool_messages(
             for tool_call in message.tool_calls or []:
                 if tool_call.native_type == "tool_search_call" and typed_results.get(tool_call.id, -1) > index:
                     pending_search.add(tool_call.id)
-                if tool_call.id in pending_search:
+                # Another call may reuse the ID of an earlier, still pending search.
+                if tool_call.id in pending_search and (tool_call.native_type == "tool_search_call" or any(
+                    item.get("type") == "tool_search_call" and item.get("call_id") == tool_call.id
+                    for item in message.provider_items or ()
+                )):
                     continue
                 pending_ids[tool_call.id] = tool_call.name
                 pending_order.append(tool_call.id)
