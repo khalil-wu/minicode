@@ -2,13 +2,10 @@
 import { _electron } from "playwright";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { createServer } from "node:http";
-import { createServer as createPortServer } from "node:net";
-import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { runAudit } from "./audit-runtime.mjs";
 import { auditProjectConfig } from "./audit-project-config.mjs";
 import { auditImportFlow } from "./audit-import-flow.mjs";
 import { auditShellMenus } from "./audit-shell-menus.mjs";
@@ -24,26 +21,42 @@ function trace(next, details = {}) {
 }
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const evidence = path.resolve(root, process.env.MINICODE_UI_AUDIT_OUTPUT || "output/playwright/ui-alignment-current");
-const profile = await realpath(await mkdtemp(path.join(tmpdir(), "minicode-ui-profile-")));
-const workspace = await realpath(await mkdtemp(path.join(tmpdir(), "minicode-ui-work-")));
-const sourceHome = path.join(profile, "source-home");
-await mkdir(path.join(profile, "data"));
-await mkdir(path.join(profile, "managed"));
-await mkdir(evidence, { recursive: true });
-await writeFile(path.join(profile, "desktop-preferences.json"), JSON.stringify({ localeOverride: "zh-CN", questionNotifications: false, turnCompletionNotifications: "never" }));
-await writeFile(path.join(profile, "data/active_workspace.json"), JSON.stringify({ root: workspace }));
-await writeFile(path.join(profile, "data/trusted_workspaces.json"), JSON.stringify({ version: 1, roots: [workspace] }));
-await writeFile(path.join(profile, "settings.json"), JSON.stringify({ agent: { code_mode_only: true, stream_max_attempts: 5 } }));
-await writeFile(path.join(profile, "managed/managed-settings.json"), JSON.stringify({ web_search: "disabled" }));
-const git = spawnSync("git", ["init", "-q", workspace], { encoding: "utf8" });
-assert.equal(git.status, 0, git.stderr);
-await mkdir(path.join(workspace, ".minicode"));
-await writeFile(path.join(workspace, ".minicode/config.toml"), "# Actual project settings: preserve this comment\n[sandbox_workspace_write]\nnetwork_access = true # Preserve the inline network comment\n");
-await mkdir(path.join(sourceHome, ".claude", "commands"), { recursive: true });
-await mkdir(path.join(sourceHome, ".claude", "skills", "ui-import-skill"), { recursive: true });
-await writeFile(path.join(sourceHome, ".claude", "CLAUDE.md"), "Imported UI audit conventions.\n");
-await writeFile(path.join(sourceHome, ".claude", "skills", "ui-import-skill", "SKILL.md"), "---\nname: ui-import-skill\ndescription: Read the UI audit fixture\n---\nRead the actual fixture files.\n");
-for (let index = 0; index < 30; index++) await writeFile(path.join(sourceHome, ".claude", "commands", `audit-${String(index).padStart(2, "0")}.md`), `---\ndescription: Actual audit command ${index}\n---\nRead fixture ${index}.\n`);
+let profile, workspace, sourceHome, launchOptions, app, page, draftDiagnostics = null;
+
+async function setup(audit) {
+  await mkdir(evidence, { recursive: true });
+  profile = await audit.temp("minicode-ui-profile-");
+  workspace = await audit.temp("minicode-ui-work-", { git: true });
+  sourceHome = path.join(profile, "source-home");
+  await mkdir(path.join(profile, "data"));
+  await mkdir(path.join(profile, "managed"));
+  await writeFile(path.join(profile, "desktop-preferences.json"), JSON.stringify({ localeOverride: "zh-CN", questionNotifications: false, turnCompletionNotifications: "never" }));
+  await writeFile(path.join(profile, "data/active_workspace.json"), JSON.stringify({ root: workspace }));
+  await writeFile(path.join(profile, "data/trusted_workspaces.json"), JSON.stringify({ version: 1, roots: [workspace] }));
+  await writeFile(path.join(profile, "settings.json"), JSON.stringify({ agent: { code_mode_only: true, stream_max_attempts: 5 } }));
+  await writeFile(path.join(profile, "managed/managed-settings.json"), JSON.stringify({ web_search: "disabled" }));
+  await mkdir(path.join(workspace, ".minicode"));
+  await writeFile(path.join(workspace, ".minicode/config.toml"), "# Actual project settings: preserve this comment\n[sandbox_workspace_write]\nnetwork_access = true # Preserve the inline network comment\n");
+  await mkdir(path.join(sourceHome, ".claude", "commands"), { recursive: true });
+  await mkdir(path.join(sourceHome, ".claude", "skills", "ui-import-skill"), { recursive: true });
+  await writeFile(path.join(sourceHome, ".claude", "CLAUDE.md"), "Imported UI audit conventions.\n");
+  await writeFile(path.join(sourceHome, ".claude", "skills", "ui-import-skill", "SKILL.md"), "---\nname: ui-import-skill\ndescription: Read the UI audit fixture\n---\nRead the actual fixture files.\n");
+  for (let index = 0; index < 30; index++) await writeFile(path.join(sourceHome, ".claude", "commands", `audit-${String(index).padStart(2, "0")}.md`), `---\ndescription: Actual audit command ${index}\n---\nRead fixture ${index}.\n`);
+
+  const { providerUrl, backendPort } = await audit.serve(handleProvider);
+  const { ELECTRON_RUN_AS_NODE: _nodeMode, ...environment } = process.env;
+  launchOptions = {
+    executablePath: createRequire(path.join(root, "desktop/package.json"))("electron"),
+    args: [path.join(root, "desktop/main.js")], cwd: path.join(root, "desktop"),
+    env: { ...environment, MINICODE_USER_DATA_DIR: profile, MINICODE_BACKEND_PORT: String(backendPort), MINICODE_FRONTEND_URL: "",
+      HOME: sourceHome, USERPROFILE: sourceHome,
+      MINICODE_DISABLE_HARDWARE_ACCELERATION: "1", MINICODE_DISABLE_CHROMIUM_SANDBOX: "1",
+      MINICODE_SYSTEM_CONFIG_FILE: path.join(profile, "absent-system.toml"), MINICODE_REQUIREMENTS_FILE: path.join(profile, "absent-requirements.toml"),
+      MINICODE_MANAGED_SETTINGS_DIR: path.join(profile, "managed"), LLM_PROVIDER: "custom", CUSTOM_API_KEY: "controlled-loopback-key",
+      CUSTOM_BASE_URL: providerUrl, CUSTOM_MODEL: model, CUSTOM_WIRE_API: "chat", CUSTOM_REASONING_EFFORT: "", CUSTOM_SMALL_FAST_MODEL: "",
+      OPENAI_API_KEY: "", OPENAI_BASE_URL: "", OPENAI_MODEL: "", ANTHROPIC_API_KEY: "", ANTHROPIC_BASE_URL: "", ANTHROPIC_MODEL: "" },
+  };
+}
 
 const model = "ui-audit-loopback";
 const requests = [], wire = [], pageErrors = [], logs = [], captures = [], checks = [];
@@ -60,7 +73,7 @@ const reply = response => {
   response.write(`data: ${JSON.stringify({ id: "ui-audit-reply", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n`);
   response.end("data: [DONE]\n\n");
 };
-const provider = createServer(async (request, response) => {
+async function handleProvider(request, response) {
   if (request.method === "GET") {
     response.writeHead(200, { "content-type": "application/json" });
     response.end(JSON.stringify({ data: [{ id: model, object: "model" }] })); return;
@@ -82,36 +95,12 @@ const provider = createServer(async (request, response) => {
     response.writeHead(attempts === 1 ? 429 : 503, { "content-type": "application/json", "retry-after": "1" });
     response.end(JSON.stringify({ error: { message: `Controlled provider stream interrupted on attempt ${attempts}`, type: attempts === 1 ? "rate_limit_error" : "server_error", code: "controlled_retry" } }));
   } else { heldResponse = response; acceptThirdRequest(); }
-});
-await new Promise(resolve => provider.listen(0, "127.0.0.1", resolve));
-const providerUrl = `http://127.0.0.1:${provider.address().port}`;
-const portServer = createPortServer();
-await new Promise(resolve => portServer.listen(0, "127.0.0.1", resolve));
-const backendPort = portServer.address().port;
-await new Promise(resolve => portServer.close(resolve));
-const { ELECTRON_RUN_AS_NODE: _nodeMode, ...environment } = process.env;
-let app, page, success = false;
-const deadline = setTimeout(async () => {
-  const error = "Current UI audit exceeded its 180-second execution window";
-  console.error(JSON.stringify({ phase, elapsedMs: Date.now() - auditStartedAt, error }));
-  await persistEvidence({ success: false, deadlineExceeded: true, error });
-  throw new Error(error);
-}, 180000).unref();
-const launchOptions = {
-  executablePath: createRequire(path.join(root, "desktop/package.json"))("electron"),
-  args: [path.join(root, "desktop/main.js")], cwd: path.join(root, "desktop"),
-  env: { ...environment, MINICODE_USER_DATA_DIR: profile, MINICODE_BACKEND_PORT: String(backendPort), MINICODE_FRONTEND_URL: "",
-    HOME: sourceHome, USERPROFILE: sourceHome,
-    MINICODE_DISABLE_HARDWARE_ACCELERATION: "1", MINICODE_DISABLE_CHROMIUM_SANDBOX: "1",
-    MINICODE_SYSTEM_CONFIG_FILE: path.join(profile, "absent-system.toml"), MINICODE_REQUIREMENTS_FILE: path.join(profile, "absent-requirements.toml"),
-    MINICODE_MANAGED_SETTINGS_DIR: path.join(profile, "managed"), LLM_PROVIDER: "custom", CUSTOM_API_KEY: "controlled-loopback-key",
-    CUSTOM_BASE_URL: providerUrl, CUSTOM_MODEL: model, CUSTOM_WIRE_API: "chat", CUSTOM_REASONING_EFFORT: "", CUSTOM_SMALL_FAST_MODEL: "",
-    OPENAI_API_KEY: "", OPENAI_BASE_URL: "", OPENAI_MODEL: "", ANTHROPIC_API_KEY: "", ANTHROPIC_BASE_URL: "", ANTHROPIC_MODEL: "" },
-};
-async function connectDesktop(scale = 1) {
-  app = await _electron.launch({ ...launchOptions, args: [
+}
+
+async function connectDesktop(audit, scale = 1) {
+  app = await audit.launch(() => _electron.launch({ ...launchOptions, args: [
     ...(scale === 1 ? [] : [`--force-device-scale-factor=${scale}`]), ...launchOptions.args,
-  ] });
+  ] }));
   app.process().stdout.on("data", chunk => logs.push(String(chunk)));
   app.process().stderr.on("data", chunk => logs.push(String(chunk)));
   page = await app.firstWindow();
@@ -746,16 +735,35 @@ async function assertRetrySummary(attempt, busy) {
     .filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent).join("").trim());
   assert.equal(denominator, "/5");
 }
-async function persistEvidence(extra = {}) {
-  const draftDiagnostics = page && !page.isClosed() ? await page.evaluate(() => window.__uiAlignmentDraftTrace ?? null) : null;
-  await writeFile(path.join(evidence, "receipt.json"), JSON.stringify({ success, attempts, terminalAttempts, checks, captures, pageErrors, phase,
-    scope: "Production backend and renderer; controlled model replies and delivery of one actual completed import response. Static screenshots use native Playwright animation finalization. Real config/read/write/import I/O, real import failure, production AudioWorklet module loading under packaged CSP, Chromium scales 1/1.25/1.5. Settings captures are baselines, excluding natural-motion completion and native OS states.", draftDiagnostics, ...extra }, null, 2));
-  await writeFile(path.join(evidence, "wire.json"), JSON.stringify(wire, null, 2));
-  await writeFile(path.join(evidence, "provider.json"), JSON.stringify(requests, null, 2));
-  await writeFile(path.join(evidence, "desktop.log"), logs.join(""));
+async function diagnose(error, interrupted) {
+  releaseSecondFailure();
+  if (interrupted || !page || page.isClosed()) return;
+  try {
+    if (error) {
+      trace("failure", { error: String(error) });
+      await capture("failure-current-state");
+    }
+  } finally {
+    if (!page.isClosed()) draftDiagnostics = await page.evaluate(() => window.__uiAlignmentDraftTrace ?? null);
+  }
 }
-try {
-  await connectDesktop();
+
+async function report(error) {
+  const success = !error;
+  const extra = error ? { error: error.message, deadlineExceeded: error.cause === "deadline" } : {};
+  await Promise.all([
+    writeFile(path.join(evidence, "receipt.json"), JSON.stringify({ success, attempts, terminalAttempts, checks, captures, pageErrors, phase,
+      scope: "Production backend and renderer; controlled model replies and delivery of one actual completed import response. Static screenshots use native Playwright animation finalization. Real config/read/write/import I/O, real import failure, production AudioWorklet module loading under packaged CSP, Chromium scales 1/1.25/1.5. Settings captures are baselines, excluding natural-motion completion and native OS states.", draftDiagnostics, ...extra }, null, 2)),
+    writeFile(path.join(evidence, "wire.json"), JSON.stringify(wire, null, 2)),
+    writeFile(path.join(evidence, "provider.json"), JSON.stringify(requests, null, 2)),
+    writeFile(path.join(evidence, "desktop.log"), logs.join("")),
+  ]);
+  trace("cleanup");
+  if (success) console.log(JSON.stringify({ success, attempts, checks: checks.length, captures: captures.length }));
+}
+
+async function exercise(audit) {
+  await connectDesktop(audit);
   assert(page.url().includes("/dist/index.html"));
   assert.equal(await page.getByRole("alert").count(), 0, "Initial ready state must not produce a disconnected-session error");
   await auditRealtimeWorklet();
@@ -1126,8 +1134,7 @@ try {
   // These captures exclude OS decorations; Windows-native scaling is separate.
   for (const scale of [1.25, 1.5]) {
     await waitForCommittedComposerDrafts();
-    await app.close();
-    await connectDesktop(scale);
+    await connectDesktop(audit, scale);
     const dpr = await page.evaluate(() => devicePixelRatio);
     assert(Math.abs(dpr - scale) < 0.01, `Requested ${scale} scale, actual DPR ${dpr}`);
     await page.evaluate(() => { const state = window.__zustandStore.getState(); state.setSettingsTab("appearance"); state.toggleSettings(); });
@@ -1173,18 +1180,6 @@ try {
   trace("appearance:custom-colors");
   await auditCustomThemeColors({ page, capture, checks });
   assert.equal(pageErrors.length, 0, JSON.stringify(pageErrors));
-  success = true;
-} catch (error) {
-  trace("failure", { error: String(error) });
-  if (page) await capture("failure-current-state");
-  throw error;
-} finally {
-  releaseSecondFailure();
-  await persistEvidence();
-  trace("cleanup");
-  await app?.close();
-  provider.closeAllConnections();
-  await new Promise(resolve => provider.close(resolve));
-  clearTimeout(deadline);
 }
-console.log(JSON.stringify({ success, attempts, checks: checks.length, captures: captures.length }));
+
+await runAudit(import.meta.url, { setup, exercise, diagnose, report, timeoutMs: 180000 });
