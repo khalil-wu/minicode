@@ -1656,10 +1656,18 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
   }
 
   async function openFile(win, request = {}) {
-    const owner = owners.get(win), record = owner?.active;
-    if (!owner || owner.disposed || owner.controller.signal.aborted || !record
-      || record.status !== "ready" || !record.visible || record.workspaceRoot !== request.workspaceRoot
-      || record.contents.isDestroyed()) throw new Error("The Code workbench file owner is no longer active.");
+    const owner = owners.get(win), record = owner?.active, intent = owner?.intent;
+    const contents = record?.contents, page = record?.sourcePage;
+    // A mode switch can present the same view again. WorkspaceProvider can
+    // also replace its document without changing the view or presentation.
+    const assertCurrent = () => {
+      if (!record?.visible || owner.active !== record || record.workspaceRoot !== request.workspaceRoot
+        || !page?.ready || record.sourcePage !== page || record.pendingUnload || owner.unloadCommit
+        || owner.controller.signal.aborted || !ownsChrome(owner, record, contents, intent)) {
+        throw new Error("The Code workbench file owner is no longer active.");
+      }
+    };
+    assertCurrent();
     if (typeof request.path !== "string" || !path.isAbsolute(request.path)) throw new TypeError("Code file must be an admitted absolute path.");
     const options = {};
     if (request.preview !== undefined) options.pinned = request.preview === false;
@@ -1669,8 +1677,8 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       ...(request.endLine !== undefined ? { endLineNumber: request.endLine, endColumn: request.endColumn ?? 1 } : {}),
     };
     const reveal = request.revealInExplorer === true;
-    const target = reveal && (record.sourcePage?.saved
-      ? { workspace: record.sourcePage.saved, path: sourceFolderPath(request.path) }
+    const target = reveal && (page.saved
+      ? { workspace: page.saved, path: sourceFolderPath(request.path) }
       : { relative: path.relative(record.workspaceRoot, request.path).split(path.sep).join("/") });
     const action = reveal
       ? `await (${revealInSourceExplorer.toString()})(source, base, config, ${JSON.stringify(target)});`
@@ -1686,11 +1694,10 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       if (!config.remoteAuthority) throw new Error('The original remote file authority is unavailable.');
       ${action}
     })()`;
-    try { await raceOwner(executeOriginalContents(record.contents, script), owner.controller.signal); }
+    try { await raceOwner(executeOriginalContents(contents, script), owner.controller.signal); }
     catch { throw new Error(reveal ? "Unable to reveal the resource in the original Code Explorer." : "Unable to open the file in the original Code workbench."); }
-    if (owner.disposed || owner.active !== record || owner.controller.signal.aborted
-      || !record.visible || record.status !== "ready") throw new Error("The Code workbench file owner is no longer active.");
-    if (request.preserveFocus !== true) { setInputSurface(win, "workbench"); record.contents.focus(); }
+    assertCurrent();
+    if (request.preserveFocus !== true) { setInputSurface(win, "workbench"); contents.focus(); }
     return publicState(record);
   }
 
