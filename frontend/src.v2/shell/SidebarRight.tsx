@@ -90,6 +90,16 @@ import {
 
 type StackTab = RightStackTab;
 
+function tabStillOwnsFocus(button: HTMLButtonElement) {
+  const doc = button.ownerDocument;
+  return doc.activeElement === button || doc.activeElement === doc.body;
+}
+
+function focusableTabs(strip: HTMLElement) {
+  return Array.from(strip.querySelectorAll<HTMLButtonElement>('[data-panel-tab-present="true"] button[role="tab"]:not(:disabled):not([hidden])'))
+    .filter(button => !button.closest("[inert]"));
+}
+
 interface SidebarRightProps {
   embedded?: boolean;
   visible?: boolean;
@@ -404,6 +414,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
   useEffect(() => () => resizeCleanupRef.current?.(), []);
   const tabListRef = useRef<HTMLDivElement | null>(null);
   const tabFocusFrame = useRef<number | null>(null);
+  const pendingTabDeletes = useRef(new Map<string, HTMLButtonElement>());
   const tabFocusOwnerVisibleRef = useRef(false);
   const cancelTabFocus = () => { if (tabFocusFrame.current !== null) window.cancelAnimationFrame(tabFocusFrame.current); tabFocusFrame.current = null; };
   useEffect(() => () => cancelTabFocus(), []);
@@ -576,11 +587,13 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
     if (key === "sidechat" || key.startsWith(SIDE_CHAT_TAB_PREFIX)) suppressSideChatOpenFocusRef.current = true;
     button.click(); button.focus();
   };
-  const scheduleTabActivation = (key: string) => {
+  const scheduleTabActivation = (key: string, closedKey?: string) => {
     cancelTabFocus();
     const scope = tabScopeKeyRef.current;
+    const source = closedKey ? pendingTabDeletes.current.get(closedKey) : undefined;
     tabFocusFrame.current = window.requestAnimationFrame(() => {
       tabFocusFrame.current = null;
+      if (source && !tabStillOwnsFocus(source)) return;
       if (tabScopeKeyRef.current === scope) activateSharedTab(key);
     });
   };
@@ -656,16 +669,17 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
       if (event.key === "Delete") {
         if (!event.currentTarget.querySelector("[data-panel-tab-close]:enabled")) return;
         event.preventDefault(); event.stopPropagation();
-        void closeSharedTabs([key]);
+        void closeTabFromKeyboard(key, button);
         return;
       }
       event.preventDefault(); event.stopPropagation();
-      const buttons = Array.from(tabListRef.current!.querySelectorAll<HTMLButtonElement>('[data-panel-tab-present="true"] button[role="tab"]'));
+      const buttons = focusableTabs(tabListRef.current!);
       const current = buttons.indexOf(button);
       const rtl = getComputedStyle(tabListRef.current!).direction === "rtl";
       const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
         : (current + ((event.key === "ArrowRight") !== rtl ? 1 : -1) + buttons.length) % buttons.length;
       const nextButton = buttons[next];
+      if (!nextButton || nextButton === button) return;
       clearSideChatComposerFocus();
       if (nextButton.dataset.sidebarTab === "sidechat") suppressSideChatOpenFocusRef.current = true;
       nextButton.click(); nextButton.focus();
@@ -832,7 +846,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
     const panelWasOpen = useAppStore.getState().rightPanelOpen;
     setActiveTab(fallbackTab);
     if (initialTab === undefined && !panelWasOpen && useAppStore.getState().rightPanelOpen) toggleRightPanel();
-    if (adjacent) scheduleTabActivation(adjacent.key);
+    if (adjacent) scheduleTabActivation(adjacent.key, orderedTabs[frameIndex]?.key);
   }, [activeTab, closeSideChatTab, setActiveTab, setOpenTabIds, openTabIds, orderedTabs, tabById, closeSideChat, rightPanelOpen, toggleRightPanel, initialTab]);
   closeOpenTabRef.current = closeOpenTab;
   const pinnedKeys = pinnedTabKeysByScope[tabScopeKey] ?? [];
@@ -924,8 +938,37 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
     } else if (closedPanels.has(selectedPanel)) {
       const selectedIndex = orderedTabs.findIndex(tab => tab.panel.id === selectedPanel);
       const adjacent = orderedTabs.slice(selectedIndex + 1).find(tab => !closedKeys.has(tab.key)) ?? remaining.at(-1);
-      if (adjacent) { setActiveTab(adjacent.panel.id); scheduleTabActivation(adjacent.key); }
+      if (adjacent) { setActiveTab(adjacent.panel.id); scheduleTabActivation(adjacent.key, orderedTabs[selectedIndex]?.key); }
       else { setActiveTab("tasks"); if (useAppStore.getState().rightPanelOpen) toggleRightPanel(); }
+    }
+    return closedKeys.size > 0;
+  };
+  // XHx2.G restores focus after the tab leaves the strip. Native owners and
+  // confirmations can defer that transition, so wait for their close result.
+  const closeTabFromKeyboard = async (key: string, button: HTMLButtonElement) => {
+    const strip = tabListRef.current;
+    const pending = pendingTabDeletes.current;
+    if (!strip || pending.get(key) === button) return;
+    pending.set(key, button);
+    try {
+      if (!await closeSharedTabs([key])) return;
+      await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+      const state = useAppStore.getState();
+      if (strip !== tabListRef.current || !strip.isConnected || tabScopeKeyRef.current !== tabScopeKey
+        || !tabStillOwnsFocus(button) || state.pendingConversationSwitchId || state.settingsOpen
+        || state.skillsMarketplaceOpen || state.projectsOpen) return;
+      if (tabFocusOwnerVisibleRef.current) {
+        const tabs = focusableTabs(strip);
+        const next = tabs.find(tab => tab.getAttribute("aria-selected") === "true") ?? tabs[0];
+        const target = next ?? sidebarRef.current?.querySelector<HTMLElement>('.mc-sidebar-panel-view[role="tabpanel"]:not([hidden])');
+        if (target && !target.closest("[inert]")) {
+          target.focus({ preventScroll: true });
+          return;
+        }
+      } else if (state.rightPanelOpen || embedded || initialTab !== undefined) return;
+      getActiveComposerPromptInput()?.input.focus({ preventScroll: true });
+    } finally {
+      if (pending.get(key) === button) pending.delete(key);
     }
   };
   const closeSharedTabsRef = useRef(closeSharedTabs);
@@ -976,7 +1019,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
     if (remaining.length === 0) { closeOpenTab(panel); return; }
     const adjacent = remaining[Math.min(index, remaining.length - 1)];
     setActiveTab(adjacent.panel.id);
-    scheduleTabActivation(adjacent.key);
+    scheduleTabActivation(adjacent.key, key);
   };
   useEffect(() => {
     if (initialTab !== undefined) return;
@@ -1745,6 +1788,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
         className="mc-sidebar-panel-view flex-1 overflow-hidden text-sm flex flex-col"
         id={`right-panel-${panelTab}`}
         role="tabpanel"
+        tabIndex={-1}
         aria-labelledby={panelTab === "browser" ? `right-browser-tab-${browserTabs.find(tab => tab.active)?.id}`
           : panelTab === "terminal" && terminalTabs.length ? `right-terminal-tab-${terminalTabs.find(tab => tab.active)?.id}`
           : panelTab === "sidechat" && resolvedActiveSideChatId ? `right-tab-sidechat-${resolvedActiveSideChatId}` : `right-tab-${panelTab}`}
@@ -1829,7 +1873,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
       {automationEditors.filter(editor => mountedAutomationEditors.current.has(editor.id)).map(editor => {
         const panelTab = `automation:${editor.id}`;
         const active = editor.open && editor.owner.id === conversationId && activeTab === panelTab;
-        return <div key={panelTab} className="mc-sidebar-panel-view flex-1 overflow-hidden text-sm flex flex-col"
+        return <div key={panelTab} className="mc-sidebar-panel-view flex-1 overflow-hidden text-sm flex flex-col" tabIndex={-1}
           id={`right-panel-${panelTab}`} role="tabpanel" aria-labelledby={`right-tab-${panelTab}`} hidden={!active}
           style={{ display: active ? "flex" : "none" }}>
           <Suspense fallback={<PanelSkeleton kind="inspector" />}>

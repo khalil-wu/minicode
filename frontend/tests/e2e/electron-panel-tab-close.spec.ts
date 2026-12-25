@@ -154,6 +154,16 @@ test("pressing the upper half of a sidebar close button keeps the icon and hit t
     await expect(selected).toHaveAttribute("aria-keyshortcuts", "Delete");
     await selected.press("Delete");
     await expect.poll(keys).toEqual(remaining.slice(1));
+    await expect(selected).toBeFocused();
+    const inactive = tabs.locator('button[role="tab"][aria-selected="false"]').first();
+    const survivor = await selected.getAttribute("id");
+    await inactive.press("Delete");
+    await expect(tabs).toHaveCount(1);
+    await expect(selected).toHaveAttribute("id", survivor!);
+    await expect(selected).toBeFocused();
+    await selected.press("Delete");
+    await expect(tabs).toHaveCount(0);
+    await expect(composer).toBeFocused();
     await expect(composer).toHaveText("Unsent draft");
   } finally {
     site.close();
