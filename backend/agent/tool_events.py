@@ -13,6 +13,7 @@ from backend.agent.final_tool_request import canonical_tool_request_digest, exec
 from backend.agent.command_actions import command_actions_for_tool
 from backend.llm.base import ToolCallEvent, ToolCallStartEvent
 from backend.tools.base import ToolResult
+from backend.tools.catalog import is_dynamic_alias_call
 from backend.tools.registry import ToolRegistry
 
 
@@ -71,7 +72,7 @@ def tool_call_pending_event(
     )
     event.data["streaming_announcement"] = True
     tool = tool_registry.get_tool(start.name) if tool_registry is not None else None
-    if start.native_name and tool_registry is not None and tool is None:
+    if is_dynamic_alias_call(start) and tool_registry is not None and tool is None:
         event.data["visibility"] = "hidden"
     _append_registered_mcp_metadata(event, tool)
     return event
@@ -244,7 +245,7 @@ def tool_call_start_event(
         command_actions=command_actions_for_tool(tc.name, tc.arguments, workspace_root),
     )
     event.data["streaming_announcement"] = False
-    if tc.native_name and tool_registry is not None and tool_registry.get_tool(tc.name) is None:
+    if is_dynamic_alias_call(tc) and tool_registry is not None and tool_registry.get_tool(tc.name) is None:
         event.data["visibility"] = "hidden"
     _append_registered_mcp_metadata(event, executable_tool_for_call(tc, tool_registry))
     request = getattr(tc, "_final_tool_request", None)

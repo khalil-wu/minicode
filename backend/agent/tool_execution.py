@@ -41,7 +41,7 @@ from backend.agent.tool_events import (
     tool_start_times as _tool_start_times,
 )
 from backend.agent.tool_issues import classify_tool_issue
-from backend.tools.catalog import tool_spec_for, tool_spec_from_instance
+from backend.tools.catalog import is_dynamic_alias_call, tool_spec_for, tool_spec_from_instance
 from backend.async_cleanup import (
     CANCELLATION_DRAIN_TIMEOUT_SECONDS,
     cancel_and_drain_receipt,
@@ -990,10 +990,10 @@ def invalid_tool_call_guard_reason(
             "Issue one new call with a unique id if the action is still needed."
         )
     if tool_registry.get_tool(name) is None:
-        if tc.native_name:
+        if is_dynamic_alias_call(tc):
             # registry.rs::unsupported_tool_call_message formats the native
             # ToolName, never the registry key used for dispatch.
-            prefix = tc.native_namespace if tc.native_namespace != "functions" else ""
+            prefix = tc.native_namespace if tc.native_namespace and tc.native_namespace != "functions" else ""
             return f"unsupported call: {prefix}{tc.native_name}"
         available_names = tool_registry.list_tools()
         suggestions = difflib.get_close_matches(name, available_names, n=5, cutoff=0.25)

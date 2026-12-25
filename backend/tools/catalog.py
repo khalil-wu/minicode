@@ -12,6 +12,15 @@ if TYPE_CHECKING:
 BRIDGE_TOOL_NAMES = {"tool_search"}
 
 
+def qualified_dynamic_name(namespace: str | None, name: str) -> str:
+    """A registry-only key for a collision between different native ToolNames."""
+    return f"{namespace or 'functions'}.{name}"
+
+
+def is_dynamic_alias_call(call: Any) -> bool:
+    return bool(call.native_name and call.name == qualified_dynamic_name(call.native_namespace, call.native_name))
+
+
 def resolve_dynamic_tool_call(call: Any, registry: ToolRegistry) -> Any:
     """Resolve deferred functions, which have no direct schema in the adapter."""
     if not call.native_name:
@@ -24,7 +33,7 @@ def resolve_dynamic_tool_call(call: Any, registry: ToolRegistry) -> Any:
         return call
     # A flattened name can be a different top-level function. Only use the
     # matching qualified entry, leaving unknown pairs for the ordinary guard.
-    qualified = f"{namespace}.{call.native_name}"
+    qualified = qualified_dynamic_name(namespace, call.native_name)
     if tool is None and not getattr(registry.get_tool(qualified), "is_dynamic_tool", False):
         return call
     return replace(call, name=qualified)
