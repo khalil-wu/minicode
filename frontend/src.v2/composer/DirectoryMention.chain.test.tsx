@@ -44,10 +44,18 @@ function Edit() {
     onDraftChange={setDraft} onCancel={vi.fn()} onSubmit={send} />;
 }
 
-it.each(["main", "side", "edit"])("keeps the %s editor in control while completing a directory and selecting a child", async owner => {
+function renderEditor(owner: string) {
   render(owner === "main" ? <Composer /> : owner === "side" ? <SideChatPanel /> : <Edit />);
-  const input = await screen.findByRole("textbox");
-  fireEvent.paste(input, { clipboardData: { files: [], items: [], types: ["text/plain"], getData: () => "keep @evi" } });
+  return screen.findByRole("textbox");
+}
+
+function paste(input: HTMLElement, value: string) {
+  fireEvent.paste(input, { clipboardData: { files: [], items: [], types: ["text/plain"], getData: () => value } });
+}
+
+it.each(["main", "side", "edit"])("keeps the %s editor in control while completing a directory and selecting a child", async owner => {
+  const input = await renderEditor(owner);
+  paste(input, "keep @evi");
   await screen.findByRole("option", { name: /evidence dir/ });
   fireEvent.keyDown(input, { key: "Tab" });
   expect(input.textContent).toBe("keep @src/evidence dir/");
@@ -62,5 +70,29 @@ it.each(["main", "side", "edit"])("keeps the %s editor in control while completi
   expect(input.textContent).not.toContain("@src/evidence");
   expect(screen.queryByRole("option")).toBeNull();
   expect(useAppStore.getState().selectedMentions).toHaveLength(owner === "main" ? 1 : 0);
+  expect(send).not.toHaveBeenCalled();
+});
+
+it.each(["main", "side", "edit"])("keeps dismissed @ matches closed as the %s draft grows and accepts a fresh trigger", async owner => {
+  search.mockImplementation(async (_root, query) => query === "evi"
+    ? [{ name: "evidence", path: "evidence", kind: "folder" }]
+    : [{ name: "deep.md", path: "evidence/deep.md", kind: "file" }]);
+  const input = await renderEditor(owner);
+  paste(input, "keep @evi");
+  await screen.findByRole("option", { name: /evidence/ });
+  fireEvent.keyDown(input, { key: "Tab" });
+  await screen.findByRole("option", { name: /deep.md/ });
+  fireEvent.keyDown(input, { key: "Escape" });
+  expect(screen.queryByRole("listbox")).toBeNull();
+  paste(input, "deep");
+  expect(input.textContent).toBe("keep @evidence/deep");
+  expect(screen.queryByRole("listbox")).toBeNull();
+  paste(input, ", @evi");
+  await screen.findByRole("option", { name: /evidence/ });
+  fireEvent.keyDown(input, { key: "Escape" });
+  paste(input, "dence");
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(input.textContent).toBe("keep @evidence/deep, @evidence");
+  expect(search).toHaveBeenCalledTimes(2);
   expect(send).not.toHaveBeenCalled();
 });

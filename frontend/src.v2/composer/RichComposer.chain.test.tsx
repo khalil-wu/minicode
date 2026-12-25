@@ -760,6 +760,39 @@ it.each([true, false])("completes only the active @ range and keeps its next que
   expect(onSuggestion.mock.lastCall![0]).toMatchObject({ query: "src folder/deep" });
 });
 
+it("moves an escaped mention with its trigger and releases it after the full query is replaced", () => {
+  useAppStore.setState({ draft: "keep @one", richDraft: undefined });
+  const handle = { current: null as RichComposerInputHandle | null }, onSuggestion = vi.fn();
+  render(<ContextSuggestionHarness handle={handle} onSuggestion={onSuggestion} />);
+  const input = screen.getByRole("textbox");
+  act(() => { handle.current!.setSelectionRange(9, 9); handle.current!.closeContextSuggestions("@one"); });
+  expect(handle.current!.dismissedMentionStart).toBe(5);
+  act(() => handle.current!.completeSuggestionQuery("late/", "@one"));
+  expect(input.textContent).toBe("keep @one");
+  act(() => handle.current!.setSelectionRange(0, 0));
+  paste(input, "abc");
+  act(() => handle.current!.setSelectionRange(12, 12));
+  expect(handle.current!.dismissedMentionStart).toBe(8);
+  expect(onSuggestion.mock.lastCall![0]).toBeNull();
+  act(() => handle.current!.setSelectionRange(9, 12));
+  paste(input, "two");
+  expect(handle.current!.dismissedMentionStart).toBeUndefined();
+  expect(input.textContent).toBe("abckeep @two");
+});
+
+it("accepts a replacement with the same @ prefix after selecting the whole draft", async () => {
+  useAppStore.setState({ draft: "keep @one/child", richDraft: undefined });
+  const handle = { current: null as RichComposerInputHandle | null };
+  render(<ContextSuggestionHarness handle={handle} onSuggestion={vi.fn()} />);
+  const input = screen.getByRole("textbox");
+  act(() => { handle.current!.setSelectionRange(15, 15); handle.current!.closeContextSuggestions("@one/child"); });
+  expect(handle.current!.dismissedMentionStart).toBe(5);
+  act(() => handle.current!.setSelectionRange(0, 15));
+  typeIntoParagraph(input, "keep @one");
+  await waitFor(() => expect(useAppStore.getState().draft).toBe("keep @one"));
+  expect(handle.current!.dismissedMentionStart).toBeUndefined();
+});
+
 it("reports composition state without consuming IME Enter and keeps a closed context closed after focus", () => {
   useAppStore.setState({ draft: "keep ", richDraft: undefined });
   const handle = { current: null as RichComposerInputHandle | null }, onSuggestion = vi.fn();

@@ -73,8 +73,8 @@ export function UserMessageEditor({ draft, conversationId, messageId, workspaceR
     onDraftChange(next);
   };
 
-  const closeMenu = () => {
-    if (contextSuggestionRef.current) inputRef.current?.closeContextSuggestions();
+  const closeMenu = (dismissedToken?: string) => {
+    if (contextSuggestionRef.current || dismissedToken) inputRef.current?.closeContextSuggestions?.(dismissedToken);
     setMenuKind(null);
     setMenuFilter("");
     contextSuggestionRef.current = null;
@@ -92,7 +92,7 @@ export function UserMessageEditor({ draft, conversationId, messageId, workspaceR
       setMenuFilter(token.value);
       return;
     }
-    if (token?.kind === "mention") {
+    if (token?.kind === "mention" && token.start !== inputRef.current?.dismissedMentionStart) {
       setMenuKind("mention");
       setMenuFilter(token.value);
       return;
@@ -113,7 +113,7 @@ export function UserMessageEditor({ draft, conversationId, messageId, workspaceR
 
   const handleMenuSelect = (value: string, reference?: InlineComposerReference) => {
     if (!value) {
-      closeMenu();
+      closeMenu(menuFilter);
       return;
     }
     const token = composerTokenAtSelection(draftRef.current.message, selectionRef.current);

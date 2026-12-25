@@ -660,7 +660,7 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
   const onMenuSelect = (value: string, reference?: InlineComposerReference) => {
     const activeKind = menuState?.kind;
     const suggestion = contextSuggestionRef.current;
-    if (suggestion) (inputHandleRef.current as RichComposerInputHandle | null)?.closeContextSuggestions();
+    if (suggestion || !value) (inputHandleRef.current as RichComposerInputHandle | null)?.closeContextSuggestions?.(value ? undefined : menuState?.filter);
     setMenuState(null);
     if (!value) return;
     if (activeKind === "slash") {
@@ -721,7 +721,7 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
       useAppStore.setState(state => ({ sideChats: { ...state.sideChats, [id]: { ...state.sideChats[id], richDraft: { ...document, selection } } } }));
     }
     const token = composerTokenAtSelection(value, selection, contextSuggestionRef.current);
-    if (token?.kind === "mention") {
+    if (token?.kind === "mention" && token.start !== inputHandleRef.current?.dismissedMentionStart) {
       setMenuState({ kind: "mention", filter: token.value });
       return;
     }
