@@ -225,7 +225,7 @@ export function PresentationEditor({
   }, [snapshot?.sessionId, snapshot?.state?.slides]);
 
   const slides = snapshot?.state?.slides ?? [];
-  const aspectRatio = (snapshot?.state as (PresentationArtifactState & { aspectRatio?: string }) | undefined)?.aspectRatio || "16:9";
+  const aspectRatio = snapshot?.state?.aspectRatio || "16:9";
   const activeSlideIndex = Math.max(0, slides.findIndex((s) => s.id === activeSlideId));
   const activeSlide = slides[activeSlideIndex] ?? slides[0] ?? null;
   const selectedElement = useMemo(
@@ -242,6 +242,7 @@ export function PresentationEditor({
         const nextIdx = Math.max(0, res.snapshot.state.slides.findIndex((s) => s.id === activeSlideId));
         void artifactSessionClient.syncSlideshow({
           sessionId: snapshot.sessionId,
+          aspectRatio: res.snapshot.state.aspectRatio || "16:9",
           slides: res.snapshot.state.slides,
           currentSlideIndex: nextIdx,
           withNotes,
@@ -411,6 +412,7 @@ export function PresentationEditor({
       const state = await artifactSessionClient.openSlideshow({
         sessionId: snapshot.sessionId,
         title: snapshot.title,
+        aspectRatio,
         slides,
         currentSlideIndex: activeSlideIndex,
         withNotes,
@@ -427,6 +429,7 @@ export function PresentationEditor({
     setActiveSlideId(slides[nextIndex].id);
     const updated = await artifactSessionClient.syncSlideshow({
       sessionId: snapshot.sessionId,
+      aspectRatio,
       slides,
       currentSlideIndex: nextIndex,
       withNotes,
