@@ -82,6 +82,7 @@ class SectionMove(BaseModel):
     id: str = Field(min_length=1)
     section_id: str | None
     before_item_key: str | None = None
+    append: bool = False
 
 
 class SectionOrder(BaseModel):
@@ -126,9 +127,11 @@ async def delete_section(section_id: str, background_tasks: BackgroundTasks, ses
 @router.post("/sections/move")
 async def move_section_item(request: SectionMove, background_tasks: BackgroundTasks, session_id: str = Query(..., min_length=1)):
     repository = _repository(session_id)
+    if request.append and (request.kind != "thread" or request.section_id is None or request.before_item_key is not None):
+        raise HTTPException(422, "Appending a thread requires a destination and no before-item anchor")
     if request.kind == "thread":
         operation = lambda: repository.thread_sections.move_thread(request.id, request.section_id,
-            before_item_key=request.before_item_key)
+            before_item_key=request.before_item_key, append=request.append)
     else:
         if not any(project.path == request.id for project in RecentProjectStore().list()):
             raise HTTPException(404, "Project not found")
