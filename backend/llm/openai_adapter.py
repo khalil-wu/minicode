@@ -4241,7 +4241,9 @@ class OpenAIAdapter(LLMAdapter):
                         request.accepted = bool(request.info.get("response_items_complete")) and (
                             event.finish_reason == "completed" or (request.drain_sent and event.finish_reason == "interrupted")
                         )
-                        summary = event.raw["request_summary"]
+                        # Compaction and sampling return raw output items before
+                        # ordinary completion diagnostics are assembled.
+                        summary = event.raw.setdefault("request_summary", {})
                         summary["transport"] = dict(request.info)
                         for key in ("input_items_logical_len", "input_items_sent_len"):
                             if key in request.info:
