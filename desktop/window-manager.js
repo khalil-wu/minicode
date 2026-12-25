@@ -1238,6 +1238,7 @@ function openPresentationSlideshowWindow({
   const displays = getAllDisplaysSafe();
   const stageDisplay = displays.length > 1 ? displays[1] : displays[0];
   const notesDisplay = displays[0];
+  const pendingWindows = [];
   const createSafeChild = (opts, role) => {
     const win = new BrowserWindow({
       show: true,
@@ -1250,6 +1251,7 @@ function openPresentationSlideshowWindow({
       },
       ...opts,
     });
+    pendingWindows.push(win);
     win.webContents?.setWindowOpenHandler?.(() => ({ action: "deny" }));
     win.webContents?.on?.("will-navigate", (ev) => ev.preventDefault());
     const ownerRec = ownerWindow ? getWindowRecord(ownerWindow) : null;
@@ -1264,27 +1266,36 @@ function openPresentationSlideshowWindow({
     return win;
   };
 
-  const stageBounds = stageDisplay?.bounds || { x: 80, y: 60, width: 1280, height: 720 };
-  const stageWindow = createSafeChild({
-    title: `${title} — Slideshow`,
-    x: stageBounds.x,
-    y: stageBounds.y,
-    width: stageBounds.width,
-    height: stageBounds.height,
-    fullscreen: Boolean(fullscreen),
-  }, "stage");
-
+  // A partially constructed pair has no session entry for owner cleanup yet.
+  let stageWindow;
   let notesWindow = null;
-  if (withNotes) {
-    const notesBounds = notesDisplay?.workArea || notesDisplay?.bounds || { x: 120, y: 100, width: 960, height: 640 };
-    notesWindow = createSafeChild({
-      title: `${title} — Presenter Notes`,
-      x: notesBounds.x,
-      y: notesBounds.y,
-      width: Math.min(1040, notesBounds.width),
-      height: Math.min(720, notesBounds.height),
-      fullscreen: false,
-    }, "notes");
+  try {
+    const stageBounds = stageDisplay?.bounds || { x: 80, y: 60, width: 1280, height: 720 };
+    stageWindow = createSafeChild({
+      title: `${title} — Slideshow`,
+      x: stageBounds.x,
+      y: stageBounds.y,
+      width: stageBounds.width,
+      height: stageBounds.height,
+      fullscreen: Boolean(fullscreen),
+    }, "stage");
+
+    if (withNotes) {
+      const notesBounds = notesDisplay?.workArea || notesDisplay?.bounds || { x: 120, y: 100, width: 960, height: 640 };
+      notesWindow = createSafeChild({
+        title: `${title} — Presenter Notes`,
+        x: notesBounds.x,
+        y: notesBounds.y,
+        width: Math.min(1040, notesBounds.width),
+        height: Math.min(720, notesBounds.height),
+        fullscreen: false,
+      }, "notes");
+    }
+  } catch (error) {
+    for (const win of pendingWindows.reverse()) {
+      try { if (!win.isDestroyed()) win.close(); } catch { /* preserve the startup error */ }
+    }
+    throw error;
   }
 
   const entry = {
