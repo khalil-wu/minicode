@@ -2402,7 +2402,10 @@ function parseXlsxBufferToState(buffer) {
     const mergedCells = [];
     let freeze = null;
 
-    if (sheetBuf) {
+    if (!sheetBuf?.length) {
+      throw makeHostError(`Invalid XLSX file: missing or empty ${sheetPath}.`, "ERR_IMPORT_FAILED");
+    }
+    {
       const sheetXml = sheetBuf.toString("utf8");
 
       // Column widths
@@ -2686,9 +2689,9 @@ function parsePptxBufferToState(buffer) {
   while ((sidMatch = sldIdRe.exec(presXml)) !== null) {
     const attrs = parseXmlAttrs(sidMatch[1]);
     const rId = attrs["r:id"] || attrs.id;
-    if (rId && presRels.has(rId)) {
-      slideIds.push(presRels.get(rId));
-    }
+    const rel = presRels.get(rId);
+    if (!rel) throw makeHostError("Invalid PPTX file: unresolved slide relationship.", "ERR_IMPORT_FAILED");
+    slideIds.push(rel);
   }
   if (slideIds.length === 0) {
     for (const rel of presRels.values()) {
@@ -2702,7 +2705,9 @@ function parsePptxBufferToState(buffer) {
   slideIds.forEach((rel, idx) => {
     const slidePath = resolveZipRelativePath("ppt/presentation.xml", rel.target);
     const slideBuf = entries.get(slidePath);
-    if (!slideBuf) return;
+    if (!slideBuf?.length) {
+      throw makeHostError(`Invalid PPTX file: missing or empty ${slidePath}.`, "ERR_IMPORT_FAILED");
+    }
     const slideXml = slideBuf.toString("utf8");
     const slideRelsPath = slidePath.replace(/\/([^/]+)$/, "/_rels/$1.rels");
     const slideRels = parseRelsXml(entries.get(slideRelsPath)?.toString("utf8") || "");
@@ -3099,6 +3104,8 @@ function writeBufferAtomically(targetPath, buffer, expectedHash, originalPath) {
   }
   const tmpPath = path.join(dir, `.${base}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`);
   try {
+    // A writable directory alone allows rename to replace a read-only file.
+    if (fs.statSync(resolved, { throwIfNoEntry: false })) fs.accessSync(resolved, fs.constants.W_OK);
     fs.writeFileSync(tmpPath, buffer);
     // Verify after staging, as in artifactDocuments.materialize. Only a new
     // copy may be absent when saving an imported file.
@@ -3236,15 +3243,12 @@ function createArtifactSessionHost({
     if (!resolvedInitialState) {
       const fmt = inferSourceFormat(artifactType, sourceFormat, normalizedFilePath, delimiter);
       let sourceBuf = null;
-      if (typeof sourceBytesBase64 === "string" && sourceBytesBase64.trim()) {
+      if (typeof sourceBytesBase64 === "string") {
         sourceBuf = Buffer.from(sourceBytesBase64.trim(), "base64");
       } else if (normalizedFilePath) {
         try {
-          if (fs.existsSync(normalizedFilePath) && fs.statSync(normalizedFilePath).isFile()) {
-            const diskBuf = fs.readFileSync(normalizedFilePath);
-            if (diskBuf.length > 0) {
-              sourceBuf = diskBuf;
-            }
+          if (fs.statSync(normalizedFilePath, { throwIfNoEntry: false })?.isFile()) {
+            sourceBuf = fs.readFileSync(normalizedFilePath);
           }
         } catch (readErr) {
           throw makeHostError(
@@ -3253,7 +3257,9 @@ function createArtifactSessionHost({
           );
         }
       }
-      if (sourceBuf && sourceBuf.length > 0) {
+      // Only absent input creates a new document. Empty Office bytes must
+      // reach the ZIP reader, even when the preview supplied an empty string.
+      if (sourceBuf !== null) {
         sourceFileHash = sha256Hex(sourceBuf);
         if (artifactType === "spreadsheet") {
           if (fmt === "csv" || fmt === "tsv") {

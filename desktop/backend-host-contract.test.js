@@ -1162,7 +1162,36 @@ for (const [artifactType, format, edit] of [
   ["spreadsheet", "xlsx", { type: "cell.set", cell: "A1", value: "Local edit" }],
   ["presentation", "pptx", { type: "slide.setSpeakerNotes", slideId: "slide-1", speakerNotes: "Local edit" }],
 ]) {
-  for (const failure of ["EIO", "EACCES", "deleted", "changed", "changed during staging"]) {
+  for (const damage of ["empty disk file", "empty preview", "missing part"]) {
+    test(`AUDIT261205-FE-004: ${format} rejects ${damage} before registering an editable session`, (t) => {
+      const host = require("./artifact-session-host").createArtifactSessionHost();
+      t.after(() => host.dispose());
+      const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "import-"));
+      t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+      const filePath = path.join(dir, `source.${format}`);
+      const { sessionId } = host.createSession({ artifactType, filePath });
+      host.applyOps({ sessionId, ops: [format === "xlsx"
+        ? { type: "sheet.add", sheetId: "sheet-2", name: "Second" }
+        : { type: "slide.add", slideId: "slide-2" }] });
+      const valid = Buffer.from(host.exportSession({ sessionId, format }).dataBase64, "base64");
+      const bytes = damage === "empty disk file" ? Buffer.alloc(0) : Buffer.from(valid);
+      if (damage === "missing part") {
+        // Rename just the second part in the ZIP directory, leaving the first readable.
+        const offset = bytes.lastIndexOf(format === "xlsx" ? "xl/worksheets/sheet2.xml" : "ppt/slides/slide2.xml");
+        assert.ok(offset > 0);
+        bytes[offset] = 95;
+      }
+      fs.writeFileSync(filePath, bytes);
+      const options = { sessionId: "import", artifactType, filePath };
+      assert.throws(() => host.createSession({ ...options, sourceBytesBase64: damage === "empty preview" ? "" : undefined }),
+        { code: "ERR_IMPORT_FAILED" });
+      assert.deepEqual(fs.readFileSync(filePath), bytes);
+      fs.writeFileSync(filePath, valid);
+      const { state } = host.createSession(options);
+      assert.equal((state.sheets ?? state.slides).length, 2);
+    });
+  }
+  for (const failure of ["readonly", "EIO", "EACCES", "deleted", "changed", "changed during staging"]) {
     test(`AUDIT261205-FE-004: ${format} retains edits on ${failure} and can export and retry`, async (t) => {
       const { createArtifactSessionHost } = require("./artifact-session-host");
       const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "save-"));
@@ -1182,7 +1211,10 @@ for (const [artifactType, format, edit] of [
       const external = Buffer.concat([original, Buffer.from("outside")]);
       let expectedCode = "ERR_EXTERNAL_CONFLICT";
       let hook;
-      if (failure === "deleted") fs.unlinkSync(filePath);
+      if (failure === "readonly") {
+        expectedCode = "ERR_SAVE_FAILED";
+        fs.chmodSync(filePath, 0o444);
+      } else if (failure === "deleted") fs.unlinkSync(filePath);
       else if (failure === "changed") fs.writeFileSync(filePath, external);
       else if (failure === "changed during staging") {
         const write = fs.writeFileSync;
@@ -1202,6 +1234,7 @@ for (const [artifactType, format, edit] of [
         assert.throws(() => host.markSaved({ sessionId }), { code: expectedCode });
       } finally {
         hook?.mock.restore();
+        if (failure === "readonly") fs.chmodSync(filePath, 0o600);
       }
       assert.deepEqual(fs.readdirSync(dir), failure === "deleted" ? [] : [path.basename(filePath)]);
       if (failure !== "deleted") assert.deepEqual(fs.readFileSync(filePath), failure.startsWith("changed") ? external : original);
