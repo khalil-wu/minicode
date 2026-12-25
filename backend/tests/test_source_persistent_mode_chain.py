@@ -287,6 +287,78 @@ async def test_persistent_sleep_wake_or_interrupt_and_cold_replay(tmp_path, monk
 
 
 @pytest.mark.asyncio
+async def test_interrupt_preserves_running_and_queued_sleep_outputs_after_restart(tmp_path, monkeypatch):
+    """Codex tools/parallel.rs:281–308,374–434 includes admission in elapsed time."""
+    from backend.agent.streaming_tool_execution import StreamingToolExecution
+
+    monkeypatch.setenv("MINICODE_MAX_TOOL_CONCURRENCY", "1")
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    loop = asyncio.get_running_loop()
+    queued = loop.create_future()
+    dispatch = StreamingToolExecution._dispatch
+
+    async def observe_dispatch(self, call, *args, **kwargs):
+        if call.id == "queued":
+            queued.set_result(loop.time())
+        await dispatch(self, call, *args, **kwargs)
+
+    monkeypatch.setattr(StreamingToolExecution, "_dispatch", observe_dispatch)
+
+    async def respond(request, _, writer):
+        if request.index == 1:
+            items = [{"type": "function_call", "id": f"fn{i}", "call_id": name, "status": "completed",
+                      "namespace": "clock", "name": "sleep", "arguments": json.dumps({"duration_ms": ms})}
+                     for i, (name, ms) in enumerate([("done", 300), ("running", 30_000), ("queued", 30_000)])]
+            frames = _provider_tool_item(1, items[0])
+            frames[-1]["response"]["output"] = items
+            frames[1:-1] = [{**frame, "output_index": i} for i, item in enumerate(items)
+                            for frame in _provider_tool_item(1, item)[1:-1]]
+        else:
+            frames = _provider_final(f"resp{request.index}", "Done.")
+        await send_sse(writer, frames)
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        config = json.loads(settings.read_text())
+        config["features"]["sleep_tool"] = {"mode": "always_on"}
+        settings.write_text(json.dumps(config))
+        async with _permission_socket(workspace, store) as (rpc, receive, _, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture", model="gpt-5.5"))["thread"]["id"]
+            first = await rpc("turn/start", threadId=tid, effort="persistent", input=[{"type": "text", "text": "Begin."}])
+            while not any(e.get("method") == "item/started" and e["params"]["item"]["id"] == "running" for e in events):
+                assert (await receive()).get("method") != "turn/completed"
+            queued_at = await asyncio.wait_for(queued, 3)
+            elapsed = loop.time() - queued_at
+            assert await rpc("turn/interrupt", threadId=tid, turnId=first["turn"]["id"]) == {}
+            while not (ends := [e["params"]["turn"] for e in events if e.get("method") == "turn/completed"]):
+                await receive()
+            [done] = ends
+            assert done["status"] == "interrupted"
+            assert [(e["method"], e["params"]["item"]["id"]) for e in events
+                    if e.get("method") in ("item/started", "item/completed") and e["params"]["item"]["type"] == "sleep"
+                    ] == [("item/started", "done"), ("item/completed", "done"), ("item/started", "running")]
+        async with _permission_socket(workspace, store) as (rpc, receive, _, _):
+            [resumed] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
+            assert [item["id"] for item in resumed["items"] if item["type"] == "sleep"] == ["done"]
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "After restart."}])
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed"
+    _, followup = endpoint.requests
+    items = followup.body["input"]
+    outputs = [item for item in items if item["type"] == "function_call_output"]
+    assert [item["call_id"] for item in outputs] == ["done", "running", "queued"]
+    assert outputs[0]["output"].endswith("Sleep completed.")
+    for result in outputs[1:]:
+        match = re.fullmatch(r"aborted by user after ([0-9]+[.][0-9])s", result["output"])
+        # Both calls waited for the first sleep. Allow nearest-tenth rounding.
+        assert match and float(match[1]) >= max(0.1, elapsed - 0.05), outputs
+    assert items[items.index(outputs[-1]) + 1]["content"][0]["text"].startswith("<turn_aborted>")
+
+
+@pytest.mark.asyncio
 async def test_interrupted_exec_command_replays_elapsed_seconds_after_restart(tmp_path, monkeypatch):
     """Codex core/src/tools/parallel.rs:374–427,497–506 with an executing child."""
     from backend.tests.test_yielding_commands import python_command
