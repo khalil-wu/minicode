@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 from uuid import uuid4
 
@@ -41,6 +41,7 @@ async def manage_context_budget(
     messages: list[LLMMessage] | None = None,
     request_metadata: dict[str, Any] | None = None,
     phase: CompactionPhase = "mid_turn",
+    before_compact: Callable[[], Awaitable[int]] | None = None,
 ) -> AsyncIterator[AgentEvent]:
     """Run automatic compaction at the active model's window boundary.
 
@@ -85,6 +86,10 @@ async def manage_context_budget(
         )
         return
 
+    # Include durable child results in the foreground summary only after
+    # checking the settled window. A prepared candidate owns a frozen prefix.
+    if before_compact is not None and not prepared:
+        await before_compact()
     async for event in _run_normal_compaction(
         ctx,
         state,

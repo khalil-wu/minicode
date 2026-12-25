@@ -37,6 +37,7 @@ from backend.tools.registry import ToolRegistry
 CONVERSATION = "process-mail-recovery"
 USER_INPUT = "ORIGINAL_ACTIVE_CALLER Keep the exact child evidence."
 PENDING_BODY = "PENDING_AFTER_RESTART_🧪 Exact child evidence before ordinary sampling."
+LATE_BODY = "ARRIVED_DURING_PRE_TURN_COMPACTION"
 SAMPLED_BODY = "ALREADY_SAMPLED_BEFORE_RESTART"
 SUMMARY = "FIXTURE_SUMMARY_WITHOUT_MAIL"
 
@@ -95,6 +96,8 @@ async def _process(root: Path, phase: str):
     active_state = None
 
     async def observe_request(index, request):
+        if phase == "live" and index == 1:
+            complete_child(active_metadata["run_id"], "late-child", LATE_BODY)
         _write(root / phase / f"request-{index}-before-response.json", {
             **identity, "recorded_at_ns": time.time_ns(),
             "metadata": _metadata_receipt(active_metadata),
@@ -114,7 +117,7 @@ async def _process(root: Path, phase: str):
 
     try:
         async with chat_receiver(root / phase / "wire",
-                response_text=SUMMARY if phase == "producer" else "RESUMED_PROVIDER_FINAL",
+                response_text=SUMMARY if phase in {"producer", "live"} else "RESUMED_PROVIDER_FINAL",
                 request_observer=observe_request) as (adapter, requests, errors):
             builder = ContextBuilder(llm=adapter, token_budget=budget, base_instructions="Process recovery fixture.")
             session = AgentSession(llm=adapter, tool_registry=ToolRegistry(),
@@ -178,7 +181,11 @@ async def _process(root: Path, phase: str):
                         raise
                 return owned_metadata
 
-            if phase == "producer":
+            if phase == "live":
+                await submit("WARMUP_CALLER", "warmup-session", {})
+                builder.append_assistant("PRE_COMPACTION_WORK " + "previous evidence " * 4_000)
+                query_metadata = await submit(USER_INPUT, "live-session", {}, child=("pending-child", PENDING_BODY))
+            elif phase == "producer":
                 await submit("WARMUP_CALLER", "warmup-session", {}, child=("sampled-child", SAMPLED_BODY))
                 assert builder._sampled_through_timestamp_ms > 0
                 sampled_through = builder._sampled_through_timestamp_ms
@@ -243,6 +250,25 @@ def _run_process(root, phase):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_pre_turn_compaction_retains_child_result_and_collects_late_arrival_once(tmp_path):
+    _run_process(tmp_path, "live")
+    root = tmp_path / "live"
+    completed = json.loads((root / "completed.json").read_text())
+    assert completed["request_count"] == 3 and completed["errors"] == []
+    compact, ordinary = [json.dumps(json.loads((root / f"wire/request-{n}.body").read_text()),
+                                    ensure_ascii=False) for n in (1, 2)]
+    assert compact.count(PENDING_BODY) == 1 and USER_INPUT not in compact and LATE_BODY not in compact
+    assert ordinary.count(PENDING_BODY) == ordinary.count(USER_INPUT) == ordinary.count(LATE_BODY) == 1
+    assert ordinary.index(SUMMARY) < ordinary.index(PENDING_BODY) < ordinary.index(USER_INPUT) < ordinary.index(LATE_BODY)
+    boundary = json.loads((root / "request-2-before-response.json").read_text())
+    delivered = boundary["prompt_context"]["delivered_parent_notification_ids"]
+    assert len(delivered) == len(boundary["notifications"]) == 2
+    for notification in boundary["notifications"]:
+        assert notification["notification_id"] in delivered
+        assert notification["status"] == "delivered" and notification["attempts"] == 1
+    assert {n["notification_id"] for n in completed["notifications"] if n["status"] == "acked"} == set(delivered)
+
+
 def test_queryengine_process_restart_preserves_pending_mail_first_wire_and_ack(tmp_path):
     _run_process(tmp_path, "producer")
     before = json.loads((tmp_path / "producer/completed.json").read_text())
@@ -252,6 +278,11 @@ def test_queryengine_process_restart_preserves_pending_mail_first_wire_and_ack(t
     assert before["request_count"] == 2 and before["errors"] == []
     assert PENDING_BODY not in json.dumps(json.loads((tmp_path / "producer/wire/request-0.body").read_text()), ensure_ascii=False)
     assert PENDING_BODY in json.dumps(json.loads((tmp_path / "producer/wire/request-1.body").read_text()), ensure_ascii=False)
+    assert USER_INPUT not in (tmp_path / "producer/wire/request-1.body").read_text()
+    assert USER_INPUT not in json.dumps(compacted["snapshot"]["history"])
+    interrupted_history = json.dumps(before["snapshot"]["history"], ensure_ascii=False)
+    assert interrupted_history.count(USER_INPUT) == 1
+    assert interrupted_history.index(PENDING_BODY) < interrupted_history.index(USER_INPUT) < interrupted_history.index("<turn_aborted>")
     _run_process(tmp_path, "recovery")
     after = json.loads((tmp_path / "recovery/completed.json").read_text())
     started = json.loads((tmp_path / "recovery/at-run-start.json").read_text())

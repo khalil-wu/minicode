@@ -203,6 +203,7 @@ class TurnIterationAdmission:
                     async with aclosing(manage_context_budget(
                         self.context, self.state, self.token_budget, step.tool_schemas,
                         request_metadata=self.llm_request_metadata, phase="pre_turn",
+                        before_compact=self._inject_parent_notifications,
                     )) as budget_events:
                         async for event in budget_events:
                             if event.type == "error":
@@ -210,10 +211,11 @@ class TurnIterationAdmission:
                                 step.events.append(event)
                             else:
                                 yield event
-                except asyncio.CancelledError:
-                    # preserve_initial_input_during returns the unclaimed input
-                    # to its normal admission path before the abort marker.
-                    if self.tool_context.run_context.cancel_reason == "user_interrupted":
+                except (asyncio.CancelledError, GeneratorExit):
+                    # Cancellation can close this generator at a yielded event,
+                    # including context_compacted. Persist the unclaimed input
+                    # before TurnKernel writes the abort marker and checkpoint.
+                    if self.tool_context.run_context.cancel_reason in {"", "user_interrupted"}:
                         await self.iteration_runtime.prepare(previous_tool_schema_state=previous_tool_schema_state,
                             initial_turn_pending=True, pending_turn_context=pending_turn_context, step=step,
                             preserve_only=True)
@@ -292,19 +294,9 @@ class TurnIterationAdmission:
             emit_event=self.emit_event,
             run_context=self.tool_context.run_context,
         )
-        await inject_parent_notifications(
-            ctx=self.context,
-            state=self.state,
-            metadata=self.metadata,
-            runtime=self.runtime,
-            run_context=self.tool_context.run_context,
-            parent_run_id=self.run_record.run_id,
-            conversation_id=(
-                self.run_record.conversation_id
-                or str(self.metadata.get("conversation_id") or "")
-            ),
-            emit_event=self.emit_event,
-        )
+        # Include late arrivals and replay omissions. Surviving deliveries
+        # are fenced by their notification IDs until sampling succeeds.
+        await self._inject_parent_notifications()
 
         run_context = self.tool_context.run_context
         if run_context.goal_accounting is not None and not run_context.is_subagent:
@@ -394,6 +386,21 @@ class TurnIterationAdmission:
             messages=prepared_context.messages,
             prompt_cache_safe_params=prepared_context.prompt_cache_safe_params,
             iteration_id_value=current_iteration_id,
+        )
+
+    async def _inject_parent_notifications(self) -> int:
+        return await inject_parent_notifications(
+            ctx=self.context,
+            state=self.state,
+            metadata=self.metadata,
+            runtime=self.runtime,
+            run_context=self.tool_context.run_context,
+            parent_run_id=self.run_record.run_id,
+            conversation_id=(
+                self.run_record.conversation_id
+                or str(self.metadata.get("conversation_id") or "")
+            ),
+            emit_event=self.emit_event,
         )
 
     def _instruction_warning_events(self) -> tuple[AgentEvent, ...]:
