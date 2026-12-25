@@ -31,3 +31,16 @@ Explicit preview, location and modified-click routes keep their own consumers.
 MiniCode's current plugin host-file bridge has no executor file transport;
 executor/remote files keep their exact built-in owner. Automatic registry
 priority, other producers, native interactions and pixel parity remain open.
+
+Projectless chat links, reviewed with ChatGPT 26.1218.51550 (48034)
+  webview/assets/async/509236.9d5822ab29.js, eP and zkHm.V
+  SHA-256 415579242dff28b125fdd2a0d8cdff71efb98f25672e9cfc6e53eb98190f424a
+  webview/assets/async/182679.127b0c668f.js, LAOr.b
+  SHA-256 a944b39a1b74c7452ff6aa51cccf841f2e78e8ec803c93223534e1402d11c327
+  webview/assets/446058.9c86ee8e7d.js, xMyB.b
+  SHA-256 50b523000b9b8d516b0c18f879867cbf9df833414fda9cdfd92560031d35afb5
+
+The chat link supplies its path and cwd to openWorkspaceFile. zkHm.V
+resolves the path with LAOr.b before viewer matching. Here a transcript
+reference uses its declared base for the link, copy and save actions.
+The browser API still receives its own root and conversation owner.

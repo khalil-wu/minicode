@@ -93,6 +93,29 @@ afterEach(() => {
 });
 
 describe("SIDEBAR-VIEWER-01: real Markdown file click to viewer request and panel", () => {
+  it.each(["plugin", "default"])("resolves a projectless transcript against its execution directory before opening %s", async selection => {
+    const { bridge, openViewer } = installDesktop(selection === "plugin" ? pluginViewerIdentity(VIEWER) : selection);
+    const cwd = "/tasks/2026-12-25/report";
+    useAppStore.setState({ workingDirectory: cwd, conversations: [
+      { id: "active", title: "Report", updatedAt: "", executionCwd: cwd, projectlessBrowserRoot: "/tasks" },
+    ] });
+    render(<MarkdownRenderer content="[报告](report.csv)" workspaceRoot={cwd} conversationId="active" openFileLinksInSidePanel />);
+    fireEvent.click(screen.getByRole("button", { name: "报告" }));
+    if (selection === "plugin") {
+      await waitFor(() => expect(openViewer).toHaveBeenCalledTimes(1));
+      expect(bridge.settings.request).toHaveBeenCalledWith("local", "open-plugin-viewer", expect.objectContaining({
+        conversation_id: "active", workspace_root: cwd, host_resource: expect.objectContaining({ path: cwd + "/report.csv" }),
+      }));
+    } else {
+      await waitFor(() => expect(useAppStore.getState().workspaceFileTabs[0]).toMatchObject({
+        owner: { executionCwd: cwd, browserRoot: "/tasks" }, path: "2026-12-25/report/report.csv",
+      }));
+      expect(openViewer).not.toHaveBeenCalled();
+    }
+    expect(bridge.openPreferredPath).not.toHaveBeenCalled();
+    expect(useAppStore.getState().draft).toBe("保留草稿");
+  });
+
   it.each(["report.csv", "page.html"])("routes saved %s preference before built-in preview or HTML browser", async path => {
     const { bridge } = installDesktop();
     const historical = { ...OWNER, scopeId: "conversation:historical", conversationId: "historical" };
