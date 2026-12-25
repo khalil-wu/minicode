@@ -1917,11 +1917,21 @@ it.each([
   mocks.comparisonPreview.mockResolvedValue(preview);
   const id = useAppStore.getState().openWorkspaceFileTab(owner, path, undefined, undefined, { transient: true });
   render(<FileViewerPanel tabId={id} active />);
-  await screen.findByTestId("file-viewer-open-rich-editor");
+  const { closeArtifactEditor, getArtifactEditorRoute } = await import("../lib/artifact-editor-navigation");
+  let finish!: () => void;
+  mocks.original.mockReturnValueOnce(new Promise((resolve) => {
+    finish = () => resolve({ arrayBuffer: async () => new ArrayBuffer(1), text: async () => "a,b" });
+  }));
+  const edit = await screen.findByTestId("file-viewer-open-rich-editor");
+  if (kind === "binary" || truncated) fireEvent.click(edit);
   act(() => { useAppStore.getState().openWorkspaceFileTab(owner, path, undefined, undefined,
     { transient: true, comparisonTarget: { source: "staged" } }); });
   await waitFor(() => expect(mocks.comparisonPreview).toHaveBeenCalled());
   if (kind === "binary") await screen.findByText("以十六进制查看");
   else await screen.findByTestId("file-viewer-csv-preview");
   expect(screen.queryByTestId("file-viewer-open-rich-editor")).toBeNull();
+  try {
+    await act(async () => { finish(); });
+    expect(getArtifactEditorRoute().open).toBe(false);
+  } finally { closeArtifactEditor(); }
 });
