@@ -185,7 +185,8 @@ export function PresentationEditor({
     const unsubEvent = artifactSessionClient.onEvent((event) => {
       if (event.sessionId !== sid) return;
       if (event.snapshot && event.snapshot.artifactType === "presentation") {
-        setSnapshot(event.snapshot as ArtifactSessionSnapshot<PresentationArtifactState>);
+        const next = event.snapshot as ArtifactSessionSnapshot<PresentationArtifactState>;
+        setSnapshot((prev) => prev?.sessionId === next.sessionId && prev.revision <= next.revision ? next : prev);
       } else if (
         event.event === "session.patched"
         && (event.revision === undefined || event.revision > currentRevisionRef.current)
@@ -198,7 +199,9 @@ export function PresentationEditor({
           }
         }).catch(() => {});
       } else if (event.event === "session.saved") {
-        setSnapshot((prev) => prev ? { ...prev, dirty: false, syncState: "synced" } : prev);
+        setSnapshot((prev) => prev?.sessionId === sid && prev.revision === event.revision
+          ? { ...prev, dirty: false, lastSavedRevision: prev.revision, syncState: prev.paused ? "paused" : "synced" }
+          : prev);
       }
     });
     const unsubSlideshow = artifactSessionClient.onSlideshowState((nextState) => {
@@ -474,7 +477,12 @@ export function PresentationEditor({
         const saved = await artifactSessionClient.markSaved(snapshot.sessionId, {
           requireFileWrite: Boolean(targetPath && routeSnapshot?.workspaceRoot),
         });
-        setSnapshot((prev) => prev ? { ...prev, ...saved, state: prev.state } : prev);
+        // A save can finish after another edit or after switching documents.
+        const current = snapshotRef.current;
+        if (current?.sessionId !== saved.sessionId || current.revision > saved.revision) return false;
+        setSnapshot((prev) => prev?.sessionId === saved.sessionId && prev.revision <= saved.revision
+          ? { ...prev, ...saved, state: prev.state }
+          : prev);
         setSaveError("");
         pushToast(
           targetPath
