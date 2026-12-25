@@ -15,6 +15,97 @@ from backend.tests.test_app_server_provider_permission_tool_chain import (
 
 
 @pytest.mark.asyncio
+async def test_rejoining_during_a_tool_call_keeps_the_live_and_durable_catalog(tmp_path, monkeypatch):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+
+    async def respond(request, _, writer):
+        frames = (_provider_function_call("resp1", "fc_echo", "call_echo", SPEC["name"], ARGUMENTS)
+                  if request.index == 1 else _provider_final(f"resp{request.index}", "Done."))
+        await send_sse(writer, frames)
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        async with _permission_socket(workspace, store) as (rpc, receive, answer, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture",
+                             dynamicTools=[SPEC]))["thread"]["id"]
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Call the tool."}])
+            while (call := await receive()).get("method") != "item/tool/call":
+                assert call.get("method") != "turn/completed"
+            assert call["params"]["tool"] == SPEC["name"]
+            await rpc("thread/resume", threadId=tid, dynamicTools=[])
+            await answer(call, {"success": True, "contentItems": [{"type": "inputText", "text": "Received."}]})
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed"
+            [completed] = [e["params"]["item"] for e in events if e.get("method") == "item/completed"
+                           and e["params"]["item"]["type"] == "dynamicToolCall"]
+            assert completed["success"] and completed["tool"] == SPEC["name"]
+        async with _permission_socket(workspace, store) as (rpc, receive, _, events):
+            [saved] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
+            assert [item for item in saved["items"] if item["type"] == "dynamicToolCall"] == [completed]
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Continue."}])
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed"
+            assert not any(e.get("method") == "item/tool/call" for e in events)
+    initial, live, restored = [r.body for r in endpoint.requests]
+    assert any(t.get("name") == SPEC["name"] for t in initial["tools"])
+    assert initial["tools"] == live["tools"] == restored["tools"]
+    for request in (live, restored):
+        [output] = [item for item in request["input"] if item.get("type") == "function_call_output"]
+        assert output["call_id"] == "call_echo" and output["output"] == "Received."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["resume", "fork", "supplied"])
+async def test_only_thread_start_accepts_a_dynamic_catalog(tmp_path, monkeypatch, operation):
+    from backend.conversations.repository import ConversationRepository
+    from backend.tests.test_app_server_message_phase import _desktop_socket
+    from backend.tests.test_app_server_websocket_retry import _run_turn
+
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    override = {**SPEC, "name": "foreign_echo"}
+
+    async def respond(request, _, writer):
+        await send_sse(writer, _provider_final(f"resp{request.index}", "Done."))
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        async with _desktop_socket(workspace, store) as (rpc, receive, _):
+            source = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture",
+                                dynamicTools=[{**SPEC, "type": "function"}]))["thread"]["id"]
+            assert (await _run_turn(rpc, receive, source))["status"] == "completed"
+        async with _desktop_socket(workspace, store) as (rpc, receive, _):
+            method, options = "thread/resume", {"threadId": source}
+            if operation == "fork":
+                method = "thread/fork"
+            elif operation == "supplied":
+                options = {"threadId": "", "history": [{"type": "message", "role": "user",
+                           "content": [{"type": "input_text", "text": "Supplied."}]}],
+                           "cwd": str(workspace), "modelProvider": "phase_fixture"}
+            target = (await rpc(method, **options, dynamicTools=[override]))["thread"]["id"]
+            assert (source == target) == (operation == "resume")
+            assert (await _run_turn(rpc, receive, target))["status"] == "completed"
+        async with _desktop_socket(workspace, store) as (rpc, receive, _):
+            assert (await rpc("thread/resume", threadId=target, dynamicTools="unknown"))["thread"]["id"] == target
+            assert (await _run_turn(rpc, receive, target, "Reopen."))["status"] == "completed"
+
+    initial, first, reopened = [r.body for r in endpoint.requests]
+    assert any(t.get("name") == SPEC["name"] for t in initial["tools"])
+    for body in (first, reopened):
+        names = [t.get("name") for t in body["tools"]]
+        assert override["name"] not in names and names.count(SPEC["name"]) == int(operation != "supplied")
+    repository = ConversationRepository(store)
+    assert repository.get_conversation(source).context_snapshot["app_server_dynamic_tools"] == [SPEC]
+    assert repository.get_conversation(target).context_snapshot.get("app_server_dynamic_tools", []) == (
+        [] if operation == "supplied" else [SPEC])
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("reply,text", [
     *FROZEN_NATIVE_RESULTS,
     pytest.param("rpc-error", "dynamic tool request failed", id="rpc-error"),
