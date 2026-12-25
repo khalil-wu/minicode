@@ -1,4 +1,5 @@
 import { useId, useMemo, useState } from "react";
+import { FileViewerOptionIcon } from "./FileViewerOptionIcon";
 import { SelectMenu } from "../components/SelectMenu";
 import { usePluginViewerCatalog } from "../hooks/usePluginViewerCatalog";
 import { useSettingsHost } from "../hooks/useSettingsHost";
@@ -132,6 +133,11 @@ function FileExtensionRow({
           className="settings-select settings-select-regular"
           popoverClassName="file-type-handlers-menu"
           itemRole="menuitemradio"
+          hideTriggerIcon
+          renderOptionIcon={value => {
+            const viewer = matching.find(option => pluginViewerIdentity(option) === value);
+            return viewer ? <FileViewerOptionIcon viewer={viewer} /> : null;
+          }}
           triggerChevron="regular"
           ariaLabel={tr("选择 .{v0} 文件的查看器", { v0: extension })}
           value={selectValue}

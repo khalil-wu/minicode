@@ -276,6 +276,27 @@ describe("plugin viewer preferences core logic", () => {
 });
 
 describe("FileTypeHandlersTab UI & persistence", () => {
+  it("shows the plugin glyph only in the sorted radio options, including after a failed save", async () => {
+    createDesktopStub({
+      catalogs: { local: { hostId: "local", fileViewers: [BETA_VIEWER, ALPHA_VIEWER], urlViewers: [] } },
+      failSetOnce: true,
+    });
+    render(<LanguageProvider locale="zh-CN"><FileTypeHandlersTab /></LanguageProvider>);
+    const trigger = await screen.findByRole("button", { name: /^选择 .csv 文件的查看器/ });
+    fireEvent.click(trigger);
+    const choices = await screen.findAllByRole("menuitemradio");
+    expect(choices.map(choice => choice.textContent)).toEqual(["内置", "Sheet Alpha", "Sheet Beta"]);
+    expect(choices.map(choice => choice.querySelector(".mc-select-option-icon svg")?.getAttribute("width")))
+      .toEqual([undefined, "16", "16"]);
+    fireEvent.click(choices[1]);
+    fireEvent.click(await screen.findByRole("button", { name: "重试" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(trigger.querySelector(".mc-select-option-icon")).toBeNull();
+    fireEvent.click(trigger);
+    const selected = await screen.findByRole("menuitemradio", { name: "Sheet Alpha", checked: true });
+    expect(selected.querySelector(".mc-select-option-icon svg")).toBeTruthy();
+  });
+
   it("keeps an unavailable compound extension independent from its shorter suffix in Settings", async () => {
     const csv = preferredViewerStorageKey("local", "csv");
     const compound = preferredViewerStorageKey("local", "data.csv");

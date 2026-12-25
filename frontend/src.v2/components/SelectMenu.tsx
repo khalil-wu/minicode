@@ -53,6 +53,7 @@ type SelectMenuProps = ({
   menuWidth?: number;
   sideOffset?: number;
   align?: "start" | "end";
+  hideTriggerIcon?: boolean;
   renderOptionIcon?: (value: string) => ReactNode;
   optionDescriptions?: Readonly<Record<string, string>>;
   search?: {
@@ -465,7 +466,7 @@ export const SelectMenu = (props: SelectMenuProps) => {
       >
         <span className="mc-select-trigger-value">
           {loading && <SelectMenuLoadingIndicator />}
-          {selected && renderOptionIcon && <span className="mc-select-option-icon" aria-hidden="true">{renderOptionIcon(selected.value)}</span>}
+          {selected && !props.hideTriggerIcon && renderOptionIcon && <span className="mc-select-option-icon" aria-hidden="true">{renderOptionIcon(selected.value)}</span>}
           <span className="mc-select-trigger-label">{selectedText || t("请选择")}</span>
           {selectedDescription && <span className="mc-select-trigger-description">{selectedDescription}</span>}
         </span>

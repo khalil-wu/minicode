@@ -26,3 +26,8 @@ In 509236.9d5822ab29.js, AwDt.p reads Zoa6.B before matching suffixes.
 Zoa6.$ serializes mutations. Openers see the last queued selection per key,
 including Built-in. Each write starts from persisted preferences only. The
 opener rechecks after asynchronous catalog lookup and preference reads.
+
+sPQ7.N supplies viGm.K to the plugin radio options only. The default 16px
+monochrome variant follows 509236 tnXU.X, 182679 m76v.R and ZO90.u (alpha
+or inverted luminance mask), falling back to the existing plugin-light-16
+artwork from 953835.37b8cf3858.js zeOu.Kq / yiP8. The trigger stays text-only.
