@@ -71,6 +71,8 @@ def tool_call_pending_event(
     )
     event.data["streaming_announcement"] = True
     tool = tool_registry.get_tool(start.name) if tool_registry is not None else None
+    if start.native_name and tool_registry is not None and tool is None:
+        event.data["visibility"] = "hidden"
     _append_registered_mcp_metadata(event, tool)
     return event
 
@@ -242,6 +244,8 @@ def tool_call_start_event(
         command_actions=command_actions_for_tool(tc.name, tc.arguments, workspace_root),
     )
     event.data["streaming_announcement"] = False
+    if tc.native_name and tool_registry is not None and tool_registry.get_tool(tc.name) is None:
+        event.data["visibility"] = "hidden"
     _append_registered_mcp_metadata(event, executable_tool_for_call(tc, tool_registry))
     request = getattr(tc, "_final_tool_request", None)
     if request is not None and request.exec_policy is not None:

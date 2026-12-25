@@ -1,13 +1,38 @@
 """Codex protocol/src/dynamic_tools.rs. See NOTICE.source-dynamic-tool-and-patch-operation-registration."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Iterable, Iterator, Mapping
 from typing import Any
 
 from .protocol import INVALID_REQUEST, JsonRpcError
 from .thread_items import invalid_type
 
 _LEGACY_FIELDS = ("namespace", "name", "description", "inputSchema", "deferLoading", "exposeToContext")
+
+
+def dynamic_tool_registrations(
+    specs: Iterable[Mapping[str, Any]],
+) -> Iterator[tuple[str, Mapping[str, Any]]]:
+    """Keep existing registry names unless distinct ToolNames share the same spelling."""
+    entries = []
+    for spec in specs:
+        if not isinstance(spec, Mapping) or not spec.get("name"):
+            continue
+        namespace = str(spec.get("namespace") or "").strip()
+        name = str(spec["name"])
+        if not namespace and name in {"exec_command", "shell_command"}:
+            # register_external_with_exposure reserves both even when the
+            # receiving model has no corresponding execution tool.
+            continue
+        flat = f"{namespace}__{name}" if namespace else name
+        entries.append((flat, namespace, name, spec))
+    counts = Counter(flat for flat, *_ in entries)
+    for flat, namespace, name, spec in entries:
+        # A dot cannot appear in either validated Responses identifier. This
+        # private key never replaces the provider's namespace or function name.
+        key = f"{namespace}.{name}" if namespace and counts[flat] > 1 else flat
+        yield key, spec
 
 
 def canonical_dynamic_tools(values: list[Any], *, internal: bool = False) -> bool:

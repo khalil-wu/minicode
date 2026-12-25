@@ -4244,10 +4244,16 @@ class OpenAIAdapter(LLMAdapter):
         metadata: dict[str, Any] | None = None,
     ) -> AsyncIterator[StreamEvent]:
         runtime_tool_names = {
-            f"{namespace['name']}__{namespace['tool_name']}": tool["function"]["name"]
+            (namespace["name"], namespace["tool_name"]): tool["function"]["name"]
             for tool in tools or ()
             if (namespace := tool.get("_minicode_namespace")) is not None
         }
+
+        def runtime_call(call):
+            key = (call.native_namespace or "functions", call.native_name)
+            name = runtime_tool_names.get(key, call.name)
+            return replace(call, name=name) if name != call.name else call
+
         request = None
         compact_items = None
         if self._settings.responses_websocket:
@@ -4262,12 +4268,10 @@ class OpenAIAdapter(LLMAdapter):
         stream = self._stream_responses_events(messages, tools, metadata=metadata, websocket_request=request)
         try:
             async for event in stream:
-                if event.tool_call_start is not None and event.tool_call_start.name in runtime_tool_names:
-                    event = replace(event, tool_call_start=replace(event.tool_call_start,
-                        name=runtime_tool_names[event.tool_call_start.name]))
+                if event.tool_call_start is not None:
+                    event = replace(event, tool_call_start=runtime_call(event.tool_call_start))
                 if event.tool_calls:
-                    event = replace(event, tool_calls=[replace(call, name=runtime_tool_names[call.name])
-                        if call.name in runtime_tool_names else call for call in event.tool_calls])
+                    event = replace(event, tool_calls=[runtime_call(call) for call in event.tool_calls])
                 if request is not None:
                     if compact_items is not None:
                         compact_items.extend(event.provider_items)
@@ -4492,7 +4496,7 @@ class OpenAIAdapter(LLMAdapter):
         pending_tool_calls: list[ToolCallEvent] = []
         response_tool_items: dict[str, dict[str, str]] = {}
         response_tool_delta_bytes: dict[int, int] = {}
-        finalized_response_tool_shapes: dict[str, tuple[str, str]] = {}
+        finalized_response_tool_shapes: dict[str, tuple[str, str, str]] = {}
         response_tool_start_count = 0
         response_output_item_metadata: dict[str, dict[str, Any]] = {}
         response_message_phases: dict[str, str] = {}
@@ -4649,7 +4653,7 @@ class OpenAIAdapter(LLMAdapter):
                 slot["arguments"] = arguments_value
                 slot["encrypted_function_args"] = encrypted_function_args
                 return None, None
-            shape = (runtime_name, _json_fingerprint(arguments))
+            shape = (native_namespace or "functions", name, _json_fingerprint(arguments))
             keys = [key for key in (call_id, item_id) if key]
             existing_shapes = {
                 finalized_response_tool_shapes[key]
@@ -5766,6 +5770,7 @@ class OpenAIAdapter(LLMAdapter):
                                     id=call_id or item_id,
                                     name=runtime_name,
                                     index=response_tool_start_count,
+                                    native_namespace=native_namespace, native_name=name,
                                 ),
                             )
                             response_tool_start_count += 1
@@ -6395,11 +6400,11 @@ class OpenAIAdapter(LLMAdapter):
             return
         if terminal_tool_calls and pending_tool_calls:
             streamed_shape = [
-                (call.id, call.name, _json_fingerprint(call.arguments))
+                (call.id, call.native_namespace or "functions", call.name, _json_fingerprint(call.arguments))
                 for call in pending_tool_calls
             ]
             terminal_shape = [
-                (call.id, call.name, _json_fingerprint(call.arguments))
+                (call.id, call.native_namespace or "functions", call.name, _json_fingerprint(call.arguments))
                 for call in terminal_tool_calls
             ]
             if streamed_shape != terminal_shape:

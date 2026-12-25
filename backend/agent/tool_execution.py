@@ -990,6 +990,11 @@ def invalid_tool_call_guard_reason(
             "Issue one new call with a unique id if the action is still needed."
         )
     if tool_registry.get_tool(name) is None:
+        if tc.native_name:
+            # registry.rs::unsupported_tool_call_message formats the native
+            # ToolName, never the registry key used for dispatch.
+            prefix = tc.native_namespace if tc.native_namespace != "functions" else ""
+            return f"unsupported call: {prefix}{tc.native_name}"
         available_names = tool_registry.list_tools()
         suggestions = difflib.get_close_matches(name, available_names, n=5, cutoff=0.25)
         available = ", ".join(suggestions) or ", ".join(available_names[:5]) or "none"

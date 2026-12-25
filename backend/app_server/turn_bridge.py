@@ -28,6 +28,7 @@ from backend.agent.turn_input import TurnInput, TurnInputQueue
 from backend.agent.turn_state import complete_agent_message_block, content_from_blocks, record_user_input_block
 from backend.async_cleanup import to_thread_cancel_safe
 from backend.ids import new_uuid7
+from .dynamic_tools import dynamic_tool_registrations
 from .protocol import JsonRpcSession, v2_turn_error
 from .thread_rollout import session_source_kind, thread_turn_responses_metadata
 
@@ -3248,7 +3249,7 @@ def _validate_dynamic_tool_function(
     *,
     namespace: str | None,
     namespace_description: str | None = None,
-    seen_names: set[str],
+    seen_names: set[tuple[str | None, str]],
     allow_legacy_expose: bool = False,
 ) -> dict[str, Any]:
     raw_name = entry.get("name")
@@ -3260,7 +3261,7 @@ def _validate_dynamic_tool_function(
     _validate_dynamic_tool_identifier(name, "dynamic tool name", _DYNAMIC_TOOL_NAME_MAX_LEN)
     if name == "mcp" or name.startswith("mcp__"):
         raise ValueError(f"dynamic tool name is reserved: {name}")
-    full_key = f"{namespace}__{name}" if namespace else name
+    full_key = (namespace, name)
     if full_key in seen_names:
         if namespace:
             raise ValueError(f"duplicate dynamic tool name in namespace {namespace}: {name}")
@@ -3318,7 +3319,7 @@ def normalize_dynamic_tools(raw_tools: Any) -> list[dict[str, Any]]:
     has_canonical = canonical_dynamic_tools(raw_tools, internal=True)
 
     normalized: list[dict[str, Any]] = []
-    seen_names: set[str] = set()
+    seen_names: set[tuple[str | None, str]] = set()
     seen_namespaces: set[str] = set()
 
     if has_canonical:
@@ -3458,7 +3459,7 @@ def _accumulate_token_usage(
     }
 
 
-def _dynamic_tool_declaration(spec: Mapping[str, Any]) -> type | None:
+def _dynamic_tool_declaration(spec: Mapping[str, Any], *, registered_name: str | None = None) -> type | None:
     """Expose the client declaration before an executing turn or RPC session exists."""
     from backend.tools.base import BaseTool, PermissionLevel, ToolSchema, default_namespace_description
     from backend.tools.contracts import ToolSpec
@@ -3468,7 +3469,8 @@ def _dynamic_tool_declaration(spec: Mapping[str, Any]) -> type | None:
         return None
     raw_name = str(spec["name"])
     namespace = str(spec.get("namespace") or "").strip() or None
-    reg_name = f"{namespace}__{raw_name}" if namespace else raw_name
+    legacy_name = f"{namespace}__{raw_name}" if namespace else raw_name
+    reg_name = registered_name or legacy_name
     tool_description = str(spec.get("description") or "")
     raw_ns_desc = (
         spec.get("namespaceDescription")
@@ -3502,6 +3504,7 @@ def _dynamic_tool_declaration(spec: Mapping[str, Any]) -> type | None:
         idempotent = False
         third_party = True
         is_dynamic_tool = True
+        policy_deny_aliases = (legacy_name,) if reg_name != legacy_name else ()
         dynamic_namespace = namespace
         dynamic_tool_name = raw_name
         model_namespace = namespace or ""
@@ -3517,6 +3520,7 @@ def _dynamic_tool_declaration(spec: Mapping[str, Any]) -> type | None:
                 third_party=True,
                 namespace=namespace or "functions",
                 is_dynamic_tool=True,
+                policy_deny_aliases=self.policy_deny_aliases,
             )
 
         def get_schema(self) -> ToolSchema:
@@ -3541,6 +3545,7 @@ def _dynamic_tool_declaration(spec: Mapping[str, Any]) -> type | None:
 def _create_app_server_dynamic_tool(
     spec: Mapping[str, Any],
     *,
+    registered_name: str | None = None,
     session: JsonRpcSession,
     thread_id: str,
     turn_id: str,
@@ -3550,7 +3555,7 @@ def _create_app_server_dynamic_tool(
 ) -> Any:
     from backend.tools.base import CodeModeToolResult, CodeModeToolResultFormat, ToolResult
 
-    declaration = _dynamic_tool_declaration(spec)
+    declaration = _dynamic_tool_declaration(spec, registered_name=registered_name)
     if declaration is None:
         return None
     namespace, raw_name = declaration.dynamic_namespace, declaration.dynamic_tool_name
@@ -5347,11 +5352,10 @@ async def run_thread_turn(
                 for existing_name in list(reg_target.list_tools()):
                     if reg_target.get_tool_owner(existing_name) == "app_server_dynamic":
                         reg_target.unregister(existing_name)
-                for dyn_spec in raw_specs:
-                    if not isinstance(dyn_spec, Mapping):
-                        continue
+                for registered_name, dyn_spec in dynamic_tool_registrations(raw_specs):
                     dyn_tool = _create_app_server_dynamic_tool(
                         dyn_spec,
+                        registered_name=registered_name,
                         session=session,
                         thread_id=thread_id,
                         turn_id=turn_id,

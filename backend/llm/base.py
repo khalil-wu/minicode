@@ -375,6 +375,8 @@ class ToolCallStartEvent:
     id: str
     name: str
     index: int = 0
+    native_namespace: str = ""
+    native_name: str = ""
 
 
 @dataclass
