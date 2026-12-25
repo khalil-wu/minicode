@@ -317,3 +317,48 @@ def test_overflow_trimming_pairs_search_by_type_and_id(search_first, output_firs
     if output_first:
         removed = removed[::-1]
     assert trim_compaction_input([removed[0], *kept, removed[1]]) == list(kept)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("search_first", [True, False])
+@pytest.mark.parametrize("result_first", [True, False])
+async def test_parallel_search_and_function_shared_id_across_websocket_restart(tmp_path, search_first, result_first):
+    from backend.tests.test_responses_websocket import collect, endpoint
+
+    async def respond(socket, request, index):
+        await socket.send(json.dumps(terminal(str(index))))
+
+    search = {"type": "tool_search_call", "call_id": "call-1", "execution": "client",
+              "arguments": {"query": "inspect"}}
+    items = [search, function_call()] if search_first else [function_call(), search]
+    tools = [{"type": "function", "name": "inspect"}]
+    results = [("tool_search", ToolResult("", tool_search_output=tools)), ("inspect", ToolResult("done"))]
+    if not result_first:
+        results.reverse()
+    snapshot = tmp_path / "history.json"
+    for restored in (False, True):
+        async with endpoint(respond, handle_warmup=True) as (adapter, requests, connections):
+            context = ContextBuilder(llm=adapter, workspace_root=tmp_path)
+            if restored:
+                context.load_snapshot(json.loads(snapshot.read_text()))
+            else:
+                context.append_user("inspect")
+                context.append_assistant_tool_calls([
+                    ToolCallEvent(item["call_id"], item.get("name", "tool_search"), {},
+                                  native_type="tool_search_call" if item is search else "") for item in items
+                ], provider_items=items)
+                for name, value in results:
+                    context.append_tool_result("call-1", name, value)
+                snapshot.write_text(json.dumps(context.export_snapshot()))
+            assert context._history_store.repair() == 0
+            messages = context._get_history_within_budget()
+            batch = next(i for i, message in enumerate(messages) if message.tool_calls)
+            assert trim_compaction_input(messages[batch:]) == []
+            assert (await collect(adapter, messages))[-1].type == StreamEventType.DONE
+            assert len(connections) == len(requests) == 1
+            assert "previous_response_id" not in requests[0]
+            paired = [item for item in requests[0]["input"] if item.get("call_id") == "call-1"]
+            assert paired[:2] == items
+            assert len(paired) == 4
+            assert paired[2 if result_first else 3]["tools"] == tools
+            assert paired[3 if result_first else 2]["output"] == "done"

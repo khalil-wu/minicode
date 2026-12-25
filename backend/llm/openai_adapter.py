@@ -6770,15 +6770,18 @@ class OpenAIAdapter(LLMAdapter):
         result: list[dict[str, Any]] = []
         custom_call_ids: set[str] = set()
         search_call_ids: set[str] = set()
+        pending_function_ids: set[str] = set()
         untyped_search_results: set[str] = set()
         deferred_tool_notes: list[dict[str, Any]] = []
 
-        def track_search_call(item: dict[str, Any]) -> None:
+        def track_tool_item(item: dict[str, Any]) -> None:
             if call_id := item.get("call_id"):
                 if item.get("type") == "tool_search_call":
                     search_call_ids.add(call_id)
                 elif item.get("type") in {"function_call", "custom_tool_call", "local_shell_call"}:
-                    search_call_ids.discard(call_id)
+                    pending_function_ids.add(call_id)
+                elif item.get("type") in {"function_call_output", "custom_tool_call_output"}:
+                    pending_function_ids.discard(call_id)
 
         for msg in messages:
             windows = native_compaction_windows(msg)
@@ -6789,7 +6792,7 @@ class OpenAIAdapter(LLMAdapter):
                 for window in windows:
                     result.extend(window["output"])
                     for item in window["output"]:
-                        track_search_call(item)
+                        track_tool_item(item)
                     custom_call_ids.update(item["call_id"] for item in window["output"] if item["type"] == "custom_tool_call")
                 continue
             role = str(msg.role or "").strip().lower()
@@ -6873,7 +6876,7 @@ class OpenAIAdapter(LLMAdapter):
                         provider_function_call_ids.add(str(item.get("call_id") or item.get("id") or ""))
                         if kind == "custom_tool_call":
                             custom_call_ids.add(item["call_id"])
-                        track_search_call(item)
+                        track_tool_item(item)
                 assistant_text = _message_content_text(msg.content)
                 provider_replaces_scalar = any(
                     item.get("type") == "agent_message"
@@ -6898,7 +6901,7 @@ class OpenAIAdapter(LLMAdapter):
                     for tc in msg.tool_calls:
                         if tc.id not in provider_function_call_ids:
                             result.append(_responses_function_call_input_item(tc))
-                            track_search_call(result[-1])
+                            track_tool_item(result[-1])
             elif role == "tool":
                 standalone_items = [
                     deepcopy(item)
@@ -6913,7 +6916,9 @@ class OpenAIAdapter(LLMAdapter):
                     continue
                 # normalize.rs:37–94, 171–233 pairs search results across the full
                 # prompt. A later typed result takes precedence over legacy text.
-                if (msg.tool_call_id in search_call_ids and msg.tool_search_output is None
+                # A function and a search may share an ID in either order.
+                if (msg.tool_call_id in search_call_ids and msg.tool_call_id not in pending_function_ids
+                        and msg.tool_search_output is None
                         and msg.content_kind != "code_mode.notify"):
                     untyped_search_results.add(msg.tool_call_id)
                     continue
@@ -6932,6 +6937,7 @@ class OpenAIAdapter(LLMAdapter):
                     output_item.pop("status", None)
                 if msg.tool_call_id and (item_id := msg.content_metadata.get("model_item_id")):
                     output_item["id"] = item_id
+                track_tool_item(output_item)
                 result.append(output_item)
 
         if deferred_tool_notes:
