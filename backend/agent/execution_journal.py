@@ -137,6 +137,13 @@ _TOOL_USE_OPTIONAL_FIELDS = (
     "arguments_complete",
 )
 
+# A terminal closure can be recorded while another turn is already running.
+# Keep the originating request's identity and presentation on that result.
+_UNRESOLVED_TOOL_FIELDS = (
+    "streaming_announcement", "command_presentation", "execution_started_at", "command_actions",
+    "turn_id", "iteration_id", "call_source",
+)
+
 _TOOL_RESULT_OPTIONAL_FIELDS = (
     "native_web_search",
     "mcp_source",
@@ -1321,8 +1328,7 @@ class ExecutionJournal:
                     "idempotent": bool(tool_call.get("idempotent", False)),
                     "idempotency_key": str(tool_call.get("idempotency_key") or ""),
                     "request_digest": str(tool_call.get("request_digest") or ""),
-                    **{field: deepcopy(tool_call[field]) for field in (
-                        "streaming_announcement", "command_presentation", "execution_started_at", "command_actions") if field in tool_call},
+                    **{field: deepcopy(tool_call[field]) for field in _UNRESOLVED_TOOL_FIELDS if field in tool_call},
                     "recovery_policy": (
                         "retry_safe"
                         if bool(tool_call.get("idempotent", False))
@@ -1358,8 +1364,7 @@ class ExecutionJournal:
                         "idempotent": bool(tool_call.get("idempotent", False)),
                         "idempotency_key": str(tool_call.get("idempotency_key") or ""),
                         "request_digest": str(tool_call.get("request_digest") or ""),
-                        **{field: deepcopy(tool_call[field]) for field in (
-                            "streaming_announcement", "command_presentation", "execution_started_at", "command_actions") if field in tool_call},
+                        **{field: deepcopy(tool_call[field]) for field in _UNRESOLVED_TOOL_FIELDS if field in tool_call},
                         "recovery_policy": (
                             "retry_safe"
                             if bool(tool_call.get("idempotent", False))
@@ -1415,8 +1420,7 @@ class ExecutionJournal:
                     "termination_reason": clean_reason,
                     "synthetic": True,
                     "request_digest": str(item.get("request_digest") or ""),
-                    **{field: deepcopy(item[field]) for field in (
-                        "streaming_announcement", "command_presentation", "execution_started_at", "command_actions") if field in item},
+                    **{field: deepcopy(item[field]) for field in _UNRESOLVED_TOOL_FIELDS if field in item},
                 },
                 tool_name=str(item["tool_name"]),
                 parent_event_id=str(item.get("event_id") or ""),

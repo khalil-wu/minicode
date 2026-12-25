@@ -300,6 +300,8 @@ def build_subagent_transcript_messages(
     current_user: dict[str, Any] | None = None
     current_assistant: dict[str, Any] | None = None
     tool_records: dict[str, dict[str, Any]] = {}
+    previous_tools: dict[str, tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]] = {}
+    cell_uses: dict[str, dict[str, Any]] = {}
     run_started_at = 0
     current_turn_id = ""
     final_text: str = ""
@@ -460,6 +462,8 @@ def build_subagent_transcript_messages(
                 block["content"] = public_text(block.get("content"), max_chars=262_144)
         if blocks:
             assistant["blocks"] = blocks
+        if current_turn_id:
+            previous_tools[current_turn_id] = blocks, tool_records
         if current_user is not None:
             messages.extend((current_user, assistant))
         else:
@@ -591,18 +595,52 @@ def build_subagent_transcript_messages(
             })
             continue
 
+        if event_type in {"tool_use", "tool_result"}:
+            if event_type == "tool_use":
+                tool_call = payload.get("tool_call")
+                if not isinstance(tool_call, dict):
+                    raise ValueError(f"Subagent journal tool use {event_id!r} has no tool_call object")
+                call_id = str(tool_call.get("id") or "").strip()
+                tool_name = str(tool_call.get("name") or "").strip()
+                if not call_id:
+                    raise ValueError(f"Subagent journal tool use {event_id!r} has no call id")
+                if not tool_name:
+                    raise ValueError(f"Subagent journal tool use {call_id!r} has no tool name")
+                fact = tool_call
+            else:
+                call_id = str(payload.get("tool_call_id") or payload.get("call_id") or "").strip()
+                if not call_id:
+                    raise ValueError(f"Subagent journal tool result {event_id!r} has no call id")
+                # Older synthetic results only retained the tool_use event link.
+                origin = cell_uses.get(str(raw_event.get("parent_event_id") or ""))
+                if origin and (origin["id"] != call_id or any(
+                    payload.get(key) and payload[key] != origin.get(key) for key in ("turn_id", "call_source")
+                )):
+                    continue
+                fact = origin or payload
+
+            # Codex thread_history.rs turn_mut/upsert_item resolves a scoped
+            # callback against its original turn, even after a new turn starts.
+            source = fact.get("call_source")
+            is_cell = isinstance(source, dict) and source.get("kind") == "code_mode"
+            turn_id = str(fact.get("turn_id") or "")
+            if is_cell and turn_id and current_turn_id and turn_id != current_turn_id:
+                target = previous_tools.get(turn_id)
+                if target is None:
+                    continue
+                blocks, records = target
+                if call_id not in records and (event_type == "tool_result" or source.get("parent_call_id") not in records):
+                    continue
+            else:
+                blocks = _ensure_assistant(timestamp, event_id)["blocks"]
+                records = tool_records
+            if is_cell:
+                if call_id in records and records[call_id].get("callSource") != source:
+                    continue
+                if event_type == "tool_use":
+                    cell_uses[event_id] = fact
+
         if event_type == "tool_use":
-            assistant = _ensure_assistant(timestamp, event_id)
-            blocks = assistant["blocks"]
-            tool_call = payload.get("tool_call")
-            if not isinstance(tool_call, dict):
-                raise ValueError(f"Subagent journal tool use {event_id!r} has no tool_call object")
-            call_id = str(tool_call.get("id") or "").strip()
-            tool_name = str(tool_call.get("name") or "").strip()
-            if not call_id:
-                raise ValueError(f"Subagent journal tool use {event_id!r} has no call id")
-            if not tool_name:
-                raise ValueError(f"Subagent journal tool use {call_id!r} has no tool name")
             public_call = project_public_tool_call({
                 **tool_call,
                 "id": call_id,
@@ -611,10 +649,10 @@ def build_subagent_transcript_messages(
                 "status": str(tool_call.get("status") or "running"),
                 "started_at": timestamp,
             })
-            record = tool_records.get(call_id)
+            record = records.get(call_id)
             if record is None:
                 record = public_call
-                tool_records[call_id] = record
+                records[call_id] = record
                 blocks.append({"type": "tool_call", "record": record})
             else:
                 started_at = min(int(record.get("startedAt") or timestamp), timestamp)
@@ -624,11 +662,6 @@ def build_subagent_transcript_messages(
             continue
 
         if event_type == "tool_result":
-            assistant = _ensure_assistant(timestamp, event_id)
-            blocks = assistant["blocks"]
-            call_id = str(payload.get("tool_call_id") or payload.get("call_id") or "").strip()
-            if not call_id:
-                raise ValueError(f"Subagent journal tool result {event_id!r} has no call id")
             raw_status = str(payload.get("status") or "").strip().lower()
             status = {
                 "completed": "success", "success": "success", "failed": "failed",
@@ -656,7 +689,7 @@ def build_subagent_transcript_messages(
                     raise ValueError(
                         f"Subagent journal tool result {call_id!r} has an invalid finished_at"
                     ) from exc
-            record = tool_records.get(call_id)
+            record = records.get(call_id)
             if record is None:
                 tool_name = str(payload.get("tool_name") or payload.get("name") or "").strip()
                 if not tool_name:
@@ -674,7 +707,7 @@ def build_subagent_transcript_messages(
                     "summary": output,
                     "output_preview": output,
                 })
-                tool_records[call_id] = record
+                records[call_id] = record
                 blocks.append({"type": "tool_call", "record": record})
             else:
                 raw_duration = payload.get("duration_ms")
@@ -717,7 +750,7 @@ def build_subagent_transcript_messages(
                 if str(item or "").strip()
             }
             for superseded_id in superseded_ids:
-                superseded = tool_records.get(superseded_id)
+                superseded = records.get(superseded_id)
                 if superseded is None:
                     continue
                 superseded["temporaryRemoved"] = True
