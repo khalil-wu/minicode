@@ -1198,7 +1198,7 @@ export const createChatSlice: StateCreator<AppStore, [], [], ChatSlice> = (set, 
       return next;
     }));
   },
-  bindStreamingTurn: (conversationId, messageId, turnId, startedAt, requestedReasoningEffort) => {
+  bindStreamingTurn: (conversationId, messageId, turnId, startedAt, requestedReasoningEffort, workItemReceivedAt) => {
     const normalizedTurnId = turnId?.trim();
     if (!normalizedTurnId) return;
     set((s) => updateMessagesForConversation(s, conversationId, (messages) => {
@@ -1207,10 +1207,12 @@ export const createChatSlice: StateCreator<AppStore, [], [], ChatSlice> = (set, 
       const message = messages[index];
       if (message.turnId && message.turnId !== normalizedTurnId) return null;
       const bindEffort = requestedReasoningEffort !== undefined && message.requestedReasoningEffort === undefined;
-      if (!bindEffort && message.turnId === normalizedTurnId && (startedAt === undefined || message.runStartedAt === startedAt)) return null;
+      const bindWorkStart = workItemReceivedAt !== undefined && message.firstTurnWorkItemStartedAtMs === undefined;
+      if (!bindWorkStart && !bindEffort && message.turnId === normalizedTurnId && (startedAt === undefined || message.runStartedAt === startedAt)) return null;
       const next = messages.slice();
       next[index] = { ...message, turnId: normalizedTurnId,
         ...(bindEffort ? { requestedReasoningEffort } : {}),
+        ...(bindWorkStart ? { firstTurnWorkItemStartedAtMs: workItemReceivedAt } : {}),
         ...(startedAt === undefined ? {} : { timestamp: startedAt, runStartedAt: startedAt }),
       };
       return next;
