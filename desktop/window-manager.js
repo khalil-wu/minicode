@@ -1362,12 +1362,18 @@ function syncPresentationSlideshow(sessionId, patch = {}) {
     entry.aspectRatio = patch.aspectRatio.trim();
   }
   if (Array.isArray(patch.slides) && patch.slides.length > 0) {
+    const activeId = entry.slides[entry.currentSlideIndex]?.id;
     entry.slides = patch.slides.map((s, idx) => ({
       id: typeof s?.id === "string" ? s.id : `slide-${idx + 1}`,
       background: typeof s?.background === "string" ? s.background : "#ffffff",
       elements: Array.isArray(s?.elements) ? s.elements : [],
       speakerNotes: typeof s?.speakerNotes === "string" ? s.speakerNotes : "",
     }));
+    // session.patched carries slides alone. Match PresentationEditor.applyOps
+    // when a slide moves or disappears, unless the caller also navigates.
+    if (!Number.isInteger(patch.currentSlideIndex)) {
+      entry.currentSlideIndex = Math.max(0, entry.slides.findIndex((slide) => slide.id === activeId));
+    }
   }
   if (Number.isInteger(patch.currentSlideIndex)) {
     entry.currentSlideIndex = Math.max(0, Math.min(entry.slides.length - 1, patch.currentSlideIndex));
