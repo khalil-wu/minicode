@@ -8,6 +8,8 @@ import {
   bytesToBase64,
   clearPersistedArtifactFilesForTests,
   closeArtifactEditor,
+  openArtifactEditor,
+  getPersistedArtifactFile,
   columnIndexToLetters,
 } from "../lib/artifact-session-client";
 
@@ -23,6 +25,22 @@ afterEach(() => {
 });
 
 describe("WorkbookEditor parity (FE-004, FE-005, FE-006)", () => {
+  it("retains a dirty workspace XLSX when the browser has no file writer", async () => {
+    const filePath = "/repo/existing.xlsx";
+    const sourceBytesBase64 = bytesToBase64(buildXlsxBytesFromState(buildInitialSpreadsheetFromCsv("Item,Value\nQ1,150", "Sheet1")));
+    openArtifactEditor({ artifactType: "spreadsheet", filePath, workspaceRoot: "/repo", sourceFormat: "xlsx", sourceBytesBase64 });
+    render(<WorkbookEditor filePath={filePath} onClose={vi.fn()} />);
+    const input = await screen.findByLabelText(/公式或单元格内容|Formula or cell value/);
+    fireEvent.change(input, { target: { value: "Edited" } });
+    fireEvent.submit(input.closest("form")!);
+    const tone = () => screen.getByTestId("workbook-sync-state").getAttribute("data-tone");
+    await waitFor(() => expect(tone()).toBe("dirty"));
+    fireEvent.click(screen.getByRole("button", { name: /保存|Save/ }));
+    await waitFor(() => expect(screen.queryByTestId("workbook-save-error")).toBeTruthy());
+    expect(tone()).toBe("dirty");
+    expect(getPersistedArtifactFile(filePath)).toBeNull();
+  });
+
   it("AUDIT261205-FE-004: imports real existing XLSX bytes, persists edits on Save, and restores them after close & reopen", async () => {
     const originalBytes = buildXlsxBytesFromState({
       activeSheetId: "sheet-1",

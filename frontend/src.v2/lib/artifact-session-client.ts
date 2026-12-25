@@ -1860,6 +1860,7 @@ export const artifactSessionClient = {
   async markSaved(
     sessionId: string,
     options?: {
+      requireFileWrite?: boolean;
       persistLocalBytes?: (payload: { filePath: string; format: ArtifactSourceFormat; bytes: Uint8Array; bytesBase64: string }) => Promise<void>;
     },
   ): Promise<ArtifactSessionSnapshot> {
@@ -1870,6 +1871,10 @@ export const artifactSessionClient = {
     const session = localSessions.get(sessionId);
     if (!session) throw new Error(`Artifact session not found: ${sessionId}`);
 
+    // A browser session cache cannot acknowledge a workspace file write.
+    if (options?.requireFileWrite && (!session.filePath || !options.persistLocalBytes)) {
+      throw new Error("File writes are unavailable");
+    }
     if (session.filePath) {
       const fmt = inferClientSourceFormat(session.artifactType, undefined, session.filePath);
       let bytes: Uint8Array;

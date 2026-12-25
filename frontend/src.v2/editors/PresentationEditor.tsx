@@ -471,7 +471,9 @@ export function PresentationEditor({
             return false;
           }
         }
-        const saved = await artifactSessionClient.markSaved(snapshot.sessionId);
+        const saved = await artifactSessionClient.markSaved(snapshot.sessionId, {
+          requireFileWrite: Boolean(targetPath && routeSnapshot?.workspaceRoot),
+        });
         setSnapshot((prev) => prev ? { ...prev, ...saved, state: prev.state } : prev);
         setSaveError("");
         pushToast(
