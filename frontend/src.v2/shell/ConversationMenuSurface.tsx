@@ -143,17 +143,21 @@ function NativeConversationMenu({ anchor, position, show, menu, onClose }: {
   </span>;
 }
 
-export const ConversationMenuSurface = ({
-  anchor, position, nativeMenu, onNativeMenuFallback, focusFirst = true, menuId, conversationId, conversationType, environment, archived, canCopy, isIsolated,
-  pinned = false, hasUnreadTurn = false, currentProject = "", projectOptions = [], onPin, onReadState, onProjectChange,
-  sectionOptions = [], currentSection, onSectionChange, onNewSection,
-  onRename, onCopy, onCopyLink, onCopyMarkdown, onFork, onDelete, onArchive, onClose,
-}: ConversationMenuProps) => {
+export const ConversationMenuSurface = (props: ConversationMenuProps) => {
+  const {
+    anchor, position, nativeMenu, onNativeMenuFallback, focusFirst = true, menuId, conversationId, conversationType, environment, archived, canCopy, isIsolated,
+    selected, currentProject = "", projectOptions = [], onProjectChange,
+    sectionOptions = [], currentSection, onSectionChange, onNewSection,
+    onRename, onCopy, onCopyLink, onCopyMarkdown, onFork, onDelete, onClose,
+  } = props;
+  // h95v.n keeps only selection-aware handlers. Never fall through to a
+  // single-thread operation when a batch action is unavailable.
+  const { pinned, hasUnreadTurn, onPin, onReadState, onArchive } = selected ?? props;
   const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const shortcutBindings = useAppStore(state => state.shortcutBindings);
 
-  const canOpenWindow = canOpenThreadWindow({ archived, conversationType, environment });
+  const canOpenWindow = !selected && canOpenThreadWindow({ archived, conversationType, environment });
   const otherProjects = projectOptions.filter((project) => project.id !== currentProject);
   const currentProjectName = currentProject
     ? (projectOptions.find((project) => project.id === currentProject)?.name ?? currentProject)
@@ -173,7 +177,7 @@ export const ConversationMenuSurface = ({
   ];
   const items: ConversationMenuItem[] = [
     ...(!archived ? [
-      { label: tr("重命名"), icon: icons.rename, ...threadMenuShortcut(shortcutBindings.renameThread, "Mod+Alt+R", "R"), onClick: onRename },
+      ...(!selected ? [{ label: tr("重命名"), icon: icons.rename, ...threadMenuShortcut(shortcutBindings.renameThread, "Mod+Alt+R", "R"), onClick: onRename }] : []),
       ...(onPin ? [{
         label: pinned ? (isEn ? "Unpin" : "取消置顶") : (isEn ? "Pin" : "置顶"),
         icon: pinned ? icons.unpin : icons.pin,
@@ -192,12 +196,12 @@ export const ConversationMenuSurface = ({
         ...threadMenuShortcut(shortcutBindings.openThreadInNewWindow, "", "W"),
         onClick: () => void openThreadWindow(conversationId),
       }] : []),
-      ...(projectItems.length > 0 ? [{
+      ...(!selected && projectItems.length > 0 ? [{
         label: formatMessage({ id: "threadHeader.moveToProject" }),
         icon: icons.project,
         submenu: projectItems,
       }] : []),
-      ...(onSectionChange && onNewSection ? [{
+      ...(!selected && onSectionChange && onNewSection ? [{
         label: formatMessage({ id: "sidebarCustomSections.moveTo" }),
         icon: icons.section,
         submenu: [
@@ -219,7 +223,7 @@ export const ConversationMenuSurface = ({
         ],
       }] : []),
     ] : []),
-    ...(!archived && onFork ? [
+    ...(!selected && !archived && onFork ? [
       { label: "", separator: true },
       {
         label: isEn ? "Branch chat" : "创建聊天分支",
@@ -235,20 +239,23 @@ export const ConversationMenuSurface = ({
       },
       { label: "", separator: true },
     ] : []),
-    { label: tr("复制"), icon: icons.copy, submenu: [
+    ...(!selected ? [{ label: tr("复制"), icon: icons.copy, submenu: [
       { label: isEn ? "Copy deeplink" : "复制深度链接", icon: icons.copy, menuShortcut: "L", shortcut: formatShortcutForDisplay(shortcutBindings.copyDeeplink), onClick: onCopyLink },
       { label: tr("复制为 Markdown"), icon: icons.copy, menuShortcut: "M", onClick: onCopyMarkdown },
       { label: tr("复制工作目录"), icon: icons.copy, menuShortcut: "D", shortcut: formatShortcutForDisplay(shortcutBindings.copyWorkingDirectory), disabled: !canCopy, onClick: onCopy },
-    ] },
-    ...(position ? [{ label: "", separator: true }] : []),
+    ] }] : []),
+  ];
+  if (items.length && (selected || position)) items.push({ label: "", separator: true });
+  items.push(
     { label: archived ? tr("取消归档") : tr("归档"), icon: archived ? <RotateCcw size={14} /> : icons.archive, ...(!archived && threadMenuShortcut(shortcutBindings.archiveThread, "Mod+Shift+A", "A")), onClick: onArchive },
-    ...(onDelete ? [{
+    ...(!selected && onDelete ? [{
       label: isEn ? "Permanently delete" : "永久删除",
       icon: icons.delete,
       danger: true,
       onClick: onDelete,
     }] : []),
-  ];
+  );
+  if (selected) for (const item of items) item.shortcut = item.menuShortcut;
   // Each opening has its own position object. A workspace refresh must not
   // replace an open native menu with a web menu or change its action IDs.
   const menu = useMemo(() => nativeMenu && position && anchor ? prepareNativeMenu(items) : null,

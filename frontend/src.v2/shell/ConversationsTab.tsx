@@ -35,6 +35,7 @@ import * as wsOutbox from "../protocol/ws-outbox";
 import { canonicalWorkspacePath, workspaceDisplayName } from "../lib/workspace-display";
 import { runtimePendingUserActionLabels } from "../lib/runtime-session";
 import { SessionRow, type SessionRowWaitingKind } from "./SessionRow";
+import type { SelectedChatMenu } from "./ConversationMenu";
 import { useProcessDisclosure } from "../agent-loop/components/useProcessDisclosure";
 import { useThreadPullRequestStatuses } from "./ThreadPullRequestBadge";
 import { PinnedConversationList } from "./PinnedConversationList";
@@ -61,7 +62,7 @@ import { SidebarArchivedChats } from "./SidebarArchivedChats";
 import { useDotUnreadConversationIds } from "../chat/completionNotifications";
 import { dispatchQueuedMessageHistory, recordAppUndo } from "../composer/queued-message-undo";
 import { executePinWithUndo } from "../lib/thread-undo";
-import { archiveSchedules, archiveThreadWithConfirmation, watchArchiveSchedules } from "../lib/archive-confirmation";
+import { archiveSchedules, archiveScope, archiveThreadWithConfirmation, watchArchiveSchedules } from "../lib/archive-confirmation";
 import { ActivityViewOptions, readActivityViewOptions, writeActivityViewOptions, type ActivityViewOptionsState } from "./ActivityViewOptions";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { useSidebarSections, type SidebarSection } from "../protocol/thread-metadata";
@@ -88,13 +89,49 @@ const runMenuCommand = async (command: ClientCommand): Promise<CommandResultEven
   }
 };
 
-// Pe47.e4 and cBUX.Q both use pN9j.o. Each group starts only after the
+// Pe47.e4, L23R.P and cBUX.Q use pN9j.o. Each group starts only after the
 // previous one succeeds. Only the original action absorbs per-row failures.
-const PRIORITY_ARCHIVE_BATCH_SIZE = 8;
-async function runPriorityArchiveBatches(ids: readonly string[], execute: (id: string) => Promise<void>) {
-  for (let offset = 0; offset < ids.length; offset += PRIORITY_ARCHIVE_BATCH_SIZE) {
-    await Promise.all(ids.slice(offset, offset + PRIORITY_ARCHIVE_BATCH_SIZE).map(execute));
+const ARCHIVE_BATCH_SIZE = 8;
+async function runArchiveBatches(ids: readonly string[], execute: (id: string) => Promise<void>) {
+  for (let offset = 0; offset < ids.length; offset += ARCHIVE_BATCH_SIZE) {
+    await Promise.all(ids.slice(offset, offset + ARCHIVE_BATCH_SIZE).map(execute));
   }
+}
+
+type SelectedChats = {
+  ids: string[];
+  isCurrent: () => boolean;
+  ownsThread: (id: string, live: ConversationMeta | undefined) => boolean;
+};
+
+function captureSelectedChats(ids: string[]) {
+  const { conversations, conversationId, workingDirectory } = useAppStore.getState();
+  const scope = archiveScope();
+  const members = new Set(ids);
+  const byId = new Map(conversations.filter(chat => members.has(chat.id)).map(chat => [chat.id, chat]));
+  const threads = ids.flatMap(id => byId.get(id) ?? []);
+  if (threads.length !== ids.length || !conversationId || !ids.includes(conversationId)) return;
+  const ownsThread = (id: string, live: ConversationMeta | undefined) => {
+    const initial = byId.get(id);
+    return !!initial && !!live && !live.ephemeral && live.conversationType !== "side_chat" && !live.attachedToThreadId
+      && initial.workspaceRoot === live.workspaceRoot && initial.projectId === live.projectId
+      && initial.worktreePath === live.worktreePath && initial.executionCwd === live.executionCwd
+      && initial.environment === live.environment;
+  };
+  let latest = conversations;
+  let valid = threads.every(thread => ownsThread(thread.id, thread) && !thread.archived);
+  const isCurrent = () => {
+    const state = useAppStore.getState();
+    if (scope !== archiveScope() || state.conversationId !== conversationId || state.pendingConversationSwitchId
+      || state.pendingConversationCreateId || state.workingDirectory !== workingDirectory) valid = false;
+    if (valid && latest !== state.conversations) {
+      latest = state.conversations;
+      const current = latest.filter(chat => members.has(chat.id));
+      valid = current.length === ids.length && current.every(thread => ownsThread(thread.id, thread) && !thread.archived);
+    }
+    return valid;
+  };
+  if (isCurrent()) return { threads, ids, isCurrent, ownsThread };
 }
 
 const REMOTE_HOST_APPEARANCE_KEY = "minicode:remote-host-appearance:v1";
@@ -953,12 +990,12 @@ export const ConversationsTab = memo(function ConversationsTab({
   const [retainedPriority, setRetainedPriority] = useState<ReadonlySet<string>>(() => new Set());
   const [pendingArchives, setPendingArchives] = useState<ReadonlySet<string>>(() => new Set());
   // Hide only dispatched rows. Their held positions survive out-of-order failures.
-  const markArchivePending = (id: string, pending: boolean) => setPendingArchives(previous => {
+  const markArchivePending = useCallback((id: string, pending: boolean) => setPendingArchives(previous => {
     const next = new Set(previous);
     if (pending) next.add(id);
     else next.delete(id);
     return next;
-  });
+  }), []);
   useEffect(() => {
     if (!activityView) setRetainedPriority(previous => previous.size ? new Set() : previous);
     else setRetainedPriority(previous => livePriorityIds.every(id => previous.has(id)) ? previous : new Set([...previous, ...livePriorityIds]));
@@ -1024,11 +1061,13 @@ export const ConversationsTab = memo(function ConversationsTab({
     pinnedConversations, pinnedCollapsed, hasPinnedFiles]);
   const activityUnread = activityPriority.filter(conversation => conversation.hasUnreadTurn && canUpdateThreadReadState(conversation));
   const hasReadPriority = activityPriority.some(conversation => attentionRank(conversation) === 3);
-  const archivePriorityChats = async () => {
-    const targetIds = activityPriority.map(conversation => conversation.id);
+  const archiveChats = useCallback(async (group: SelectedChats | { priority: readonly ConversationMeta[] }) => {
+    const selected = "priority" in group ? undefined : group;
+    const targetIds = "priority" in group ? group.priority.map(conversation => conversation.id) : group.ids;
+    const scope = archiveScope();
     const count = targetIds.length;
-    if (!count) return;
-    const hasRunningPriorityTargets = () => {
+    if (!count || selected && !selected.isCurrent()) return;
+    const hasRunningTargets = () => {
       const live = useAppStore.getState();
       const activePromptIds = new Set<string>();
       for (const prompt of [live.pendingAskUser, ...live.askUserQueue, live.pendingDiffReview, ...live.diffReviewQueue, live.pendingApproval, ...live.approvalQueue]) {
@@ -1038,6 +1077,11 @@ export const ConversationsTab = memo(function ConversationsTab({
       for (const item of live.runtimeSession?.pending_approvals ?? []) {
         const id = String(item?.conversation_id || "").trim();
         if (id) activePromptIds.add(id);
+      }
+      for (const thread of live.conversations) {
+        if (thread.sessionStatus === "running" || thread.sessionStatus === "waiting" || live.conversationHydration[thread.id]?.isHydrating) {
+          activePromptIds.add(thread.id);
+        }
       }
       return targetIds.some(id => activePromptIds.has(id) || isConversationRunning({
         conversationId: id,
@@ -1056,7 +1100,14 @@ export const ConversationsTab = memo(function ConversationsTab({
     const subscribe = (listener: () => void) => watchArchiveSchedules(() => {
       if (!started) listener();
     });
+    const checkOwner = (id: string, restoring = false) => {
+      const current = useAppStore.getState().conversations.find(thread => thread.id === id);
+      if (scope !== archiveScope() || selected && (!restoring || current) && !selected.ownsThread(id, current)) {
+        throw new Error(tr("聊天操作未完成，请重试。"));
+      }
+    };
     const archive = async (id: string, goHome = false) => {
+      checkOwner(id);
       markArchivePending(id, true);
       try {
         const result = await setConversationArchived(id, true, goHome ? "home" : undefined);
@@ -1068,29 +1119,32 @@ export const ConversationsTab = memo(function ConversationsTab({
     // RSO8.l_ and m5nC.r keep the original count and the modal until the
     // entire archive operation settles, including out-of-order failures.
     const confirmOptionsFor = (runningNow: boolean, scheduledNow: boolean | null) => {
-      const recent = formatMessage({ id: "sidebarElectron.priorityThreads.archiveConfirmationDescription" });
+      const recent = formatMessage({ id: selected ? "sidebarElectron.archiveSelectedThreads.confirmSubtitle"
+        : "sidebarElectron.priorityThreads.archiveConfirmationDescription" });
       const subtitle = runningNow
         ? formatMessage({ id: scheduledNow ? "sidebarElectron.archiveProjectThreads.confirmRunningScheduledSubtitle"
           : "sidebarElectron.archiveProjectThreads.confirmRunningSubtitle" }, { count })
         : scheduledNow ? formatMessage({ id: "sidebarElectron.archiveSelectedThreads.removeSchedulesWarning" }) : recent;
       const note = scheduledNow === null
         ? formatMessage({ id: "sidebarElectron.archiveSelectedThreads.possibleSchedulesWarning" })
-        : scheduledNow && !runningNow ? recent : undefined;
+        : !selected && scheduledNow && !runningNow ? recent : undefined;
       return {
         variant: "priority-archive" as const,
         pendingLabel: formatMessage({ id: "sidebarElectron.archiveProjectThreads.archiving" }),
         title: formatMessage({ id: runningNow ? "sidebarElectron.archiveProjectThreads.confirmRunningTitle"
-          : "sidebarElectron.priorityThreads.archiveConfirmationTitle" }, { count }),
+          : !selected ? "sidebarElectron.priorityThreads.archiveConfirmationTitle"
+          : scheduledNow ? "sidebarElectron.archiveSelectedThreads.confirmScheduledTitle" : "sidebarElectron.archiveProjectThreads.confirmTitle" }, { count }),
         message: note ? <>{subtitle}<span style={{ display: "block" }}>{note}</span></> : subtitle,
         confirmLabel: formatMessage({ id: runningNow ? "sidebarElectron.archiveProjectThreads.confirmRunning"
-          : scheduledNow ? "sidebarElectron.archiveSelectedThreads.confirmScheduled" : "sidebarElectron.priorityThreads.archiveConfirm" }),
+          : scheduledNow ? "sidebarElectron.archiveSelectedThreads.confirmScheduled"
+          : selected ? "sidebarElectron.archiveProjectThreads.confirm" : "sidebarElectron.priorityThreads.archiveConfirm" }),
         danger: runningNow,
         onConfirm: async () => {
-          if (!runningNow && hasRunningPriorityTargets()) return;
+          if (selected && !selected.isCurrent() || !runningNow && hasRunningTargets()) return;
           if (scheduledNow === false && hasSchedules !== false) return false;
           started = true;
           const active = useAppStore.getState().conversationId;
-          await runPriorityArchiveBatches(targetIds, async id => {
+          await runArchiveBatches(targetIds, async id => {
             // RSO8.l_ opens a new chat only on the original archive. A newer
             // navigation can supersede this reader while earlier groups settle.
             const live = useAppStore.getState();
@@ -1104,32 +1158,36 @@ export const ConversationsTab = memo(function ConversationsTab({
         },
       };
     };
-    let confirmedRunning = hasRunningPriorityTargets();
+    let confirmedRunning = hasRunningTargets();
     while (true) {
       const confirmed = await showConfirm({
         ...confirmOptionsFor(confirmedRunning, hasSchedules),
         subscribe,
         resolveOptions: () => {
+          if (!started && selected && !selected.isCurrent()) return null;
           if (!started) hasSchedules = hasTargetSchedules();
-          if (hasRunningPriorityTargets()) confirmedRunning = true;
+          if (hasRunningTargets()) confirmedRunning = true;
           return confirmOptionsFor(confirmedRunning, hasSchedules);
         },
       });
       if (!confirmed) return;
       if (started) break;
+      if (selected && !selected.isCurrent()) return;
       confirmedRunning = true;
     }
+    if (scope !== archiveScope()) return;
     const archived = archivedIds.length;
     if (archivedIds.length > 0) {
       recordAppUndo({
-        ownerId: `batch-archive:priority:${archivedIds[0]}`,
+        ownerId: `batch-archive:${selected ? "selected" : "priority"}:${archivedIds[0]}`,
         expiresAfterMs: 60_000,
         switchToOwnerOnRestore: false,
         undoToast: tr("聊天已恢复"),
         redoToast: null,
         undo: async () => {
           try {
-            await runPriorityArchiveBatches(archivedIds, async id => {
+            await runArchiveBatches(archivedIds, async id => {
+              checkOwner(id, true);
               const result = await setConversationArchived(id, false, undefined, { restorePin: true });
               if (!wsOutbox.commandResultSucceeded(result)) throw new Error(result.message);
             });
@@ -1139,17 +1197,22 @@ export const ConversationsTab = memo(function ConversationsTab({
         },
         redo: async () => {
           try {
-            await runPriorityArchiveBatches(archivedIds, id => archive(id));
+            await runArchiveBatches(archivedIds, id => archive(id));
           } catch {
             throw new Error(tr("归档聊天未成功"));
           }
         },
       });
     }
-    const toastAction = archivedIds.length > 0 ? undoActionToast("undo-priority-archive") : undefined;
-    if (archived === count) pushToast(tr("已归档 {count} 个优先聊天", { count: archived }), "success", 5000, toastAction);
+    const toastAction = archivedIds.length > 0 ? undoActionToast(selected ? "undo-selected-archive" : "undo-priority-archive") : undefined;
+    if (selected) {
+      const message = archived === count ? formatMessage({ id: "sidebarElectron.archiveProjectThreads.success" }, { count })
+        : archived ? formatMessage({ id: "sidebarElectron.archiveSelectedThreads.partialError" }, { successCount: archived, failedCount: count - archived })
+        : formatMessage({ id: "sidebarElectron.archiveSelectedThreads.error" });
+      pushToast(message, archived === count ? "success" : "error", 5000, toastAction);
+    } else if (archived === count) pushToast(tr("已归档 {count} 个优先聊天", { count: archived }), "success", 5000, toastAction);
     else pushToast(tr("已归档 {successCount} 个优先聊天；{failedCount} 个无法归档", { successCount: archived, failedCount: count - archived }), "error", 5000, toastAction);
-  };
+  }, [formatMessage, isConnected, markArchivePending, tr, undoActionToast]);
   const conversationsById = useMemo(
     () => new Map(conversations.map((conversation) => [conversation.id, conversation])),
     [conversations],
@@ -1548,6 +1611,25 @@ export const ConversationsTab = memo(function ConversationsTab({
       if (!wsOutbox.commandResultSucceeded(result)) pushToast(formatThreadReadStateError(result, tr), "error");
     }).catch(error => pushToast(error instanceof Error ? error.message : String(error), "error"));
   }, [tr]);
+  const getSelectedMenu = useCallback((ids: string[], target: ConversationMeta): SelectedChatMenu | undefined => {
+    const selected = captureSelectedChats(ids);
+    if (!selected) return;
+    const { threads, isCurrent } = selected;
+    const pinned = !!target.pinned, hasUnreadTurn = !!target.hasUnreadTurn;
+    // h95v.n / w use the clicked row's operation, not a per-row toggle.
+    return {
+      ids, isCurrent, pinned, hasUnreadTurn,
+      onPin: () => {
+        if (!isCurrent()) return;
+        for (const thread of threads) if (!!thread.pinned === pinned) setPinned(thread.id, !pinned);
+      },
+      onReadState: threads.every(canUpdateThreadReadState) ? () => {
+        if (!isCurrent()) return;
+        for (const thread of threads) setReadState(thread.id, !hasUnreadTurn, thread.readState?.revision);
+      } : undefined,
+      onArchive: () => { void archiveChats(selected); },
+    };
+  }, [archiveChats, setPinned, setReadState]);
   const setProject = useCallback((id: string, projectId: string) => {
     const state = useAppStore.getState();
     const conversation = state.conversations.find((item) => item.id === id);
@@ -1636,6 +1718,7 @@ export const ConversationsTab = memo(function ConversationsTab({
       }
       onSwitch={handleSwitch}
       onSetMenuFor={setMenuFor}
+      getSelectedMenu={getSelectedMenu}
       onStartRename={startRename}
       onInlineRename={renameConversationInline}
       onRenameFromMenu={renameConversationFromMenu}
@@ -1674,6 +1757,7 @@ export const ConversationsTab = memo(function ConversationsTab({
     copyConversationPath,
     handleRenameValueChange,
     handleSwitch,
+    getSelectedMenu,
     handoffWorktree,
     menuFor,
     renameValue,
@@ -2236,7 +2320,7 @@ export const ConversationsTab = memo(function ConversationsTab({
                 {index === 0 && <ActivityViewOptions options={activityOptions} onChange={changeActivityOptions} onRefresh={refreshActivity}
                   hasReadPriority={hasReadPriority} canMarkAllRead={activityUnread.length > 0} canArchive={activityPriority.length > 0 && pendingArchives.size === 0}
                   onMarkAllRead={() => { for (const conversation of activityUnread) setReadState(conversation.id, false, conversation.readState?.revision); }}
-                  onArchive={() => { void archivePriorityChats(); }} />}
+                  onArchive={() => { void archiveChats({ priority: activityPriority }); }} />}
               </div>
               <div className="mc-sidebar-activity-content" key={group.key}>
                 <div className="mc-sidebar-activity-clip"><div className="mc-sidebar-activity-rows">

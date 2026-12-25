@@ -13,6 +13,7 @@ import { ProjectMarkerIcon } from "../components/ProjectMarker";
 import type { ProjectAppearance } from "../lib/project-appearance";
 import { ThreadPullRequestBadge, type LinkedPullRequest, type PullRequestProjection } from "./ThreadPullRequestBadge";
 import { IconAction, ConversationMenu } from "./sidebarComponents";
+import type { SelectedChatMenu } from "./ConversationMenu";
 import { canOpenThreadWindow, openThreadWindow, threadWindowModifier } from "./threadWindowActions";
 import { SidebarMarqueeText } from "./SidebarMarqueeText";
 import { SidebarThreadSelection, writeThreadDragData } from "./sidebarThreadDrag";
@@ -44,6 +45,7 @@ export type SessionRowProps = {
   dictationPhase?: "recording" | "transcribing" | "error" | null;
   onSwitch: (id: string, rowId: string) => void;
   onSetMenuFor: (id: string | null) => void;
+  getSelectedMenu?: (ids: string[], target: ConversationMeta) => SelectedChatMenu | undefined;
   onStartRename: (id: string, title: string, rowId?: string) => void;
   onInlineRename?: (id: string, title: string) => void | Promise<void>;
   onRenameFromMenu?: (id: string, title: string, rowId?: string) => void;
@@ -166,6 +168,7 @@ const SessionRowComponent = ({
   dictationPhase,
   onSwitch,
   onSetMenuFor,
+  getSelectedMenu,
   onStartRename,
   onInlineRename,
   onRenameFromMenu,
@@ -206,6 +209,7 @@ const SessionRowComponent = ({
   const rowRef = useRef<HTMLDivElement>(null);
   const [contextInvocation, setContextInvocation] = useState<{
     position: { x: number; y: number }; target: HTMLButtonElement; pointer?: boolean; webFallback?: boolean;
+    selected?: SelectedChatMenu;
   } | null>(null);
   const [hoverCardPosition, setHoverCardPosition] = useState<{ left: number; top: number } | null>(null);
   const [cardRenaming, setCardRenaming] = useState(false);
@@ -222,6 +226,26 @@ const SessionRowComponent = ({
   const presentationId = rowId || c.id;
   const menuId = `conversation-actions-${presentationId}`;
   const showArchiveAction = !deleting && !renaming;
+  // cqWs.j captures the range once, in list order. Losing a member closes
+  // the request instead of exposing actions for just the clicked thread.
+  const selected = contextInvocation?.selected;
+  useLayoutEffect(() => {
+    if (!selected) return;
+    if (!menuOpen) { setContextInvocation(null); return; }
+    const current = [...selection];
+    if (current.length !== selected.ids.length || current.some((id, index) => id !== selected.ids[index]) || !selected.isCurrent()) {
+      onSetMenuFor(null);
+      return;
+    }
+    return useAppStore.subscribe(() => { if (!selected.isCurrent()) onSetMenuFor(null); });
+  }, [selected, selection, menuOpen, onSetMenuFor]);
+  const openMenu = (target: HTMLButtonElement, position: { x: number; y: number }, pointer = false) => {
+    const multiple = selection.size > 1 && selection.has(c.id);
+    const selected = multiple ? getSelectedMenu?.([...selection], c) : undefined;
+    if (multiple && !selected) { onSetMenuFor(null); return; }
+    setContextInvocation({ position, target, pointer, selected });
+    onSetMenuFor(presentationId);
+  };
   // HklR / KHOG keep menu shortcuts in the webview on Windows and Linux.
   const host = menuOpen && recentRow && contextInvocation && !contextInvocation.webFallback ? desktop() : undefined;
   const nativeMenu = host?.platformInfo?.platform === "darwin" ? host.menu?.showContextMenu : undefined;
@@ -509,8 +533,7 @@ const SessionRowComponent = ({
         closeHoverCardImmediately();
         event.preventDefault(); event.stopPropagation();
         const target = rowRef.current!.querySelector<HTMLButtonElement>(":scope > button")!;
-        setContextInvocation({ position: { x: event.clientX, y: event.clientY }, target, pointer: true });
-        onSetMenuFor(presentationId);
+        openMenu(target, { x: event.clientX, y: event.clientY }, true);
       }}
       onKeyDown={event => {
         if (renaming || deleting || event.nativeEvent.isComposing || event.keyCode === 229
@@ -521,8 +544,7 @@ const SessionRowComponent = ({
         event.preventDefault(); event.stopPropagation();
         closeHoverCardImmediately();
         const bounds = (recentRow ? event.currentTarget : target).getBoundingClientRect();
-        setContextInvocation({ position: { x: bounds.left, y: bounds.bottom + (recentRow ? 0 : 4) }, target });
-        onSetMenuFor(presentationId);
+        openMenu(target, { x: bounds.left, y: bounds.bottom + (recentRow ? 0 : 4) });
       }}
       style={{
         ...sessionRowStyle,
@@ -725,6 +747,7 @@ const SessionRowComponent = ({
           anchor={contextInvocation?.target ?? rowRef.current?.querySelector<HTMLButtonElement>(":scope > button") ?? null}
           position={contextInvocation?.position}
           nativeMenu={nativeMenu}
+          selected={selected}
           onNativeMenuFallback={() => setContextInvocation(current =>
             current && current === contextInvocation ? { ...current, webFallback: true } : current)}
           focusFirst={!contextInvocation?.pointer}

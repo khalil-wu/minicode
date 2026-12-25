@@ -96,6 +96,136 @@ describe('ConversationsTab project navigation', () => {
 
   afterEach(() => { cleanup(); vi.useRealTimers() })
 
+  function selectRecentChats() {
+    const conversations = ['first', 'middle', 'last', 'outside'].map((id, i) => ({
+      id, title: 'Chat ' + id, updatedAt: new Date(Date.now() - i * 1000).toISOString(),
+      workspaceRoot: '/source-' + i, readState: { revision: 'rev-' + i, firstUnread: null },
+      hasUnreadTurn: i === 1,
+    }))
+    useAppStore.setState({ conversations, conversationId: 'last', draft: 'Keep my draft', sidebarOrder: null, recentWorkspaces: [] })
+    render(<ConversationsTab conversationId="last" onSetConfirmDialog={vi.fn()} />)
+    const row = (id: string) => within(screen.getByRole('region', { name: '最近' })).getByRole('button', { name: 'Chat ' + id })
+    fireEvent.click(row('first'), { shiftKey: true })
+    const open = (id: string) => fireEvent.contextMenu(row(id), { clientX: 30, clientY: 90 })
+    const choose = (name: string) => fireEvent.click(screen.getByRole('menuitem', { name, exact: true }))
+    return { row, open, choose, conversations }
+  }
+
+  it('uses the selected order for pin and explicit read actions and keeps the unselected menu independent', async () => {
+    const history = await import('../composer/queued-message-undo')
+    history.resetQueuedMessageHistoryForTests()
+    const { open, choose } = selectRecentChats()
+    const calls = vi.mocked(sendClientCommandAwaitResult).mock.calls
+    open('outside')
+    expect(screen.getByRole('menuitem', { name: '重命名' })).toBeTruthy()
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+    open('middle')
+    for (const name of ['重命名', '在新窗口中打开', '创建聊天分支', '复制']) expect(screen.queryByRole('menuitem', { name })).toBeNull()
+    choose('标记为已读')
+    expect(calls.map(([command]) => command)).toEqual(['first', 'middle', 'last'].map((id, i) => ({
+      type: 'conversation.read_state.set', conversation_id: id, has_unread_turn: false, expected_revision: 'rev-' + i,
+    })))
+    open('first')
+    choose('置顶')
+    expect(calls.slice(3).map(([command]) => command)).toEqual(['first', 'middle', 'last'].map(id => ({
+      type: 'conversation.pin.set', conversation_id: id, pinned: true,
+    })))
+    await waitFor(() => expect(history.queuedMessageHistorySnapshot().undo).toBe(true))
+    for (const id of ['last', 'middle', 'first']) {
+      await act(async () => {
+        expect(history.dispatchQueuedMessageHistory('undo')).toBe(true)
+        await history.waitForQueuedMessageHistory()
+      })
+      expect(calls.at(-1)?.[0]).toEqual({ type: 'conversation.pin.set', conversation_id: id, pinned: false })
+    }
+    expect(useAppStore.getState()).toMatchObject({ conversationId: 'last', draft: 'Keep my draft', pendingConversationSwitchId: null })
+    history.resetQueuedMessageHistoryForTests()
+  })
+
+  it('rechecks running work and schedules before archiving a range and cancels when its workspace changes', async () => {
+    const { showConfirm } = await vi.importActual<typeof import('../overlays/DialogService')>('../overlays/DialogService')
+    showConfirmMock.mockImplementation(showConfirm)
+    const { open, choose, conversations } = selectRecentChats()
+    const outbox = vi.mocked(sendClientCommandAwaitResult)
+    outbox.mockResolvedValueOnce({ type: 'command.result', command: 'scheduler.list', level: 'success', message: '', data: {
+      tasks: [{ kind: 'heartbeat', conversation_id: 'first', enabled: false, name: 'Paused' }],
+    } })
+    act(() => useAppStore.setState({ isConnected: true }))
+    open('middle')
+    choose('归档')
+    const dialog = await screen.findByRole('dialog', { name: '是否归档聊天并移除定时任务？' })
+    expect(within(dialog).getByRole('button', { name: '归档并移除' })).toBeTruthy()
+    expect(dialog.textContent).not.toContain('最近的聊天不会被归档')
+    act(() => useAppStore.setState({ conversationStreaming: { last: true } }))
+    expect(within(dialog).getByRole('button', { name: '停止并归档' })).toBeTruthy()
+    expect(dialog.textContent).toContain('停止并归档 3 个聊天？')
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }))
+    open('last')
+    choose('归档')
+    await screen.findByRole('dialog')
+    act(() => useAppStore.setState({ conversations: conversations.map(c => c.id === 'first' ? { ...c, workspaceRoot: '/other' } : c) }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(outbox.mock.calls.filter(([command]) => command.type === 'conversation.archive')).toHaveLength(0)
+    expect(useAppStore.getState().draft).toBe('Keep my draft')
+  })
+
+  it.each(['owner', 'workspace', 'archived', 'selection'])('invalidates a native range reply on %s changes without falling back to a single action', async change => {
+    let respond!: (id: string) => void
+    const show = vi.fn((_items: { label: string; id: string }[]) => new Promise<string>(resolve => { respond = resolve }))
+    desktopBridgeRef.current = { platformInfo: { platform: 'darwin' }, menu: { showContextMenu: show } }
+    try {
+      const { row, conversations } = selectRecentChats()
+      await act(async () => { fireEvent.keyDown(row('middle'), { shiftKey: true, key: 'F10' }) })
+      expect(show).toHaveBeenCalledOnce()
+      const items = show.mock.calls[0][0]
+      expect(items.some(item => item.label === '重命名')).toBe(false)
+      const pin = items.find(item => item.label === '置顶')!
+      if (change === 'owner') act(() => useAppStore.setState({ pendingConversationSwitchId: 'outside' }))
+      else if (change === 'workspace') act(() => useAppStore.setState({ workingDirectory: '/another' }))
+      else if (change === 'archived') act(() => useAppStore.setState({ conversations: conversations.map(c => c.id === 'first' ? { ...c, archived: true } : c) }))
+      else fireEvent.click(row('middle'), { shiftKey: true })
+      expect(row('middle').getAttribute('aria-expanded')).toBe('false')
+      await act(async () => respond(pin.id))
+      expect(sendClientCommandAwaitResult).not.toHaveBeenCalled()
+      expect(useAppStore.getState().draft).toBe('Keep my draft')
+      expect(show).toHaveBeenCalledOnce()
+    } finally { desktopBridgeRef.current = undefined }
+  })
+
+  it.each([0, 1, 3])('archives only the captured chats, keeps %i successes in one undo and reports failures', async successes => {
+    const history = await import('../composer/queued-message-undo')
+    history.resetQueuedMessageHistoryForTests()
+    const { open, choose, conversations } = selectRecentChats()
+    showConfirmMock.mockImplementationOnce(submitConfirm)
+    const outbox = vi.mocked(sendClientCommandAwaitResult)
+    const ids = conversations.slice(0, successes).map(c => c.id)
+    outbox.mockImplementation(async command => ({ type: 'command.result', command: command.type,
+      level: command.type === 'conversation.archive' && !ids.includes(command.conversation_id) ? 'error' : 'success', message: '', data: {},
+    }))
+    open('first')
+    choose('归档')
+    expect(showConfirmMock).toHaveBeenCalledWith(expect.objectContaining({ title: '归档 3 个聊天？', confirmLabel: '全部归档',
+      message: '这会归档所选聊天。你稍后可在已归档的聊天中找到它们' }))
+    await waitFor(() => expect(pushToast).toHaveBeenCalledWith(
+      successes === 3 ? '已归档 3 个聊天' : successes ? '已归档 1 个聊天；2 个未成功' : '未成功归档所选聊天',
+      successes === 3 ? 'success' : 'error', 5000, successes ? expect.objectContaining({ label: '撤销' }) : undefined))
+    expect(outbox.mock.calls.map(([command]) => command)).toEqual(['first', 'middle', 'last'].map(id => ({ type: 'conversation.archive',
+      conversation_id: id, archived: true, ...(id === 'last' ? { archive_navigation: 'home' } : {}) })))
+    expect(history.queuedMessageHistorySnapshot().undo).toBe(successes > 0)
+    if (successes) for (const direction of ['undo', 'redo'] as const) {
+      outbox.mockClear()
+      await act(async () => {
+        expect(history.dispatchQueuedMessageHistory(direction)).toBe(true)
+        await history.waitForQueuedMessageHistory()
+      })
+      expect(outbox.mock.calls.map(([command]) => command)).toEqual(ids.map(id => direction === 'undo'
+        ? { type: 'conversation.unarchive', conversation_id: id, archived: false, restore_pin: true }
+        : { type: 'conversation.archive', conversation_id: id, archived: true }))
+    }
+    expect(useAppStore.getState().draft).toBe('Keep my draft')
+    history.resetQueuedMessageHistoryForTests()
+  })
+
   it('routes numbered chat selection through the visible pinned and sorted recents order without clearing drafts', () => {
     const original = useAppStore.getState().requestConversationSwitch
     const request = vi.fn()
