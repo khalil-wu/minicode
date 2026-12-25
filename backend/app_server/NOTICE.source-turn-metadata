@@ -89,3 +89,9 @@ See core/src/turn_metadata.rs::git_workspaces, git-utils/src/info.rs::
 find_ancestor_git_entry and get_head_commit_hash, and git-utils/src/status.rs::
 get_has_changes_in_repo. The turn owns the asynchronous task and its original
 executor. Requests serialize only a snapshot already available at dispatch.
+
+Remote names and addresses follow git-utils/src/info.rs::parse_git_remote_urls
+and protocol/src/sanitized_git_url.rs, with cases from sanitized_git_url_tests.rs.
+MiniCode limits the Python parser to recognized network addresses, explicit
+file servers and hg/remote-hg wrappers. It omits opaque commands, ambiguous
+addresses, query strings and fragments from provider metadata.
