@@ -87,6 +87,8 @@ const auxiliaryWindows = new Map();
 const windowStateSaveTimers = new Map();
 let systemFocusSuppressed = false;
 let isAppQuitting = false;
+let confirmingAppQuit = false;
+let approvedQuitReviews = new Set();
 let lastActivePrimaryWindow = null;
 
 // Dependencies injected via init()
@@ -130,6 +132,45 @@ function init(deps) {
   if (typeof deps.appProtocolReady === "boolean") appProtocolReady = deps.appProtocolReady;
 }
 
+function confirmAppQuit() {
+  // Installed 26.1218.51550, early-bootstrap-601-123723b3f74b8be0.js,
+  // hasPendingLocalGitReviewComments and before-quit. One application alert
+  // precedes markAppQuitting. Never send the draft summaries to this alert.
+  if (confirmingAppQuit) return false;
+  const pending = new Set();
+  for (const record of mainWindows.values()) {
+    if (record.closeDialogPending) return false;
+    if (record.unsentReviewComments?.count > 0) pending.add(record.unsentReviewComments);
+  }
+  if (!pending.size) return true;
+  confirmingAppQuit = true;
+  try {
+    const { app } = require("electron");
+    const locale = desktopPreferences.getPreferences().localeOverride ?? app.getLocale();
+    const chinese = /^zh(?:[-_](?:cn|sg|hans.*))?$/i.test(locale);
+    const response = dialog.showMessageBoxSync({
+      type: "warning",
+      message: chinese ? "退出 " + app.getName() + "？" : "Quit " + app.getName() + "?",
+      detail: chinese ? "退出后，尚未发送的 Git 审阅评论将被丢弃。" : "Quitting will discard unsent Git review comments.",
+      buttons: chinese ? ["取消", "退出"] : ["Cancel", "Quit"],
+      defaultId: 0, cancelId: 0, noLink: true,
+    });
+    if (response !== 1) return false;
+    // Native modal loops can dispatch IPC. A new or replaced draft must have
+    // its own confirmation, even if the comment count is unchanged.
+    for (const record of mainWindows.values()) {
+      if (record.unsentReviewComments?.count > 0 && !pending.has(record.unsentReviewComments)) return false;
+    }
+    approvedQuitReviews = pending;
+    return true;
+  } catch (error) {
+    appendDesktopLog("[desktop] could not confirm quitting: " + error.message);
+    return false;
+  } finally {
+    confirmingAppQuit = false;
+  }
+}
+
 function markAppQuitting() {
   isAppQuitting = true;
   const primary = getPrimaryWindows()[0] || getMainWindow();
@@ -140,6 +181,7 @@ function markAppQuitting() {
 
 function resetAppQuitting() {
   isAppQuitting = false;
+  approvedQuitReviews.clear();
 }
 
 function getAppQuitting() {
@@ -622,7 +664,7 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
     record.sourceCloseResume = false;
     const source = record.closeSource ?? "native";
     record.closeSource = undefined;
-    if (record.closeDialogPending) {
+    if (confirmingAppQuit || record.closeDialogPending) {
       event.preventDefault();
       return;
     }
@@ -630,7 +672,8 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
     // Installed Codex's close listener bypasses this preference during app quit.
     // The existing parent-draft and original source unload checks still run.
     const needsClosePref = !getAppQuitting() && desktopPreferences.needsCloseConfirmation(source);
-    if (!record.closeConfirmed && (unsentCount > 0 || needsClosePref)) {
+    const needsReviewConfirmation = unsentCount > 0 && !approvedQuitReviews.has(record.unsentReviewComments);
+    if (!record.closeConfirmed && (needsReviewConfirmation || needsClosePref)) {
       event.preventDefault();
       record.closeDialogPending = true;
       const request = new AbortController();
@@ -1305,6 +1348,7 @@ module.exports = {
   focusSourceWindow,
   showLastActivePrimaryWindow,
   getPrimaryWindows,
+  confirmAppQuit,
   markAppQuitting,
   resetAppQuitting,
   getAppQuitting,
