@@ -89,6 +89,8 @@
 
 .mc-select-popover.file-type-handlers-menu[data-settings-select="true"] {
   --menu-surface: var(--codex-surface-elevated-secondary);
+  -webkit-app-region: no-drag;
+  user-select: none;
   margin-inline-start: -1px;
   padding: 6px;
   outline: none;
