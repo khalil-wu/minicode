@@ -260,7 +260,7 @@ function raceOwner(promise, signal) {
   });
 }
 
-function executeOriginalContents(contents, script) {
+function executeOriginalContents(contents, script, signal) {
   if (!contents || contents.isDestroyed()) return Promise.reject(abortError());
   // Electron can leave an executeJavaScript promise pending when its renderer
   // disappears or a main-frame navigation commits a replacement document.
@@ -272,11 +272,13 @@ function executeOriginalContents(contents, script) {
       settled = true;
       contents.removeListener("destroyed", destroyed);
       contents.removeListener("did-navigate", destroyed);
+      signal?.removeEventListener("abort", destroyed);
       if (failed) reject(error); else resolve(value);
     };
     const destroyed = () => finish(undefined, abortError(), true);
     contents.once("destroyed", destroyed);
     contents.once("did-navigate", destroyed);
+    signal?.addEventListener("abort", destroyed, { once: true });
     try { Promise.resolve(contents.executeJavaScript(script)).then(value => finish(value), error => finish(undefined, error, true)); }
     catch (error) { finish(undefined, error, true); }
   });
@@ -707,7 +709,10 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       const records = ready();
       for (const record of records) {
         const contents = record.contents;
-        const allowed = await sourceCommand(owner, record, "_minicode.checkWindowClose");
+        // A live but unresponsive hidden renderer must not hold every future
+        // parent close on the same promise. Retire its observation on timeout.
+        const deadline = AbortSignal.timeout(Math.max(shutdownTimeoutMs, 5000));
+        const allowed = await sourceCommand(owner, record, "_minicode.checkWindowClose", [], deadline);
         if (owner.disposed || owner.controller.signal.aborted || owner.records.get(record.workspaceRoot) !== record
           || record.contents !== contents || contents.isDestroyed()) return false;
         if (allowed !== true) return false;
@@ -727,8 +732,10 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     record.cancelFileWait?.();
     record.unload = new Promise((resolve, reject) => {
       let timer, settled = false, timedOut = false, nativeCloseDispatched = false;
+      const preparation = new AbortController();
       const finish = (allowed, error, stillPending = false) => {
         clearTimeout(timer);
+        preparation.abort();
         if (!stillPending) {
           contents.removeListener("destroyed", onClosed);
           contents.removeListener("will-prevent-unload", onVeto);
@@ -770,7 +777,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       // Reuse the existing source consumer and its original awaited state owner.
       // A cancelled/expired prepare must not dispatch a late native close. Actual
       // late close recovery remains owned by onClosed only after native dispatch.
-      void sourceCommand(owner, record, "_minicode.checkWindowClose", [{ commitOriginalState: true }]).then(allowed => {
+      void sourceCommand(owner, record, "_minicode.checkWindowClose", [{ commitOriginalState: true }], preparation.signal).then(allowed => {
         if (settled || owner.disposed || owner.controller.signal.aborted || owner.records.get(record.workspaceRoot) !== record
           || record.contents !== contents || contents.isDestroyed()) return;
         try { if (!isCurrent()) { finish(false); return; } }
@@ -980,15 +987,18 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     return getState(win);
   }
 
-  async function sourceCommand(owner, record, command, args = []) {
+  async function sourceCommand(owner, record, command, args = [], signal) {
     if (owner.disposed || owner.controller.signal.aborted || !record.contents || record.contents.isDestroyed()) throw abortError();
     const script = `(async () => {
       const base = document.getElementById('vscode-workbench-web-base-url').getAttribute('data-settings');
       const source = await import(base + '/' + ${JSON.stringify(record.facadeModule || "out/vs/workbench/browser/web.factory.js")});
       return source.commands.executeCommand(${JSON.stringify(command)}, ...${JSON.stringify(args)});
     })()`;
-    try { return await raceOwner(executeOriginalContents(record.contents, script), owner.controller.signal); }
-    catch { throw new Error("Unable to use the original Code draft recovery consumer."); }
+    try { return await raceOwner(executeOriginalContents(record.contents, script, signal), owner.controller.signal); }
+    catch {
+      if (signal?.aborted) throw new Error("The original Code window did not acknowledge closing.");
+      throw new Error("Unable to use the original Code draft recovery consumer.");
+    }
   }
 
   function localSource(source) {
