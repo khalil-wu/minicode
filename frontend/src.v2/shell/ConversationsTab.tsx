@@ -72,6 +72,7 @@ import { handoffConversationWorktree } from "../lib/handoff-worktree";
 import { fetchConversationDirectory, publishDirectoryPage } from "../protocol/conversation-directory";
 import { canUpdateThreadReadState, formatThreadReadStateError, setThreadReadState } from "../chat/threadReadState";
 import { toConversationMeta } from "../chat/sessionEvents";
+import { currentSettingsHost } from "../protocol/settings-host";
 
 // The menu invocation owns its reply even after the reader changes chats.
 const runMenuCommand = async (command: ClientCommand): Promise<CommandResultEvent | undefined> => {
@@ -120,10 +121,14 @@ function captureSelectedChats(ids: string[]) {
   };
   let latest = conversations;
   let valid = threads.every(thread => ownsThread(thread.id, thread) && !thread.archived);
+  const ownsContext = () => {
+    const state = useAppStore.getState();
+    return scope === archiveScope() && state.conversationId === conversationId && !state.pendingConversationSwitchId
+      && !state.pendingConversationCreateId && state.workingDirectory === workingDirectory;
+  };
   const isCurrent = () => {
     const state = useAppStore.getState();
-    if (scope !== archiveScope() || state.conversationId !== conversationId || state.pendingConversationSwitchId
-      || state.pendingConversationCreateId || state.workingDirectory !== workingDirectory) valid = false;
+    if (!ownsContext()) valid = false;
     if (valid && latest !== state.conversations) {
       latest = state.conversations;
       const current = latest.filter(chat => members.has(chat.id));
@@ -131,7 +136,7 @@ function captureSelectedChats(ids: string[]) {
     }
     return valid;
   };
-  if (isCurrent()) return { threads, ids, isCurrent, ownsThread };
+  if (isCurrent()) return { threads, ids, isCurrent, ownsThread, ownsContext };
 }
 
 const REMOTE_HOST_APPEARANCE_KEY = "minicode:remote-host-appearance:v1";
@@ -903,16 +908,17 @@ export const ConversationsTab = memo(function ConversationsTab({
 
   // Legacy chats have no explicit project id. Resolve their source-folder
   // membership once for every occurrence, including pinned and recent rows.
-  const projectConversations = useMemo(() => filtered.map(conversation => {
-      if (conversation.projectId !== undefined && conversation.projectId !== null) return conversation;
-      const rawRoot = conversation.workspaceRoot || conversation.worktreePath || "";
-      const canonical = rawRoot ? canonicalWorkspacePath(rawRoot) : "";
-      const project = recentWorkspaces.find(project => project.named && (
-        projectOwnsWorkspace(project, rawRoot)
-        || (canonical !== rawRoot && projectOwnsWorkspace(project, canonical))
-      ));
-      return project ? { ...conversation, projectId: project.path } : conversation;
-    }), [filtered, recentWorkspaces]);
+  const resolveProject = useCallback(<T extends ConversationMeta,>(conversation: T) => {
+    if (conversation.projectId !== undefined && conversation.projectId !== null) return conversation;
+    const rawRoot = conversation.workspaceRoot || conversation.worktreePath || "";
+    const canonical = rawRoot ? canonicalWorkspacePath(rawRoot) : "";
+    const project = recentWorkspaces.find(project => project.named && (
+      projectOwnsWorkspace(project, rawRoot)
+      || (canonical !== rawRoot && projectOwnsWorkspace(project, canonical))
+    ));
+    return project ? { ...conversation, projectId: project.path } : conversation;
+  }, [recentWorkspaces]);
+  const projectConversations = useMemo(() => filtered.map(resolveProject), [filtered, resolveProject]);
   const projectMemberships = useMemo(() => new Map(projectConversations.map(conversation => {
     const path = conversationWorkspacePath(conversation);
     return [conversation.id, path ? workspaceGroupIdentity(path) : ""];
@@ -1611,14 +1617,75 @@ export const ConversationsTab = memo(function ConversationsTab({
       if (!wsOutbox.commandResultSucceeded(result)) pushToast(formatThreadReadStateError(result, tr), "error");
     }).catch(error => pushToast(error instanceof Error ? error.message : String(error), "error"));
   }, [tr]);
+  const moveToProject = useCallback(async (threads: ConversationMeta[], projectId: string,
+    selected?: NonNullable<ReturnType<typeof captureSelectedChats>>) => {
+    // d8d7.i checks all missing sources before moving anything. Assignment in
+    // MiniCode only changes membership. It never grants access to a folder.
+    const target = projectId ? recentWorkspaces.find(project => workspaceGroupIdentity(project.path) === projectId) : undefined;
+    if (projectId && !target) return;
+    const projectSources = (projects: typeof recentWorkspaces) => JSON.stringify(projects.map(project => [
+      project.path, project.name, project.named, project.sourceFolders, project.managedWorkspaceRoot,
+    ]));
+    const sources = projectSources(recentWorkspaces);
+    const sameProjects = () => {
+      const live = useAppStore.getState().recentWorkspaces;
+      return live === recentWorkspaces || projectSources(live) === sources;
+    };
+    const current = () => (!selected || selected.isCurrent()) && sameProjects();
+    if (!threads.length || !current()) return;
+    const missing = target ? threads.filter(chat => !chat.workspaceRoot || !projectOwnsWorkspace(target, chat.workspaceRoot)) : [];
+    if (missing.length) {
+      const isEn = locale === "en-US";
+      const targetLabel = target?.name || workspaceDisplayName(projectId) || projectId;
+      const folderCount = target?.sourceFolders?.length || 1;
+      const title = threads.map(chat => chat.title || chat.id).join(isEn ? ", " : "、");
+      const sourceLabel = [...new Set(threads.map(chat => chat.workspaceRoot ? workspaceDisplayName(chat.workspaceRoot)
+        : (isEn ? "No project" : "未关联项目")))].join(isEn ? ", " : "、");
+      const prompt = {
+        title: isEn ? "Move conversation to project?" : "将对话移至项目？",
+        message: isEn
+          ? `Move "${title}" from "${sourceLabel}" to project "${targetLabel}"? (${projectId}, ${folderCount} source folder(s))`
+          : `确认将「${title}」从「${sourceLabel}」移至项目「${targetLabel}」？（${projectId}，共 ${folderCount} 个来源文件夹）`,
+        confirmLabel: isEn ? "Move to project" : "移至项目",
+        cancelLabel: tr("取消"),
+      };
+      const confirmed = await showConfirm({ ...prompt, subscribe: useAppStore.subscribe, resolveOptions: () => current() ? prompt : null });
+      if (!confirmed || !current()) return;
+    }
+    // The repository prepends each destination item. Removal keeps list order.
+    for (const { id } of projectId ? [...threads].reverse() : threads) {
+      // Earlier receipts can already have changed the assigned rows. Only
+      // validate the owner and the original item still awaiting its write.
+      const live = useAppStore.getState().conversations.find(chat => chat.id === id);
+      if (!live || live.archived || !sameProjects() || (selected && (!selected.ownsContext() || !selected.ownsThread(id, live)))) return;
+      if (!await runMenuCommand({ type: "conversation.project.set", conversation_id: id, project_id: projectId })) return;
+    }
+  }, [locale, recentWorkspaces, tr]);
+  const setProject = useCallback((id: string, projectId: string) => {
+    const thread = useAppStore.getState().conversations.find(item => item.id === id);
+    if (thread) void moveToProject([thread], projectId);
+  }, [moveToProject]);
   const getSelectedMenu = useCallback((ids: string[], target: ConversationMeta): SelectedChatMenu | undefined => {
     const selected = captureSelectedChats(ids);
     if (!selected) return;
     const { threads, isCurrent } = selected;
     const pinned = !!target.pinned, hasUnreadTurn = !!target.hasUnreadTurn;
+    const local = currentSettingsHost().kind === "local" && threads.every(chat => (chat.environment ?? "local") === "local");
+    const memberships = new Map(threads.map(chat => {
+      const path = conversationWorkspacePath(resolveProject(chat));
+      return [chat.id, path ? workspaceGroupIdentity(path) : ""];
+    }));
+    const membership = (chat: ConversationMeta) => memberships.get(chat.id) ?? "";
+    const targets = local ? projectOptions.filter(project => threads.some(chat => membership(chat) !== project.id)) : [];
+    const canRemoveProject = local && threads.every(chat => projectNameById.has(membership(chat)));
     // h95v.n / w use the clicked row's operation, not a per-row toggle.
     return {
       ids, isCurrent, pinned, hasUnreadTurn,
+      projectOptions: targets, canRemoveProject,
+      onProjectChange: local ? projectId => {
+        if (projectId ? !targets.some(option => option.id === projectId) : !canRemoveProject) return;
+        void moveToProject(threads.filter(chat => membership(chat) !== projectId), projectId, selected);
+      } : undefined,
       onPin: () => {
         if (!isCurrent()) return;
         for (const thread of threads) if (!!thread.pinned === pinned) setPinned(thread.id, !pinned);
@@ -1629,41 +1696,7 @@ export const ConversationsTab = memo(function ConversationsTab({
       } : undefined,
       onArchive: () => { void archiveChats(selected); },
     };
-  }, [archiveChats, setPinned, setReadState]);
-  const setProject = useCallback((id: string, projectId: string) => {
-    const state = useAppStore.getState();
-    const conversation = state.conversations.find((item) => item.id === id);
-    const targetKey = projectId ? workspaceGroupIdentity(projectId) : "";
-    const targetProject = targetKey
-      ? state.recentWorkspaces.find((workspace) => workspaceGroupIdentity(workspace.path) === targetKey)
-      : undefined;
-    const currentWorkspace = conversation?.workspaceRoot || "";
-    const sameProject = Boolean(
-      projectId
-      && targetProject
-      && currentWorkspace
-      && projectOwnsWorkspace(targetProject, currentWorkspace),
-    );
-    if (projectId && !sameProject) {
-      const isEn = locale === "en-US";
-      const sourceLabel = currentWorkspace ? workspaceDisplayName(currentWorkspace) : (isEn ? "No project" : "未关联项目");
-      const targetLabel = targetProject?.name || workspaceDisplayName(projectId) || projectId;
-      const folderCount = targetProject?.sourceFolders?.length || 1;
-      void showConfirm({
-        title: isEn ? "Move conversation to project?" : "将对话移至项目？",
-        message: isEn
-          ? `Move "${conversation?.title || id}" from "${sourceLabel}" to project "${targetLabel}"? (${projectId}, ${folderCount} source folder(s))`
-          : `确认将「${conversation?.title || id}」从「${sourceLabel}」移至项目「${targetLabel}」？（${projectId}，共 ${folderCount} 个来源文件夹）`,
-        confirmLabel: isEn ? "Move to project" : "移至项目",
-        cancelLabel: tr("取消"),
-      }).then((confirmed) => {
-        if (!confirmed) return;
-        void runMenuCommand({ type: "conversation.project.set", conversation_id: id, project_id: projectId });
-      });
-      return;
-    }
-    void runMenuCommand({ type: "conversation.project.set", conversation_id: id, project_id: projectId });
-  }, [locale, tr]);
+  }, [archiveChats, moveToProject, resolveProject, projectNameById, projectOptions, setPinned, setReadState]);
   const copyConversationMarkdown = useCallback(async (id: string) => {
     const state = useAppStore.getState();
     const owner = state.conversations.find((conversation) => conversation.id === id)!;

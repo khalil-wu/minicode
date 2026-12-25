@@ -111,6 +111,85 @@ describe('ConversationsTab project navigation', () => {
     return { row, open, choose, conversations }
   }
 
+  function selectProjectChats(memberships: (string | undefined)[]) {
+    const result = selectRecentChats()
+    const recentWorkspaces = ['Source', 'Target'].map((name, index) => ({
+      name, path: '/' + name, named: true, sourceFolders: ['/source-' + index], lastOpened: 1, projectType: 'project',
+    }))
+    act(() => useAppStore.setState({ recentWorkspaces, conversations: result.conversations.map((chat, i) => ({
+      ...chat, projectId: memberships[i],
+    })) }))
+    const openProject = () => { result.open('middle'); result.choose('移至项目') }
+    const writes = () => vi.mocked(sendClientCommandAwaitResult).mock.calls.map(([command]) => command)
+      .filter(command => command.type === 'conversation.project.set')
+    return { ...result, openProject, writes, recentWorkspaces }
+  }
+
+  it('uses all selected project memberships, skips unchanged chats and prepends moves in reverse order', async () => {
+    const { openProject, choose, writes } = selectProjectChats([undefined, '/Target', ''])
+    openProject()
+    expect(screen.queryByRole('menuitem', { name: /移除/ })).toBeNull()
+    expect(screen.getByRole('menuitem', { name: 'Source', exact: true })).toBeTruthy()
+    choose('Target')
+    expect(showConfirmMock).toHaveBeenCalledOnce()
+    expect(writes()).toEqual([])
+    showConfirmMock.mockResolvedValueOnce(true)
+    vi.mocked(sendClientCommandAwaitResult).mockImplementation(async command => {
+      if (command.type === 'conversation.project.set') useAppStore.setState(state => ({ conversations: state.conversations.map(chat =>
+        chat.id === command.conversation_id ? { ...chat, projectId: command.project_id } : chat) }))
+      return { type: 'command.result', command: command.type, level: 'success', message: '', data: {} }
+    })
+    openProject()
+    await act(async () => { choose('Target') })
+    expect(writes()).toEqual(['last', 'first'].map(id => ({ type: 'conversation.project.set', conversation_id: id, project_id: '/Target' })))
+    openProject()
+    expect(screen.queryByRole('menuitem', { name: 'Target', exact: true })).toBeNull()
+    await act(async () => { choose('从项目中移除') })
+    expect(writes().slice(2)).toEqual(['first', 'middle', 'last'].map(id => ({ type: 'conversation.project.set', conversation_id: id, project_id: '' })))
+    expect(useAppStore.getState()).toMatchObject({ draft: 'Keep my draft', conversationId: 'last', workingDirectory: 'C:\\Represented' })
+  })
+
+  it('keeps selected project removal for mixed known projects and excludes remote targets', async () => {
+    const { openProject, open, choose, writes } = selectProjectChats([undefined, '/Target', '/Source'])
+    openProject()
+    await act(async () => { choose('从项目中移除') })
+    expect(writes().map(command => command.conversation_id)).toEqual(['first', 'middle', 'last'])
+    act(() => useAppStore.setState(state => ({ conversations: state.conversations.map(c => c.id === 'first' ? { ...c, environment: 'ssh' } : c) })))
+    open('middle')
+    expect(screen.queryByRole('menuitem', { name: '移至项目' })).toBeNull()
+  })
+
+  it.each(['target', 'owner', 'source', 'workspace'])('cancels selected project confirmation when %s changes', async change => {
+    const { showConfirm } = await vi.importActual<typeof import('../overlays/DialogService')>('../overlays/DialogService')
+    showConfirmMock.mockImplementation(showConfirm)
+    const { openProject, choose, writes, recentWorkspaces } = selectProjectChats([undefined, '/Source', '/Source'])
+    openProject()
+    choose('Target')
+    await screen.findByRole('dialog', { name: '将对话移至项目？' })
+    if (change === 'target') act(() => useAppStore.setState({ recentWorkspaces: recentWorkspaces.slice(0, 1) }))
+    else if (change === 'owner') act(() => useAppStore.setState({ conversationId: 'outside' }))
+    else if (change === 'source') act(() => useAppStore.setState({ recentWorkspaces: recentWorkspaces.map(p => ({ ...p, sourceFolders: ['/changed'] })) }))
+    else act(() => useAppStore.setState(state => ({ conversations: state.conversations.map(c => c.id === 'last' ? { ...c, workspaceRoot: '/other' } : c) })))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(writes()).toEqual([])
+    expect(useAppStore.getState().draft).toBe('Keep my draft')
+  })
+
+  it.each(['owner', 'pending', 'failure'])('stops selected project assignments after a %s change between responses', async change => {
+    const { openProject, choose, writes } = selectProjectChats([undefined, '/Source', '/Source'])
+    const outbox = vi.mocked(sendClientCommandAwaitResult)
+    outbox.mockImplementationOnce(async command => {
+      if (change === 'owner') useAppStore.setState({ pendingConversationSwitchId: 'outside' })
+      if (change === 'pending') useAppStore.setState(state => ({ conversations: state.conversations.map(c => c.id === 'middle' ? { ...c, projectId: '' } : c) }))
+      return { type: 'command.result', command: command.type, level: change === 'failure' ? 'error' : 'success', message: 'failed', data: {} }
+    })
+    showConfirmMock.mockResolvedValueOnce(true)
+    openProject()
+    await act(async () => { choose('Target') })
+    expect(writes().map(command => command.conversation_id)).toEqual(['last'])
+    if (change === 'failure') expect(pushToast).toHaveBeenCalledWith('failed', 'error', 6000)
+  })
+
   it('uses the selected order for pin and explicit read actions and keeps the unselected menu independent', async () => {
     const history = await import('../composer/queued-message-undo')
     history.resetQueuedMessageHistoryForTests()

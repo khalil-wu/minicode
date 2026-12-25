@@ -1180,6 +1180,7 @@
   "sidebar.taskRow.pr.merged": "已合并的 PR",
   "sidebar.updateBanner.restarting": "正在重启…",
   "sidebar.threadProject.removeFromProject": "从“{projectName}”中移除",
+  "sidebar.threadProject.removeSelectionFromProjects": "从项目中移除",
   "sidebarCustomSections.moveTo": "移至分区",
   "sidebarCustomSections.newSection": "新建分区…",
   "sidebarElectron.addAutomation": "添加计划任务…",

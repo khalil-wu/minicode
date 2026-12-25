@@ -10,6 +10,9 @@ export interface SelectedChatMenu {
   hasUnreadTurn: boolean;
   onPin?: () => void;
   onReadState?: () => void;
+  projectOptions?: ConversationMenuProps["projectOptions"];
+  canRemoveProject?: boolean;
+  onProjectChange?: ConversationMenuProps["onProjectChange"];
   onArchive: () => void;
 }
 

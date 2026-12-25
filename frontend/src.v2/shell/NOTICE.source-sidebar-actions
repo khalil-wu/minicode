@@ -173,6 +173,18 @@ output/ui-1225/independent/native-* and recent-native-*. The native popup
 boundary was substituted in the test harness. The original resources and
 their declarations remain unchanged.
 
+Moving selected chats between projects, ChatGPT Desktop 26.1218.51550
+
+The same 509236.9d5822ab29.js chunk wires nJ1j.aW to qMB0.o, Z14h.L,
+h95v.n, d8d7.i and WflE.g. The menu skips the current destination only
+when all selected chats are already there. It offers removal when all
+have known projects. Moves prepend in reverse selection order and removal
+uses selection order. The Chinese removal label uses bundled entry 43105.
+MiniCode keeps its existing confirmation and conversation.project.set.
+Project assignment does not grant folder access or change the execution
+directory. The original factory captures and isolated desktop traces are
+in output/ui-1225/independent/native-projects-* and project-action-*.
+
 Native context menu templates, ChatGPT Desktop 26.1218.51550
 
 The same read-only archives above supply the following original modules.

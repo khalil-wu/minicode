@@ -1180,6 +1180,7 @@
   "sidebar.taskRow.pr.merged": "Merged PR",
   "sidebar.updateBanner.restarting": "Restarting…",
   "sidebar.threadProject.removeFromProject": "Remove from {projectName}",
+  "sidebar.threadProject.removeSelectionFromProjects": "Remove from project",
   "sidebarCustomSections.moveTo": "Move to section",
   "sidebarCustomSections.newSection": "New section…",
   "sidebarElectron.addAutomation": "Add scheduled task…",
