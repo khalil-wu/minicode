@@ -27,6 +27,22 @@
   min-width: 0;
   max-width: 100%;
 }
+/* An active mode adds another button after the hook review. Keep the
+ * primary group's intrinsic width, then wrap its buttons at the sash. */
+.mc-native-vscode-chat .composer-footer-primary:has(.composer-plan-chip, .composer-goal-mode) {
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+@container composer (max-width: 320px) {
+  .mc-native-vscode-chat .composer-container .composer-footer:has(.composer-plan-chip, .composer-goal-mode) {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+  .mc-native-vscode-chat .composer-footer-primary:has(.composer-plan-chip, .composer-goal-mode) {
+    flex-basis: 100%;
+  }
+}
 /* Code's embedded chat keeps the same controls and handlers as the main
  * composer. At narrow sash widths, preserve each 28px target and let the
  * model/usage row move below the action row instead of compressing buttons
