@@ -105,6 +105,36 @@ it("reports only saved local Git feedback for this window, including failed subm
   }
 });
 
+it("invalidates a close approval when a saved local review changes without a count change", () => {
+  const original = window.__MINICODE_RUNTIME__;
+  const { conversationId } = useAppStore.getState();
+  const id = "edited-review";
+  const send = vi.fn().mockResolvedValue({});
+  const key = "minicode.diff_comments." + id;
+  try {
+    window.__MINICODE_RUNTIME__ = { desktop: { appHost: { setUnsentReviewComments: send } } as MiniCodeDesktop };
+    useAppStore.setState({ conversationId: id });
+    saveDiffComment(id, gitReview);
+    render(<App />);
+    const edited: DiffComment = { ...gitReview, content: [{ content_type: "text", text: "edited" }] };
+    act(() => saveDiffComment(id, edited, gitReview));
+    expect(send).toHaveBeenCalledTimes(2);
+    act(() => saveDiffComment(id, edited, edited));
+    expect(send).toHaveBeenCalledTimes(2);
+    act(() => {
+      useAppStore.setState({ conversationId: "another-thread" });
+      localStorage.setItem(key, JSON.stringify([gitReview]));
+      window.dispatchEvent(new StorageEvent("storage", { key }));
+    });
+    expect(send.mock.calls).toEqual(Array(3).fill([{ count: 1, conversationId: id }]));
+  } finally {
+    cleanup();
+    window.__MINICODE_RUNTIME__ = original;
+    useAppStore.setState({ conversationId });
+    clearDiffCommentScope(id);
+  }
+});
+
 it("retries a failed desktop update and ignores a stale rejection after a newer count", async () => {
   const original = window.__MINICODE_RUNTIME__;
   const { conversationId } = useAppStore.getState();
