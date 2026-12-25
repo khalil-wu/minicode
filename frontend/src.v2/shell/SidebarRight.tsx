@@ -1875,7 +1875,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
           )}
           {panelTab === "goal" && goalsEnabled && <Suspense fallback={<PanelSkeleton kind="inspector" />}><LazyGoalPanel key={conversationId || ""}
             active={ownerVisible && activeTab === "goal"} onClose={closeGoalEditor} /></Suspense>}
-          {panelTab === "tasks" && <Suspense fallback={<PanelSkeleton kind="inspector" />}><ScrollablePanel><LazyActivityTab /></ScrollablePanel></Suspense>}
+          {panelTab === "tasks" && <Suspense fallback={<PanelSkeleton kind="tasks" />}><ScrollablePanel><LazyActivityTab /></ScrollablePanel></Suspense>}
           {panelTab === "diff" && (
             <ChunkErrorBoundary>
               <Suspense fallback={<PanelSkeleton kind="diff" />}>
