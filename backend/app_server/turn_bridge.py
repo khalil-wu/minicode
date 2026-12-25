@@ -7184,6 +7184,18 @@ async def run_thread_turn(
                         prior_entry=prior_entry,
                     )
                     tool_status = str(data.get("status") or "").strip().lower()
+                    if tname == "exec_command" and tool_status in {"pending", "preview"}:
+                        # Codex bespoke_event_handling.rs:760–768,1474–1514.
+                        # An approval opens a planned Agent item, not a process.
+                        # Provider previews do not even open that item. Only a
+                        # subsequent command event belongs in durable history.
+                        if (data.get("streaming_announcement") is False and not tool_hidden
+                                and call_id not in item_started_at_ms):
+                            await _emit_item_started(build_v2_tool_item(
+                                call_id, tname, targs, status="inProgress", command_source="agent",
+                                command_actions=cmd_actions, cwd=cmd_cwd or None, sender_thread_id=thread_id,
+                            ))
+                        continue
                     dynamic_call_is_executable = (
                         data.get("streaming_announcement") is False
                         or (
@@ -7286,7 +7298,7 @@ async def run_thread_turn(
                         await _persist_turn_progress("in_progress")
                         if prepared_dynamic_start is not None:
                             await _emit_item_started(prepared_dynamic_start, prepared_timing=True)
-                        elif tname != "apply_patch" or call_id not in item_started_at_ms:
+                        elif tname not in {"apply_patch", "exec_command"} or call_id not in item_started_at_ms:
                             await _emit_item_started(
                                 build_v2_tool_item(
                                     call_id,
