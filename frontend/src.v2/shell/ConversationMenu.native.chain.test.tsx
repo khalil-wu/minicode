@@ -28,13 +28,13 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
-function Rows({ recent = true, count = 2 }: { recent?: boolean; count?: number }) {
+function Rows({ recent = true, count = 2, projectName = "Same name" }: { recent?: boolean; count?: number; projectName?: string }) {
   const [owner, setOwner] = useState<string | null>(null);
   return <StrictMode>{["one", "two"].map(id => <SessionRow key={id} {...events}
     rowId={id} recentRow={recent} conversation={{ id, title: id, updatedAt: "today", readState: { revision: "1", firstUnread: null } }}
     sessionStatus="idle" active={false} menuOpen={owner === id} onSetMenuFor={setOwner}
     renaming={false} renameValue="" waitingLabel={null} currentProject=""
-    projectOptions={Array.from({ length: count }, (_, i) => ({ id: "project-" + i, name: "Same name" }))}
+    projectOptions={Array.from({ length: count }, (_, i) => ({ id: "project-" + i, name: projectName }))}
     currentSection="alpha" sectionOptions={[{ id: "alpha", name: "Alpha" }]} />)}</StrictMode>;
 }
 const owner = (name = "one") => screen.getByRole("button", { name });
@@ -123,7 +123,59 @@ it.each([["win32", true, 2], ["linux", true, 2], ["darwin", false, 2], ["darwin"
     render(<Rows recent={recent} count={count} />);
     await context();
     expect(host.show).not.toHaveBeenCalled();
+    const menu = screen.getByRole("menu");
+    expect(owner().getAttribute("aria-controls")).toBe(menu.id);
+    expect(document.activeElement).toBe(menu);
     fireEvent.click(screen.getByRole("menuitem", { name: "置顶", exact: true }));
     expect(events.onPin).toHaveBeenCalledExactlyOnceWith("one", true);
+    expect(owner().hasAttribute("aria-controls")).toBe(false);
+    expect(document.activeElement).toBe(owner());
   },
 );
+
+it.each(["", " ", "a".repeat(257)])("keeps an unsupported project label on the web until the gesture ends (%#)", async projectName => {
+  const { rerender } = render(<Rows projectName={projectName} />);
+  const row = owner();
+  row.focus();
+  fireEvent.keyDown(row, { key: "F10", shiftKey: true });
+  const menu = screen.getByRole("menu");
+  expect(row.getAttribute("aria-controls")).toBe(menu.id);
+  const rename = screen.getByRole("menuitem", { name: "重命名" });
+  expect(document.activeElement).toBe(rename);
+  rerender(<Rows projectName={"b".repeat(256)} />);
+  expect(screen.getByRole("menu")).toBe(menu);
+  expect(document.activeElement).toBe(rename);
+  fireEvent.keyDown(rename, { key: "Escape" });
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.activeElement).toBe(row);
+  expect(row.hasAttribute("aria-controls")).toBe(false);
+  expect(host.show).not.toHaveBeenCalled();
+  await context();
+  expect(host.show).toHaveBeenCalledOnce();
+  expect(row.hasAttribute("aria-controls")).toBe(false);
+  await finish(null);
+  expect(events.onStartRename).not.toHaveBeenCalled();
+});
+
+it("keeps the pending native choice on project refresh and retires it on a web retry at the same point", async () => {
+  const { rerender } = render(<Rows />);
+  await context();
+  rerender(<Rows count={201} />);
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(owner().hasAttribute("aria-controls")).toBe(false);
+  await context();
+  const menu = screen.getByRole("menu");
+  expect(owner().getAttribute("aria-controls")).toBe(menu.id);
+  rerender(<Rows />);
+  expect(screen.getByRole("menu")).toBe(menu);
+  fireEvent.keyDown(menu, { key: "Escape" });
+  expect(document.activeElement).toBe(owner());
+  await finish(entry("归档").id!);
+  expect(events.onArchive).not.toHaveBeenCalled();
+  expect(host.show).toHaveBeenCalledOnce();
+  expect(owner().getAttribute("aria-expanded")).toBe("false");
+  await context();
+  await finish(entry("置顶", 1).id!, 1);
+  expect(events.onPin).toHaveBeenCalledExactlyOnceWith("one", true);
+  expect(useAppStore.getState().draft).toBe("Keep this draft");
+});
