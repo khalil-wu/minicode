@@ -143,7 +143,8 @@ function FileExtensionRow({
           value={selectValue}
           selectedLabel={selectedLabel}
           align="end"
-          sideOffset={5}
+          sideOffset={4}
+          popoverMargin={1}
           menuMaxHeight="viewport"
           onValueChange={(nextValue) => {
             if (!nextValue) return;

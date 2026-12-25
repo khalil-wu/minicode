@@ -327,11 +327,17 @@ describe("FileTypeHandlersTab UI & persistence", () => {
     expect(screen.getByRole("button", { name: /^选择 \.csv 文件的查看器/ }).textContent).toContain("内置");
     // File opening still walks suffixes. The row must let us explicitly replace the missing plugin.
     expect(resolvePreferredFileViewer("local", "report.data.csv", [ALPHA_VIEWER], getPrefs().preferredViewers as Record<string, string>)).toBe("default");
+    vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(new DOMRect(1099, 219.875, 83, 28));
     fireEvent.click(trigger);
     const builtIn = await screen.findByRole("menuitemradio", { name: "内置" });
     expect(builtIn.getAttribute("aria-checked")).toBe("false");
     expect(trigger.getAttribute("aria-haspopup")).toBe("menu");
-    expect(screen.getByRole("menu").contains(builtIn)).toBe(true);
+    const menu = screen.getByRole("menu");
+    expect(menu.contains(builtIn)).toBe(true);
+    expect(menu.style.margin).toBe("1px");
+    expect(menu.style.maxHeight).toBe(`${window.innerHeight - trigger.getBoundingClientRect().bottom - 12}px`);
+    expect(menu.style.position).toBe("static");
+    expect(menu.parentElement?.style.transform).toMatch(/^translate\(/);
     fireEvent.click(builtIn);
     await waitFor(() => expect(getPrefs().preferredViewers).toEqual({ [csv]: "default", [compound]: "default" }));
   });

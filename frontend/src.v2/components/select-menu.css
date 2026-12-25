@@ -162,6 +162,14 @@ html[data-reduced-motion="true"] .mc-select-trigger-loading {
 .settings-select .mc-select-trigger:disabled { opacity: .4; cursor: default; }
 .settings-select .mc-select-trigger-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
 
+.mc-select-positioner {
+  position: fixed;
+  top: 0;
+  left: 0;
+  min-width: max-content;
+  z-index: var(--z-context-menu);
+}
+
 .mc-select-popover {
   position: fixed;
   z-index: var(--z-context-menu);
