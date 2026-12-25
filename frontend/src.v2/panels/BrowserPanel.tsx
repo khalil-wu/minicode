@@ -504,7 +504,7 @@ export interface BrowserPanelHandle {
   newTabRight?: (id: string) => string | undefined;
   reload?: (id: string) => Promise<void>;
   rename?: (id: string, title: string) => void;
-  getTab?: (id: string) => { id: string; title: string; url: string; muted: boolean } | null;
+  getTab?: (id: string) => { id: string; title: string; url: string; muted: boolean; isSuspended?: boolean } | null;
 }
 
 export interface BrowserPanelProps {
@@ -2230,7 +2230,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     getTab: id => {
       const target = tabsRef.current.find(tab => tab.id === id);
       if (!target) return null;
-      return { id: target.id, title: target.title, url: target.url, muted: isTabAudioMuted(target) };
+      return { id: target.id, title: target.title, url: target.url, muted: isTabAudioMuted(target), isSuspended: target.isSuspended };
     },
   }));
 

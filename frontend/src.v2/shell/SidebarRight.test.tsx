@@ -50,6 +50,8 @@ let browserFixtureMounts = 0;
 let terminalFixtureCount = 0;
 const terminalCreateMock = vi.fn();
 const terminalCloseMock = vi.fn(async (_id: string) => true);
+const getBrowserTabMock = vi.fn<NonNullable<BrowserPanelHandle["getTab"]>>(() => null);
+const toggleBrowserMuteMock = vi.fn(async (_id: string) => {});
 const browserCloseMock = vi.fn(async (_id: string) => true);
 
 vi.mock("../desktop/runtime", async load => ({
@@ -87,7 +89,8 @@ vi.mock("../panels/BrowserPanel", () => ({
     useEffect(() => { onTabsChanged?.(ids.map(id => ({
       id, title:id === "fixture-browser-1" ? "浏览器" : `浏览器 ${id.split("-").at(-1)}`, active:active === id, url: "", loading: false,
     }))); }, [active, ids, onTabsChanged]);
-    useImperativeHandle(ref, () => ({ activate: id => { setActive(id); useAppStore.getState().setRightStackTab("browser"); }, close: async id => {
+    useImperativeHandle(ref, () => ({ getTab: getBrowserTabMock, toggleMute: toggleBrowserMuteMock,
+      activate: id => { setActive(id); useAppStore.getState().setRightStackTab("browser"); }, close: async id => {
       if (!await browserCloseMock(id)) return false;
       const wasActive = active === id, index = ids.indexOf(id), remaining = ids.filter(value => value !== id);
       setIds(remaining);
@@ -180,6 +183,8 @@ const resetSidebarState = () => {
   terminalFixtureCount = 0;
   terminalCreateMock.mockClear();
   terminalCloseMock.mockReset().mockResolvedValue(true);
+  getBrowserTabMock.mockReset().mockReturnValue(null);
+  toggleBrowserMuteMock.mockClear();
   browserCloseMock.mockReset().mockResolvedValue(true);
   useMcpAppSurfaces.setState({ entries: [], fileRequests: [] });
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1600, writable: true });
@@ -1106,6 +1111,41 @@ describe("SidebarRight activity", () => {
         expect(useAppStore.getState()).toMatchObject({ rightStackTab: "diff", draft: "Keep menu draft" });
       }
     }
+  });
+
+  it("orders browser tab actions around pin, rename and live audio controls without activating the target", async () => {
+    browserFixtureCount = 2;
+    useAppStore.setState({ rightStackTab: "browser", appMode: "cowork" });
+    render(<SidebarRight />);
+    const active = await screen.findByRole("tab", { name: "浏览器" });
+    const other = screen.getByRole("tab", { name: "浏览器 2" });
+    const openMenu = () => {
+      other.focus();
+      fireEvent.keyDown(other, { key: "F10", shiftKey: true });
+      return screen.getByRole("menu", { name: "标签页操作" });
+    };
+    const snapshot = { id: "fixture-browser-2", title: "Target", url: "https://example.test/", muted: false };
+    getBrowserTabMock.mockReturnValue({ ...snapshot, url: "" });
+    const empty = openMenu();
+    expect(within(empty).getAllByRole("menuitem").map(item => item.textContent)).toEqual([
+      "置顶到侧边栏", "在右侧打开新标签页", "重新加载", "复制标签页", "重命名", "关闭", "关闭其他标签页", "关闭右侧标签页", "关闭所有标签页",
+    ]);
+    fireEvent.keyDown(empty, { key: "Escape" });
+    getBrowserTabMock.mockReturnValue({ ...snapshot, isSuspended: true });
+    const suspended = openMenu();
+    expect(within(suspended).getByRole("menuitem", { name: "复制 URL" })).toBeTruthy();
+    expect(within(suspended).getByRole("menuitem", { name: "在外部浏览器中打开" })).toBeTruthy();
+    expect(within(suspended).queryByRole("menuitem", { name: /静音/ })).toBeNull();
+    fireEvent.keyDown(suspended, { key: "Escape" });
+    for (const muted of [false, true]) {
+      getBrowserTabMock.mockReturnValue({ ...snapshot, muted });
+      const menu = openMenu();
+      fireEvent.click(within(menu).getByRole("menuitem", { name: muted ? "取消标签页静音" : "将标签页静音" }));
+      expect(toggleBrowserMuteMock).toHaveBeenLastCalledWith(snapshot.id);
+      expect(active.getAttribute("aria-selected")).toBe("true");
+      expect(document.activeElement).toBe(other);
+    }
+    expect(toggleBrowserMuteMock).toHaveBeenCalledTimes(2);
   });
 
   it("keeps modified shortcuts and auxiliary controls outside sidebar tab keyboard menus", async () => {

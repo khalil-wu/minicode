@@ -1732,8 +1732,8 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
         const renameTab = () => beginTabRename(frame.key);
         const pinItem = {
           label: isPinned
-            ? (isEn ? "Unpin from sidebar" : "从侧栏取消固定")
-            : (isEn ? "Pin to sidebar" : "固定到侧栏"),
+            ? (isEn ? "Unpin from sidebar" : "从侧边栏取消置顶")
+            : (isEn ? "Pin to sidebar" : "置顶到侧边栏"),
           icon: <Pin size={14} aria-hidden="true" />,
           onClick: () => togglePinTabKey(tabScopeKey, frame.key),
         };
@@ -1751,29 +1751,47 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
           setTabOrderByScope(previous => setScopedTabOrder(previous, tabScopeKey, keys));
           activateTab("browser");
         };
+        // Codex oHIl.B wraps the browser tab actions with pin and close groups.
+        // Read the URL again on selection in case the page navigated while open.
+        const currentBrowserUrl = () => browserPanelRef.current?.getTab?.(frame.nativeId!)?.url;
+        const canCopyUrl = (url?: string): url is string => !!url && URL.canParse(url) && !url.startsWith("about:blank");
         const browserMenuItems = isBrowserTab && frame.nativeId ? [
-          ...(browserTabInfo?.url ? [{
-            label: isEn ? "Copy URL" : "复制网址",
-            onClick: () => { void copyText(browserTabInfo.url, isEn ? "URL" : "网址"); },
-          }] : []),
+          pinItem,
+          { label: "", separator: true },
           {
-            label: isEn ? "Duplicate tab" : "复制标签页",
-            onClick: () => insertBrowserTab("duplicate"),
-          },
-          {
-            label: isEn ? "New tab to the right" : "在右侧新建标签页",
+            label: isEn ? "New tab to the right" : "在右侧打开新标签页",
             onClick: () => insertBrowserTab("newTabRight"),
           },
-          ...(browserTabInfo?.url ? [{
-            label: isEn ? "Open in external browser" : "在外部浏览器打开",
-            onClick: () => { void openExternal(browserTabInfo.url); },
-          }] : []),
           {
             label: isEn ? "Reload" : "重新加载",
             onClick: () => { void browserPanelRef.current?.reload?.(frame.nativeId!); },
           },
-          renameItem,
-          pinItem,
+          {
+            label: isEn ? "Duplicate" : "复制标签页",
+            onClick: () => insertBrowserTab("duplicate"),
+          },
+          ...(canCopyUrl(browserTabInfo?.url) ? [{
+            label: isEn ? "Copy URL" : "复制 URL",
+            onClick: () => {
+              const url = currentBrowserUrl();
+              if (canCopyUrl(url)) void copyText(url, isEn ? "URL" : "网址");
+            },
+          }] : []),
+          ...(browserTabInfo?.url ? [{
+            label: isEn ? "Open in external browser" : "在外部浏览器中打开",
+            onClick: () => {
+              const url = currentBrowserUrl();
+              if (url) void openExternal(url);
+            },
+          }] : []),
+          { label: "", separator: true },
+          { label: isEn ? "Rename" : "重命名", onClick: renameTab },
+          ...(browserTabInfo?.url && !browserTabInfo.isSuspended ? [{
+            label: browserTabInfo.muted
+              ? (isEn ? "Unmute tab" : "取消标签页静音")
+              : (isEn ? "Mute tab" : "将标签页静音"),
+            onClick: () => { void browserPanelRef.current?.toggleMute?.(frame.nativeId!); },
+          }] : []),
           { label: "", separator: true },
           ...closeItems,
         ] : null;

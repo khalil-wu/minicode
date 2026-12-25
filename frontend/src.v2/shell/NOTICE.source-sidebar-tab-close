@@ -71,3 +71,12 @@ Installed Codex Desktop 26.1218.51550, webview/assets/async/509236.9d5822ab29.js
   reject Alt, Control and Meta. The regular vi row (4051122) passes tab,
   distinct from the fixed strip control (4041699) that passes pinned.
   MiniCode uses the regular shared row handler for its panel tab buttons.
+
+  Browser tab menu, same 26.1218.51550 archive. 509236.9d5822ab29.js
+  captures the tab instance at 4058520 and passes menuShortcuts to HklR.t
+  near 4060854. oHIl.B (4230590) groups pin, tab actions and close actions.
+  getContextMenuItems (4994250) orders new tab, reload, duplicate, URL actions,
+  rename and audio mute. qz2Q.M (4973100) calls the owning browser host.
+  Locale keys.9a4479b386f00385 and zh-CN.keys.9a4479b386f00385.1d8f3847cbd1412d,
+  entries 3843, 3845, 18175–18181 and 45759–45765. MiniCode uses its existing
+  BrowserPanel handle and embeddedBrowser IPC to target the selected page.

@@ -118,14 +118,14 @@ test("pressing the upper half of a sidebar close button keeps the icon and hit t
       const button = tabs.first().getByRole("tab");
       await button.press(shortcut);
       await expect(tabMenu).toBeFocused();
-      await expect(tabMenu.getByRole("menuitem", { name: "在右侧新建标签页" })).toBeVisible();
+      await expect(tabMenu.getByRole("menuitem", { name: "在右侧打开新标签页" })).toBeVisible();
       await expect(selected).toHaveAttribute("id", activeTab!);
       await page.keyboard.press("Escape");
       await expect(tabMenu).toHaveCount(0);
       await expect(button).toBeFocused();
       await expect.poll(keys).toEqual([second, first]);
     }
-    for (const label of ["在右侧新建标签页", "复制标签页"]) {
+    for (const label of ["在右侧打开新标签页", "复制标签页"]) {
       const before = await keys();
       await tabs.first().click({ button: "right" });
       await page.getByRole("menuitem", { name: label, exact: true }).click();
@@ -146,6 +146,12 @@ test("pressing the upper half of a sidebar close button keeps the icon and hit t
     await page.getByRole("button", { name: "更多浏览器操作", exact: true }).click();
     await page.getByText("静音标签页", { exact: true }).click();
     await expect(audioTab.locator('[data-muted="true"]')).toBeVisible();
+    // Use the tab menu to reverse and then reapply the browser action via its owner.
+    for (const [label, muted] of [["取消标签页静音", false], ["将标签页静音", true]] as const) {
+      await audioTab.getByRole("tab").press("Shift+F10");
+      await tabMenu.getByRole("menuitem", { name: label, exact: true }).click();
+      await expect(audioTab.locator('[data-muted="true"]')).toHaveCount(muted ? 1 : 0);
+    }
     const inlineClose = audioTab.locator("[data-panel-tab-close]");
     await expect(inlineClose).toHaveCSS("position", "relative");
     await expect(inlineClose).toHaveCSS("opacity", "1");
