@@ -369,7 +369,9 @@ def test_hook_editor_registration_resolves_project_and_profile_sources_and_block
     managed_file.write_text('[[hooks.pre_tool_use]]\n[[hooks.pre_tool_use.hooks]]\ntype = "command"\ncommand = "echo admin"\n', encoding="utf-8")
 
     # Exercise managed rejection alongside recent project workspace derivation when workspace_root="".
-    monkeypatch.setattr("backend.workspace.recent_projects.RecentProjectStore", lambda: SimpleNamespace(list=lambda: [SimpleNamespace(path=str(fixture.workspace))]))
+    from backend.workspace.recent_projects import RecentProject, RecentProjectStore
+    project = RecentProject(path=str(fixture.workspace), name=fixture.workspace.name, project_type="folder", last_opened=1.0)
+    monkeypatch.setattr(RecentProjectStore, "list", lambda self: [project])
     orig_load = agent_config_settings_service.load_config_layer_stack
 
     def load_with_system(*, cwd=None):

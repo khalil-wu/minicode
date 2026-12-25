@@ -1193,6 +1193,7 @@ async def test_claude_relay_auth_clears_stale_quota_and_skips_quota_fetch(tmp_pa
 
     monkeypatch.setattr(claude_runtime, "probe_claude", fake_probe)
     svc = OfficialAgentsService(state_dir=tmp_path)
+    monkeypatch.setattr(svc, "_resolve_binary", lambda _row: sys.executable)
     cid = (await svc.create({"provider": "claude", "name": "Claude"}))["connection"]["id"]
     svc._quotas[cid] = {"quota": {"plan": "Pro", "fetched_at": "2026-11-24T00:00:00Z", "windows": []}, "fresh_until": 9e18}
 
