@@ -16,7 +16,7 @@ from backend.agent.runtime_spans import runtime_span_from_tool_context
 from backend.agent.stream_sanitizer import scrub_thinking_tags
 from backend.agent.tool_batch_execution import _parallel_tool_concurrency, batch_tool_calls
 from backend.agent.tool_batch_runner import ToolBatchRunner
-from backend.agent.tool_execution import record_interrupted_tool
+from backend.agent.tool_execution import tool_dispatch_scope
 from backend.agent.tool_stream_tracker import StreamingToolStatus
 from backend.agent.tool_transition import prepare_tool_transition
 from backend.async_cleanup import to_thread_cancel_safe
@@ -196,18 +196,8 @@ class StreamingToolExecution:
             ready_monotonic = time.monotonic()
         if ready_monotonic is None:
             ready_monotonic = time.monotonic()
-        pending = owner.tool_context.pending_tool_dispatches
-        pending[call.id] = ready_monotonic
-        try:
+        with tool_dispatch_scope(call, owner.tool_registry, owner.tool_context, started_at=ready_monotonic):
             await self._dispatch(call, dependencies, tracker, allowed, ready_at, ready_monotonic)
-        except asyncio.CancelledError:
-            # Once run_tool_with_timeout claims the start time, its cleanup
-            # receipt decides whether the handler was actually cancelled.
-            if call.id in pending:
-                record_interrupted_tool(call, owner.tool_registry, owner.tool_context, time.monotonic() - ready_monotonic)
-            raise
-        finally:
-            pending.pop(call.id, None)
 
     async def _dispatch(self, call: Any, dependencies: list[asyncio.Task], tracker: Any, allowed: bool,
                         ready_at: int, ready_monotonic: float) -> None:

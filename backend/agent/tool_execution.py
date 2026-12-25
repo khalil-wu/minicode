@@ -9,7 +9,8 @@ import json
 import logging
 import os
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -1815,6 +1816,30 @@ async def changed_file_event_payload(
     elif tool_ctx.workspace_root is not None:
         payload["workspace_root"] = str(tool_ctx.workspace_root)
     return payload
+
+
+@contextmanager
+def tool_dispatch_scope(
+    tc: ToolCallEvent, tool_registry: ToolRegistry, tool_ctx: ToolExecutionContext,
+    *, started_at: float | None = None,
+) -> Iterator[None]:
+    """Keep the original dispatch clock until execution takes over the call."""
+    pending = tool_ctx.pending_tool_dispatches
+    if tc.id in pending:
+        # Streamed items already own the admission wait outside the batch.
+        yield
+        return
+    pending[tc.id] = started_at if started_at is not None else time.monotonic()
+    try:
+        yield
+    except (asyncio.CancelledError, GeneratorExit):
+        # Once run_tool_with_timeout claims this timestamp, only the concrete
+        # handler's cleanup receipt can establish a definitive cancellation.
+        if tc.id in pending:
+            record_interrupted_tool(tc, tool_registry, tool_ctx, time.monotonic() - pending[tc.id])
+        raise
+    finally:
+        pending.pop(tc.id, None)
 
 
 def record_interrupted_tool(

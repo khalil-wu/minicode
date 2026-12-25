@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
-from contextlib import aclosing
+from contextlib import ExitStack, aclosing
 from dataclasses import dataclass, replace
 import inspect
 import logging
@@ -56,6 +56,7 @@ from backend.agent.tool_execution import (
     prepare_tool_call_sequence,
     preextract_node_repl_evidence,
     run_tool_with_timeout,
+    tool_dispatch_scope,
     store_result_events,
     subagent_scope_guard_reason,
     tool_result_diff,
@@ -655,20 +656,21 @@ async def execute_tool_batch(
     bindings = ToolEnvironmentBindings(snapshot)
     bound_context = replace(tool_ctx, environment_bindings=bindings)
     try:
-        async with aclosing(_execute_tool_batch(tool_calls, ctx=ctx, state=state,
-                tool_registry=tool_registry, permission_checker=permission_checker,
-                approval_handler=approval_handler, skill_manager=skill_manager,
-                permission_context=permission_context, tool_ctx=bound_context,
-                prepared_tool_calls=prepared_tool_calls, execution_limit=execution_limit,
-                execution_limit_reason=execution_limit_reason)) as stream:
-            async for event in stream:
-                yield event
+        with ExitStack() as dispatches:
+            async with aclosing(_execute_tool_batch(tool_calls, dispatches=dispatches, ctx=ctx, state=state,
+                    tool_registry=tool_registry, permission_checker=permission_checker,
+                    approval_handler=approval_handler, skill_manager=skill_manager,
+                    permission_context=permission_context, tool_ctx=bound_context,
+                    prepared_tool_calls=prepared_tool_calls, execution_limit=execution_limit,
+                    execution_limit_reason=execution_limit_reason)) as stream:
+                async for event in stream:
+                    yield event
     finally:
         await bindings.close_after_tools(bound_context)
 
 
 async def _execute_tool_batch(
-    tool_calls: list[ToolCallEvent], *, ctx: ContextBuilder, state: AgentState,
+    tool_calls: list[ToolCallEvent], *, dispatches: ExitStack, ctx: ContextBuilder, state: AgentState,
     tool_registry: ToolRegistry, permission_checker: PermissionChecker,
     approval_handler: Callable | None, skill_manager: Any | None,
     permission_context: PermissionContext | None, tool_ctx: ToolExecutionContext,
@@ -1021,6 +1023,7 @@ async def _execute_tool_batch(
         if perm == PermissionLevel.AUTO and tc.name not in CONTROL_TOOL_NAMES and not needs_sandbox_retry_lane:
             # Auto calls have no later input-mutation boundary. Their frozen
             # request is already final, so claim it before queueing.
+            dispatches.enter_context(tool_dispatch_scope(tc, tool_registry, tool_ctx))
             yield tool_call_start_event(
                 tc,
                 started_epoch=started_epoch,
@@ -1058,6 +1061,9 @@ async def _execute_tool_batch(
                 yield ev
         auto_queue = []
 
+        # A serial call is dispatched only after its predecessors drain.
+        # The existing approval handler still decides if it may execute.
+        dispatches.enter_context(tool_dispatch_scope(tc, tool_registry, tool_ctx))
         async with aclosing(execute_serial(
             tc,
             perm=perm,
@@ -1529,9 +1535,7 @@ async def _flush_queue(
                 )
                 return result
 
-            # Parallel tool execution is bounded to ten concurrent calls by
-            # default, with one environment override. The legacy MiniCode
-            # override remains accepted for existing deployments.
+            # Only an explicit host limit further restricts parallel calls.
             max_concurrent_tools = _parallel_tool_concurrency(len(batch))
             batch_timeout = _parallel_tool_batch_timeout()
             batch_deadline = (
