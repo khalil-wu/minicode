@@ -357,6 +357,35 @@ def test_subagent_transcript_coalesces_duplicate_tool_lifecycle_observations() -
     assert tool_record["activityKind"] == "webSearch"
 
 
+def test_late_cell_tool_start_and_result_keep_reused_ids_scoped_to_their_turn() -> None:
+    source = {"kind": "code_mode", "cell_id": "1", "parent_call_id": "exec-1", "runtime_call_id": "tool-1"}
+    child = {"id": "shared", "name": "read_file", "turn_id": "old", "call_source": source}
+    result = {"tool_call_id": "shared", "tool_name": "read_file", "turn_id": "old", "call_source": source,
+              "content": "old output", "status": "completed"}
+    messages = build_subagent_transcript_messages({"events": [
+        {"event_type": "user_prompt", "payload": {"turn_id": "old", "content": "first"}},
+        {"event_type": "tool_use", "payload": {"tool_call": {"id": "exec-1", "name": "exec", "turn_id": "old"}}},
+        {"event_type": "tool_result", "payload": {"tool_call_id": "exec-1", "status": "completed",
+            "content": '{"cell_id":"1","status":"running"}'}},
+        {"event_type": "terminal", "payload": {"status": "completed", "summary": "finished"}},
+        {"event_type": "user_prompt", "payload": {"turn_id": "new", "content": "second"}},
+        {"event_type": "tool_use", "payload": {"tool_call": {"id": "shared", "name": "read_file", "turn_id": "new"}}},
+        {"event_type": "tool_use", "event_id": "nested-use", "payload": {"tool_call": child}},
+        {"event_type": "tool_result", "parent_event_id": "nested-use", "payload": result},
+        {"event_type": "tool_result", "payload": {**result, "turn_id": "unknown", "status": "failed"}},
+        {"event_type": "tool_result", "payload": {**result, "call_source": {**source, "cell_id": "other"}, "status": "failed"}},
+        {"event_type": "tool_result", "parent_event_id": "nested-use", "payload": {**result, "turn_id": "new", "status": "cancelled"}},
+    ]})
+    _, old, _, new = messages
+    parent, nested = [block["record"] for block in old["blocks"] if block["type"] == "tool_call"]
+    assert parent["id"] == "exec-1" and nested["callSource"] == source
+    assert nested["status"] == "success" and nested["summary"] == "old output"
+    assert old["content"] == "finished" and old["terminal_status"] == "completed"
+    current, = new["blocks"]
+    assert current["record"]["turnId"] == "new" and current["record"]["status"] == "running"
+    assert new["is_streaming"] and "terminal_status" not in new
+
+
 def test_subagent_transcript_projects_live_assistant_text_as_an_ordinary_stream() -> None:
     events = [
         {

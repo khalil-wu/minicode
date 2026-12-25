@@ -15,6 +15,7 @@ from backend.config_layers import ConfigLayer, ConfigLayerSource, ConfigLayerSta
 from backend.agent.model_execution import ModelExecutionSnapshot
 from backend.llm.base import LLMAdapter, StreamEvent, StreamEventType, ToolCallEvent
 from backend.sandbox import SandboxPolicy
+from backend.services.subagent_service import build_subagent_transcript_messages, project_subagent_transcript_events
 from backend.tests.test_subagent_startup_lifecycle import _launch, _prepare_git, _RecordingLLM, startup_case
 from backend.tools.base import BaseTool, PermissionLevel, ToolResult, ToolSchema
 from backend.tools.code_execution import ExecTool, ToolExecTool
@@ -251,6 +252,19 @@ class _ChildCellModel(LLMAdapter):
         return ("off",)
 
 
+def _assert_original_cell_record(messages, cell, expected_status):
+    assistants = [m for m in messages if m["role"] == "assistant"]
+    (owner, record), = [(m, block["record"]) for m in assistants for block in m["blocks"]
+        if block["type"] == "tool_call" and block["record"]["name"] == "held_process"]
+    assert owner is assistants[0]
+    assert owner["terminal_status"] == "completed" and owner["content"] == "The child turn finished."
+    assert record["turnId"] == owner["turn_id"] == cell.parent.turn_id
+    assert record["callSource"]["cell_id"] == cell.id
+    assert record["callSource"]["parent_call_id"] == cell.parent.tool_call_id
+    assert record["status"] == expected_status
+    return record
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("exec_tool", [ToolExecTool, ExecTool])
 @pytest.mark.parametrize("late_start", [False, True])
@@ -343,6 +357,9 @@ async def test_old_cell_evidence_keeps_its_turn_and_does_not_change_the_resumed_
         result = next(event for event in facts if event["event_type"] == "tool_result"
             and event["payload"].get("call_source", {}).get("cell_id") == cell.id)
         assert result["payload"]["turn_id"] == old_turn
+        replay = build_subagent_transcript_messages(case.runtime.load_agent_transcript(child_id))
+        _assert_original_cell_record(replay, cell, "success")
+        assert replay[-1]["role"] == "user" or replay[-1]["is_streaming"]
         current = case.runtime.get_subagent(child_id)
         assert current.status == "running" and current.mailbox_epoch == old.mailbox_epoch + 1
         assert (current.current_tool, current.waiting_on, current.last_progress_at, current.model) == before
@@ -362,7 +379,7 @@ async def test_subagent_cancel_interrupts_previous_turn_code_cells_without_affec
     from backend.tests.test_code_cell_thread_lifetime import ProcessTool
     from backend.tests.test_ws_subagent_ownership import Session
     from backend.tools.file_tools import WriteFileTool
-    from backend.ws.handlers.misc import handle_subagent_cancel
+    from backend.ws.handlers.misc import handle_subagent_cancel, handle_subagent_transcript
 
     def isolated_runtime(**kwargs):
         return AgentRuntime(
@@ -453,6 +470,24 @@ async def test_subagent_cancel_interrupts_previous_turn_code_cells_without_affec
         assert resident.code_store.live_tool_calls() == {}
         assert resident.code_store.pending_tasks() == set()
         assert not other_task.done()
+
+        await handle_subagent_transcript(control_session, {"subagent_id": child_id})
+        messages = control_session.results[-1]["data"]["messages"]
+        record = _assert_original_cell_record(messages, cell, "cancelled")
+        assert messages[-1]["terminal_status"] == "interrupted"
+        assert messages[-1]["turn_id"] != cell.parent.turn_id
+        transcript = case.runtime.load_agent_transcript(child_id)
+        result, = [event for event in transcript["events"] if event["event_type"] == "tool_result"
+            and event["payload"]["tool_call_id"] == record["id"]]
+        delta, = project_subagent_transcript_events([result])
+        for key in ("turnId", "iterationId", "callSource", "status"):
+            assert delta["payload"]["record"][key] == record[key]
+
+        # Older synthetic closures only retained the original tool_use event ID.
+        assert result["payload"]["synthetic"] and result["parent_event_id"]
+        for key in ("turn_id", "iteration_id", "call_source"):
+            result["payload"].pop(key)
+        assert build_subagent_transcript_messages(transcript) == messages
 
         (case.workspace / "release").write_text("release old child", encoding="utf-8")
         await asyncio.sleep(0.05)
