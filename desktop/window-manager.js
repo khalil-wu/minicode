@@ -702,7 +702,12 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
     // The existing parent-draft and original source unload checks still run.
     const needsClosePref = !getAppQuitting() && desktopPreferences.needsCloseConfirmation(source);
     const needsReviewConfirmation = unsentCount > 0 && !approvedQuitReviews.has(record.unsentReviewComments);
+    // The native answer follows the exact review snapshot through Code checks
+    // and parent draft acknowledgement. An empty update still honors the user's
+    // ordinary close preference confirmation.
+    if (needsReviewConfirmation && record.closeConfirmed !== record.unsentReviewComments) record.closeConfirmed = false;
     if (!record.closeConfirmed && (needsReviewConfirmation || needsClosePref)) {
+      const reviewsAtPrompt = record.unsentReviewComments;
       event.preventDefault();
       record.closeDialogPending = true;
       const request = new AbortController();
@@ -726,7 +731,7 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
       };
       const locale = desktopPreferences.getPreferences().localeOverride ?? require("electron").app.getLocale();
       const chinese = /^zh(?:[-_](?:cn|sg|hans.*))?$/i.test(locale);
-      const summary = typeof record.unsentReviewComments?.summary === "string" ? record.unsentReviewComments.summary.trim() : "";
+      const summary = typeof reviewsAtPrompt?.summary === "string" ? reviewsAtPrompt.summary.trim() : "";
       const boxOptions = unsentCount > 0
         ? {
             type: "warning",
@@ -753,7 +758,7 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
           if (response !== 1) { cancel(); return; }
           record.closeDialogRequest = null;
           record.closeDialogPending = false;
-          record.closeConfirmed = true;
+          record.closeConfirmed = reviewsAtPrompt;
           mainWindow.close();
         }, cancel);
       } catch {
