@@ -469,9 +469,9 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   background: transparent;
   box-shadow: none;
   user-select: none;
-  --panel-tab-foreground: light-dark(#1a1c1f, #dfdfdf);
-  --panel-tab-tertiary: light-dark(#1a1c1f7e, #ffffff7f);
-  --panel-tab-hover: light-dark(#1a1c1f0e, #ffffff14);
+  --panel-tab-foreground: var(--text-primary);
+  --panel-tab-tertiary: var(--codex-text-foreground-tertiary, light-dark(#1a1c1f7e, #ffffff7f));
+  --panel-tab-hover: var(--codex-background-secondary-ghost-hover);
 }
 .mc-sidebar-right-tab-frame::before {
   content: "";
@@ -594,9 +594,25 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   color: var(--panel-tab-tertiary);
 }
 .mc-sidebar-right-tab-frame .mc-sidebar-right-tab-close:active:not(:disabled) {
-  background: light-dark(color-mix(in oklab, #1a1c1f 12%, transparent), color-mix(in oklab, #dfdfdf 16%, transparent));
+  background: light-dark(color-mix(in oklab, var(--panel-tab-foreground) 12%, transparent),
+                         color-mix(in oklab, var(--panel-tab-foreground) 16%, transparent));
 }
-.mc-sidebar-right-tab-frame .mc-sidebar-right-tab-close > svg { width: 14px; height: 14px; }
+#root .mc-sidebar-right-tab-close:focus-visible {
+  outline: none;
+  outline-offset: 0;
+  box-shadow: 0 0 0 2px var(--codex-ring-secondary);
+}
+@media (forced-colors: active) {
+  #root .mc-sidebar-right-tab-close:focus-visible { outline: 2px solid transparent; }
+}
+.mc-sidebar-right-tab-close > [data-panel-tab-close-icon] {
+  width: 14px;
+  height: 14px;
+  background: currentColor;
+}
+.mc-sidebar-right-tab-frame .mc-sidebar-right-tab-close:disabled { opacity: 1; }
+.mc-sidebar-right-tab-close:disabled > [data-panel-tab-close-icon],
+.mc-panel-tab-actions:has(> .mc-sidebar-right-tab-close:disabled) { opacity: .5; }
 .mc-sidebar-right-tab-frame[data-active="false"] .mc-sidebar-right-tab-close { opacity: 0; pointer-events: none; }
 .mc-sidebar-right-tab-frame[data-active="false"]:is(:hover, :focus-within) .mc-sidebar-right-tab-close,
 .mc-sidebar-right-tab-frame .mc-sidebar-right-tab-close:focus-visible { opacity: 1; pointer-events: auto; }

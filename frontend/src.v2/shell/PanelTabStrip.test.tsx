@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PanelTabCloseButton } from "./PanelTabContent";
 import { PanelTabStrip, type PanelTabItem } from "./PanelTabStrip";
 
 let resize: () => void;
@@ -53,6 +54,28 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe("shared panel tab presentation", () => {
+  it("does not activate the tab or close a pending owner when pressing the close glyph", () => {
+    const onClose = vi.fn();
+    const onActivate = vi.fn();
+    const control = (pending: boolean) => <div onPointerDown={onActivate} onMouseDown={onActivate} onClick={onActivate}>
+      <PanelTabCloseButton aria-label="Close shell" disabled={pending} aria-busy={pending} onClose={onClose} />
+    </div>;
+    const view = render(control(false));
+    const button = screen.getByRole("button", { name: "Close shell" });
+    const icon = button.querySelector("[data-panel-tab-close-icon]")!;
+    expect(icon.getAttribute("aria-hidden")).toBe("true");
+    fireEvent.pointerDown(icon);
+    expect(fireEvent.mouseDown(icon)).toBe(false);
+    fireEvent.click(icon);
+    expect(onActivate).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledOnce();
+    view.rerender(control(true));
+    expect(button.getAttribute("aria-busy")).toBe("true");
+    expect(button.matches(":disabled")).toBe(true);
+    button.click();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it("reveals the live selection without using the browser scroll promise as effect cleanup", async () => {
     vi.mocked(Element.prototype.scrollIntoView).mockReturnValue(Promise.resolve() as unknown as void);
     const view = render(strip(["A", "B"]));
