@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { SelectMenu } from "../components/SelectMenu";
 import { usePluginViewerCatalog } from "../hooks/usePluginViewerCatalog";
 import { useSettingsHost } from "../hooks/useSettingsHost";
@@ -9,7 +9,7 @@ import {
   matchingFileViewers,
   matchingUrlServersForOrigin,
   pluginViewerIdentity,
-  resolvePreferredFileViewer,
+  preferredViewerStorageKey,
   savedUrlOrigins,
   visibleViewerExtensionsForHost,
   type PluginFileViewer,
@@ -39,9 +39,12 @@ function FileExtensionRow({
   preferredViewers,
 }: FileExtensionRowProps) {
   const { t: tr } = useI18n();
-  const [pendingSelection, setPendingSelection] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [saveFailed, setSaveFailed] = useState(false);
+  const labelId = useId();
+  const [attempt, setAttempt] = useState<{
+    selection: string;
+    pending: boolean;
+    showRetry: boolean;
+  } | null>(null);
 
   const probeFilename = `.${extension}`;
   const matching = useMemo(
@@ -52,16 +55,8 @@ function FileExtensionRow({
     [catalog, probeFilename],
   );
 
-  const resolvedSelection = resolvePreferredFileViewer(
-    hostId,
-    probeFilename,
-    matching,
-    preferredViewers,
-  );
-
-  // Match Codex qV5Y: keep attempted selection visible while saving or after a failed write.
-  const displayedSelection =
-    saving || saveFailed ? pendingSelection ?? resolvedSelection : resolvedSelection;
+  // sPQ7.E displays the exact preference. Only the file opener walks shorter suffixes.
+  const displayedSelection = attempt?.selection ?? preferredViewers[preferredViewerStorageKey(hostId, extension)];
 
   const selectedViewer =
     displayedSelection && displayedSelection !== BUILT_IN_VIEWER_SELECTION
@@ -80,26 +75,41 @@ function FileExtensionRow({
         ? displayedSelection!
         : "";
 
-  const commitSelection = async (nextSelection: string) => {
-    setPendingSelection(nextSelection);
-    setSaving(true);
-    setSaveFailed(false);
+  const commitSelection = async (selection: string, isRetry = false) => {
+    const request = { selection, pending: true, showRetry: isRetry };
+    setAttempt(request);
     try {
-      await savePreferredFileViewer(hostId, extension, nextSelection);
-      setPendingSelection(null);
-      setSaveFailed(false);
+      await savePreferredFileViewer(hostId, extension, selection);
+      setAttempt(current => current === request ? null : current);
     } catch {
-      setSaveFailed(true);
-    } finally {
-      setSaving(false);
+      setAttempt(current => current === request ? { selection, pending: false, showRetry: true } : current);
     }
   };
 
   return (
     <div className="file-type-handlers-row" data-file-viewer-extension={extension}>
       <div className="file-type-handlers-row-main">
-        <span className="file-type-handlers-ext">.{extension}</span>
+        <div className="settings-row-copy">
+          <span id={labelId} className="file-type-handlers-ext">.{extension}</span>
+          {attempt?.showRetry && (
+            <div className="file-type-handlers-alert" role="alert">
+              {tr("无法保存你的文件处理程序偏好设置")}
+            </div>
+          )}
+        </div>
         <div className="file-type-handlers-controls">
+          {attempt?.showRetry && (
+            <button
+              type="button"
+              className="settings-action-button"
+              aria-describedby={labelId}
+              aria-busy={attempt.pending || undefined}
+              disabled={attempt.pending}
+              onClick={() => void commitSelection(attempt.selection, true)}
+            >
+              {tr("重试")}
+            </button>
+          )}
           <SelectMenu
             className="settings-select file-type-handlers-select"
             ariaLabel={tr("选择 .{v0} 文件的查看器", { v0: extension })}
@@ -108,7 +118,6 @@ function FileExtensionRow({
             align="end"
             menuWidth={220}
             sideOffset={6}
-            disabled={saving}
             onValueChange={(nextValue) => {
               if (!nextValue || nextValue === displayedSelection) return;
               void commitSelection(nextValue);
@@ -126,22 +135,6 @@ function FileExtensionRow({
           </SelectMenu>
         </div>
       </div>
-      {saveFailed && (
-        <div className="file-type-handlers-alert" role="alert">
-          <span>{tr("无法保存你的文件处理程序偏好设置")}</span>
-          <button
-            type="button"
-            className="settings-action-button"
-            aria-busy={saving}
-            disabled={saving}
-            onClick={() => {
-              if (pendingSelection) void commitSelection(pendingSelection);
-            }}
-          >
-            {tr("重试")}
-          </button>
-        </div>
-      )}
     </div>
   );
 }

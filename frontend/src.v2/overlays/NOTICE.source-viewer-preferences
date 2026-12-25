@@ -1,0 +1,13 @@
+File viewer preference rows
+
+Source reviewed in the installed ChatGPT 26.1218.51550 (48034) webview.asar.
+webview/assets/async/139892.6783df5362.js, sPQ7.E, L and D
+SHA-256 5ce4184c339556bdd23736caca14da9bd0d7374e880a1bd297cb1fffadda545c
+webview/assets/async/509236.9d5822ab29.js, AwDt.p, Zoa6, H5Ag
+SHA-256 $(node -p "require('/Users/wujiawei/.codex/worktrees/minicode-desktop-integration-20261214/MiniCode/output/continue-1225/viewers/modules.json').find(x=>x.id==='Zoa6').hash")
+
+The settings row reads its exact host and extension. Only the file opener
+falls back to shorter suffixes. The latest mutation owns the displayed
+selection and error. Retry stays visible and busy during a retry, while the
+menu remains available for a different choice. Preference notifications
+from the desktop take precedence over earlier in-flight snapshot reads.
