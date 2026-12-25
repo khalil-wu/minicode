@@ -215,6 +215,30 @@ describe("production Code entry", () => {
     expect(useAppStore.getState().draft).toBe("retained chat draft");
   });
 
+  it("restores the workspace and both drafts when clicking Code in the sidebar", async () => {
+    render(<WorkbenchShell />);
+    fireEvent.click(screen.getByRole("button", { name: "切换工作模式" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "MiniCode" }));
+    expect(screen.queryByRole("main", { name: "original source workbench" })).toBeNull();
+
+    sourceProps.mockClear();
+    const trigger = screen.getByRole("button", { name: "切换工作模式" });
+    fireEvent.pointerDown(trigger, { button: 0 });
+    fireEvent.pointerUp(trigger, { button: 0 });
+    fireEvent.click(trigger, { detail: 1 });
+    const code = screen.getByRole("menuitem", { name: "Code" });
+    fireEvent.pointerMove(code, { pointerType: "mouse" });
+    fireEvent.pointerDown(code, { button: 0 });
+    fireEvent.pointerUp(code, { button: 0 });
+    fireEvent.click(code, { detail: 1 });
+
+    await waitFor(() => expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true }));
+    expect(screen.queryByRole("menu", { name: "工作模式" })).toBeNull();
+    expect(screen.getByRole("main", { name: "original source workbench" })).toBeTruthy();
+    expect(useAppStore.getState().editorTabs[0]).toMatchObject({ content: "retained editor draft", original: "disk" });
+    expect(useAppStore.getState().draft).toBe("retained chat draft");
+  });
+
   it("releases the native region while app settings are open and restores the same workspace", () => {
     render(<WorkbenchShell />);
     act(() => useAppStore.setState({ settingsOpen: true }));
