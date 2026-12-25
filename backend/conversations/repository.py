@@ -2828,7 +2828,6 @@ class ConversationRepository:
         app_server_policy: dict[str, Any] | None = None,
         app_server_settings_updates: dict[str, Any] | None = None,
         app_server_dynamic_tools: list[dict[str, Any]] | None = None,
-        history_override: list[dict[str, Any]] | None = None,
         model_selection: dict[str, Any] | None = None,
     ) -> ConversationRecord | None:
         """Atomically apply resumed/updated app-server thread overrides and return the full record."""
@@ -2882,13 +2881,6 @@ class ConversationRepository:
                 new_dynamic_tools = copy.deepcopy(list(app_server_dynamic_tools))
                 if snapshot.get("app_server_dynamic_tools") != new_dynamic_tools:
                     snapshot["app_server_dynamic_tools"] = new_dynamic_tools
-                    record.context_snapshot = snapshot
-                    changed = True
-            if history_override is not None:
-                snapshot = copy.deepcopy(dict(record.context_snapshot or {}))
-                new_history = copy.deepcopy(list(history_override))
-                if snapshot.get("history") != new_history:
-                    snapshot["history"] = new_history
                     record.context_snapshot = snapshot
                     changed = True
             if model_selection is not None:

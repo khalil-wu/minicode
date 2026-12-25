@@ -28,3 +28,10 @@ independent of the runtime's current history initialization. MiniCode uses
 its local transcript ordinals, the unit of its HistoryBasePointer. Numeric
 values therefore differ from Codex's JSONL event ordinals. Empty and legacy
 forks omit the ordinal. Rejoining a loaded thread keeps its startup origin.
+
+For thread/resume.history see codex-rs/app-server-protocol/src/protocol/v2/thread.rs,
+protocol/src/models.rs::ResponseItem, and app-server/src/request_processors/
+thread_processor.rs::resume_running_thread, resume_thread_from_history and
+thread_resume_inner. Supplied items seed a new session's model history.
+Only its initial resume reply uses the supplied user input as a preview.
+The named thread is checked for a running owner without opening its store.
