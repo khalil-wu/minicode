@@ -50,3 +50,34 @@ The resulting Refresh control is 30px and the Add control is 36px tall.
 Footer dimensions and the existing source icon are ported to these controls.
 Full discovery row, checkbox, footer interaction-state pixels and transition
 parity remain unfinished scopes; matching geometry does not close them.
+
+Updated discovery controls in Codex Desktop 26.1218.51550
+
+The current read-only webview.asar contains the following source files.
+webview/assets/async/261525.b29dd1fd23.js
+SHA-256 ee83c71114dfb76289333a980f5c9100a0f7c17e8ac11ced0a6acf69f10dbf8a
+The slice [74949, 79019) contains ty, tS and tM.
+SHA-256 ceae90dde61693bb99172557c154e77b99418421c4279a3fe36d4f9dd7ceaf11
+webview/assets/c1686baad7bb.css
+SHA-256 0a034f7bde494e421a7230b9dc4740dfa463b01d020e6ec926623a1f5752a728
+
+ty uses R9U2 and xqfF for the frame and body, krsY for the list surface
+and apPt for the empty state. The body reserves 300px. A populated list
+grows to that limit, with dividers inset by 16px. tS uses CqHs rows,
+the iTRK laptop at 18px, and HWHJ.S checkboxes at 14px. The laptop shares
+the local host path. SettingsSourceIcon retains the HWHJ check and futV.p
+refresh paths. tM prevents a checkbox click from also toggling the row.
+The mIrB footer uses a 30px refresh button (22px with a 12px spinner),
+an inline manual action and a 36px Add button. Its bordered-feedback
+selector applies the solid feedback color on press in Electron. The
+close button follows the form controls in keyboard order.
+
+ConnectionsTab filters saved aliases, discovers through desktop.connections
+and persists the selected visible aliases through saveMany. preload.js
+invokes the connection command over IPC, RemoteDesktop delegates to
+RemoteHosts, and saved hosts are connected separately. The local harness
+uses a temporary SSH configuration and intercepts external transport.
+The reference fixture mounts the original tS and its component factories
+over a captured background with controlled host callbacks. The comparison
+covers the dialog in both themes at 1x and 2x. It excludes external SSH
+sessions, operating-system authentication and motion between captures.

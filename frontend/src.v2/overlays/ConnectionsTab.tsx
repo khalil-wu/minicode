@@ -1,6 +1,6 @@
 import { type KeyboardEvent, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, Copy, Info, Laptop, LogIn, LogOut, Monitor, MoreHorizontal, Pencil, Plus, RefreshCw, Server, X } from "../lib/icons";
+import { AlertTriangle, Copy, Info, Laptop, LogIn, LogOut, Monitor, MoreHorizontal, Pencil, Plus, Server, X } from "../lib/icons";
 import { desktop, type RemoteDesktopConnection, type RemoteConnectionColor } from "../desktop/runtime";
 import { remoteHostColors } from "../lib/remote-host-colors";
 import { PROJECT_COLORS } from "../lib/project-appearance";
@@ -14,6 +14,8 @@ import { consumePendingSettingsDeepLink, type SettingsDeepLinkIntent } from "../
 import { pushToast } from "./ToastContainer";
 import { BrowserLinkIcon } from "../lib/destination-icons";
 import { observeDialogHeight } from "../lib/dialog-height";
+import { SettingsLaptopIcon } from "./SettingsHostIcon";
+import { SettingsSourceIcon } from "./SettingsSourceIcon";
 import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
 import "./ConnectionsTab.css";
 
@@ -911,7 +913,7 @@ function SshDiscovery({ active = true, aliases, selectedAliases, refreshing, sav
   useEscapeKey(() => { if (!saving) onClose(); }, active, focus);
   if (!active) return null;
   return createPortal(<div ref={focus} className="mc-dialog-backdrop remote-connection-backdrop" data-dialog-variant="default" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-    <form className="mc-dialog-panel remote-connection-dialog remote-connection-discovery" role="dialog" aria-modal="true" aria-label={tr("添加 SSH 连接")}
+    <form className="mc-dialog-panel remote-connection-dialog remote-connection-discovery" role="dialog" tabIndex={-1} aria-modal="true" aria-label={tr("添加 SSH 连接")}
       onKeyDown={event => {
         if (event.key !== "Escape" || event.defaultPrevented) return;
         if (isImeComposing(event)) { event.stopPropagation(); return; }
@@ -919,16 +921,42 @@ function SshDiscovery({ active = true, aliases, selectedAliases, refreshing, sav
         event.stopPropagation();
         if (!saving) onClose();
       }} onSubmit={event => { event.preventDefault(); if (active && !saving) onSave(); }}>
-      <header><h3>{tr("添加 SSH 连接")}</h3><button type="button" className="mc-icon-btn" aria-label={tr("关闭")} onClick={onClose}><X size={16} /></button></header>
-      <div className="remote-connection-discovery-list">
-        {aliases.length === 0 ? <p className="remote-connection-discovery-empty">{tr("未找到 SSH 连接")}</p> : aliases.map(alias => <label className="remote-connection-discovery-row" key={alias}>
-          <Monitor size={20} aria-hidden="true" /><span>{alias}</span><input type="checkbox" aria-label={tr("选择 {name}", { name: alias })} checked={selectedAliases.includes(alias)} disabled={saving} onChange={() => onToggle(alias)} />
-        </label>)}
+      <header><h3>{tr("添加 SSH 连接")}</h3></header>
+      <div className="remote-connection-discovery-body">
+        <div className="remote-connection-discovery-list">
+          {aliases.length === 0 ? <p className="remote-connection-discovery-empty">{tr("未找到 SSH 连接")}</p> : aliases.map(alias => {
+            const checked = selectedAliases.includes(alias);
+            return <div key={alias} className="remote-connection-discovery-row" role="presentation"
+              onClick={saving ? undefined : () => onToggle(alias)}>
+              <SettingsLaptopIcon />
+              <span>{alias}</span>
+              <div className="remote-connection-discovery-control">
+                <button type="button" role="checkbox" aria-label={tr("选择 {name}", { name: alias })}
+                  aria-checked={checked} disabled={saving}
+                  onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }}
+                  onClick={event => { event.stopPropagation(); onToggle(alias); }}>
+                  {checked && <SettingsSourceIcon icon="checkboxMark" size={12} />}
+                </button>
+              </div>
+            </div>;
+          })}
+        </div>
       </div>
       {error && <p className="settings-note remote-connection-error" role="alert">{error}</p>}
-      <footer><button type="button" className="mc-icon-btn" aria-label={tr("刷新")} disabled={refreshing || saving} aria-busy={refreshing} onClick={onRefresh}><RefreshCw size={20} className={refreshing ? "remote-connection-refreshing" : undefined} /></button>
+      <footer>
+        <button type="button" className="mc-icon-btn" aria-label={tr("刷新")} disabled={refreshing || saving} aria-busy={refreshing}
+          onClick={event => {
+            // Disabling the active refresh button must not strand focus on the document body.
+            event.currentTarget.form?.focus({ preventScroll: true });
+            onRefresh();
+          }}>
+          {refreshing ? <span className="settings-refresh-spinner"><SettingsSourceIcon icon="spinner" size={12} /></span>
+            : <SettingsSourceIcon icon="discoveryRefresh" size={20} />}
+        </button>
         <button type="button" className="remote-connection-add-manually" onClick={onAddManually}>{tr("手动添加")}</button>
-        <button type="submit" className="settings-action-button" data-primary="true" disabled={saving || !aliases.some(alias => selectedAliases.includes(alias))}>{tr("添加")}</button></footer>
+        <button type="submit" className="settings-action-button" data-primary="true" disabled={saving || !aliases.some(alias => selectedAliases.includes(alias))}>{tr("添加")}</button>
+      </footer>
+      <button type="button" className="mc-icon-btn" aria-label={tr("关闭")} onClick={onClose}><SettingsHotkeySourceIcon icon="close" /></button>
     </form>
   </div>, document.body);
 }
