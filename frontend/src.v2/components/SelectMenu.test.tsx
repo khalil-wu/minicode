@@ -455,6 +455,26 @@ describe("SelectMenu", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
+  it.each(["menuitem", "menuitemradio"] as const)("clears the hovered settings %s when the mouse leaves it", async itemRole => {
+    const change = vi.fn();
+    render(<SelectMenu ariaLabel="Viewer" className="settings-select" itemRole={itemRole} value="beta" onValueChange={change}>
+      <option value="builtin">Built-in</option><option value="beta">Beta</option>
+    </SelectMenu>);
+    fireEvent.click(screen.getByRole("button", { name: /Viewer/ }));
+    const menu = screen.getByRole("menu");
+    await waitFor(() => expect(document.activeElement).toBe(menu));
+    const last = screen.getByRole(itemRole, { name: "Beta" });
+    fireEvent.mouseMove(last);
+    expect(document.activeElement).toBe(last);
+    fireEvent.pointerLeave(last, { pointerType: "touch" });
+    expect(document.activeElement).toBe(last);
+    fireEvent.pointerLeave(last, { pointerType: "mouse" });
+    expect(document.activeElement).toBe(menu);
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(screen.getByRole(itemRole, { name: "Built-in" }));
+    expect(change).not.toHaveBeenCalled();
+  });
+
   it.each(["menuitem", "menuitemradio"] as const)("pages between enabled settings %s entries without committing a choice", async itemRole => {
     const change = vi.fn();
     render(<SelectMenu ariaLabel="Viewer" className="settings-select" itemRole={itemRole} value="alpha" onValueChange={change}>
