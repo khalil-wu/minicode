@@ -78,6 +78,16 @@ describe("actual Source locale resources and mounted consumers", () => {
   });
 });
 
+it("retains newer Chinese messages after loading an older catalog and honors catalog overrides", async () => {
+  const loaded = await loadLocaleMessages(findLocaleCatalog("zh-CN")!);
+  const reset = { id: "codex.remoteHostColorPicker.reset" };
+  expect(formatSourceMessage("zh-CN", reset, undefined, loaded)).toBe("将连接颜色重置为默认颜色");
+  expect(formatSourceMessage("zh-CN", reset, undefined, { [reset.id]: "重置颜色" })).toBe("重置颜色");
+  expect(formatSourceMessage("en-US", reset, undefined, {})).toBe("Reset to default connection color");
+  expect(formatSourceMessage("fr-FR", reset, undefined, {})).toBe("Reset to default connection color");
+  expect(loaded).toEqual(originalCatalog("zh-CN"));
+});
+
 it("uses all 66 actual native names and searches native, English and current UI labels without accents", () => {
   const choices = getLanguageChoices("zh-CN");
   expect(choices).toHaveLength(66);

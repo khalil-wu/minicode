@@ -142,10 +142,13 @@ const defaults: Readonly<Record<string, string>> = sourceDefaults;
 const intlCache = createIntlCache();
 const formatters = new Map<string, { messages: LocaleMessages | undefined; intl: IntlShape }>();
 
-function getFormatter(locale: Locale, catalog = getCachedLocaleMessages(locale) ?? (locale === "zh-CN" ? sourceChineseSeed : undefined)) {
+function getFormatter(locale: Locale, catalog = getCachedLocaleMessages(locale)) {
   const previous = formatters.get(locale);
   if (previous && previous.messages === catalog) return previous.intl;
-  const intl = createIntl({ locale, defaultLocale: "en-US", messages: catalog, onError: () => {} }, intlCache);
+  // The installed UI can introduce IDs before the bundled catalog catches up.
+  // Keep the fetched catalog intact and give its translations precedence.
+  const translations = locale === "zh-CN" ? (catalog ? { ...sourceChineseSeed, ...catalog } : sourceChineseSeed) : catalog;
+  const intl = createIntl({ locale, defaultLocale: "en-US", messages: translations, onError: () => {} }, intlCache);
   formatters.set(locale, { messages: catalog, intl });
   return intl;
 }

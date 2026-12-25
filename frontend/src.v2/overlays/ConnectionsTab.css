@@ -53,13 +53,52 @@
 .remote-connection-dialog label { display: grid; gap: 8px; }
 .remote-connection-dialog input { min-width: 0; width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--border-subtle); border-radius: var(--mc-control-radius); background: var(--surface-soft); color: inherit; font: inherit; }
 .remote-connection-details-marker { color: var(--text-secondary); }
-.remote-connection-color-trigger { min-width: 44px; justify-content: center; }
-.remote-connection-color-menu { min-width: 0 !important; display: grid; grid-template-columns: repeat(8, 32px); gap: 2px; padding: 8px; }
-.remote-connection-color-menu [role="menuitemradio"] { justify-content: center; min-height: 32px !important; padding: 4px !important; }
-.remote-connection-color-menu .mc-menu-content > .flex-fill { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.remote-connection-color-menu [role="menuitemradio"] > .shrink-0:last-child { display: none !important; }
-.remote-connection-color-swatch { display: block; width: 24px; height: 24px; border-radius: var(--radius-full); color: var(--text-primary); }
-.remote-connection-color-swatch[data-selected="true"] { outline: 2px solid var(--text-secondary); outline-offset: 2px; }
+/* Tb83 / JeMd: the modal intercepts outside clicks before they reach the SSH editor. */
+.remote-connection-color-backdrop { position: fixed; inset: 0; z-index: calc(var(--z-dialog) + 1); }
+.remote-connection-color-menu {
+  position: fixed;
+  left: 0;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px;
+  max-width: calc(100vw - 12px);
+  max-height: calc(100dvh - 12px);
+  overflow: auto;
+  border-radius: var(--radius-xl);
+  background: var(--codex-surface-elevated-secondary);
+  color: var(--text-primary);
+  box-shadow: 0 0 0 .5px var(--color-border), 0 4px 8px -2px color-mix(in srgb, black 10%, transparent);
+  font-family: var(--font-ui);
+  user-select: none;
+}
+.remote-connection-color-menu > :first-child { padding: 4px 8px; font-size: var(--text-sm); line-height: 1.42857; font-weight: var(--fw-medium); }
+.remote-connection-color-menu [role="group"] { display: flex; gap: 4px; justify-content: space-between; align-items: center; }
+.remote-connection-color-menu button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-full);
+  corner-shape: round;
+  color: var(--connection-tertiary);
+  background: transparent;
+  cursor: pointer;
+}
+.remote-connection-color-menu button[aria-pressed="true"] { color: var(--text-primary); background: color-mix(in oklab, var(--text-primary) 5%, transparent); }
+.remote-connection-color-menu button:hover { background: var(--codex-background-secondary-ghost-hover); }
+.remote-connection-color-menu button[aria-pressed="true"]:hover { background: color-mix(in oklab, var(--text-primary) 10%, transparent); }
+.remote-connection-color-menu button:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--codex-ring-secondary); }
+.remote-connection-color-swatch { width: 24px; height: 24px; border-radius: var(--radius-full); background: currentColor; }
+.remote-connection-color-swatch[data-color="black"] { color: var(--codex-icon-primary); }
+.remote-connection-color-swatch:is([data-color="orange"], [data-color="green"], [data-color="pink"]) { filter: brightness(var(--connection-swatch-brightness, .8)); }
+.remote-connection-color-swatch[data-color="yellow"] { filter: brightness(var(--connection-swatch-brightness, .6)); }
+[data-theme="dark"] .remote-connection-color-menu { --connection-swatch-brightness: 1; }
 .remote-connection-dialog footer { justify-content: flex-end; }
 .remote-connection-dialog .settings-action-button { min-height: 36px; padding-inline: 14px; border-radius: var(--mc-control-radius); font-size: var(--mc-font-body); line-height: 1.2; }
 .remote-connection-error { overflow-wrap: anywhere; }
@@ -119,29 +158,35 @@
 html[data-reduced-motion="true"] .remote-connection-refreshing { animation: none; }
 
 /* xupO uses the compact width when editing an existing host. */
+.remote-connection-color-menu,
+.mc-dialog-panel.remote-connection-editor { --connection-tertiary: rgb(from var(--codex-base-ink) r g b / .498); }
 .mc-dialog-panel.remote-connection-editor {
   position: fixed;
   top: 50%;
   left: 50%;
   translate: -50% -50%;
-  --connection-tertiary: rgb(from var(--codex-base-ink) r g b / .498);
   --connection-outline: rgb(from var(--codex-base-ink) r g b / .157);
   padding: 0;
   gap: 0;
-  overflow-y: auto;
+  overflow: hidden;
   transition: none;
   font-size: var(--text-base);
   line-height: var(--leading-normal);
   font-weight: var(--fw-regular);
 }
+[data-theme="dark"] .remote-connection-color-menu,
 [data-theme="dark"] .remote-connection-editor { --color-border: rgb(from var(--codex-base-ink) r g b / .082); }
+[data-theme="light"] .remote-connection-color-menu,
 [data-theme="light"] .remote-connection-editor {
   --connection-tertiary: rgb(from var(--codex-base-ink) r g b / .494);
   --connection-outline: rgb(from var(--codex-base-ink) r g b / .118);
 }
 .mc-dialog-panel.remote-connection-editor[data-mode="edit"] { width: min(420px, 92vw); }
 /* R9U2 measures the form before applying the outer panel height. */
-.remote-connection-editor > form { flex: none; display: flex; flex-direction: column; padding: 20px; gap: 12px; }
+/* Keep fractional body height inside the rounded outer measurement. Only
+   the viewport limit should make the form reserve space for a scrollbar. */
+.remote-connection-editor > form { flex: none; display: flex; flex-direction: column; max-height: inherit; overflow-y: auto; padding: 20px; gap: 12px; }
+.remote-connection-editor > form > * { flex-shrink: 0; }
 :root[data-reduced-motion="false"] .remote-connection-editor[data-dialog-height-ready] {
   transition: height var(--transition-duration-basic, .15s) cubic-bezier(.4, 0, .2, 1);
 }
@@ -193,8 +238,10 @@ html[data-reduced-motion="true"] .remote-connection-refreshing { animation: none
 .remote-connection-editor input:focus,
 .remote-connection-name-input:focus-within { outline: none; border-color: var(--codex-ring-secondary); box-shadow: none; }
 .remote-connection-name-input input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; }
+.remote-connection-name-input > .mc-tip { flex: 0 0 40px; height: 100%; }
 .remote-connection-name-input .remote-connection-color-trigger {
-  flex: 0 0 40px;
+  width: 100%;
+  justify-content: center;
   min-width: 0;
   min-height: 0;
   height: 100%;

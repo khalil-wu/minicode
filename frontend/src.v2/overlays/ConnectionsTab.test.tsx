@@ -47,23 +47,94 @@ describe("desktop remote connection controls", () => {
     await screen.findByText("Build server");
     fireEvent.click(screen.getByRole("button", { name: "添加" }));
     fireEvent.click(await screen.findByRole("button", { name: "手动添加" }));
-    fireEvent.click(screen.getByRole("button", { name: "颜色", exact: true }));
-    expect(screen.getAllByRole("menuitemradio").map(button => button.textContent)).toEqual(["默认", "红色", "橙色", "黄色", "绿色", "蓝色", "紫色", "粉色"]);
-    expect(screen.getByRole("menuitemradio", { name: "默认", exact: true }).getAttribute("aria-checked")).toBe("true");
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "粉色", exact: true }));
-    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "更改连接颜色", exact: true }));
+    const choices = within(screen.getByRole("group", { name: "连接颜色" })).getAllByRole("button");
+    expect(choices.map(button => button.getAttribute("aria-label"))).toEqual([
+      "将连接颜色重置为默认颜色", "使用红色", "使用橙色", "使用黄色", "使用绿色", "使用蓝色", "使用紫色", "使用粉色",
+    ]);
+    expect(choices.filter(button => button.getAttribute("aria-pressed") === "true")).toEqual([choices[0]]);
+    expect(screen.getByRole("button", { name: "将连接颜色重置为默认颜色", exact: true }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "使用粉色", exact: true }));
+    expect(screen.queryByRole("dialog", { name: "连接颜色" })).toBeNull();
     expect(api.save).not.toHaveBeenCalled(); expect(api.saveMany).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "取消", exact: true }));
     fireEvent.click(screen.getByRole("button", { name: "添加" }));
     fireEvent.click(await screen.findByRole("button", { name: "手动添加" }));
-    fireEvent.click(screen.getByRole("button", { name: "颜色", exact: true }));
-    expect(screen.getByRole("menuitemradio", { name: "默认", exact: true }).getAttribute("aria-checked")).toBe("true");
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "蓝色", exact: true }));
+    fireEvent.click(screen.getByRole("button", { name: "更改连接颜色", exact: true }));
+    expect(screen.getByRole("button", { name: "将连接颜色重置为默认颜色", exact: true }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "使用蓝色", exact: true }));
     fireEvent.change(screen.getByLabelText("显示名称"), { target: { value: "Blue server" } });
     fireEvent.change(screen.getByLabelText("主机名"), { target: { value: "alice@blue" } });
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() => expect(api.save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ color: "blue", displayName: "Blue server", sshHost: "alice@blue" })));
     await waitFor(() => expect(api.connect).toHaveBeenCalledOnce());
+  });
+
+  it("loops the modal picker, restores its trigger and dismisses only the top layer", async () => {
+    const view = render(<ConnectionsTab active />);
+    await screen.findByText("Build server");
+    fireEvent.click(screen.getByRole("button", { name: "添加" }));
+    fireEvent.click(await screen.findByRole("button", { name: "手动添加" }));
+    const trigger = screen.getByRole("button", { name: "更改连接颜色" });
+    expect(trigger.getAttribute("aria-haspopup")).toBe("dialog");
+    trigger.focus();
+    fireEvent.click(trigger);
+    const picker = screen.getByRole("dialog", { name: "连接颜色" });
+    expect(trigger.getAttribute("aria-controls")).toBe(picker.id);
+    const buttons = within(picker).getAllByRole("button");
+    await waitFor(() => expect(document.activeElement).toBe(buttons[0]));
+    fireEvent.keyDown(buttons[0], { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(buttons[7]);
+    fireEvent.keyDown(buttons[7], { key: "Tab" });
+    expect(document.activeElement).toBe(buttons[0]);
+    fireEvent.keyDown(buttons[0], { key: "Escape", isComposing: true });
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.keyDown(buttons[0], { key: "Escape" });
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(trigger);
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("button", { name: "使用蓝色" }));
+    expect(document.activeElement).toBe(trigger);
+    fireEvent.click(trigger);
+    expect(screen.getByRole("button", { name: "使用蓝色" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "将连接颜色重置为默认颜色" }));
+    fireEvent.click(trigger);
+    expect(screen.getByRole("button", { name: "将连接颜色重置为默认颜色" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.mouseDown(screen.getByRole("dialog", { name: "连接颜色" }).parentElement!);
+    expect(screen.queryByRole("dialog", { name: "连接颜色" })).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(screen.getByRole("dialog", { name: "添加 SSH 连接" })).toBeTruthy();
+    fireEvent.click(trigger);
+    view.rerender(<ConnectionsTab active={false} />);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(hasActiveFocusTrap()).toBe(false);
+    expect(api.save).not.toHaveBeenCalled();
+    expect(api.connect).not.toHaveBeenCalled();
+  });
+
+  it("previews the assigned host color and clears overrides without persisting the generated hex value", async () => {
+    api.list.mockResolvedValueOnce([]);
+    const view = render(<ConnectionsTab active />);
+    fireEvent.click(await screen.findByRole("button", { name: "添加" }));
+    fireEvent.click(await screen.findByRole("button", { name: "手动添加" }));
+    const picker = screen.getByRole("button", { name: "更改连接颜色" });
+    const trigger = picker.querySelector("svg");
+    expect(trigger).toHaveProperty("style.color", "rgb(18, 189, 232)");
+    fireEvent.click(picker);
+    const reset = screen.getByRole("button", { name: "将连接颜色重置为默认颜色" });
+    expect(reset.querySelector("span")).toHaveProperty("style.backgroundColor", "rgb(18, 189, 232)");
+    fireEvent.click(screen.getByRole("button", { name: "使用黄色" }));
+    expect(trigger).toHaveProperty("style.color", "rgb(255, 195, 0)");
+    fireEvent.click(picker);
+    fireEvent.click(screen.getByRole("button", { name: "将连接颜色重置为默认颜色" }));
+    expect(trigger).toHaveProperty("style.color", "rgb(18, 189, 232)");
+    fireEvent.change(screen.getByLabelText("显示名称"), { target: { value: "Assigned" } });
+    fireEvent.change(screen.getByLabelText("主机名"), { target: { value: "example.invalid" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(api.save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ color: null })));
+    const saved = api.save.mock.calls[0][0];
+    act(() => api.onChanged.mock.calls[0][0]([saved]));
+    expect(view.container.querySelector(".remote-connection-row > svg")).toHaveProperty("style.color", "rgb(18, 189, 232)");
   });
 
   it("displays a persisted color in the row and details, and changes only the alias color on Save", async () => {
@@ -76,9 +147,9 @@ describe("desktop remote connection controls", () => {
     fireEvent.click(await screen.findByRole("menuitem", { name: "详情" }));
     expect(screen.getByRole("dialog", { name: "Production" }).querySelector(".remote-connection-details-marker > svg")).toHaveProperty("style.color", "rgb(146, 79, 247)");
     fireEvent.click(screen.getByRole("button", { name: "编辑连接" }));
-    fireEvent.click(screen.getByRole("button", { name: "颜色", exact: true }));
-    expect(screen.getByRole("menuitemradio", { name: "紫色", exact: true }).getAttribute("aria-checked")).toBe("true");
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "绿色", exact: true }));
+    fireEvent.click(screen.getByRole("button", { name: "更改连接颜色", exact: true }));
+    expect(screen.getByRole("button", { name: "使用紫色", exact: true }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "使用绿色", exact: true }));
     expect(api.save).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() => expect(api.save).toHaveBeenCalledExactlyOnceWith({ ...connection, color: "green" }));
@@ -604,10 +675,10 @@ describe("desktop remote connection controls", () => {
     expect(api.connect).not.toHaveBeenCalled();
 
     // Opening nested color menu and pressing Escape closes only the color menu, leaving ConnectionEditor intact.
-    fireEvent.click(within(editor).getByRole("button", { name: "颜色" }));
-    const colorMenu = await screen.findByRole("menu", { name: "颜色" });
+    fireEvent.click(within(editor).getByRole("button", { name: "更改连接颜色" }));
+    const colorMenu = await screen.findByRole("dialog", { name: "连接颜色" });
     fireEvent.keyDown(colorMenu, { key: "Escape" });
-    expect(screen.queryByRole("menu", { name: "颜色" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "连接颜色" })).toBeNull();
     expect(screen.getByRole("dialog", { name: "添加 SSH 连接" })).toBeTruthy();
     expect(onSettingsClose).not.toHaveBeenCalled();
 
@@ -639,7 +710,7 @@ describe("desktop remote connection controls", () => {
 
     fireEvent.click(within(details).getByRole("button", { name: "编辑连接" }));
     const editDialog = await screen.findByRole("dialog", { name: "编辑连接" });
-    const colorTrigger = within(editDialog).getByRole("button", { name: "颜色" });
+    const colorTrigger = within(editDialog).getByRole("button", { name: "更改连接颜色" });
     await waitFor(() => expect(document.activeElement).toBe(colorTrigger));
     expect(colorTrigger.querySelector("svg")?.getAttribute("data-source-icon")).toBe("globe-light-16");
     const hostInput = within(editDialog).getByLabelText("别名") as HTMLInputElement;

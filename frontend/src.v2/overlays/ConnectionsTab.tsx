@@ -1,10 +1,12 @@
-import { type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, Copy, Info, Laptop, LogIn, LogOut, Monitor, MoreHorizontal, Pencil, Plus, RefreshCw, Server, X } from "../lib/icons";
 import { desktop, type RemoteDesktopConnection, type RemoteConnectionColor } from "../desktop/runtime";
+import { remoteHostColors } from "../lib/remote-host-colors";
 import { PROJECT_COLORS } from "../lib/project-appearance";
 import { useAppStore } from "../stores";
 import { useI18n } from "../i18n";
+import { Tip } from "../components/Tooltip";
 import { ContextMenu } from "../components/ContextMenu";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { copyText } from "../lib/clipboard";
@@ -185,6 +187,7 @@ export const ConnectionsTab = ({
   const { t: tr, locale, formatMessage } = useI18n();
   const api = desktop()?.connections as ExtendedConnectionsApi | undefined;
   const [connections, setConnections] = useState<ExtendedRemoteConnection[]>([]);
+  const assignedColors = useMemo(() => remoteHostColors(connections.map(host => host.id)), [connections]);
   const [kind, setKind] = useState<"ssh" | "wsl">("ssh");
   const [discovery, setDiscovery] = useState<{ sshAliases: string[]; wslDistributions: string[] }>();
   const [loading, setLoading] = useState(true);
@@ -579,7 +582,7 @@ export const ConnectionsTab = ({
                   ? connection.error
                   : undefined;
           return { displayName: connection.displayName, row: <div className="settings-row settings-row-compact remote-connection-row" key={`connection:${connection.id}`}>
-        <ConnectionMarker color={connection.color} /><div className="settings-row-copy"><div className="settings-row-title">{connection.displayName}</div>
+        <ConnectionMarker color={connection.color} defaultColor={assignedColors[connection.id]} /><div className="settings-row-copy"><div className="settings-row-title">{connection.displayName}</div>
           <div className="settings-row-description" title={connection.sshHost || connection.distribution}>{connection.kind === "ssh" ? `${connection.sshHost}${connection.sshPort ? `:${connection.sshPort}` : ""}` : connection.distribution}</div>
           {updateNeeded && (
             <div className="remote-connection-inline-notice" data-notice-kind="update-required" title={statusTooltip}>
@@ -671,7 +674,7 @@ export const ConnectionsTab = ({
       }] : []),
       { label: tr("移除连接"), disabled: !isRemovableConnection(menu.connection) || busy === menu.connection.id, onClick: () => void remove(menu.connection) },
     ]} />}
-    {details && <ConnectionDetails active={active} connection={details} api={api} editDisabled={busy !== null || discovering || savingAliases} onClose={() => setDetailsId(null)} onEdit={() => {
+    {details && <ConnectionDetails active={active} connection={details} defaultColor={assignedColors[details.id]} api={api} editDisabled={busy !== null || discovering || savingAliases} onClose={() => setDetailsId(null)} onEdit={() => {
       setDetailsId(null); setError(""); setEditor({ mode: "edit", draft: { ...details } });
     }} />}
     {loginConnection && <RemoteLoginDialog
@@ -692,7 +695,8 @@ export const ConnectionsTab = ({
   </>;
 };
 
-function ConnectionDetails({ active = true, connection, api, editDisabled, onClose, onEdit }: {
+function ConnectionDetails({ active = true, connection, defaultColor, api, editDisabled, onClose, onEdit }: {
+  defaultColor: string;
   active?: boolean;
   connection: ExtendedRemoteConnection;
   api: ExtendedConnectionsApi;
@@ -751,7 +755,7 @@ function ConnectionDetails({ active = true, connection, api, editDisabled, onClo
         {connection.kind === "ssh" && <button type="button" className="mc-icon-btn" aria-label={tr("编辑连接")} disabled={editDisabled} onClick={onEdit}><Pencil size={16} /></button>}
         <button type="button" className="mc-icon-btn" aria-label={tr("关闭")} onClick={onClose}><X size={16} /></button>
       </div></header>
-      <div className="remote-connection-details-marker"><ConnectionMarker color={connection.color} size={28} /></div>
+      <div className="remote-connection-details-marker"><ConnectionMarker color={connection.color} defaultColor={defaultColor} size={28} /></div>
       <div className="remote-connection-details-kind"><span className="remote-connection-details-status" data-connected={connection.status === "connected"} role="img" aria-label={status} title={status} />{connection.kind === "wsl" ? "WSL" : "SSH"}</div>
       <dl className="remote-connection-details-fields">{fields.map(({ label, value }) => <div className="remote-connection-detail-row" key={label}>
         <dt>{label}</dt><dd>{value == null ? <span>—</span> : <button type="button" className="remote-connection-detail-value" aria-label={tr("复制 {label}", { label })} title={value} onClick={() => {
@@ -900,27 +904,78 @@ function SshDiscovery({ active = true, aliases, selectedAliases, refreshing, sav
   </div>, document.body);
 }
 
-function ConnectionMarker({ color, size = 20 }: { color?: RemoteConnectionColor | null; size?: number }) {
+function ConnectionMarker({ color, defaultColor, size = 20 }: { color?: RemoteConnectionColor | null; defaultColor: string; size?: number }) {
   const variant = useAppStore(state => state.resolvedTheme);
-  return <Monitor size={size} aria-hidden="true" style={color ? { color: PROJECT_COLORS[color][variant === "light" ? 0 : 1] } : undefined} />;
+  return <Monitor size={size} aria-hidden="true" style={{ color: color && color !== "black" ? PROJECT_COLORS[color][variant === "light" ? 0 : 1] : defaultColor }} />;
 }
 
-function ConnectionColorPicker({ color, disabled, onChange }: { color?: RemoteConnectionColor | null; disabled: boolean; onChange(value: RemoteConnectionColor | null): void }) {
-  const { t: tr } = useI18n();
-  const variant = useAppStore(state => state.resolvedTheme);
-  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
-  const colors = ["black", "red", "orange", "yellow", "green", "blue", "purple", "pink"] as const;
-  const labels = { black: tr("默认"), red: tr("红色"), orange: tr("橙色"), yellow: tr("黄色"), green: tr("绿色"), blue: tr("蓝色"), purple: tr("紫色"), pink: tr("粉色") };
+// Tb83 embeds an aligned modal popover. JeMd exposes eight buttons in one
+// focus loop, with the default color first even when another color is active.
+const connectionColors = ["black", "red", "orange", "yellow", "green", "blue", "purple", "pink"] as const;
+
+function ConnectionColorPicker({ color, defaultColor, disabled, onChange }: { color?: RemoteConnectionColor | null; defaultColor: string; disabled: boolean; onChange(value: RemoteConnectionColor | null): void }) {
+  const { formatMessage } = useI18n();
+  const index = useAppStore(state => state.resolvedTheme === "light" ? 0 : 1);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [shown, setShown] = useState(false);
+  const open = shown && !disabled;
+  const id = useId();
+  const label = formatMessage({ id: "codex.remoteHostColorPicker.pickerAriaLabel" });
+  const close = () => setShown(false);
+  const popover = useFocusTrap(open, trigger);
+  useEscapeKey(close, open, popover);
+  useEffect(() => { if (disabled) setShown(false); }, [disabled]);
+  useLayoutEffect(() => {
+    const button = trigger.current;
+    const panel = popover.current;
+    if (!open || !button || !panel) return;
+    const place = () => {
+      const anchor = button.getBoundingClientRect();
+      const { width, height } = panel.getBoundingClientRect();
+      const below = anchor.bottom + 5;
+      const top = below + height <= window.innerHeight - 6 ? below : anchor.top - height - 5;
+      const left = Math.max(6, Math.min(anchor.left, window.innerWidth - width - 6));
+      const dpr = window.devicePixelRatio || 1;
+      const snap = (px: number) => Math.round(px * dpr) / dpr;
+      panel.style.transform = "translate(" + snap(left) + "px, " + snap(Math.max(6, top)) + "px)";
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [open, popover]);
   return <>
-    <button type="button" className="settings-action-button remote-connection-color-trigger" aria-label={tr("颜色")} aria-haspopup="menu" aria-expanded={Boolean(anchor)} disabled={disabled}
-      onClick={event => setAnchor(anchor ? null : event.currentTarget)}>
-      <BrowserLinkIcon size={16} aria-hidden="true" style={color ? { color: PROJECT_COLORS[color][variant === "light" ? 0 : 1] } : undefined} />
-    </button>
-    {anchor && <ContextMenu anchor={anchor} position={{ x: 0, y: 0 }} onClose={() => setAnchor(null)} ariaLabel={tr("颜色")} className="remote-connection-color-menu"
-      items={colors.map(value => ({ label: labels[value], checkType: "radio", checked: (color ?? "black") === value,
-        iconWidth: 24, icon: <span className="remote-connection-color-swatch" data-selected={(color ?? "black") === value}
-          style={{ backgroundColor: PROJECT_COLORS[value][variant === "light" ? 0 : 1] }} />,
-        onClick: () => onChange(value === "black" ? null : value) }))} />}
+    <Tip content={open ? null : label}>
+      <button ref={trigger} type="button" className="settings-action-button remote-connection-color-trigger" aria-label={label}
+        aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? id : undefined} disabled={disabled} onClick={() => setShown(!open)}>
+        <BrowserLinkIcon size={16} aria-hidden="true" style={{ color: color && color !== "black" ? PROJECT_COLORS[color][index] : defaultColor }} />
+      </button>
+    </Tip>
+    {open && createPortal(<div className="remote-connection-color-backdrop" onMouseDown={event => {
+      if (event.target === event.currentTarget) { event.preventDefault(); close(); }
+    }}>
+      <div ref={popover} role="dialog" aria-modal="true" id={id} aria-labelledby={id + "-title"} className="remote-connection-color-menu"
+        onKeyDown={event => {
+          if (event.key !== "Escape") return;
+          event.stopPropagation();
+          if (event.defaultPrevented || isImeComposing(event)) return;
+          event.preventDefault(); close();
+        }}>
+        <div id={id + "-title"}>{formatMessage({ id: "codex.remoteHostColorPicker.title" })}</div>
+        <div role="group" aria-label={formatMessage({ id: "codex.remoteHostColorPicker.colors" })}>
+          {connectionColors.map(value => <button key={value} type="button" aria-pressed={(color ?? "black") === value}
+            aria-label={value === "black" ? formatMessage({ id: "codex.remoteHostColorPicker.reset" }) : formatMessage({ id: "codex.projectAppearance.color.option.aria_label" }, {
+              colorName: formatMessage({ id: "codex.projectAppearance.color.option." + value }),
+            })}
+            onClick={() => { onChange(value === "black" ? null : value); close(); }}>
+            <span aria-hidden="true" className="remote-connection-color-swatch" data-color={value} style={value === "black" ? { backgroundColor: defaultColor } : { color: PROJECT_COLORS[value][index] }} />
+          </button>)}
+        </div>
+      </div>
+    </div>, document.body)}
   </>;
 }
 
@@ -934,6 +989,8 @@ function ConnectionEditor({ active = true, mode, draft, connections, saving, err
   const [name, setName] = useState(draft.displayName), [host, setHost] = useState((discovered ? draft.alias : draft.sshHost) || ""), [port, setPort] = useState(draft.sshPort?.toString() || "");
   const [identity, setIdentity] = useState(draft.identity || ""), [auth, setAuth] = useState(draft.identity ? "identity" : "default");
   const [color, setColor] = useState(draft.color);
+  // m1OG previews a new managed host without changing the saved rows.
+  const defaultColor = useMemo(() => remoteHostColors([...connections.map(host => host.id), draft.id])[draft.id], [connections, draft.id]);
   const [submissionAttempts, setSubmissionAttempts] = useState(0);
   const panel = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLFormElement>(null);
@@ -1005,7 +1062,7 @@ function ConnectionEditor({ active = true, mode, draft, connections, saving, err
           {errors.map(message => <div key={message}>{message}</div>)}
         </div>}
         <div className="remote-connection-editor-fields">
-          <div className="remote-connection-name-field"><label className={mode === "edit" ? "sr-only" : undefined} htmlFor="remote-connection-display-name">{tr("显示名称")}</label><div className="remote-connection-name-input"><ConnectionColorPicker color={color} disabled={saving} onChange={setColor} /><input id="remote-connection-display-name" required autoFocus={mode === "add"} disabled={saving} value={name} onChange={event => { setName(event.target.value); clearSaveError(); }} /></div></div>
+          <div className="remote-connection-name-field"><label className={mode === "edit" ? "sr-only" : undefined} htmlFor="remote-connection-display-name">{tr("显示名称")}</label><div className="remote-connection-name-input"><ConnectionColorPicker color={color} defaultColor={defaultColor} disabled={saving} onChange={setColor} /><input id="remote-connection-display-name" required autoFocus={mode === "add"} disabled={saving} value={name} onChange={event => { setName(event.target.value); clearSaveError(); }} /></div></div>
           <label><span>{formatMessage({ id: discovered ? "settings.remoteConnections.dialog.field.alias" : "settings.remoteConnections.dialog.field.sshHost" })}</span><input required disabled={saving || discovered} value={host} onChange={event => { setHost(event.target.value); clearSaveError(); }} placeholder={discovered ? undefined : formatMessage({ id: "settings.remoteConnections.dialog.field.sshHost.placeholder" })} /></label>
           {!discovered && <label><span>{tr("SSH 端口")} <span className="remote-connection-field-optional">{tr("（可选）")}</span></span><input aria-label={tr("SSH 端口")} type="text" disabled={saving} value={port} onChange={event => { setPort(event.target.value); clearSaveError(); }} /></label>}
           {!discovered && <div className="remote-connection-auth-method" role="group" aria-label={formatMessage({ id: "settings.remoteConnections.dialog.authMode.ariaLabel" })}><button type="button" aria-pressed={auth === "default"} disabled={saving} onClick={() => { setAuth("default"); clearSaveError(); }}>{formatMessage({ id: "settings.remoteConnections.dialog.authMode.none" })}</button><button type="button" aria-pressed={auth === "identity"} disabled={saving} onClick={() => { setAuth("identity"); clearSaveError(); }}>{tr("身份文件")}</button></div>}
