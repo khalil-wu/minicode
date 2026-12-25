@@ -1183,7 +1183,19 @@ for (const [artifactType, format, edit] of [
   ["spreadsheet", "xlsx", { type: "cell.set", cell: "A1", value: "Local edit" }],
   ["presentation", "pptx", { type: "slide.setSpeakerNotes", slideId: "slide-1", speakerNotes: "Local edit" }],
 ]) {
-  for (const damage of ["empty disk file", "empty preview", "missing part", "missing relationship", "wrong target", "broken manifest", "broken XML", "duplicate reference", ...(format === "pptx" ? ["missing notes", "broken notes"] : [])]) {
+  const logo = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+  const link = "https://example.org/logo.png";
+  const graphics = [
+    { id: "local", kind: "image", src: logo },
+    { id: "linked", kind: "image", src: link },
+    { id: "sales", kind: "chart", chartType: "bar", series: [{ values: [1, 2] }] },
+  ].map(element => format === "pptx"
+    ? { type: "element.upsert", slideId: "slide-1", element }
+    : element.kind === "chart"
+      ? { type: "chart.upsert", chart: { ...element, type: element.chartType } }
+      : { type: "object.upsert", object: element });
+  for (const damage of ["missing chart", "broken chart", "missing image", "empty image", "missing graphic relationships",
+    "empty disk file", "empty preview", "missing part", "missing relationship", "wrong target", "broken manifest", "broken XML", "duplicate reference", ...(format === "pptx" ? ["missing notes", "broken notes"] : ["missing drawing", "broken drawing", "missing drawing relationship"])]) {
     test(`AUDIT261205-FE-004: ${format} rejects ${damage} before registering an editable session`, (t) => {
       const host = require("./artifact-session-host").createArtifactSessionHost();
       t.after(() => host.dispose());
@@ -1191,7 +1203,7 @@ for (const [artifactType, format, edit] of [
       t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
       const filePath = path.join(dir, `source.${format}`);
       const { sessionId } = host.createSession({ artifactType, filePath });
-      host.applyOps({ sessionId, ops: [edit, format === "xlsx"
+      host.applyOps({ sessionId, ops: [edit, ...graphics, format === "xlsx"
         ? { type: "sheet.add", sheetId: "sheet-2", name: "Second" }
         : { type: "slide.add", slideId: "slide-2" }] });
       const valid = Buffer.from(host.exportSession({ sessionId, format }).dataBase64, "base64");
@@ -1202,7 +1214,7 @@ for (const [artifactType, format, edit] of [
         assert.ok(offset > 0);
         bytes[offset] = 95;
       }
-      if (!damage.startsWith("empty ") && damage !== "missing part") {
+      if (!["empty preview", "empty disk file", "missing part"].includes(damage)) {
         // Repack so the ZIP directory and checksums are valid even when the XML is not.
         bytes = require("node:child_process").execFileSync(process.env.MINICODE_TEST_PYTHON || "python3", ["-c",
           `import io, sys, zipfile
@@ -1215,6 +1227,17 @@ out = io.BytesIO()
 with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as src, zipfile.ZipFile(out, "w") as dst:
     for name in src.namelist():
         data = src.read(name)
+        if name.endswith("/charts/chart1.xml"):
+            if damage == "missing chart": continue
+            if damage == "broken chart": data = data.rstrip()[:-1]
+        if name.endswith("/media/image1.png"):
+            if damage == "missing image": continue
+            if damage == "empty image": data = b""
+        if name == "xl/drawings/drawing1.xml":
+            if damage == "missing drawing": continue
+            if damage == "broken drawing": data = data.rstrip()[:-1]
+        if damage == "missing drawing relationship" and name == "xl/worksheets/_rels/sheet1.xml.rels": continue
+        if damage == "missing graphic relationships" and name in ("xl/drawings/_rels/drawing1.xml.rels", "ppt/slides/_rels/slide1.xml.rels"): continue
         if name == "ppt/notesSlides/notesSlide1.xml":
             if damage == "missing notes": continue
             if damage == "broken notes": data = data.rstrip()[:-1]
@@ -1234,6 +1257,9 @@ sys.stdout.buffer.write(out.getvalue())`, damage, format,
       fs.writeFileSync(filePath, valid);
       const { state } = host.createSession(options);
       assert.equal((state.sheets ?? state.slides).length, 2);
+      const items = state.sheets?.[0].objects ?? state.slides[0].elements;
+      assert.deepEqual(items.filter(item => item.kind === "image").map(item => item.src), [logo, link]);
+      assert.equal((state.sheets?.[0].charts ?? items.filter(item => item.kind === "chart")).length, 1);
     });
   }
   for (const failure of ["readonly", "EIO", "EACCES", "deleted", "changed", "changed during staging"]) {
