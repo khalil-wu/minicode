@@ -223,6 +223,84 @@ test("a crashed Code renderer releases an in-flight save only after its server e
   assert.equal(await fs.readFile(file, "utf8"), "recovered");
 });
 
+test("same-window saves keep invocation order while the first original realpath is pending", { timeout: 10000 }, async t => {
+  const started = deferred(), resume = deferred(), calls = [];
+  const f = await sourceWriters(t, async (_view, resource, text) => {
+    calls.push(text);
+    await fs.writeFile(resource.path, text);
+  });
+  const file = path.join(f.workspaceA, "ordered");
+  await fs.writeFile(file, "original");
+  const service = f.views[0].fileService, resolve = service.realpath;
+  let lookups = 0;
+  service.realpath = async resource => {
+    if (++lookups === 1) { started.resolve(); await resume.promise; }
+    return resolve(resource);
+  };
+  const first = f.save(0, file, "first");
+  await started.promise;
+  const second = f.save(0, file, "second");
+  await Promise.race([second, delay(40)]);
+  resume.resolve();
+  await Promise.all([first, second]);
+  assert.deepEqual(calls, ["first", "second"]);
+  assert.equal(await fs.readFile(file, "utf8"), "second");
+});
+
+for (const operation of ["next", "run"]) {
+  test(`a lost Code ${operation} reply cannot hang, lose or repeat an accepted save`, { timeout: 10000 }, async t => {
+    const calls = [];
+    const f = await sourceWriters(t, async (_view, resource, text) => {
+      calls.push(text);
+      await fs.writeFile(resource.path, text);
+    });
+    const file = path.join(f.workspaceA, "retry"), bridge = Object.values(f.views[0].writeWindow)[0];
+    const original = bridge[operation];
+    bridge[operation] = async (...args) => {
+      bridge[operation] = original;
+      await original(...args);
+      throw new Error("Lost the reply while the renderer was still live");
+    };
+    // next() may already be listening when the fault is installed.
+    if (operation === "next") await f.save(0, file, "warm up");
+    const save = f.save(0, file, "new").then(() => "done");
+    assert.equal(await Promise.race([save, delay(500).then(() => "pending")]), "done");
+    await f.save(0, file, "retry");
+    assert.equal(calls.filter(text => text === "new").length, 1);
+    assert.equal(await fs.readFile(file, "utf8"), "retry");
+  });
+}
+
+test("a live Code page reports repeated delivery failure and permits a later save", { timeout: 10000 }, async t => {
+  const f = await sourceWriters(t, (_view, resource, text) => fs.writeFile(resource.path, text));
+  const file = path.join(f.workspaceA, "retry"), bridge = Object.values(f.views[0].writeWindow)[0];
+  await fs.writeFile(file, "original");
+  const run = bridge.run;
+  bridge.run = () => { throw new Error("Unavailable delivery"); };
+  const save = f.save(0, file, "pending draft").then(() => "wrote", () => "rejected");
+  assert.equal(await Promise.race([save, delay(500).then(() => "pending")]), "rejected");
+  assert.equal(await fs.readFile(file, "utf8"), "original");
+  bridge.run = run;
+  await f.save(0, file, "retry");
+  assert.equal(await fs.readFile(file, "utf8"), "retry");
+});
+
+test("an interrupted Code request stream rejects waiting saves and resumes after the bridge recovers", { timeout: 5000 }, async t => {
+  const f = await sourceWriters(t, (_view, resource, text) => fs.writeFile(resource.path, text));
+  const file = path.join(f.workspaceA, "queue"), bridge = Object.values(f.views[0].writeWindow)[0];
+  const stopped = deferred(), resumed = deferred(), { next, interrupt } = bridge;
+  bridge.next = () => { throw new Error("Request stream closed"); };
+  bridge.interrupt = index => { const result = interrupt(index); if (!index) stopped.resolve(); return result; };
+  await f.save(0, file, "ready");
+  await stopped.promise;
+  await assert.rejects(f.save(0, file, "pending"), /schedule this save/);
+  assert.equal(await fs.readFile(file, "utf8"), "ready");
+  bridge.next = index => { const result = next(index); resumed.resolve(); return result; };
+  await resumed.promise;
+  await f.save(0, file, "retry");
+  assert.equal(await fs.readFile(file, "utf8"), "retry");
+});
+
 function folderNavigationInstall(view, script) {
   const location = new URL(view.url);
   const window = { location: { href: location.href }, navigation: { addEventListener(name, listener) {

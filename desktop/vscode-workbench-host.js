@@ -154,35 +154,61 @@ async function installSourceFileWrites(source, base, key, ignoreCase) {
   const install = CommandsRegistry.registerCommand(key, accessor => {
     const { contextService, environmentService } = accessor.get(IWorkbenchLayoutService);
     const service = contextService.fileService, original = service.writeFile.bind(service);
-    const queued = [], writes = new Map();
-    let waiting, sequence = 0;
+    const queued = [], writes = new Map(), lookups = new Map();
+    let waiting, sequence = 0, stopped = false;
+    const interrupted = () => new Error("The Code workbench could not schedule this save.");
     window[key] = {
-      next() { return queued.length ? queued.shift() : new Promise(resolve => { waiting = resolve; }); },
+      next(acknowledged) {
+        stopped = false;
+        // Keep an offer until the host confirms receipt. Repeating a lost
+        // call retrieves the same request without submitting another save.
+        if (queued[0]?.index === acknowledged) queued.shift();
+        return queued.length ? queued[0] : new Promise(resolve => { waiting = resolve; });
+      },
       run(index) {
         const write = writes.get(index);
-        writes.delete(index);
-        return write?.();
+        if (write) return write.running ??= write.invoke().finally(() => writes.delete(index));
       },
+      interrupt(index) {
+        if (!index) { stopped = true; queued.length = 0; waiting = undefined; }
+        for (const [id, write] of writes) {
+          if (index && id !== index) continue;
+          if (write.running) {
+            if (index) return write.running;
+            continue;
+          }
+          writes.delete(id);
+          write.reject(interrupted());
+        }
+      },
+    };
+    const identify = async resource => {
+      // Resolve aliases through the original provider. A missing or inaccessible
+      // target still goes through the original validation and error handling.
+      const canonical = await service.realpath(resource).catch(() => undefined);
+      const file = canonical?.path || resource.path;
+      const bytes = new TextEncoder().encode(ignoreCase ? file.toLowerCase() : file);
+      const digest = await crypto.subtle.digest("SHA-256", bytes);
+      return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
     };
     service.writeFile = async (resource, ...args) => {
       if (resource.scheme !== "vscode-remote" || resource.authority !== environmentService.remoteAuthority) {
         return original(resource, ...args);
       }
-      // Ask the same provider for the target so symlink aliases share a queue.
-      // Missing and inaccessible files still go through the original save path.
-      const canonical = await service.realpath(resource).catch(() => undefined);
-      const file = canonical?.path || resource.path;
-      const bytes = new TextEncoder().encode(ignoreCase ? file.toLowerCase() : file);
-      const digest = await crypto.subtle.digest("SHA-256", bytes);
-      const target = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+      // Concurrent saves of the same path await one lookup in call order.
+      // Do not cache the result across later writes or symlink changes.
+      const path = ignoreCase ? resource.path.toLowerCase() : resource.path;
+      if (!lookups.has(path)) lookups.set(path, identify(resource).finally(() => lookups.delete(path)));
+      const target = await lookups.get(path);
+      if (stopped) throw interrupted();
       return new Promise((resolve, reject) => {
         const request = { target, index: ++sequence };
-        writes.set(request.index, async () => {
+        writes.set(request.index, { reject, async invoke() {
           try { resolve(await original(resource, ...args)); }
           catch (error) { reject(error); }
-        });
-        if (waiting) { const deliver = waiting; waiting = undefined; deliver(request); }
-        else queued.push(request);
+        } });
+        queued.push(request);
+        if (waiting) { waiting(request); waiting = undefined; }
       });
     };
   });
@@ -285,23 +311,40 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       const source = await import(base + '/' + ${JSON.stringify(record.facadeModule)});
       await (${installSourceFileWrites.toString()})(source, base, ${key}, ${process.platform !== "linux"});
     })()`);
+    const deliver = async (method, index) => {
+      const script = `window[${key}].${method}(${index})`;
+      try { return await executeOriginalContents(contents, script); }
+      catch (error) {
+        if (!current()) throw error;
+        // Both operations are idempotent, including a reply lost after dispatch.
+        return executeOriginalContents(contents, script);
+      }
+    };
+    const interrupt = async index => {
+      if (current()) await executeOriginalContents(contents, `window[${key}].interrupt(${index})`)
+        .catch(() => log("The original Code file write queue is unavailable."));
+    };
     const run = async index => {
       if (!current()) return;
-      try { await executeOriginalContents(contents, `window[${key}].run(${index})`); }
+      try { await deliver("run", index); }
       catch {
         // If the renderer vanished mid-write, the server may still hold a
         // writable handle. Its exit releases that handle, even after a crash.
         if (!record.serverExited && (owner.disposed || record.rendererFailed || contents.isDestroyed())) {
           await new Promise(resolve => record.child.once("exit", resolve));
-        } else if (current()) log("The original Code file write was interrupted.");
+        } else await interrupt(index);
       }
     };
     const read = async () => {
+      let acknowledged = 0;
       while (current()) {
-        const request = await executeOriginalContents(contents, `window[${key}].next()`);
+        const request = await deliver("next", acknowledged);
         if (!current() || !request) return;
         const { target, index } = request;
-        if (typeof target !== "string" || !/^[a-f0-9]{64}$/.test(target) || !Number.isSafeInteger(index)) continue;
+        if (typeof target !== "string" || !/^[a-f0-9]{64}$/.test(target) || !Number.isSafeInteger(index) || index <= acknowledged) {
+          throw new Error("Invalid Code save request.");
+        }
+        acknowledged = index;
         const previous = fileWrites.get(target) || Promise.resolve();
         const pending = previous.then(() => run(index)).finally(() => {
           if (fileWrites.get(target) === pending) fileWrites.delete(target);
@@ -309,7 +352,13 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
         fileWrites.set(target, pending);
       }
     };
-    void read().catch(() => { if (current()) log("The original Code file write queue stopped."); });
+    const listen = () => void read().catch(async () => {
+      // Reject undispatched writes so their source models stay dirty. Avoid
+      // spinning on a broken page and reconnect only to this same document.
+      await interrupt(0);
+      if (current()) setTimeout(listen, 1000);
+    });
+    listen();
   }
 
   function folderOwnerCurrent(owner, record, scope) {
