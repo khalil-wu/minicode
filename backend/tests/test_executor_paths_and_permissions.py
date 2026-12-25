@@ -467,12 +467,14 @@ async def test_captured_explicit_source_wire_context_is_received_by_actual_sourc
 
 
 def test_macos_temp_special_paths_normalize_trusted_private_aliases_without_widening_or_following_user_symlinks(
-    tmp_path,
+    tmp_path, monkeypatch,
 ) -> None:
     import shlex
     import shutil
     import subprocess
     import sys
+    import tempfile
+    import textwrap
 
     from backend.sandbox import policy as policy_mod
     from backend.sandbox.runner import SandboxRunner
@@ -482,6 +484,12 @@ def test_macos_temp_special_paths_normalize_trusted_private_aliases_without_wide
 
     workspace = tmp_path / "workspace"
     (workspace / ".git").mkdir(parents=True)
+    # Keep the writable temp root separate from the workspace and the denied sibling.
+    temp_root = tmp_path / "seatbelt-temp"
+    temp_root.mkdir()
+    for name in ("TMPDIR", "TMP", "TEMP"):
+        monkeypatch.setenv(name, str(temp_root))
+    monkeypatch.setattr(tempfile, "tempdir", str(temp_root))
     var_tmpdir = Path("/var/folders/minicode-alias-test/T")
     # Also create a mutable user symlink inside tmp_path to confirm user symlinks are never dereferenced.
     sensitive_target = tmp_path / "sensitive-outside"
@@ -530,35 +538,41 @@ def test_macos_temp_special_paths_normalize_trusted_private_aliases_without_wide
     assert Path("/private/tmp") not in excluded_roots
     assert Path(os.path.abspath(os.path.expanduser(os.environ.get("TMPDIR", "") or "/nonexistent"))) not in excluded_roots
 
-    # 3. Mutable user symlink under /tmp/... preserves the /tmp -> /private/tmp prefix without dereferencing target.
+    # 3. Preserve the trusted system alias prefix without following mutable user symlinks.
     rel_symlink_path = Path("/tmp/minicode-mutable-user-link")
+    var_symlink = user_symlink
     if Path("/var").resolve() == Path("/private/var") and str(user_symlink).startswith("/private/var/"):
         var_symlink = Path("/var") / user_symlink.relative_to("/private/var")
-        symlink_resolved = policy_mod.resolve_permission_profile(
-            profile,
-            workspace_roots=(workspace,),
-            cwd=workspace,
-            temporary_directories=(var_symlink,),
-        )
-        symlink_roots = {item.root for item in symlink_resolved.writable_roots}
-        assert sensitive_target not in symlink_roots
-        assert var_symlink in symlink_roots
-        assert Path("/private/var") / user_symlink.relative_to("/private/var") in symlink_roots
+    symlink_resolved = policy_mod.resolve_permission_profile(
+        profile,
+        workspace_roots=(workspace,),
+        cwd=workspace,
+        temporary_directories=(var_symlink,),
+    )
+    symlink_roots = {item.root for item in symlink_resolved.writable_roots}
+    assert sensitive_target not in symlink_roots
+    assert var_symlink in symlink_roots
+    assert user_symlink in symlink_roots
     assert policy_mod._trusted_temp_directory_candidates(rel_symlink_path) == (
         Path("/tmp/minicode-mutable-user-link"),
         Path("/private/tmp/minicode-mutable-user-link"),
     )
 
-    # 4. Real Seatbelt execution allows TMPDIR & /tmp writes while blocking carveout & /private writes.
+    # 4. Query both system aliases under the actual Seatbelt policies. Only perform
+    # write probes in the isolated fixture, even when a deny rule regresses.
     if not shutil.which("sandbox-exec"):
         pytest.skip("requires sandbox-exec on macOS")
 
+    carveout = temp_root / "minicode-ro-carveout"
+    outside = sensitive_target / "minicode-forbidden"
+    for target in (carveout, outside):
+        target.write_bytes(b"unchanged")
     sandbox_policy = policy_mod.sandbox_policy_from_config_snapshot(
         workspace,
         sandbox_mode="workspace-write",
         sandbox_settings={
             "enabled": True,
-            "filesystem": {"denyWrite": ["/tmp/minicode-ro-carveout"]},
+            "filesystem": {"denyWrite": ["/tmp/minicode-ro-carveout", str(carveout)]},
         },
         workspace_write_settings={
             "exclude_tmpdir_env_var": False,
@@ -568,36 +582,61 @@ def test_macos_temp_special_paths_normalize_trusted_private_aliases_without_wide
     resolved_exec = sandbox_policy.resolve()
     private_exec_tmp = next(item for item in resolved_exec.writable_roots if item.root == Path("/private/tmp"))
     assert Path("/private/tmp/minicode-ro-carveout") in private_exec_tmp.read_only_subpaths
-    runner = SandboxRunner(sandbox_policy)
-    probe_script = "\n".join([
-        "import os, tempfile, sys",
-        "from pathlib import Path",
-        "t1 = tempfile.TemporaryFile(dir='/tmp'); t1.write(b'ok'); t1.close()",
-        "td = os.environ.get('TMPDIR') or tempfile.gettempdir()",
-        "t2 = tempfile.TemporaryFile(dir=td); t2.write(b'ok'); t2.close()",
-        "assert Path(tempfile.gettempdir()).resolve() != Path(os.getcwd()).resolve()",
-        "blocked_carveout = False",
-        "try:",
-        "    open('/tmp/minicode-ro-carveout', 'w').close()",
-        "except PermissionError:",
-        "    blocked_carveout = True",
-        "assert blocked_carveout",
-        "blocked_private = False",
-        "try:",
-        "    open('/private/var/root/minicode-forbidden', 'w').close()",
-        "except PermissionError:",
-        "    blocked_private = True",
-        "assert blocked_private",
-        "print('MACOS_TEMP_OK')",
-    ])
-    wrapped, capability = runner.prepare_command(
-        f"{shlex.quote(sys.executable)} -c {shlex.quote(probe_script)}",
-        cwd=workspace,
-    )
-    assert capability.available and capability.backend == "seatbelt"
-    proc = subprocess.run(wrapped, cwd=str(workspace), capture_output=True, text=True, check=False)
-    assert proc.returncode == 0, proc.stderr
-    assert "MACOS_TEMP_OK" in proc.stdout
+    assert all(item.root != Path("/private") for item in resolved_exec.writable_roots)
+    assert resolved_exec.resolve_access("/private/var/root/minicode-forbidden") is not Access.WRITE
+    assert carveout in next(item for item in resolved_exec.writable_roots if item.root == temp_root).read_only_subpaths
+
+    probe_script = textwrap.dedent("""
+        import os, sys, tempfile
+        from pathlib import Path
+
+        allowed = sys.argv[1] == "allow"
+        fixture = Path.cwd().parent
+        td = Path(os.environ["TMPDIR"]).resolve(strict=True)
+        assert td == fixture / "seatbelt-temp"
+
+        # Fail before tempfile can probe any fallback directory outside this fixture.
+        def check_creation(event, args):
+            if event == "open" and args[2] & os.O_CREAT:
+                assert Path(os.fsdecode(args[0])).resolve().is_relative_to(fixture), args[0]
+
+        sys.addaudithook(check_creation)
+        for directory in (Path("/tmp"), Path("/private/tmp"), td):
+            assert directory.is_dir()
+            assert os.access(directory, os.W_OK) is allowed, directory
+        for directory in (Path("/private"), Path("/private/var/root")):
+            assert directory.is_dir()
+            assert not os.access(directory, os.W_OK), directory
+
+        denied = [Path(target) for target in sys.argv[2:]]
+        if allowed:
+            with tempfile.TemporaryFile(dir=td) as handle:
+                handle.write(b"ok")
+            assert Path(tempfile.gettempdir()).resolve() == td != Path.cwd()
+            with tempfile.TemporaryFile() as handle:
+                handle.write(b"ok")
+        else:
+            denied.append(td / "excluded")
+        for target in denied:
+            try:
+                target.write_bytes(b"unexpected")
+            except PermissionError:
+                continue
+            raise AssertionError(f"unexpectedly writable: {target}")
+        print("MACOS_TEMP_OK")
+    """)
+    for policy, mode in ((sandbox_policy, "allow"), (excluded_policy, "exclude")):
+        command = shlex.join([sys.executable, "-B", "-I", "-S", "-c", probe_script, mode, str(carveout), str(outside)])
+        wrapped, capability = SandboxRunner(policy).prepare_command(command, cwd=workspace)
+        assert capability.available and capability.backend == "seatbelt"
+        if mode == "allow":
+            profile_text = wrapped[wrapped.index("-p") + 1]
+            assert '(deny file-write* (literal "/private/tmp/minicode-ro-carveout")' in profile_text
+        proc = subprocess.run(wrapped, cwd=workspace, capture_output=True, text=True, check=False, timeout=20)
+        assert proc.returncode == 0, proc.stderr
+        assert "MACOS_TEMP_OK" in proc.stdout
+        assert carveout.read_bytes() == outside.read_bytes() == b"unchanged"
+        assert not (temp_root / "excluded").exists()
 
 
 @pytest.mark.asyncio
