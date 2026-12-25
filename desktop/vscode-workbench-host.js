@@ -145,6 +145,51 @@ async function installSourceWindows(source, base, bridge, workspaceRoot) {
   finally { install.dispose(); }
 }
 
+// Each window owns a separate Code server. Its DiskFileSystemProvider locks
+// stop at that process. Queue the original FileService.writeFile call, including
+// its validateWriteFile check, without transferring buffers or options to Electron.
+async function installSourceFileWrites(source, base, key, ignoreCase) {
+  const { CommandsRegistry } = source.CommandsRegistry ? source : await import(base + "/out/vs/platform/commands/common/commands.js");
+  const { IWorkbenchLayoutService } = source.IWorkbenchLayoutService ? source : await import(base + "/out/vs/workbench/services/layout/browser/layoutService.js");
+  const install = CommandsRegistry.registerCommand(key, accessor => {
+    const { contextService, environmentService } = accessor.get(IWorkbenchLayoutService);
+    const service = contextService.fileService, original = service.writeFile.bind(service);
+    const queued = [], writes = new Map();
+    let waiting, sequence = 0;
+    window[key] = {
+      next() { return queued.length ? queued.shift() : new Promise(resolve => { waiting = resolve; }); },
+      run(index) {
+        const write = writes.get(index);
+        writes.delete(index);
+        return write?.();
+      },
+    };
+    service.writeFile = async (resource, ...args) => {
+      if (resource.scheme !== "vscode-remote" || resource.authority !== environmentService.remoteAuthority) {
+        return original(resource, ...args);
+      }
+      // Ask the same provider for the target so symlink aliases share a queue.
+      // Missing and inaccessible files still go through the original save path.
+      const canonical = await service.realpath(resource).catch(() => undefined);
+      const file = canonical?.path || resource.path;
+      const bytes = new TextEncoder().encode(ignoreCase ? file.toLowerCase() : file);
+      const digest = await crypto.subtle.digest("SHA-256", bytes);
+      const target = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+      return new Promise((resolve, reject) => {
+        const request = { target, index: ++sequence };
+        writes.set(request.index, async () => {
+          try { resolve(await original(resource, ...args)); }
+          catch (error) { reject(error); }
+        });
+        if (waiting) { const deliver = waiting; waiting = undefined; deliver(request); }
+        else queued.push(request);
+      });
+    };
+  });
+  try { await source.commands.executeCommand(key); }
+  finally { install.dispose(); }
+}
+
 function normalizeBounds(value) {
   if (!value || !["x", "y", "width", "height"].every(key => Number.isFinite(value[key]))) {
     throw new TypeError("Code workbench bounds must contain finite x, y, width and height.");
@@ -228,6 +273,44 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
   const inputSurfaces = new WeakMap();
   const shellStates = new WeakMap();
   const folderNavigationKey = "__minicodeWorkspaceFolderNavigation";
+
+  const fileWrites = new Map();
+
+  async function coordinateFileWrites(owner, record) {
+    const { sourcePage: page, contents } = record;
+    const key = JSON.stringify("__minicodeFileWrites_" + crypto.randomUUID());
+    const current = () => !owner.disposed && record.sourcePage === page && !record.serverExited && !contents.isDestroyed();
+    await executeOriginalContents(contents, `(async () => {
+      const base = document.getElementById('vscode-workbench-web-base-url').getAttribute('data-settings');
+      const source = await import(base + '/' + ${JSON.stringify(record.facadeModule)});
+      await (${installSourceFileWrites.toString()})(source, base, ${key}, ${process.platform !== "linux"});
+    })()`);
+    const run = async index => {
+      if (!current()) return;
+      try { await executeOriginalContents(contents, `window[${key}].run(${index})`); }
+      catch {
+        // If the renderer vanished mid-write, the server may still hold a
+        // writable handle. Its exit releases that handle, even after a crash.
+        if (!record.serverExited && (owner.disposed || record.rendererFailed || contents.isDestroyed())) {
+          await new Promise(resolve => record.child.once("exit", resolve));
+        } else if (current()) log("The original Code file write was interrupted.");
+      }
+    };
+    const read = async () => {
+      while (current()) {
+        const request = await executeOriginalContents(contents, `window[${key}].next()`);
+        if (!current() || !request) return;
+        const { target, index } = request;
+        if (typeof target !== "string" || !/^[a-f0-9]{64}$/.test(target) || !Number.isSafeInteger(index)) continue;
+        const previous = fileWrites.get(target) || Promise.resolve();
+        const pending = previous.then(() => run(index)).finally(() => {
+          if (fileWrites.get(target) === pending) fileWrites.delete(target);
+        });
+        fileWrites.set(target, pending);
+      }
+    };
+    void read().catch(() => { if (current()) log("The original Code file write queue stopped."); });
+  }
 
   function folderOwnerCurrent(owner, record, scope) {
     return !!scope && scope === record.folderNavigationScope && !owner.disposed && !owner.controller.signal.aborted
@@ -1077,6 +1160,8 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     }
     if (!current()) throw abortError();
     await installFolderNavigation(owner, record);
+    if (!current()) throw abortError();
+    await coordinateFileWrites(owner, record);
     if (!current()) throw abortError();
     page.ready = true;
   }

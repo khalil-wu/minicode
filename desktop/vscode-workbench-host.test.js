@@ -106,6 +106,123 @@ test("an unavailable original public startup result does not substitute readines
   assert.equal(f.views[0].webContents.isDestroyed(), true);
 });
 
+// Run the installed workbench code against distinct services sharing one file.
+// Hold the first handle open after truncation, when a second writer can leave
+// a longer suffix behind the first writer's bytes.
+async function sourceWriters(t, write) {
+  function fileService(view) {
+    return view.fileService ??= {
+      async realpath(resource) { return { ...resource, path: await fs.realpath(resource.path) }; },
+      writeFile(...args) { return write(view, ...args); },
+    };
+  }
+  const f = await setup(t, { sourceFileWrites(view, script) {
+    const handlers = new Map(), location = new URL(view.url);
+    const layout = { environmentService: { remoteAuthority: location.host }, contextService: { fileService: fileService(view) } };
+    const source = { IWorkbenchLayoutService: {}, CommandsRegistry: { registerCommand(id, handler) {
+      handlers.set(id, handler); return { dispose: () => handlers.delete(id) };
+    } }, commands: { executeCommand(id) { return handlers.get(id)({ get: () => layout }); } } };
+    return runInNewContext(script.replace(/const source = await import[^;]+;/, ""), {
+      source, location, window: view.writeWindow ??= {}, crypto, TextEncoder,
+      document: { getElementById: () => ({ getAttribute: () => "/" }) },
+    });
+  } });
+  const other = f.newOwner();
+  await f.show();
+  await f.host.show(other, { workspaceRoot: f.workspaceA, bounds, windowKey: "second" });
+  const save = (index, filename, ...args) => {
+    const view = f.views[index];
+    return fileService(view).writeFile({ scheme: "vscode-remote", authority: new URL(view.url).host, path: filename }, ...args);
+  };
+  return { ...f, other, save };
+}
+
+test("isolated Code servers cannot splice a longer save onto an open shorter write", { timeout: 10000 }, async t => {
+  const opened = deferred(), resume = deferred(), primary = "primary", secondary = "secondary with a longer tail";
+  const f = await sourceWriters(t, async (_view, resource, text) => {
+    const handle = await fs.open(resource.path, "w");
+    try {
+      if (text === primary) { opened.resolve(); await resume.promise; }
+      await handle.writeFile(text);
+      return { text };
+    } finally { await handle.close(); }
+  });
+  const filename = path.join(f.workspaceA, "one file + 雪.txt");
+  await fs.writeFile(filename, "old");
+  const first = f.save(0, filename, primary);
+  await opened.promise;
+  const second = f.save(1, filename, secondary);
+  try {
+    const other = await f.save(1, path.join(f.workspaceA, "other.txt"), "independent");
+    assert.equal(other.text, "independent");
+    await Promise.race([delay(50), second]);
+  } finally { resume.resolve(); }
+  assert.deepEqual(await Promise.all([first, second]), [{ text: primary }, { text: secondary }]);
+  assert.equal(await fs.readFile(filename, "utf8"), secondary);
+});
+
+test("a symlink save validates against the last completed source write and retains the original error", {
+  timeout: 10000, skip: process.platform === "win32",
+}, async t => {
+  const entered = deferred(), resume = deferred(), options = { etag: "first" };
+  const conflict = Object.assign(new Error("File Modified Since"), { fileOperationResult: 3 });
+  const f = await sourceWriters(t, async (_view, resource, text, actual) => {
+    if (text === "winner") { entered.resolve(); await resume.promise; }
+    else {
+      assert.equal(actual, options);
+      if (await fs.readFile(resource.path, "utf8") !== actual.etag) throw conflict;
+    }
+    await fs.writeFile(resource.path, text);
+  });
+  const file = path.join(f.workspaceA, "source"), link = path.join(f.workspaceA, "link");
+  await fs.writeFile(file, "first", { mode: 0o600 });
+  await fs.symlink(file, link);
+  const first = f.save(0, file, "winner");
+  await entered.promise;
+  const next = assert.rejects(f.save(1, link, "another version", options), error => error === conflict);
+  await delay(40);
+  resume.resolve();
+  await Promise.all([first, next]);
+  assert.equal(await fs.readFile(link, "utf8"), "winner");
+  assert.equal(await fs.readlink(link), file);
+  assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
+});
+
+test("a failed Code save releases its target and keeps the provider's permission error and retry options", async t => {
+  const denied = Object.assign(new Error("permission denied"), { code: "EACCES" });
+  const retry = { unlock: true }, content = Buffer.from("retry");
+  const f = await sourceWriters(t, async (_view, resource, bytes, options) => {
+    if (!options) throw denied;
+    assert.equal(options, retry);
+    assert.equal(bytes, content);
+    await fs.writeFile(resource.path, bytes);
+  });
+  const file = path.join(f.workspaceA, "locked");
+  await fs.writeFile(file, "old");
+  await assert.rejects(f.save(0, file, content), error => error === denied);
+  assert.equal(await fs.readFile(file, "utf8"), "old");
+  await f.save(1, file, content, retry);
+  assert.deepEqual(await fs.readFile(file), content);
+});
+
+test("a crashed Code renderer releases an in-flight save only after its server exits", { timeout: 10000 }, async t => {
+  const entered = deferred();
+  let exited = false;
+  const f = await sourceWriters(t, async (view, resource, text) => {
+    if (view === f.views[0]) { entered.resolve(); return new Promise(() => {}); }
+    assert.equal(exited, true);
+    return fs.writeFile(resource.path, text);
+  });
+  const file = path.join(f.workspaceA, "save");
+  f.processes[0].once("exit", () => { exited = true; });
+  void f.save(0, file, "lost renderer");
+  await entered.promise;
+  const waiting = f.save(1, file, "recovered");
+  f.views[0].webContents.emit("render-process-gone", {}, { reason: "crashed" });
+  await waiting;
+  assert.equal(await fs.readFile(file, "utf8"), "recovered");
+});
+
 function folderNavigationInstall(view, script) {
   const location = new URL(view.url);
   const window = { location: { href: location.href }, navigation: { addEventListener(name, listener) {
@@ -2005,6 +2122,7 @@ async function setup(t, options = {}) {
         if (script === "window.__minicodeSourceChrome?.drain()") return options.chromeDrain?.(this, script);
         if (script === "window.__minicodeSourceChrome?.next()") return options.chromeNext?.(this, script);
         if (script.startsWith("window.__minicodeSourceChrome?.update(")) return options.chromeUpdate?.(this, script);
+        if (script.includes("__minicodeFileWrites")) return options.sourceFileWrites?.(this, script);
         if (script.includes("Navigation API unavailable")) return options.folderNavigationInstall?.(this, script) ?? (() => {
           const url = new URL(this.url); return { origin: url.origin, pathname: url.pathname, remoteAuthority: url.host };
         })();
@@ -2633,6 +2751,7 @@ class View {
     contents.getURL = () => this.url;
     contents.executeJavaScript = async script => {
       if (script.includes('source.env.retrievePerformanceMarks')) return [];
+      if (script.includes('async function installSourceFileWrites')) return;
       if (script.includes('Navigation API unavailable')) { const url = new URL(this.url); return { origin: url.origin, pathname: url.pathname, remoteAuthority: url.host }; }
       return new Promise(() => {});
     };

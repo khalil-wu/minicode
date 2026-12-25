@@ -19,6 +19,18 @@ does not implement an editor, extension catalog, extension manager or extension
 host. Host tests exercise a loopback process fixture; those tests alone do not
 validate the original workbench, pixel parity or complete desktop capabilities.
 
+Code servers have independent instances of DiskFileSystemProvider and its
+resourceLocks map. See src/vs/server/node/remoteFileSystemProviderServer.ts
+and src/vs/platform/files/node/diskFileSystemProvider.ts, createResourceLock,
+open and close. The host serializes calls to the original FileService.writeFile
+(src/vs/platform/files/common/fileService.ts) across its windows by a hash of
+the provider's real path, falling back to the requested path for new files.
+Only a request number and path digest leave the source page. FileService owns
+validation, conflict handling, buffers and write options. The original provider
+retains its lock, permissions, symlink and atomic-write rules. This coordinates
+workbench saves within one application instance. Separate hard-link paths,
+external writers and the original same-length etag limitation remain distinct.
+
 The initial workspace dimensions in src/vs/workbench/browser/layout.ts come
 from getClientArea in src/vs/base/browser/dom.ts. For a zero viewport it
 falls back to DEFAULT_WORKSPACE_WINDOW_SIZE in src/vs/platform/window/common/
