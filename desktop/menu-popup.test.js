@@ -217,6 +217,63 @@ test("image popup rejects command, path, duplicate and invalid coordinate payloa
   assert.equal(require("./security").assertIpcCapability("minicode:image:contextMenu"), "minicode:image:contextMenu");
 });
 
+test("native context menus escape ampersands, keep shortcuts local and preserve nested action IDs", async () => {
+  const { showContextMenu } = require("./menu-popup");
+  const Menu = { buildFromTemplate(items) {
+    assert.equal(items[0].label, "R&&D &&&& More");
+    const [item] = items[0].submenu;
+    assert.equal(item.label, "Tools && docs");
+    assert.equal(item.registerAccelerator, false);
+    assert.equal(item.accelerator, "R");
+    assert.equal(items[0].registerAccelerator, false);
+    return { popup({ callback }) { item.click(); callback(); } };
+  } };
+  const result = await showContextMenu(Menu, [{ label: "R&D && More", submenu: [
+    { id: "a&b", label: "Tools & docs", accelerator: "R", registerAccelerator: true },
+  ] }], null, imageMenuWindow().window);
+  assert.equal(result, "a&b");
+});
+
+test("converts bounded menu alpha masks into 16pt template images and ignores other icon data", async () => {
+  const { showContextMenu } = require("./menu-popup");
+  const calls = [];
+  const nativeImage = { createFromBitmap(bitmap, options) {
+    calls.push(options);
+    assert.equal(bitmap.length, 4 * options.width * options.height);
+    assert.deepEqual([...bitmap.subarray(0, 8)], [0, 0, 0, 25, 0, 0, 0, 234]);
+    return { setTemplateImage(flag) { this.template = flag; } };
+  } };
+  const mask = (side) => { const bytes = new Uint8Array(side * side); bytes.set([25, 234]); return bytes; };
+  const unsupported = [undefined, "file:///tmp/other.svg", "https://example.org/icon.png", "data:image/png;base64,AA==",
+    [], { width: 16, height: 16 }, new Uint8Array(0), new Uint8Array(255), mask(65)];
+  const Menu = { buildFromTemplate(items) {
+    assert.equal(items[0].icon.template, true);
+    assert.equal(items[0].submenu[0].icon.template, true);
+    for (const item of items.slice(1)) assert.equal(item.icon, undefined);
+    return { popup({ callback }) { callback(); } };
+  } };
+  await showContextMenu(Menu, [
+    { label: "Copy", iconMask: mask(16), submenu: [{ label: "Copy link", iconMask: mask(32) }] },
+    ...unsupported.map(iconMask => ({ label: "Plain", iconMask, icon: "file:///tmp/other.svg" })),
+  ], null, imageMenuWindow().window, nativeImage);
+  assert.deepEqual(calls, [{ width: 16, height: 16, scaleFactor: 1 }, { width: 32, height: 32, scaleFactor: 2 }]);
+});
+
+test("an unavailable template image does not drop menu actions or bypass menu limits", async () => {
+  const { showContextMenu } = require("./menu-popup");
+  const Menu = { buildFromTemplate(items) {
+    assert.equal(items[0].icon, undefined);
+    return { popup({ callback }) { items[0].click(); callback(); } };
+  } };
+  const nativeImage = { createFromBitmap() { throw new Error("unavailable"); } };
+  const show = items => showContextMenu(Menu, items, null, imageMenuWindow().window, nativeImage);
+  const item = { id: "rename", label: "Rename", iconMask: new Uint8Array(256) };
+  assert.equal(await show([item]), "rename");
+  assert.throws(() => show(Array(201).fill(item)), /maximum item limit/);
+  assert.throws(() => show([{ ...item, label: "&".repeat(257) }]), /maximum length/);
+  assert.throws(() => show([Array.from({ length: 7 }).reduce(submenu => ({ ...item, submenu: [submenu] }), item)]), /Invalid context menu items/);
+});
+
 test("W8DT1-08: generic multi-level showContextMenu and main-window default native context menu handle spellcheck, Look Up, clipboard, links, images, and Inspect Element", async () => {
   const { showContextMenu, buildMainWindowContextMenuTemplate, attachMainWindowContextMenu } = require("./menu-popup");
   const owner = imageMenuWindow();

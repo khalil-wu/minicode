@@ -8,10 +8,11 @@ import { loadConversationMenu } from "./ConversationMenu";
 import { SessionRow } from "./SessionRow";
 import { useAppStore } from "../stores";
 
-const host = vi.hoisted(() => ({ show: vi.fn(), open: vi.fn(), platform: "darwin" }));
+const host = vi.hoisted(() => ({ show: vi.fn(), open: vi.fn(), platform: "darwin", zoom: 1 }));
 vi.mock("../desktop/runtime", async load => ({ ...await load<typeof import("../desktop/runtime")>(),
   isDesktop: () => true,
-  desktop: () => ({ preferences: sidebarWidthHost, platformInfo: { platform: host.platform }, menu: { showContextMenu: host.show }, windowControls: { openConversation: host.open } }),
+  desktop: () => ({ preferences: sidebarWidthHost, platformInfo: { platform: host.platform }, menu: { showContextMenu: host.show },
+    vscodeWorkbench: { getParentZoomFactor: () => host.zoom }, windowControls: { openConversation: host.open } }),
 }));
 const events = { onSwitch: vi.fn(), onStartRename: vi.fn(), onCommitRename: vi.fn(), onCancelRename: vi.fn(),
   onSetRenameValue: vi.fn(), onArchive: vi.fn(), onCopyLink: vi.fn(), onCopyMarkdown: vi.fn(), onHandoff: vi.fn(),
@@ -22,11 +23,12 @@ beforeAll(async () => { await loadConversationMenu(); });
 beforeEach(() => {
   vi.clearAllMocks();
   host.platform = "darwin";
+  host.zoom = 1;
   replies.length = 0;
   host.show.mockImplementation(() => new Promise<string | null>(resolve => replies.push(resolve)));
   useAppStore.setState({ conversationId: "reader", draft: "Keep this draft" });
 });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 function Rows({ recent = true, count = 2, projectName = "Same name" }: { recent?: boolean; count?: number; projectName?: string }) {
   const [owner, setOwner] = useState<string | null>(null);
@@ -44,6 +46,74 @@ const context = async (name = "one") => {
 const items = (index = 0): DesktopContextMenuItem[] => host.show.mock.calls[index][0];
 const entry = (label: string, index = 0) => items(index).find(item => item.label === label)!;
 const finish = async (id: string | null, index = 0) => { await act(async () => replies[index](id)); };
+
+function renderIcons(decode: (source: string) => Promise<void>) {
+  vi.stubGlobal("Image", class {
+    src = "";
+    decode() { return decode(this.src); }
+  });
+  const drawImage = vi.fn();
+  const getImageData = (_x: number, _y: number, width: number, height: number) => {
+    const data = new Uint8ClampedArray(width * height * 4);
+    data.set([11, 12, 13, 35, 14, 15, 16, 230]);
+    return { data };
+  };
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage, getImageData } as unknown as CanvasRenderingContext2D);
+  return drawImage;
+}
+
+it("renders a single 16pt template per icon at display scale and sends only alpha through the menu bridge", async () => {
+  host.zoom = 1.25;
+  vi.stubGlobal("devicePixelRatio", 2.5);
+  const decode = vi.fn(async (_source: string) => {});
+  const draw = renderIcons(decode);
+  render(<Rows projectName="R&D && More" />);
+  await context();
+  const mask = entry("重命名").iconMask!;
+  expect(mask).toBeInstanceOf(Uint8Array);
+  expect(mask).toHaveLength(32 * 32);
+  expect(Array.from(mask.slice(0, 2))).toEqual([35, 230]);
+  expect(draw).toHaveBeenCalledWith(expect.anything(), 0, 0, 32, 32);
+  expect(entry("移至项目").submenu![0]).toMatchObject({ label: "R&D && More" });
+  expect(entry("移至项目").submenu![0].iconMask).toBeUndefined();
+  expect(entry("移至分区").submenu![0].iconMask).toBe(entry("移至分区").iconMask);
+  expect(entry("复制").submenu!.every(item => item.iconMask === entry("复制").iconMask)).toBe(true);
+  expect(entry("创建聊天分支").submenu![0].iconMask).toHaveLength(1024);
+  expect(decode.mock.calls.every(([src]) => src.startsWith("data:image/svg+xml;utf8,") && !src.includes("currentColor"))).toBe(true);
+  expect(new Set(decode.mock.calls.map(([src]) => src)).size).toBe(decode.mock.calls.length);
+  await finish(null);
+});
+
+it("retains the actions when one template fails to decode", async () => {
+  renderIcons(vi.fn(async () => {}).mockRejectedValueOnce(new Error("unavailable")));
+  render(<Rows />);
+  await context();
+  expect(entry("重命名").iconMask).toBeUndefined();
+  expect(entry("置顶").iconMask).toHaveLength(256);
+  await finish(entry("重命名").id!);
+  expect(events.onStartRename).toHaveBeenCalledExactlyOnceWith("one", "one", "one");
+});
+
+it.each(["Escape", "blur", "pointerdown", "unmount"])("cancels icon decoding on %s before opening a native menu", async event => {
+  let done!: () => void;
+  const pending = new Promise<void>(resolve => { done = resolve; });
+  renderIcons(() => pending);
+  const view = render(<Rows />);
+  await context();
+  expect(host.show).not.toHaveBeenCalled();
+  if (event === "unmount") view.unmount();
+  else if (event === "Escape") fireEvent.keyDown(document, { key: "Escape" });
+  else if (event === "blur") fireEvent(window, new Event("blur"));
+  else fireEvent.pointerDown(document.body);
+  await act(async () => done());
+  expect(host.show).not.toHaveBeenCalled();
+  if (event === "unmount") return;
+  if (event === "Escape") expect(document.activeElement).toBe(owner());
+  expect(owner().getAttribute("aria-expanded")).toBe("false");
+  await context();
+  expect(host.show).toHaveBeenCalledOnce();
+  await finish(null);
+});
 
 it.each(["F10", "ContextMenu"])("opens one native menu from %s on the recent row and dismisses it without a selection", async key => {
   render(<Rows />);

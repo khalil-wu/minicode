@@ -86,7 +86,24 @@ const CONTEXT_MENU_ALLOWED_ROLES = new Set([
 const MAX_CONTEXT_MENU_ITEMS = 200;
 const MAX_CONTEXT_MENU_DEPTH = 6;
 
-function sanitizeContextMenuItems(items, onSelect, state = { count: 0 }, depth = 0) {
+// macOS uses only the alpha of a template image. Accept square masks up to
+// 16pt at 4x. Never interpret renderer input as a file path or encoded image.
+function contextMenuIcon(mask, nativeImage) {
+  if (!nativeImage || !(mask instanceof Uint8Array) || !mask.length || mask.length > 64 * 64) return;
+  const size = Math.sqrt(mask.length);
+  if (!Number.isInteger(size)) return;
+  try {
+    const bitmap = Buffer.alloc(mask.length * 4);
+    for (let i = 0; i < mask.length; i++) bitmap[i * 4 + 3] = mask[i];
+    const icon = nativeImage.createFromBitmap(bitmap, { width: size, height: size, scaleFactor: size / 16 });
+    icon.setTemplateImage(true);
+    return icon;
+  } catch {
+    // Keep the menu usable if the native image service is unavailable.
+  }
+}
+
+function sanitizeContextMenuItems(items, onSelect, state, depth = 0) {
   if (!Array.isArray(items) || depth > MAX_CONTEXT_MENU_DEPTH) {
     throw new TypeError("Invalid context menu items");
   }
@@ -120,12 +137,15 @@ function sanitizeContextMenuItems(items, onSelect, state = { count: 0 }, depth =
     }
     const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim().slice(0, 128) : undefined;
     const enabled = raw.enabled === undefined ? true : Boolean(raw.enabled);
+    const icon = contextMenuIcon(raw.iconMask, state.nativeImage);
     const entry = {
       ...(id ? { id } : {}),
-      ...(label ? { label } : {}),
+      ...(label ? { label: label.replaceAll("&", "&&") } : {}),
+      ...(icon ? { icon } : {}),
       ...(role ? { role } : {}),
       type,
       enabled,
+      registerAccelerator: false,
       ...(typeof raw.checked === "boolean" && (type === "checkbox" || type === "radio") ? { checked: raw.checked } : {}),
       ...(typeof raw.accelerator === "string" && raw.accelerator.trim() && raw.accelerator.length <= 64
         ? { accelerator: raw.accelerator.trim() }
@@ -142,7 +162,7 @@ function sanitizeContextMenuItems(items, onSelect, state = { count: 0 }, depth =
   return built;
 }
 
-function showContextMenu(Menu, items, position, window) {
+function showContextMenu(Menu, items, position, window, nativeImage) {
   if (!Menu || typeof Menu.buildFromTemplate !== "function") {
     throw new TypeError("Context menu service is unavailable");
   }
@@ -154,7 +174,7 @@ function showContextMenu(Menu, items, position, window) {
   }
   if (!window || window.isDestroyed?.()) return Promise.resolve(null);
   let selected = null;
-  const template = sanitizeContextMenuItems(items, (id) => { selected = id; });
+  const template = sanitizeContextMenuItems(items, (id) => { selected = id; }, { count: 0, nativeImage });
   return new Promise((resolve, reject) => {
     let settled = false;
     const finish = () => {

@@ -165,10 +165,28 @@ invocation, unmount or cancelled preparation invalidates the old request.
 
 MiniCode shares its existing conversation menu actions and preload IPC.
 The current desktop service accepts a bounded item tree and returns an id
-or null. Larger menus use the existing web presentation. Native icons,
-additional original menu actions, multi-selection and the rendered system
+or null. Larger menus use the existing web presentation. Additional
+original menu actions, multi-selection and the rendered system
 menu remain separate checks. Local source component captures and isolated
 preload, menu construction and backend records are in the UI worktree at
 output/ui-1225/independent/native-* and recent-native-*. The native popup
 boundary was substituted in the test harness. The original resources and
 their declarations remain unchanged.
+
+Native context menu templates, ChatGPT Desktop 26.1218.51550
+
+The same read-only archives above supply the following original modules.
+509236.9d5822ab29.js, Z14h.eO, WflE, SMV7 and gmqe.R
+953835.37b8cf3858.js, zeOu icon factories
+182679.127b0c668f.js, zuK9.t and rz5u.Y
+early-bootstrap-601-123723b3f74b8be0.js, A5 and showContextMenu
+
+The existing 16px conversation menu artwork is shared across both
+presentations. Z14h's two fork submenu sources match the existing
+apps/thread-local.svg and apps/thread-worktree.svg. Each distinct SVG
+uses the document color and 16pt at the unzoomed display scale. macOS
+uses template alpha. MiniCode sends just the bounded square mask on the
+existing IPC, keeping file and URL interpretation out of the main process.
+Electron receives escaped ampersands and registerAccelerator set to false.
+Local reference factories, main-process template captures and alpha
+comparisons are in output/ui-1225/independent/icons-* in the UI worktree.

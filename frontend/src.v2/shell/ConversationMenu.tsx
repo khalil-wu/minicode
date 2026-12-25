@@ -51,61 +51,52 @@ export function loadConversationMenu(): Promise<MenuSurface> {
   }, error => { loading = undefined; throw error; });
 }
 
-/** The open request owns dismissal even while its interaction code is loading. */
+/** The same gesture owns dismissal while loading code and rendering native icons. */
+export function watchMenuPreparation(signal: AbortSignal, close: (restoreFocus?: boolean) => void,
+  native: boolean, trigger?: HTMLElement | null) {
+  const outside = (event: Event) => {
+    if (!trigger || !event.composedPath().includes(trigger)) close();
+  };
+  if (native) {
+    window.addEventListener("blur", outside, { signal });
+    document.addEventListener("pointerdown", outside, { capture: true, signal });
+    document.addEventListener("contextmenu", outside, { capture: true, signal });
+  }
+  window.addEventListener("mousedown", outside, { signal });
+  window.addEventListener("focusin", outside, { signal });
+  document.addEventListener("keydown", event => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === "Tab") { close(); return; }
+    const typeahead = event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey;
+    if (!typeahead && !["Escape", "Enter", " ", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault(); event.stopPropagation();
+    if (event.key === "Escape") close(true);
+  }, { capture: true, signal });
+}
+
 export const ConversationMenu = (props: ConversationMenuProps) => {
   const [Surface, setSurface] = useState<MenuSurface | undefined>(() => surface);
   const owner = useRef(props);
   owner.current = props;
   useEffect(() => {
     if (Surface) return;
-    let active = true;
+    const pending = new AbortController();
     const close = (restoreFocus = false) => {
-      if (!active) return;
-      active = false;
-      removeListeners();
+      if (pending.signal.aborted) return;
+      pending.abort();
       owner.current.onClose();
       if (restoreFocus) owner.current.anchor?.focus({ preventScroll: true });
     };
-    const outside = (event: Event) => {
-      if (!owner.current.position && owner.current.anchor && event.composedPath().includes(owner.current.anchor)) return;
-      close();
-    };
-    const keyboard = (event: KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229) return;
-      if (event.key === "Tab") { close(); return; }
-      const typeahead = event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey;
-      if (!typeahead && !["Escape", "Enter", " ", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-      event.preventDefault(); event.stopPropagation();
-      if (event.key === "Escape") close(true);
-    };
-    function removeListeners() {
-      window.removeEventListener("blur", outside);
-      document.removeEventListener("pointerdown", outside, true);
-      document.removeEventListener("contextmenu", outside, true);
-      window.removeEventListener("mousedown", outside);
-      window.removeEventListener("focusin", outside);
-      document.removeEventListener("keydown", keyboard, true);
-    }
-    if (props.nativeMenu) {
-      window.addEventListener("blur", outside);
-      document.addEventListener("pointerdown", outside, true);
-      document.addEventListener("contextmenu", outside, true);
-    }
-    window.addEventListener("mousedown", outside);
-    window.addEventListener("focusin", outside);
-    document.addEventListener("keydown", keyboard, true);
+    watchMenuPreparation(pending.signal, close, !!props.nativeMenu, props.position ? null : props.anchor);
     void loadConversationMenu().then(component => {
-      if (!active) return;
+      if (pending.signal.aborted) return;
       setSurface(() => component);
     }, error => {
-      if (!active) return;
+      if (pending.signal.aborted) return;
       close();
       pushToast(error instanceof Error ? error.message : String(error), "error");
     });
-    return () => {
-      active = false;
-      removeListeners();
-    };
-  }, [Surface, props.conversationId, props.menuId, props.nativeMenu, props.position]);
+    return () => pending.abort();
+  }, [Surface, props.conversationId, props.menuId, props.nativeMenu, props.position, props.anchor]);
   return Surface ? <Surface {...props} /> : null;
 };
