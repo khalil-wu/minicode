@@ -116,7 +116,7 @@ import type { CodeReviewOptions } from "../protocol/code-review-types";
 import { publishCodeReview } from "../chat/codeReview";
 import { recentGuardianDenials } from "../chat/guardianApprovalState";
 import { cloneDiffComments, formatDiffCommentsPrompt, type DiffComment } from "../lib/diff-comments";
-import { clearSubmittedDiffComments, getDiffCommentScope, readDiffCommentState, removeDiffComment, restoreSubmittedDiffComments,
+import { clearSubmittedDiffComments, getDiffCommentScope, readComposerDiffCommentState, removeDiffComment, restoreSubmittedDiffComments,
   subscribeDiffComments } from "../lib/diff-comment-storage";
 import { diffCommentKey } from "../lib/diff-comments";
 import { DiffCommentAttachments } from "./DiffCommentAttachments";
@@ -239,7 +239,7 @@ const buildOutgoingContext = async (requestedConversationId: string, tr: Transla
     requestedConversationId || stateAtSend.conversationId || "",
   ).trim();
   const contextRefs = selectedContextReferences(stateAtSend);
-  const comments = cloneDiffComments(submittedComments ?? readDiffCommentState(getDiffCommentScope(
+  const comments = cloneDiffComments(submittedComments ?? readComposerDiffCommentState(getDiffCommentScope(
     targetConversationId || stateAtSend.activeConversationDraftId, stateAtSend.workingDirectory)).comments);
   const skillInvocations = stateAtSend.richDraft ? "" : buildSkillInvocationLine(stateAtSend.selectedSkills);
   // Named chat links are already in the message. Keep their metadata for history
@@ -684,7 +684,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   }
   editorOwner.current = { conversationId, draftId: activeDraftId, workingDirectory, document: richDraft, key: editorKey };
   const commentScope = getDiffCommentScope(conversationId || activeDraftId, workingDirectory);
-  const commentState = useSyncExternalStore(subscribeDiffComments, () => readDiffCommentState(commentScope));
+  const commentState = useSyncExternalStore(subscribeDiffComments, () => readComposerDiffCommentState(commentScope));
 
   const containerRef = useRef<HTMLDivElement>(null);
   const editorKeyRef = useRef(editorKey);
@@ -1074,7 +1074,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       );
       return false;
     }
-    const comments = cloneDiffComments(readDiffCommentState(getDiffCommentScope(
+    const comments = cloneDiffComments(readComposerDiffCommentState(getDiffCommentScope(
       owner || capturedState.activeConversationDraftId, capturedState.workingDirectory)).comments);
     let materializing: Promise<string | null> | undefined;
     let sourceDraftId = capturedState.activeConversationDraftId;
@@ -1271,7 +1271,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     }
   };
 
-  const composerFingerprint = (state = useAppStore.getState(), comments = readDiffCommentState(
+  const composerFingerprint = (state = useAppStore.getState(), comments = readComposerDiffCommentState(
     getDiffCommentScope(state.conversationId || state.activeConversationDraftId, state.workingDirectory)).comments,
     command = selectedSlashCommandRef.current) => JSON.stringify({
       conversationId: String(state.conversationId || ""), draftId: state.activeConversationDraftId || "",
@@ -1294,7 +1294,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         && state.messages.some(message => message.id === userId));
     const originalView = { ...state, activeConversationDraftId: draftId, conversationId: originalOwner, workingDirectory: workspace };
     if (sameOwner && (draftId || workspaceRootsEqual(state.workingDirectory, workspace))
-      && composerFingerprint(originalView, readDiffCommentState(getDiffCommentScope(currentOwner || draftId, workspace)).comments, command) === fingerprint) {
+      && composerFingerprint(originalView, readComposerDiffCommentState(getDiffCommentScope(currentOwner || draftId, workspace)).comments, command) === fingerprint) {
       resetComposer();
       // Materializing a blank conversation adopts the submitted composer into
       // its workbench before the user_message is sent. Once the transport has
@@ -1315,7 +1315,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       // callback runs; the adopted hidden snapshot still owns the submission.
       const saved = state.conversationWorkbenchStates[boundOwner];
       if (saved && composerFingerprint({ ...originalView, ...saved, workingDirectory: workspace },
-        readDiffCommentState(getDiffCommentScope(boundOwner, workspace)).comments, command) === fingerprint) {
+        readComposerDiffCommentState(getDiffCommentScope(boundOwner, workspace)).comments, command) === fingerprint) {
         for (const attachment of saved.attachments) if (attachment.dataUrl?.startsWith("blob:")) URL.revokeObjectURL?.(attachment.dataUrl);
         useAppStore.setState(current => ({ conversationWorkbenchStates: { ...current.conversationWorkbenchStates,
           [boundOwner]: { ...saved, draft: "", richDraft: undefined, attachments: [], selectedMentions: [], selectedSkills: [], quotedMessage: null },
@@ -1639,7 +1639,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     const submittedFormat: LocalUserMessageFormat = (capturedComposer.richDraft
       ? Boolean(capturedComposer.richDraft.plainTextMode) : submissionState.composerPlainTextMode) ? "plain" : "markdown";
     const capturedDraft = { draftId: submissionState.activeConversationDraftId, command: selectedSlashCommandRef.current };
-    const submittedComments = cloneDiffComments(readDiffCommentState(getDiffCommentScope(
+    const submittedComments = cloneDiffComments(readComposerDiffCommentState(getDiffCommentScope(
       submissionState.conversationId || submissionState.activeConversationDraftId, submissionState.workingDirectory)).comments);
     const conversationAtSend = (submissionState.conversationId || "").trim();
     const temporaryAtSend = isEphemeralConversation(submissionState);
@@ -2018,7 +2018,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     const originalOwner = (originalState.conversationId || "").trim();
     const capturedDraft = { draftId: originalState.activeConversationDraftId, command: originalSelectedCommand };
     const workspace = originalState.workingDirectory;
-    const submittedComments = cloneDiffComments(readDiffCommentState(getDiffCommentScope(originalOwner || capturedDraft.draftId, workspace)).comments);
+    const submittedComments = cloneDiffComments(readComposerDiffCommentState(getDiffCommentScope(originalOwner || capturedDraft.draftId, workspace)).comments);
     const userMessageId = uniqueMessageId("u");
     const submittedOperation = submittingRef.current.get(editorKey);
     let admittedOwner = originalOwner;

@@ -9,7 +9,7 @@ import type { ChatMessage, ComposerAttachment } from "../stores/types";
 import type { SendChatMessageOptions } from "../chat/sendChatMessage";
 import { userMessageAttachmentsForTransport as transportAttachments } from "../chat/userMessageInput";
 import { pushToast } from "../overlays/ToastContainer";
-import { getDiffCommentScope, readDiffCommentState, setDiffComments, subscribeDiffComments } from "../lib/diff-comment-storage";
+import { getDiffCommentScope, readComposerDiffCommentState, setComposerDiffComments, subscribeDiffComments } from "../lib/diff-comment-storage";
 import { recordQueuedMessageUndo } from "./queued-message-undo";
 import { deleteDraftUploadedAttachment } from "./uploads";
 import { currentSettingsHost } from "../protocol/settings-host";
@@ -54,7 +54,7 @@ const hasOwnerDraftChanged = (before: ComposerDraft, after: ComposerDraft) => (
 const isOwnerDraftEmpty = (draft: ComposerDraft, edit: QueuedMessageEdit) => (
   !draft.goalMode && !draft.draft && !draft.attachments.length && !draft.quotedMessage
   && !draft.selectedMentions.length && !draft.selectedSkills.length
-  && !readDiffCommentState(commentScope(edit)).comments.length
+  && !readComposerDiffCommentState(commentScope(edit)).comments.length
 );
 
 const ownerDraft = (ownerId: string): ComposerDraft => {
@@ -111,7 +111,7 @@ const writeOwnerDraft = (ownerId: string, draft: ComposerDraft) => useAppStore.s
 const commentScope = (edit: QueuedMessageEdit) => getDiffCommentScope(edit.ownerId, edit.workspaceRoot);
 const restoreBackup = (edit: QueuedMessageEdit) => {
   writeOwnerDraft(edit.ownerId, edit.backup);
-  setDiffComments(commentScope(edit), edit.backupDiffComments);
+  setComposerDiffComments(commentScope(edit), edit.backupDiffComments);
 };
 
 const restoredAttachments = (message: ChatMessage, ownerId: string, workspaceRoot: string): ComposerAttachment[] =>
@@ -221,7 +221,7 @@ export const beginQueuedMessageEdit = async (ownerId: string, message: ChatMessa
   const index = ordered.findIndex(item => item.id === message.id);
   const edit: QueuedMessageEdit = { ownerId, workspaceRoot, original: { ...message }, backup,
     previousMessageId: ordered[index - 1]?.queueMessageId, nextMessageId: ordered[index + 1]?.queueMessageId,
-    backupDiffComments: readDiffCommentState(getDiffCommentScope(ownerId, workspaceRoot)).comments };
+    backupDiffComments: readComposerDiffCommentState(getDiffCommentScope(ownerId, workspaceRoot)).comments };
   let changed = false;
   const unsubscribe = useAppStore.subscribe((current, previous) => {
     if (isSideChatOwner) {
@@ -250,7 +250,7 @@ export const beginQueuedMessageEdit = async (ownerId: string, message: ChatMessa
     // the document as well as its text, including when the text is unchanged.
     const plainTextMode = useAppStore.getState().composerPlainTextMode;
     const richDraft = richDocumentState(restoreComposerDocument(message.content, undefined, plainTextMode), plainTextMode);
-    setDiffComments(commentScope(edit), refs.flatMap(ref => ref.kind === "diff_comment" ? [ref.comment] : []));
+    setComposerDiffComments(commentScope(edit), refs.flatMap(ref => ref.kind === "diff_comment" ? [ref.comment] : []));
     writeOwnerDraft(ownerId, { ...emptyComposerDraft(), agentMode: backup.agentMode, queuedEdit: edit,
       draft: richDraft.markdown, richDraft, attachments: restoredAttachments(message, ownerId, edit.workspaceRoot),
       quotedMessage: message.quotedMessage ?? null,
@@ -258,14 +258,14 @@ export const beginQueuedMessageEdit = async (ownerId: string, message: ChatMessa
       selectedSkills: refs.filter((ref): ref is ComposerDraft["selectedSkills"][number] => ref.kind === "skill"),
       allowedRemoteImageDomains: backup.allowedRemoteImageDomains });
     let editedDraft = ownerDraft(ownerId);
-    let editedComments = readDiffCommentState(commentScope(edit)).comments;
+    let editedComments = readComposerDiffCommentState(commentScope(edit)).comments;
     let phase: "editing" | "undone" = "editing";
     let undoneFingerprint = "";
     const fingerprint = () => {
       const draft = ownerDraft(ownerId);
       return JSON.stringify([draft.draft, draft.attachments.map(attachment => attachment.id), draft.quotedMessage,
         draft.selectedMentions, draft.selectedSkills.map(skill => [skill.name, skill.path]), draft.goalMode,
-        readDiffCommentState(commentScope(edit)).comments]);
+        readComposerDiffCommentState(commentScope(edit)).comments]);
     };
     let unsubscribeEdit: (() => void) | undefined;
     let unsubscribeUndoComments: (() => void) | undefined;
@@ -273,12 +273,12 @@ export const beginQueuedMessageEdit = async (ownerId: string, message: ChatMessa
     const action = recordQueuedMessageUndo({ ownerId, expiresAfterMs: 30 * 60_000,
       undo: async () => {
         editedDraft = ownerDraft(ownerId);
-        editedComments = readDiffCommentState(commentScope(edit)).comments;
+        editedComments = readComposerDiffCommentState(commentScope(edit)).comments;
         await restoreQueuedMessage(edit);
         const current = ownerDraft(ownerId);
         if (current.queuedEdit?.original === edit.original) {
           editedDraft = current;
-          editedComments = readDiffCommentState(commentScope(edit)).comments;
+          editedComments = readComposerDiffCommentState(commentScope(edit)).comments;
           restoreBackup(current.queuedEdit);
         }
         undoneFingerprint = fingerprint();
@@ -288,8 +288,8 @@ export const beginQueuedMessageEdit = async (ownerId: string, message: ChatMessa
         await removeQueuedMessage(ownerId, message);
         phase = "editing";
         writeOwnerDraft(ownerId, { ...editedDraft, queuedEdit: { ...editedDraft.queuedEdit!,
-          backup: ownerDraft(ownerId), backupDiffComments: readDiffCommentState(commentScope(edit)).comments } });
-        setDiffComments(commentScope(edit), editedComments);
+          backup: ownerDraft(ownerId), backupDiffComments: readComposerDiffCommentState(commentScope(edit)).comments } });
+        setComposerDiffComments(commentScope(edit), editedComments);
       },
       onFinalize: () => { unsubscribeEdit?.(); unsubscribeUndoComments?.(); },
     });
@@ -312,7 +312,7 @@ export const cancelQueuedMessageEdit = async (ownerIdOverride?: string) => {
   if (!edit || edit.completed || !targetOwnerId || pendingCancelEdits.has(edit.original)) return false;
   pendingCancelEdits.add(edit.original);
   const initialDraft = ownerDraft(edit.ownerId);
-  const initialComments = readDiffCommentState(commentScope(edit)).comments;
+  const initialComments = readComposerDiffCommentState(commentScope(edit)).comments;
   let ownerChanged = cancelModifiedOwners.has(edit.original);
   const markOwnerChanged = () => {
     ownerChanged = true;
@@ -322,7 +322,7 @@ export const cancelQueuedMessageEdit = async (ownerIdOverride?: string) => {
     if (hasOwnerDraftChanged(initialDraft, ownerDraft(edit.ownerId))) markOwnerChanged();
   });
   const unsubscribeComments = subscribeDiffComments(() => {
-    if (readDiffCommentState(commentScope(edit)).comments !== initialComments) markOwnerChanged();
+    if (readComposerDiffCommentState(commentScope(edit)).comments !== initialComments) markOwnerChanged();
   });
   try {
     await restoreQueuedMessage(edit);
@@ -385,7 +385,7 @@ export const submitQueuedMessageEdit = async (options: SendChatMessageOptions): 
       // A newer draft typed during acceptance stays visible. Its predecessor
       // remains durable and returns when that newer draft has been consumed.
       const empty = !current.goalMode && !current.draft && !current.attachments.length && !current.quotedMessage
-        && !current.selectedMentions.length && !current.selectedSkills.length && !readDiffCommentState(commentScope(edit)).comments.length;
+        && !current.selectedMentions.length && !current.selectedSkills.length && !readComposerDiffCommentState(commentScope(edit)).comments.length;
       if (empty) restoreBackup(current.queuedEdit);
       else writeOwnerDraft(edit.ownerId, { ...current, queuedEdit: { ...current.queuedEdit, completed: true } });
     }
@@ -409,7 +409,7 @@ export const installQueuedEditRecovery = () => {
     const state = useAppStore.getState();
     const edit = state.queuedEdit;
     if (edit?.completed && !state.goalMode && !state.draft && !state.attachments.length && !state.quotedMessage
-      && !state.selectedMentions.length && !state.selectedSkills.length && !readDiffCommentState(commentScope(edit)).comments.length) restoreBackup(edit);
+      && !state.selectedMentions.length && !state.selectedSkills.length && !readComposerDiffCommentState(commentScope(edit)).comments.length) restoreBackup(edit);
   };
   restore();
   const observe = () => queueMicrotask(restore);

@@ -4,7 +4,7 @@ import { composerDraftAttachments, composerDraftOf, emptyComposerDraft, isCompos
 import { emptyConversationWorkbenchState } from "../stores/ui-slice";
 import { updateMessagesForConversation } from "../stores/shared-helpers";
 import { cloneDiffComments } from "../lib/diff-comments";
-import { getDiffCommentScope, readDiffCommentState, setDiffComments, subscribeDiffComments } from "../lib/diff-comment-storage";
+import { getDiffCommentScope, readComposerDiffCommentState, setComposerDiffComments, subscribeDiffComments } from "../lib/diff-comment-storage";
 import { cancelComposerUpload, deleteDraftUploadedAttachment } from "./uploads";
 
 type Owner = RetainedComposerInput["owner"];
@@ -142,7 +142,7 @@ export function restoreRetainedComposerInput(id: string): boolean {
   const scope = getDiffCommentScope(input.owner.id, input.owner.workspaceRoot);
   const draft = freshPreviews(input.draft);
   const restored = { ...draft, retainedInputEdit: { inputId: id, backup: composerDraftOf(state),
-    backupDiffComments: cloneDiffComments(readDiffCommentState(scope).comments) } };
+    backupDiffComments: cloneDiffComments(readComposerDiffCommentState(scope).comments) } };
   // This is a local unsent input. Recalling it cannot truncate accepted turns.
   useAppStore.setState(current => {
     const messages = current.messages.filter(message => message.id !== id || (!input.unconfirmed && message.deliveryStatus !== "failed"));
@@ -150,7 +150,7 @@ export function restoreRetainedComposerInput(id: string): boolean {
       ...current.conversationMessages, [input.owner.id]: messages } } : {}),
       ...writeOwnerDraft(current, input.owner, restored) };
   });
-  setDiffComments(scope, input.comments);
+  setComposerDiffComments(scope, input.comments);
   window.dispatchEvent(new Event("composer:focus"));
   return true;
 }
@@ -192,7 +192,7 @@ export function cancelRetainedInputEdit(): boolean {
       });
     }
   }
-  setDiffComments(getDiffCommentScope(owner.id, owner.workspaceRoot), edit.backupDiffComments);
+  setComposerDiffComments(getDiffCommentScope(owner.id, owner.workspaceRoot), edit.backupDiffComments);
   return true;
 }
 
@@ -255,7 +255,7 @@ export function installRetainedInputEditRecovery() {
     const state = useAppStore.getState(), edit = state.retainedInputEdit;
     if (edit?.completed && !state.goalMode && !state.draft && !state.attachments.length && !state.quotedMessage
       && !state.selectedMentions.length && !state.selectedSkills.length
-      && !readDiffCommentState(getDiffCommentScope(state.activeConversationDraftId || state.conversationId, state.workingDirectory)).comments.length) cancelRetainedInputEdit();
+      && !readComposerDiffCommentState(getDiffCommentScope(state.activeConversationDraftId || state.conversationId, state.workingDirectory)).comments.length) cancelRetainedInputEdit();
   };
   restore();
   const observe = () => queueMicrotask(restore);
