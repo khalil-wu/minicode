@@ -396,3 +396,117 @@ test("W10DW3-06: cross-platform Super+Alt+P, async plutil binary-plist Alfred/Ra
   const mainSource = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
   assert.match(mainSource, /miniQuickChat\.registerGlobalHotkeyAsync\(/);
 });
+
+test("cancelling quit restores the latest completed default check and leaves Mini reloads usable", async t => {
+  const detection = deferred();
+  const registered = [];
+  const f = fixture(t, {
+    detectHotkeyConflictsAsync: () => detection.promise,
+    globalShortcut: {
+      register(key, callback) { registered.push({ key, callback }); return true; },
+      unregister() {},
+    },
+  });
+  await f.manager.open();
+  const mini = f.windows[0];
+  mini.webContents.authoredDraft = "keep my draft";
+  f.manager.hide();
+  const registration = f.manager.registerGlobalHotkeyAsync(null);
+  f.manager.prepareClose();
+  detection.resolve({ conflicted: false, conflicts: [] });
+  await registration;
+  f.manager.prepareClose();
+  assert.deepEqual(registered, []);
+  f.manager.cancelClose();
+  f.manager.cancelClose();
+  assert.deepEqual(registered.map(item => item.key), ["Alt+Space"]);
+  registered[0].callback();
+  await tick();
+  assert.equal(f.manager.isOpen(), true);
+  assert.equal(mini.webContents.authoredDraft, "keep my draft");
+  assert.equal(f.windowManager.captureUnloadIntent(mini).action, "reload");
+});
+
+test("a cancelled quit drops an outstanding Mini close intent before the next reload", async t => {
+  const f = fixture(t);
+  await f.manager.open();
+  const mini = f.windows[0];
+  f.manager.prepareClose();
+  const closing = f.windowManager.captureUnloadIntent(mini);
+  assert.equal(closing.action, "close");
+  f.manager.cancelClose();
+  assert.equal(f.windowManager.resumeUnload(mini, closing.id), false);
+  assert.equal(f.manager.isOpen(), true);
+  assert.equal(f.windowManager.captureUnloadIntent(mini).action, "reload");
+});
+
+test("shortcut changes during quit replace the previous binding even when detection finishes late", async t => {
+  const detection = deferred();
+  const registered = [];
+  const f = fixture(t, {
+    detectHotkeyConflictsAsync: () => detection.promise,
+    globalShortcut: {
+      register(key) { registered.push(key); return true; },
+      unregister() {},
+    },
+  });
+  await f.manager.registerGlobalHotkeyAsync("Alt+Q");
+  f.manager.prepareClose();
+  const pending = f.manager.registerGlobalHotkeyAsync(null);
+  await f.manager.registerGlobalHotkeyAsync("Alt+J");
+  assert.deepEqual(registered, ["Alt+Q"]);
+  assert.equal(f.manager.cancelClose().registeredAccelerator, "Alt+J");
+  detection.resolve({ conflicted: false, conflicts: [] });
+  await pending;
+  assert.deepEqual(registered, ["Alt+Q", "Alt+J"]);
+  f.manager.prepareClose();
+  await f.manager.registerGlobalHotkeyAsync("");
+  assert.equal(f.manager.cancelClose().registeredAccelerator, null);
+  assert.deepEqual(registered, ["Alt+Q", "Alt+J"]);
+});
+
+test("a launcher conflict discovered during quit still clears the default after cancellation", async t => {
+  const detection = deferred();
+  const registered = [];
+  const f = fixture(t, {
+    detectHotkeyConflictsAsync: () => detection.promise,
+    globalShortcut: {
+      register(key) { registered.push(key); return true; },
+      unregister() {},
+    },
+  });
+  const pending = f.manager.registerGlobalHotkeyAsync(null);
+  f.manager.prepareClose();
+  detection.resolve({ conflicted: true, conflicts: ["Raycast"] });
+  await pending;
+  const state = f.manager.cancelClose();
+  assert.equal(state.conflict?.reason, "launcher-conflict");
+  assert.equal(state.registeredAccelerator, null);
+  assert.deepEqual(registered, []);
+});
+
+test("cancelling before detection resolves registers once, reports OS failure and supports retry", async t => {
+  const detection = deferred();
+  const attempts = [];
+  const f = fixture(t, {
+    detectHotkeyConflictsAsync: () => detection.promise,
+    globalShortcut: {
+      register(key) { attempts.push(key); return attempts.length > 1; },
+      unregister() {},
+    },
+  });
+  const pending = f.manager.registerGlobalHotkeyAsync(null);
+  f.manager.prepareClose();
+  f.manager.cancelClose();
+  assert.deepEqual(attempts, []);
+  detection.resolve({ conflicted: false, conflicts: [] });
+  const failure = await pending;
+  assert.equal(failure.registeredAccelerator, null);
+  assert.equal(failure.conflict?.reason, "registration-failed");
+  f.manager.cancelClose();
+  assert.deepEqual(attempts, ["Alt+Space"]);
+  const retry = await f.manager.registerGlobalHotkeyAsync();
+  assert.equal(retry.registeredAccelerator, "Alt+Space");
+  assert.equal(retry.conflict, null);
+  assert.deepEqual(attempts, ["Alt+Space", "Alt+Space"]);
+});

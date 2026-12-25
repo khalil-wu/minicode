@@ -158,7 +158,7 @@ function createMiniQuickChat({
   let hotkeyConflict = null;
   let configuredHotkey = null;
   let hotkeyRegistrationSeq = 0;
-  let savedAcceleratorBeforeClose = null;
+  let suspendedAccelerator = null;
   const isEnabled = () => quickChatEnabled(platform, readFeatureGate);
   const isOpen = () => Boolean(window && !window.isDestroyed() && window.isVisible());
   const publishVisibility = () => window?.webContents.send("minicode:miniQuickChat:visibility", isOpen());
@@ -220,7 +220,7 @@ function createMiniQuickChat({
   const prepareClose = () => {
     focusRequest++;
     if (!disposing) {
-      savedAcceleratorBeforeClose = registeredAccelerator;
+      suspendedAccelerator = registeredAccelerator;
     }
     disposing = true;
     unregisterGlobalHotkey();
@@ -339,12 +339,9 @@ function createMiniQuickChat({
     hide({ restoreFocus: true });
     return { state: "hidden", visible: false, focused: false, restoredExternalFocus };
   };
+  const canRegisterHotkey = () => isEnabled() && typeof globalShortcut?.register === "function";
   const applyHotkey = (desired, conflictInfo) => {
-    unregisterGlobalHotkey();
-    hotkeyConflict = null;
-    if (!isEnabled() || disposing || !globalShortcut || typeof globalShortcut.register !== "function") {
-      return getHotkeyState();
-    }
+    if (!canRegisterHotkey()) return getHotkeyState();
     if (conflictInfo?.conflicted) {
       hotkeyConflict = {
         desired,
@@ -352,6 +349,12 @@ function createMiniQuickChat({
         reason: "launcher-conflict",
         clearedDefault: true,
       };
+      return getHotkeyState();
+    }
+    // The launcher check may have finished while a quit prompt was open.
+    // Keep the resolved binding for cancellation without taking an OS shortcut.
+    if (disposing) {
+      suspendedAccelerator = desired;
       return getHotkeyState();
     }
     try {
@@ -371,12 +374,10 @@ function createMiniQuickChat({
   const registerGlobalHotkeyAsync = async (customHotkey = configuredHotkey) => {
     configuredHotkey = customHotkey === undefined ? null : customHotkey;
     const seq = ++hotkeyRegistrationSeq;
+    suspendedAccelerator = null;
     unregisterGlobalHotkey();
     hotkeyConflict = null;
-    if (!isEnabled() || disposing || !globalShortcut || typeof globalShortcut.register !== "function") {
-      return getHotkeyState();
-    }
-    if (configuredHotkey === "") return getHotkeyState();
+    if (!canRegisterHotkey() || configuredHotkey === "") return getHotkeyState();
     const isDefaultBinding = configuredHotkey === null;
     const desired = !isDefaultBinding && typeof configuredHotkey === "string" && configuredHotkey.trim()
       ? configuredHotkey.trim()
@@ -387,7 +388,7 @@ function createMiniQuickChat({
     const conflictInfo = isDefaultBinding && platform === "darwin" && desired === DEFAULT_MAC_HOTKEY
       ? await detectHotkeyConflictsAsync({ platform })
       : null;
-    if (seq !== hotkeyRegistrationSeq || disposing) return getHotkeyState();
+    if (seq !== hotkeyRegistrationSeq) return getHotkeyState();
     return applyHotkey(desired, conflictInfo);
   };
   const getHotkeyState = () => ({
@@ -406,7 +407,6 @@ function createMiniQuickChat({
     hide,
     toggleFromHotkey,
     registerGlobalHotkeyAsync,
-    unregisterGlobalHotkey,
     getHotkeyState,
     publishRoute(next) {
       const wasReady = ready;
@@ -447,20 +447,16 @@ function createMiniQuickChat({
     },
     prepareClose,
     cancelClose() {
-      const restoreAccelerator = disposing ? savedAcceleratorBeforeClose : null;
+      if (!disposing) return getHotkeyState();
       disposing = false;
-      savedAcceleratorBeforeClose = null;
-      if (
-        restoreAccelerator
-        && configuredHotkey !== ""
-        && isEnabled()
-        && globalShortcut
-        && typeof globalShortcut.register === "function"
-      ) {
-        hotkeyRegistrationSeq += 1;
-        applyHotkey(restoreAccelerator);
+      if (window && !window.isDestroyed()) {
+        const record = windowManager.getAuxiliaryWindowRecord(window);
+        record.nativeCloseAttempt = false;
+        if (record.unloadIntent?.action === "close") record.unloadIntent = null;
       }
-      return getHotkeyState();
+      const restoreAccelerator = suspendedAccelerator;
+      suspendedAccelerator = null;
+      return restoreAccelerator ? applyHotkey(restoreAccelerator) : getHotkeyState();
     },
     async dispose({ timeoutMs = 8_000 } = {}) {
       prepareClose();
