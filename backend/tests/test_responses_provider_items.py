@@ -115,3 +115,38 @@ async def test_server_search_never_claims_a_client_execution_slot(with_function)
     expected = ["inspect"] if with_function else []
     assert [e.tool_call_start.name for e in events if e.tool_call_start] == expected
     assert [c.name for e in events if e.tool_calls_committed for c in e.tool_calls] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_ids", [False, True])
+async def test_server_search_with_null_call_id_survives_snapshot_and_websocket(tmp_path, with_ids):
+    from backend.agent.context import ContextBuilder
+
+    # protocol/src/models.rs::tool_search_server_items_allow_null_call_id
+    common = {"execution": "server", "call_id": None, "status": "completed"}
+    search = {**common, "type": "tool_search_call", "arguments": {"paths": ["crm"]}}
+    result = {**common, "type": "tool_search_output", "tools": [{"type": "function", "name": "inspect"}]}
+    if with_ids:
+        search.update(id="tsc_1", encrypted_content="opaque")
+        result.update(id="tso_1")
+    items = [search, result]
+
+    async def respond(socket, request, index):
+        for position, item in enumerate(items):
+            await socket.send(json.dumps({"type": "response.output_item.done", "output_index": position, "item": item}))
+        await socket.send(json.dumps(terminal(str(index), output=items)))
+
+    async with endpoint(respond) as (adapter, _, _):
+        events = await collect(adapter, [LLMMessage(role="user", content="Read.")])
+        assert events[-1].type == StreamEventType.DONE, events[-1].raw
+        assert events[-1].provider_items == items
+        assert not any(event.tool_call_start or event.tool_calls for event in events)
+        context = ContextBuilder(llm=adapter, workspace_root=tmp_path)
+        context.append_assistant("", provider_items=events[-1].provider_items)
+        snapshot = json.loads(json.dumps(context.export_snapshot()))
+    async with endpoint(respond, handle_warmup=True) as (adapter, requests, _):
+        restored = ContextBuilder(llm=adapter, workspace_root=tmp_path)
+        restored.load_snapshot(snapshot)
+        restored.append_user("Continue.")
+        assert (await collect(adapter, restored._get_history_within_budget()))[-1].type == StreamEventType.DONE
+        assert [i for i in requests[0]["input"] if i.get("execution") == "server"] == items

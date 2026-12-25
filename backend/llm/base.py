@@ -1079,7 +1079,7 @@ def estimate_llm_message_tokens(message: LLMMessage, content: Any | None = None)
         return _estimate_responses_window_tokens(message.provider_items)
     if message.role == "tool":
         return estimate_responses_item_tokens(_responses_function_call_output_item(message))
-    responses_types = {"reasoning", "function_call", "custom_tool_call", "tool_search_call", "message", "agent_message"}
+    responses_types = {"reasoning", "function_call", "custom_tool_call", "tool_search_call", "tool_search_output", "message", "agent_message"}
     responses_items = [item for item in message.provider_items if item.get("type") in responses_types]
     native_tokens = _estimate_responses_window_tokens(responses_items)
     authoritative_text = message.role == "assistant" and any(item["type"] in {"message", "agent_message"} for item in responses_items)

@@ -481,6 +481,10 @@ def _sanitize_provider_items(raw_items: Any) -> list[dict[str, Any]]:
             ):
                 sanitized.append(safe)
             continue
+        if item_type == "tool_search_output":
+            if safe.get("execution") == "server" and isinstance(safe.get("tools"), list):
+                sanitized.append(safe)
+            continue
         if item_type == "function_call_output":
             raw_call_id = safe.get("call_id")
             raw_name = safe.get("name")

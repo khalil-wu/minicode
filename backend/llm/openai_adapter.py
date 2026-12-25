@@ -1580,6 +1580,24 @@ def _responses_provider_item_from_output(item: Any) -> dict[str, Any] | None:
         # Responses requires this field even when no public summary was emitted.
         result["summary"] = detached_summary
         return result
+    if (item_type in {"tool_search_call", "tool_search_output"}
+            and _get_attr_or_item(item, "execution", None) == "server"):
+        # protocol/src/models.rs permits null call_id independently of the item id.
+        call_id = _get_attr_or_item(item, "call_id", None)
+        field = "tools" if item_type == "tool_search_output" else "arguments"
+        payload = _responses_detach_provider_json(_get_attr_or_item(item, field, None))
+        if ((call_id is not None and not isinstance(call_id, str))
+                or (field == "tools" and (not isinstance(payload, list) or not status))):
+            raise ValueError(f"provider_error_type=protocol: Invalid Responses {item_type} input")
+        result = {"type": item_type, "execution": "server", "call_id": call_id, field: payload}
+        if item_id:
+            result["id"] = item_id
+        if status:
+            result["status"] = status
+        encrypted = _get_attr_or_item(item, "encrypted_content", None)
+        if field == "arguments" and isinstance(encrypted, str):
+            result["encrypted_content"] = encrypted
+        return result
     if item_type == "tool_search_call":
         call_id = _get_attr_or_item(item, "call_id", None) or item_id
         arguments = _responses_detach_provider_json(
@@ -6866,6 +6884,7 @@ class OpenAIAdapter(LLMAdapter):
                     for item in (msg.provider_items or [])
                     if isinstance(item, dict)
                     and (str(item.get("type") or "") in {"reasoning", "function_call", "tool_search_call", "message", "agent_message"}
+                         or (item.get("type") == "tool_search_output" and item.get("execution") == "server")
                          or (self._settings.supports_custom_tools and item.get("type") == "custom_tool_call"))
                 ]
                 # Codex ContextManager::for_prompt preserves the model's item order.
