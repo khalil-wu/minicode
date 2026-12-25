@@ -491,6 +491,11 @@ html[data-theme="light"] .mc-desktop-shell:not([data-app-mode="code"]) {
 .mc-sidebar-more-project-sessions { padding-left: 40px; }
 .mc-sidebar-activity-next { min-height: 1px; width: 100%; }
 .mc-sidebar-activity-next[aria-busy="true"] { display: flex; justify-content: center; padding: 12px 0; color: var(--text-secondary); }
+/* c1686baad7bb.css uses a thin native scrollbar, including on overflow. */
+[data-sidebar-scroll] {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--codex-base-ink) 30%, transparent) transparent;
+}
 /* RSO8.m3/mF, w3cH.R and BX62 in NOTICE.source-sidebar-navigation. */
 .mc-sidebar-activity-list {
   --activity-heading-height: 30px;
@@ -1275,6 +1280,15 @@ html[data-theme="light"] .workbench-home {
 }
 
 .mc-sidebar-section-disclosure[data-collapsed] { opacity: 1; transform: rotate(-90deg); }
+.mc-sidebar-activity-heading > .mc-sidebar-section-toggle {
+  border-radius: 8px;
+  color: var(--codex-text-foreground-tertiary, var(--text-tertiary));
+}
+#root .mc-sidebar-activity-heading > .mc-sidebar-section-toggle:focus-visible {
+  outline: 2px solid var(--codex-ring-secondary);
+  outline-offset: 0;
+}
+.mc-sidebar-activity-heading:hover .mc-sidebar-section-disclosure,
 .mc-sidebar-section:hover .mc-sidebar-section-disclosure,
 .mc-sidebar-section-toggle:focus-visible .mc-sidebar-section-disclosure { opacity: 1; }
 
