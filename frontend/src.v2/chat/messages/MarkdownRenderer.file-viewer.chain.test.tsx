@@ -9,6 +9,7 @@ import { ToastContainer } from "../../overlays/ToastContainer";
 import { clearPluginViewerCatalogCache, fetchPluginViewerCatalog } from "../../lib/plugin-viewer-store";
 import { pluginViewerIdentity, preferredViewerStorageKey, type PluginFileViewer, type PluginViewerCatalog } from "../../lib/plugin-viewer-preferences";
 import { closeMcpAppPanel, McpAppPanelSlot, useMcpAppSurfaces } from "../mcp-apps/app-surfaces";
+import { McpFileViewerApproval } from "../mcp-apps/McpFileViewerStatus";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 
 const VIEWER: PluginFileViewer = {
@@ -115,6 +116,28 @@ describe("SIDEBAR-VIEWER-01: real Markdown file click to viewer request and pane
       await waitFor(() => expect(preferences.preferredViewers[key]).toBe(action === "内置" ? "default" : pluginViewerIdentity(VIEWER)));
     } else expect(bridge.preferences.set).not.toHaveBeenCalled();
     expect(useAppStore.getState().workspaceFileTabs).toHaveLength(action === "内置" ? 1 : 0);
+  });
+
+  it("updates the approval icon on theme changes and falls back after each image error", () => {
+    const choose = vi.fn();
+    const icon = {
+      logoUrl: "https://example.test/light.png", logoDarkUrl: "data:image/png;base64,QQ==",
+      serverIcon: { logoUrl: "https://example.test/server.png", logoDarkUrl: "https://example.test/server-dark.png" },
+    };
+    useAppStore.setState({ resolvedTheme: "light" });
+    const panel = render(<McpFileViewerApproval plugin="Sheet" extension="mctest" path="report.mctest" icon={icon} choose={choose} />);
+    const image = () => panel.container.querySelector("img")!;
+    expect(image().src).toBe(icon.logoUrl);
+    act(() => useAppStore.setState({ resolvedTheme: "dark" }));
+    expect(image().src).toBe(icon.logoDarkUrl);
+    fireEvent.error(image());
+    expect(image().src).toBe(icon.serverIcon.logoDarkUrl);
+    fireEvent.error(image());
+    expect(image()).toBeNull();
+    expect(panel.container.querySelector("svg[aria-hidden]")?.getAttribute("viewBox")).toBe("0 0 32 32");
+    act(() => useAppStore.setState({ resolvedTheme: "light" }));
+    expect(image().src).toBe(icon.logoUrl);
+    expect(choose).not.toHaveBeenCalled();
   });
 
   it("reveals the full path on hover only when the approval path is truncated", async () => {
