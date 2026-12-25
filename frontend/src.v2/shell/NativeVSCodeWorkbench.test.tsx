@@ -850,6 +850,36 @@ describe("complete source workbench presentation", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("requests original startup only for the file queue and serializes a reveal behind the selected file", async () => {
+    const ready = { workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42, presentationId: "retained-source" };
+    fixture.show.mockResolvedValue(ready);
+    const view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
+    fireEvent(window, new Event("resize"));
+    expect(fixture.resize.mock.calls.at(-1)?.[0].presentation.waitForSourcePage).toBeUndefined();
+    let finish!: (state: unknown) => void;
+    fixture.resize.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })).mockResolvedValue(ready);
+    fixture.state.editorOpenRequests = [{ id: "open", path: "list/readme.txt", line: 1, column: 2 }];
+    fixture.state.activeEditorOpenRequestId = "open";
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    await waitFor(() => expect(finish).toBeTypeOf("function"));
+    fixture.state.fileTreeRevealRequests = [{ id: "folder", path: "list", kind: "folder", workspaceRoot: "/workspace" }];
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    expect(fixture.resize.mock.calls.at(-1)?.[0].presentation).toMatchObject({ id: ready.presentationId, waitForSourcePage: true });
+    expect(fixture.openFile).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).toBeNull();
+    await act(async () => finish(ready));
+    await waitFor(() => expect(fixture.state.fileTreeRevealRequests).toEqual([]));
+    expect(fixture.resize.mock.calls.at(-1)?.[0].presentation.waitForSourcePage).toBe(true);
+    expect(fixture.openFile.mock.calls.map(([intent]) => intent)).toEqual([
+      expect.objectContaining({ path: "list/readme.txt", line: 1, column: 2, preserveFocus: false }),
+      { workspaceRoot: "/workspace", path: "list", revealInExplorer: true },
+    ]);
+    expect(fixture.state.consumeEditorOpenRequest).toHaveBeenCalledExactlyOnceWith("open");
+    expect(fixture.state.consumeFileTreeRevealRequest).toHaveBeenCalledExactlyOnceWith("folder");
+    expect(fixture.show).toHaveBeenCalledOnce();
+  });
+
   it.each(["occluded", "hidden", "unmounted", "task-switch", "composer-recovery", "mode-switch"] as const)("retains a queued file when its owner becomes %s while native geometry is awaiting acknowledgement", async change => {
     const view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
     await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
