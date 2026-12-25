@@ -38,13 +38,14 @@ test("preparation prefers an explicit Node, then the original downloaded server 
   await assert.rejects(resolveBuildNodeExecutable(f.root, ""), /explicit --node/);
 });
 
-test("formal build temporaries resolve to the original main project volume from a linked checkout and preserve an explicit override", async t => {
+test("formal build temporaries use the main project volume outside its checkout and preserve an explicit override", async t => {
   const f = await fixture(t);
   execFileSync("git", ["add", configuration.sourceFile], { cwd: f.root });
   execFileSync("git", ["-c", "user.name=MiniCode fixture", "-c", "user.email=fixture@localhost", "commit", "--quiet", "-m", "original temporary-root fixture"], { cwd: f.root });
   const linked = path.join(f.root, "long-linked-checkout", "MiniCode");
   execFileSync("git", ["worktree", "add", "--quiet", "--detach", linked], { cwd: f.root });
-  assert.equal(await resolveProductionTemporaryRoot(undefined, linked), path.join(await fs.realpath(f.root), ".tmp"));
+  const main = await fs.realpath(f.root);
+  assert.equal(await resolveProductionTemporaryRoot(undefined, linked), path.join(path.dirname(main), `${path.basename(main)}-worktrees`, ".minicode-runtime", "wb"));
   assert.equal(await resolveProductionTemporaryRoot(path.join(f.root, "explicit-tmp"), linked), path.join(f.root, "explicit-tmp"));
   await assert.rejects(resolveProductionTemporaryRoot("", linked), /explicit --tmp-root/);
 });
