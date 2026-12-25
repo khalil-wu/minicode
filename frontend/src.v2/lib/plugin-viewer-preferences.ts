@@ -367,7 +367,12 @@ export function enqueueSerializedPreferenceWrite<T>(
   operation: () => Promise<T>,
 ): Promise<T> {
   const previous = serializedQueues.get(queueOwner) ?? Promise.resolve();
-  const next = previous.catch(() => undefined).then(operation);
+  const next = previous.catch(() => undefined).then(async () => {
+    // Zoa6.$ writes a complete map. Keep the read and write in one turn
+    // across same-origin windows as well as within this renderer.
+    if (typeof navigator === "undefined" || !navigator.locks) return operation();
+    return navigator.locks.request("minicode:viewer-preferences", operation);
+  });
   const settled = next.then(
     () => undefined,
     () => undefined,
