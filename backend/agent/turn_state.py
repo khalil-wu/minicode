@@ -65,6 +65,28 @@ def project_context_compaction_item(blocks: list[dict[str, Any]], item: dict[str
     blocks.append(block)
 
 
+def is_sleep_item_event(event_type: str, data: dict[str, Any]) -> bool:
+    return (event_type in {"item.started", "item.completed"} and isinstance(data.get("item"), dict)
+            and data["item"].get("type") == "sleep")
+
+
+def project_sleep_item(blocks: list[dict[str, Any]], data: dict[str, Any]) -> dict[str, Any]:
+    """Upsert the extension item by ID as in thread_history.rs:732-822."""
+    item = data["item"]
+    index = next((i for i, block in enumerate(blocks) if block.get("type") == "thread_item"
+                  and block["item"].get("type") == "sleep" and block["item"]["id"] == item["id"]), None)
+    previous = blocks[index]["item"] if index is not None else {}
+    projected = {"id": item["id"], "type": "sleep", "durationMs": item["duration_ms"],
+                 "startedAtMs": previous.get("startedAtMs", data.get("started_at_ms")),
+                 "completedAtMs": data.get("completed_at_ms", previous.get("completedAtMs"))}
+    block = {"type": "thread_item", "item": projected}
+    if index is None:
+        blocks.append(block)
+    else:
+        blocks[index] = block
+    return projected
+
+
 def _int_or(value: Any, fallback: int) -> int:
     try:
         return int(value)
@@ -255,6 +277,13 @@ class AgentTurnState:
 
     def record_context_compaction_item(self, item: dict[str, Any]) -> None:
         project_context_compaction_item(self._blocks, item)
+
+    def record_sleep_item(self, data: dict[str, Any], *, completed: bool) -> None:
+        # The tool announcement can precede argument validation. Record only
+        # the actual sleep lifecycle, sharing its timestamps with reconnect.
+        data.setdefault("completed_at_ms" if completed else "started_at_ms", self._now_ms())
+        projected = project_sleep_item(self._blocks, data)
+        data["started_at_ms"] = projected["startedAtMs"]
 
     def append_agent_message_delta(
         self,

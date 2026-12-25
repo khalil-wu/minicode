@@ -54,3 +54,6 @@ sees a numeric duration. The handler validates integer bounds and owns the
 Sleep item. The generic tool announcement stays hidden. Structured items
 share one prepared completion with history, retaining the requested duration
 independently of the lifecycle timestamps.
+The desktop WebSocket follows protocol/thread_history.rs:732-822 for
+Extension items. The transcript and reconnect snapshot use the same
+sleep ID and timing from the handler events, including a missing end.

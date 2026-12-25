@@ -52,7 +52,7 @@ from backend.agent.runtime import default_runtime
 from backend.agent.run_context import RunContext
 from backend.ws.turn_settings import PreparedTurnSettings
 from backend.agent.model_execution import ModelExecutionSnapshot, capture_model_config
-from backend.agent.turn_state import AgentTurnState, record_user_input_block
+from backend.agent.turn_state import AgentTurnState, is_sleep_item_event, record_user_input_block
 from backend.artifact.store import MAX_CONTENT_LENGTH as MAX_ARTIFACT_CONTENT_CHARS
 from backend.config import (
     AppConfig,
@@ -451,6 +451,9 @@ def _project_agent_message_event(
     event_type: str,
     data: dict[str, Any],
 ) -> None:
+    if is_sleep_item_event(event_type, data):
+        turn_state.record_sleep_item(data, completed=event_type == "item.completed")
+        return
     if event_type == "item.started":
         item = data.get("item") if isinstance(data.get("item"), dict) else {}
         if item.get("type") == "agent_message":
@@ -6315,6 +6318,8 @@ class SessionAgentRunnerMixin:
                 ):
                     active_runtime_spans.pop(span_id, None)
             _project_agent_message_event(turn_state, event_type, payload)
+            if is_sleep_item_event(event_type, payload):
+                await _persist_partial_turn(force=True)
             if event_type == "agent.item":
                 turn_state.record_process_item(payload)
             if event_type == "guardian_assessment":
