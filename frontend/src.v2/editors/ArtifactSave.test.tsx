@@ -1,0 +1,53 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { artifactSessionClient as client } from "../lib/artifact-session-client";
+import { PresentationEditor } from "./PresentationEditor";
+import { WorkbookEditor } from "./WorkbookEditor";
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+it.each(["spreadsheet", "presentation"] as const)("keeps %s edits made after a delayed save", async (artifactType) => {
+  const workbook = artifactType === "spreadsheet";
+  const Editor = workbook ? WorkbookEditor : PresentationEditor;
+  const { snapshot: { sessionId } } = await client.create({ artifactType });
+  const edit = (value: string) => act(async () => {
+    await client.applyOps(sessionId, [workbook
+      ? { type: "cell.set", sheetId: "sheet-1", cell: "A1", value }
+      : { type: "slide.setSpeakerNotes", slideId: "slide-1", speakerNotes: value }]);
+  });
+  try {
+    const events = vi.spyOn(client, "onEvent");
+    render(<Editor sessionId={sessionId} onClose={vi.fn()} />);
+    const sync = await screen.findByTestId(workbook ? "workbook-sync-state" : "presentation-sync-state");
+    await edit("first");
+    const save = client.markSaved.bind(client);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    vi.spyOn(client, "markSaved").mockImplementationOnce(async (id) => {
+      const result = await save(id);
+      await gate;
+      return result;
+    });
+    fireEvent.click(screen.getByRole("button", { name: /保存|Save/ }));
+    expect(client.markSaved).toHaveBeenCalledOnce();
+    const saved = await client.get(sessionId);
+    await edit("second");
+    const listener = events.mock.calls.at(-1)![0];
+    const event = { event: "session.saved", sessionId, revision: saved!.revision };
+    act(() => listener(event));
+    expect(sync.dataset.tone).toBe("dirty");
+    act(() => listener({ ...event, snapshot: saved! }));
+    expect(sync.dataset.tone).toBe("dirty");
+    await act(async () => { release(); });
+    expect(sync.dataset.tone).toBe("dirty");
+    fireEvent.click(screen.getByRole("button", { name: /保存|Save/ }));
+    await act(async () => {});
+    expect(sync.dataset.tone).toBe("synced");
+  } finally {
+    await client.close(sessionId);
+  }
+});
