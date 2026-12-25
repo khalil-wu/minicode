@@ -24,7 +24,7 @@ import {
   clearPluginViewerCatalogCache,
   savePreferredFileViewer,
 } from "../lib/plugin-viewer-store";
-import { openPreferredFile, openPreferredWebLink } from "../lib/open-preferred-target";
+import { openPreferredFile, openPreferredWebLink, tryOpenWithPluginFileViewer } from "../lib/open-preferred-target";
 import { useMcpAppSurfaces } from "../chat/mcp-apps/app-surfaces";
 import { useSettingsHostStore } from "../hooks/useSettingsHost";
 
@@ -573,6 +573,90 @@ describe("FileTypeHandlersTab UI & persistence", () => {
 });
 
 describe("Open-chain consumption for plugin file and URL viewers", () => {
+  it("opens with the latest queued selection and returns to the committed viewer after a rejected replacement", async () => {
+    const key = preferredViewerStorageKey("local", "csv");
+    const { stub, settingsRequests, getPrefs } = createDesktopStub({
+      catalogs: { local: { hostId: "local", fileViewers: [ALPHA_VIEWER, BETA_VIEWER], urlViewers: [] } },
+    });
+    const save = stub.preferences.set.getMockImplementation()!;
+    let release!: () => void, reject!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    stub.preferences.set.mockImplementationOnce(async patch => { await gate; return save(patch); })
+      .mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = () => fail(new Error("disk full")); }));
+    const open = async () => {
+      await openPreferredFile("/workspace/report.DATA.CSV", "/workspace");
+      const req = settingsRequests.filter(entry => entry.action === "open-plugin-viewer").at(-1);
+      return (req?.payload as { server?: string } | undefined)?.server;
+    };
+    const first = savePreferredFileViewer("local", "csv", pluginViewerIdentity(ALPHA_VIEWER));
+    const before = await open();
+    const second = savePreferredFileViewer("local", "csv", pluginViewerIdentity(BETA_VIEWER));
+    const replaced = await open();
+    release();
+    await first;
+    await waitFor(() => expect(reject).toBeDefined());
+    const awaitingReplacement = await open();
+    reject();
+    await expect(second).rejects.toThrow("disk full");
+    expect([before, replaced, awaitingReplacement, await open()]).toEqual([
+      ALPHA_VIEWER.server, BETA_VIEWER.server, BETA_VIEWER.server, ALPHA_VIEWER.server,
+    ]);
+    expect(stub.openPreferredPath).not.toHaveBeenCalled();
+    expect(getPrefs().preferredViewers).toEqual({ [key]: pluginViewerIdentity(ALPHA_VIEWER) });
+    expect(stub.preferences.set.mock.calls[0][0].preferredViewers).toEqual(getPrefs().preferredViewers);
+  });
+
+  it("applies a pending Built-in override to just its host and exact suffix, never to another queued write", async () => {
+    const key = preferredViewerStorageKey("local", "csv");
+    const remoteKey = preferredViewerStorageKey("ssh:box-1", "csv");
+    const initial = { [key]: pluginViewerIdentity(ALPHA_VIEWER), [remoteKey]: pluginViewerIdentity(REMOTE_VIEWER) };
+    const { stub, getPrefs } = createDesktopStub({
+      initialPreferredViewers: initial,
+      catalogs: {
+        local: { hostId: "local", fileViewers: [ALPHA_VIEWER], urlViewers: [] },
+        "ssh:box-1": { hostId: "ssh:box-1", fileViewers: [REMOTE_VIEWER], urlViewers: [] },
+      },
+    });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const save = stub.preferences.set.getMockImplementation()!;
+    stub.preferences.set.mockImplementationOnce(async patch => { await gate; return save(patch); });
+    const first = savePreferredFileViewer("local", "tsv", BUILT_IN_VIEWER_SELECTION);
+    const next = savePreferredFileViewer("local", "data.csv", BUILT_IN_VIEWER_SELECTION);
+    try {
+      const path = "/workspace/report.data.csv";
+      expect(await tryOpenWithPluginFileViewer(path, "/workspace")).toBe(false);
+      expect(await tryOpenWithPluginFileViewer("/workspace/file.csv", "/workspace")).toBe(true);
+      expect(await tryOpenWithPluginFileViewer(path, "/workspace", { hostId: "ssh:box-1" })).toBe(true);
+      expect(await tryOpenWithPluginFileViewer(path, "/workspace", { fileViewer: pluginViewerIdentity(ALPHA_VIEWER) })).toBe(true);
+      expect(getPrefs().preferredViewers).toEqual(initial);
+    } finally {
+      release();
+      await Promise.all([first, next]);
+    }
+    expect(stub.preferences.set.mock.calls[0][0].preferredViewers).toEqual({
+      ...initial, [preferredViewerStorageKey("local", "tsv")]: BUILT_IN_VIEWER_SELECTION,
+    });
+  });
+
+  it("uses the latest choice if saving finished while the plugin catalog was still loading", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const { settingsRequests } = createDesktopStub({
+      initialPreferredViewers: { [preferredViewerStorageKey("local", "csv")]: pluginViewerIdentity(ALPHA_VIEWER) },
+      catalogs: { local: async () => {
+        await gate;
+        return { hostId: "local", fileViewers: [ALPHA_VIEWER], urlViewers: [] };
+      } },
+    });
+    const pending = tryOpenWithPluginFileViewer("/workspace/file.csv", "/workspace");
+    await waitFor(() => expect(settingsRequests.some(entry => entry.action === "read-viewer-catalog")).toBe(true));
+    await savePreferredFileViewer("local", "csv", BUILT_IN_VIEWER_SELECTION);
+    release();
+    expect(await pending).toBe(false);
+    expect(settingsRequests.some(entry => entry.action === "open-plugin-viewer")).toBe(false);
+  });
+
   it("opens saved plugin file viewer without affecting Built-in, explicit editor target, or line jump", async () => {
     const openPreferredPath = vi.fn(async (p: string) => ({ openInEditor: false, path: p }));
     const { settingsRequests } = createDesktopStub({
