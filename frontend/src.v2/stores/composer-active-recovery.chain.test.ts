@@ -129,6 +129,7 @@ it("hydrates the active rich goal mode before the ready snapshot can overwrite i
   const rich = { markdown: "**Goal objective**", plainTextMode: false, document: { type: "doc",
     content: [{ type: "paragraph", content: [{ type: "text", text: "Goal objective", marks: [{ type: "strong" }] }] }] } };
   const seed = { conversationId: null, workingDirectory: "", conversations: [], conversationWorkbenchStates: {},
+    activeConversationDraftId: null, conversationDrafts: {}, homeConversationDraftIds: {},
     workspaceComposerDrafts: {}, sideChats: {}, retainedComposerInputs: {}, draft: rich.markdown, richDraft: rich, goalMode: true,
     attachments: [], quotedMessage: null, selectedMentions: [], selectedSkills: [], allowedRemoteImageDomains: [] } as unknown as AppStore;
   storage.persistComposerDrafts(storage.collectComposerDrafts(seed, 1));
