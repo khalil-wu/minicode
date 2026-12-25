@@ -54,3 +54,8 @@ Installed Codex Desktop 26.1218.51550, webview/assets/async/509236.9d5822ab29.js
   outline. The tab strip (_J at 4039469, scroller at 4048496) clips it
   at the scroll boundary.
   The main tab face uses rounded-md with no additional outline offset.
+  _q (4034889) exposes Delete on closable, non-primary tab buttons. The
+  strip's keydown handler (4046429) delegates to XHx2.G (4281054). Its
+  modifier check uses hauU.r in 182679.127b0c668f.js (1400047) before any
+  tab action. MiniCode checks the shared row's enabled close control so
+  an inert row or pending terminal close cannot dispatch another request.

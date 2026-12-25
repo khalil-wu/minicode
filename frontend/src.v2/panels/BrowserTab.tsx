@@ -76,6 +76,7 @@ export function BrowserTab({ tab, selected, shared = false, disabled = false, in
     {shared && rename && <PanelTabRename icon={icon} rename={rename} label={locale === "en-US" ? "Tab title" : "标签页标题"} />}
     <button hidden={shared && Boolean(rename)} type="button" role="tab" disabled={disabled} id={shared ? `right-browser-tab-${tab.id}` : undefined}
       aria-controls={shared ? "right-panel-browser" : undefined} aria-selected={selected} tabIndex={selected ? 0 : -1}
+      aria-keyshortcuts={shared ? "Delete" : undefined}
       title={title} onClick={onActivate} className={shared ? "mc-sidebar-right-tab" : undefined}>
       {shared ? <PanelTabContent icon={icon} title={title} />
         : <>{icon}<span>{tab.title || t("新标签页")}</span></>}
