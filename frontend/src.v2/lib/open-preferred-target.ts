@@ -21,6 +21,7 @@ import {
 import {
   openPluginFileViewerApp,
   openPluginUrlViewerApp,
+  readFileViewerPreferencesForOpen,
   readPluginViewerPreferences,
   resolveHostViewerCatalog,
 } from "./plugin-viewer-store";
@@ -56,19 +57,23 @@ export async function tryOpenWithPluginFileViewer(
     return false;
   }
   const hostId = options.hostId ?? currentSettingsHost().id;
-  const { preferredViewers } = await readPluginViewerPreferences();
-  if (options.isCurrent?.() === false) return false;
   const hasExplicitViewer = typeof options.fileViewer === "string" && options.fileViewer.length > 0;
-  if (!hasExplicitViewer && savedViewerExtensionsForHost(hostId, preferredViewers).length === 0) {
+  let preferences = hasExplicitViewer ? null : await readFileViewerPreferencesForOpen();
+  if (options.isCurrent?.() === false) return false;
+  if (preferences && savedViewerExtensionsForHost(hostId, preferences.preferredViewers).length === 0) {
     return false;
   }
   const catalog = await resolveHostViewerCatalog(hostId, root || null);
   if (options.isCurrent?.() === false) return false;
   const matching = matchingFileViewers(absolutePath, catalog.fileViewers);
   if (matching.length === 0) return false;
-  const selection = hasExplicitViewer
-    ? options.fileViewer
-    : resolvePreferredFileViewer(hostId, absolutePath, matching, preferredViewers);
+  if (preferences && !preferences.isCurrent()) {
+    preferences = await readFileViewerPreferencesForOpen();
+    if (options.isCurrent?.() === false) return false;
+  }
+  const selection = preferences
+    ? resolvePreferredFileViewer(hostId, absolutePath, matching, preferences.preferredViewers)
+    : options.fileViewer;
   if (!selection || selection === BUILT_IN_VIEWER_SELECTION) return false;
   const viewer = matching.find((candidate) => pluginViewerIdentity(candidate) === selection);
   if (!viewer) return false;

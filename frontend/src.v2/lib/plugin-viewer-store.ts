@@ -27,7 +27,10 @@ interface ViewerPreferencesSnapshot {
   loaded: boolean;
 }
 
-const queueOwner = {};
+const queueOwner = {
+  pendingFiles: new Map<string, { selection: string }>(),
+  fileRevision: 0,
+};
 const listeners = new Set<() => void>();
 const catalogCache = new Map<string, PluginViewerCatalog>();
 const catalogFetchSeq = new Map<string, number>();
@@ -102,12 +105,28 @@ export async function readPluginViewerPreferences(): Promise<{
   return { preferredViewers, preferredUrlViewers };
 }
 
+// AwDt.p reads Zoa6.B at selection time. The opener sees pending choices,
+// while the next queued write must merge only with committed preferences.
+export async function readFileViewerPreferencesForOpen() {
+  let revision: number;
+  let preferredViewers: PreferredViewersMap;
+  do {
+    revision = queueOwner.fileRevision;
+    ({ preferredViewers } = await readPluginViewerPreferences());
+  } while (revision !== queueOwner.fileRevision);
+  for (const [key, intent] of queueOwner.pendingFiles) preferredViewers[key] = intent.selection;
+  return { preferredViewers, isCurrent: () => revision === queueOwner.fileRevision };
+}
+
 export async function savePreferredFileViewer(
   hostId: string,
   extension: string,
   selection: string,
 ): Promise<PreferredViewersMap> {
   const entryKey = preferredViewerStorageKey(hostId, extension);
+  const intent = { selection };
+  queueOwner.pendingFiles.set(entryKey, intent);
+  queueOwner.fileRevision++;
   return enqueueSerializedPreferenceWrite(queueOwner, async () => {
     const current = await readPluginViewerPreferences();
     const next: PreferredViewersMap = {
@@ -123,6 +142,11 @@ export async function savePreferredFileViewer(
     writeWebStringMap(WEB_VIEWERS_KEY, next);
     notifyListeners();
     return next;
+  }).finally(() => {
+    if (queueOwner.pendingFiles.get(entryKey) === intent) {
+      queueOwner.pendingFiles.delete(entryKey);
+      queueOwner.fileRevision++;
+    }
   });
 }
 

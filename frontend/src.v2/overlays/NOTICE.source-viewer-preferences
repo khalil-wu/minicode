@@ -21,3 +21,8 @@ falls back to shorter suffixes. The latest mutation owns the displayed
 selection and error. Retry stays visible and busy during a retry, while the
 menu remains available for a different choice. Preference notifications
 from the desktop take precedence over earlier in-flight snapshot reads.
+
+In 509236.9d5822ab29.js, AwDt.p reads Zoa6.B before matching suffixes.
+Zoa6.$ serializes mutations. Openers see the last queued selection per key,
+including Built-in. Each write starts from persisted preferences only. The
+opener rechecks after asynchronous catalog lookup and preference reads.
