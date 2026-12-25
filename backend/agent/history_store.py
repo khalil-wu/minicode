@@ -103,6 +103,7 @@ def repair_tool_messages(
             ),
             name=tool_name,
             tool_call_id=call_id,
+            content_kind="history.missing_tool_output",
             is_error=True,
         )
 

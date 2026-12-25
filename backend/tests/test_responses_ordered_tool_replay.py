@@ -55,6 +55,39 @@ async def test_output_ids_belong_to_the_admitted_tool_variant_and_survive_snapsh
 
 
 @pytest.mark.asyncio
+async def test_repaired_outputs_stay_prompt_only_and_stable_across_snapshot_replay(tmp_path):
+    adapter = OpenAIAdapter(LLMSettings(api_key="fixture", wire_api="responses", supports_custom_tools=True))
+    try:
+        context = ContextBuilder(llm=adapter, workspace_root=tmp_path)
+        calls = [
+            {"type": "function_call", "call_id": "legacy", "name": "inspect", "arguments": "{}"},
+            {"type": "custom_tool_call", "id": "ctc_2", "call_id": "patch", "name": "apply_patch", "input": "patch"},
+            {"type": "tool_search_call", "id": "tsc_3", "call_id": "search", "execution": "client", "arguments": {}},
+            function_call(),
+        ]
+        context.append_assistant_tool_calls(
+            [ToolCallEvent(i["call_id"], i.get("name", "tool_search"), {}) for i in calls], provider_items=calls)
+        context.append_tool_result("call-1", "inspect", ToolResult("real error", is_error=True))
+        assert context._history_store.repair() == 3
+        restored = ContextBuilder(llm=adapter, workspace_root=tmp_path)
+        restored.load_snapshot(json.loads(json.dumps(context.export_snapshot())))
+        for builder in (context, restored):
+            replay = adapter._build_responses_input(builder._history)
+            assert replay[::2] == calls
+            assert replay[1:7:2] == [
+                {"type": "function_call_output", "call_id": "legacy", "output": "aborted"},
+                {"type": "custom_tool_call_output", "call_id": "patch", "output": "aborted",
+                 "id": "ctco_8d1690d6-ba73-55d8-bf57-8655de999df5"},
+                {"type": "tool_search_output", "call_id": "search", "status": "completed", "execution": "client",
+                 "tools": [], "id": "tso_ee3d0693-5559-52d3-b0a2-e77eac42fe12"},
+            ]
+            assert "real error" in replay[-1]["output"]
+            assert "outcome is unknown" in builder._history[-1].content
+    finally:
+        await adapter.aclose()
+
+
+@pytest.mark.asyncio
 async def test_tool_then_reasoning_keeps_provider_order_on_next_request_and_snapshot_restore(tmp_path):
     output = [function_call(), {"type": "reasoning", "id": "after-call", "summary": [],
                                 "encrypted_content": "opaque-fixture"}]

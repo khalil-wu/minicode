@@ -47,6 +47,7 @@ from backend.llm.responses_input import (
     _responses_function_call_input_item,
     _responses_function_call_output_item,
     admitted_response_items,
+    insert_missing_tool_output,
     message_response_item,
     pop_content_token_count,
     prepare_content_item_kinds,
@@ -6895,6 +6896,9 @@ class OpenAIAdapter(LLMAdapter):
                 ]
                 if standalone_items and not str(msg.tool_call_id or "").strip():
                     result.extend(standalone_items)
+                    continue
+                if (msg.content_kind == "history.missing_tool_output" and msg.tool_call_id
+                        and insert_missing_tool_output(result, msg.tool_call_id)):
                     continue
                 output_item = _responses_function_call_output_item(msg)
                 if msg.content_kind == "code_mode.notify":

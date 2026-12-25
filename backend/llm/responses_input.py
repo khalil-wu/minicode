@@ -349,6 +349,37 @@ def _responses_function_call_input_item(tc: ToolCallEvent) -> dict[str, Any]:
     }
 
 
+# Codex 37103d7f core/src/context_manager/normalize.rs:19–168. Prompt-only
+# output IDs use the source item ID, not the tool invocation's call_id.
+_SYNTHETIC_OUTPUT_ID_NAMESPACE = UUID("90d38d3e-6a5b-4d52-bfe2-2f1e634bfac4")
+
+
+def insert_missing_tool_output(items: list[dict[str, Any]], call_id: str) -> bool:
+    """Replace a history repair marker on the wire, next to its source call."""
+    for index in range(len(items) - 1, -1, -1):
+        call = items[index]
+        if call.get("call_id") != call_id:
+            continue
+        kind = call.get("type")
+        if kind == "tool_search_call":
+            prefix = "tso"
+            output = {"type": "tool_search_output", "call_id": call_id,
+                      "status": "completed", "execution": "client", "tools": []}
+        elif kind in {"function_call", "custom_tool_call", "local_shell_call"}:
+            custom = kind == "custom_tool_call"
+            prefix = "ctco" if custom else "fco"
+            output = {"type": "custom_tool_call_output" if custom else "function_call_output",
+                      "call_id": call_id, "output": "aborted"}
+        else:
+            continue
+        if source_id := call.get("id"):
+            suffix = uuid5(_SYNTHETIC_OUTPUT_ID_NAMESPACE, f"{prefix}:{source_id}")
+            output["id"] = f"{prefix}_{suffix}"
+        items.insert(index + 1, output)
+        return True
+    return False
+
+
 def _responses_function_call_output_item(message: LLMMessage) -> dict[str, Any]:
     """Convert a tool message to a Responses function_call_output item.
 
