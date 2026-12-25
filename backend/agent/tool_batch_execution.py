@@ -699,11 +699,17 @@ async def _execute_tool_batch(
         else prepare_tool_call_sequence(state, tool_calls, tool_registry, tool_ctx)
     )
 
-    for index, prepared_call in enumerate(prepared_calls, 1):
-        tc = normalize_tool_call_event(
-            prepared_call,
-            fallback_id=f"tool_{index}",
-        )
+    # Codex core/src/tools/parallel.rs:281–308,374–394 starts the dispatch
+    # clock before waiting for the exclusive lock. Terminal-only responses
+    # make all calls ready together, even when an earlier approval blocks.
+    # Register their clocks only. Admission and execution remain ordered.
+    ready_at = time.monotonic()
+    calls = [normalize_tool_call_event(call, fallback_id=f"tool_{index}")
+             for index, call in enumerate(prepared_calls, 1)]
+    for tc in calls:
+        dispatches.enter_context(tool_dispatch_scope(tc, tool_registry, tool_ctx, started_at=ready_at))
+
+    for index, tc in enumerate(calls, 1):
         gate = tool_ctx.run_context.tool_execution_gate if tool_ctx.run_context is not None else None
         admitted = gate is None or gate.admit(tc.id, len(state.tool_calls))
         if not admitted or (execution_limit is not None and index > max(0, execution_limit)):
@@ -1021,9 +1027,6 @@ async def _execute_tool_batch(
             and str(getattr(tool_ctx.permission, "approval_policy", "") or "").strip().lower() != "never"
         )
         if perm == PermissionLevel.AUTO and tc.name not in CONTROL_TOOL_NAMES and not needs_sandbox_retry_lane:
-            # Auto calls have no later input-mutation boundary. Their frozen
-            # request is already final, so claim it before queueing.
-            dispatches.enter_context(tool_dispatch_scope(tc, tool_registry, tool_ctx))
             yield tool_call_start_event(
                 tc,
                 started_epoch=started_epoch,
@@ -1061,9 +1064,6 @@ async def _execute_tool_batch(
                 yield ev
         auto_queue = []
 
-        # A serial call is dispatched only after its predecessors drain.
-        # The existing approval handler still decides if it may execute.
-        dispatches.enter_context(tool_dispatch_scope(tc, tool_registry, tool_ctx))
         async with aclosing(execute_serial(
             tc,
             perm=perm,

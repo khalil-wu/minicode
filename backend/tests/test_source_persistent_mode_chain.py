@@ -382,7 +382,7 @@ async def test_interrupt_preserves_running_and_queued_sleep_outputs_after_restar
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["running", "approval_item", "approval_terminal"])
+@pytest.mark.parametrize("stage", ["running", "approval_item", "approval_terminal", "approval_with_successor"])
 async def test_interrupted_exec_command_replays_elapsed_seconds_after_restart(tmp_path, monkeypatch, stage):
     """Codex core/src/tools/parallel.rs:374–427,497–506 before and after approval."""
     from backend.tests.test_yielding_commands import python_command
@@ -403,7 +403,10 @@ async def test_interrupted_exec_command_replays_elapsed_seconds_after_restart(tm
         if request.index == 1:
             frames = _provider_tool_item(1, {"type": "function_call", "id": "fn1", "call_id": "cmd1",
                 "status": "completed", "name": "exec_command", "arguments": json.dumps(args)})
-            if stage == "approval_terminal":
+            if stage == "approval_with_successor":
+                frames[-1]["response"]["output"].append({"type": "function_call", "id": "fn2", "call_id": "cmd2",
+                    "status": "completed", "name": "exec_command", "arguments": json.dumps(args)})
+            if stage in {"approval_terminal", "approval_with_successor"}:
                 del frames[1:-1]
         else:
             frames = _provider_final(f"resp{request.index}", "Done.")
@@ -464,12 +467,17 @@ async def test_interrupted_exec_command_replays_elapsed_seconds_after_restart(tm
                 assert not (workspace / "ready").exists()
     _, followup = endpoint.requests
     items = followup.body["input"]
-    [output] = [i for i in items if i["type"] == "function_call_output"]
-    assert output["call_id"] == "cmd1"
-    match = re.fullmatch(r"Wall time: ([0-9]+[.][0-9]) seconds\naborted by user", output["output"])
-    assert match and .2 <= float(match[1]) <= elapsed + .05, output
-    call, _, aborted, resumed_input = items[items.index(output) - 1:items.index(output) + 3]
-    assert call["name"] == "exec_command" and call["call_id"] == "cmd1"
+    outputs = [i for i in items if i["type"] == "function_call_output"]
+    expected_ids = ["cmd1", "cmd2"] if stage == "approval_with_successor" else ["cmd1"]
+    assert [item["call_id"] for item in outputs] == expected_ids
+    for output in outputs:
+        match = re.fullmatch(r"Wall time: ([0-9]+[.][0-9]) seconds\naborted by user", output["output"])
+        assert match and .2 <= float(match[1]) <= elapsed + .05, output
+    calls = [i for i in items if i["type"] == "function_call"]
+    assert [(call["name"], call["call_id"]) for call in calls] == [("exec_command", cid) for cid in expected_ids]
+    if len(outputs) == 1:
+        assert items[items.index(outputs[0]) - 1] == calls[0]
+    aborted, resumed_input = items[items.index(outputs[-1]) + 1:items.index(outputs[-1]) + 3]
     assert aborted["role"] == "user" and aborted["content"][0]["text"].startswith("<turn_aborted>")
     assert resumed_input["role"] == "user" and resumed_input["content"][0]["text"] == "After restart."
 
