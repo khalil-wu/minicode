@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from backend.agent.agent_identity import AgentPath
 from backend.agent.execution_journal import ExecutionJournal, execution_journal_owner
 from backend.app_server.protocol import INVALID_REQUEST, JsonRpcError
 from backend.app_server.thread_items import history_mode
@@ -92,6 +93,15 @@ def thread_responses_metadata(record: ConversationRecord, initialization: str | 
             cutoff = base.get("end_ordinal_exclusive")
             if isinstance(cutoff, int) and cutoff > 0:
                 source["forked_from_ordinal_exclusive"] = cutoff
+    return source
+
+
+def thread_turn_responses_metadata(record: ConversationRecord, initialization: str | None,
+                                   turn_id: str, started_ms: int) -> dict[str, Any]:
+    """Bind the issuing turn before either pre-turn compaction or ordinary sampling."""
+    source = thread_responses_metadata(record, initialization)
+    source.update(session_id=record.id, thread_id=record.id, agent_name=AgentPath.main(record.id).logical_name,
+                  turn_id=turn_id, root_turn_id=turn_id, turn_started_at_unix_ms=started_ms)
     return source
 
 

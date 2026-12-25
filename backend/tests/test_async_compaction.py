@@ -106,6 +106,26 @@ async def finish(f):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("override,targeted", [('{"review_target":"RC"}', True), ('{"timestamp":1750000000}', False)])
+async def test_background_compaction_cannot_consume_a_reviewed_target(fixture, override, targeted):
+    f = fixture
+    f.metadata["_source_responses_metadata"] = {"request_kind": "turn", "origin": "fixture",
+                                                "misalignment_override": override}
+    original = deepcopy(f.metadata)
+    launch(f)
+    await finish(f)
+    [request] = f.endpoint.requests
+    canonical = json.loads(request["client_metadata"]["x-codex-turn-metadata"])
+    assert canonical["origin"] == "fixture"
+    assert canonical["compaction"]["implementation"] == "responses_compaction_v2"
+    if targeted:
+        assert "misalignment_override" not in canonical
+    else:
+        assert canonical["misalignment_override"] == override
+    assert f.metadata == original
+
+
+@pytest.mark.asyncio
 async def test_actual_pending_request_outlives_stop_and_preserves_the_live_suffix(fixture):
     f = fixture
     f.cancel.set()

@@ -329,3 +329,54 @@ async def test_manual_compaction_owns_a_separate_turn_in_the_same_thread(tmp_pat
         assert meta["compaction"] == {"trigger": "manual", "reason": "user_requested", "implementation": "responses",
                                       "phase": "standalone_turn", "strategy": "memento"}
         assert not {"model", "reasoning_effort", "tool_namespaces_info"} & meta.keys()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("override,targeted", [
+    ('{"review_target":"RB._~:-opaque"}', True), ('{"review_target":null}', True),
+    ('{"timestamp":1750000000}', False), ("legacy", False),
+])
+async def test_pre_turn_compaction_reserves_review_target_for_the_user_request(tmp_path, monkeypatch, override, targeted):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+
+    async def respond(request, reader, writer):
+        frames = _responses([(f"answer-{request.index}", "final_answer", "Done.")])
+        # A settled answer crosses the pre-turn threshold. The next input
+        # owns both the compaction dispatch and the following sampling step.
+        used = 84_215 if request.index == 1 else 128
+        frames[-1]["response"]["usage"] = {"input_tokens": used, "output_tokens": 8, "total_tokens": used + 8}
+        await send_sse(writer, frames)
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        config = json.loads(settings.read_text())
+        config.update(model_context_window=100_000, model_auto_compact_token_limit=80_000)
+        settings.write_text(json.dumps(config))
+        async with _desktop_socket(workspace, store) as (rpc, receive, _):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture",
+                             threadSource="feature:parity"))["thread"]["id"]
+            assert (await _run_turn(rpc, receive, tid))["status"] == "completed"
+            turn = (await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Proceed."}],
+                              responsesapiClientMetadata={"origin": "fixture", "misalignment_override": override}))["turn"]
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed"
+        _, compact, sampling = endpoint.requests
+        canonical = json.loads(compact.body["client_metadata"]["x-codex-turn-metadata"])
+        final = _turn_metadata(sampling.body, tid, "feature:parity")
+        assert canonical["request_kind"] == "compaction" and canonical["compaction"]["phase"] == "pre_turn"
+        assert canonical["origin"] == final["origin"] == "fixture"
+        assert final["misalignment_override"] == override and "compaction" not in final
+        assert json.loads(compact.headers["x-codex-turn-metadata"]) == canonical
+        if targeted:
+            assert "misalignment_override" not in canonical
+            assert "review_target" not in json.dumps(compact.body)
+        else:
+            assert canonical["misalignment_override"] == override
+        assert canonical["turn_id"] == canonical["root_turn_id"] == final["turn_id"] == turn["id"]
+        for key in ("session_id", "thread_id", "agent_name", "thread_source", "turn_started_at_unix_ms", "history_initialization"):
+            assert canonical[key] == final[key]
+        assert canonical["turn_started_at_unix_ms"] // 1000 == end["params"]["turn"]["startedAt"]
+        assert not {"model", "reasoning_effort", "tool_namespaces_info"} & canonical.keys()

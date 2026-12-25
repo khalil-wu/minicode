@@ -32,8 +32,14 @@ class CompactionTurnMetadata:
     strategy: Literal["memento", "prefix_compaction"] = "memento"
 
     def request_metadata(self, metadata: dict[str, Any] | None) -> dict[str, Any]:
+        from backend.agent.provider_protocol import is_targeted_continuation
+
         request = dict(metadata or {})
         source = dict(request.get("_source_responses_metadata") or {})
+        # Only the pending user request can consume a reviewed block.
+        # Preserve legacy timestamps and the original turn's private copy.
+        if is_targeted_continuation(source.get("misalignment_override")):
+            source.pop("misalignment_override")
         source["request_kind"] = "compaction"
         source["compaction"] = asdict(self)
         if self.implementation == "responses":
