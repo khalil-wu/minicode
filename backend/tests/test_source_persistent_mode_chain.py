@@ -672,6 +672,18 @@ def test_retained_legacy_developer_fragments_require_replacement_or_removal(acti
     assert (update.content if update else None) == (_block("current") if active else None)
 
 
+def _exec_pair_frames(arguments, *, streamed):
+    calls = [{"type": "function_call", "id": f"fn{i}", "call_id": f"cmd{i}", "status": "completed",
+              "name": "exec_command", "arguments": json.dumps(args)} for i, args in enumerate(arguments, 1)]
+    frames = _provider_tool_item(1, calls[0])
+    frames[-1]["response"]["output"] = calls
+    if streamed:
+        frames[-1:-1] = [{**f, "output_index": 1} for f in _provider_tool_item(1, calls[1])[1:-1]]
+    else:
+        del frames[1:-1]
+    return frames
+
+
 async def _await_exec_approval(root):
     """Child process intentionally killed while the first request is pending."""
     with pytest.MonkeyPatch.context() as patch:
@@ -708,11 +720,7 @@ async def test_killed_exec_approval_with_queued_call_cold_resume(tmp_path, monke
         if request.index == 1:
             args = {"cmd": "touch unexpected", "login": False, "sandbox_permissions": "require_escalated",
                     "justification": "Request approval before running the fixture."}
-            calls = [{"type": "function_call", "id": f"fn{i}", "call_id": f"cmd{i}", "status": "completed",
-                      "name": "exec_command", "arguments": json.dumps(args)} for i in (1, 2)]
-            frames = _provider_tool_item(1, calls[0])
-            frames[-1]["response"]["output"] = calls
-            frames[-1:-1] = [{**f, "output_index": 1} for f in _provider_tool_item(1, calls[1])[1:-1]]
+            frames = _exec_pair_frames([args, args], streamed=True)
         else:
             frames = _provider_final("resp2", "Done.")
         await send_sse(writer, frames)
@@ -752,3 +760,51 @@ async def test_killed_exec_approval_with_queued_call_cold_resume(tmp_path, monke
     assert not [i for i in items if i.get("type") in {"function_call", "function_call_output"}]
     inputs = [i["content"][0]["text"] for i in items if i.get("role") == "user"]
     assert [text for text in inputs if text in {"Begin.", "After restart."}] == ["Begin.", "After restart."]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delivery", ["streamed", "terminal"])
+async def test_exec_command_queue_event_order_and_cold_resume(tmp_path, monkeypatch, delivery):
+    """Codex 37103d7f unified_exec/process_manager.rs:540–604 and thread_history.rs:845–853."""
+    from backend.tests.test_yielding_commands import python_command
+
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    monkeypatch.setenv("MINICODE_MAX_TOOL_CONCURRENCY", "1")
+
+    async def respond(request, _, writer):
+        if request.index == 1:
+            arguments = []
+            for i in (1, 2):
+                cmd = python_command(f"from pathlib import Path; Path('order').open('a').write('{i}'); print('item{i}')")
+                arguments.append({"cmd": cmd, "login": False})
+            frames = _exec_pair_frames(arguments, streamed=delivery == "streamed")
+        else:
+            frames = _provider_final("resp2", "Done.")
+        await send_sse(writer, frames)
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        async with _permission_socket(workspace, store) as (rpc, receive, _, events):
+            opened = await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture", model="gpt-5.5",
+                               approvalPolicy="never", sandbox="danger-full-access")
+            tid = opened["thread"]["id"]
+            await rpc("turn/start", threadId=tid, effort="persistent", input=[{"type": "text", "text": "Begin."}])
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed"
+            assert (workspace / "order").read_text() == "12"
+            commands = [(e["method"], e["params"]["item"]["id"]) for e in events
+                        if e.get("method") in {"item/started", "item/completed"}
+                        and e["params"]["item"]["type"] == "commandExecution"]
+            assert commands == [(method, cid) for cid in ("cmd1", "cmd2") for method in ("item/started", "item/completed")]
+        async with _permission_socket(workspace, store) as (rpc, _, _, _):
+            [turn] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
+            assert [(i["id"], i["status"]) for i in turn["items"] if i["type"] == "commandExecution"] == [
+                ("cmd1", "completed"), ("cmd2", "completed"),
+            ]
+    _, followup = endpoint.requests
+    outputs = [i for i in followup.body["input"] if i.get("type") == "function_call_output"]
+    assert [i["call_id"] for i in outputs] == ["cmd1", "cmd2"]
+    assert all(f"item{index}" in item["output"] for index, item in enumerate(outputs, 1))
