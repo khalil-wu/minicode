@@ -147,12 +147,12 @@ export const ConversationMenuSurface = (props: ConversationMenuProps) => {
   const {
     anchor, position, nativeMenu, onNativeMenuFallback, focusFirst = true, menuId, conversationId, conversationType, environment, archived, canCopy, isIsolated,
     selected, currentProject = "",
-    sectionOptions = [], currentSection, onSectionChange, onNewSection,
     onRename, onCopy, onCopyLink, onCopyMarkdown, onFork, onDelete, onClose,
   } = props;
   // h95v.n keeps only selection-aware handlers. Never fall through to a
   // single-thread operation when a batch action is unavailable.
   const { pinned, hasUnreadTurn, onPin, onReadState, onArchive, projectOptions = [], onProjectChange } = selected ?? props;
+  const { sectionOptions = [], currentSection, onSectionChange, onNewSection } = selected ?? props;
   const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const shortcutBindings = useAppStore(state => state.shortcutBindings);
@@ -203,7 +203,7 @@ export const ConversationMenuSurface = (props: ConversationMenuProps) => {
         icon: icons.project,
         submenu: projectItems,
       }] : []),
-      ...(!selected && onSectionChange && onNewSection ? [{
+      ...(onSectionChange && onNewSection ? [{
         label: formatMessage({ id: "sidebarCustomSections.moveTo" }),
         icon: icons.section,
         submenu: [
@@ -215,8 +215,9 @@ export const ConversationMenuSurface = (props: ConversationMenuProps) => {
             checked: section.id === currentSection,
             onClick: () => onSectionChange(section.id === currentSection ? null : section.id),
           })),
-          ...(assignedSection ? [{
-            label: formatMessage({ id: "sidebarElectron.customSection.removeFromSection" }, { section: assignedSection.name }),
+          ...(assignedSection || selected?.canRemoveFromSection ? [{
+            label: assignedSection ? formatMessage({ id: "sidebarElectron.customSection.removeFromSection" }, { section: assignedSection.name })
+              : formatMessage({ id: "sidebarCustomSections.removeFromSection" }),
             icon: icons.removeSection,
             onClick: () => onSectionChange(null),
           }] : []),

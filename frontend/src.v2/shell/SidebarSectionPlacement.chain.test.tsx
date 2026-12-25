@@ -129,3 +129,122 @@ it.each(["undo", "redo"] as const)("never applies section removal %s to a replac
   expect(writes.map(w => w.url.searchParams.get("session_id"))).toEqual(direction === "redo" ? ["owner", "owner"] : ["owner"]);
   expect(useAppStore.getState().draft).toBe("Keep me");
 });
+
+async function selectedSectionChats(source: 'recent' | 'section' | 'pinned' = 'recent') {
+  const ids = ['one', 'two', 'reader'];
+  const key = (id: string) => 'thread:' + id;
+  const group = (items: string[][]) => act(() => window.dispatchEvent(new CustomEvent(SIDEBAR_SECTIONS_EVENT, {
+    detail: sections.map((section, i) => ({ ...section, item_keys: (items[i] ?? []).map(key) })),
+  })));
+  const pinned = source === 'pinned';
+  useAppStore.setState({ pinnedConversationIds: pinned ? ids : [], pendingConversationSwitchId: null, pendingConversationCreateId: null,
+    conversations: ids.map((id, i) => ({ id, title: 'Test ' + id, updatedAt: new Date(Date.now() - 1000 * i).toISOString(), pinned })) });
+  render(<ConversationsTab conversationId="reader" onSetConfirmDialog={vi.fn()} />);
+  await screen.findByRole('region', { name: 'First' });
+  if (source === 'section') group([ids]);
+  const row = (id: string) => screen.getByRole('button', { name: 'Test ' + id });
+  fireEvent.click(row('one'), { shiftKey: true });
+  const item = (name: string) => screen.getByRole('menuitem', { name, exact: true });
+  const open = async () => {
+    fireEvent.contextMenu(row('two'), { clientX: 65, clientY: 261 });
+    const root = await screen.findByRole('menuitem', { name: '移至分区', exact: true });
+    expect(screen.queryByRole('menuitem', { name: '重命名' })).toBeNull();
+    fireEvent.click(root);
+  };
+  const change = (name: string) => fireEvent.click(screen.getByRole('menuitemcheckbox', { name }));
+  return { ids, key, group, open, item, change };
+}
+
+async function sectionHistory(action: 'undo' | 'redo') {
+  expect(dispatchQueuedMessageHistory(action)).toBe(true);
+  await act(async () => { await waitForQueuedMessageHistory(); });
+}
+
+it('moves selected section chats in reverse order and skips the current destination', async () => {
+  const { group, open, change } = await selectedSectionChats();
+  group([['one'], ['two']]);
+  await open();
+  expect(screen.queryByRole('menuitemcheckbox', { checked: true })).toBeNull();
+  expect(screen.getByRole('menuitem', { name: '从分区中移除' })).toBeTruthy();
+  await act(async () => { change('Middle'); });
+  expect(writes.map(w => w.body)).toEqual(['reader', 'one'].map(id => ({ kind: 'thread', id, section_id: 'id-Middle' })));
+  await sectionHistory('undo');
+  expect(writes[2].body).toEqual({ kind: 'thread', id: 'one', section_id: 'id-First', append: true });
+  await sectionHistory('undo');
+  expect(writes[3].body).toEqual({ kind: 'thread', id: 'reader', section_id: null });
+  await sectionHistory('redo');
+  expect(writes[4].body).toEqual(writes[0].body);
+  expect(useAppStore.getState().draft).toBe('Keep me');
+});
+
+it('removes only selected section members across a mixed projection', async () => {
+  const { group, open, item } = await selectedSectionChats();
+  group([['one'], ['two']]);
+  await open();
+  await act(async () => { fireEvent.click(item('从分区中移除')); });
+  expect(writes.map(w => w.body)).toEqual(['one', 'two'].map(id => ({ kind: 'thread', id, section_id: null })));
+});
+
+it.each(['checkbox', 'named'])('removes selected section chats in place via the common %s item', async action => {
+  const { ids, open, item, change } = await selectedSectionChats('section');
+  await open();
+  expect(screen.getByRole('menuitemcheckbox', { checked: true, name: 'First' })).toBeTruthy();
+  const remove = item('从“First”中移除');
+  await act(async () => { if (action === 'named') fireEvent.click(remove); else change('First'); });
+  expect(writes.map(w => w.body)).toEqual(ids.map(id => ({ kind: 'thread', id, section_id: null })));
+  for (let i = 0; i < ids.length; i++) await sectionHistory('undo');
+  expect(writes.slice(3).map(w => w.body)).toEqual([
+    { kind: 'thread', id: 'reader', section_id: 'id-First', append: true },
+    { kind: 'thread', id: 'two', section_id: 'id-First', before_item_key: 'thread:reader' },
+    { kind: 'thread', id: 'one', section_id: 'id-First', before_item_key: 'thread:two' },
+  ]);
+});
+
+it.each(['pinned', 'section'] as const)('creates one selected section from %s chats and restores all on undo', async source => {
+  const { ids, key, open, item } = await selectedSectionChats(source);
+  await open();
+  fireEvent.click(item('新建分区…'));
+  fireEvent.click(await screen.findByRole('button', { name: '取消' }));
+  expect(writes).toHaveLength(0);
+  await open();
+  fireEvent.click(item('新建分区…'));
+  await save('  Group  ');
+  expect(writes.map(w => w.body)).toEqual([{ name: 'Group', item_keys: ids.map(key), ...(source === 'section' ? { after_section_id: 'id-First' } : {}) }]);
+  await sectionHistory('undo');
+  const section_id = source === 'section' ? 'id-First' : 'pinned';
+  expect(writes.slice(1, 4).map(w => w.body)).toEqual([
+    { kind: 'thread', id: 'reader', section_id, append: true },
+    { kind: 'thread', id: 'two', section_id, before_item_key: 'thread:reader' },
+    { kind: 'thread', id: 'one', section_id, before_item_key: 'thread:two' },
+  ]);
+  expect(writes[4].method).toBe('DELETE');
+  await sectionHistory('redo');
+  expect(writes[5].body).toEqual(writes[0].body);
+  expect(useAppStore.getState().draft).toBe('Keep me');
+});
+
+it.each(['session', 'reader', 'membership'])('ignores selected section creation after a %s change', async change => {
+  const { group, open, item } = await selectedSectionChats();
+  await open();
+  fireEvent.click(item('新建分区…'));
+  const input = await screen.findByRole('textbox', { name: '分区名称' });
+  if (change === 'session') host.sessionId = 'new';
+  if (change === 'reader') act(() => useAppStore.setState({ pendingConversationSwitchId: 'other' }));
+  if (change === 'membership') group([['two']]);
+  await act(async () => { fireEvent.submit(input.closest('form')!); });
+  expect(writes).toHaveLength(0);
+  expect(useAppStore.getState().draft).toBe('Keep me');
+});
+
+it.each(['session', 'failure'])('stops a selected section move on a %s change and never replays into another session', async change => {
+  const { open, change: select } = await selectedSectionChats();
+  await open();
+  vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+    writes.push({ method: init.method!, url, body: JSON.parse(String(init.body)) });
+    if (change === 'session') host.sessionId = 'other';
+    return Response.json({}, { status: change === 'failure' ? 409 : 200 });
+  });
+  await act(async () => { select('Last'); });
+  expect(writes.map(w => w.body)).toEqual([{ kind: 'thread', id: 'reader', section_id: 'id-Last' }]);
+  expect(dispatchQueuedMessageHistory('undo')).toBe(false);
+});

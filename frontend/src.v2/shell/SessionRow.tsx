@@ -246,8 +246,10 @@ const SessionRowComponent = ({
     setContextInvocation({ position, target, pointer, selected });
     onSetMenuFor(presentationId);
   };
-  // HklR / KHOG keep menu shortcuts in the webview on Windows and Linux.
-  const host = menuOpen && recentRow && contextInvocation && !contextInvocation.webFallback ? desktop() : undefined;
+  // rtCC and nJ1j use HklR for the row context menu. Only the separate
+  // click-triggered action button in rtCC disables the native menu.
+  const rowMenu = recentRow || (!!onRemoveFromSection && (c.environment ?? "local") === "local");
+  const host = menuOpen && rowMenu && contextInvocation && !contextInvocation.webFallback ? desktop() : undefined;
   const nativeMenu = host?.platformInfo?.platform === "darwin" ? host.menu?.showContextMenu : undefined;
   const showPinAction = showArchiveAction && !c.archived && Boolean(onPin || onRemoveFromSection);
   const previewActionCount = Number(showArchiveAction) + Number(showPinAction);
@@ -540,11 +542,11 @@ const SessionRowComponent = ({
           || !(event.key === "ContextMenu" || event.key === "F10" && event.shiftKey)) return;
         const target = event.currentTarget.querySelector<HTMLButtonElement>(":scope > button")!;
         // nJ1j.ar opens at the row's bottom left only from its navigation target.
-        if (recentRow && event.target !== target && event.target !== event.currentTarget) return;
+        if (rowMenu && event.target !== target && event.target !== event.currentTarget) return;
         event.preventDefault(); event.stopPropagation();
         closeHoverCardImmediately();
-        const bounds = (recentRow ? event.currentTarget : target).getBoundingClientRect();
-        openMenu(target, { x: bounds.left, y: bounds.bottom + (recentRow ? 0 : 4) });
+        const bounds = (rowMenu ? event.currentTarget : target).getBoundingClientRect();
+        openMenu(target, { x: bounds.left, y: bounds.bottom + (rowMenu ? 0 : 4) });
       }}
       style={{
         ...sessionRowStyle,

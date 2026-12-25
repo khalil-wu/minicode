@@ -1183,6 +1183,7 @@
   "sidebar.threadProject.removeSelectionFromProjects": "Remove from project",
   "sidebarCustomSections.moveTo": "Move to section",
   "sidebarCustomSections.newSection": "New section…",
+  "sidebarCustomSections.removeFromSection": "Remove from section",
   "sidebarElectron.addAutomation": "Add scheduled task…",
   "sidebarElectron.customSection.removeFromSection": "Remove from {section}",
   "sidebarElectron.customSections.create": "Create section",

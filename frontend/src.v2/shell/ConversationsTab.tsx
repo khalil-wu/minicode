@@ -1,5 +1,5 @@
 import { useI18n } from "../i18n";
-import { cloneElement, lazy, memo, Suspense, type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { cloneElement, lazy, memo, Suspense, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   Archive,
@@ -589,11 +589,34 @@ export const ConversationsTab = memo(function ConversationsTab({
     label: locale === "en-US" ? "Undo" : "撤销",
     onClick: () => { dispatchQueuedMessageHistory("undo"); },
   }), [locale]);
-  const editSection = useCallback(async ({ section, threadId, beforeSectionId }: {
-    section?: SidebarSection; threadId?: string; beforeSectionId?: string;
+  const currentSections = useRef(sectionByThread);
+  useLayoutEffect(() => { currentSections.current = sectionByThread; }, [sectionByThread]);
+  const assertSectionOwner = useCallback((sessionId: string) => {
+    if (getWebSocket()?.sessionId !== sessionId) throw new Error(tr("后端连接尚未就绪，恢复连接后将重新读取。"));
+  }, [tr]);
+  // Each move prepends. Undo replays the successful writes backwards, so an
+  // anchor already moved by an earlier write is not available at restore time.
+  const previousPlacements = useCallback((ids: string[]) => {
+    if (!ids.length) return [];
+    const { pinnedConversationIds, conversations } = useAppStore.getState();
+    const pinned = new Set(conversations.filter(c => c.pinned).map(c => c.id));
+    const pinnedKeys = pinnedConversationIds.map(id => `thread:${id}`);
+    const moved = new Set<string>();
+    return ids.map(id => {
+      const sectionId = sectionByThread.get(id) ?? (pinned.has(id) ? "pinned" : null);
+      const keys = sectionId === "pinned" ? pinnedKeys : sections.find(section => section.id === sectionId)?.item_keys;
+      const key = `thread:${id}`;
+      const index = keys?.indexOf(key) ?? -1;
+      const next = index < 0 ? undefined : keys?.slice(index + 1).find(item => !moved.has(item));
+      moved.add(key);
+      return { kind: "thread", id, section_id: sectionId, ...(next ? { before_item_key: next } : sectionId ? { append: true } : {}) };
+    });
+  }, [sectionByThread, sections]);
+  const editSection = useCallback(async ({ section, threadIds = [], beforeSectionId, isCurrent }: {
+    section?: SidebarSection; threadIds?: string[]; beforeSectionId?: string; isCurrent?: () => boolean;
   } = {}) => {
     const rowSessionId = getWebSocket()?.sessionId;
-    if (!rowSessionId) return;
+    if (!rowSessionId || (isCurrent && !isCurrent())) return;
     await showSidebarRenameDialog({
       initialValue: section?.name ?? "", trimOnSave: true, requireNonEmpty: Boolean(section),
       messages: {
@@ -604,19 +627,22 @@ export const ConversationsTab = memo(function ConversationsTab({
         submit: { id: section ? "sidebarElectron.customSections.save" : "sidebarElectron.customSections.create" },
       },
       onSave: async name => {
-        if (getWebSocket()?.sessionId !== rowSessionId) return Boolean(section);
+        if (getWebSocket()?.sessionId !== rowSessionId || (isCurrent && !isCurrent())) return Boolean(section);
         const resolvedName = name || formatMessage({ id: "sidebarElectron.customSections.defaultName" });
         if (section?.name === resolvedName) return true;
-        const previousSectionId = threadId ? (sectionByThread.get(threadId) ?? null) : null;
+        const previous = previousPlacements(threadIds);
+        const parent = threadIds.length ? sectionByThread.get(threadIds[0]) : undefined;
+        const previousSectionId = parent && threadIds.every(id => sectionByThread.get(id) === parent) ? parent : null;
         // pJ → CjgN.Cq → jFzS.Jn places a new section before the invoking heading.
         const createPath = beforeSectionId ? `/sections?before_section_id=${encodeURIComponent(beforeSectionId)}` : "/sections";
         const body = {
           name: resolvedName,
-          ...(!section && threadId ? { item_keys: [`thread:${threadId}`] } : {}),
+          ...(!section && threadIds.length ? { item_keys: threadIds.map(id => `thread:${id}`) } : {}),
           ...(!section && previousSectionId ? { after_section_id: previousSectionId } : {}),
         };
         const result = await mutateSections<{ section: SidebarSection }>(section ? `/sections/${section.id}` : createPath,
           body, section ? "PATCH" : "POST");
+        if (getWebSocket()?.sessionId !== rowSessionId) return true;
         if (section) {
           const previousName = section.name;
           if (previousName !== resolvedName) {
@@ -639,12 +665,15 @@ export const ConversationsTab = memo(function ConversationsTab({
             undoToast: formatMessage({ id: "appUndo.sidebarSectionCreated" }),
             redoToast: null,
             undo: async () => {
-              if (threadId) {
-                await mutateSections("/sections/move", { kind: "thread", id: threadId, section_id: previousSectionId });
+              for (const placement of [...previous].reverse()) {
+                assertSectionOwner(rowSessionId);
+                await mutateSections("/sections/move", placement);
               }
+              assertSectionOwner(rowSessionId);
               await mutateSections(`/sections/${currentSectionId}`, undefined, "DELETE");
             },
             redo: async () => {
+              assertSectionOwner(rowSessionId);
               const recreated = await mutateSections<{ section: SidebarSection }>(createPath, body, "POST");
               currentSectionId = recreated.section.id;
             },
@@ -653,7 +682,7 @@ export const ConversationsTab = memo(function ConversationsTab({
         return true;
       },
     });
-  }, [formatMessage, mutateSections, sectionByThread]);
+  }, [assertSectionOwner, formatMessage, mutateSections, previousPlacements, sectionByThread]);
   const removeSection = useCallback(async (id: string) => {
     const sessionId = getWebSocket()?.sessionId;
     if (!sessionId) return;
@@ -666,9 +695,6 @@ export const ConversationsTab = memo(function ConversationsTab({
     // logical ID, position and ordered itemKeys together. Individual moves prepend.
     const placement = new URLSearchParams({ logical_section_id: snapshot.id });
     if (index === 0 && sections[1]) placement.set("before_section_id", sections[1].id);
-    const assertOwner = () => {
-      if (getWebSocket()?.sessionId !== sessionId) throw new Error(tr("后端连接尚未就绪，恢复连接后将重新读取。"));
-    };
     const isEn = locale === "en-US";
     let restoredSectionId: string | null = null;
     recordAppUndo({
@@ -678,7 +704,7 @@ export const ConversationsTab = memo(function ConversationsTab({
       undoToast: isEn ? `Restored section "${snapshot.name}"` : `已恢复分组「${snapshot.name}」`,
       redoToast: isEn ? `Removed section "${snapshot.name}"` : `已重新移除分组「${snapshot.name}」`,
       undo: async () => {
-        assertOwner();
+        assertSectionOwner(sessionId);
         const created = await mutateSections<{ section: SidebarSection }>(`/sections?${placement}`, {
           name: snapshot.name,
           item_keys: snapshot.item_keys,
@@ -689,7 +715,7 @@ export const ConversationsTab = memo(function ConversationsTab({
       },
       redo: async () => {
         if (!restoredSectionId) return;
-        assertOwner();
+        assertSectionOwner(sessionId);
         await mutateSections(`/sections/${restoredSectionId}`, undefined, "DELETE");
         restoredSectionId = null;
       },
@@ -700,17 +726,19 @@ export const ConversationsTab = memo(function ConversationsTab({
       5000,
       undoActionToast(`section-remove-${snapshot.id}`),
     );
-  }, [locale, mutateSections, sectionAction, sections, tr, undoActionToast]);
-  const moveToSection = useCallback((id: string, sectionId: string | null) => {
-    const previousSectionId = sectionByThread.get(id) ?? null;
-    if (previousSectionId === sectionId) return;
-    const previousSection = previousSectionId ? sections.find(item => item.id === previousSectionId) : undefined;
-    const itemKey = `thread:${id}`;
-    const prevIdx = previousSection ? previousSection.item_keys.indexOf(itemKey) : -1;
-    const previousBeforeKey = prevIdx >= 0 ? (previousSection?.item_keys[prevIdx + 1] ?? null) : null;
+  }, [assertSectionOwner, locale, mutateSections, sectionAction, sections, undoActionToast]);
+  const moveChatsToSection = useCallback(async (ids: string[], sectionId: string | null, isCurrent?: (id: string) => boolean) => {
+    const sessionId = getWebSocket()?.sessionId;
+    if (!sessionId) return;
     const isEn = locale === "en-US";
-    void sectionAction("/sections/move", { kind: "thread", id, section_id: sectionId }).then(result => {
-      if (result === undefined) return;
+    // gmqe.R removes in selection order and adds in reverse to preserve visual order.
+    const changes = ids.filter(id => (sectionByThread.get(id) ?? null) !== sectionId);
+    for (const previous of previousPlacements(sectionId ? changes.reverse() : changes)) {
+      const { id } = previous;
+      if (getWebSocket()?.sessionId !== sessionId || (isCurrent && !isCurrent(id))) return;
+      const move = { kind: "thread", id, section_id: sectionId };
+      const result = await sectionAction("/sections/move", move);
+      if (result === undefined || getWebSocket()?.sessionId !== sessionId) return;
       recordAppUndo({
         ownerId: `section:move:${id}`,
         expiresAfterMs: 60_000,
@@ -718,19 +746,19 @@ export const ConversationsTab = memo(function ConversationsTab({
         undoToast: isEn ? "Restored chat section" : "已恢复聊天分组",
         redoToast: isEn ? "Moved chat back to section" : "已重新移动聊天分组",
         undo: async () => {
-          await mutateSections("/sections/move", {
-            kind: "thread",
-            id,
-            section_id: previousSectionId,
-            ...(previousSectionId && previousBeforeKey ? { before_item_key: previousBeforeKey } : {}),
-          });
+          assertSectionOwner(sessionId);
+          await mutateSections("/sections/move", previous);
         },
         redo: async () => {
-          await mutateSections("/sections/move", { kind: "thread", id, section_id: sectionId });
+          assertSectionOwner(sessionId);
+          await mutateSections("/sections/move", move);
         },
       });
-    });
-  }, [locale, mutateSections, sectionAction, sectionByThread, sections]);
+    }
+  }, [assertSectionOwner, locale, mutateSections, previousPlacements, sectionAction, sectionByThread]);
+  const moveToSection = useCallback((id: string, sectionId: string | null) => {
+    void moveChatsToSection([id], sectionId);
+  }, [moveChatsToSection]);
   const moveItemAcrossSections = useCallback(async (
     movedKey: string,
     fromSectionId: string,
@@ -772,7 +800,7 @@ export const ConversationsTab = memo(function ConversationsTab({
     });
     return true;
   }, [locale, mutateSections, sectionAction, sections]);
-  const createSectionForThread = useCallback((threadId: string) => { void editSection({ threadId }); }, [editSection]);
+  const createSectionForThread = useCallback((threadId: string) => { void editSection({ threadIds: [threadId] }); }, [editSection]);
 
   const collapsedGroupsRef = useRef(collapsedGroups);
   const pendingUiStateRef = useRef<ConversationUiState>({
@@ -1678,9 +1706,20 @@ export const ConversationsTab = memo(function ConversationsTab({
     const membership = (chat: ConversationMeta) => memberships.get(chat.id) ?? "";
     const targets = local ? projectOptions.filter(project => threads.some(chat => membership(chat) !== project.id)) : [];
     const canRemoveProject = local && threads.every(chat => projectNameById.has(membership(chat)));
+    const canMoveSection = isConnected && !!getWebSocket()?.sessionId;
+    const firstSection = sectionByThread.get(ids[0]);
+    const sameSection = (id: string) => sectionByThread.get(id) === currentSections.current.get(id);
+    const canMove = (id: string) => isCurrent() && sameSection(id) && useAppStore.getState().isConnected;
     // h95v.n / w use the clicked row's operation, not a per-row toggle.
     return {
       ids, isCurrent, pinned, hasUnreadTurn,
+      sectionOptions: sections,
+      currentSection: ids.every(id => sectionByThread.get(id) === firstSection) ? firstSection : undefined,
+      canRemoveFromSection: ids.some(id => sectionByThread.has(id)),
+      onSectionChange: canMoveSection ? sectionId => {
+        if (ids.every(canMove)) void moveChatsToSection(ids, sectionId, canMove);
+      } : undefined,
+      onNewSection: canMoveSection ? () => { void editSection({ threadIds: ids, isCurrent: () => ids.every(canMove) }); } : undefined,
       projectOptions: targets, canRemoveProject,
       onProjectChange: local ? projectId => {
         if (projectId ? !targets.some(option => option.id === projectId) : !canRemoveProject) return;
@@ -1696,7 +1735,8 @@ export const ConversationsTab = memo(function ConversationsTab({
       } : undefined,
       onArchive: () => { void archiveChats(selected); },
     };
-  }, [archiveChats, moveToProject, resolveProject, projectNameById, projectOptions, setPinned, setReadState]);
+  }, [archiveChats, editSection, isConnected, moveChatsToSection, moveToProject, resolveProject, projectNameById, projectOptions,
+    sectionByThread, sections, setPinned, setReadState]);
   const copyConversationMarkdown = useCallback(async (id: string) => {
     const state = useAppStore.getState();
     const owner = state.conversations.find((conversation) => conversation.id === id)!;

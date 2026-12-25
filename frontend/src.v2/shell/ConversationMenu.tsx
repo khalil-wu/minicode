@@ -13,6 +13,11 @@ export interface SelectedChatMenu {
   projectOptions?: ConversationMenuProps["projectOptions"];
   canRemoveProject?: boolean;
   onProjectChange?: ConversationMenuProps["onProjectChange"];
+  sectionOptions?: ConversationMenuProps["sectionOptions"];
+  currentSection?: string;
+  canRemoveFromSection?: boolean;
+  onSectionChange?: ConversationMenuProps["onSectionChange"];
+  onNewSection?: ConversationMenuProps["onNewSection"];
   onArchive: () => void;
 }
 

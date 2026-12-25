@@ -217,3 +217,17 @@ Local captures of the original factories, menu callbacks, selected row,
 dialog and isolated desktop actions are in output/ui-1225/independent/
 under native-range-ref-* and range-action-*. Original resources and
 their declarations remain unchanged.
+
+Sections for selected chats, ChatGPT Desktop 26.1218.51550
+
+The same 509236.9d5822ab29.js chunk uses h95v.n → gmqe.R → r8S9.K / W
+to prepend chats in reverse order, remove only assigned members and
+skip unchanged destinations. The check mark and named removal require a
+common section. Mixed removal uses bundled zh-CN entry 43132. gmqe.I
+passes the ordered item keys and optional placement after that common
+section to X0AO.J. rtCC uses HklR.t for the row's context menu at
+14538640. The separate click-triggered action menu disables native
+presentation at 14520575. MiniCode keeps the existing session-scoped
+thread metadata API, projection and app undo history. Local factory
+captures, HTTP and WebSocket records, and isolated desktop runs are in
+output/ui-1225/independent/native-sections-* and section-action-*.

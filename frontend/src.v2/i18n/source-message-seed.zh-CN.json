@@ -1183,6 +1183,7 @@
   "sidebar.threadProject.removeSelectionFromProjects": "从项目中移除",
   "sidebarCustomSections.moveTo": "移至分区",
   "sidebarCustomSections.newSection": "新建分区…",
+  "sidebarCustomSections.removeFromSection": "从分区中移除",
   "sidebarElectron.addAutomation": "添加计划任务…",
   "sidebarElectron.customSection.removeFromSection": "从“{section}”中移除",
   "sidebarElectron.customSections.create": "创建分区",
