@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -782,6 +783,47 @@ def add_usage(left: UsageInfo, right: UsageInfo | None) -> UsageInfo:
     return left
 
 
+# core/src/responses_metadata.rs::RESERVED_METADATA_KEYS at 37103d7f.
+# Only client extras are filtered. An internal request may own these keys.
+_RESERVED_RESPONSES_METADATA = frozenset({
+    "guardian_credits_requested", "guardian_recorded_items", "mcp_attribution",
+    "installation_id", "x-codex-installation-id", "session_id", "thread_id", "agent_name", "turn_id",
+    "window_id", "window_number", "context_window_id", "x-codex-window-id", "x-codex-turn-metadata",
+    "x-codex-parent-thread-id", "x-openai-subagent", "request_kind", "compaction", "code_mode_tool_names",
+    "tool_namespaces_info", "turn_started_at_unix_ms", "history_ingest_requested", "analytics_enabled",
+    "history_initialization", "forked_from_thread_id", "forked_from_ordinal_exclusive", "parent_thread_id",
+    "parent_turn_id", "root_turn_id", "subagent_kind", "thread_source", "turn_trigger", "sandbox",
+    "sandbox_mode", "auto_review_enabled", "node_repl_auto_review_required", "node_repl_disabled", "workspaces",
+})
+
+
+def update_responses_client_metadata(
+    metadata: dict[str, Any], replacement: Mapping[str, str] | None, patch: Mapping[str, str] | None,
+) -> None:
+    """Apply one admitted input's replacement, then patch, preserving core-owned fields."""
+    if replacement is None and not patch:
+        return
+    previous = metadata.get("responsesapi_client_metadata") or {}
+    extra = dict(previous if replacement is None else replacement)
+    extra.update(patch or {})
+    client = {key: value for key, value in extra.items() if key not in _RESERVED_RESPONSES_METADATA}
+    # A steer cannot replace the specific block the user already reviewed.
+    continuation = previous.get("misalignment_override")
+    if isinstance(continuation, str):
+        try:
+            value = json.loads(continuation)
+        except (ValueError, RecursionError):
+            value = None
+        if isinstance(value, dict) and "review_target" in value:
+            client["misalignment_override"] = continuation
+    source = dict(metadata.get("_source_responses_metadata") or {})
+    for key in previous:
+        if key not in _RESERVED_RESPONSES_METADATA:
+            source.pop(key, None)
+    metadata["responsesapi_client_metadata"] = client
+    metadata["_source_responses_metadata"] = {**client, **source}
+
+
 def build_provider_attempt_metadata(
     metadata: dict[str, Any],
     *,
@@ -809,6 +851,15 @@ def build_provider_attempt_metadata(
             "request_kind": "turn",
             "turn_started_at_unix_ms": run_record.started_at,
         }
+        # ExecutionMetadata::apply_to runs after flattening the input extras.
+        # Capture the issuing step, including any model change during a steer.
+        if snapshot is not None and source.get("request_kind") == "turn":
+            source["model"] = snapshot.model
+            effort = snapshot.thinking_level
+            if effort and effort != "off":
+                source["reasoning_effort"] = effort
+            else:
+                source.pop("reasoning_effort", None)
         if context_builder.token_budget_enabled:
             window = context_builder._context_window_state
             defaults.update({"context_window_id": window.window_id, "window_number": window.window_number})

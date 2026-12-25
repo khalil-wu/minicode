@@ -2868,7 +2868,8 @@ class OpenAIAdapter(LLMAdapter):
             # explicit SDK prewarms free to supply their own replay baseline.
             messages = messages[:1] if messages and messages[0].role == "system" else []
             source = {"session_id": metadata.get("session_id"), "thread_id": metadata.get("thread_id"),
-                "turn_id": "", "model": self._settings.model}
+                "turn_id": "", "model": self._settings.model,
+                **({"thread_source": source["thread_source"]} if "thread_source" in source else {})}
         metadata["_source_responses_metadata"] = {**source, "request_kind": "prewarm"}
         payload, _, _ = self._responses_request_payload(messages, tools, metadata)
         async def warm_session(owner):

@@ -9,6 +9,7 @@ from dataclasses import replace
 from typing import Any
 
 from backend.agent.message import AgentEvent
+from backend.agent.provider_protocol import update_responses_client_metadata
 from backend.agent.agent_identity import AgentPath
 from backend.agent.skill_activation import activate_turn_skills
 from backend.agent.tool_schema_derivation import (
@@ -705,22 +706,10 @@ class TurnIterationRuntime:
                         run_context.submitted_additional_context = None
                     if boundary_input.consumed_steer is not None:
                         self.context.append_client_additional_context(submitted_input.get("additional_context"))
-                        steer_resp_meta = submitted_input.get("responsesapi_client_metadata")
-                        if isinstance(steer_resp_meta, dict) and steer_resp_meta:
-                            merged_meta = dict(self.metadata.get("_source_responses_metadata") or {})
-                            merged_meta.update({str(k): str(v) for k, v in steer_resp_meta.items()})
-                            self.metadata["_source_responses_metadata"] = merged_meta
-                            self.metadata["responsesapi_client_metadata"] = dict(merged_meta)
-                        steer_resp_patch = submitted_input.get("responsesapi_client_metadata_patch")
-                        if isinstance(steer_resp_patch, dict) and steer_resp_patch:
-                            merged_meta = dict(self.metadata.get("_source_responses_metadata") or {})
-                            for k, v in steer_resp_patch.items():
-                                if v is None:
-                                    merged_meta.pop(str(k), None)
-                                else:
-                                    merged_meta[str(k)] = str(v)
-                            self.metadata["_source_responses_metadata"] = merged_meta
-                            self.metadata["responsesapi_client_metadata"] = dict(merged_meta)
+                        update_responses_client_metadata(
+                            self.metadata, submitted_input.get("responsesapi_client_metadata"),
+                            submitted_input.get("responsesapi_client_metadata_patch"),
+                        )
                     goal_steering = bool(self.metadata.get("_goal_continuation")) and boundary_input.consumed_steer is None
                     if goal_steering:
                         admitted_message = await self.context.start_turn(boundary_input.content, self.state, input_role="developer")
