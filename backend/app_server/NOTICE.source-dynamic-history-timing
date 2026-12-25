@@ -47,3 +47,10 @@ and full history evidence are preserved locally under:
   output/takeover-20261209/chain-audit/native-dynamic-result-runtime-01/
 The Dynamic branches match the owned signed native package; whole binary to
 commit identity and the production peer remain separate unclosed boundaries.
+
+Sleep uses core/src/tools/handlers/sleep.rs:38-163, app-server-protocol/src/
+protocol/v2/item.rs:521 and protocol/thread_history.rs:2596-2655. The model
+sees a numeric duration. The handler validates integer bounds and owns the
+Sleep item. The generic tool announcement stays hidden. Structured items
+share one prepared completion with history, retaining the requested duration
+independently of the lifecycle timestamps.

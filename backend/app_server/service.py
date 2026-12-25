@@ -1708,6 +1708,7 @@ def _extract_transcript_turns(
                     ti_id = str(raw_ti.get("id") or f"{msg_id}_ti_{b_idx}")
                     if ti_type in {
                         "reasoning",
+                        "sleep",
                         "hookPrompt",
                         "functionCallOutput",
                         "subAgentActivity",
@@ -1718,8 +1719,8 @@ def _extract_transcript_turns(
                         _append_item(
                             turn,
                             raw_ti,
-                            started_at_ms=msg_started_ms,
-                            completed_at_ms=msg_completed_ms,
+                            started_at_ms=raw_ti.get("startedAtMs", msg_started_ms),
+                            completed_at_ms=raw_ti.get("completedAtMs", msg_completed_ms),
                         )
                 elif block.get("type") in {
                     "hook_prompt",

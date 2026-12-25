@@ -80,6 +80,9 @@ class SleepTool(BaseTool):
     result_kind = "status"
     display_label = "Sleep"
     max_result_chars = None
+    # The handler emits the dedicated Sleep item after parsing succeeds.
+    projection_visibility = "debug"
+    projection_failure_visibility = "debug"
 
     def get_spec(self):
         return ToolSpec(
@@ -112,6 +115,14 @@ class SleepTool(BaseTool):
             namespace_description="Tools for reading and waiting on time.",
             namespace_tool_name="sleep",
         )
+
+    def model_schema(self) -> ToolSchema:
+        # core/src/tools/handlers/sleep.rs::create_sleep_tool advertises a
+        # number. Keep the integer and bounds checks in the execution schema.
+        schema = self.get_schema()
+        properties = schema.parameters["properties"]
+        properties["duration_ms"] = {"type": "number", "description": properties["duration_ms"]["description"]}
+        return schema
 
     async def execute(self, args, context=None):
         duration = args["duration_ms"]

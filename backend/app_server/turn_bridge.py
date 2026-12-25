@@ -4505,8 +4505,9 @@ async def run_thread_turn(
             started_extra_items.add(eid)
             await _emit_item_started(v2_item, safe=safe)
         completed_extra_items.add(eid)
-        _record_turn_extra_item(v2_item)
-        await _emit_item_completed(v2_item, safe=safe)
+        completed = _prepare_item_completed(v2_item)
+        _record_turn_extra_item(completed)
+        await _emit_item_completed(completed, safe=safe, prepared_timing=True)
 
     async def _record_review_exit() -> None:
         nonlocal parent_context_builder
@@ -6280,6 +6281,14 @@ async def run_thread_turn(
                 else raw_type
             )
 
+            if norm_type == "sleep":
+                await _emit_structured_extra_item({
+                    "id": msg_id,
+                    "type": "sleep",
+                    "durationMs": raw_item.get("duration_ms", raw_item.get("durationMs")),
+                }, phase_event=phase_event)
+                return
+
             if norm_type == "hookPrompt":
                 v2_item = build_v2_hook_prompt_item(
                     msg_id,
@@ -6876,6 +6885,7 @@ async def run_thread_turn(
                         "agentMessage",
                         "context_compaction",
                         "contextCompaction",
+                        "sleep",
                         "hook_prompt",
                         "hookPrompt",
                         "function_call_output",

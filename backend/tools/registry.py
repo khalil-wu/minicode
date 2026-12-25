@@ -766,7 +766,9 @@ class CapabilityRegistry:
         schemas: list[dict[str, Any]] = [
             # Model-facing schema stays free of permission/UI noise (Phase 1.3);
             # permission lives in view.runtime_metadata for UI consumers.
-            deepcopy(dict(v.schema)) if v.name in {"exec", "wait"} else postprocess_tool_schema(dict(v.schema), visible_tool_names=visible_names)
+            deepcopy(dict(v.schema))
+            if v.name in {"exec", "wait"} or tool_specs[v.name].capability == "time.sleep" or tool_specs[v.name].is_dynamic_tool
+            else postprocess_tool_schema(dict(v.schema), visible_tool_names=visible_names)
             for v in direct_views
         ]
         if not active_policy.nested_surface and "exec" in visible_names:
