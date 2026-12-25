@@ -2148,6 +2148,30 @@ html[data-reduced-motion="true"] .session-status-spinner {
 :root :is(.mc-sidebar-left, .mc-sidebar-sort-overlay) .session-row-hover:is(:hover, [data-active], [data-app-action-sidebar-thread-selected="true"]) {
   background: var(--codex-background-secondary-ghost-hover) !important;
 }
+/* nJ1j.ar keeps a recent row highlighted while its menu is open. Mere
+   hover reveals the two buttons, each with its own hover background. */
+#root [data-recent-row]:hover:not([data-active], [data-app-action-sidebar-thread-selected="true"]) {
+  background: transparent !important;
+}
+#root [data-recent-row]:has(> [data-interactive-row-button][aria-expanded="true"]) {
+  background: var(--codex-background-secondary-ghost-hover) !important;
+}
+@media (hover: hover) {
+  /* HklR's web menu takes focus and prevents hover on the owner. */
+  #root [data-recent-row]:has(> [data-interactive-row-button][aria-expanded="true"]):not(:focus-within) {
+    --session-action-space: 0px;
+    & > .mc-session-action-rail { opacity: 0; }
+    & > .mc-session-action-rail button { pointer-events: none; }
+  }
+}
+#root [data-recent-row] .mc-sidebar-row-action {
+  border-radius: 4px;
+  font: inherit;
+}
+#root [data-recent-row] .mc-sidebar-row-action:hover { background: var(--codex-background-secondary-ghost-hover); }
+#root [data-recent-row] .mc-sidebar-row-action:focus-visible { outline: revert; outline-offset: 0; }
+#root [data-recent-row] .mc-sidebar-row-action::after { content: none; }
+[data-recent-row] .mc-sidebar-row-action-inner > svg { width: 16px !important; height: 16px !important; }
 :root :is(.mc-sidebar-left, .mc-sidebar-sort-overlay) .session-row-hover[data-active] { color: var(--text-primary); }
 :root :is(.mc-sidebar-left, .mc-sidebar-sort-overlay) .session-row-hover > button,
 :root :is(.mc-sidebar-left, .mc-sidebar-sort-overlay) .session-row-hover .mc-sidebar-marquee { color: inherit !important; }

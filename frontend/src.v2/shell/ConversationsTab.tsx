@@ -1616,6 +1616,8 @@ export const ConversationsTab = memo(function ConversationsTab({
     <SessionRow
       key={`${scene}:${conversation.id}`}
       rowId={`${scene}:${conversation.id}`}
+      recentRow={scene === "recent" && sidebarSortMode === "updated_at"
+        && (conversation.environment ?? "local") === "local" && !pullRequestStatuses[conversation.id]?.pr}
       conversation={conversationsById.get(conversation.id) ?? conversation}
       sessionStatus={conversation.rowSessionStatus}
       active={`${scene}:${conversation.id}` === selectedRowIdRef.current && !archivedPreviewId}
@@ -1668,6 +1670,7 @@ export const ConversationsTab = memo(function ConversationsTab({
     copyConversationMarkdown,
     commitRename,
     conversationsById,
+    sidebarSortMode,
     copyConversationPath,
     handleRenameValueChange,
     handleSwitch,

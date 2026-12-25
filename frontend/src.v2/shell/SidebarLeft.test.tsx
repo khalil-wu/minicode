@@ -1321,8 +1321,9 @@ describe("SidebarLeft session status", () => {
     const action = screen.getByRole("button", { name: "Restored pending prompt" });
     const row = action.closest<HTMLElement>("[data-session-row]")!;
     expect(row.dataset.previewActions).toBe("row-hover");
+    expect(row.hasAttribute("data-recent-row")).toBe(true);
     expect(Array.from(row.querySelectorAll(".mc-session-action-rail button"), button => button.getAttribute("aria-label")))
-      .toEqual(["置顶聊天", "归档"]);
+      .toEqual(["置顶聊天", "归档聊天"]);
     expect(action.getAttribute("aria-haspopup")).toBe("menu");
     expect(action.getAttribute("aria-expanded")).toBe("false");
   });

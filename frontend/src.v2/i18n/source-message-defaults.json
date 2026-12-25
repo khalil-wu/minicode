@@ -60,6 +60,7 @@
   "chatgptConversations.home.temporaryDescription": "This chat won't appear in your conversation history",
   "chatgptConversations.home.temporaryHero": "Temporary chat",
   "chatgptConversations.imageGeneration.failed": "Image generation failed",
+  "chatgptConversations.sidebar.archive": "Archive chat",
   "chatgptConversations.sidebar.deleteDialog.title": "Delete chat?",
   "chatgptConversations.sources.pluginPlaceholder": "?",
   "chatgptConversations.summaryPanel.outputs.title": "Outputs",

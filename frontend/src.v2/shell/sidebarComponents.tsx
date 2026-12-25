@@ -26,15 +26,15 @@ export const IconAction = ({
 }: {
   children: React.ReactNode;
   label: string;
-  tooltipLabel?: string;
+  tooltipLabel?: string | null;
   onClick: React.MouseEventHandler<HTMLButtonElement>;
   buttonRef?: React.Ref<HTMLButtonElement>;
   expanded?: boolean;
   controls?: string;
   disabled?: boolean;
   hasPopup?: boolean;
-}) => (
-  <Tip content={tooltipLabel ?? label} side="top" lazyTrigger>
+}) => {
+  const button = (
     <button
       ref={buttonRef}
       type="button"
@@ -52,8 +52,9 @@ export const IconAction = ({
     >
       <span className="mc-sidebar-row-action-inner">{children}</span>
     </button>
-  </Tip>
-);
+  );
+  return tooltipLabel === null ? button : <Tip content={tooltipLabel ?? label} side="top" lazyTrigger>{button}</Tip>;
+};
 
 export const MenuItem = ({
   icon,
