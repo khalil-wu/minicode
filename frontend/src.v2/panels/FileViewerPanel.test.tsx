@@ -1923,7 +1923,7 @@ it.each([
     finish = () => resolve({ arrayBuffer: async () => new ArrayBuffer(1), text: async () => "a,b" });
   }));
   const edit = await screen.findByTestId("file-viewer-open-rich-editor");
-  if (kind === "binary" || truncated) fireEvent.click(edit);
+  fireEvent.click(edit);
   act(() => { useAppStore.getState().openWorkspaceFileTab(owner, path, undefined, undefined,
     { transient: true, comparisonTarget: { source: "staged" } }); });
   await waitFor(() => expect(mocks.comparisonPreview).toHaveBeenCalled());
@@ -1933,5 +1933,23 @@ it.each([
   try {
     await act(async () => { finish(); });
     expect(getArtifactEditorRoute().open).toBe(false);
+  } finally { closeArtifactEditor(); }
+});
+
+it.each(["csv", "tsv"] as const)("uses the current %s bytes for both import and save conflict detection", async ext => {
+  const { closeArtifactEditor, getArtifactEditorRoute } = await import("../lib/artifact-editor-navigation");
+  const path = "report." + ext;
+  const owner = { scopeId: "home:/project", conversationId: null, executionCwd: "/project", browserRoot: "/project" };
+  const delimiter = ext === "tsv" ? "\t" : ",";
+  const current = "new" + delimiter + "value\r\n";
+  mocks.preview.mockResolvedValue({ path, file_name: path, kind: "text", media_type: "text/plain",
+    content: "old" + delimiter + "value", truncated: ext === "tsv" });
+  mocks.original.mockResolvedValue({ arrayBuffer: async () => new TextEncoder().encode(current).buffer, text: async () => current });
+  const id = useAppStore.getState().openWorkspaceFileTab(owner, path);
+  render(<FileViewerPanel tabId={id} active />);
+  try {
+    fireEvent.click(await screen.findByTestId("file-viewer-open-rich-editor"));
+    await waitFor(() => expect(getArtifactEditorRoute()).toMatchObject({ open: true, filePath: "/project/" + path,
+      sourceFormat: ext, delimiter, sourceBytesBase64: btoa(current), initialCsvContent: undefined }));
   } finally { closeArtifactEditor(); }
 });
