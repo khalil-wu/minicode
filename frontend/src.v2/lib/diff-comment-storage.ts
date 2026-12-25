@@ -190,7 +190,10 @@ export function saveDiffComment(scope: string, comment: DiffComment, previous?: 
   // A peer may have removed, edited or submitted this comment since the
   // editor opened. A stale save must not rewrite the peer's storage record.
   if (!comments.some(item => diffCommentKey(item) === key)) return;
-  setDiffComments(scope, comments.map(item => diffCommentKey(item) === key ? comment : item));
+  // The editor only owns the text. A peer can update the hunk or Git review
+  // marker without changing the key while the editor is open.
+  setDiffComments(scope, current => current.map(item =>
+    diffCommentKey(item) === key ? { ...item, content: comment.content } : item));
 }
 
 export function removeDiffComment(scope: string, key: string): void {
