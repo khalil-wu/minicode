@@ -175,9 +175,6 @@ def _is_viewer_eligible(config: Any, tool_meta: Mapping[str, Any] | None, plugin
     return False
 
 
-_is_file_viewer_eligible = _is_viewer_eligible
-
-
 def _server_info(client: Any) -> Any:
     info = getattr(client, "server_info", None)
     try:
@@ -235,11 +232,6 @@ def _resolve_icons(tool_meta: Mapping[str, Any] | None, tool: Any = None) -> lis
         if isinstance(icon, str) and icon.strip():
             return [{"src": icon.strip()}]
     return []
-
-
-def _resolve_icon(tool_meta: Mapping[str, Any] | None, tool: Any = None) -> dict[str, Any] | None:
-    icons = _resolve_icons(tool_meta, tool=tool)
-    return icons[0] if icons else None
 
 
 def is_tool_viewer_eligible(config: Any, tool: Any) -> bool:
