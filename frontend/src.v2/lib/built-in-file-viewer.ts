@@ -23,20 +23,26 @@ nb xml xsl xslt yaml yml zs zig zsh
 sty
 `.trim().split(/\s+/));
 
-// mWJ5.s language suffixes and XCBk.Y / if2g.K / Rixd preview formats.
-const previewExtensions = new Set(`
+// mWJ5.s uses the full path after the last dot, including leading dots.
+const languageExtensions = new Set(`
 sh zsh bash c bat cmd c++ c++m h h++ hpp hh hxx cc cpp cxx cs csx css dockerfile go graphql graphqls
 gql htm html xhtml ini toml java cjs js mjs json json5 jsonc jsonl ndjson webmanifest jsx kt kts tex
 less lua md markdown mdx pl php php4 php5 phtml ps1 psd1 psm1 py pyi pyw bzl bazel r rb rs sass scss
-sql swift tsx cts mts ts xml yml yaml csv docx ipynb pdf pptx tsv xlsx xlsm zip aac flac m4a mp3
+sql swift tsx cts mts ts xml yml yaml
+`.trim().split(/\s+/));
+
+// XCBk.Y / if2g.K / Rixd.Z require a nonempty stem.
+const previewExtensions = new Set(`
+csv docx ipynb pdf pptx tsv xlsx xlsm zip aac flac m4a mp3
 mp4a oga ogg opus wav mp4 ogv webm avif bmp gif ico jpeg jpg png webp svg mdown mkd txt
-xtx
 `.trim().split(/\s+/));
 
 export function hasBuiltInFileViewer(path: string): boolean {
   const name = path.split(/[\\/]/).at(-1) ?? "";
   const lower = name.toLowerCase();
   if (lower === "makefile" || lower === "containerfile" || lower === "dockerfile") return true;
+  if (languageExtensions.has(path.slice(path.lastIndexOf(".") + 1).toLowerCase())) return true;
+  if (lower.endsWith(".xtx")) return true; // Rixd.K also accepts a leading dot.
   const dot = lower.lastIndexOf(".");
   if (dot > 0 && previewExtensions.has(lower.slice(dot + 1))) return true;
   if (lower.endsWith(".wasm")) return false;
