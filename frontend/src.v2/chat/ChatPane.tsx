@@ -1,11 +1,11 @@
 import { useI18n } from "../i18n";
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AlertTriangle, Archive, FolderOpen, LoaderCircle, RefreshCw, Trash2 } from "../lib/icons";
 import { listWorkspaceTree } from "../protocol/workspace";
 import { MessageList, type MessageListHandle } from "./MessageList";
 import { OrdinaryVisualizationSurface } from "./visualizations/OrdinaryVisualizationSurface";
 import { Composer } from "../composer/Composer";
-import { ChatSearch, type ChatSearchHandle } from "./ChatSearch";
+import type { ChatSearchHandle } from "./ChatSearch";
 import { usePanelVisible } from "../shell/panelVisibility";
 import { SafeBoundary } from "../shell/ChunkErrorBoundary";
 import { ComposerErrorFallback } from "../components/ComposerErrorFallback";
@@ -31,6 +31,8 @@ import { setConversationArchived } from "./archiveConversation";
 import { commandResultSucceeded, sendConversationDeleteCommand } from "../protocol/ws-outbox";
 import { showConfirm } from "../overlays/DialogService";
 import { pushToast } from "../overlays/ToastContainer";
+
+const ChatSearch = lazy(() => import("./ChatSearch").then(module => ({ default: module.ChatSearch })));
 
 const ThreadSummary = ({ pane }: { pane: HTMLDivElement }) => {
   const [displayMode, setDisplayMode] = useState<ThreadSummaryDisplayMode>(() => (
@@ -350,14 +352,16 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
         <div className="chat-pane-layout" aria-hidden={showLoading || undefined} style={showLoading ? { visibility: "hidden" } : undefined}>
         <div ref={setChatMainEl} className="chat-pane-main">
           {showSearch && (
-            <ChatSearch
-              ref={searchRef}
-              visible={active && panelVisible}
-              initialQuery={initialSearchQuery}
-              onClose={handleCloseSearch}
-              containerRef={messageContainerRef}
-              onCompositionChange={(composing) => { searchComposingRef.current = composing; }}
-            />
+            <Suspense fallback={null}>
+              <ChatSearch
+                ref={searchRef}
+                visible={active && panelVisible}
+                initialQuery={initialSearchQuery}
+                onClose={handleCloseSearch}
+                containerRef={messageContainerRef}
+                onCompositionChange={(composing) => { searchComposingRef.current = composing; }}
+              />
+            </Suspense>
           )}
           {isHydrating && hasMessages && !pendingConversationSwitchId && (
             <div
