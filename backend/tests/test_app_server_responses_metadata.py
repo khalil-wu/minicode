@@ -1,0 +1,185 @@
+"""Codex 37103d7f turn_metadata.rs against real local Responses sockets."""
+from __future__ import annotations
+
+import asyncio
+import json
+
+import pytest
+from websockets.asyncio.server import serve
+
+from backend.app_server.service import AppServerService
+from backend.conversations.repository import ConversationRepository
+from backend.tests.guardian_http_fixture import http_endpoint, send_sse
+from backend.tests.test_app_server_message_phase import (
+    _desktop_socket, _isolate_settings_env, _responses, _write_phase_settings,
+)
+from backend.tests.test_app_server_prompt_and_shell_lifecycle import _RpcHarness
+from backend.tests.test_app_server_provider_permission_tool_chain import _provider_final
+from backend.tests.test_app_server_websocket_retry import _run_turn, _write_websocket_settings
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("experimental", [False, True])
+async def test_metadata_decode_precedes_capability_and_thread_lookup(tmp_path, monkeypatch, experimental):
+    _isolate_settings_env(monkeypatch, tmp_path)
+    service = AppServerService(repository=ConversationRepository(tmp_path / "store"), default_workspace=tmp_path)
+    rpc = _RpcHarness(service)
+    try:
+        await rpc.rpc(1, "initialize", {"clientInfo": {"name": "fixture", "version": "1"},
+            "capabilities": {"experimentalApi": experimental}})
+        await rpc.rpc(2, "initialized", {})
+        live = (await rpc.rpc(3, "thread/start", {"cwd": str(tmp_path)}))["thread"]["id"]
+        missing = "55555555-5555-4555-8555-555555555555"
+        seq = 4
+        for method in ("turn/start", "turn/steer"):
+            params = {"input": [{"type": "text", "text": "No model call"}]}
+            if method == "turn/steer":
+                params.update(threadId=live, expectedTurnId="absent")
+                inactive = "no active turn to steer"
+                unknown = await rpc.rpc_raw(seq, method, {**params, "threadId": missing,
+                    "responsesapiClientMetadataPatch": None})
+                assert unknown["error"] == {"code": -32600, "message": f"thread not found: {missing}"}
+                seq += 1
+            else:
+                params["threadId"] = missing
+                inactive = f"thread not found: {missing}"
+            for field in ("responsesapiClientMetadata", "responsesapiClientMetadataPatch"):
+                gate = f"{method}.{field} requires experimentalApi capability"
+                for value, message in (
+                    ([], "Invalid request: invalid type: sequence, expected a map"),
+                    ({"k": None}, "Invalid request: invalid type: null, expected a string"),
+                    ({"k": 2}, "Invalid request: invalid type: integer `2`, expected a string"),
+                    (None, inactive), ({}, inactive if experimental else gate),
+                    ({"origin": "東京"}, inactive if experimental else gate),
+                ):
+                    reply = await rpc.rpc_raw(seq, method, {**params, field: value})
+                    assert reply["error"] == {"code": -32600, "message": message}
+                    seq += 1
+        assert not any(event.get("method") == "turn/started" for event in rpc.transport.all_messages)
+    finally:
+        await rpc.close()
+        await service.shutdown()
+
+
+def _turn_metadata(body, tid, source, *, prewarm=False):
+    client = body["client_metadata"]
+    encoded = client["x-codex-turn-metadata"]
+    assert encoded.isascii() and "client:override" not in encoded
+    meta = json.loads(encoded)
+    assert meta["request_kind"] == ("prewarm" if prewarm else "turn")
+    assert meta["model"] == body["model"]
+    assert meta["thread_id"] == meta["session_id"] == tid
+    assert meta["turn_id"] == client["turn_id"]
+    assert (meta["turn_id"] == "") == prewarm
+    if source is None:
+        assert "thread_source" not in meta
+    else:
+        assert meta["thread_source"] == source
+    assert not {"origin", "thread_source", "fiber_run_id"} & client.keys()
+    return meta
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", [None, "", "界/✅"])
+async def test_metadata_in_websocket_prewarm_real_turn_and_cold_resume(tmp_path, monkeypatch, source):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    received = []
+
+    async def respond(socket):
+        async for raw in socket:
+            body = json.loads(raw)
+            received.append(body)
+            if body.get("generate") is False:
+                await socket.send(json.dumps({"type": "response.completed", "response": {
+                    "id": "warmup", "status": "completed", "output": [],
+                }}))
+                continue
+            for frame in _provider_final(f"resp_{len(received)}", "Answer."):
+                await socket.send(json.dumps(frame))
+
+    async with serve(respond, "127.0.0.1", 0) as server:
+        _write_websocket_settings(settings, workspace, server.sockets[0].getsockname()[1])
+        async with _desktop_socket(workspace, store) as (rpc, receive, _):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture",
+                             threadSource=source))["thread"]["id"]
+            assert (await _run_turn(rpc, receive, tid))["status"] == "completed"
+        async with _desktop_socket(workspace, store) as (rpc, receive, _):
+            await rpc("thread/resume", threadId=tid)
+            assert (await _run_turn(rpc, receive, tid, "Continue."))["status"] == "completed"
+    assert len(received) == 4
+    for i, request in enumerate(received):
+        _turn_metadata(request, tid, source, prewarm=i % 2 == 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method,replacement", [
+    ("turn/steer", None), ("turn/steer", {}), ("turn/steer", {"replacement": "yes"}),
+    ("turn/start", {"replacement": "yes"}),
+])
+async def test_accepted_input_replaces_then_patches_only_client_metadata(tmp_path, monkeypatch, method, replacement):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    async def respond(request, reader, writer):
+        if request.index == 1:
+            waiting.set()
+        await send_sse(writer, _responses([(f"answer-{request.index}", "final_answer", "Done.")]),
+                       gate=release if request.index == 1 else None, reader=reader)
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        async with _desktop_socket(workspace, store) as (rpc, receive, _):
+            source = "feature:parity"
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture",
+                             threadSource=source))["thread"]["id"]
+            reserved = dict.fromkeys(("thread_source", "thread_id", "session_id", "turn_id", "request_kind",
+                "window_id", "agent_name", "x-codex-installation-id", "model", "analytics_enabled",
+                "sandbox", "turn_trigger", "root_turn_id", "history_initialization", "tool_namespaces_info"),
+                "client:override")
+            first = await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "First."}],
+                responsesapiClientMetadata={**reserved, "origin": "東京", "fiber_run_id": "a"},
+                responsesapiClientMetadataPatch={**reserved, "fiber_run_id": "b"})
+            turn_id = first["turn"]["id"]
+            try:
+                await asyncio.wait_for(waiting.wait(), 10)
+                extra = {"expectedTurnId": turn_id} if method == "turn/steer" else {}
+                if replacement is not None:
+                    extra["responsesapiClientMetadata"] = replacement
+                result = await rpc(method, threadId=tid, input=[{"type": "text", "text": "Second."}],
+                    responsesapiClientMetadataPatch={**reserved, "fiber_run_id": "c"}, **extra)
+                assert (result["turnId"] if method == "turn/steer" else result["turn"]["id"]) == turn_id
+            finally:
+                release.set()
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed"
+            assert (await _run_turn(rpc, receive, tid, "Next turn."))["status"] == "completed"
+        initial, steered, next_turn = [_turn_metadata(r.body, tid, source) for r in endpoint.requests]
+        assert initial["origin"] == "東京" and initial["fiber_run_id"] == "b"
+        assert initial["turn_id"] == steered["turn_id"] == turn_id
+        assert initial["root_turn_id"] == steered["root_turn_id"] == turn_id
+        assert steered["fiber_run_id"] == "c"
+        assert steered.get("origin") == ("東京" if replacement is None else None)
+        assert steered.get("replacement") == (replacement or {}).get("replacement")
+        assert not {"origin", "fiber_run_id", "replacement"} & next_turn.keys()
+
+
+def test_metadata_update_preserves_reviewed_target_and_drops_previous_fields():
+    from backend.agent.provider_protocol import update_responses_client_metadata
+
+    source = {"thread_source": "feature:parity", "request_kind": "turn"}
+    target = json.dumps({"review_target": {"id": "reviewed"}})
+    metadata = {"_source_responses_metadata": source}
+    update_responses_client_metadata(metadata, {"origin": "desktop", "misalignment_override": target}, None)
+    update_responses_client_metadata(metadata, {}, {"misalignment_override": "changed", "thread_source": "other"})
+    assert metadata["responsesapi_client_metadata"] == {"misalignment_override": target}
+    assert metadata["_source_responses_metadata"] == {**source, "misalignment_override": target}
+    ordinary = {"_source_responses_metadata": source}
+    update_responses_client_metadata(ordinary, {"misalignment_override": "legacy"}, None)
+    update_responses_client_metadata(ordinary, {}, None)
+    assert ordinary["_source_responses_metadata"] == source
+    assert ordinary["responsesapi_client_metadata"] == {}

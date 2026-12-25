@@ -192,6 +192,10 @@ class TurnIterationAdmission:
             pending_turn_context=pending_turn_context,
         )
         self.llm = self.iteration_runtime.llm
+        # The transport snapshot was built before prepare admitted this input.
+        # Apply the new extras only after the submission hook accepted it.
+        if "responsesapi_client_metadata" in self.metadata and "_source_responses_metadata" in self.metadata:
+            self.llm_request_metadata["_source_responses_metadata"] = dict(self.metadata["_source_responses_metadata"])
         snapshot = self.tool_context.model_execution
         owner = self.iteration_runtime.agent_session
         active_budget = snapshot.config.token_budget if snapshot is not None else getattr(owner, "token_budget", None)

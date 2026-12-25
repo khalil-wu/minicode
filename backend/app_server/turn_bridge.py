@@ -21,11 +21,13 @@ if TYPE_CHECKING:
     from backend.llm.model_runtime import ModelRuntime
 
 from backend.agent.message import MESSAGE_PHASES
+from backend.agent.provider_protocol import update_responses_client_metadata
 from backend.agent.turn_input import TurnInput, TurnInputQueue
 from backend.agent.turn_state import complete_agent_message_block, content_from_blocks, record_user_input_block
 from backend.async_cleanup import to_thread_cancel_safe
 from backend.ids import new_uuid7
 from .protocol import JsonRpcSession, v2_turn_error
+from .thread_rollout import thread_source_label
 
 logger = logging.getLogger(__name__)
 
@@ -6890,9 +6892,12 @@ async def run_thread_turn(
             turn_base_metadata["_goal_continuation"] = goal_continuation_id
         if raw_client_msg_id:
             turn_base_metadata["client_user_message_id"] = raw_client_msg_id
-        if clean_responses_meta:
-            turn_base_metadata["responsesapi_client_metadata"] = copy.deepcopy(clean_responses_meta)
-            turn_base_metadata["_source_responses_metadata"] = copy.deepcopy(clean_responses_meta)
+        source_metadata = {"request_kind": "turn", "root_turn_id": turn_id}
+        if (label := thread_source_label(record)) is not None:
+            source_metadata["thread_source"] = label
+        turn_base_metadata["_source_responses_metadata"] = source_metadata
+        update_responses_client_metadata(turn_base_metadata, raw_responses_meta,
+                                         params.get("responsesapiClientMetadataPatch"))
         from backend.llm.command_auth import _AUTH_RECOVERY_LISTENER
 
         def _on_transport_auth_recovery(phase: str, provider: str, message: str):
@@ -7853,22 +7858,8 @@ async def run_thread_turn(
                 context_builder.append_injected_response(item)
             next_cmd_map = raw_next_data if isinstance(raw_next_data, Mapping) else {}
             run_context.submitted_additional_context = next_cmd_map.get("additional_context")
-            next_resp_meta = next_cmd_map.get("responsesapi_client_metadata")
-            if isinstance(next_resp_meta, Mapping) and next_resp_meta:
-                merged_meta = dict(turn_base_metadata.get("_source_responses_metadata") or {})
-                merged_meta.update({str(k): str(v) for k, v in next_resp_meta.items()})
-                turn_base_metadata["_source_responses_metadata"] = merged_meta
-                turn_base_metadata["responsesapi_client_metadata"] = dict(merged_meta)
-            next_resp_patch = next_cmd_map.get("responsesapi_client_metadata_patch")
-            if isinstance(next_resp_patch, Mapping) and next_resp_patch:
-                merged_meta = dict(turn_base_metadata.get("_source_responses_metadata") or {})
-                for k, v in next_resp_patch.items():
-                    if v is None:
-                        merged_meta.pop(str(k), None)
-                    else:
-                        merged_meta[str(k)] = str(v)
-                turn_base_metadata["_source_responses_metadata"] = merged_meta
-                turn_base_metadata["responsesapi_client_metadata"] = dict(merged_meta)
+            update_responses_client_metadata(turn_base_metadata, next_cmd_map.get("responsesapi_client_metadata"),
+                                             next_cmd_map.get("responsesapi_client_metadata_patch"))
             _on_steer_consumed(next_steer)
             current_prompt = next_steer.content
             current_attachments = list(next_steer.attachments)

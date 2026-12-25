@@ -428,6 +428,15 @@ def _ensure_valid_relation_thread_id_format(value: str, *, label: str) -> str:
     raise JsonRpcError(INVALID_REQUEST, f"invalid {label}: {value}")
 
 
+def _copy_turn_metadata_update(params: Mapping[str, Any], command: dict[str, Any]) -> None:
+    # These string maps have already passed typed RPC decoding. An explicitly
+    # empty replacement clears the last input's metadata, unlike omission.
+    for wire, key in (("responsesapiClientMetadata", "responsesapi_client_metadata"),
+                      ("responsesapiClientMetadataPatch", "responsesapi_client_metadata_patch")):
+        if params.get(wire) is not None:
+            command[key] = dict(params[wire])
+
+
 def _thread_source_matches_kinds(row: Any, allowed_kinds: set[str]) -> bool:
     kind = session_source_kind(row)
     return kind in allowed_kinds or (kind.startswith("subAgent") and "subAgent" in allowed_kinds)
@@ -9423,6 +9432,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                           and record.parent_conversation_id else tid)
             metadata = {"session_id": session_id, "thread_id": tid, "conversation_id": tid, "turn_id": "",
                 "query_source": "user", "_source_hosted_web_search_tool": run.toolset_policy.hosted_web_search_tool}
+            if (source := thread_source_label(record)) is not None:
+                metadata["_source_responses_metadata"] = {"thread_source": source}
             return adapter.schedule_session_prewarm([LLMMessage(role="system", content=prompt)],
                 schemas.tool_schemas, metadata)
 
@@ -9966,9 +9977,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     cmd_data["skills"] = prompt_skills
                 if additional_context is not None:
                     cmd_data["additional_context"] = additional_context
-                raw_resp_meta = params.get("responsesapiClientMetadata")
-                if isinstance(raw_resp_meta, Mapping) and raw_resp_meta:
-                    cmd_data["responsesapi_client_metadata"] = {str(k): str(v) for k, v in raw_resp_meta.items()}
+                _copy_turn_metadata_update(params, cmd_data)
                 enqueued = existing_active.turn_input_queue.enqueue_command(
                     UserCommand(type="user_message", data=cmd_data),
                     expected_turn_id=existing_active.turn_id,
@@ -10081,6 +10090,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 for item in self._all_active_turns_for(tid)
             ):
                 raise JsonRpcError(INVALID_PARAMS, f"Active turn not found: {tid}/{turn_id}")
+            if tid not in self._loaded_threads and _session in self._sessions:
+                raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
             raise JsonRpcError(INVALID_REQUEST, "no active turn to steer")
         if not active.accepting_steer or active.cancel_event.is_set() or active.turn_input_queue.sealed:
             active_kind = str(getattr(active, "task_kind", "") or "").strip().lower()
@@ -10125,21 +10136,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             cmd_data["skills"] = steer_skills
         if steer_additional is not None:
             cmd_data["additional_context"] = steer_additional
-        raw_resp_meta = params.get("responsesapiClientMetadata")
-        if raw_resp_meta is not None:
-            if not isinstance(raw_resp_meta, Mapping) or any(
-                not isinstance(k, str) or not isinstance(v, str) for k, v in raw_resp_meta.items()
-            ):
-                raise JsonRpcError(INVALID_PARAMS, "responsesapiClientMetadata must be a string map")
-            cmd_data["responsesapi_client_metadata"] = dict(raw_resp_meta)
-        raw_resp_patch = params.get("responsesapiClientMetadataPatch")
-        if raw_resp_patch is not None:
-            if not isinstance(raw_resp_patch, Mapping) or any(
-                not isinstance(k, str) or (v is not None and not isinstance(v, str))
-                for k, v in raw_resp_patch.items()
-            ):
-                raise JsonRpcError(INVALID_PARAMS, "responsesapiClientMetadataPatch must be a map of strings or nulls")
-            cmd_data["responsesapi_client_metadata_patch"] = dict(raw_resp_patch)
+        _copy_turn_metadata_update(params, cmd_data)
         cmd = UserCommand(
             type="user_message",
             data=cmd_data,

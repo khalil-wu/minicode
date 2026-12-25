@@ -374,11 +374,13 @@ async def test_rejected_steer_does_not_drop_later_input_or_terminate_as_error(tm
         async with _desktop_socket(workspace, store) as (rpc, receive, events):
             await _install_prompt_hook(settings, workspace, rpc, gate_block=followup)
             tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
-            turn = await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "accepted"}])
+            turn = await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "accepted"}],
+                             responsesapiClientMetadata={"origin": "accepted"})
             try:
                 await asyncio.wait_for(waiting.wait(), 10)
                 await rpc("turn/steer", threadId=tid, expectedTurnId=turn["turn"]["id"],
                           input=[{"type": "text", "text": "blocked steer"}],
+                          responsesapiClientMetadataPatch={"origin": "blocked"},
                           additionalContext={"src": {"kind": "untrusted", "value": "CLIENT_PRIVATE_rejected"}})
                 if followup:
                     async with asyncio.timeout(10):
@@ -403,6 +405,8 @@ async def test_rejected_steer_does_not_drop_later_input_or_terminate_as_error(tm
             if followup:
                 assert "accepted after block" in json.dumps(endpoint.requests[1].body)
                 assert not _client_items(endpoint.requests[1])
+                client = endpoint.requests[1].body["client_metadata"]
+                assert json.loads(client["x-codex-turn-metadata"])["origin"] == "accepted"
         async with _desktop_socket(workspace, store) as (rpc, receive, events):
             assert (await rpc("thread/resume", threadId=tid))["thread"]["turns"] == [warm]
             await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "next"}])

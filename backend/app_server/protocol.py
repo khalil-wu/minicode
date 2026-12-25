@@ -123,6 +123,24 @@ class JsonRpcError(Exception):
         return payload
 
 
+def _turn_metadata_capability(method: str, params: dict[str, Any]) -> str | None:
+    """Decode the v2 optional string maps before capability and state checks."""
+    from .thread_items import invalid_type
+
+    reason = None
+    for key in ("responsesapiClientMetadata", "responsesapiClientMetadataPatch"):
+        value = params.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, dict):
+            raise invalid_type(value, "a map")
+        for entry in value.values():
+            if not isinstance(entry, str):
+                raise invalid_type(entry, "a string")
+        reason = reason or f"{method}.{key}"
+    return reason
+
+
 def server_draining_error(
     message: str = "Server is draining; retry after reconnecting",
 ) -> JsonRpcError:
@@ -1060,15 +1078,17 @@ class JsonRpcSession:
         # common.rs:917–930 and v2/thread.rs:428 inspect nested options
         # after decoding typed fields, before accessing thread state.
         experimental_reason = method if method in self._experimental_methods else None
-        if not self.experimental_api and method in {"turn/start", "turn/steer"} and params.get("additionalContext") is not None:
-            from .additional_context import decode_additional_context
-
+        if method in {"turn/start", "turn/steer"}:
             try:
-                decode_additional_context(params["additionalContext"])
+                experimental_reason = _turn_metadata_capability(method, params) or experimental_reason
+                if not self.experimental_api and params.get("additionalContext") is not None:
+                    from .additional_context import decode_additional_context
+
+                    decode_additional_context(params["additionalContext"])
+                    experimental_reason = experimental_reason or f"{method}.additionalContext"
             except JsonRpcError as exc:
                 await self._send_response(req_id, error=exc)
                 return
-            experimental_reason = f"{method}.additionalContext"
         if not self.experimental_api and method in {"thread/items/list", "thread/items/read", "thread/resume", "thread/start"}:
             from .thread_items import validate_params
             from .thread_turns import validate_resume_page, validate_start_history_mode
