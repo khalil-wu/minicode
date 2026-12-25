@@ -84,6 +84,134 @@ async def test_thread_start_decodes_dynamic_tools_before_checking_client_capabil
 
 
 @pytest.mark.asyncio
+async def test_invalid_dynamic_specs_do_not_create_a_thread_or_contact_the_provider(tmp_path, monkeypatch):
+    from backend.app_server.service import AppServerService
+    from backend.conversations.repository import ConversationRepository
+    from backend.tests.test_app_server_prompt_and_shell_lifecycle import _RpcHarness
+    from backend.tests.test_app_server_responses_metadata import _responses_socket
+
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    repo = ConversationRepository(tmp_path / "store")
+    function = {"type": "function", **SPEC}
+    namespace = {"type": "namespace", "name": "fixtures", "description": "Examples", "tools": [function]}
+    prefix = f"dynamic tool input schema is not supported for {SPEC['name']}: "
+    async with _responses_socket(settings, workspace) as bodies:
+        service = AppServerService(repository=repo, default_workspace=workspace)
+        rpc = _RpcHarness(service)
+        try:
+            early = await rpc.rpc_raw(0, "thread/start", {"dynamicTools": [function]})
+            assert early["error"] == {"code": -32600, "message": "Not initialized"}
+            await rpc.init()
+            for index, (catalog, expected) in enumerate((
+                ([{**function, "name": " "}], "dynamic tool name must not be empty"),
+                ([{**function, "name": "\tX\né⛳"}], r"dynamic tool name has leading/trailing whitespace: \tX\n\u{e9}\u{26f3}"),
+                ([{**function, "name": "mcp__test"}], "dynamic tool name is reserved: mcp__test"),
+                ([{**function, "name": "bad id"}], "dynamic tool name must match ^[a-zA-Z0-9_-]+$ to match Responses API: bad id"),
+                ([{**function, "deferLoading": True}], f"deferred dynamic tool must include a namespace: {SPEC['name']}"),
+                ([{**SPEC, "namespace": ""}], "dynamic tool namespace must not be empty"),
+                ([{**namespace, "tools": []}], "dynamic tool namespace must contain at least one tool: fixtures"),
+                ([{**namespace, "name": "web"}], "dynamic tool namespace collides with a reserved Responses API namespace: web"),
+                ([{**namespace, "name": "web", "description": "x" * 1025}],
+                 "dynamic tool namespace description must be at most 1024 characters"),
+                ([function, function], f"duplicate dynamic tool name: {SPEC['name']}"),
+                ([namespace, namespace], "duplicate dynamic tool namespace: fixtures"),
+                ([{**namespace, "tools": [function, function]}], f"duplicate dynamic tool name in namespace fixtures: {SPEC['name']}"),
+                ([{**function, "inputSchema": None}], prefix + "invalid type: null, expected struct JsonSchema"),
+                ([{**function, "inputSchema": 123}], prefix + "invalid type: number, expected struct JsonSchema"),
+                ([{**function, "inputSchema": {"type": "null"}}], prefix + "tool input schema must not be a singleton null type"),
+                ([{**SPEC, "inputSchema": {"properties": "private_schema_text"}}], prefix + "invalid type: string, expected a map"),
+                ([{**namespace, "tools": [{**function, "inputSchema": {"required": [5]}}]}],
+                 prefix + "invalid type: number, expected a string"),
+            ), 2):
+                reply = await rpc.rpc_raw(index, "thread/start", {"cwd": str(workspace), "modelProvider": "phase_fixture",
+                    "dynamicTools": catalog})
+                assert reply["error"] == {"code": -32600, "message": expected}, catalog
+            assert not repo.list_conversations() and not (await rpc.rpc(30, "thread/loaded/list", {}))["data"]
+            assert not any(e.get("method") == "thread/started" for e in rpc.transport.all_messages)
+            assert "private_schema_text" not in str(rpc.transport.all_messages)
+        finally:
+            await rpc.close()
+            await service.shutdown()
+        assert not bodies
+
+
+@pytest.mark.asyncio
+async def test_dynamic_schema_projection_preserves_saved_catalog_across_prewarm_and_restart(tmp_path, monkeypatch):
+    from backend.conversations.repository import ConversationRepository
+    from backend.tests.test_app_server_message_phase import _desktop_socket
+    from backend.tests.test_app_server_responses_metadata import _responses_socket
+    from backend.tests.test_app_server_websocket_retry import _run_turn
+
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    raw = {"properties": {"kind": {"const": "ok"}, "state": True, "count": {"minimum": 5},
+        "choice": {"description": "ignored"}, "tag": {"$ref": "#/$defs/tag"}}, "required": ["kind"],
+        "additionalProperties": False, "$defs": {"tag": {"type": "string", "format": "date"}, "unused": {"type": "array"}}}
+    expected = {"type": "object", "properties": {"kind": {"type": "string", "enum": ["ok"]},
+        "state": {"type": "string"}, "count": {"type": "number"}, "choice": {}, "tag": {"$ref": "#/$defs/tag"}},
+        "required": ["kind"], "additionalProperties": False, "$defs": {"tag": {"type": "string"}}}
+    big = {"type": "object", "description": "x" * 6000,
+        "properties": {"status": {"type": "string", "description": "old"}}}
+
+    def function(name, schema):
+        return {"type": "function", "name": name, "description": "Example", "inputSchema": schema}
+
+    catalog = [function("audit_empty", {}), function("audit_bool", False), function("audit_big", big),
+        {"type": "namespace", "name": "audit_sample", "description": " Demo ", "tools": [
+            function("read", raw), {**function("slow", raw), "deferLoading": True},
+        ]}]
+    async with _responses_socket(settings, workspace) as bodies:
+        async with _desktop_socket(workspace, store) as (rpc, receive, _):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture", model="gpt-5.5",
+                             dynamicTools=catalog))["thread"]["id"]
+            assert (await _run_turn(rpc, receive, tid))["status"] == "completed"
+        async with _desktop_socket(workspace, store) as (rpc, receive, _):
+            assert (await rpc("thread/resume", threadId=tid))["thread"]["id"] == tid
+            assert (await _run_turn(rpc, receive, tid, "After restart."))["status"] == "completed"
+    assert [b.get("generate") is False for b in bodies] == [True, False, True, False]
+    for body in bodies:
+        tools = {tool["name"]: tool for tool in body["tools"] if tool.get("name", "").startswith("audit_")}
+        assert tools["audit_empty"]["parameters"] == {}
+        assert tools["audit_bool"]["parameters"] == {"type": "string"}
+        assert tools["audit_big"]["parameters"] == {"type": "object", "properties": {"status": {"type": "string"}}}
+        assert tools["audit_sample"] == {"type": "namespace", "name": "audit_sample", "description": " Demo ",
+            "tools": [{"type": "function", "name": "read", "description": "Example", "strict": False, "parameters": expected}]}
+    snapshot = ConversationRepository(store).get_conversation(tid).context_snapshot["app_server_dynamic_tools"]
+    assert [t["inputSchema"] for t in snapshot] == [{}, False, big, raw, raw]
+    assert snapshot[-1]["deferLoading"] is True and snapshot[-1]["namespaceDescription"] == " Demo "
+
+
+@pytest.mark.asyncio
+async def test_unrenderable_historical_schema_is_skipped_without_rewriting_the_snapshot(tmp_path, monkeypatch):
+    from backend.conversations.repository import ConversationRepository
+    from backend.tests.test_app_server_message_phase import _desktop_socket
+    from backend.tests.test_app_server_responses_metadata import _responses_socket
+    from backend.tests.test_app_server_websocket_retry import _run_turn
+
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    catalog = [{**SPEC, "name": "unrenderable", "inputSchema": {"type": "null"}}, SPEC]
+    async with _responses_socket(settings, workspace) as bodies:
+        async with _desktop_socket(workspace, store) as (rpc, receive, _):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            assert (await _run_turn(rpc, receive, tid))["status"] == "completed"
+        repository = ConversationRepository(store)
+        repository.update_thread_overrides(tid, app_server_dynamic_tools=catalog)
+        async with _desktop_socket(workspace, store) as (rpc, receive, _):
+            assert (await rpc("thread/resume", threadId=tid))["thread"]["id"] == tid
+            assert (await _run_turn(rpc, receive, tid, "After restart."))["status"] == "completed"
+        assert [b.get("generate") is False for b in bodies] == [True, False, True, False]
+        for body in bodies[2:]:
+            names = [tool.get("name") for tool in body["tools"]]
+            assert names.count(SPEC["name"]) == 1 and "unrenderable" not in names
+        assert repository.get_conversation(tid).context_snapshot["app_server_dynamic_tools"] == catalog
+
+
+@pytest.mark.asyncio
 async def test_rejoining_during_a_tool_call_keeps_the_live_and_durable_catalog(tmp_path, monkeypatch):
     settings = _isolate_settings_env(monkeypatch, tmp_path)
     workspace, store = tmp_path / "workspace", tmp_path / "store"

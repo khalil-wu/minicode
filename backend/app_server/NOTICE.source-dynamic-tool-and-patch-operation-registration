@@ -61,3 +61,15 @@ Presence of a decoded catalog, even an empty array, requires the capability.
 Legacy namespace grouping preserves first appearance and explicit deferLoading
 takes precedence over exposeToContext. This wire decoder is separate from
 restoring an already saved catalog and the host's internal update operation.
+
+Dynamic tool validation and model schema
+
+The post-capability checks follow codex-rs/app-server/src/request_processors/
+thread_processor.rs::validate_dynamic_tools. The shared schema parser ports
+tools/src/json_schema.rs and tools/src/json_schema/types.rs. The error for an
+invalid schema string reports the offending type without echoing the payload.
+See tools/src/dynamic_tool.rs, tools/src/responses_api.rs, and core/src/tools/
+handlers/dynamic.rs::from_parts for projection and namespace descriptions.
+Startup, ordinary turns and standalone V2 compaction use the same declaration.
+The stored input schema remains intact. A saved declaration that cannot be
+projected is skipped, as in core/src/tools/spec_plan.rs::append_dynamic_tool_runtimes.
