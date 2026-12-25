@@ -28,7 +28,8 @@ from backend.ws.conversation_activity import (
     conversation_activity_blockers as _conversation_activity_blockers,
 )
 if TYPE_CHECKING:
-    from backend.services.conversation_payload_service import ConversationDeleteRequest
+    from backend.services.conversation_payload_service import ConversationArchiveRequest, ConversationDeleteRequest
+    from backend.tasks.scheduler import TaskScheduler
     from backend.ws.handler import WebSocketSession
 
 logger = logging.getLogger(__name__)
@@ -1601,9 +1602,7 @@ async def handle_conversation_rename(session: "WebSocketSession", data: dict[str
 
 
 async def handle_conversation_archive(session: "WebSocketSession", data: dict[str, Any]) -> bool:
-    from backend.services.conversation_payload_service import (
-        build_blank_conversation_switched_payload, parse_conversation_archive_request,
-    )
+    from backend.services.conversation_payload_service import parse_conversation_archive_request
     from backend.ws.command_results import emit_command_error
 
     try:
@@ -1617,8 +1616,6 @@ async def handle_conversation_archive(session: "WebSocketSession", data: dict[st
     )
     if target is None:
         await emit_conversation_not_found(session, conversation_id)
-        from backend.ws.command_results import emit_command_error
-
         await emit_command_error(
             session,
             "conversation.archive",
@@ -1627,14 +1624,30 @@ async def handle_conversation_archive(session: "WebSocketSession", data: dict[st
         )
         return True
 
-    from backend.tasks.scheduler import get_global_scheduler
-    from backend.preview.launcher import stop_preview_launches_for_conversation
+    from backend.tasks.scheduler import scheduler_for_archive
 
+    scheduler = scheduler_for_archive(session.conversation_repo)
+    try:
+        return await _archive_conversation(session, request, target, data, scheduler)
+    finally:
+        if scheduler is not None:
+            scheduler.end_conversation_delete(conversation_id)
+
+
+async def _archive_conversation(
+    session: "WebSocketSession", request: "ConversationArchiveRequest", target: Any,
+    data: dict[str, Any], scheduler: "TaskScheduler | None",
+) -> bool:
+    from backend.preview.launcher import stop_preview_launches_for_conversation
+    from backend.services.conversation_payload_service import build_blank_conversation_switched_payload
+    from backend.tasks.scheduler import commit_conversation_archive
+
+    conversation_id = request.conversation_id
     owner_sessions = _all_resource_sessions(session)
     cleanup_owner = _conversation_cleanup_owner(session, conversation_id)
     try:
-        scheduler_stopped = await await_with_deadline(
-            get_global_scheduler().pause_for_conversation(conversation_id),
+        scheduler_stopped = scheduler is None or await await_with_deadline(
+            scheduler.suspend_for_conversation(conversation_id),
             timeout=CANCELLATION_DRAIN_TIMEOUT_SECONDS,
             label=f"scheduled work for archived conversation {conversation_id}",
             owner=cleanup_owner,
@@ -1704,9 +1717,11 @@ async def handle_conversation_archive(session: "WebSocketSession", data: dict[st
         except RuntimeError as exc:
             logger.info("Conversation %s archive resources did not settle: %s", conversation_id, exc)
             resources_stopped = False
+        # Scheduled writers are fenced and drained above. Definitions must stay
+        # intact until every resource and native window accepts the archive.
         remaining_resources = {
             name: count for name, count in _conversation_activity_blockers(session, conversation_id).items()
-            if count > 0
+            if count > 0 and name != "scheduled_tasks"
         }
         if not resources_stopped or remaining_resources:
             await session.emit_command_result(
@@ -1741,7 +1756,7 @@ async def handle_conversation_archive(session: "WebSocketSession", data: dict[st
                 },
             )
             return True
-        updated = await to_thread_cancel_safe(session.conversation_repo.set_archived, conversation_id, True)
+        updated = await commit_conversation_archive(session.conversation_repo, conversation_id, scheduler)
         if updated is None:
             await emit_conversation_not_found(session, conversation_id)
             from backend.ws.command_results import emit_command_error

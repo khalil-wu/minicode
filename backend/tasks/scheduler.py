@@ -13,17 +13,24 @@ import logging
 import re
 import time
 import uuid
+from collections import Counter
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
+from functools import wraps
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Coroutine
+from threading import RLock
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Coroutine
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from dateutil.rrule import rrulestr
 from tzlocal import get_localzone
 
-from backend.async_cleanup import cancel_and_drain, cancel_and_drain_receipt
+from backend.async_cleanup import cancel_and_drain, cancel_and_drain_receipt, to_thread_cancel_safe
 from backend.atomic_io import atomic_write_text
 from backend.config import STATE_ROOT
+
+if TYPE_CHECKING:
+    from backend.conversations.models import ConversationSummary
+    from backend.conversations.repository import ConversationRepository
 
 logger = logging.getLogger(__name__)
 
@@ -97,9 +104,14 @@ class ScheduledTask:
     last_run_id: str | None = None
     last_run_status: str | None = None
     last_error: str | None = None
+    # A consumed one-shot also has deleted_at, but still owns a retry.
+    deleted_by_archive: bool = False
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        values = asdict(self)
+        if not self.deleted_by_archive:
+            del values["deleted_by_archive"]
+        return values
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ScheduledTask":
@@ -396,6 +408,16 @@ def _missed_schedule_points(task: ScheduledTask, now: datetime) -> list[datetime
 TaskFireCallback = Callable[..., Coroutine[Any, Any, dict[str, Any] | None]]
 
 
+def _serialized_mutation(method):
+    # WS edits run in workers. Serialize the snapshot, write and publication,
+    # otherwise an older save can restore an archived definition on restart.
+    @wraps(method)
+    def locked(self, *args, **kwargs):
+        with self._mutation_lock:
+            return method(self, *args, **kwargs)
+    return locked
+
+
 class TaskScheduler:
     """Durable schedule claims with the Source 30-second host controller."""
 
@@ -414,7 +436,8 @@ class TaskScheduler:
         self._last_worktree_cleanup_at = 0.0
         self._heartbeat_gate: Callable[..., str | None] | None = None
         self._heartbeat_target_runs: dict[str, str] = {}
-        self._delete_fenced_conversations: set[str] = set()
+        self._delete_fenced_conversations: Counter[str] = Counter()
+        self._mutation_lock = RLock()
         # Structured evidence for the most recent corrupt state-file read and
         # for tasks whose stored schedule could not be recomputed.
         self.last_load_error: dict[str, str] | None = None
@@ -574,6 +597,7 @@ class TaskScheduler:
         runs: dict[str, ScheduledTaskRun] | None = None,
         publish: Callable[[], None],
         sync_registry: bool = False,
+        notify: bool = True,
     ) -> None:
         # Commit the task's owning store before publishing into live state so
         # persistence failures never leak unpersisted edits into memory.
@@ -600,8 +624,10 @@ class TaskScheduler:
             })
             if set(workspace_roots) != self._registered_workspace_roots:
                 self._sync_workspace_registry(workspace_roots, strict=False)
-        self._notify_changed()
+        if notify:
+            self._notify_changed()
 
+    @_serialized_mutation
     def _save(self, *, workspace_root: str | None = None) -> None:
         history, tasks_by_workspace, runs_by_workspace = self._retained_state_snapshot()
         for task in self._tasks.values():
@@ -702,7 +728,7 @@ class TaskScheduler:
         now = datetime.now(UTC)
         requested_workspace = _normalize_workspace_root(workspace_root) if workspace_root is not None else None
         rows: list[dict[str, Any]] = []
-        for task in self._tasks.values():
+        for task in list(self._tasks.values()):
             if task.deleted_at is not None:
                 continue
             if requested_workspace is not None and task.workspace_root != requested_workspace:
@@ -749,6 +775,7 @@ class TaskScheduler:
             if run.conversation_id and (run.status in {"pending", "running"} or run.cleanup_pending
                 or run.id in self._run_tasks and not self._run_tasks[run.id].done())}
 
+    @_serialized_mutation
     def add_task(
         self,
         name: str,
@@ -770,6 +797,8 @@ class TaskScheduler:
         model: str | None = None,
         reasoning_effort: str | None = None,
     ) -> ScheduledTask:
+        if str(conversation_id or "").strip() in self._delete_fenced_conversations:
+            raise ValueError("The conversation is being archived or deleted.")
         existing = self.list_tasks()
         if len([t for t in existing if t.get("status") != "deleted"]) >= MAX_SCHEDULED_JOBS:
             raise RuntimeError(
@@ -807,6 +836,7 @@ class TaskScheduler:
         )
         return task
 
+    @_serialized_mutation
     def update_task(
         self, task_id: str, *, name: str, prompt: str, schedule: str,
         timezone: str, isolation: str, conversation_id: str,
@@ -824,6 +854,8 @@ class TaskScheduler:
             raise ValueError(
                 f"Unknown timezone '{clean_timezone}'. Use an IANA zone name (e.g. Asia/Shanghai) or leave it empty."
             )
+        if str(conversation_id or "").strip() in self._delete_fenced_conversations:
+            raise ValueError("The conversation is being archived or deleted.")
         updates: dict[str, Any] = {
             "name": name,
             "prompt": prompt,
@@ -854,6 +886,7 @@ class TaskScheduler:
         )
         return True
 
+    @_serialized_mutation
     def remove_task(self, task_id: str, *, workspace_root: str | None = None) -> bool:
         task = self._tasks.get(task_id)
         if task is None or not self._workspace_matches(task.workspace_root, workspace_root):
@@ -887,6 +920,7 @@ class TaskScheduler:
         )
         return True
 
+    @_serialized_mutation
     def toggle_task(self, task_id: str, enabled: bool, *, workspace_root: str | None = None) -> bool:
         task = self._tasks.get(task_id)
         if (
@@ -936,7 +970,7 @@ class TaskScheduler:
         if previous is None or not self._workspace_matches(previous.workspace_root, workspace_root):
             return None
         task = self._tasks.get(previous.task_id)
-        if task is None or (task.deleted_at is not None and task.recurring):
+        if task is None or task.deleted_by_archive or (task.deleted_at is not None and task.recurring):
             return None
         target_conv = str(previous.conversation_id or task.conversation_id or "").strip()
         if target_conv and target_conv in self._delete_fenced_conversations:
@@ -977,20 +1011,24 @@ class TaskScheduler:
         self._save(workspace_root=run.workspace_root)
         return True
 
-    async def suspend_for_conversation(self, conversation_id: str) -> int:
-        """Fence new scheduled fires and stop active runs before claiming the delete guard."""
+    def suspend_for_conversation(self, conversation_id: str) -> Awaitable[int]:
+        """Fence admission before scheduling cleanup, even if its caller is cancelled immediately."""
         owner = str(conversation_id or "").strip()
+        if owner:
+            self._delete_fenced_conversations[owner] += 1
+        return self._stop_conversation_runs(owner)
+
+    async def _stop_conversation_runs(self, owner: str) -> int:
         if not owner:
             return 0
-        self._delete_fenced_conversations.add(owner)
         task_ids = {
             task_id
-            for task_id, task in self._tasks.items()
+            for task_id, task in list(self._tasks.items())
             if str(task.conversation_id or "").strip() == owner
         }
         run_ids = [
             run_id
-            for run_id, run in self._runs.items()
+            for run_id, run in list(self._runs.items())
             if run.task_id in task_ids or str(run.conversation_id or "").strip() == owner
         ]
         workers = [
@@ -1003,17 +1041,47 @@ class TaskScheduler:
         pending = await cancel_and_drain(
             workers,
             timeout=None,
-            label=f"scheduled runs for deleting conversation {owner}",
+            label=f"scheduled runs for conversation {owner}",
         )
         if pending:
             raise RuntimeError("a scheduled run did not stop within the lifecycle deadline")
         return len(workers)
 
     def end_conversation_delete(self, conversation_id: str) -> None:
-        """Release the scheduler admission fence once conversation deletion finishes or aborts."""
+        """Release only this archive/delete request's hold on admission."""
         owner = str(conversation_id or "").strip()
-        if owner:
-            self._delete_fenced_conversations.discard(owner)
+        if self._delete_fenced_conversations[owner] > 1:
+            self._delete_fenced_conversations[owner] -= 1
+        else:
+            self._delete_fenced_conversations.pop(owner, None)
+
+    @_serialized_mutation
+    def _delete_archived_heartbeats(self, conversation_id: str) -> int:
+        """Retire definitions in their owning projects, preserving all run history."""
+        by_root: dict[str, dict[str, ScheduledTask]] = {}
+        deleted_at = datetime.now(UTC).isoformat()
+        for task in self._tasks.values():
+            if task.kind != "heartbeat" or task.conversation_id != conversation_id or task.deleted_at is not None:
+                continue
+            by_root.setdefault(task.workspace_root, {})[task.id] = replace(
+                task, enabled=False, next_run_at=None, deleted_at=deleted_at, deleted_by_archive=True,
+            )
+        retired = 0
+        for root, replacements in by_root.items():
+            def publish(changes=replacements) -> None:
+                for task_id, candidate in changes.items():
+                    self._tasks[task_id].__dict__.update(candidate.__dict__)
+                    self._unusable_schedule_ids.discard(task_id)
+
+            try:
+                self._commit_workspace_mutation(
+                    root, tasks={**self._tasks, **replacements}, publish=publish, notify=False,
+                )
+            except OSError:
+                logger.warning("Failed to delete archived heartbeats for %s in %s", conversation_id, root, exc_info=True)
+            else:
+                retired += len(replacements)
+        return retired
 
     async def destroy_for_conversation(self, conversation_id: str) -> int:
         """Cancel and remove schedules/runs that can still write to a deleted chat."""
@@ -1282,6 +1350,12 @@ class TaskScheduler:
                     run.finished_at = interrupted_at
                     run.error = "scheduled task definition is missing"
                     changed = True
+                elif task.deleted_by_archive:
+                    run.status = "cancelled"
+                    run.finished_at = interrupted_at
+                    if task.last_run_id == run.id:
+                        task.last_run_status = run.status
+                    changed = True
                 elif task.id in replaying_task_ids:
                     run.status = "failed"
                     run.finished_at = interrupted_at
@@ -1338,7 +1412,7 @@ class TaskScheduler:
             raise ValueError(f"Cannot schedule deleted task '{task.id}'")
         target_conv = str(retry_conversation_id or task.conversation_id or "").strip()
         if target_conv and target_conv in self._delete_fenced_conversations:
-            raise ValueError(f"Conversation '{target_conv}' is being deleted.")
+            raise ValueError(f"Conversation '{target_conv}' is being archived or deleted.")
         run = ScheduledTaskRun(
             task_id=task.id,
             turn_trigger=(("automation_heartbeat_scheduled" if consume_schedule else "automation_heartbeat_run_now")
@@ -1504,6 +1578,38 @@ class TaskScheduler:
         else:
             result = callback(task, run) if len(parameters) >= 2 else callback(task)
         return await result
+
+
+def scheduler_for_archive(repository: ConversationRepository) -> TaskScheduler | None:
+    # scheduled_task_runner opens the default local store. Another app-server
+    # store may have the same thread id, but does not own this host's jobs.
+    from backend.conversations.repository import CONVERSATION_DATA_DIR
+
+    if getattr(repository, "storage_root", None) != CONVERSATION_DATA_DIR.resolve():
+        return None
+    return get_global_scheduler()
+
+
+async def commit_conversation_archive(
+    repository: ConversationRepository, conversation_id: str, scheduler: TaskScheduler | None,
+) -> ConversationSummary | None:
+    """Mirror app-server-host.js handleArchivedThreadSideEffects after successful persistence."""
+    loop = asyncio.get_running_loop()
+
+    def commit() -> ConversationSummary | None:
+        updated = repository.set_archived(conversation_id, True)
+        if updated is not None and scheduler is not None:
+            try:
+                if scheduler._delete_archived_heartbeats(conversation_id):
+                    loop.call_soon_threadsafe(scheduler._notify_changed)
+            except Exception:
+                # The thread is already archived. Source logs the side-effect failure.
+                logger.warning("Failed to delete archived heartbeats for %s", conversation_id, exc_info=True)
+        return updated
+
+    # A caller cancelled during set_archived still owns the entire write and
+    # its successful side effects before releasing the admission fence.
+    return await to_thread_cancel_safe(commit)
 
 
 _GLOBAL_SCHEDULER: TaskScheduler | None = None
