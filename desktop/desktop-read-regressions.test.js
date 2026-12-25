@@ -195,6 +195,8 @@ function browserFixture() {
     dialog: {},
   });
   browser.init({
+    getBrowserUseRequirements: () => ({}),
+    getManagedBlockedHosts: () => ["restricted.example"],
     getWindowByInstanceId: () => ({
       isDestroyed: () => false, webContents: { send() {} },
       getContentBounds: () => ({ width: 800, height: 600 }),
@@ -211,12 +213,14 @@ function browserFixture() {
 test("rejected browser settings leave download save preference and authorization unchanged", () => {
   const { browser } = browserFixture();
   const before = browser.getBrowserSettings();
-  for (const invalid of [
-    { origin: "invalid" },
-    { origin: "https://example.com", permission: "unknown" },
-    { permission: "notifications" },
+  assert.equal(before.browserUse.networkBlocked, true);
+  assert.ok(before.browserUse.blockingRules.some(rule => rule.origin === "restricted.example"));
+  for (const [invalid, reason] of [
+    [{ origin: "invalid" }, /valid HTTP or HTTPS origin/],
+    [{ origin: "https://example.com", permission: "unknown" }, /Unsupported browser site permission/],
+    [{ permission: "notifications" }, /require a valid origin/],
   ]) {
-    assert.throws(() => browser.setBrowserSettings({ promptForDownloadLocation: true, ...invalid }));
+    assert.throws(() => browser.setBrowserSettings({ promptForDownloadLocation: true, ...invalid }), reason);
     assert.deepEqual(browser.getBrowserSettings(), before);
   }
 });
