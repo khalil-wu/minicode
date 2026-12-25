@@ -114,7 +114,31 @@ async function installSourceChrome(source, initial) {
       const behavior = { enabled: true, kind: "all", actionMinWidth: 22, reserveMinWidth: false,
         overflowsLast: action => action.id === "_minicode.shell.chat", getAvailableWidth };
       bar.options.responsiveBehavior = behavior;
-      const fit = () => title.actionToolBar === bar ? bar.relayout() : syncTitleActions();
+      const minimumWidth = () => {
+        // A collapsed menu, native traffic lights and navigation can exceed
+        // the grid minimum once the activity bar is hidden. Measure only the
+        // fixed controls, never the width of an expanded menu or search box.
+        const menu = leftContent.querySelector(".menubar.overflow-menu-only");
+        const controls = leftContent.querySelector(".window-controls-container");
+        const picker = centerContent.querySelector(".command-center-center");
+        if (!menu || !controls || !picker) return 0;
+        const box = picker.getBoundingClientRect();
+        if (!box.height) return 0;
+        const center = centerContent.getBoundingClientRect();
+        const margins = getComputedStyle(centerContent);
+        const left = controls.getBoundingClientRect().width + menu.getBoundingClientRect().width
+          + (parseFloat(getComputedStyle(menu).marginLeft) || 0);
+        const target = box.left - center.left + box.height + (parseFloat(getComputedStyle(picker).marginRight) || 0);
+        // titlebarpart.css shares the remaining row 60:20 between center
+        // and right when the left is at min-content. Keep More Actions too.
+        const more = behavior.actionMinWidth + (parseFloat(getComputedStyle(actionToolBarElement).paddingRight) || 0);
+        return Math.ceil(left + (parseFloat(margins.marginLeft) || 0) + target + (parseFloat(margins.marginRight) || 0)
+          + Math.max(target / 3, more));
+      };
+      const fit = () => {
+        if (title.actionToolBar === bar) bar.relayout();
+        publish();
+      };
       const observer = new ResizeObserver(fit);
       observer.observe(rootContainer);
       observer.observe(leftContent);
@@ -123,7 +147,7 @@ async function installSourceChrome(source, initial) {
       const changes = new MutationObserver(fit);
       changes.observe(centerContent, { childList: true, subtree: true });
       changes.observe(actionToolBarElement, { childList: true });
-      titleActions = { bar, dispose() {
+      titleActions = { bar, minimumWidth, dispose() {
         titleActions = undefined;
         observer.disconnect();
         changes.disconnect();
@@ -145,8 +169,8 @@ async function installSourceChrome(source, initial) {
       }
       const width = layoutService?.mainContainerDimension?.width;
       if (!grid || !Number.isFinite(width) || width <= 0) return;
-      const gridMinimum = grid.minimumWidth;
-      if (!Number.isFinite(gridMinimum)) return;
+      if (!Number.isFinite(grid.minimumWidth)) return;
+      const gridMinimum = Math.max(grid.minimumWidth, titleActions?.minimumWidth() ?? 0);
       // Layout.getMaximumEditorDimensions already accounts for visible bars
       // and the panel orientation. EditorPart.minimumWidth is capped by the
       // current viewport, so use the original constraint before that cap.
