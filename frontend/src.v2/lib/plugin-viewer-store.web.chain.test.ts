@@ -9,6 +9,7 @@ vi.mock("../desktop/runtime", async (importOriginal) => {
 
 import {
   readPluginViewerPreferences,
+  removePreferredUrlViewer,
   savePreferredFileViewer,
   savePreferredUrlViewer,
 } from "./plugin-viewer-store";
@@ -49,4 +50,27 @@ describe("web plugin viewer preference writes", () => {
       [key]: '["owned-app"]',
     });
   });
+});
+
+it("reads the committed map after acquiring the shared viewer lock, including URL removals", async () => {
+  const other = preferredViewerStorageKey("local", "txt");
+  const url = MCP_DEEP_LINK_SERVER_PREFIX + "first";
+  const sibling = MCP_DEEP_LINK_SERVER_PREFIX + "second";
+  const request = vi.fn(async (_key: string, write: () => Promise<unknown>) => {
+    // Another window commits while this one waits for its turn.
+    localStorage.setItem("minicode:preferredViewers", JSON.stringify({ [other]: "default" }));
+    localStorage.setItem("minicode:preferredUrlViewers", JSON.stringify({ [url]: "old", [sibling]: "new" }));
+    return write();
+  });
+  vi.stubGlobal("navigator", { locks: { request } });
+  try {
+    expect(await savePreferredFileViewer("local", "csv", "sheet")).toEqual({
+      [other]: "default", [preferredViewerStorageKey("local", "csv")]: "sheet",
+    });
+    expect(await savePreferredUrlViewer(url, "changed")).toEqual({ [url]: "changed", [sibling]: "new" });
+    expect(await removePreferredUrlViewer(url)).toEqual({ [sibling]: "new" });
+    expect(request).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
