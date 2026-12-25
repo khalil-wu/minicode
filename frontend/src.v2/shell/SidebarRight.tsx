@@ -660,12 +660,22 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
     onClickCapture: event => { if (suppressTabClick.current && event.detail > 0) { event.preventDefault(); event.stopPropagation(); } suppressTabClick.current = false; },
     onKeyDown: event => {
       cancelTabFocus();
-      // Codex XHx2.G filters modified keys before dispatching a tab close.
-      if (event.defaultPrevented || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey
-        || !["ArrowLeft", "ArrowRight", "Home", "End", "Delete"].includes(event.key)) return;
+      if (event.defaultPrevented || event.altKey || event.metaKey || event.ctrlKey) return;
       const button = event.target;
       if (!(button instanceof HTMLButtonElement) || button.getAttribute("role") !== "tab"
         || button.disabled || button.hidden || button.closest("[inert]")) return;
+      // Codex 509236 _q / 182679 zuK9.y routes keyboard menus through the same
+      // contextmenu handler as a right click, anchored to the main button.
+      if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
+        event.preventDefault();
+        const { left, bottom } = button.getBoundingClientRect();
+        button.dispatchEvent(new MouseEvent("contextmenu", {
+          bubbles: true, cancelable: true, clientX: left, clientY: bottom,
+        }));
+        return;
+      }
+      // Codex XHx2.G filters modified keys before dispatching a tab close.
+      if (event.shiftKey || !["ArrowLeft", "ArrowRight", "Home", "End", "Delete"].includes(event.key)) return;
       if (event.key === "Delete") {
         if (!event.currentTarget.querySelector("[data-panel-tab-close]:enabled")) return;
         event.preventDefault(); event.stopPropagation();

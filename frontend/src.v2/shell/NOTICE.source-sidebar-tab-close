@@ -65,3 +65,9 @@ Installed Codex Desktop 26.1218.51550, webview/assets/async/509236.9d5822ab29.js
   (4017575, 4200900, tabIndex -1) or LywJ.x (7096168, 7086857) with the
   active composer lookup (7089775). MiniCode waits for existing owners to
   confirm a successful close and uses its registered composer inputs.
+  _q (4032379, 4034121) and zuK9.y in 182679.127b0c668f.js (1089334)
+  open a keyboard context menu at the lower left of the tab button via a
+  bubbling, cancelable contextmenu event. Both ContextMenu and Shift+F10
+  reject Alt, Control and Meta. The regular vi row (4051122) passes tab,
+  distinct from the fixed strip control (4041699) that passes pinned.
+  MiniCode uses the regular shared row handler for its panel tab buttons.

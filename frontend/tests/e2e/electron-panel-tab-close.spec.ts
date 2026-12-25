@@ -112,6 +112,19 @@ test("pressing the upper half of a sidebar close button keeps the icon and hit t
     await page.mouse.move(to.x + 8, to.y + 13, { steps: 12 });
     await page.mouse.up();
     await expect.poll(keys).toEqual([second, first]);
+    const tabMenu = page.getByRole("menu", { name: "标签页操作" });
+    for (const shortcut of ["Shift+F10", "ContextMenu"]) {
+      const activeTab = await selected.getAttribute("id");
+      const button = tabs.first().getByRole("tab");
+      await button.press(shortcut);
+      await expect(tabMenu).toBeFocused();
+      await expect(tabMenu.getByRole("menuitem", { name: "在右侧新建标签页" })).toBeVisible();
+      await expect(selected).toHaveAttribute("id", activeTab!);
+      await page.keyboard.press("Escape");
+      await expect(tabMenu).toHaveCount(0);
+      await expect(button).toBeFocused();
+      await expect.poll(keys).toEqual([second, first]);
+    }
     for (const label of ["在右侧新建标签页", "复制标签页"]) {
       const before = await keys();
       await tabs.first().click({ button: "right" });

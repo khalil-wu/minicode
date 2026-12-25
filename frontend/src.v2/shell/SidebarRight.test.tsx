@@ -1074,6 +1074,62 @@ describe("SidebarRight activity", () => {
     expect(useAppStore.getState().rightPanelOpen).toBe(false);
   });
 
+  it("opens the sidebar tab menu at the focused button via Shift+F10 or ContextMenu without selecting it", async () => {
+    browserFixtureCount = 2;
+    terminalFixtureCount = 1;
+    useAppStore.setState({ rightStackTab: "browser", appMode: "cowork", draft: "Keep menu draft" });
+    render(<SidebarRight />);
+    const browser = await screen.findByRole("tab", { name: "浏览器", exact: true });
+    act(() => useAppStore.getState().setRightStackTab("terminal"));
+    const terminal = await screen.findByRole("tab", { name: "终端 1" });
+    act(() => useAppStore.getState().setRightStackTab("diff"));
+    const changes = await screen.findByRole("tab", { name: "打开变更" });
+
+    for (const tab of [browser, terminal, changes]) {
+      const events: MouseEvent[] = [];
+      tab.addEventListener("contextmenu", event => events.push(event as MouseEvent));
+      vi.spyOn(tab, "getBoundingClientRect").mockReturnValue(new DOMRect(124, 8, 147, 26));
+      for (const shortcut of [{ key: "F10", shiftKey: true }, { key: "ContextMenu" }]) {
+        tab.focus();
+        expect(fireEvent.keyDown(tab, shortcut)).toBe(false);
+        expect(events).toHaveLength(1);
+        const menuEvent = events.pop()!;
+        expect(menuEvent.target).toBe(tab);
+        expect(menuEvent).toMatchObject({ bubbles: true, cancelable: true, defaultPrevented: true, clientX: 124, clientY: 34 });
+        const menu = screen.getByRole("menu", { name: "标签页操作" });
+        expect([menu.style.left, menu.style.top]).toEqual(["124px", "34px"]);
+        expect(document.activeElement).toBe(menu);
+        fireEvent.keyDown(menu, { key: "Escape" });
+        expect(screen.queryByRole("menu")).toBeNull();
+        expect(document.activeElement).toBe(tab);
+        expect(changes.getAttribute("aria-selected")).toBe("true");
+        expect(useAppStore.getState()).toMatchObject({ rightStackTab: "diff", draft: "Keep menu draft" });
+      }
+    }
+  });
+
+  it("keeps modified shortcuts and auxiliary controls outside sidebar tab keyboard menus", async () => {
+    useAppStore.setState({ rightStackTab: "diff" });
+    render(<SidebarRight />);
+    const tab = await screen.findByRole("tab", { name: "打开变更" });
+    const close = tab.parentElement!.querySelector<HTMLButtonElement>("[data-panel-tab-close]")!;
+    expect(fireEvent.keyDown(tab, { key: "F10" })).toBe(true);
+    for (const shortcut of [{ key: "F10", shiftKey: true }, { key: "ContextMenu" }]) {
+      for (const modifier of ["altKey", "ctrlKey", "metaKey"]) {
+        expect(fireEvent.keyDown(tab, { ...shortcut, [modifier]: true })).toBe(true);
+      }
+      expect(fireEvent.keyDown(close, shortcut)).toBe(true);
+      tab.parentElement!.setAttribute("inert", "");
+      expect(fireEvent.keyDown(tab, shortcut)).toBe(true);
+      tab.parentElement!.removeAttribute("inert");
+      expect(screen.queryByRole("menu")).toBeNull();
+    }
+    fireEvent.contextMenu(tab, { clientX: 225, clientY: 19 });
+    const menu = screen.getByRole("menu", { name: "标签页操作" });
+    expect([menu.style.left, menu.style.top]).toEqual(["225px", "19px"]);
+    expect(screen.getByRole("tab", { name: "打开变更" })).toBe(tab);
+  });
+
   it("only consumes plain Delete on a closable sidebar tab button", async () => {
     browserFixtureCount = 2;
     terminalFixtureCount = 1;
