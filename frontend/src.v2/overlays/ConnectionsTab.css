@@ -57,6 +57,7 @@
 .remote-connection-color-backdrop { position: fixed; inset: 0; z-index: calc(var(--z-dialog) + 1); }
 .remote-connection-color-menu {
   position: fixed;
+  will-change: transform;
   left: 0;
   top: 0;
   display: flex;
