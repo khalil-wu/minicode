@@ -705,7 +705,7 @@ def test_missing_managed_worktree_under_outer_git_repo_forgets_inner_repo_store(
         monkeypatch.setattr("backend.memory.generation.memory_settings_for_workspace", lambda *a, **kw: config.memories)
         monkeypatch.setattr(conversation_handlers, "_stop_conversation_run", AsyncMock(return_value=True))
         monkeypatch.setattr(conversation_handlers, "_broadcast_conversation_lists", AsyncMock(return_value=[]))
-        monkeypatch.setattr("backend.tasks.scheduler.get_global_scheduler", lambda: SimpleNamespace(pause_for_conversation=AsyncMock(return_value=1), destroy_for_conversation=AsyncMock(), list_tasks=lambda: []))
+        monkeypatch.setattr("backend.tasks.scheduler.scheduler_for_archive", lambda _: None)
         monkeypatch.setattr("backend.preview.launcher.stop_preview_launches_for_conversation", AsyncMock(return_value=[]))
 
         manager = WebSocketManager()

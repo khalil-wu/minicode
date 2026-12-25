@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -23,10 +23,12 @@ def _archive(parent, **overrides):
 def _isolate_archive_work(monkeypatch):
     from backend.tasks import scheduler
     from backend.ws.handlers import conversation
-    pause = AsyncMock(return_value=True)
-    monkeypatch.setattr(scheduler, "get_global_scheduler", lambda: type("Scheduler", (), {"pause_for_conversation": pause})())
+    host = Mock(spec=scheduler.TaskScheduler)
+    host.suspend_for_conversation = AsyncMock(return_value=True)
+    host._delete_archived_heartbeats.return_value = 0
+    monkeypatch.setattr(scheduler, "get_global_scheduler", lambda: host)
     monkeypatch.setattr(conversation, "_schedule_long_term_memory_forgetting", lambda *_args: None)
-    return pause
+    return host.suspend_for_conversation
 
 
 @pytest.mark.asyncio

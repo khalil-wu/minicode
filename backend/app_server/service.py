@@ -9053,35 +9053,24 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
             # 3. Stop/suspend matching scheduled tasks before taking the query mutation fence.
             try:
-                from backend.tasks.scheduler import get_global_scheduler
+                from backend.tasks.scheduler import get_global_scheduler, scheduler_for_archive
 
-                cand_scheduler = get_global_scheduler()
-                has_scheduled = any(
-                    str(getattr(task, "conversation_id", "") or "").strip() == tid
-                    for task in getattr(cand_scheduler, "_tasks", {}).values()
-                ) or any(
-                    str(getattr(run, "conversation_id", "") or "").strip() == tid
-                    for run in getattr(cand_scheduler, "_runs", {}).values()
-                )
-                if has_scheduled:
-                    scheduler = cand_scheduler
-                    remaining = max(0.05, deadline - time.monotonic())
-                    if operation == "archive":
-                        sched_ok = await await_with_deadline(
-                            scheduler.pause_for_conversation(tid),
-                            timeout=remaining,
-                            label=f"scheduled work for archived thread {tid}",
-                        )
-                    else:
-                        if callable(getattr(scheduler, "suspend_for_conversation", None)):
-                            scheduler_fenced = True
-                            sched_ok = await await_with_deadline(
-                                scheduler.suspend_for_conversation(tid),
-                                timeout=remaining,
-                                label=f"scheduled work for deleted thread {tid}",
-                            )
-                        else:
-                            sched_ok = True
+                if operation == "archive":
+                    scheduler = scheduler_for_archive(self.repository)
+                else:
+                    candidate = get_global_scheduler()
+                    if any(
+                        str(getattr(item, "conversation_id", "") or "").strip() == tid
+                        for field in ("_tasks", "_runs") for item in getattr(candidate, field, {}).values()
+                    ):
+                        scheduler = candidate
+                if scheduler is not None and callable(getattr(scheduler, "suspend_for_conversation", None)):
+                    scheduler_fenced = True
+                    sched_ok = await await_with_deadline(
+                        scheduler.suspend_for_conversation(tid),
+                        timeout=max(0.05, deadline - time.monotonic()),
+                        label=f"scheduled work for {termination} thread {tid}",
+                    )
                     if not sched_ok:
                         raise JsonRpcError(
                             INTERNAL_ERROR,
@@ -9172,7 +9161,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
             # 6. Commit the durable state transition only after all writers drained.
             if operation == "archive":
-                updated = await to_thread_cancel_safe(self.repository.set_archived, tid, True)
+                from backend.tasks.scheduler import commit_conversation_archive
+
+                updated = await commit_conversation_archive(self.repository, tid, scheduler)
                 if updated is None:
                     raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
                 popped_rt = self._thread_runtimes.pop((store_id, tid), None)
