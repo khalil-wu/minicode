@@ -19,7 +19,7 @@ from backend.agent.public_projection import (
 )
 from backend.agent.state import AgentState
 from backend.agent.value_utils import finite_number, nonnegative_int
-from backend.llm.responses_metadata import RESERVED_METADATA_KEYS, is_targeted_continuation
+from backend.llm.responses_metadata import RESERVED_METADATA_KEYS, is_targeted_continuation, responses_review_metadata
 from backend.llm.base import (
     UsageInfo,
     _normalize_usage_int,
@@ -835,6 +835,8 @@ def build_provider_attempt_metadata(
         # ExecutionMetadata::apply_to runs after flattening the input extras.
         # Capture the issuing step, including any model change during a steer.
         if snapshot is not None and source.get("request_kind") == "turn":
+            if (review := getattr(snapshot, "responses_auto_review_enabled", None)) is not None:
+                source.update(responses_review_metadata(snapshot.model_info, review))
             source["model"] = snapshot.model
             effort = snapshot.thinking_level
             if effort and effort != "off":

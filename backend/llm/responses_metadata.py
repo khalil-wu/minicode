@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from typing import Any
 
+from backend.llm.provider_contracts import ModelDefinition
 from backend.version import __version__
 
 # core/src/responses_metadata.rs::RESERVED_METADATA_KEYS at 37103d7f.
@@ -24,6 +26,23 @@ RESERVED_METADATA_KEYS = frozenset({
 BACKWARD_COMPATIBLE_RESERVED_METADATA_KEYS = frozenset({
     "guardian_recorded_items", "window_number", "forked_from_ordinal_exclusive", "analytics_enabled",
 })
+
+
+def routes_approval_policy_to_guardian(policy: str, reviewer: str | None) -> bool:
+    return policy in ("on-request", "granular") and reviewer in ("auto_review", "guardian_subagent")
+
+
+def responses_review_metadata(model: ModelDefinition | None, auto_review_enabled: bool) -> dict[str, bool]:
+    """Codex ExecutionMetadata and TurnMetadataState use the same three review flags."""
+    extra = model.extra if model is not None else {}
+    guardian = extra.get("guardian")
+    if guardian is None:
+        required = extra.get("node_repl_auto_review_required") is True
+    else:
+        mode = guardian.get("computer_use") if isinstance(guardian, Mapping) else None
+        required = isinstance(mode, str) and mode != "disabled"
+    return {"auto_review_enabled": auto_review_enabled, "node_repl_auto_review_required": required,
+            "node_repl_disabled": extra.get("node_repl_disabled") is True}
 
 
 def configured_turn_metadata(configured: tuple[tuple[str, str], ...]) -> dict[str, str]:
