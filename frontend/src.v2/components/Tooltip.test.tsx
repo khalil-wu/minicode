@@ -77,6 +77,49 @@ it("keeps the original physical pixel when a sidebar hint is centered between CS
   }
 });
 
+it("keeps an open Code chat hint clear of the native view when the sash moves", () => {
+  let width = 300;
+  let place: (() => void) | undefined;
+  const chatLeft = () => window.innerWidth - width;
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (this.dataset.sourceCodeChat) return new DOMRect(chatLeft(), 0, width, window.innerHeight);
+    if (this.classList.contains("mc-tip")) return new DOMRect(chatLeft() + 89, 540, 28, 28);
+    const wrapped = this.style.maxWidth === "154px";
+    return new DOMRect(0, 0, wrapped ? 154 : 218, wrapped ? 48 : 30);
+  });
+  try {
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private readonly callback: () => void) {}
+      observe(node: HTMLElement) { if (node.dataset.sourceCodeChat) place = this.callback; }
+      disconnect() {}
+    });
+    render(<aside data-source-code-chat="true"><input aria-label="Message" />
+      <Tip content="Review hooks · 1 needs approval" delayDuration={0}><button>Review hooks</button></Tip>
+    </aside>);
+    const input = screen.getByRole("textbox");
+    act(() => input.focus());
+    vi.useFakeTimers();
+    const target = screen.getByRole("button").parentElement!;
+    fireEvent.pointerEnter(target);
+    act(() => vi.runOnlyPendingTimers());
+    const hint = screen.getByRole("tooltip");
+    expect(tooltipPosition(hint)).toEqual({ left: chatLeft() + 8, top: 508 });
+    expect(place).toBeDefined();
+    width = 170;
+    act(() => place!());
+    expect(hint.style.maxWidth).toBe("154px");
+    expect(tooltipPosition(hint)).toEqual({ left: chatLeft() + 8, top: 490 });
+    width = 384;
+    act(() => place!());
+    expect(tooltipPosition(hint)).toEqual({ left: chatLeft() + 8, top: 508 });
+    fireEvent.pointerLeave(target);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(document.activeElement).toBe(input);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("waits for pointer intent and dismisses the open hint before the enclosing surface", () => {
   vi.useFakeTimers();
   const escape = vi.fn();
