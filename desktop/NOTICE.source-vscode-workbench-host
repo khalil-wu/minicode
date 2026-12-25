@@ -262,7 +262,9 @@ the old contents and do not transfer to the new server process.
 Hidden workspaces without a visible intent remain hidden. The original
 parent will-prevent-unload hook also invokes this restoration if its final draft
 barrier vetoes after source drain; that hook does not reset the quit request.
-Source timeouts cancel the parent without forcing the source to close. An
+Source timeouts cancel the parent without forcing the source to close. Each
+preflight uses the native close timeout, including hidden workspaces. Expiry
+detaches the pending command listeners so a retry gets a new check. An
 expired preparation result cannot dispatch a later native close. Only an already
 dispatched native close retains its exact late destruction/veto observation;
 normal-close receipt classification requires that real dispatch, and recovery

@@ -1806,6 +1806,32 @@ test("concurrent closes share only their pending original check and the next att
   assert.equal(f.views[0].scripts.filter(script => script.includes("_minicode.checkWindowClose")).length, 2);
 });
 
+test("a stalled hidden workspace expires its close preflight and its late approval cannot authorize a retry", async t => {
+  const stale = deferred(), retry = deferred();
+  let checks = 0;
+  const f = await setup(t, { executeJavaScript(view, script) {
+    if (view !== f.views[0] || !script.includes("_minicode.checkWindowClose")) return true;
+    return ++checks === 1 ? stale.promise : retry.promise;
+  } });
+  await f.show(f.workspaceA); await f.show(f.workspaceB);
+  const hidden = f.views[0].webContents;
+  const listeners = () => ["destroyed", "did-navigate"].map(name => hidden.listenerCount(name));
+  const initial = listeners();
+  const first = f.host.checkWindowClose(f.owner);
+  assert.equal(f.host.checkWindowClose(f.owner), first);
+  const watchdog = setTimeout(() => stale.resolve(true), 5500);
+  try { await assert.rejects(first, /did not acknowledge/); }
+  finally { clearTimeout(watchdog); }
+  assert.deepEqual(listeners(), initial);
+  const second = f.host.checkWindowClose(f.owner);
+  stale.resolve(true); retry.resolve(false);
+  assert.equal(await second, false);
+  assert.equal(checks, 2);
+  assert.deepEqual(listeners(), initial);
+  assert.equal(hidden.isDestroyed(), false);
+  assert.equal(f.host.getState(f.owner).workspaceRoot, f.workspaceB);
+});
+
 test("an unavailable original close consumer fails closed and leaves the source view alive", async t => {
   const f = await setup(t, { executeJavaScript() { throw new Error("source command unavailable"); } });
   await f.show();
