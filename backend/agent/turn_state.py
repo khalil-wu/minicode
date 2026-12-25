@@ -73,17 +73,21 @@ def is_sleep_item_event(event_type: str, data: dict[str, Any]) -> bool:
 def project_sleep_item(blocks: list[dict[str, Any]], data: dict[str, Any]) -> dict[str, Any]:
     """Upsert the extension item by ID as in thread_history.rs:732-822."""
     item = data["item"]
-    index = next((i for i, block in enumerate(blocks) if block.get("type") == "thread_item"
-                  and block["item"].get("type") == "sleep" and block["item"]["id"] == item["id"]), None)
-    previous = blocks[index]["item"] if index is not None else {}
     projected = {"id": item["id"], "type": "sleep", "durationMs": item["duration_ms"],
-                 "startedAtMs": previous.get("startedAtMs", data.get("started_at_ms")),
-                 "completedAtMs": data.get("completed_at_ms", previous.get("completedAtMs"))}
-    block = {"type": "thread_item", "item": projected}
-    if index is None:
-        blocks.append(block)
-    else:
-        blocks[index] = block
+                 "startedAtMs": data.get("started_at_ms"), "completedAtMs": data.get("completed_at_ms")}
+    for block in blocks:
+        previous = block.get("item") if block.get("type") == "thread_item" else None
+        if not isinstance(previous, dict) or previous.get("type") != "sleep" or previous.get("id") != item["id"]:
+            continue
+        # A reconnect can first see only the completion. Fill a missing
+        # start on replay without reopening an already completed item.
+        if previous.get("startedAtMs") is not None:
+            projected["startedAtMs"] = previous["startedAtMs"]
+        if projected["completedAtMs"] is None:
+            projected["completedAtMs"] = previous.get("completedAtMs")
+        block["item"] = projected
+        return projected
+    blocks.append({"type": "thread_item", "item": projected})
     return projected
 
 
