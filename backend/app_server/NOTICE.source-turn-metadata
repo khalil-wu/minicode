@@ -59,3 +59,10 @@ set_responses_api_metadata, responses_metadata_template, ExecutionMetadata.
 The configured extras take precedence over client extras before the
 executing step supplies the actual model and reasoning effort. Standalone
 and automatic compaction keep the configured extras without step settings.
+
+core/src/tools/handlers/extension_tools.rs::to_extension_call obtains a
+separate header from TurnMetadataState::current_meta_value_for_extension_request.
+ext/image-generation/src/backend.rs and ext/web-search/src/tool.rs forward it
+to the native provider. The provider sees the issuing model, configured extras
+and local package version without a Responses request kind, tool inventory or
+review target. See app-server/tests/suite/v2/{imagegen_extension,web_search}.rs.

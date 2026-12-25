@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -27,6 +28,7 @@ from backend.tests.test_imagegen_skill_chain import image_api, png
 from backend.tests.test_model_runtime import _FakeAuthStorage
 from backend.tools.native_image_generation import image_generation_available
 from backend.tools.toolsets import ACTIVE_TOOLSET_POLICY_METADATA_KEY, ToolsetPolicy
+from backend.version import __version__
 
 
 def source_snapshot(*, url="https://source.invalid/v1", actor=True, vision=True, feature=True, animation=False, provider="custom", runtime=None):
@@ -128,13 +130,24 @@ def context_for(tmp_path, snapshot, registry, active):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("edit", [False, True])
-async def test_real_authorized_source_imagegen_posts_fixed_json_request_and_current_provider_identity(image_api, tmp_path, edit):
+@pytest.mark.parametrize("targeted", [False, True])
+async def test_real_authorized_source_imagegen_posts_fixed_json_request_and_current_provider_identity(image_api, tmp_path, edit, targeted):
     host, requests, encoded = image_api
     snapshot = source_snapshot(url=host + "/v1")
+    settings = replace(snapshot.config.llm, responses_api_metadata=(("origin", "configured"),
+        ("misalignment_override", "invalid"), ("model", "configured-model"), ("reasoning_effort", "configured-level")))
+    snapshot = replace(snapshot, config=replace(snapshot.config, llm=settings), thinking_level="high")
     registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"), config=snapshot.config,
         workspace_root=tmp_path, mcp_manager=None)
     active = policy(registry, snapshot)
     context = context_for(tmp_path, snapshot, registry, active)
+    override = '{"review_target":null}' if targeted else '{"timestamp":1750000000}'
+    source = context.metadata["_source_responses_metadata"]
+    source.update(origin="client", display_name="Image test 🚀", misalignment_override=override,
+        agent_name="/root", root_turn_id="root", parent_turn_id="prior", history_initialization="new",
+        tool_namespaces_info={"private": {}}, request_kind="turn", codex_version="client", model="client",
+        user_input_requested_during_turn="spoofed", mcp_attribution={"private": True})
+    original = dict(source)
     arguments = {"prompt": "a source purple square", "transparent_background": edit}
     if edit:
         path = tmp_path / "reference.png"
@@ -154,7 +167,12 @@ async def test_real_authorized_source_imagegen_posts_fixed_json_request_and_curr
     assert headers["Authorization"] == "Bearer active-key"
     assert headers["x-openai-actor-authorization"] == "source-actor"
     assert headers["x-codex-image-turn-id"] == "source-turn"
-    assert json.loads(headers["x-codex-turn-metadata"]) == {"turn_id": "source-turn", "request_kind": "turn"}
+    # Extension calls have no Responses request_kind or private dispatch inventory.
+    assert headers["x-codex-turn-metadata"].isascii()
+    assert json.loads(headers["x-codex-turn-metadata"]) == {"turn_id": "source-turn", "origin": "configured",
+        "display_name": "Image test 🚀", "model": snapshot.model, "reasoning_effort": "high", "codex_version": __version__,
+        **({} if targeted else {"misalignment_override": override})}
+    assert context.metadata["_source_responses_metadata"] == original
     payload = json.loads(raw)
     assert payload == {"prompt": arguments["prompt"], "model": "gpt-image-2", "size": "auto", "quality": "auto",
         "background": "transparent" if edit else "opaque", **({"images": [{"image_url": "data:image/png;base64," +

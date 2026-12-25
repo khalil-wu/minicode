@@ -37,7 +37,7 @@ from backend.llm.command_auth import CommandBearerAuth
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from backend.config import LLMSettings
-from backend.llm.responses_metadata import configured_turn_metadata
+from backend.llm.responses_metadata import configured_turn_metadata, extension_turn_metadata
 from backend.llm.responses_websocket import (
     ResponsesWebSocketPool, ResponsesWebSocketRequest, ResponsesWebSocketSession, WEBSOCKET_BETA,
     TURN_STATE_HEADER,
@@ -3382,11 +3382,10 @@ class OpenAIAdapter(LLMAdapter):
 
         sent_payload, headers = await self._prepare_http_request(payload, metadata=metadata,
             base_headers=self._images_headers())
-        if isinstance(metadata, dict):
-            identity = _responses_client_metadata(metadata)
-            turn_metadata = identity.get("x-codex-turn-metadata")
-            if turn_metadata:
-                headers["x-codex-turn-metadata"] = turn_metadata
+        turn_metadata = extension_turn_metadata(metadata, configured=self._settings.responses_api_metadata,
+            model=self._settings.model, reasoning_effort=self.current_reasoning_effort())
+        if turn_metadata:
+            headers["x-codex-turn-metadata"] = turn_metadata
         url = self._append_query_params(f"{_normalized_openai_base_url(self._settings.base_url)}/alpha/search")
         if self._http_client is None:
             raise RuntimeError("OpenAI HTTP client is not initialized")

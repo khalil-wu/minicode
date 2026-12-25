@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from backend.version import __version__
+
 # core/src/responses_metadata.rs::RESERVED_METADATA_KEYS at 37103d7f.
 # Only client extras are filtered. An internal request may own these keys.
 RESERVED_METADATA_KEYS = frozenset({
@@ -38,3 +40,37 @@ def is_targeted_continuation(value: Any) -> bool:
     except (ValueError, RecursionError):
         return False
     return isinstance(parsed, dict) and "review_target" in parsed
+
+
+# TurnMetadataState::current_meta_value_for_extension_request starts from
+# the turn template, before Responses request and window facts are added.
+_EXTENSION_TURN_FIELDS = frozenset({
+    "session_id", "thread_id", "turn_id", "turn_started_at_unix_ms", "thread_source", "turn_trigger",
+    "forked_from_thread_id", "parent_thread_id", "subagent_kind", "sandbox", "sandbox_mode",
+    "auto_review_enabled", "node_repl_auto_review_required", "node_repl_disabled", "workspaces",
+})
+
+
+def extension_turn_metadata(metadata: dict[str, Any] | None, *, configured: tuple[tuple[str, str], ...],
+                            model: str, reasoning_effort: str | None) -> str | None:
+    """Project the issuing step onto native Images and standalone Search requests."""
+    source = (metadata or {}).get("_source_responses_metadata")
+    if not source:
+        return None
+    result = {key: value for key, value in source.items()
+              if key not in RESERVED_METADATA_KEYS or key in _EXTENSION_TURN_FIELDS}
+    result.update(configured_turn_metadata(configured))
+    if result.get("parent_thread_id") is not None:
+        result.pop("forked_from_thread_id", None)
+    if is_targeted_continuation(result.get("misalignment_override")):
+        result.pop("misalignment_override")
+    result.update(model=model, codex_version=__version__)
+    if reasoning_effort and reasoning_effort != "off":
+        result["reasoning_effort"] = reasoning_effort
+    else:
+        result.pop("reasoning_effort", None)
+    if source.get("user_input_requested_during_turn") is True:
+        result["user_input_requested_during_turn"] = True
+    else:
+        result.pop("user_input_requested_during_turn", None)
+    return json.dumps(result, ensure_ascii=True, separators=(",", ":"))
