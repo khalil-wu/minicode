@@ -1233,6 +1233,70 @@ test("app quit approval cannot discard a replacement draft while the source clos
   assert.equal(f.win.isDestroyed(), true);
 });
 
+test("a window approval during Quit cannot discard a replacement review", async t => {
+  for (const stage of ["open dialog", "Code check", "parent acknowledgement"]) await t.test(stage, async () => {
+    const requests = [];
+    let checks = 0, finishCheck, intent;
+    const f = await reviewQuitFixture({ answer: () => 1,
+      messageBox(_win, { detail }) {
+        return new Promise(resolve => requests.push({ detail, resolve }));
+      },
+      check(_win, record) {
+        record.sourceUnloadRequired = true;
+        if (++checks === 2 && stage === "Code check") return new Promise(resolve => { finishCheck = resolve; });
+        return Promise.resolve(true);
+      },
+      beforeUnload() { intent = f.manager.captureUnloadIntent(f.win); },
+    });
+    const review = id => f.manager.setUnsentReviewComments(f.win, { count: 1, conversationId: id, summary: id });
+    review("A");
+    f.quit();
+    review("B");
+    await f.settle();
+    assert.deepEqual(requests.map(request => request.detail), ["B"]);
+    if (stage === "open dialog") review("C");
+    f.win.beforeUnloadVeto = stage === "parent acknowledgement";
+    requests[0].resolve({ response: 1 });
+    await f.settle();
+    if (stage === "Code check") {
+      review("C");
+      finishCheck(true);
+    } else if (stage === "parent acknowledgement") {
+      assert.equal(intent.sourceUnloadRequired, true);
+      assert.equal("closeConfirmed" in intent, false, "the renderer never receives the review snapshot");
+      review("C");
+      f.win.beforeUnloadVeto = false;
+      assert.equal(f.manager.resumeUnload(f.win, intent.id), true);
+    }
+    await f.settle();
+    assert.equal(f.win.isDestroyed(), false, "approval for B cannot close C");
+    assert.deepEqual(requests.map(request => request.detail), ["B", "C"]);
+    assert.deepEqual(f.events, []);
+    requests[1].resolve({ response: 0 });
+    await f.settle();
+    assert.equal(f.manager.getAppQuitting(), false);
+    assert.equal(f.manager.getWindowRecord(f.win).unsentReviewComments.conversationId, "C");
+    f.quit(); await f.settle();
+    assert.equal(f.alerts.length, 2);
+    assert.equal(f.win.isDestroyed(), true);
+  });
+});
+
+test("the ordinary close preference remains confirmed across an empty review update and parent acknowledgement", async () => {
+  let intent;
+  const f = await sourceCloseFixture({ confirm: true, response: 1, check: async () => true,
+    beforeUnload() { intent = f.manager.captureUnloadIntent(f.win); } });
+  f.win.beforeUnloadVeto = true;
+  f.win.close(); await f.settle();
+  assert.equal(f.state().dialogs, 1);
+  f.manager.setUnsentReviewComments(f.win, 0);
+  f.win.beforeUnloadVeto = false;
+  assert.equal(f.manager.resumeUnload(f.win, intent.id), true);
+  await f.settle();
+  assert.equal(f.state().dialogs, 1);
+  assert.equal(f.win.isDestroyed(), true);
+});
+
 test("app quit retries a pending Code check without restarting shutdown or approving a newer veto", async () => {
   let checks = 0;
   const f = await reviewQuitFixture({ answer: () => 1, check: async () => ++checks === 1 });
