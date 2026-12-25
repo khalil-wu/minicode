@@ -448,6 +448,23 @@ test("W11SET-03: dual-screen presentation slideshow syncs slides/notes/timer and
   assert.ok(createdWindows[1].sent.some((m) => m.ch === "minicode:artifactSession:slideshowState" && m.payload.currentSlideIndex === 1));
   assert.ok(ownerSent.some((m) => m.ch === "minicode:artifactSession:slideshowState" && m.p.speakerNotes === "Updated revenue notes"));
 
+  // main.js forwards session.patched with only the new slides, before the editor syncs.
+  const first = { id: "s1", speakerNotes: "Welcome" };
+  const second = { id: "s2", speakerNotes: "Updated revenue notes" };
+  const reordered = wm.syncPresentationSlideshow("deck-show-1", { slides: [second, first] });
+  assert.equal(reordered.currentSlideIndex, 0);
+  assert.equal(reordered.activeSlide.id, "s2");
+  assert.equal(reordered.nextSlide.id, "s1");
+  const explicit = wm.syncPresentationSlideshow("deck-show-1", { slides: [second, first], currentSlideIndex: 1 });
+  assert.equal(explicit.activeSlide.id, "s1");
+  const reduced = wm.syncPresentationSlideshow("deck-show-1", { slides: [second] });
+  assert.equal(reduced.currentSlideIndex, 0);
+  assert.equal(reduced.activeSlide.id, "s2");
+  assert.equal(reduced.nextSlide, null);
+  assert.equal(reduced.timerRunning, false);
+  assert.equal(createdWindows[1].sent.at(-1).payload.speakerNotes, second.speakerNotes);
+  assert.equal(ownerSent.at(-1).p.currentSlideIndex, 0);
+
   // Closing the stage window tears down the paired notes window cleanly
   createdWindows[0].close();
   assert.equal(createdWindows[1].isDestroyed(), true);
