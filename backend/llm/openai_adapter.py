@@ -6769,6 +6769,7 @@ class OpenAIAdapter(LLMAdapter):
             messages = request_messages
         result: list[dict[str, Any]] = []
         custom_call_ids: set[str] = set()
+        search_call_ids: set[str] = set()
         deferred_tool_notes: list[dict[str, Any]] = []
         for msg in messages:
             windows = native_compaction_windows(msg)
@@ -6849,6 +6850,7 @@ class OpenAIAdapter(LLMAdapter):
                 ]
                 # Codex ContextManager::for_prompt preserves the model's item order.
                 # Keep calls interleaved with their messages and reasoning on replay.
+                search_call_ids.clear()
                 provider_function_call_ids: set[str] = set()
                 first_call = len(provider_items)
                 for index, item in enumerate(provider_items):
@@ -6861,6 +6863,8 @@ class OpenAIAdapter(LLMAdapter):
                         provider_function_call_ids.add(str(item.get("call_id") or item.get("id") or ""))
                         if kind == "custom_tool_call":
                             custom_call_ids.add(item["call_id"])
+                        elif kind == "tool_search_call" and item.get("call_id"):
+                            search_call_ids.add(item["call_id"])
                 assistant_text = _message_content_text(msg.content)
                 provider_replaces_scalar = any(
                     item.get("type") == "agent_message"
@@ -6885,6 +6889,8 @@ class OpenAIAdapter(LLMAdapter):
                     for tc in msg.tool_calls:
                         if tc.id not in provider_function_call_ids:
                             result.append(_responses_function_call_input_item(tc))
+                            if tc.native_type == "tool_search_call":
+                                search_call_ids.add(tc.id)
             elif role == "tool":
                 standalone_items = [
                     deepcopy(item)
@@ -6897,7 +6903,11 @@ class OpenAIAdapter(LLMAdapter):
                 if standalone_items and not str(msg.tool_call_id or "").strip():
                     result.extend(standalone_items)
                     continue
-                if (msg.content_kind == "history.missing_tool_output" and msg.tool_call_id
+                # normalize.rs:78–94, 171–233. An untyped legacy text result is
+                # an orphan function output for a search call, regardless of its text.
+                missing_search = (msg.tool_call_id in search_call_ids and msg.tool_search_output is None
+                                  and msg.content_kind != "code_mode.notify")
+                if ((msg.content_kind == "history.missing_tool_output" or missing_search) and msg.tool_call_id
                         and insert_missing_tool_output(result, msg.tool_call_id)):
                     continue
                 output_item = _responses_function_call_output_item(msg)
