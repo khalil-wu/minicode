@@ -1,4 +1,4 @@
-import { useLayoutEffect } from "react";
+import { useLayoutEffect, useMemo } from "react";
 import { RotateCcw } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
@@ -81,12 +81,12 @@ function NativeConversationMenu({ anchor, position, show, menu, onClose }: {
     // Each gesture creates a fresh position, even when the coordinates match.
     // Ordinary store updates leave the open menu and its callbacks intact.
     return () => request.abort();
-  }, [anchor, position, show, visible]);
+  }, [anchor, position, show, menu, visible]);
   return null;
 }
 
 export const ConversationMenuSurface = ({
-  anchor, position, nativeMenu, focusFirst = true, menuId, conversationId, conversationType, environment, archived, canCopy, isIsolated,
+  anchor, position, nativeMenu, onNativeMenuFallback, focusFirst = true, menuId, conversationId, conversationType, environment, archived, canCopy, isIsolated,
   pinned = false, hasUnreadTurn = false, currentProject = "", projectOptions = [], onPin, onReadState, onProjectChange,
   sectionOptions = [], currentSection, onSectionChange, onNewSection,
   onRename, onCopy, onCopyLink, onCopyMarkdown, onFork, onDelete, onArchive, onClose,
@@ -189,9 +189,15 @@ export const ConversationMenuSurface = ({
       onClick: onDelete,
     }] : []),
   ];
-  if (nativeMenu && position && anchor) {
-    const menu = prepareNativeMenu(items);
-    if (menu) return <NativeConversationMenu key={menuId} anchor={anchor} position={position} show={nativeMenu} menu={menu} onClose={onClose} />;
+  // Each opening has its own position object. A workspace refresh must not
+  // replace an open native menu with a web menu or change its action IDs.
+  const menu = useMemo(() => nativeMenu && position && anchor ? prepareNativeMenu(items) : null,
+    [nativeMenu, position, anchor, menuId]);
+  useLayoutEffect(() => {
+    if (nativeMenu && !menu) onNativeMenuFallback?.();
+  }, [nativeMenu, menu, onNativeMenuFallback]);
+  if (nativeMenu && position && anchor && menu) {
+    return <NativeConversationMenu key={menuId} anchor={anchor} position={position} show={nativeMenu} menu={menu} onClose={onClose} />;
   }
   const bounds = anchor?.getBoundingClientRect() ?? { right: 260, bottom: 80 };
   const resolvedPosition = position ?? { x: bounds.right - 236, y: bounds.bottom + 6 };

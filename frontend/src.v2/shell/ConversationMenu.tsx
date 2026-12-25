@@ -7,6 +7,7 @@ export interface ConversationMenuProps {
   anchor: HTMLElement | null;
   position?: { x: number; y: number };
   nativeMenu?: MiniCodeDesktop["menu"]["showContextMenu"];
+  onNativeMenuFallback?: () => void;
   focusFirst?: boolean;
   menuId: string;
   conversationId: string;

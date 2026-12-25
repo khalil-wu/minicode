@@ -204,7 +204,9 @@ const SessionRowComponent = ({
     : null;
   const showErrorIndicator = !deleting && (sessionStatus === "error" || Boolean(hasError));
   const rowRef = useRef<HTMLDivElement>(null);
-  const [contextInvocation, setContextInvocation] = useState<{ position: { x: number; y: number }; target: HTMLButtonElement; pointer?: boolean } | null>(null);
+  const [contextInvocation, setContextInvocation] = useState<{
+    position: { x: number; y: number }; target: HTMLButtonElement; pointer?: boolean; webFallback?: boolean;
+  } | null>(null);
   const [hoverCardPosition, setHoverCardPosition] = useState<{ left: number; top: number } | null>(null);
   const [cardRenaming, setCardRenaming] = useState(false);
   const [cardRenameValue, setCardRenameValue] = useState(c.title);
@@ -221,7 +223,7 @@ const SessionRowComponent = ({
   const menuId = `conversation-actions-${presentationId}`;
   const showArchiveAction = !deleting && !renaming;
   // HklR / KHOG keep menu shortcuts in the webview on Windows and Linux.
-  const host = menuOpen && recentRow && contextInvocation ? desktop() : undefined;
+  const host = menuOpen && recentRow && contextInvocation && !contextInvocation.webFallback ? desktop() : undefined;
   const nativeMenu = host?.platformInfo?.platform === "darwin" ? host.menu?.showContextMenu : undefined;
   const showPinAction = showArchiveAction && !c.archived && Boolean(onPin || onRemoveFromSection);
   const previewActionCount = Number(showArchiveAction) + Number(showPinAction);
@@ -723,6 +725,8 @@ const SessionRowComponent = ({
           anchor={contextInvocation?.target ?? rowRef.current?.querySelector<HTMLButtonElement>(":scope > button") ?? null}
           position={contextInvocation?.position}
           nativeMenu={nativeMenu}
+          onNativeMenuFallback={() => setContextInvocation(current =>
+            current && current === contextInvocation ? { ...current, webFallback: true } : current)}
           focusFirst={!contextInvocation?.pointer}
           menuId={menuId}
           conversationId={c.id}
