@@ -480,7 +480,9 @@ class ModelRuntime:
         from backend.services.llm_provider_service import NativeModelsCatalog
         originator = NativeModelsCatalog.normalize_originator(originator)
         base = self._base_providers.get(provider_id, {})
-        if "native_provider_info" not in base or self._custom_model_catalog:
+        if "native_provider_info" not in base or any(
+            entry.belongs_to(provider_id) for entry in self._custom_model_catalog.values()
+        ):
             return None
         key = (provider_id, originator)
         owner = self._native_catalogs.get(key)
@@ -4118,7 +4120,7 @@ class ModelRuntime:
         )
         from backend.llm.model_catalog import scoped_custom_model_catalog
 
-        with scoped_custom_model_catalog(self._custom_model_catalog):
+        with scoped_custom_model_catalog(self._custom_model_catalog, provider_id=clean_id):
             wire_effort = reasoning_effort_wire_value(model.id if model is not None else "", effective_effort, wire_api)
             wire_map = reasoning_effort_wire_map(model.id if model is not None else "", levels, wire_api)
         return {

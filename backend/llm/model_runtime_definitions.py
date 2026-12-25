@@ -30,7 +30,7 @@ from backend.config import (
     get_provider_model_metadata,
 )
 from backend.config_helpers import get_declared_provider_model_metadata
-from backend.llm.model_catalog import custom_model_catalog_snapshot
+from backend.llm.model_catalog import custom_model_catalog_snapshot, scoped_custom_model_catalog
 from backend.llm.model_selection import REASONING_LEVEL_ORDER
 from backend.llm.reasoning_effort import reasoning_effort_wire_map
 from backend.llm.provider_models import ProviderModelsStorage
@@ -1063,16 +1063,16 @@ def _base_model(
 
     declared = get_declared_provider_model_metadata(settings, model_id)
     # A prefix match can supply context limits, never instructions or tools.
-    custom = custom_model_catalog_snapshot().get(model_id.lower()) if api == "openai-responses" else None
-    other_provider = custom is not None and not custom.belongs_to(provider_id)
-    if other_provider:
-        custom = None
-    if custom is not None and custom.native_model_info is not None and not declared:
-        record = custom.native_model_info
-        if record["slug"] == model_id:
-            return _native_catalog_model(provider_id, record,
-                {**settings, "base_url": base_url, "max_tokens": max_tokens}, origin=ModelOrigin.EXPLICIT_CONFIG)
-    metadata = get_provider_model_metadata(settings, model_id, custom_catalog={} if other_provider else None)
+    entries = custom_model_catalog_snapshot() if api == "openai-responses" else {}
+    with scoped_custom_model_catalog(entries, provider_id=provider_id) as catalog:
+        custom = catalog.get(model_id.lower())
+        if custom is not None and custom.native_model_info is not None and not declared:
+            record = custom.native_model_info
+            if record["slug"] == model_id:
+                return _native_catalog_model(provider_id, record,
+                    {**settings, "base_url": base_url, "max_tokens": max_tokens}, origin=ModelOrigin.EXPLICIT_CONFIG)
+        metadata = get_provider_model_metadata(settings, model_id)
+        wire_map = reasoning_effort_wire_map(model_id) if api != "anthropic-messages" else {}
     extra = {
         **source_guardian_model_metadata(model_id),
         **({"model_messages": metadata["model_messages"]} if metadata["model_messages"] is not None else {}),
@@ -1128,7 +1128,7 @@ def _base_model(
         max_output_tokens_source=str(metadata["max_output_tokens_source"]),
         max_output_tokens_verified=bool(metadata["max_output_tokens_verified"]),
         reasoning_effort_levels=tuple(metadata["reasoning_effort_levels"]),
-        thinking_level_map=(reasoning_effort_wire_map(model_id) or None) if api != "anthropic-messages" else None,
+        thinking_level_map=wire_map or None,
         default_reasoning_effort=str(metadata["default_reasoning_effort"]),
         default_reasoning_summary=str(metadata["default_reasoning_summary"]),
         supports_custom_tools=metadata["supports_custom_tools"],
