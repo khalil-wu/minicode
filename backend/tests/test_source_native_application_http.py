@@ -81,6 +81,10 @@ class Endpoint(BaseHTTPRequestHandler):
         self.server.started.set()
         if self.path.endswith("/delay"):
             time.sleep(0.15)
+        if self.path.endswith("/hold-headers"):
+            self.server.release_headers.wait(timeout=5)
+            self.close_connection = True
+            return
         if self.path.endswith("/redirect"):
             self.send_response(302)
             self.send_header("Location", self.server.redirect_target)
@@ -122,6 +126,7 @@ def endpoint_factory(tls_material, tmp_path):
         server = ThreadingHTTPServer(("127.0.0.1", 0), Endpoint)
         server.daemon_threads = True
         server.received = []
+        server.release_headers = threading.Event()
         server.started, server.body_started, server.response_closed = (threading.Event() for _ in range(3))
         if tls:
             directory = tls_material["directory"]
@@ -166,13 +171,19 @@ async def test_source_total_timeout_and_no_httpx_phase_projection(endpoint_facto
     async with application_http_client(url, proxy_mode="direct",
             source_options=SourceHttpOptions(codex_default_headers=False)) as client:
         assert (await client.get(url + "/delay", timeout=httpx.Timeout(0.001))).status_code == 200
-    async with application_http_client(url, proxy_mode="direct",
-            source_options=SourceHttpOptions(timeout_milliseconds=40, codex_default_headers=False)) as client:
-        with pytest.raises(SourceTransportError) as failure:
-            await client.get(url + "/delay")
+    # Leave time for the loopback connection under load. Hold the response until
+    # the native deadline fires, independent of the short delay tested above.
+    try:
+        async with application_http_client(url, proxy_mode="direct",
+                source_options=SourceHttpOptions(timeout_milliseconds=1000, codex_default_headers=False)) as client:
+            with pytest.raises(SourceTransportError) as failure:
+                await client.get(url + "/hold-headers")
+    finally:
+        server.release_headers.set()
     assert failure.value.variant == "Timeout"
     assert failure.value.data["sourceCommit"] == SOURCE_COMMIT
     assert len(server.received) == 2
+    assert [row["target"] for row in server.received] == ["/delay", "/hold-headers"]
 
 
 @pytest.mark.asyncio
