@@ -199,6 +199,7 @@
       "managed-network-policy.js",
       "native-browser-proxy.js",
       "chromium-browser-service.js",
+      "local-ipc-server.js",
       "artifact-session-host.js",
       "artifact-template-picker-mcp.mjs",
       "presentation-slideshow-preload.js",
