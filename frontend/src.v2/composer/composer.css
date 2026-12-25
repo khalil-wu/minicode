@@ -1584,7 +1584,7 @@ html[data-reduced-motion="true"] :is(.composer-model-menu, .composer-model-menu 
 /* Official Codex 26.1201 unified glass popover surface (overrides ui-polish none rules) */
 :root body :is(
   .mc-dropdown-menu.composer-add-menu,
-  .mc-dropdown-menu.composer-menu-list,
+  .mc-dropdown-menu.composer-menu-list:where(:not([data-kind="mention"])),
   .mc-dropdown-menu.composer-project-menu,
   .mc-dropdown-menu.composer-worktree-env-popover
 ) {
@@ -1599,7 +1599,7 @@ html[data-reduced-motion="true"] :is(.composer-model-menu, .composer-model-menu 
 
 :root body :is(
   .composer-add-menu > button,
-  .composer-menu-list .composer-menu-item,
+  .composer-menu-list:where(:not([data-kind="mention"]), .composer-add-menu) .composer-menu-item,
   .composer-project-menu button
 ) {
   border-radius: 10px !important;
@@ -1761,6 +1761,22 @@ html[data-reduced-motion="true"] :is(.composer-model-menu, .composer-model-menu 
 .composer-menu-list {
   width: 100%;
   padding: 4px;
+}
+
+/* zUwx.W default suggestion chrome for typed @, separate from the floating add menu. */
+.mc-dropdown-menu.composer-menu-list[data-kind="mention"][role="listbox"] {
+  border: 1px solid var(--codex-border-default);
+  background: var(--codex-surface-elevated-secondary);
+  border-radius: var(--radius-2xl);
+  corner-shape: round;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
+  --mention-description: var(--vscode-descriptionForeground, light-dark(rgb(from var(--codex-base-ink) r g b / .494), rgb(from var(--codex-base-ink) r g b / .498)));
+}
+.composer-menu-list[data-kind="mention"][role="listbox"] .composer-menu-item {
+  border-radius: var(--radius-xl);
+  corner-shape: round;
 }
 
 .composer-menu-section-label {

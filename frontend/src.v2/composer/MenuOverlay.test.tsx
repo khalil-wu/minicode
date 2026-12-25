@@ -349,6 +349,7 @@ describe("MenuOverlay mentions", () => {
     expect(rows.map(row => row.querySelector(".composer-menu-name")?.textContent)).toEqual([
       "evidence-file.md", "evidence-folder", "deep.md",
     ]);
+    expect(rows.map(row => row.querySelector("svg")?.dataset.sourceIcon)).toEqual(["document", "folder-light-16", "document"]);
     expect(rows[0].getAttribute("aria-selected")).toBe("true");
     fireEvent.keyDown(document, { key: "ArrowDown" });
     fireEvent.keyDown(document, { key: "Enter" });
@@ -878,6 +879,14 @@ describe("composer native surfaces after the production stylesheet chain", () =>
       const options = await screen.findAllByRole("option");
       expect(options).toHaveLength(2);
       const header = screen.getByText("文件", { selector: ".composer-menu-section-label" });
+      const menu = screen.getByRole("listbox");
+      expect(menu.matches('[data-kind="mention"]')).toBe(true);
+      expect(getComputedStyle(menu).backdropFilter).toBe("none");
+      expect(getComputedStyle(menu).background).toBe("var(--codex-surface-elevated-secondary)");
+      expect(options[0].querySelector('[data-source-icon="typescript"]')).toBeTruthy();
+      expect(options[1].querySelector('[data-source-icon="folder-light-16"]')).toBeTruthy();
+      expect(composerLength(options[0], "border-radius")).toBe(12);
+      expect(composerLength(options[1], "border-radius")).toBe(12);
       for (const item of [...options, header]) {
         expect(composerLength(item, "font-size")).toBe(13);
         expect(composerLength(item, "line-height")).toBeCloseTo(13 * 1.25 / .875, 4);

@@ -29,3 +29,17 @@ webview/assets/async/301472.0e6ebd2251.js
 SHA-256 0733a12e17860ae7296160ab358678ff0c116b588eea26d351bf9890a21c02d9
 Fso6.P preserves the Work context source order after pulling exact matches
 to the top. The same cached file candidates feed both ranking contexts.
+
+The typed mention list uses nSlY.y, GfJU.s, zUwx.W and zUwx.t from
+509236. Its default variant has a 1px border, opaque secondary elevated
+surface, no shadow and radius-xl rows. D1Hc.u selects the directory icon
+or bgOt.U[bgOt.r(path)]. MiniCode reuses its existing user attachment
+file kind and artwork registry, including the 182679 uPfr document path.
+
+webview/assets/async/953835.37b8cf3858.js
+SHA-256 c25521cfcb8cc3ded64bbbe560f639ca81949e7165bd1c9ab42305139a24e2f5
+zeOu.hm selects LhgS.M for the folder-light-16 suggestion icon.
+
+webview/assets/async/226176.2d3c9fe3ee.js
+SHA-256 92172f29bacb06753522b2a54c0a8b41371b8f88f4c6c6b6f010ba9ffaa6f389
+ComposerMentionIcon.tsx uses the original LhgS.M path for directories.
