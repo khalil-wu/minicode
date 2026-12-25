@@ -51,10 +51,15 @@ _NATIVE_MODEL_DEFAULTS = {
     "supports_search_tool": False, "supports_experimental_context": False, "use_responses_lite": False,
     "supports_reasoning_effort_updates": False, "node_repl_auto_review_required": False, "node_repl_disabled": False,
 }
+# protocol/src/openai_models.rs (37103d7f). These are local preset values.
+# The Responses wire alias for Persistent is applied only when sending a request.
+_NATIVE_REASONING_EFFORTS = frozenset({
+    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent",
+})
 _NATIVE_MODEL_ENUMS = {
     "visibility": {"list", "hide", "none"}, "shell_type": {"unified_exec", "disabled", "default", "local", "shell_command"},
-    "default_reasoning_level": {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"},
-    "multi_agent_reasoning_effort": {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"},
+    "default_reasoning_level": _NATIVE_REASONING_EFFORTS,
+    "multi_agent_reasoning_effort": _NATIVE_REASONING_EFFORTS,
     "default_reasoning_summary": {"auto", "concise", "detailed", "none"},
     "default_verbosity": {"low", "medium", "high"}, "apply_patch_tool_type": {"freeform"},
     "web_search_tool_type": {"text", "text_and_image"}, "web_search_provider": {"standalone", "search_mcp"},
@@ -158,7 +163,7 @@ def _decode_native_message(value: Any, kind: str) -> dict[str, Any]:
             raise invalid
         elif field_type == "classifier_mode" and (not isinstance(item, str) or item not in {"snapshot", "conversation"}):
             raise invalid
-        elif field_type == "reasoning_effort" and (not isinstance(item, str) or item not in _NATIVE_MODEL_ENUMS["default_reasoning_level"]):
+        elif field_type == "reasoning_effort" and (not isinstance(item, str) or item not in _NATIVE_REASONING_EFFORTS):
             raise invalid
         decoded[key] = deepcopy(item)
     return decoded
@@ -216,7 +221,7 @@ def parse_native_model_catalog(payload: Any, *, explicit: bool) -> list[dict[str
             raise invalid
         levels = model["supported_reasoning_levels"]
         if not isinstance(levels, list) or any(not isinstance(value, Mapping)
-                or value.get("effort") not in _NATIVE_MODEL_ENUMS["default_reasoning_level"]
+                or not isinstance(value.get("effort"), str) or value["effort"] not in _NATIVE_REASONING_EFFORTS
                 or not isinstance(value.get("description"), str) for value in levels):
             raise invalid
         truncation = model["truncation_policy"]
