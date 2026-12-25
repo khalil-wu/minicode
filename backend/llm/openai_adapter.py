@@ -1614,7 +1614,7 @@ def _responses_provider_item_from_output(item: Any) -> dict[str, Any] | None:
         encrypted_function_args = _get_attr_or_item(item, "encrypted_function_args", None)
         if item_type == "function_call" and encrypted_function_args is not None:
             result["encrypted_function_args"] = deepcopy(encrypted_function_args)
-        if status and item_type == "function_call":
+        if status:
             result["status"] = status
         return result
     return None
