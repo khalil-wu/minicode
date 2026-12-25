@@ -455,6 +455,33 @@ describe("SelectMenu", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
+  it.each(["menuitem", "menuitemradio"] as const)("pages between enabled settings %s entries without committing a choice", async itemRole => {
+    const change = vi.fn();
+    render(<SelectMenu ariaLabel="Viewer" className="settings-select" itemRole={itemRole} value="alpha" onValueChange={change}>
+      <option value="hidden" disabled>Hidden</option><option value="builtin">Built-in</option>
+      <option value="alpha">Alpha</option><option value="beta">Beta</option><option value="locked" disabled>Locked</option>
+    </SelectMenu>);
+    const trigger = screen.getByRole("button", { name: /Viewer/ });
+    fireEvent.click(trigger);
+    const menu = screen.getByRole("menu");
+    await waitFor(() => expect(document.activeElement).toBe(menu));
+    const first = screen.getByRole(itemRole, { name: "Built-in" });
+    const last = screen.getByRole(itemRole, { name: "Beta" });
+    expect(fireEvent.keyDown(menu, { key: "PageDown" })).toBe(false);
+    expect(document.activeElement).toBe(last);
+    for (const key of ["PageUp", "Home", "ArrowUp"]) {
+      expect(fireEvent.keyDown(last, { key, shiftKey: true })).toBe(true);
+      expect(document.activeElement).toBe(last);
+    }
+    fireEvent.keyDown(last, { key: "PageUp" });
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(first, { key: "PageDown" });
+    expect(document.activeElement).toBe(last);
+    fireEvent.keyDown(last, { key: "Escape" });
+    expect(document.activeElement).toBe(trigger);
+    expect(change).not.toHaveBeenCalled();
+  });
+
   it("opens settings on primary pointer press and consumes its following click only once", async () => {
     const onOpen = vi.fn();
     render(<SelectMenu ariaLabel="Scope" className="settings-select" value="user" onValueChange={vi.fn()} onOpen={onOpen}>
