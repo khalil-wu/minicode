@@ -15,6 +15,75 @@ from backend.tests.test_app_server_provider_permission_tool_chain import (
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("experimental", [False, True])
+async def test_thread_start_decodes_dynamic_tools_before_checking_client_capabilities(tmp_path, monkeypatch, experimental):
+    from backend.app_server.service import AppServerService
+    from backend.conversations.repository import ConversationRepository
+    from backend.tests.test_app_server_prompt_and_shell_lifecycle import _PromptCapturingLLM, _RpcHarness
+
+    _isolate_settings_env(monkeypatch, tmp_path)
+    repo = ConversationRepository(tmp_path / "store")
+    service = AppServerService(repository=repo, default_workspace=tmp_path, llm_factory=lambda _: _PromptCapturingLLM([]))
+    rpc = _RpcHarness(service)
+    try:
+        await rpc.rpc(1, "initialize", {"clientInfo": {"name": "fixture", "version": "1"},
+            "capabilities": {"experimentalApi": experimental}})
+        await rpc.rpc(2, "initialized", {})
+        function = {"type": "function", **SPEC}
+        namespace = {"type": "namespace", "name": "fixtures", "description": "Examples", "tools": [function]}
+        mixed = "dynamic tools must use either canonical or legacy format consistently"
+        for index, (catalog, expected) in enumerate((
+            ("bad", 'invalid type: string "bad", expected a sequence'),
+            ([None], "invalid type: null, expected struct LegacyDynamicToolSpec"),
+            ([[]], "invalid length 0, expected struct LegacyDynamicToolSpec with 6 elements"),
+            ([SPEC, function], mixed), ([{**namespace, "tools": [SPEC]}], mixed),
+            ([{**function, "namespace": None}], mixed), ([{**namespace, "tools": [None]}], mixed),
+            ([{"type": "other"}], "unknown variant `other`, expected `function` or `namespace`"),
+            ([{"type": 1}], "invalid type: number, expected variant identifier"),
+            ([{}], "missing field `name`"), ([{"type": "function", "name": "x"}], "missing field `description`"),
+            ([{"name": "x", "description": ""}], "missing field `inputSchema`"),
+            ([{**SPEC, "namespace": 7}], "invalid type: number, expected a string"),
+            ([{**function, "name": 7}], "invalid type: integer `7`, expected a string"),
+            ([{**function, "deferLoading": None}], "invalid type: null, expected a boolean"),
+            ([{**SPEC, "deferLoading": False, "exposeToContext": 1}], "invalid type: number, expected a boolean"),
+            ([{"type": "namespace", "name": "x", "description": ""}], "missing field `tools`"),
+            ([{**namespace, "tools": "bad"}], 'invalid type: string "bad", expected a sequence'),
+            ([{**namespace, "tools": [namespace]}], "unknown variant `namespace`, expected `function`"),
+        ), 3):
+            reply = await rpc.rpc_raw(index, "thread/start", {"historyMode": "legacy", "dynamicTools": catalog})
+            assert reply["error"] == {"code": -32600, "message": "Invalid request: " + expected}, catalog
+        if not experimental:
+            for index, catalog in enumerate(([], [function], [namespace], [SPEC], [{**function, "name": "mcp"}],
+                    [{**function, "inputSchema": 1}], [function, function]), 30):
+                reply = await rpc.rpc_raw(index, "thread/start", {"dynamicTools": catalog})
+                assert reply["error"] == {"code": -32600,
+                    "message": "thread/start.dynamicTools requires experimentalApi capability"}
+            reply = await rpc.rpc_raw(40, "thread/start", {"historyMode": "legacy", "dynamicTools": [function]})
+            assert reply["error"]["message"] == "thread/start.historyMode requires experimentalApi capability"
+        assert not repo.list_conversations() and not (await rpc.rpc(41, "thread/loaded/list", {}))["data"]
+        assert not any(e.get("method") == "thread/started" for e in rpc.transport.all_messages)
+        tid = (await rpc.rpc(42, "thread/start", {"dynamicTools": None}))["thread"]["id"]
+        assert "app_server_dynamic_tools" not in repo.get_conversation(tid).context_snapshot
+        if experimental:
+            assert (await rpc.rpc(43, "thread/start", {"dynamicTools": []}))["thread"]["id"] != tid
+            saved = (await rpc.rpc(44, "thread/start", {"dynamicTools": [
+                {**SPEC, "namespace": "fixtures", "namespaceDescription": "ignored", "exposeToContext": False},
+                {**SPEC, "namespace": None, "deferLoading": False, "exposeToContext": False},
+                ["fixtures", "later", "", {}, None, None],
+            ]}))["thread"]["id"]
+            assert repo.get_conversation(saved).context_snapshot["app_server_dynamic_tools"] == [
+                {**SPEC, "namespace": "fixtures", "namespaceDescription": "", "deferLoading": True},
+                {"name": "later", "description": "", "inputSchema": {}, "namespace": "fixtures", "namespaceDescription": ""},
+                SPEC,
+            ]
+            saved = (await rpc.rpc(45, "thread/start", {"dynamicTools": [{**function, "expose_to_context": False}]}))["thread"]["id"]
+            assert repo.get_conversation(saved).context_snapshot["app_server_dynamic_tools"] == [SPEC]
+    finally:
+        await rpc.close()
+        await service.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_rejoining_during_a_tool_call_keeps_the_live_and_durable_catalog(tmp_path, monkeypatch):
     settings = _isolate_settings_env(monkeypatch, tmp_path)
     workspace, store = tmp_path / "workspace", tmp_path / "store"

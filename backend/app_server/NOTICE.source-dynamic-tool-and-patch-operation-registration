@@ -50,3 +50,14 @@ inheritance. A caller supplying history creates a new session without a
 catalog. Only thread/start reads dynamicTools from public RPC parameters.
 Existing saved catalogs, historical call identities and the host's internal
 replacement operation remain available during recovery and active calls.
+
+Thread start catalog decoding
+
+backend/app_server/dynamic_tools.py ports codex-rs/protocol/src/dynamic_tools.rs
+at the reference revision above. ThreadStartParams (app-server-protocol/src/
+protocol/v2/thread.rs) deserializes both the legacy six-field entries and
+the tagged function/namespace representation before ExperimentalApi checks.
+Presence of a decoded catalog, even an empty array, requires the capability.
+Legacy namespace grouping preserves first appearance and explicit deferLoading
+takes precedence over exposeToContext. This wire decoder is separate from
+restoring an already saved catalog and the host's internal update operation.
