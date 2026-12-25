@@ -2592,6 +2592,7 @@ ipcHandlers.init({
   getWindowState: windowManager.getWindowState,
   getWindowRecord: windowManager.getWindowRecord,
   captureUnloadIntent: windowManager.captureUnloadIntent,
+  cancelUnload: windowManager.cancelUnload,
   resumeUnload: windowManager.resumeUnload,
   getStartupFailureWindow: () => startupFailureWindow,
   forceQuitFromRecovery: () => {

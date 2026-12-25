@@ -1118,6 +1118,32 @@ test("a late Code result cannot close or cancel a new quit after a peer veto", a
   });
 });
 
+test("a failed parent draft commit cancels only its own pending quit and allows a fresh retry", async () => {
+  let intent;
+  const f = await reviewQuitFixture({ answer: () => 1, check: async (_, record) => {
+    record.sourceUnloadRequired = true;
+    return true;
+  }, beforeUnload: () => { intent = f.manager.captureUnloadIntent(f.win); } });
+  f.manager.setUnsentReviewComments(f.win, 1);
+  f.win.beforeUnloadVeto = true;
+  f.quit(); await f.settle();
+  const first = intent.id;
+  assert.equal(intent.sourceUnloadRequired, true);
+  assert.equal(f.manager.cancelUnload(f.win, "stale"), false);
+  assert.equal(f.manager.getAppQuitting(), true);
+  assert.equal(f.manager.cancelUnload(f.win, first), true);
+  assert.equal(f.manager.getAppQuitting(), false);
+  assert.equal(f.manager.resumeUnload(f.win, first), false);
+  assert.equal(f.win.isDestroyed(), false);
+  assert.deepEqual(f.events.filter(event => event === "reset"), ["reset"]);
+  f.quit(); await f.settle();
+  assert.equal(f.alerts.length, 2);
+  assert.notEqual(intent.id, first);
+  assert.equal(f.manager.cancelUnload(f.win, first), false);
+  assert.equal(f.manager.getAppQuitting(), true);
+  assert.equal(f.manager.cancelUnload(f.win, intent.id), true);
+});
+
 test("a peer veto revokes the outstanding parent draft acknowledgement", async () => {
   let intent;
   const f = await reviewQuitFixture({ check: async (_, record) => {

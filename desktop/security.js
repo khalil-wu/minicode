@@ -378,7 +378,7 @@ const IPC_CAPABILITIES = new Set([
   "minicode:window:close", "minicode:window:maximize", "minicode:window:minimize", "minicode:window:focus", "minicode:window:state", "minicode:window:setTitle", "minicode:window:setAlwaysOnTop", "minicode:window:returnToMain",
   "minicode:window:appearance:get", "minicode:window:appearance:set",
   "minicode:window:fonts",
-  "minicode:window:unload:capture", "minicode:window:unload:resume",
+  "minicode:window:unload:capture", "minicode:window:unload:cancel", "minicode:window:unload:resume",
   "minicode:window:openConversation",
   "minicode:window:detachTarget",
   "minicode:window:focusSource",
