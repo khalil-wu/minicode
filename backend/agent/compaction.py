@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal
@@ -83,13 +84,16 @@ def trim_compaction_input(messages: list[LLMMessage]) -> list[LLMMessage]:
                 first = remaining.pop(index)
                 break
 
-    pending = {call_key(call) for call in first.tool_calls or () if call.id} - {consumed}
+    # A function and a custom call in this batch can share an ID.
+    pending = Counter(call_key(call) for call in first.tool_calls or () if call.id)
+    if consumed is not None:
+        pending[consumed] -= 1
     if not pending:
         return remaining
     retained = []
     for item in remaining:
-        if item.role == "tool" and item.content_kind != "code_mode.notify" and output_key(item) in pending:
-            pending.remove(output_key(item))
+        if item.role == "tool" and item.content_kind != "code_mode.notify" and pending[output_key(item)] > 0:
+            pending[output_key(item)] -= 1
         else:
             retained.append(item)
     return retained
