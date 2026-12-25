@@ -202,6 +202,9 @@ class ToolExecutionContext:
     # A handler can observe a definitive cancellation while its caller is
     # draining the task. Share the result across this turn's call contexts.
     cancelled_tool_results: dict[str, ToolResult] = field(default_factory=dict, repr=False)
+    # Dispatch starts before the admission lock. The handler takes ownership
+    # of this timestamp when it starts, including any time spent queued.
+    pending_tool_dispatches: dict[str, float] = field(default_factory=dict, repr=False)
 
     def source_for_call(self, call_id: str) -> ToolCallSource:
         return self.call_sources.get(call_id, DIRECT_TOOL_SOURCE)
