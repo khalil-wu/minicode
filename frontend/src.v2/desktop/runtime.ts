@@ -2519,7 +2519,7 @@ export const fsSearchFiles = async (
     return await searchWorkspaceFiles(rootPath, query, limit, kind, owner, signal);
   }
   const fs = desktop()?.fs;
-  const result = kind !== "all" && fs?.searchFilesByKind
+  const result = fs?.searchFilesByKind
     ? await fs.searchFilesByKind(rootPath, query, limit, kind)
     : await fs?.searchFiles(rootPath, query, limit);
   return normalizeFsSearchResult(result);
