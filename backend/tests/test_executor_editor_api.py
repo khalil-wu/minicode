@@ -708,6 +708,52 @@ async def test_registered_editor_file_uses_the_captured_executor_without_widenin
         await close_tool_execution_environment(captured)
 
 
+@pytest.mark.parametrize("switch", ["conversation", "session"])
+@pytest.mark.asyncio
+async def test_compare_write_rechecks_conversation_after_waiting_for_trust(editor_server, monkeypatch, switch):
+    import threading
+    from backend.workspace.trust import is_workspace_trusted
+
+    server = editor_server
+    file_url = "/api/workspace/file"
+    opened = await server.client.get(file_url, params={**server.params, "path": "same.txt"})
+    assert opened.status_code == 200
+    save = {"path": "same.txt", "expected_hash": opened.json()["content_hash"], "content": "retired draft"}
+    owner = server.session.active_conversation_id
+    replacement = server.session.conversation_repo.create_conversation(
+        title="New owner", workspace_root=str(server.view), execution_cwd=str(server.view),
+    )
+    entered, resume = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def delayed_trust(path):
+        result = is_workspace_trusted(path)
+        loop.call_soon_threadsafe(entered.set)
+        assert resume.wait(timeout=10)
+        return result
+
+    monkeypatch.setattr("backend.workspace.trust.is_workspace_trusted", delayed_trust)
+    write = asyncio.create_task(server.client.put(file_url + "/compare-write", params=server.params, json=save))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=10)
+        if switch == "conversation":
+            server.session.active_conversation_id = replacement.id
+        else:
+            server.manager._sessions.pop(server.session.session_id)
+        resume.set()
+        rejected = await write
+        assert rejected.status_code == 409 and "owner is stale" in rejected.text
+        assert (server.host.workspace / "same.txt").read_bytes() == b"actual executor\r\n"
+        assert (server.view / "same.txt").read_text() == "controller must remain untouched\n"
+    finally:
+        resume.set()
+        await asyncio.gather(write, return_exceptions=True)
+        server.manager._sessions[server.session.session_id] = server.session
+        server.session.active_conversation_id = owner
+    retry = await server.client.put(file_url + "/compare-write", params=server.params, json=save)
+    assert retry.status_code == 200 and (server.host.workspace / "same.txt").read_text() == save["content"]
+
+
 @pytest.mark.parametrize("executor_host", ["source"], indirect=True)
 @pytest.mark.asyncio
 async def test_remote_file_access_rechecks_native_conversation_trust_even_with_an_executor_uri(editor_server, tmp_path, monkeypatch):

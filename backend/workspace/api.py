@@ -280,6 +280,13 @@ def create_workspace_router() -> APIRouter:
         if conversation is None or conversation.archived:
             raise HTTPException(404, "The target conversation is not available.")
         bound = conversation.execution_cwd or conversation.worktree_path or conversation.workspace_root
+
+        def recheck_owner():
+            # Session lookup, trust and configuration can outlive the active
+            # conversation. Check again before admitting an operation.
+            if _state.ws_manager.get_session(session_id) is not session or session.active_conversation_id != conversation_id:
+                raise HTTPException(409, "Workspace conversation owner is stale.")
+
         try:
             async with capture_workspace_execution(session, conversation_id, environment_id=params.get("environment_id")) as context:
                 if context is None:
@@ -291,6 +298,7 @@ def create_workspace_router() -> APIRouter:
                         service = WorkspaceService(get_workspace_root=lambda: Path(root).expanduser().resolve())
                     else:
                         service = _browser_service(session_id, conversation_id, root, browser_root) if browser else _service(root)
+                    recheck_owner()
                     yield service
                     return
                 scope = context.permission.environment_scope
@@ -319,6 +327,7 @@ def create_workspace_router() -> APIRouter:
                     from backend.config import load_config
                     workspace_root = session.session_lifecycle.workspace_root_for_conversation(conversation)
                     application_config = await to_thread_cancel_safe(load_config, cwd=workspace_root)
+                recheck_owner()
                 service = ExecutorEditorService(context, application_config=application_config, editor_root=editor_root)
                 try:
                     yield service
