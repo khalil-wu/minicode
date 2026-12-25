@@ -609,6 +609,12 @@ async def test_retargeted_workspace_write_can_commit_only_registered_git_metadat
                             await service.write_bytes("tracked.txt", b"confirmed linked change\n")
                             staged = await run_executor_git(service, ["git", "add", "tracked.txt"], write_metadata=True)
                             assert staged.returncode == 0, staged.stderr
+                            action = await executor_git_write_scope(service, write_paths=(linked,))
+                            admin = source.cwd.joinpath(".git/worktrees/owned")
+                            assert set(action.instruction_paths()[0]) == {linked.native, source.cwd.joinpath(".git").native, admin.native}
+                            assert not action.resolve_access(source.cwd.joinpath("tracked.txt").uri).can_write
+                            assert not service.scope.resolve_access(admin.uri).can_write
+                            record_testsuite_property("retarget_commit_action_wire", json.dumps(action.sandbox_context()))
                             await executor_delivery_action(service, GitDeliveryRequest(action="commit", message="Owned confirm commit",
                                 expected_branch="owned", expected_registration_id=executor_registration_id(bound)))
                             assert await _git(service, "log", "-1", "--format=%s") == "Owned confirm commit"
@@ -627,6 +633,8 @@ async def test_retargeted_workspace_write_can_commit_only_registered_git_metadat
                                 backlink.write_text(source.cwd.joinpath(".git").native + "\n", encoding="utf-8")
                                 with pytest.raises(PermissionError, match="backlink"):
                                     await executor_git_write_scope(service)
+                                with pytest.raises(PermissionError, match="backlink"):
+                                    await executor_git_write_scope(service, write_paths=(linked,))
                             finally:
                                 backlink.write_bytes(before)
                     finally:

@@ -161,8 +161,18 @@ async def executor_git_write_scope(service, *, cwd=None, initialize=False, write
     # ACE from earlier commands. Metadata actions do not need that write root.
     # The real process cwd remains independent from this allowed policy cwd.
     common = paths[-1]
-    return executor_git_action_scope(service.scope, write_paths=(common, *write_paths),
+    scope = executor_git_action_scope(service.scope, write_paths=(common, *write_paths),
         policy_cwd=write_paths[0] if write_paths else common)
+    if verified_metadata and (cwd or service.cwd) in write_paths:
+        # protocol/src/permissions.rs::writable_roots protects a writable
+        # checkout's .git pointer target even beneath a writable common dir.
+        # Name only the verified admin dir already writable by this Git action.
+        # Keep narrower read-only or denied metadata rules intact.
+        gitdir = verified_metadata[0]
+        if scope.resolve_access(gitdir.uri).can_write:
+            scope = executor_git_action_scope(service.scope, write_paths=(common, gitdir, *write_paths),
+                policy_cwd=write_paths[0])
+    return scope
 
 
 async def run_executor_git(service, argv, *, cwd=None, write_metadata=False, timeout=30, index_file=None, write_paths=()):
