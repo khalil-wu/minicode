@@ -28,6 +28,7 @@ export type SessionRowWaitingKind = "approval" | "input" | "review";
 export type SessionRowProps = {
   conversation: ConversationMeta;
   rowId?: string;
+  recentRow?: boolean;
   sessionStatus: "running" | "waiting" | "idle" | "error";
   active: boolean;
   deleting?: boolean;
@@ -149,6 +150,7 @@ function hoverPathBasename(raw: string | undefined): string {
 const SessionRowComponent = ({
   conversation,
   rowId,
+  recentRow = false,
   sessionStatus,
   active,
   deleting,
@@ -219,6 +221,7 @@ const SessionRowComponent = ({
   const showArchiveAction = !deleting && !renaming;
   const showPinAction = showArchiveAction && !c.archived && Boolean(onPin || onRemoveFromSection);
   const previewActionCount = Number(showArchiveAction) + Number(showPinAction);
+  const archiveActionLabel = formatMessage({ id: "chatgptConversations.sidebar.archive", defaultMessage: "Archive chat" });
   const pinLabel = onRemoveFromSection
     ? (isEn ? "Remove from section" : "从分区中移除")
     : c.pinned ? (isEn ? "Unpin chat" : "取消置顶聊天") : (isEn ? "Pin chat" : "置顶聊天");
@@ -480,6 +483,7 @@ const SessionRowComponent = ({
       ref={rowRef}
       className="session-row-hover"
       data-session-row="true"
+      data-recent-row={recentRow || undefined}
       data-sidebar-cycle-item={!deleting && !renaming && !c.archived ? "" : undefined}
       data-session-thread-id={!deleting && !renaming ? c.id : undefined}
       data-session-presentation={presentationId}
@@ -505,11 +509,13 @@ const SessionRowComponent = ({
       onKeyDown={event => {
         if (renaming || deleting || event.nativeEvent.isComposing || event.keyCode === 229
           || !(event.key === "ContextMenu" || event.key === "F10" && event.shiftKey)) return;
+        const target = event.currentTarget.querySelector<HTMLButtonElement>(":scope > button")!;
+        // nJ1j.ar opens at the row's bottom left only from its navigation target.
+        if (recentRow && event.target !== target && event.target !== event.currentTarget) return;
         event.preventDefault(); event.stopPropagation();
-        const target = rowRef.current!.querySelector<HTMLButtonElement>(":scope > button")!;
         closeHoverCardImmediately();
-        const bounds = target.getBoundingClientRect();
-        setContextInvocation({ position: { x: bounds.left, y: bounds.bottom + 4 }, target });
+        const bounds = (recentRow ? event.currentTarget : target).getBoundingClientRect();
+        setContextInvocation({ position: { x: bounds.left, y: bounds.bottom + (recentRow ? 0 : 4) }, target });
         onSetMenuFor(presentationId);
       }}
       style={{
@@ -690,7 +696,7 @@ const SessionRowComponent = ({
           if (event.relatedTarget instanceof Node && rowRef.current?.contains(event.relatedTarget)) scheduleHoverOpen();
         }}>
         {showPinAction && <span className="session-row-pin">
-          <IconAction hasPopup={false} label={pinLabel} tooltipLabel={!onRemoveFromSection && c.pinned ? tr("取消置顶") : undefined} onClick={() => {
+          <IconAction hasPopup={false} label={pinLabel} tooltipLabel={recentRow ? null : !onRemoveFromSection && c.pinned ? tr("取消置顶") : undefined} onClick={() => {
             if (onRemoveFromSection) onRemoveFromSection();
             else onPin?.(c.id, !c.pinned);
           }}>
@@ -700,8 +706,8 @@ const SessionRowComponent = ({
         {showArchiveAction && <span className="session-row-archive">
           <IconAction
             hasPopup={false}
-            label={tr(c.archived ? "取消归档" : "归档")}
-            tooltipLabel={c.archived ? undefined : formatMessage({ id: "chatgptConversations.sidebar.archive", defaultMessage: "Archive chat" })}
+            label={recentRow ? archiveActionLabel : tr(c.archived ? "取消归档" : "归档")}
+            tooltipLabel={recentRow ? null : c.archived ? undefined : archiveActionLabel}
             onClick={() => onArchive(c.id, !c.archived)}
           >
             {c.archived ? <RotateCcw size={14} /> : <SessionArchiveIcon />}

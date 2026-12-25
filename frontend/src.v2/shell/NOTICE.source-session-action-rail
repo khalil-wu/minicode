@@ -291,3 +291,24 @@ MiniCode blocks a partial move in lists whose commands move one thread.
 Cross-list moves and the source bulk reorder controllers remain unverified.
 The UI worktree has local captures in output/ui-1223/ordinary/multi-final-*
 and isolated backend checks in output/ui-1223/multi-live-final/.
+
+Recent local chats, ChatGPT Desktop 26.1218.51550, read-only webview.asar
+
+/webview/assets/async/946952.edf0b1fbea.js, f$ and RecentRows
+/webview/assets/async/509236.9d5822ab29.js, nJ1j, a3 / aY / aW / ar and ae
+/webview/assets/async/182679.127b0c668f.js, HklR.t
+/webview/assets/locales/zh-CN.keys.9a4479b386f00385.1d8f3847cbd1412d.json.codex-gzip
+
+The RecentRows path for ordinary local chats reveals action buttons on
+hover. The menu keeps the row highlighted. The web menu takes focus and
+suppresses hover on its owner. The 20px buttons use 16px glyphs, 4px
+corners, browser focus outlines and accessible labels without a tooltip.
+SMV7.t(false) uses chatgptConversations.sidebar.archive for this action.
+The row handles Shift+F10 and the Menu key at its lower left corner.
+Nested actions keep their own keyboard handling. MiniCode retains its
+navigation button and current drag and menu handlers. The local fixture
+uses two sample menu items and exercises the source component with and
+without the native menu bridge. Full menu contents, native OS popups and
+special thread states remain separate checks. No separate license text
+appeared in the component factories. Local evidence in the UI worktree
+is under output/ui-1225/independent/recent-*.

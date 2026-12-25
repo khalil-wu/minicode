@@ -189,7 +189,7 @@ describe("SessionRow hydration status", () => {
   });
 
   it.each([
-    ["置顶聊天", "置顶聊天"], ["取消置顶聊天", "取消置顶"], ["从分区中移除", "从分区中移除"], ["归档", "Archive chat"],
+    ["置顶聊天", "置顶聊天"], ["取消置顶聊天", "取消置顶"], ["从分区中移除", "从分区中移除"], ["归档", "归档聊天"],
   ])("shows the %s action hint without opening the thread preview over it", (label, hint) => {
     vi.useFakeTimers();
     try {
@@ -304,6 +304,62 @@ describe("SessionRow hydration status", () => {
     expect(document.activeElement).toBe(owner);
     expect(owner.getAttribute("aria-expanded")).toBe("false");
     expect(callbacks.onSwitch).not.toHaveBeenCalled();
+  });
+
+  it.each(["F10", "ContextMenu"])("anchors %s on the entire recent chat row and leaves its nested controls independent", key => {
+    function RecentChat() {
+      const [open, setOpen] = useState<string | null>(null);
+      return <SessionRow {...callbacks} rowId="recent:thread" recentRow
+        conversation={{ id: "thread", title: "Team chat", updatedAt: "today" }}
+        sessionStatus="idle" active={false} menuOpen={!!open} renaming={false} renameValue="" waitingLabel={null}
+        onSetMenuFor={setOpen} />;
+    }
+    render(<RecentChat />);
+    const owner = screen.getByRole("button", { name: "Team chat" });
+    const row = owner.closest<HTMLElement>("[data-session-row]")!;
+    vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(50, 391, 174, 30));
+    vi.spyOn(owner, "getBoundingClientRect").mockReturnValue(new DOMRect(58, 396, 99, 20));
+    const shortcut = { key, shiftKey: key === "F10" };
+    fireEvent.keyDown(owner, shortcut);
+    const menu = screen.getByRole("menu", { name: "会话操作" });
+    expect([menu.style.left, menu.style.top]).toEqual(["50px", "421px"]);
+    expect(menu.contains(document.activeElement)).toBe(true);
+    expect(owner.getAttribute("aria-expanded")).toBe("true");
+    expect(row.hasAttribute("data-recent-row")).toBe(true);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(document.activeElement).toBe(owner);
+    expect(owner.getAttribute("aria-expanded")).toBe("false");
+    for (const label of ["置顶聊天", "归档聊天"]) {
+      fireEvent.keyDown(screen.getByRole("button", { name: label }), shortcut);
+      expect(screen.queryByRole("menu")).toBeNull();
+    }
+    expect(callbacks.onSwitch).not.toHaveBeenCalled();
+    expect(callbacks.onArchive).not.toHaveBeenCalled();
+    expect(callbacks.onPin).not.toHaveBeenCalled();
+  });
+
+  it("keeps recent chat actions independently clickable without a second preview or tooltip", () => {
+    vi.useFakeTimers();
+    try {
+      render(<SessionRow {...callbacks} rowId="recent:thread" recentRow
+        conversation={{ id: "thread", title: "Team chat", updatedAt: "today" }}
+        sessionStatus="idle" active={false} menuOpen={false} renaming={false} renameValue="" waitingLabel={null} />);
+      for (const label of ["置顶聊天", "归档聊天"]) {
+        const button = screen.getByRole("button", { name: label });
+        fireEvent.pointerEnter(button);
+        act(() => { vi.advanceTimersByTime(700); });
+        expect(screen.queryByRole("tooltip")).toBeNull();
+        expect(screen.queryByTestId("session-row-hover-card")).toBeNull();
+        fireEvent.click(button);
+        fireEvent.pointerLeave(button);
+      }
+      expect(callbacks.onPin).toHaveBeenCalledExactlyOnceWith("thread", true);
+      expect(callbacks.onArchive).toHaveBeenCalledExactlyOnceWith("thread", true);
+      expect(callbacks.onSwitch).not.toHaveBeenCalled();
+      expect(callbacks.onSetMenuFor).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("uses the desktop conversation glyphs and keeps move destinations scoped to the owner", () => {

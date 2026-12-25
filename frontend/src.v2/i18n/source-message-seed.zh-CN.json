@@ -60,6 +60,7 @@
   "chatgptConversations.home.temporaryDescription": "此聊天不会显示在你的对话历史记录中",
   "chatgptConversations.home.temporaryHero": "临时聊天",
   "chatgptConversations.imageGeneration.failed": "图像生成失败",
+  "chatgptConversations.sidebar.archive": "归档聊天",
   "chatgptConversations.sidebar.deleteDialog.title": "删除聊天？",
   "chatgptConversations.sources.pluginPlaceholder": "?",
   "chatgptConversations.summaryPanel.outputs.title": "输出",
