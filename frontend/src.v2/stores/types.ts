@@ -1417,6 +1417,13 @@ export interface TextContentBlock {
   delivery?: "async";
   questions?: AsyncUserQuestion[];
 }
+export interface SleepContentBlock {
+  type: "sleep";
+  id: string;
+  durationMs: number;
+  startedAtMs: number | null;
+  completedAtMs: number | null;
+}
 export interface ProcessContentBlock {
   type: "process";
   id: string;
@@ -1485,7 +1492,7 @@ export interface AgentProgressEntry extends ProgressContentBlock {
 export interface GuardianAssessmentContentBlock { type: "guardian_assessment"; review: import("../protocol/guardian-types").GuardianAssessment; }
 export interface GuardianWarningContentBlock { type: "guardian_warning"; message: string; turnId: string; interruption?: boolean; }
 export interface UserInputContentBlock { type: "user_input"; userMessageId: string; }
-export type ContentBlock = (GuardianAssessmentContentBlock | GuardianWarningContentBlock | UserInputContentBlock | ThinkingContentBlock | TextContentBlock | ProcessContentBlock | ToolCallContentBlock | ProgressContentBlock) & { transcriptIndex?: number };
+export type ContentBlock = (GuardianAssessmentContentBlock | GuardianWarningContentBlock | UserInputContentBlock | ThinkingContentBlock | TextContentBlock | SleepContentBlock | ProcessContentBlock | ToolCallContentBlock | ProgressContentBlock) & { transcriptIndex?: number };
 
 export interface ToolHistoryPage { before: number; remaining: number; total: number; revision?: string }
 
@@ -1795,6 +1802,7 @@ export interface ChatSlice {
     messageId?: string,
   ) => void;
   settleThinking: (conversationId?: string, messageId?: string) => void;
+  recordSleepItem: (item: SleepContentBlock, conversationId: string, messageId: string, turnId: string) => void;
   appendProcessItem: (
     item: Omit<ProcessContentBlock, "type" | "timestamp"> & { timestamp?: number },
     conversationId?: string,

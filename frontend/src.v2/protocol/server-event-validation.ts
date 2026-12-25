@@ -6,6 +6,7 @@ import {
   AGENT_PROGRESS_PROVIDER_STATES,
   AGENT_PROGRESS_STAGES,
   AGENT_PROGRESS_STATUSES,
+  isSleepDuration,
 } from "./streaming-types";
 import { normalizeWorkspaceRoot } from "../lib/workspace-path";
 import { isToolDelegations } from "../lib/tool-call-reducer";
@@ -813,6 +814,18 @@ const isAgentMessageItem = (
     && isBoundedString(value.source, 256);
 };
 
+const isSleepEvent = (value: Record<string, unknown>): boolean => {
+  const item = value.item;
+  return isRecord(item) && item.type === "sleep" && isBoundedString(item.id, 1_024)
+    && isSleepDuration(item.duration_ms)
+    && isBoundedString(value.message_id, 1_024) && isBoundedString(value.turn_id, 1_024)
+    && (!("tool_call_id" in value) || value.tool_call_id === item.id)
+    && (value.started_at_ms == null || isNonNegativeSafeInteger(value.started_at_ms))
+    && (value.type === "item.started" ? !("completed_at_ms" in value)
+      : isNonNegativeSafeInteger(value.completed_at_ms)
+        || (!("completed_at_ms" in value) && typeof value.timestamp === "string" && Date.parse(value.timestamp) >= 0));
+};
+
 const isContextCompactionItem = (value: unknown, lifecycle: "started" | "completed"): boolean => isRecord(value)
   && isBoundedString(value.id, 1_024)
   && value.type === "context_compaction"
@@ -1457,12 +1470,14 @@ const hasValidSemanticPayload = (
   if (type === "item.started") {
     valid = isBoundedString(value.conversation_id, 1_024)
       && ((isAgentMessageItem(value.item, "started") && isBoundedString(value.message_id, 1_024))
+        || isSleepEvent(value)
         || (isUserMessageItem(value.item) && isBoundedString(value.message_id, 1_024) && isBoundedString(value.turn_id, 1_024))
         || (isContextCompactionItem(value.item, "started") && (!("message_id" in value) || isBoundedString(value.message_id, 1_024))));
   }
   if (type === "item.completed") {
     valid = isBoundedString(value.conversation_id, 1_024)
       && ((isAgentMessageItem(value.item, "completed") && isBoundedString(value.message_id, 1_024))
+        || isSleepEvent(value)
         || (isUserMessageItem(value.item) && isBoundedString(value.message_id, 1_024) && isBoundedString(value.turn_id, 1_024))
         || (isContextCompactionItem(value.item, "completed") && (!("message_id" in value) || isBoundedString(value.message_id, 1_024))))
       && (!("finish_reason" in value) || isBoundedString(value.finish_reason, 16_384))

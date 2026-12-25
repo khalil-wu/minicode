@@ -157,6 +157,16 @@ export interface AgentMessageItem {
   status?: "in_progress" | "completed" | "partial" | "cancelled" | "failed" | string;
 }
 
+export interface SleepItem {
+  type: "sleep";
+  id: string;
+  duration_ms: number;
+}
+
+/** The public thread_item and item lifecycle carry the requested wait, even on early wake. */
+export const isSleepDuration = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 43_200_000;
+
 export interface ContextCompactionItem {
   id: string;
   type: "context_compaction";
@@ -176,7 +186,8 @@ export interface UserMessageItem {
 export interface ItemStartedEvent {
   type: "item.started";
   conversation_id: string;
-  item: AgentMessageItem | ContextCompactionItem | UserMessageItem;
+  item: AgentMessageItem | ContextCompactionItem | UserMessageItem | SleepItem;
+  started_at_ms?: number | null;
   message_id?: string;
 }
 
@@ -200,7 +211,9 @@ export interface AgentItemDeltaEvent {
 export interface ItemCompletedEvent {
   type: "item.completed";
   conversation_id: string;
-  item: AgentMessageItem | ContextCompactionItem | UserMessageItem;
+  item: AgentMessageItem | ContextCompactionItem | UserMessageItem | SleepItem;
+  started_at_ms?: number | null;
+  completed_at_ms?: number;
   finish_reason?: string;
   provider_raw?: ProviderRawMetadata;
   attachments?: ReplyAttachment[];
