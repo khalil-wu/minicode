@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Mapping, Sequence
 import hashlib
 import html
@@ -4937,9 +4937,9 @@ class ContextBuilder:
     def settle_streamed_tool_message(self, message: LLMMessage) -> None:
         """Keep tool results in call order before the next provider request."""
         index = next(i for i, item in enumerate(self._history) if item is message)
-        ids = {call.id for call in message.tool_calls}
+        ids = Counter(call.id for call in message.tool_calls)
         tail = self._history[index + 1:]
-        results: dict[str, LLMMessage] = {}
+        results: dict[tuple[str, str | None], LLMMessage] = {}
         notifications: list[LLMMessage] = []
         placed_ids: set[int] = set()
         for item in tail:
@@ -4948,12 +4948,13 @@ class ContextBuilder:
                     notifications.append(item)
                     placed_ids.add(id(item))
                 else:
-                    results[item.tool_call_id] = item
+                    results[item.tool_call_id, item.name if ids[item.tool_call_id] > 1 else None] = item
         ordered_results: list[LLMMessage] = []
         for call in message.tool_calls:
-            if call.id in results:
-                ordered_results.append(results[call.id])
-                placed_ids.add(id(results[call.id]))
+            key = (call.id, call.name if ids[call.id] > 1 else None)
+            if matched := results.pop(key, None):
+                ordered_results.append(matched)
+                placed_ids.add(id(matched))
         # Place code_mode.notify items strictly AFTER all matched tool results
         # so OpenAI Chat / Anthropic / Responses never see a user/notify item
         # interleaved between assistant(tool_calls) and its tool outputs.
@@ -5267,7 +5268,8 @@ class ContextBuilder:
             prefix = "fco"
             if result.tool_search_output is not None:
                 prefix = "tso"
-            elif any(item.get("type") == "custom_tool_call" and item.get("call_id") == tool_call_id for item in calls):
+            elif any(item.get("type") == "custom_tool_call" and item.get("call_id") == tool_call_id
+                     and item.get("name") == tool_name for item in calls):
                 prefix = "ctco"
             content_metadata["model_item_id"] = generate_id(prefix)
         if post_output is None and (

@@ -92,7 +92,7 @@ def repair_tool_messages(
 
     This is the single implementation used both for the live history
     (``ConversationHistory.repair``) and for budget-filtered projections
-    (``repair_projected_messages``).
+    (``ContextBuilder._get_history_within_budget``).
     """
 
     def make_placeholder(call_id: str, tool_name: str) -> LLMMessage:
@@ -109,8 +109,9 @@ def repair_tool_messages(
         )
 
     repaired: list[LLMMessage] = []
-    # Search and ordinary calls occupy distinct slots even with a shared ID.
-    pending: dict[tuple[str, bool], str] = {}
+    # Local names distinguish parallel native call types sharing an ID.
+    pending: dict[tuple[str, str | None], str] = {}
+    counts: Counter[str] = Counter()
     inserted = 0
     dropped = 0
 
@@ -141,6 +142,7 @@ def repair_tool_messages(
         if message.role == "assistant":
             flush_pending()
             repaired.append(message)
+            counts = Counter(call.id for call in message.tool_calls or ())
             for tool_call in message.tool_calls or []:
                 is_search = tool_call.native_type == "tool_search_call" or (
                     tool_call.name == "tool_search" and any(
@@ -151,7 +153,7 @@ def repair_tool_messages(
                 if is_search and typed_results.get(tool_call.id, -1) > index:
                     pending_search.add(tool_call.id)
                     continue
-                pending[tool_call.id, is_search] = tool_call.name
+                pending[tool_call.id, tool_call.name if counts[tool_call.id] > 1 else None] = tool_call.name
             continue
         if message.role == "tool":
             call_id = str(message.tool_call_id or "").strip()
@@ -167,9 +169,7 @@ def repair_tool_messages(
                 pending_search.remove(call_id)
                 continue
             # Legacy search results and repair markers have no typed payload.
-            key = (call_id, message.name == "tool_search")
-            if key not in pending:
-                key = (call_id, not key[1])
+            key = (call_id, message.name if counts[call_id] > 1 else None)
             if call_id and key in pending:
                 repaired.append(message)
                 del pending[key]

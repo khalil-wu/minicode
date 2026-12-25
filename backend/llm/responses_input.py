@@ -354,7 +354,7 @@ def _responses_function_call_input_item(tc: ToolCallEvent) -> dict[str, Any]:
 _SYNTHETIC_OUTPUT_ID_NAMESPACE = UUID("90d38d3e-6a5b-4d52-bfe2-2f1e634bfac4")
 
 
-def insert_missing_tool_output(items: list[dict[str, Any]], call_id: str, *, search: bool) -> bool:
+def insert_missing_tool_output(items: list[dict[str, Any]], call_id: str, *, search: bool, custom: bool = False) -> bool:
     """Replace a history repair marker on the wire, next to its source call."""
     for index in range(len(items) - 1, -1, -1):
         call = items[index]
@@ -368,7 +368,8 @@ def insert_missing_tool_output(items: list[dict[str, Any]], call_id: str, *, sea
             output = {"type": "tool_search_output", "call_id": call_id,
                       "status": "completed", "execution": "client", "tools": []}
         elif kind in {"function_call", "custom_tool_call", "local_shell_call"}:
-            custom = kind == "custom_tool_call"
+            if custom != (kind == "custom_tool_call"):
+                continue
             prefix = "ctco" if custom else "fco"
             output = {"type": "custom_tool_call_output" if custom else "function_call_output",
                       "call_id": call_id, "output": "aborted"}

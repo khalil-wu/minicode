@@ -395,3 +395,46 @@ async def test_shared_id_repairs_only_the_missing_variant(tmp_path, search_first
                 "done" if recorded == "inspect" else "aborted"]
     finally:
         await adapter.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("custom_first", [False, True])
+@pytest.mark.parametrize("recorded", [(), ("inspect",), ("apply_patch",),
+                                      ("inspect", "apply_patch"), ("apply_patch", "inspect")])
+async def test_shared_function_and_custom_call_replay(tmp_path, custom_first, recorded):
+    adapter = OpenAIAdapter(LLMSettings(api_key="fixture", wire_api="responses", supports_custom_tools=True))
+    try:
+        context = ContextBuilder(llm=adapter, workspace_root=tmp_path)
+        context.bind_tool_context(ToolExecutionContext(PermissionContext(),
+            run_context=RunContext(response_item_id_generator=lambda prefix: prefix + "_actual")))
+        custom = {"type": "custom_tool_call", "id": "ctc_2", "call_id": "call-1",
+                  "name": "apply_patch", "input": "patch"}
+        items = [custom, function_call()] if custom_first else [function_call(), custom]
+        message = context.append_assistant_tool_calls([
+            ToolCallEvent("call-1", item["name"], {}) for item in items
+        ], provider_items=items)
+        for name in recorded:
+            context.append_tool_result("call-1", name, ToolResult(name))
+        context.settle_streamed_tool_message(message)
+        assert [m.name for m in context._history[1:]] == [i["name"] for i in items if i["name"] in recorded]
+        assert context._history_store.repair() == 2 - len(recorded)
+        restored = ContextBuilder(llm=adapter, workspace_root=tmp_path)
+        restored.load_snapshot(json.loads(json.dumps(context.export_snapshot())))
+        for builder in (context, restored):
+            assert builder._history_store.repair() == 0
+            history = builder._get_history_within_budget()
+            replay = adapter._build_responses_input(history)
+            assert len(replay) == 4
+            for item in items:
+                name = item["name"]
+                prefix = "ctco" if name == "apply_patch" else "fco"
+                output, = [i for i in replay if i["type"] == item["type"] + "_output"]
+                assert output["output"] == (name if name in recorded else "aborted")
+                assert output["id"].startswith(prefix + "_")
+                if name in recorded:
+                    assert output["id"] == prefix + "_actual"
+                else:
+                    assert replay[replay.index(item) + 1] == output
+            assert trim_compaction_input(history) == []
+    finally:
+        await adapter.aclose()
