@@ -218,7 +218,10 @@ async def test_scope_shutdown_leaves_another_conversations_process_untouched(lif
 
 class _ChildCellModel(LLMAdapter):
     def __init__(self, code):
-        self._settings = LLMSettings(api_key="offline-fixture", provider="openai", model="gpt-5.4", reasoning_effort="off")
+        # Codex requested_tool_mode defaults to direct without a declaration
+        # or feature flag. This model owns a cell across two child turns.
+        self._settings = LLMSettings(api_key="offline-fixture", provider="openai", model="gpt-5.4",
+                                     reasoning_effort="off", tool_mode="code_mode")
         self.calls = 0
         self.code = code
         self.new_turn, self.finish_turn = asyncio.Event(), asyncio.Event()
@@ -227,6 +230,7 @@ class _ChildCellModel(LLMAdapter):
     async def stream_chat(self, messages, tools=None, metadata=None):
         self.calls += 1
         if self.calls == 1:
+            assert "tool_exec" in {tool["function"]["name"] for tool in tools}
             yield StreamEvent(StreamEventType.TOOL_CALL, tool_calls=[ToolCallEvent(
                 id="start-child-cell", name="tool_exec", arguments={"code": self.code, "yield_time_ms": 1})])
             yield StreamEvent(StreamEventType.DONE, finish_reason="tool_calls")
@@ -235,7 +239,7 @@ class _ChildCellModel(LLMAdapter):
             self.new_turn.set()
             await self.finish_turn.wait()
         elif self.before_final is not None:
-            await self.before_final.wait()
+            await asyncio.wait_for(self.before_final.wait(), 10)
         yield StreamEvent(StreamEventType.TEXT_CHUNK, content="The child turn finished.", phase="final_answer")
         yield StreamEvent(StreamEventType.DONE, finish_reason="stop")
 
