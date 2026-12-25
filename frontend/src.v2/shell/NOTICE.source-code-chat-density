@@ -43,6 +43,13 @@ send controls use the second row and retain their existing event handlers,
 menus and owners. This is a scoped density adaptation for the retained Code
 host, not a new composer implementation.
 
+In 647747.79f6dafb28.js at 174772–175446, ry composes mode controls
+beside permission and hook actions inside C0Yq.I. The embedded chat keeps
+that group at its intrinsic width when a plan, goal or tier chip is present.
+At the composer's existing 320px model-label breakpoint the group gets a
+full row. When the pane is narrower than the group, its buttons wrap in
+source order and keep their existing click and keyboard handlers.
+
 Permission picker source references in the same archive:
 454358.218b8434d3.js at 10522–10980, 24089 and 52501 passes the shared
 approval choices through W8MX.L to G6yb.y with start alignment. In
