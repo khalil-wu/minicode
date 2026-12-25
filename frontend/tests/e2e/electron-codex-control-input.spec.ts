@@ -1,11 +1,14 @@
 /** Only model replies are controlled; desktop, sidecar, tools, journal, WS and UI are production code. */
-import { _electron, expect, test, type ElectronApplication, type Page } from "@playwright/test";
+import { _electron, expect, test as base, type ElectronApplication, type Page } from "@playwright/test";
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { createServer as portServer } from "node:net";
-import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
+import { constants } from "node:fs";
+import { lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from "node:fs/promises";
+import { devNull, tmpdir } from "node:os";
 import path from "node:path";
 import { electronFrontendEnv, frontendFile } from "./electron-fixtures";
 import { pathToFileURL } from "node:url";
@@ -62,11 +65,124 @@ class ControlledProvider {
     response.write(`data: ${JSON.stringify({ id: `response-${route}-${index}`, object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: calls.length ? "tool_calls" : "stop" }] })}\n\n`);
     response.end("data: [DONE]\n\n");
   });
-  async start() { await new Promise<void>(resolve => this.server.listen(0, "127.0.0.1", resolve)); return `http://127.0.0.1:${(this.server.address() as { port: number }).port}`; }
-  async close() { await new Promise<void>((resolve, reject) => this.server.close(error => error ? reject(error) : resolve())); }
+  async start() { return "http://127.0.0.1:" + await listen(this.server); }
+  async close() {
+    if (!this.server.listening) return;
+    const closed = new Promise<void>((resolve, reject) => this.server.close(error => error ? reject(error) : resolve()));
+    this.server.closeAllConnections();
+    await closed;
+  }
 }
-async function port() { const server = portServer(); await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve)); const value = (server.address() as { port: number }).port; await new Promise<void>(resolve => server.close(() => resolve())); return value; }
-async function capture(app: ElectronApplication, page: Page, filename: string) {
+
+async function listen(server: ReturnType<typeof portServer>) {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return (server.address() as { port: number }).port;
+}
+
+async function port() {
+  const server = portServer();
+  try { return await listen(server); }
+  finally {
+    if (server.listening) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+}
+
+// Playwright runs fixture teardown even when it interrupts a timed-out test body.
+type Cleanup = () => Promise<void>;
+const test = base.extend<{ onCleanup: (action: Cleanup) => void }>({
+  onCleanup: async ({}, use) => {
+    const actions: Cleanup[] = [];
+    try { await use(action => actions.push(action)); }
+    finally {
+      const errors: unknown[] = [];
+      for (const action of actions.reverse()) {
+        try { await action(); }
+        catch (error) { errors.push(error); }
+      }
+      if (errors.length) throw new AggregateError(errors, "Control test cleanup failed\n" + errors.join("\n"));
+    }
+  },
+});
+
+type DesktopProcess = ReturnType<ElectronApplication["process"]>;
+
+function desktopRunning(child: DesktopProcess) {
+  if (child.exitCode === null && child.signalCode === null) return true;
+  if (!child.pid || process.platform === "win32") return false;
+  // Playwright launches Electron in a dedicated group, separate from the worker.
+  try { return process.kill(-child.pid, 0); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+    throw error;
+  }
+}
+
+async function closeDesktop(app: ElectronApplication, child: DesktopProcess) {
+  let timeout: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([app.close(), new Promise<never>((_, reject) => {
+      timeout = setTimeout(() => reject(new Error("Electron close timed out")), 4_000);
+    })]);
+  } finally {
+    clearTimeout(timeout);
+    for (let i = 0; i < 40 && desktopRunning(child); i++) await delay(25);
+    if (desktopRunning(child) && child.pid && child.pid > 1) {
+      try {
+        if (process.platform === "win32") execFileSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, timeout: 2_000 });
+        else process.kill(-child.pid, "SIGKILL");
+      } catch (error) {
+        if (desktopRunning(child)) throw error;
+      }
+      for (let i = 0; i < 80 && desktopRunning(child); i++) await delay(25);
+    }
+  }
+}
+
+async function checkDirectory(directory: string) {
+  const info = await lstat(directory);
+  if (!info.isDirectory() || await realpath(directory) !== directory ||
+    (root.startsWith("/Volumes/") && info.dev !== (await lstat(root)).dev)) {
+    throw new Error("Expected a real directory on the project volume: " + directory);
+  }
+  return info;
+}
+
+type WriteEvidence = (filename: string, data: string | Buffer) => Promise<void>;
+
+async function prepareEvidence(): Promise<WriteEvidence> {
+  // Validate the nearest existing ancestor before mkdir can follow a link.
+  for (let parent = evidence; ; parent = path.dirname(parent)) {
+    try { await checkDirectory(parent); break; }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT" || path.dirname(parent) === parent) throw error;
+    }
+  }
+  await mkdir(evidence, { recursive: true });
+  const directory = await checkDirectory(evidence);
+  return async (filename, data) => {
+    const current = await checkDirectory(evidence);
+    if (current.dev !== directory.dev || current.ino !== directory.ino) throw new Error("Evidence directory changed: " + evidence);
+    const file = path.join(evidence, filename);
+    const existing = await lstat(file).catch(error => {
+      if (error.code !== "ENOENT") throw error;
+      return undefined;
+    });
+    if (existing && (!existing.isFile() || existing.nlink !== 1)) throw new Error("Unsafe evidence file: " + file);
+    // Never truncate an existing report until its open handle matches the file we checked.
+    const handle = await open(file, existing ? constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0) : "wx", 0o600);
+    try {
+      const target = await handle.stat();
+      if (!target.isFile() || target.nlink !== 1 || target.dev !== directory.dev || (existing && target.ino !== existing.ino)) {
+        throw new Error("Evidence file changed: " + file);
+      }
+      if (existing) await handle.truncate();
+      await handle.writeFile(data);
+    } finally { await handle.close(); }
+  };
+}
+
+const createCapture = (writeEvidence: WriteEvidence) => async (app: ElectronApplication, page: Page, filename: string) => {
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   await page.evaluate(async () => {
     const transitions = document.getAnimations().filter(animation => animation.playState === "running"
@@ -83,30 +199,58 @@ async function capture(app: ElectronApplication, page: Page, filename: string) {
     return { borderRadius: style.borderRadius, border: style.border, outline: style.outline,
       background: style.backgroundColor, fontFamily: style.fontFamily, fontSize: style.fontSize, matching };
   }));
-  await writeFile(path.join(evidence, filename.replace(/\.png$/, '-style.json')), JSON.stringify(styles, null, 2));
+  await writeEvidence(filename.replace(/\.png$/, '-style.json'), JSON.stringify(styles, null, 2));
   const png = await app.evaluate(async ({ BrowserWindow }) => (await BrowserWindow.getAllWindows()[0].capturePage()).toPNG().toString("base64"));
-  await writeFile(path.join(evidence, filename), Buffer.from(png, "base64"));
-}
+  await writeEvidence(filename, Buffer.from(png, "base64"));
+};
 
-test("Source controls, context branches and compaction through the production desktop", async () => {
-  test.setTimeout(180_000);
-  const profile = await mkdtemp(path.join(tmpdir(), "minicode-control-qa-"));
-  const workspaceBase = process.platform === "win32"
-    ? path.join(path.parse(process.env.SystemRoot!).root, "Temp") : tmpdir();
-  await mkdir(workspaceBase, { recursive: true });
-  const workspace = await realpath(await mkdtemp(path.join(workspaceBase, "minicode-control-work-")));
-  // The workspace Open in menu is offered for a real Git-backed project.
-  execFileSync("git", ["-C", workspace, "init", "-b", "main"], { windowsHide: true });
-  await mkdir(path.join(profile, "data"), { recursive: true }); await mkdir(evidence, { recursive: true });
-  await writeFile(path.join(profile, "desktop-preferences.json"), JSON.stringify({ localeOverride: "zh-CN", questionNotifications: false, turnCompletionNotifications: "never" }));
-  await writeFile(path.join(profile, "data/active_workspace.json"), JSON.stringify({ root: workspace }));
-  await writeFile(path.join(profile, "data/trusted_workspaces.json"), JSON.stringify({ version: 1, roots: [workspace] }));
-  await writeFile(path.join(workspace, "context-fact.txt"), "WINDOW_FILE_FACT\n");
-  await writeFile(path.join(profile, "settings.json"), JSON.stringify({ agent: { code_mode_only: true }, memory: { enabled: false },
-    feature_flags: { token_budget: true }, model_context_window: 100000 }));
-  const provider = new ControlledProvider(); const providerUrl = await provider.start(); const wire: Fact[] = [], pageErrors: string[] = [], checks: Fact[] = [], desktopOutput: string[] = [], rendererWarnings: string[] = [];
-  const entry = path.join(profile, "offscreen-entry.cjs");
-  await writeFile(entry, `
+test("Source controls, context branches and compaction through the production desktop",
+  async ({ onCleanup }) => {
+    test.setTimeout(180_000);
+    const parent = await realpath(tmpdir());
+    await checkDirectory(parent);
+    const writeEvidence = await prepareEvidence();
+    const capture = createCapture(writeEvidence);
+    const directory = await mkdtemp(path.join(parent, "minicode-control-"));
+    const identity = await lstat(directory);
+    let desktop: DesktopProcess | undefined;
+    onCleanup(async () => {
+      const current = await lstat(directory);
+      if (!current.isDirectory() || current.dev !== identity.dev || current.ino !== identity.ino ||
+        await realpath(directory) !== directory || (desktop && desktopRunning(desktop))) {
+        throw new Error("Control test directory changed or is still in use. Preserving " + directory);
+      }
+      await rm(directory, { recursive: true, maxRetries: 4 });
+    });
+    const profile = path.join(directory, "profile");
+    const workspace = path.join(directory, "workspace");
+    await mkdir(workspace);
+    // Git hooks can export GIT_DIR, GIT_WORK_TREE and other paths to a different repository.
+    const { ELECTRON_RUN_AS_NODE: _node, ...environment } = process.env;
+    for (const name of Object.keys(environment)) if (/^GIT_/i.test(name)) delete environment[name];
+    environment.GIT_CONFIG_NOSYSTEM = "1";
+    environment.GIT_CONFIG_GLOBAL = devNull;
+    environment.GIT_TERMINAL_PROMPT = "0";
+    // The workspace Open in menu is offered for a real Git-backed project.
+    execFileSync("git", ["-C", workspace, "init", "--template=", "-b", "main"], { windowsHide: true, env: environment });
+    await mkdir(path.join(profile, "data"), { recursive: true });
+    await writeFile(path.join(profile, "desktop-preferences.json"), JSON.stringify({ localeOverride: "zh-CN", questionNotifications: false, turnCompletionNotifications: "never" }));
+    await writeFile(path.join(profile, "data/active_workspace.json"), JSON.stringify({ root: workspace }));
+    await writeFile(path.join(profile, "data/trusted_workspaces.json"), JSON.stringify({ version: 1, roots: [workspace] }));
+    await writeFile(path.join(workspace, "context-fact.txt"), "WINDOW_FILE_FACT\n");
+    await writeFile(path.join(profile, "settings.json"), JSON.stringify({ agent: { code_mode_only: true }, memory: { enabled: false },
+      feature_flags: { token_budget: true }, model_context_window: 100000 }));
+    const provider = new ControlledProvider();
+    const wire: Fact[] = [], pageErrors: string[] = [], checks: Fact[] = [], desktopOutput: string[] = [], rendererWarnings: string[] = [];
+    onCleanup(() => writeEvidence("provider-requests.json", JSON.stringify(provider.requests, null, 2)));
+    onCleanup(() => writeEvidence("wire.json", JSON.stringify(wire, null, 2)));
+    onCleanup(() => writeEvidence("partial-checks.json", JSON.stringify({ checks, pageErrors }, null, 2)));
+    onCleanup(() => writeEvidence("desktop-output.log", desktopOutput.join("")));
+    onCleanup(() => writeEvidence("renderer-warnings.json", JSON.stringify(rendererWarnings, null, 2)));
+    onCleanup(() => provider.close());
+    const providerUrl = await provider.start();
+    const entry = path.join(profile, "offscreen-entry.cjs");
+    await writeFile(entry, `
 const { app, BrowserWindow } = require('electron');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 BrowserWindow.prototype.show = function() {};
@@ -125,10 +269,7 @@ childProcess.spawn = function(command, args, options) {
 };
 require(${JSON.stringify(path.join(root, "desktop/main.js"))});
 `);
-  const { ELECTRON_RUN_AS_NODE: _node, ...environment } = process.env;
-  let app: ElectronApplication | undefined;
-  try {
-    app = await _electron.launch({ executablePath: createRequire(path.join(root, "desktop/package.json"))("electron"),
+    const launching = _electron.launch({ executablePath: createRequire(path.join(root, "desktop/package.json"))("electron"),
       args: [entry], cwd: path.join(root, "desktop"),
       env: { ...environment, MINICODE_USER_DATA_DIR: profile, MINICODE_BACKEND_PORT: String(await port()), ...electronFrontendEnv(),
         MINICODE_DISABLE_HARDWARE_ACCELERATION: "1", MINICODE_SYSTEM_CONFIG_FILE: path.join(profile, "absent-system.toml"),
@@ -136,6 +277,13 @@ require(${JSON.stringify(path.join(root, "desktop/main.js"))});
         LLM_PROVIDER: "custom", CUSTOM_API_KEY: "controlled-loopback-key", CUSTOM_BASE_URL: providerUrl, CUSTOM_MODEL: model, CUSTOM_WIRE_API: "chat",
         CUSTOM_REASONING_EFFORT: "", CUSTOM_SMALL_FAST_MODEL: "", OPENAI_API_KEY: "", OPENAI_BASE_URL: "", OPENAI_MODEL: "",
         ANTHROPIC_API_KEY: "", ANTHROPIC_BASE_URL: "", ANTHROPIC_MODEL: "" } });
+    onCleanup(async () => {
+      const launched = await launching.catch(() => undefined);
+      if (!launched) return; // Launch errors are reported by the test itself.
+      desktop = launched.process();
+      await closeDesktop(launched, desktop);
+    });
+    const app = await launching;
     app.process().stdout?.on("data", chunk => desktopOutput.push(String(chunk)));
     app.process().stderr?.on("data", chunk => desktopOutput.push(String(chunk)));
     const page = await app.firstWindow(); page.on("pageerror", error => pageErrors.push(error.message));
@@ -260,7 +408,7 @@ require(${JSON.stringify(path.join(root, "desktop/main.js"))});
     expect(copiedThread).toMatch(/^> HARNESS_PLAN:/m);
     checks.push({ scenario: "actual Source Copy submenu, valid MiniCode deep-link producer and complete parent Markdown through history read and clipboard destination", passed: true });
     const allClipboard = await page.evaluate(() => (window as any).__qaClipboard);
-    await writeFile(path.join(evidence, "reply-clipboard-destination.json"), JSON.stringify(allClipboard, null, 2));
+    await writeEvidence("reply-clipboard-destination.json", JSON.stringify(allClipboard, null, 2));
     await page.evaluate(() => {
       const descriptor = (window as any).__qaClipboardDescriptor;
       if (descriptor) Object.defineProperty(navigator, "clipboard", descriptor);
@@ -375,13 +523,6 @@ require(${JSON.stringify(path.join(root, "desktop/main.js"))});
     expect(pageErrors).toEqual([]);
     const native = await app.evaluate(({ BrowserWindow }) => ({ visible: BrowserWindow.getAllWindows().map(window => window.isVisible()), qa: (globalThis as any).__offscreenQa }));
     expect(native.visible).toEqual([false]);
-    await writeFile(path.join(evidence, "verdict.json"), JSON.stringify({ passed: true, controlledModelOnly: true, profile, workspace, checks, pageErrors, native }, null, 2));
-  } finally {
-    await writeFile(path.join(evidence, "provider-requests.json"), JSON.stringify(provider.requests, null, 2));
-    await writeFile(path.join(evidence, "wire.json"), JSON.stringify(wire, null, 2));
-    await writeFile(path.join(evidence, "partial-checks.json"), JSON.stringify({ checks, pageErrors }, null, 2));
-    await writeFile(path.join(evidence, "desktop-output.log"), desktopOutput.join(""));
-    await writeFile(path.join(evidence, "renderer-warnings.json"), JSON.stringify(rendererWarnings, null, 2));
-    if (app) await app.close(); await provider.close();
-  }
-});
+    await writeEvidence("verdict.json", JSON.stringify({ passed: true, controlledModelOnly: true, profile, workspace, checks, pageErrors, native }, null, 2));
+  },
+);
