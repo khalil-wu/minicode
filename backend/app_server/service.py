@@ -6839,10 +6839,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
     ) -> tuple[Any, Any, list[str]]:
         """Create a new owner after validating all settings, including history-only resumes."""
         if supplied_history is not None:
-            # ThreadResumeParams cannot set the origin, history mode or lifetime
-            # of the new session via thread/start-only fields.
+            # ThreadResumeParams cannot set the origin, history mode, lifetime
+            # or dynamic catalog of the new session via thread/start fields.
             params = {k: v for k, v in params.items() if k not in (
-                "threadSource", "historyMode", "ephemeral", "name", "title",
+                "threadSource", "historyMode", "ephemeral", "name", "title", "dynamicTools",
             )}
         thread_source = required_string(params, "threadSource") if params.get("threadSource") is not None else None
         ephemeral = params.get("ephemeral")
@@ -7002,11 +7002,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
             ("sandboxPolicy" in params and params["sandboxPolicy"] is not None)
             or ("sandbox" in params and params["sandbox"] is not None and params["sandbox"] != "")
         )
-        has_dynamic_tools_param = "dynamicTools" in params and params["dynamicTools"] is not None
-        dynamic_tools_override: list[dict[str, Any]] | None = None
+        # session/session.rs restores dynamic tools from saved history. Only
+        # the host's replace_dynamic_tools operation can update a live catalog.
         try:
-            if has_dynamic_tools_param:
-                dynamic_tools_override = normalize_dynamic_tools(params.get("dynamicTools"))
             permissions_override = validate_and_normalize_permissions_profile(
                 params.get("permissions"),
                 has_sandbox_policy=has_sandbox_param,
@@ -7089,8 +7087,6 @@ class AppServerService(AppServerExtendedHandlersMixin):
             publish_environments = ("environments" in settings_updates or runtime_ws_roots_override is not None
                 or has_policy_change or bool(raw_cwd))
 
-        if dynamic_tools_override is not None:
-            changes["app_server_dynamic_tools"] = dynamic_tools_override
         if changes:
             updated = await to_thread_cancel_safe(self.repository.update_thread_overrides, tid, **changes)
             if updated is None:
@@ -7104,13 +7100,6 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     cfg=cfg,
                     effective_cwd=effective_cwd,
                 )
-            if dynamic_tools_override is not None:
-                for live_active in self._all_active_turns_for(tid):
-                    if not live_active.finalizing and callable(live_active.apply_dynamic_tools):
-                        try:
-                            live_active.apply_dynamic_tools(copy.deepcopy(dynamic_tools_override))
-                        except Exception:
-                            logger.debug("Live dynamic tools refresh skipped on resume for %s", tid, exc_info=True)
         # thread_processor.rs::resume_running_thread reads get_loaded(), even
         # when the original sources have since been moved or deleted.
         cache = self.thread_runtime(self._store_id(), tid).instruction_cache
@@ -7264,10 +7253,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 raise JsonRpcError(INVALID_REQUEST, "ephemeral paginated thread/fork requires `excludeTurns: true`")
             await self._notify_full_history(session)
 
-        fork_dynamic_tools_override: list[dict[str, Any]] | None = None
+        # session/mod.rs inherits the catalog in the forked history.
         try:
-            if "dynamicTools" in params and params["dynamicTools"] is not None:
-                fork_dynamic_tools_override = normalize_dynamic_tools(params.get("dynamicTools"))
             model_updates = resolve_model_override_params(
                 params, cwd=Path(params.get("cwd") or source.execution_cwd or source.workspace_root or self.default_workspace)
             )
@@ -7390,7 +7377,6 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 permission_mode_override=mode,
                 app_server_policy_override=fork_policy,
                 app_server_settings_override=fork_settings_updates or None,
-                app_server_dynamic_tools_override=fork_dynamic_tools_override,
                 model_selection_override=merged_selection,
             )
         except RolloutLineageError as exc:

@@ -63,14 +63,14 @@ async def _wait_for_completion(receive, events, turn_id):
     return terminal
 
 
-async def _history(rpc, tid, turn_id, call_id, *, recover):
+async def _history(rpc, tid, turn_id, call_id, *, recover, **options):
     return {
         "read": await rpc("thread/read", threadId=tid, includeTurns=True),
         "turns": await rpc("thread/turns/list", threadId=tid, itemsView="full"),
         "timeline": await rpc("thread/timeline/list", threadId=tid),
         "items": await rpc("thread/items/list", threadId=tid),
         "exact": await rpc("thread/items/read", threadId=tid, turnId=turn_id, itemIds=[call_id]),
-        "resume": await rpc("thread/resume", threadId=tid, recoverTurn=recover),
+        "resume": await rpc("thread/resume", threadId=tid, recoverTurn=recover, **options),
     }
 
 
@@ -107,7 +107,10 @@ async def recovered(request, tmp_path, monkeypatch, caplog):
         async with _local_provider(tmp_path, monkeypatch, respond) as endpoint:
             async with _desktop_socket(workspace, store) as (rpc, receive, events):
                 receipt["events"] = events
-                receipt["start"] = await _history(rpc, tid, turn_id, tool["id"], recover=True)
+                # An unknown resume field cannot erase the suspended turn's
+                # catalog. Keep the no-override path in the other variant.
+                options = {"dynamicTools": []} if request.param else {}
+                receipt["start"] = await _history(rpc, tid, turn_id, tool["id"], recover=True, **options)
                 assert receipt["start"]["resume"]["recoveredTurn"]["id"] == turn_id
                 receipt["terminal"] = await _wait_for_completion(receive, events, turn_id)
                 receipt["warm"] = await _history(rpc, tid, turn_id, tool["id"], recover=False)
@@ -117,6 +120,7 @@ async def recovered(request, tmp_path, monkeypatch, caplog):
                 assert not receipt["cold"]["resume"].get("recoveredTurn")
         [req] = endpoint.requests
         assert req.closed
+        assert [t.get("name") for t in req.body["tools"]].count(tool["tool"]) == 1
         receipt["after"] = cold_read()
         assert receipt["after"]["suspended"] is None
     finally:

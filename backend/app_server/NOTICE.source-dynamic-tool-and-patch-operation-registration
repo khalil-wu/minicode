@@ -40,3 +40,13 @@ This change corrects public method admission only. Generic unknown-method
 errors, host opt-in and accepted-update ordering, persistence-failure and
 stale-turn races, successful wire behavior and UI acceptance remain separate
 parity work requiring their own current execution evidence.
+
+Catalog restoration and inheritance
+
+In the same reference revision, ThreadResumeParams and ThreadForkParams
+omit dynamicTools. See core/src/session/session.rs:1691-1700 for restoration
+from InitialHistory::Resumed and core/src/session/mod.rs:918-925 for fork
+inheritance. A caller supplying history creates a new session without a
+catalog. Only thread/start reads dynamicTools from public RPC parameters.
+Existing saved catalogs, historical call identities and the host's internal
+replacement operation remain available during recovery and active calls.
