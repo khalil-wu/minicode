@@ -129,6 +129,88 @@ async def test_missing_path_follows_ancestor_creation_and_removal_with_bounded_w
         assert list(observers) == [target.parent.parent]
 
 
+@pytest.mark.asyncio
+async def test_parent_only_changes_follow_missing_paths_without_reporting_siblings(service, tmp_path, observers):
+    root = tmp_path.resolve()
+    target = root / "refs" / "main"
+    async with connected(service) as client:
+        await client.request("fs/watch", {"path": str(target), "watchId": "file"})
+        await client.request("fs/watch", {"path": str(root), "watchId": "root"})
+        target.parent.mkdir()
+        observers[root].on_change(root, "modified")
+        assert set(observers) == {root, target.parent}
+        await asyncio.sleep(0.24)
+        assert client.transport.outgoing.empty()
+        target.write_text("new")
+        observers[target.parent].on_change(target.parent, "modified")
+        assert await receive(client) == {"watchId": "file", "changedPaths": [str(target)]}
+        (target.parent / "other").write_text("unrelated")
+        observers[target.parent].on_change(target.parent, "modified")
+        observers[root].on_change(root, "modified")
+        await asyncio.sleep(0.24)
+        assert client.transport.outgoing.empty()
+        target.unlink()
+        observers[target.parent].on_change(target.parent, "modified")
+        assert await receive(client) == {"watchId": "file", "changedPaths": [str(target)]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("initial", [True, False])
+async def test_directory_created_during_watch_registration_is_followed(service, tmp_path, observers, monkeypatch, initial):
+    root = tmp_path.resolve()
+    target = root / "pending" / "nested"
+    if initial:
+        target.parent.mkdir()
+    start = WorkspaceFileWatcher.start
+
+    def create_during_registration(watcher):
+        if watcher.workspace_root == target.parent:
+            target.mkdir()
+        start(watcher)
+
+    monkeypatch.setattr(WorkspaceFileWatcher, "start", create_during_registration)
+    async with connected(service) as client:
+        args = {"watchId": "dir", "path": str(target)}
+        assert (await client.request("fs/watch", args))["result"] == {"path": str(target)}
+        if not initial:
+            target.parent.mkdir()
+            observers[root].on_change(target.parent, "created")
+        assert list(observers) == [target]
+        assert not observers[target].recursive
+        assert await receive(client) == {"watchId": "dir", "changedPaths": [str(target)]}
+        child = target / "file.txt"
+        child.write_text("first")
+        observers[target].on_change(child, "created")
+        observers[target].on_change(target, "modified")
+        assert await receive(client) == {"watchId": "dir", "changedPaths": [str(child)]}
+        assert (await client.request("fs/unwatch", {"watchId": "dir"}))["result"] == {}
+        assert not observers
+
+
+@pytest.mark.asyncio
+async def test_failed_registration_recheck_releases_the_id_and_pending_delivery(service, tmp_path, observers, monkeypatch):
+    root = tmp_path.resolve()
+    target = root / "target"
+    start = WorkspaceFileWatcher.start
+
+    def fail_on_target(watcher):
+        if watcher.workspace_root == target:
+            raise PermissionError("cannot observe target")
+        target.mkdir()
+        start(watcher)
+
+    async with connected(service) as client:
+        args = {"watchId": "dir", "path": str(target)}
+        with monkeypatch.context() as patch:
+            patch.setattr(WorkspaceFileWatcher, "start", fail_on_target)
+            assert "error" in await client.request("fs/watch", args)
+        assert not observers
+        assert (await client.request("fs/watch", args))["result"] == {"path": str(target)}
+        assert list(observers) == [target]
+        await asyncio.sleep(0.24)
+        assert client.transport.outgoing.empty()
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="exercises the native watchdog FSEvents emitter")
 @pytest.mark.asyncio
 async def test_fsevents_follows_new_directories_and_their_files(service, tmp_path):

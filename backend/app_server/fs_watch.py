@@ -104,6 +104,11 @@ class FsWatchManager:
         entry = _Subscription(session, watch_id, requested, matched, _watch_root(matched), matched.exists())
         self._attach(entry, entry.root)
         self._entries[key] = entry
+        try:
+            self._refresh(entry)
+        except Exception:
+            self._remove(key)
+            raise
         return {"path": str(requested)}
 
     def _attach(self, entry: _Subscription, root: Path) -> None:
@@ -133,32 +138,43 @@ class FsWatchManager:
             except Exception:
                 logger.debug("Error stopping fs watcher for %s", entry.root, exc_info=True)
 
+    def _refresh(self, entry: _Subscription) -> None:
+        # A missing path can appear while watchdog installs its first or next
+        # non-recursive watch. Recheck after each move, bounded by the distinct
+        # ancestors so competing creates/removes cannot spin the event loop.
+        visited: set[Path] = set()
+        while entry.root not in visited:
+            visited.add(entry.root)
+            exists = entry.matched.exists()
+            if exists != entry.exists:
+                entry.enqueue(entry.requested)
+                entry.exists = exists
+            next_root = _watch_root(entry.matched)
+            if next_root == entry.root:
+                return
+            self._attach(entry, next_root)
+            self._detach(entry)
+            entry.root = next_root
+
     def _changed(self, root: Path, path: Path, event: str) -> None:
         directory = self._directories.get(root)
         if directory is None:
             return
-        # Watchdog synthesizes a parent directory modification for child I/O.
-        # The actual child event carries the subscribed path.
-        if event == "modified" and path.is_dir():
-            return
+        # Parent modifications may be the only signal for a missing path.
+        # Do not report watchdog's synthetic parent as an extra changed path.
+        parent_change = event == "modified" and path.is_dir()
         for entry in tuple(directory.subscribers):
             matched = entry.matched
             if path == matched or path == entry.requested:
-                entry.enqueue(entry.requested)
+                if not parent_change:
+                    entry.enqueue(entry.requested)
             elif path.parent == matched or path.parent == entry.requested:
-                entry.enqueue(entry.requested / path.name)
+                if not parent_change:
+                    entry.enqueue(entry.requested / path.name)
                 continue
-            elif not matched.is_relative_to(path):
+            elif not (matched.is_relative_to(path) or entry.requested.is_relative_to(path)):
                 continue
-            exists = matched.exists()
-            if exists != entry.exists:
-                entry.enqueue(entry.requested)
-            entry.exists = exists
-            next_root = _watch_root(matched)
-            if next_root != entry.root:
-                self._attach(entry, next_root)
-                self._detach(entry)
-                entry.root = next_root
+            self._refresh(entry)
 
     def _remove(self, key: tuple[JsonRpcSession, str]) -> asyncio.Task[None] | None:
         entry = self._entries.pop(key, None)
