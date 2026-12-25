@@ -382,7 +382,8 @@ async def test_interrupt_preserves_running_and_queued_sleep_outputs_after_restar
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["running", "approval_item", "approval_terminal", "approval_with_successor"])
+@pytest.mark.parametrize("stage", ["running", "approval_item", "approval_terminal", "approval_with_successor",
+                                   "approval_streamed_pair", "approval_queued_pair", "approval_terminal_mismatch"])
 async def test_interrupted_exec_command_replays_elapsed_seconds_after_restart(tmp_path, monkeypatch, stage):
     """Codex core/src/tools/parallel.rs:374–427,497–506 before and after approval."""
     from backend.tests.test_yielding_commands import python_command
@@ -393,6 +394,9 @@ async def test_interrupted_exec_command_replays_elapsed_seconds_after_restart(tm
     command = python_command("from pathlib import Path; import time; Path('ready').touch(); time.sleep(10)")
 
     waiting = stage != "running"
+    expected_approvals = ["cmd1", "cmd2"] if stage == "approval_streamed_pair" else ["cmd1"]
+    streamed_pair = stage in {"approval_streamed_pair", "approval_queued_pair"}
+    monkeypatch.setenv("MINICODE_MAX_TOOL_CONCURRENCY", "1" if stage == "approval_queued_pair" else "2")
     args = {"cmd": command, "yield_time_ms": 10000, "login": False}
     policy = {"approvalPolicy": "never", "sandbox": "danger-full-access"}
     if waiting:
@@ -403,9 +407,12 @@ async def test_interrupted_exec_command_replays_elapsed_seconds_after_restart(tm
         if request.index == 1:
             frames = _provider_tool_item(1, {"type": "function_call", "id": "fn1", "call_id": "cmd1",
                 "status": "completed", "name": "exec_command", "arguments": json.dumps(args)})
-            if stage == "approval_with_successor":
+            if streamed_pair or stage in {"approval_with_successor", "approval_terminal_mismatch"}:
                 frames[-1]["response"]["output"].append({"type": "function_call", "id": "fn2", "call_id": "cmd2",
                     "status": "completed", "name": "exec_command", "arguments": json.dumps(args)})
+                if streamed_pair:
+                    second = frames[-1]["response"]["output"][1]
+                    frames[-1:-1] = [{**frame, "output_index": 1} for frame in _provider_tool_item(1, second)[1:-1]]
             if stage in {"approval_terminal", "approval_with_successor"}:
                 del frames[1:-1]
         else:
@@ -422,14 +429,16 @@ async def test_interrupted_exec_command_replays_elapsed_seconds_after_restart(tm
             first = await rpc("turn/start", threadId=tid, effort="persistent", input=[{"type": "text", "text": "Begin."}])
             async with asyncio.timeout(7):
                 if waiting:
-                    while not (requests := [e for e in events if e.get("method") == "item/commandExecution/requestApproval"]):
+                    approval_method = "item/commandExecution/requestApproval"
+                    while len(requests := [e for e in events if e.get("method") == approval_method]) < len(expected_approvals):
                         assert (await receive()).get("method") != "turn/completed", events
-                    [approval] = requests
-                    assert approval["params"]["turnId"] == first["turn"]["id"]
-                    assert approval["params"]["itemId"] == "cmd1"
-                    [planned] = [e["params"]["item"] for e in events if e.get("method") == "item/started"
-                                 and e["params"]["item"]["type"] == "commandExecution"]
-                    assert planned["id"] == "cmd1" and planned["source"] == "agent" and planned["processId"] is None
+                    assert sorted(r["params"]["itemId"] for r in requests) == expected_approvals
+                    assert len({r["id"] for r in requests}) == len(requests)
+                    assert all(r["params"]["turnId"] == first["turn"]["id"] for r in requests)
+                    planned = [e["params"]["item"] for e in events if e.get("method") == "item/started"
+                               and e["params"]["item"]["type"] == "commandExecution"]
+                    assert sorted(item["id"] for item in planned) == expected_approvals
+                    assert all(item["source"] == "agent" and item["processId"] is None for item in planned)
                     assert not (workspace / "ready").exists()
                 else:
                     while not (workspace / "ready").exists():
@@ -442,11 +451,15 @@ async def test_interrupted_exec_command_replays_elapsed_seconds_after_restart(tm
             elapsed = clock() - started
             assert done["id"] == first["turn"]["id"] and done["status"] == "interrupted"
             if waiting:
-                assert [e["params"] for e in events if e.get("method") == "serverRequest/resolved"] == [
-                    {"threadId": tid, "requestId": approval["id"]}]
+                assert [e for e in events if e.get("method") == approval_method] == requests
+                resolved = [e["params"] for e in events if e.get("method") == "serverRequest/resolved"]
+                assert len(resolved) == len(requests)
+                for request in requests:
+                    assert {"threadId": tid, "requestId": request["id"]} in resolved
                 assert not any(e.get("method") == "item/completed" and e["params"]["item"]["type"] == "commandExecution"
                                for e in events)
-                await reply(approval, {"decision": "accept"})
+                for request in reversed(requests):
+                    await reply(request, {"decision": "accept"})
                 await rpc("thread/read", threadId=tid, includeTurns=True)
                 assert not (workspace / "ready").exists()
             assert len(endpoint.requests) == 1
@@ -468,7 +481,8 @@ async def test_interrupted_exec_command_replays_elapsed_seconds_after_restart(tm
     _, followup = endpoint.requests
     items = followup.body["input"]
     outputs = [i for i in items if i["type"] == "function_call_output"]
-    expected_ids = ["cmd1", "cmd2"] if stage == "approval_with_successor" else ["cmd1"]
+    # A mismatched terminal snapshot cannot commit an extra command after OutputItemDone.
+    expected_ids = ["cmd1", "cmd2"] if streamed_pair or stage == "approval_with_successor" else ["cmd1"]
     assert [item["call_id"] for item in outputs] == expected_ids
     for output in outputs:
         match = re.fullmatch(r"Wall time: ([0-9]+[.][0-9]) seconds\naborted by user", output["output"])
