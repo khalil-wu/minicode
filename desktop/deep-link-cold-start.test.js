@@ -52,8 +52,12 @@ test("real Electron cold argv, late subscription, ack and responsive cleanup", {
     cleanupAgain();
     const sameOwner = await Promise.allSettled([1,2].map(() => desktop.embeddedBrowser.create({ id: 'oracle-tab', url: 'about:blank', conversation_id: 'oracle-owner' })));
     if (!sameOwner.some(result => result.status === 'fulfilled')) throw new Error('No concurrent create completed');
-    for (const result of sameOwner) {
-      if (result.status === 'rejected' && !String(result.reason).includes('ERR_ABORTED')) throw result.reason;
+    // An older request can be superseded before Electron starts loading, or
+    // Chromium can abort its in-flight load. The newest request must succeed.
+    if (sameOwner[1].status === 'rejected') throw sameOwner[1].reason;
+    if (sameOwner[0].status === 'rejected') {
+      const reason = String(sameOwner[0].reason);
+      if (!reason.includes('ERR_ABORTED') && !reason.endsWith('Browser navigation was cancelled.')) throw sameOwner[0].reason;
     }
     const tabsBefore = await desktop.embeddedBrowser.list({ conversation_id: 'oracle-owner' });
     const closed = await desktop.embeddedBrowser.closeConversation('oracle-owner');
@@ -106,6 +110,8 @@ test("real Electron cold argv, late subscription, ack and responsive cleanup", {
     assert.notEqual(result.deliveries[0].id, result.deliveries[1].id);
     assert.equal(result.staleDeliveries, 0);
     assert.deepEqual(result.noPending, []);
+    assert.equal(result.sameOwner.length, 2);
+    assert.equal(result.sameOwner[1].status, "fulfilled");
     assert.equal(result.tabsBefore, 1);
     assert.equal(result.closed, 1);
     assert.equal(result.tabsAfter, 0);
