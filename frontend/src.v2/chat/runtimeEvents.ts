@@ -688,13 +688,13 @@ export const handleRuntimeEvent = (e: ServerEvent, conversationId?: string): boo
   if (e.type === "agent.run.started" && conversationId && messageId) {
     const target = assistantForMessage(conversationId, messageId);
     const turnId = eventTurnIdentity(e);
-    const startedAt = (e as AgentRunStartedEvent).role === "main" ? (e as AgentRunStartedEvent).started_at : undefined;
+    const mainStart = (e as AgentRunStartedEvent).role === "main" ? e as AgentRunStartedEvent : undefined;
     if (!target && (e as AgentRunStartedEvent).role === "main"
       && !isReplayedRuntimeEvent(e)) {
       // Resume and server-triggered turns have no composer-created placeholder.
       // The live main run owns its exact assistant even if an older checkpoint
       // still has renderer streaming flags. Admit it before event fences run.
-      s.resumeStreaming(conversationId, undefined, messageId, turnId, undefined, startedAt);
+      s.resumeStreaming(conversationId, undefined, messageId, turnId, undefined, mainStart?.started_at, mainStart?.requested_reasoning_effort);
     }
     // A restore snapshot can settle the optimistic placeholder before the
     // server admits its new run. Run-start is the authority for that message,
@@ -702,7 +702,7 @@ export const handleRuntimeEvent = (e: ServerEvent, conversationId?: string): boo
     if (target && !target.isStreaming && !target.isThinkingStreaming
       && !target.terminalStatus && target.completedAt == null
       && (!target.turnId || target.turnId === turnId)) {
-      s.resumeStreaming(conversationId, undefined, messageId, turnId, undefined, startedAt);
+      s.resumeStreaming(conversationId, undefined, messageId, turnId, undefined, mainStart?.started_at, mainStart?.requested_reasoning_effort);
     }
   }
   const globalSessionSnapshot = e.type === "task.update"
@@ -905,8 +905,9 @@ export const handleRuntimeEvent = (e: ServerEvent, conversationId?: string): boo
       const runId = String(ev.run_id || "").trim();
       if (!runId) return true;
       const runMessageId = String((ev as unknown as { message_id?: string }).message_id || "").trim();
+      const mainStart = ev.type === "agent.run.started" && ev.role === "main" ? ev : undefined;
       s.bindStreamingTurn(ev.conversation_id || conversationId, runMessageId || undefined, eventTurnIdentity(e),
-        ev.type === "agent.run.started" && ev.role === "main" ? ev.started_at : undefined);
+        mainStart?.started_at, mainStart?.requested_reasoning_effort);
       if (ev.type === "agent.run.started" && ev.role === "main" && conversationId && !isReplayedRuntimeEvent(e)) {
         useAppStore.setState(state => {
           // Child threads belong to the conversation. A new parent turn only

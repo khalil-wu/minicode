@@ -1198,7 +1198,7 @@ export const createChatSlice: StateCreator<AppStore, [], [], ChatSlice> = (set, 
       return next;
     }));
   },
-  bindStreamingTurn: (conversationId, messageId, turnId, startedAt) => {
+  bindStreamingTurn: (conversationId, messageId, turnId, startedAt, requestedReasoningEffort) => {
     const normalizedTurnId = turnId?.trim();
     if (!normalizedTurnId) return;
     set((s) => updateMessagesForConversation(s, conversationId, (messages) => {
@@ -1206,9 +1206,11 @@ export const createChatSlice: StateCreator<AppStore, [], [], ChatSlice> = (set, 
       if (index < 0) return null;
       const message = messages[index];
       if (message.turnId && message.turnId !== normalizedTurnId) return null;
-      if (message.turnId === normalizedTurnId && (startedAt === undefined || message.runStartedAt === startedAt)) return null;
+      const bindEffort = requestedReasoningEffort !== undefined && message.requestedReasoningEffort === undefined;
+      if (!bindEffort && message.turnId === normalizedTurnId && (startedAt === undefined || message.runStartedAt === startedAt)) return null;
       const next = messages.slice();
       next[index] = { ...message, turnId: normalizedTurnId,
+        ...(bindEffort ? { requestedReasoningEffort } : {}),
         ...(startedAt === undefined ? {} : { timestamp: startedAt, runStartedAt: startedAt }),
       };
       return next;
@@ -1882,7 +1884,7 @@ export const createChatSlice: StateCreator<AppStore, [], [], ChatSlice> = (set, 
     });
     get().clearPendingProviderProgress(conversationId, messageId);
   },
-  resumeStreaming: (conversationId, toolCallsPending, messageId, turnId, snapshotBlocks, startedAt) => {
+  resumeStreaming: (conversationId, toolCallsPending, messageId, turnId, snapshotBlocks, startedAt, requestedReasoningEffort) => {
     set((s) => {
       const targetId = conversationId || s.conversationId;
       const sourceMessages = targetId && targetId !== s.conversationId
@@ -1917,6 +1919,7 @@ export const createChatSlice: StateCreator<AppStore, [], [], ChatSlice> = (set, 
         const blocks = resumedBlocks(getContentBlocks(targetMessage));
         nextMessages[targetIndex] = {
           ...baseMessage,
+          ...(requestedReasoningEffort === undefined ? {} : { requestedReasoningEffort }),
           content: hasStructuredSnapshot ? getAnswerTextFromBlocks(blocks) : "",
           ...(turnId ? { turnId } : {}),
           ...(startedAt === undefined ? {} : { timestamp: startedAt, runStartedAt: startedAt }),
@@ -1937,6 +1940,7 @@ export const createChatSlice: StateCreator<AppStore, [], [], ChatSlice> = (set, 
             // Creation/ordering time may be local for an older sender. Only a
             // received runStartedAt is allowed to drive the process clock.
             timestamp: startedAt ?? Date.now(),
+            ...(requestedReasoningEffort === undefined ? {} : { requestedReasoningEffort }),
             ...(startedAt === undefined ? {} : { runStartedAt: startedAt }),
             isStreaming: true,
           },

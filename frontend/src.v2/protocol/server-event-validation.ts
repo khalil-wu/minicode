@@ -1399,6 +1399,8 @@ const hasValidSemanticPayload = (
   value: Record<string, unknown>,
   type: ServerEventType,
 ): boolean => {
+  if ((type === "agent.run.started" || type === "stream_resume") && "requested_reasoning_effort" in value
+    && !isBoundedString(value.requested_reasoning_effort, 256)) return false;
   let valid = true;
   if (type === "guardian_assessment") valid = isGuardianAssessment(value);
   if (type === "guardian_warning") valid = typeof value.message === "string" && (value.interruption === undefined || typeof value.interruption === "boolean");

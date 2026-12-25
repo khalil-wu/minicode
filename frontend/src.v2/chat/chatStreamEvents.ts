@@ -1910,6 +1910,7 @@ const applyChatStreamEvent = (
         conversation_id?: string;
         turn_id?: string;
         started_at?: number;
+        requested_reasoning_effort?: string;
         phase?: string;
         stream_status?: string;
         event_seq?: number;
@@ -1946,7 +1947,7 @@ const applyChatStreamEvent = (
         });
         return true;
       }
-      s.resumeStreaming(resumeConversationId, toolStates, messageId, ev.turn_id, snapshotBlocks, ev.started_at);
+      s.resumeStreaming(resumeConversationId, toolStates, messageId, ev.turn_id, snapshotBlocks, ev.started_at, ev.requested_reasoning_effort);
       const eventSeq = Number(ev.event_seq);
       if (Number.isSafeInteger(eventSeq) && eventSeq >= 0) {
         const messageKey = turnEventKey(resumeConversationId, messageId);
