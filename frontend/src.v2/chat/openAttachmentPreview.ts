@@ -426,7 +426,7 @@ export const openWorkspaceFileLink = (target: WorkspaceFilePreviewTarget,
   // remote files retain their exact built-in owner until that bridge is available.
   if (isDesktop() && inSidePanel && !modified && !hasLocation && !owner.environmentId && !runtime()?.remoteHost) {
     void tryOpenWithPluginFileViewer(absolute, owner.executionCwd, {
-      conversationId: owner.conversationId ?? "viewer", hostId, isCurrent,
+      conversationId: owner.conversationId ?? "viewer", hostId, isCurrent, openBuiltIn,
     }).then(opened => {
       if (!opened && isCurrent()) openBuiltIn();
     }).catch((error: unknown) => {

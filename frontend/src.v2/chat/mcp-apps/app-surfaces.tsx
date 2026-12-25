@@ -2,11 +2,12 @@ import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, us
 import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { Minimize2, RotateCw } from "../../lib/icons";
-import { useI18n } from "../../i18n";
+import { pushToast } from "../../overlays/ToastContainer";
+import { formatSourceMessage, getAppLocale, useI18n } from "../../i18n";
 import { useAppStore } from "../../stores";
 import type { McpAppReceipt } from "../../protocol/mcp-app-types";
 import { sendChatMessage } from "../sendChatMessage";
-import { McpFileViewerStatus } from "./McpFileViewerStatus";
+import { McpFileViewerApproval, McpFileViewerStatus, type ViewerApproval } from "./McpFileViewerStatus";
 import { moveAppContainer } from "./app-container";
 import { ProcessDetailReadingContext, TranscriptConversationReadingContext, TranscriptReadingContext } from "../transcriptReadingState";
 
@@ -36,6 +37,7 @@ interface FileViewerTab {
 
 /** Only a successful settings request can add to entries or start an app. */
 interface FileViewerRequest extends FileViewerTab {
+  approval?: ViewerApproval;
   scopeId: string | null;
   title: string;
   loading: boolean;
@@ -65,7 +67,8 @@ export function useMcpAppPanels() {
 // Dca0.W opens the file tab before HBR1.g starts the viewer. Keep the request
 // local to that tab until the host admits it. A retry repeats authorization.
 export async function openMcpFileViewer(file: FileViewerTab, title: string, conversationId: string,
-  isCurrent: () => boolean, load: () => Promise<McpAppReceipt>) {
+  isCurrent: () => boolean, load: () => Promise<McpAppReceipt>,
+  prompt?: Omit<ViewerApproval, "choose"> & { fallback: () => boolean; save: (builtIn: boolean) => Promise<unknown> }) {
   if (!isCurrent()) return;
   const { conversationId: scopeId, rightStackTab, rightPanelOpen, rightStackTabLocked, compactPanel } = useAppStore.getState();
   const { entries, fileRequests } = useMcpAppSurfaces.getState();
@@ -84,11 +87,11 @@ export async function openMcpFileViewer(file: FileViewerTab, title: string, conv
     }
   };
   const setLoading = (loading: boolean) => useMcpAppSurfaces.setState(state => ({
-    fileRequests: state.fileRequests.map(request => request.id === file.id ? { ...request, loading } : request),
+    fileRequests: state.fileRequests.map(request => request.id === file.id ? { ...request, loading, approval: undefined } : request),
   }));
   async function run(retry: boolean) {
     const request = current();
-    if (!request || (retry && request.loading)) return;
+    if (!request || request.approval || (retry && request.loading)) return;
     if (!isCurrent()) return discard();
     if (retry) setLoading(true);
     let app: McpAppReceipt;
@@ -100,7 +103,7 @@ export async function openMcpFileViewer(file: FileViewerTab, title: string, conv
       setLoading(false);
       // Preserve plain viewer notices via the caller's existing toast. Electron
       // envelopes and structured API errors can contain internal paths and IPC.
-      if (!retry && error instanceof Error && !("code" in error)
+      if (!prompt && !retry && error instanceof Error && !("code" in error)
         && !/Error invoking remote method|^\s*(?:Error:\s*)?\{/.test(error.message)) throw error;
       return;
     }
@@ -108,11 +111,28 @@ export async function openMcpFileViewer(file: FileViewerTab, title: string, conv
     if (!isCurrent()) return discard();
     mountAndOpenMcpAppPanel(app, conversationId, file);
   }
+  // a281.L/C: approval belongs to this tab. Never admit a frame or send
+  // a host_resource for an unanswered, dismissed or stale request.
+  const choose: ViewerApproval["choose"] = choice => {
+    if (!prompt || !current()?.approval) return;
+    if (!isCurrent()) return discard();
+    const builtIn = choice === "default";
+    if (builtIn) {
+      if (!prompt.fallback()) return;
+      closeMcpAppPanel(file.id);
+    } else {
+      setLoading(true);
+      void run(false);
+    }
+    if (choice !== "once") void prompt.save(builtIn).catch(() => {
+      pushToast(formatSourceMessage(getAppLocale(), { id: "fileViewer.preferenceFailed" }), "error");
+    });
+  };
   useMcpAppSurfaces.setState(state => ({ fileRequests: [...state.fileRequests, {
-    ...file, scopeId, title, loading: true, isCurrent, discard, retry: () => { void run(true); },
+    ...file, scopeId, title, approval: prompt && { ...prompt, choose }, loading: !prompt, isCurrent, discard, retry: () => { void run(true); },
   }] }));
   useAppStore.getState().setRightStackTab(tab);
-  await run(false);
+  if (!prompt) await run(false);
 }
 
 const controls = new Map<string, { wrapper: HTMLDivElement; parking: HTMLDivElement }>();
@@ -214,6 +234,7 @@ export function McpAppPanelSlot({ id }: { id: string }) {
     useMcpAppSurfaces.setState(state => ({ entries: state.entries.map(item => item.app.id === id
       && (target !== null || item.panelTarget === previous) ? { ...item, panelTarget: target } : item) }));
   }, [id]);
+  if (request?.approval) return <McpFileViewerApproval {...request.approval} />;
   if (request) return <McpFileViewerStatus title={request.title} loading={request.loading} retry={request.retry} />;
   const title = entry?.app.title ?? "MCP App";
   const canReturnInline = Boolean(entry?.inlineTarget);
