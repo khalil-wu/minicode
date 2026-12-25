@@ -131,6 +131,32 @@ def test_model_without_search_capability_receives_mcp_schema_on_first_call():
     assert {schema["function"]["name"] for schema in registry.get_schemas(toolset_policy=SEARCH_POLICY)} == {"tool_search"}
 
 
+def test_thread_dynamic_search_uses_projected_schema_and_does_not_promote_tools():
+    from backend.app_server.turn_bridge import _dynamic_tool_declaration
+
+    registry = ToolRegistry()
+    declaration = _dynamic_tool_declaration({"namespace": "records", "namespaceDescription": " Collection ",
+        "name": "list_items", "description": "Find records", "deferLoading": True,
+        "inputSchema": {"properties": {"filters": {"type": "array", "items": {"anyOf": [
+            {"type": "string", "description": "zebraline"}, {"type": "number", "description": "redhorse"},
+        ]}}, "ignored": {"description": "discarded"}}}})
+    tool = declaration()
+    registry.register(tool)
+    state = AgentState(user_message="find tools")
+    context = ToolExecutionContext(permission=PermissionContext(mode="bypass"), tool_registry=registry,
+        metadata={"_agent_state": state, "_toolset_policy": SEARCH_POLICY})
+    search = ToolSearchTool(registry)
+    for term in ("collection", "filters", "zebraline", "redhorse"):
+        assert search_names(asyncio.run(search.execute({"query": term}, context=context))) == {"list_items"}
+    for term in ("extension", "discarded"):
+        assert search_names(asyncio.run(search.execute({"query": term}, context=context))) == set()
+    assert not state.loaded_deferred_tools
+    spec = registry.get_tool_spec(tool.name)
+    assert not replace(SEARCH_POLICY, enabled_tools=frozenset({tool.name})).is_directly_visible(spec)
+    assert replace(SEARCH_POLICY, direct_only_tool_namespaces=frozenset({"records"})).is_directly_visible(spec)
+    assert replace(SEARCH_POLICY, nested_surface=True).is_directly_visible(spec)
+
+
 def test_search_default_and_explicit_limits_use_source_native_definitions():
     registry = ToolRegistry()
     for index in range(24):

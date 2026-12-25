@@ -59,6 +59,7 @@ class ToolSpec:
     third_party: bool = False
     namespace: str = "functions"
     mcp_omit_tools_from: frozenset[str] = frozenset()
+    is_dynamic_tool: bool = False
 
     @property
     def policy_names(self) -> tuple[str, ...]:

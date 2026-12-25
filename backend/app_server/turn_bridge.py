@@ -3462,6 +3462,7 @@ def _dynamic_tool_declaration(spec: Mapping[str, Any]) -> type | None:
     """Expose the client declaration before an executing turn or RPC session exists."""
     from backend.tools.base import BaseTool, PermissionLevel, ToolSchema, default_namespace_description
     from backend.tools.contracts import ToolSpec
+    from backend.tools.tool_search import dynamic_tool_search_text
 
     if not isinstance(spec, Mapping) or not spec.get("name"):
         return None
@@ -3506,6 +3507,7 @@ def _dynamic_tool_declaration(spec: Mapping[str, Any]) -> type | None:
         model_namespace = namespace or ""
         model_tool_name = raw_name
         model_namespace_description = namespace_description
+        search_hint = dynamic_tool_search_text(namespace, namespace_description, raw_name, tool_description, model_parameters)
 
         def get_spec(self) -> ToolSpec:
             return ToolSpec(
@@ -3514,6 +3516,7 @@ def _dynamic_tool_declaration(spec: Mapping[str, Any]) -> type | None:
                 toolset="extension",
                 third_party=True,
                 namespace=namespace or "functions",
+                is_dynamic_tool=True,
             )
 
         def get_schema(self) -> ToolSchema:

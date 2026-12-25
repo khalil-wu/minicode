@@ -138,7 +138,8 @@ async def test_invalid_dynamic_specs_do_not_create_a_thread_or_contact_the_provi
 
 
 @pytest.mark.asyncio
-async def test_dynamic_schema_projection_preserves_saved_catalog_across_prewarm_and_restart(tmp_path, monkeypatch):
+@pytest.mark.parametrize("model", ["gpt-5.4", "gpt-5.5"])
+async def test_dynamic_schema_projection_preserves_saved_catalog_across_prewarm_and_restart(tmp_path, monkeypatch, model):
     from backend.conversations.repository import ConversationRepository
     from backend.tests.test_app_server_message_phase import _desktop_socket
     from backend.tests.test_app_server_responses_metadata import _responses_socket
@@ -165,7 +166,7 @@ async def test_dynamic_schema_projection_preserves_saved_catalog_across_prewarm_
         ]}]
     async with _responses_socket(settings, workspace) as bodies:
         async with _desktop_socket(workspace, store) as (rpc, receive, _):
-            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture", model="gpt-5.5",
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture", model=model,
                              dynamicTools=catalog))["thread"]["id"]
             assert (await _run_turn(rpc, receive, tid))["status"] == "completed"
         async with _desktop_socket(workspace, store) as (rpc, receive, _):
@@ -182,6 +183,73 @@ async def test_dynamic_schema_projection_preserves_saved_catalog_across_prewarm_
     snapshot = ConversationRepository(store).get_conversation(tid).context_snapshot["app_server_dynamic_tools"]
     assert [t["inputSchema"] for t in snapshot] == [{}, False, big, raw, raw]
     assert snapshot[-1]["deferLoading"] is True and snapshot[-1]["namespaceDescription"] == " Demo "
+
+
+def _provider_tool_item(index, item):
+    response = {"id": f"resp{index}", "status": "completed", "output": [item],
+                "usage": {"input_tokens": 52, "output_tokens": 10, "total_tokens": 62}}
+    return [
+        {"type": "response.created", "response": {**response, "status": "in_progress", "output": []}},
+        {"type": "response.output_item.added", "output_index": 0, "item": {**item, "status": "in_progress"}},
+        {"type": "response.output_item.done", "output_index": 0, "item": item},
+        {"type": "response.completed", "response": response},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_dynamic_search_indexes_parameter_text_and_keeps_result_deferred_across_restart(tmp_path, monkeypatch):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    schema = {"properties": {"term": {"type": "string", "description": "zebraline"}}}
+    catalog = [{"type": "namespace", "name": "sample", "description": " Demo ", "tools": [
+        {"type": "function", "name": "slow", "description": "Query records", "inputSchema": schema, "deferLoading": True},
+    ]}]
+
+    async def respond(request, _, writer):
+        if request.index == 1:
+            frames = _provider_tool_item(1, {"type": "tool_search_call", "id": "ts1", "call_id": "search1",
+                "execution": "client", "status": "completed", "arguments": {"query": "zebraline", "limit": 1}})
+        elif request.index == 2:
+            frames = _provider_tool_item(2, {"type": "function_call", "id": "fn1", "call_id": "invoke1",
+                "status": "completed", "namespace": "sample", "name": "slow", "arguments": "{}"})
+        else:
+            frames = _provider_final(f"resp{request.index}", "Done.")
+        await send_sse(writer, frames)
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        async with _permission_socket(workspace, store) as (rpc, receive, answer, _):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture", model="gpt-5.5",
+                             dynamicTools=catalog))["thread"]["id"]
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Find the tool."}])
+            while (call := await receive()).get("method") != "item/tool/call":
+                assert call.get("method") != "turn/completed"
+            assert (call["params"]["namespace"], call["params"]["tool"]) == ("sample", "slow")
+            await answer(call, {"success": True, "contentItems": [{"type": "inputText", "text": "Received."}]})
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed"
+        async with _permission_socket(workspace, store) as (rpc, receive, _, _):
+            await rpc("thread/resume", threadId=tid)
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Continue."}])
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed"
+    assert len(endpoint.requests) == 4
+    for request in endpoint.requests:
+        body = request.body
+        assert any(t["type"] == "tool_search" for t in body["tools"])
+        assert all(t.get("name") != "sample" for t in body["tools"])
+        if request.index > 1:
+            [discovery] = [item for item in body["input"] if item.get("type") == "tool_search_output"]
+            assert discovery["call_id"] == "search1"
+            assert discovery["tools"] == [{"type": "namespace", "name": "sample", "description": " Demo ", "tools": [
+                {"type": "function", "name": "slow", "description": "Query records", "strict": False,
+                 "parameters": {"type": "object", **schema}, "defer_loading": True}]}]
+        if request.index > 2:
+            [result] = [i for i in body["input"] if i.get("type") == "function_call_output" and i["call_id"] == "invoke1"]
+            assert "Received." in str(result["output"])
 
 
 @pytest.mark.asyncio
