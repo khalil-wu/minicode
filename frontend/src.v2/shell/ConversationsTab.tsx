@@ -73,6 +73,7 @@ import { fetchConversationDirectory, publishDirectoryPage } from "../protocol/co
 import { canUpdateThreadReadState, formatThreadReadStateError, setThreadReadState } from "../chat/threadReadState";
 import { toConversationMeta } from "../chat/sessionEvents";
 import { currentSettingsHost } from "../protocol/settings-host";
+import { deleteDialogOptions, isSidebarDeletePending, selectedChatDeletion } from "./sidebarThreadDeletion";
 
 // The menu invocation owns its reply even after the reader changes chats.
 const runMenuCommand = async (command: ClientCommand): Promise<CommandResultEvent | undefined> => {
@@ -1430,19 +1431,13 @@ export const ConversationsTab = memo(function ConversationsTab({
   const deleteConversation = useCallback(async (id: string) => {
     const isEn = locale === "en-US";
     const target = useAppStore.getState().conversations.find((conversation) => conversation.id === id);
-    if (!target) return;
-    const failureMessage = isEn ? "Couldn't delete the chat. Try again." : "无法删除聊天。请重试。";
+    if (!target || isSidebarDeletePending(id)) return;
+    const failureMessage = formatMessage({ id: "sidebarElectron.deleteThreadDialog.error" });
     let deletionWarning: string | undefined;
     const confirmed = await showConfirm({
-      title: isEn ? "Delete chat?" : "要删除聊天吗？",
-      message: isEn
-        ? "This permanently deletes the chat, its subagent chats, and any attached side chats. This cannot be undone."
-        : "此操作将永久删除该聊天、其子智能体聊天及所有关联的侧边聊天。删除后无法恢复。",
-      confirmLabel: tr("删除"),
-      cancelLabel: tr("取消"),
-      danger: true,
-      initialFocus: "confirm",
+      ...deleteDialogOptions(1),
       onConfirm: async () => {
+        if (isSidebarDeletePending(id)) return false;
         try {
           const result = await wsOutbox.sendClientCommandAwaitResult({
             type: "conversation.delete",
@@ -1470,8 +1465,8 @@ export const ConversationsTab = memo(function ConversationsTab({
     });
     if (!confirmed) return;
     if (deletionWarning) pushToast(deletionWarning, "warning", 7000);
-    else pushToast(isEn ? "Chat deleted" : "聊天已删除", "success");
-  }, [locale, tr]);
+    else pushToast(formatMessage({ id: "sidebarElectron.deleteThreadDialog.success" }), "success");
+  }, [formatMessage, locale]);
 
   const handleSwitch = useCallback((id: string, rowId: string) => {
     setMenuFor(null);
@@ -1734,6 +1729,7 @@ export const ConversationsTab = memo(function ConversationsTab({
         for (const thread of threads) setReadState(thread.id, !hasUnreadTurn, thread.readState?.revision);
       } : undefined,
       onArchive: () => { void archiveChats(selected); },
+      onDelete: local ? selectedChatDeletion(selected) : undefined,
     };
   }, [archiveChats, editSection, isConnected, moveChatsToSection, moveToProject, resolveProject, projectNameById, projectOptions,
     sectionByThread, sections, setPinned, setReadState]);

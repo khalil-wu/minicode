@@ -190,6 +190,166 @@ describe('ConversationsTab project navigation', () => {
     if (change === 'failure') expect(pushToast).toHaveBeenCalledWith('failed', 'error', 6000)
   })
 
+  async function selectDeletableChats() {
+    const { showConfirm } = await vi.importActual<typeof import('../overlays/DialogService')>('../overlays/DialogService')
+    showConfirmMock.mockImplementation(showConfirm)
+    const socket = await import('../hooks/useWebSocket')
+    const session = { sessionId: 'sidebar-test' }
+    vi.spyOn(socket, 'getWebSocket').mockReturnValue(session as never)
+    vi.stubGlobal('fetch', async () => Response.json({ sections: [] }))
+    useAppStore.setState({ isConnected: true })
+    const result = selectRecentChats()
+    const invoke = () => { result.open('middle'); result.choose('永久删除') }
+    const writes = () => vi.mocked(sendClientCommandAwaitResult).mock.calls.map(([command]) => command)
+      .filter(command => command.type === 'conversation.delete')
+    const clickConfirm = async () => {
+      const button = within(await screen.findByRole('dialog')).getByRole('button', { name: '删除', exact: true })
+      expect(document.activeElement).toBe(button)
+      await act(async () => { fireEvent.click(button) })
+      expect(screen.queryByRole('dialog')).toBeNull()
+    }
+    return { ...result, session, invoke, writes, clickConfirm }
+  }
+
+  describe('selected chat deletion', () => {
+    afterEach(() => {
+      const cancel = screen.queryByRole('button', { name: '取消', exact: true })
+      if (cancel) fireEvent.click(cancel)
+      act(() => useAppStore.setState({ activeConversationDraftId: null, conversationDrafts: {}, homeConversationDraftIds: {}, workspaceComposerDrafts: {} }))
+      vi.restoreAllMocks()
+      vi.unstubAllGlobals()
+    })
+
+    it.each(['remote', 'aeon', 'offline', 'host'])('omits the action for a group with %s ownership', async change => {
+      const { open, conversations, session, writes } = await selectDeletableChats()
+      if (change === 'host') session.sessionId = ''
+      else if (change === 'offline') act(() => useAppStore.setState({ isConnected: false }))
+      else act(() => useAppStore.setState({ conversations: conversations.map(c => c.id !== 'first' ? c
+        : change === 'aeon' ? { ...c, threadSource: 'aeon' } : { ...c, environment: 'remote' }) }))
+      open('middle')
+      expect(screen.getByRole('menuitem', { name: '归档' })).toBeTruthy()
+      expect(screen.queryByRole('menuitem', { name: '永久删除' })).toBeNull()
+      expect(writes()).toEqual([])
+    })
+
+    it.each(['escape', 'cancel', 'close', 'owner', 'session', 'identity', 'isolation', 'source'])('does not delete on %s', async change => {
+      const { invoke, conversations, session, writes } = await selectDeletableChats()
+      invoke()
+      const dialog = await screen.findByRole('dialog', { name: '要删除 3 个聊天吗？' })
+      expect(dialog.textContent).toContain('这将永久删除所选聊天、对应的子智能体聊天以及所有关联的侧边聊天。此操作无法撤销。')
+      if (change === 'escape') fireEvent.keyDown(dialog, { key: 'Escape' })
+      else if (change === 'cancel' || change === 'close') fireEvent.click(within(dialog).getByRole('button', { name: change === 'cancel' ? '取消' : '关闭对话框' }))
+      else if (change === 'owner') act(() => useAppStore.setState({ conversationId: 'outside' }))
+      else if (change === 'session') {
+        session.sessionId = 'replacement'
+        fireEvent.click(within(dialog).getByRole('button', { name: '删除', exact: true }))
+      } else act(() => useAppStore.setState({ conversations: conversations.map(c => c.id !== 'first' ? c
+        : change === 'identity' ? { ...c, createdAt: 'new' } : change === 'isolation' ? { ...c, gitIsolated: true } : { ...c, threadSource: 'aeon' }) }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(writes()).toEqual([])
+      expect(useAppStore.getState().draft).toBe('Keep my draft')
+    })
+
+    it('locks the full group, continues after a refusal and re-confirms only failed targets', async () => {
+      const { invoke, open, conversations, clickConfirm, writes } = await selectDeletableChats()
+      act(() => useAppStore.setState({ conversations: conversations.map(c => c.id === 'first' ? { ...c, gitIsolated: true } : c) }))
+      let release!: () => void
+      const first = new Promise<void>(resolve => { release = resolve })
+      let refusal = true
+      vi.mocked(sendClientCommandAwaitResult).mockImplementation(async command => {
+        const base = { type: 'command.result' as const, command: command.type, message: '' }
+        if (command.type !== 'conversation.delete') return { ...base, level: 'success', data: {} }
+        if (command.conversation_id === 'first') await first
+        if (command.conversation_id === 'middle' && refusal) {
+          refusal = false
+          return { ...base, level: 'error', data: { deleted: false, reason: 'attached_threads_exist' } }
+        }
+        useAppStore.setState(state => ({ conversations: state.conversations.filter(c => c.id !== command.conversation_id),
+          conversationId: state.conversationId === command.conversation_id ? 'outside' : state.conversationId }))
+        return { ...base, level: 'success', data: { deleted: true, conversation_id: command.conversation_id } }
+      })
+      invoke()
+      await clickConfirm()
+      expect(useAppStore.getState().conversationId).toBeNull()
+      expect(useAppStore.getState().activeConversationDraftId).toBeTruthy()
+      expect(useAppStore.getState().conversationWorkbenchStates.last?.draft).toBe('Keep my draft')
+      expect(writes()).toEqual([{ type: 'conversation.delete', conversation_id: 'first', cleanup_worktree: true, client_resource_cleanup: false }])
+      open('middle')
+      expect(screen.queryByRole('menuitem', { name: '永久删除' })).toBeNull()
+      expect(writes()).toHaveLength(1)
+      fireEvent.keyDown(document, { key: 'Escape' })
+      await act(async () => { release() })
+      expect(writes().map(c => c.conversation_id)).toEqual(['first', 'middle', 'last'])
+      const notice = vi.mocked(pushToast).mock.calls.at(-1)!
+      expect(notice.slice(0, 2)).toEqual(['未能完成删除 1 个聊天的操作。部分关联聊天可能已被删除。请重试。', 'error'])
+      expect(notice[3]?.label).toBe('重试')
+      await act(async () => { notice[3]!.onClick() })
+      expect(screen.getByRole('dialog', { name: '要删除聊天吗？' })).toBeTruthy()
+      expect(writes()).toHaveLength(3)
+      await clickConfirm()
+      expect(writes().map(c => c.conversation_id)).toEqual(['first', 'middle', 'last', 'middle'])
+      expect(pushToast).toHaveBeenLastCalledWith('聊天已删除', 'success')
+      expect(useAppStore.getState().conversations.map(c => c.id)).toEqual(['outside'])
+    })
+
+    it.each(['success', 'failure', 'session', 'replacement', 'owner', 'draft'])('checks each captured item and reply on %s', async change => {
+      const { invoke, conversations, session, clickConfirm, writes } = await selectDeletableChats()
+      vi.mocked(sendClientCommandAwaitResult).mockImplementation(async command => {
+        if (command.type === 'conversation.delete' && command.conversation_id === 'first') {
+          if (change === 'session') session.sessionId = 'other'
+          if (change === 'draft') useAppStore.setState({ activeConversationDraftId: 'another-home' })
+          if (change === 'owner') useAppStore.setState({ pendingConversationSwitchId: 'outside' })
+          if (change === 'replacement') useAppStore.setState({ conversations: conversations.map(c => c.id !== 'middle' ? c : { ...c, workspaceRoot: '/new' }) })
+          if (change === 'failure') throw new Error('connection failed')
+        }
+        const warning = change === 'failure' && command.type === 'conversation.delete' && command.conversation_id === 'middle'
+        return { type: 'command.result', command: command.type, level: warning ? 'warning' : 'success', message: '', data: { deleted: !warning } }
+      })
+      invoke()
+      await clickConfirm()
+      const sent = writes().map(c => c.conversation_id)
+      if (change === 'success' || change === 'failure') expect(sent).toEqual(['first', 'middle', 'last'])
+      else expect(sent).toEqual(['first'])
+      if (change === 'success') expect(pushToast).toHaveBeenLastCalledWith('已删除 3 个聊天', 'success')
+      else if (change === 'failure') {
+        const notice = vi.mocked(pushToast).mock.calls.at(-1)!
+        expect(notice[0]).toContain('2 个聊天')
+        session.sessionId = 'another-session'
+        await act(async () => { notice[3]!.onClick() })
+        expect(screen.queryByRole('dialog')).toBeNull()
+      } else expect(vi.mocked(pushToast).mock.calls.some(([, level]) => level === 'success')).toBe(false)
+    })
+
+    it.each(['cleanup', 'attached', 'unknown', 'different', 'missing'] as const)('handles a %s result without retrying committed rows', async kind => {
+      const { invoke, clickConfirm, writes } = await selectDeletableChats()
+      vi.mocked(sendClientCommandAwaitResult).mockImplementation(async command => {
+        const result = { type: 'command.result' as const, command: command.type, message: '', level: 'success' as const, data: { deleted: true } }
+        if (command.type !== 'conversation.delete' || command.conversation_id !== 'middle') return result
+        if (kind === 'cleanup') return { ...result, level: 'warning', message: 'Secondary cleanup failed.' }
+        if (kind === 'attached') return { ...result, data: { deleted: true, failed_attached_ids: ['child'] } }
+        if (kind === 'unknown') return { ...result, data: {} }
+        if (kind === 'different') return { ...result, data: { deleted: true, conversation_id: 'outside' } }
+        return { ...result, level: 'error', message: "Conversation 'middle' not found", data: { conversation_id: 'middle' } }
+      })
+      invoke()
+      await clickConfirm()
+      expect(writes().map(c => c.conversation_id)).toEqual(['first', 'middle', 'last'])
+      const notice = vi.mocked(pushToast).mock.calls.at(-1)!
+      if (kind === 'unknown' || kind === 'different') {
+        expect(notice[1]).toBe('error')
+        expect(notice[0]).toContain('1 个聊天')
+        expect(notice[3]?.label).toBe('重试')
+      } else {
+        expect(notice[3]).toBeUndefined()
+        if (kind === 'missing') expect(notice[1]).toBe('success')
+        else {
+          expect(notice[1]).toBe('warning')
+          expect(notice[0]).toContain(kind === 'cleanup' ? 'Secondary cleanup failed.' : '关联的侧边聊天')
+        }
+      }
+    })
+  })
+
   it('uses the selected order for pin and explicit read actions and keeps the unselected menu independent', async () => {
     const history = await import('../composer/queued-message-undo')
     history.resetQueuedMessageHistoryForTests()

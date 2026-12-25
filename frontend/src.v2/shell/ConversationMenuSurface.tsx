@@ -12,6 +12,7 @@ import { usePanelVisible } from "./panelVisibility";
 import { threadMenuIcon } from "./sidebarComponents";
 import { conversationMenuIcons as icons } from "./ConversationMenuIcons";
 import { watchMenuPreparation, type ConversationMenuProps } from "./ConversationMenu";
+import { isSidebarDeletePending } from "./sidebarThreadDeletion";
 import "./SidebarSectionMenu.css";
 
 interface ConversationMenuItem extends ContextMenuItem {
@@ -147,11 +148,11 @@ export const ConversationMenuSurface = (props: ConversationMenuProps) => {
   const {
     anchor, position, nativeMenu, onNativeMenuFallback, focusFirst = true, menuId, conversationId, conversationType, environment, archived, canCopy, isIsolated,
     selected, currentProject = "",
-    onRename, onCopy, onCopyLink, onCopyMarkdown, onFork, onDelete, onClose,
+    onRename, onCopy, onCopyLink, onCopyMarkdown, onFork, onClose,
   } = props;
   // h95v.n keeps only selection-aware handlers. Never fall through to a
   // single-thread operation when a batch action is unavailable.
-  const { pinned, hasUnreadTurn, onPin, onReadState, onArchive, projectOptions = [], onProjectChange } = selected ?? props;
+  const { pinned, hasUnreadTurn, onPin, onReadState, onArchive, onDelete, projectOptions = [], onProjectChange } = selected ?? props;
   const { sectionOptions = [], currentSection, onSectionChange, onNewSection } = selected ?? props;
   const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
@@ -251,7 +252,7 @@ export const ConversationMenuSurface = (props: ConversationMenuProps) => {
   if (items.length && (selected || position)) items.push({ label: "", separator: true });
   items.push(
     { label: archived ? tr("取消归档") : tr("归档"), icon: archived ? <RotateCcw size={14} /> : icons.archive, ...(!archived && threadMenuShortcut(shortcutBindings.archiveThread, "Mod+Shift+A", "A")), onClick: onArchive },
-    ...(!selected && onDelete ? [{
+    ...(onDelete && !isSidebarDeletePending(conversationId) ? [{
       label: isEn ? "Permanently delete" : "永久删除",
       icon: icons.delete,
       danger: true,

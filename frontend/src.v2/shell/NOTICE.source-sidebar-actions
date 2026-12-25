@@ -231,3 +231,19 @@ presentation at 14520575. MiniCode keeps the existing session-scoped
 thread metadata API, projection and app undo history. Local factory
 captures, HTTP and WebSocket records, and isolated desktop runs are in
 output/ui-1225/independent/native-sections-* and section-action-*.
+
+Deleting selected sidebar chats, ChatGPT Desktop 26.1218.51550
+
+The read-only webview.asar contains 509236.9d5822ab29.js (h95v.n,
+dlkQ.x, h89k.N, v0MB.C, LeI6.K), 446058.9c86ee8e7d.js (yEyV.C),
+943917.441599782f.js (s4nN, fad3) and 182679.127b0c668f.js (R9U2,
+xqfF). s4nN supplies the confirmation, localized counts, pending state,
+ordered operations and re-confirmation of failures. Dialog colors and
+spacing use the compact frame and outline cancel button. The bundled
+zh-CN.keys.9a4479b386f00385 locale supplies the translated messages.
+MiniCode uses its existing local draft, WS command and cleanup services.
+Its service still refuses a parent with attached threads, preserving
+those chats. The current directory has no threadStartKind or durable
+host projection. The single-row operation keeps its existing inline
+pending and retry behavior. Isolated native-delete-click-* factory runs
+and protected-action-* desktop captures live in output/ui-1225/independent/.
