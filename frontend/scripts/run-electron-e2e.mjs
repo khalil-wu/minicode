@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { lstat, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
+import { lstat, mkdtemp, realpath, rm } from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -74,9 +74,6 @@ const env = {
   no_proxy: Array.from(noProxy).join(","),
 };
 const shutdown = new AbortController();
-const interrupted = new Promise((_, reject) => {
-  shutdown.signal.addEventListener("abort", () => reject(shutdown.signal.reason), { once: true });
-});
 const exitCodes = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
 function interrupt(signal) {
   process.exitCode = exitCodes[signal];
@@ -84,36 +81,50 @@ function interrupt(signal) {
 }
 
 let scratch, identity;
+
+async function checkDirectory(directory) {
+  const current = await lstat(directory);
+  const volume = frontendRoot.match(/^\/Volumes\/[^/]+/)?.[0];
+  if (!current.isDirectory() || await realpath(directory) !== directory ||
+    (volume && current.dev !== (await lstat(frontendRoot)).dev)) {
+    throw new Error("Expected a real directory on the project volume: " + directory);
+  }
+  return current;
+}
+
 async function configureOutput() {
-  const index = playwrightArgs.findLastIndex((value) => value === "--output" || value.startsWith("--output="));
+  const isOutput = (value) => value === "--output" || value.startsWith("--output=");
+  const index = playwrightArgs.findIndex(isOutput);
+  const end = playwrightArgs.indexOf("--");
+  if (index !== playwrightArgs.findLastIndex(isOutput) || (end >= 0 && index > end)) {
+    throw new Error("Pass --output once, before the argument separator");
+  }
   if (index < 0 && !process.env.CI) {
-    // Playwright deletes its output directory on startup. Keep a private parent
-    // so cleanup can verify ownership even after Playwright recreates the leaf.
-    scratch = await mkdtemp(path.join(await realpath(tmpdir()), "minicode-e2e-"));
-    identity = await lstat(scratch);
-    playwrightArgs.push("--output", path.join(scratch, "test-results"));
+    playwrightArgs.unshift("--output", path.join(scratch, "test-results"));
     return;
   }
-
   const separate = playwrightArgs[index] === "--output";
   const supplied = index < 0 ? "test-results" : separate ? playwrightArgs[index + 1] : playwrightArgs[index].slice(9);
-  if (!supplied?.trim()) throw new Error("--output requires a directory");
+  if (!supplied?.trim() || (separate && supplied.startsWith("-"))) throw new Error("--output requires a directory");
   const requested = path.resolve(frontendRoot, supplied);
-  const existing = await lstat(requested).catch((error) => {
-    if (error.code !== "ENOENT") throw error;
-  });
-  if (!existing || (existing.isDirectory() && !(await readdir(requested)).length)) return;
+  // Playwright clears its output on startup. Reserve a unique name even when
+  // two jobs see an empty or missing directory at the same time.
+  for (let dir = requested; ; dir = path.dirname(dir)) {
+    try { await checkDirectory(dir); break; }
+    catch (error) {
+      if (error.code !== "ENOENT" || path.dirname(dir) === dir) throw error;
+    }
+  }
   const output = path.join(requested, "run-" + randomUUID());
-  console.warn("Preserving existing Playwright output. This run will write to " + output);
-  if (index < 0) playwrightArgs.push("--output", output);
+  console.warn("Preserving the Playwright output root. This run will write to " + output);
+  if (index < 0) playwrightArgs.unshift("--output", output);
   else if (separate) playwrightArgs[index + 1] = output;
   else playwrightArgs[index] = "--output=" + output;
 }
 
 async function removeScratch() {
-  const current = await lstat(scratch);
-  if (!current.isDirectory() || current.dev !== identity?.dev || current.ino !== identity?.ino ||
-    await realpath(scratch) !== scratch) {
+  const current = await checkDirectory(scratch);
+  if (current.dev !== identity?.dev || current.ino !== identity?.ino) {
     throw new Error("Playwright scratch directory changed. Preserving " + scratch);
   }
   await rm(scratch, { recursive: true, maxRetries: 4 });
@@ -173,8 +184,18 @@ let vite, runner;
 for (const signal of Object.keys(exitCodes)) process.on(signal, interrupt);
 const startup = setTimeout(() => shutdown.abort(new Error("Timed out waiting for Vite")), 30_000);
 try {
-  vite = launch([viteBin, ...viteModeArgs, "--host", host, "--port", String(port), "--strictPort"], {
-    env, stdio: ["ignore", "pipe", "pipe"],
+  const parent = await realpath(tmpdir());
+  await checkDirectory(parent);
+  scratch = await mkdtemp(path.join(parent, "minicode-e2e-"));
+  identity = await checkDirectory(scratch);
+  await configureOutput();
+  shutdown.signal.throwIfAborted();
+  const interrupted = new Promise((_, reject) => {
+    shutdown.signal.addEventListener("abort", () => reject(shutdown.signal.reason), { once: true });
+  });
+  vite = launch([viteBin, ...viteModeArgs, "--configLoader", "runner", "--host", host, "--port", String(port), "--strictPort"], {
+    env: { ...env, MINICODE_E2E_VITE_CACHE_DIR: path.join(scratch, "vite") },
+    stdio: ["ignore", "pipe", "pipe"],
   });
   const viteReady = new Promise((resolve) => {
     let output = "";
@@ -193,11 +214,15 @@ try {
   await Promise.race([viteReady, interrupted]);
   await waitForServer(shutdown.signal);
   clearTimeout(startup);
-  await configureOutput();
   shutdown.signal.throwIfAborted();
 
   runner = launch([playwrightCli, "test", testFile, "--config=playwright.config.ts", "--workers=1", ...playwrightArgs], {
-    env: { ...env, MINICODE_E2E_EXTERNAL_SERVER: "1", MINICODE_E2E_PORT: String(port) },
+    env: {
+      ...env,
+      MINICODE_E2E_EXTERNAL_SERVER: "1",
+      MINICODE_E2E_PORT: String(port),
+      PWTEST_CACHE_DIR: env.PWTEST_CACHE_DIR || path.join(scratch, "playwright-cache"),
+    },
     stdio: "inherit",
   });
   process.exitCode = await Promise.race([runner.closed, interrupted]);
@@ -207,7 +232,7 @@ try {
   clearTimeout(startup);
   // Playwright handles SIGINT by interrupting tests and running fixture teardown.
   const results = await Promise.allSettled([stop(runner, "SIGINT"), stop(vite, "SIGTERM")]);
-  if (scratch && results[0].status === "fulfilled") {
+  if (scratch && results.every((result) => result.status === "fulfilled")) {
     try { await removeScratch(); }
     catch (reason) { results.push({ status: "rejected", reason }); }
   }

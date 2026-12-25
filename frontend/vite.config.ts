@@ -43,7 +43,7 @@ const devCspRelaxPlugin = {
 export default defineConfig(async ({ command, mode }) => {
   const desktopRelease = mode === "desktop-release";
   // Always resolve env files from the frontend project directory.
-  const env = loadEnv(mode, __dirname, "");
+  const env = loadEnv(mode, import.meta.dirname, "");
   const isVitest = process.env.VITEST === "true" || process.env.NODE_ENV === "test";
   const isPreview = process.argv.includes("preview");
   const backendCandidates = [
@@ -84,6 +84,8 @@ export default defineConfig(async ({ command, mode }) => {
   }
   return {
     base: "./",
+    ...(command === "serve" && process.env.MINICODE_E2E_VITE_CACHE_DIR
+      ? { cacheDir: process.env.MINICODE_E2E_VITE_CACHE_DIR } : {}),
     worker: { format: "es" },
     plugins: [react(), devCspRelaxPlugin],
     // The workspace TypeScript service lives behind a Worker URL. Include its
@@ -93,7 +95,7 @@ export default defineConfig(async ({ command, mode }) => {
       entries: ["index.html", "dictation-setup.html", "mini-quick-chat.html", "src.v2/panels/workspaceTypeScriptWorker.ts"],
     },
     test: {
-      setupFiles: [path.resolve(__dirname, "test/setup-browser.ts")],
+      setupFiles: [path.resolve(import.meta.dirname, "test/setup-browser.ts")],
       exclude: ["tests/**", "node_modules/**", ".minicode/**"],
       testTimeout: 10_000,
       ...(Number(process.versions.node.split(".")[0]) >= 25
@@ -102,16 +104,16 @@ export default defineConfig(async ({ command, mode }) => {
     },
     resolve: {
       alias: {
-        "@": path.resolve(__dirname, "./src.v2"),
+        "@": path.resolve(import.meta.dirname, "./src.v2"),
       },
     },
     server: {
       port: 5173,
       fs: {
         allow: Array.from(new Set([
-          __dirname,
+          import.meta.dirname,
           (() => {
-            try { return fs.realpathSync(path.join(__dirname, "node_modules")); } catch { return path.join(__dirname, "node_modules"); }
+            try { return fs.realpathSync(path.join(import.meta.dirname, "node_modules")); } catch { return path.join(import.meta.dirname, "node_modules"); }
           })(),
         ])),
       },
@@ -150,7 +152,7 @@ export default defineConfig(async ({ command, mode }) => {
         },
       },
       rollupOptions: {
-        input: { main: path.resolve(__dirname, "index.html"), dictationSetup: path.resolve(__dirname, "dictation-setup.html"), miniQuickChat: path.resolve(__dirname, "mini-quick-chat.html") },
+        input: { main: path.resolve(import.meta.dirname, "index.html"), dictationSetup: path.resolve(import.meta.dirname, "dictation-setup.html"), miniQuickChat: path.resolve(import.meta.dirname, "mini-quick-chat.html") },
         output: {
           codeSplitting: {
             includeDependenciesRecursively: false,
