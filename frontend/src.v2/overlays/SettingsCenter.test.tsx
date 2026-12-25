@@ -851,6 +851,50 @@ describe("SettingsCenter reasoning effort visibility", () => {
     },
   );
 
+  it("reacquires a replaced search row on resize only until the user takes over", async () => {
+    const OriginalObserver = globalThis.ResizeObserver;
+    let resize: (() => void) | undefined;
+    globalThis.ResizeObserver = class extends OriginalObserver {
+      constructor(callback: ResizeObserverCallback) {
+        super(callback);
+        this.observe = element => {
+          if (element.getAttribute("data-settings-tab") === "personalization") {
+            resize = () => callback([], this);
+            this.disconnect = () => { resize = undefined; };
+          }
+        };
+      }
+    };
+    const view = render(<SettingsCenter />);
+    try {
+      act(() => openSettings("personalization"));
+      const edit = await screen.findByRole("button", { name: "编辑 MiniCode 自定义指令" });
+      const row = edit.closest<HTMLElement>("[data-settings-search-entry]")!;
+      act(() => publishSettingsDeepLink({ section: "personalization", hash: row.id }));
+      await waitFor(() => expect(document.activeElement).toBe(row));
+      const next = row.cloneNode(true) as HTMLElement;
+      next.classList.remove("settings-search-highlight");
+      const animate = vi.fn();
+      next.animate = animate;
+      row.replaceWith(next);
+      try {
+        resize!();
+        expect(document.activeElement === next).toBe(true);
+        expect(row.classList.contains("settings-search-highlight")).toBe(false);
+        expect(next.classList.contains("settings-search-highlight")).toBe(true);
+        resize!();
+        expect(animate).toHaveBeenCalledOnce();
+        fireEvent.wheel(next);
+        expect(resize).toBeUndefined();
+      } finally {
+        next.replaceWith(row);
+      }
+    } finally {
+      view.unmount();
+      globalThis.ResizeObserver = OriginalObserver;
+    }
+  });
+
   it("locates personalization hashes without invoking controls and consumes each local instructions link once", async () => {
     const request = vi.fn(async (_host: string, action: string) => {
       if (action === "read-memory") return { feature_enabled: true, memories: { generate_memories: true, use_memories: true } };
