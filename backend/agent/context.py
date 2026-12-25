@@ -38,6 +38,7 @@ from backend.agent.context_ledger import (
     ContextLedgerEntry,
     estimate_native_attachments,
 )
+from backend.agent.persistent_mode_world_state import PersistentModeState, matches_fragment as matches_persistent_mode
 from backend.agent.state import AgentState
 from backend.agent.message import AgentEvent
 from backend.agent.history_store import (
@@ -163,7 +164,7 @@ MODEL_CONTEXT_SNAPSHOT_KEYS = frozenset({
     "token_usage_info",
     "reference_context_item", "turn_context_items", "world_state",
     "previous_turn_settings", "prefix_model_slug", "last_announced_model_slug",
-    "prefix_collaboration_mode", "last_emitted_collaboration_mode",
+    "prefix_collaboration_mode", "last_emitted_collaboration_mode", "prefix_persistent_mode",
     "prefix_permissions_instructions", "last_emitted_permissions_instructions", "prefix_agents_md",
     "prefix_skill_instructions",
     "last_emitted_environment_state", "last_emitted_non_env_runtime",
@@ -866,6 +867,7 @@ class _LocalCompactionContext:
     project: AgentsMdState
     permissions: PermissionsState | CompactPermissionsState
     collaboration: str | None
+    persistent_mode: PersistentModeState | None
     environment_message: LLMMessage | None
     environment_state: dict[str, Any] | None
 
@@ -1039,6 +1041,7 @@ class ContextBuilder:
         self._prefix_has_captured_model: bool = False
         self._last_announced_model_slug: str | None = None
         self._prefix_collaboration_mode: str | None = None
+        self._prefix_persistent_mode: str | None = None
         self._last_emitted_collaboration_mode: str | None = None
         self._prefix_permissions_instructions: str | None = None
         self._prefix_agents_md: dict[str, str] | None = None
@@ -2503,6 +2506,40 @@ class ContextBuilder:
         if fragment is not None:
             self._history_store.append(fragment, raw_content=fragment.content)
 
+    def _persistent_mode_state(self) -> PersistentModeState | None:
+        # session/world_state.rs:316-329 uses this step's selection, before
+        # client.rs maps persistent reasoning to disabled on the wire.
+        context = self._tool_execution_context
+        run = context.run_context if context is not None else None
+        internal = context.metadata.get("internal_session_source") if context is not None else None
+        if internal == "guardian" or (getattr(run, "session_source", None) == "guardian"):
+            return None
+        execution = (context.model_execution if context is not None and context.model_execution is not None
+                     else self._prompt_model_execution)
+        effort = execution.thinking_level if execution is not None else (
+            self._llm.current_reasoning_effort() if isinstance(self._llm, LLMAdapter) else None)
+        if effort != "persistent":
+            return PersistentModeState("")
+        model_info = self._captured_prompt_model_info()
+        messages, _ = self._captured_prompt_model_messages()
+        restricted = internal is not None or (run is not None and (run.is_subagent or run.session_source == "subagent"))
+        supported = model_info.extra.get("experimental_supported_tools", ()) if model_info is not None else ()
+        return PersistentModeState.resolve(messages, not restricted and "send_user_message_async" in (supported or ()))
+
+    def _sync_persistent_mode_world_state(self) -> None:
+        current = self._persistent_mode_state()
+        if current is None:
+            return
+        if self._history_frozen_count <= 0 and self._prefix_persistent_mode is None:
+            self._prefix_persistent_mode = current.block
+            self._usage_instruction_world_state["persistent_mode"] = current.snapshot()
+            return
+        snapshot, update = current.render_diff(self._usage_instruction_world_state,
+            self._prefix_persistent_mode, self._history)
+        self._usage_instruction_world_state["persistent_mode"] = snapshot
+        if update is not None:
+            self._history_store.append(update, raw_content=update.content)
+
     def _sync_world_state_deltas(self, state: AgentState) -> None:
         """Codex WorldState parity (world_state/mod.rs): append dynamic deltas to history tail."""
         prompt_context = self._prompt_context(state)
@@ -2523,6 +2560,7 @@ class ContextBuilder:
 
         if self._history_frozen_count <= 0:
             self._sync_permissions_world_state(state)
+            self._sync_persistent_mode_world_state()
             return
 
         ref = self.reference_context_item()
@@ -2562,6 +2600,7 @@ class ContextBuilder:
                     raw_content=rendered,
                 )
                 self._last_emitted_collaboration_mode = current_collab
+        self._sync_persistent_mode_world_state()
 
     def _apps_turn_enabled(self) -> bool:
         context = self._tool_execution_context
@@ -2860,13 +2899,14 @@ class ContextBuilder:
 
     @staticmethod
     def _initial_developer_fragments(skills: str | None, permissions: str | None,
-        collaboration_mode: str | None) -> list[LLMMessage]:
-        # Codex 37103d7f session/world_state.rs:262-314,399-418 and
+        collaboration_mode: str | None, persistent_mode: str | None) -> list[LLMMessage]:
+        # Codex 37103d7f session/world_state.rs:262-329,399-418 and
         # context/world_state/mod.rs:596-609 register host_skills just
         # before PermissionsState when present, otherwise at the end.
         fragments = []
         for kind, content in (("permissions.instructions", permissions),
-                ("collaboration_mode.instructions", collaboration_mode)):
+                ("collaboration_mode.instructions", collaboration_mode),
+                ("persistent_mode.instructions", persistent_mode)):
             if content:
                 fragments.append(LLMMessage(role="developer", content=content, content_kind=kind,
                     content_metadata={"provenance": {"type": "harness", "hook": False}}, private_model_only=True))
@@ -2901,7 +2941,7 @@ class ContextBuilder:
         from backend.agent.agents_md_world_state import AgentsMdState
 
         fragments = self._initial_developer_fragments(self._prefix_skill_instructions,
-            self._prefix_permissions_instructions, self._prefix_collaboration_mode)
+            self._prefix_permissions_instructions, self._prefix_collaboration_mode, self._prefix_persistent_mode)
         agents_state = AgentsMdState.from_snapshot(self._prefix_agents_md)
         if agents_state is not None and (agents := agents_state.fragment()) is not None:
             fragments.append(agents)
@@ -2998,9 +3038,14 @@ class ContextBuilder:
             else:
                 collab_block = self._build_collaboration_mode_block(state)
                 self._pending_prefix_collaboration_mode = collab_block
+        persistent_block = self._prefix_persistent_mode
+        if self._history_frozen_count <= 0 and "persistent_mode" not in self._usage_instruction_world_state:
+            # Budget previews precede the first committed world-state snapshot.
+            persistent = self._persistent_mode_state()
+            persistent_block = persistent.block if persistent is not None else None
         messages.extend(self._initial_developer_fragments(
             prompt_parts.render_skill_instructions() if self._include_skill_instructions else None,
-            prompt_parts.permissions_instructions, collab_block))
+            prompt_parts.permissions_instructions, collab_block, persistent_block))
         context = self._tool_execution_context
         policy = context.metadata.get("_toolset_policy") if context is not None else None
         coordination = policy.coordination_options if policy is not None else None
@@ -6246,6 +6291,7 @@ class ContextBuilder:
             permissions=policy.from_context(context),
             collaboration=(self._build_collaboration_mode_block(state)
                 if self._prompt_config_flag("include_collaboration_mode_instructions", state) else None),
+            persistent_mode=self._persistent_mode_state(),
             environment_message=message, environment_state=environment[-1] if environment else None,
         )
 
@@ -6264,6 +6310,9 @@ class ContextBuilder:
         else:
             self._usage_instruction_world_state[COMPACT_PERMISSIONS_SECTION] = replacement.permissions.snapshot()
         self._pending_prefix_collaboration_mode = replacement.collaboration
+        if replacement.persistent_mode is not None:
+            self._prefix_persistent_mode = replacement.persistent_mode.block
+            self._usage_instruction_world_state["persistent_mode"] = replacement.persistent_mode.snapshot()
         self._pending_environment_state = replacement.environment_state
         self._needs_post_compaction_environment_context = False
         self._commit_emitted_world_state_baselines(replacement.parts, state)
@@ -6707,12 +6756,14 @@ class ContextBuilder:
         self._prefix_has_captured_model = False
         self._last_announced_model_slug = None
         self._prefix_collaboration_mode = None
+        self._prefix_persistent_mode = None
         self._last_emitted_collaboration_mode = None
         self._prefix_permissions_instructions = None
         self._prefix_agents_md = None
         self._prefix_skill_instructions = None
         self._usage_instruction_world_state.pop("agents_md", None)
         self._usage_instruction_world_state.pop("collaboration_mode", None)
+        self._usage_instruction_world_state.pop("persistent_mode", None)
         self._usage_instruction_world_state.pop("permissions", None)
         self._usage_instruction_world_state.pop("approved_command_prefixes", None)
         self._last_emitted_permissions_instructions = None
@@ -6890,12 +6941,14 @@ class ContextBuilder:
         self._prefix_has_captured_model = False
         self._last_announced_model_slug = None
         self._prefix_collaboration_mode = None
+        self._prefix_persistent_mode = None
         self._last_emitted_collaboration_mode = None
         self._prefix_permissions_instructions = None
         self._prefix_agents_md = None
         self._prefix_skill_instructions = None
         self._usage_instruction_world_state.pop("agents_md", None)
         self._usage_instruction_world_state.pop("collaboration_mode", None)
+        self._usage_instruction_world_state.pop("persistent_mode", None)
         self._usage_instruction_world_state.pop("permissions", None)
         self._usage_instruction_world_state.pop("approved_command_prefixes", None)
         self._last_emitted_permissions_instructions = None
@@ -7329,12 +7382,14 @@ class ContextBuilder:
         self._prefix_has_captured_model = False
         self._last_announced_model_slug = None
         self._prefix_collaboration_mode = None
+        self._prefix_persistent_mode = None
         self._last_emitted_collaboration_mode = None
         self._prefix_permissions_instructions = None
         self._prefix_agents_md = None
         self._prefix_skill_instructions = None
         self._usage_instruction_world_state.pop("agents_md", None)
         self._usage_instruction_world_state.pop("collaboration_mode", None)
+        self._usage_instruction_world_state.pop("persistent_mode", None)
         self._usage_instruction_world_state.pop("permissions", None)
         self._usage_instruction_world_state.pop("approved_command_prefixes", None)
         self._last_emitted_permissions_instructions = None
@@ -7583,6 +7638,7 @@ class ContextBuilder:
             **({"previous_turn_settings": deepcopy(self._previous_turn_settings)} if self._previous_turn_settings is not None else {}),
             **({"prefix_model_slug": self._prefix_model_slug} if self._prefix_model_slug is not None else {}),
             **({"last_announced_model_slug": self._last_announced_model_slug} if self._last_announced_model_slug is not None else {}),
+            **({"prefix_persistent_mode": self._prefix_persistent_mode} if self._prefix_persistent_mode is not None else {}),
             **({"prefix_collaboration_mode": self._prefix_collaboration_mode} if self._prefix_collaboration_mode is not None else {}),
             **({"last_emitted_collaboration_mode": self._last_emitted_collaboration_mode} if self._last_emitted_collaboration_mode is not None else {}),
             **({"prefix_permissions_instructions": self._prefix_permissions_instructions} if self._prefix_permissions_instructions is not None else {}),
@@ -8027,6 +8083,9 @@ class ContextBuilder:
         self._prefix_model_slug = str(raw_prefix_slug).strip() or None if isinstance(raw_prefix_slug, str) else None
         raw_announced_slug = snapshot.get("last_announced_model_slug")
         self._last_announced_model_slug = str(raw_announced_slug).strip() or None if isinstance(raw_announced_slug, str) else None
+        raw_persistent = snapshot.get("prefix_persistent_mode")
+        self._prefix_persistent_mode = (raw_persistent
+            if isinstance(raw_persistent, str) and matches_persistent_mode(raw_persistent) else None)
         raw_prefix_collab = snapshot.get("prefix_collaboration_mode")
         self._prefix_collaboration_mode = raw_prefix_collab if isinstance(raw_prefix_collab, str) else None
         raw_last_collab = snapshot.get("last_emitted_collaboration_mode")

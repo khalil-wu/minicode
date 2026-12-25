@@ -24,7 +24,7 @@ from backend.conversations.repository import ConversationWriteConflict
 from backend.conversations.context_delta import rebase_turn_admissions
 
 # Sparse fields owned by ContextBuilder.export_snapshot() that are intentionally
-# omitted when None/empty (including the 12 derived fields cleared by compact()).
+# omitted when None/empty (including derived fields cleared by compact()).
 # Never copy these back from previous_snapshot after compaction.
 _COMPACTION_OWNED_SPARSE_KEYS: frozenset[str] = frozenset({
     "turn_admissions",
@@ -34,6 +34,7 @@ _COMPACTION_OWNED_SPARSE_KEYS: frozenset[str] = frozenset({
     "prefix_tool_runtime_context",
     "last_emitted_tool_runtime_context",
     "prefix_collaboration_mode",
+    "prefix_persistent_mode",
     "last_emitted_collaboration_mode",
     "prefix_permissions_instructions",
     "prefix_agents_md",

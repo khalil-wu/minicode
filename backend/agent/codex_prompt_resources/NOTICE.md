@@ -27,6 +27,14 @@ Their developer-role injection follows
 Rendering preserves `request_user_input` verbatim. Permissions precede
 collaboration-mode fragments as in `core/src/context/world_state/mod.rs`.
 
+`persistent_mode.md` is the unmodified `codex-rs/prompts/templates/persistent_mode.md`
+from that revision (SHA-256 `03ff9da48abb85425514c42dad1b742312bc7e2d978d2941e9d2fd90560c2a27`).
+The Python adaptation in `persistent_mode_world_state.py` and `context.py`
+follows `core/src/context/world_state/{persistent_mode,mod}.rs` for developer
+fragments and retained history, `core/src/session/{step_settings,world_state}.rs`
+for captured model and root capabilities, `features/src/lib.rs` for effort
+selection and `prompts/src/model_messages.rs` for catalog overrides.
+
 `compact-prompt.md` and `compact-summary-prefix.md` preserve the source
 `prompts/templates/compact/prompt.md` and `summary_prefix.md` bytes, including LF
 line endings. The compact-prompt SHA-256 is
