@@ -2940,7 +2940,7 @@ function parsePptxBufferToState(buffer) {
   };
 }
 
-function parseDelimitedRecords(content, delimiter = ",") {
+function parseDelimitedRecords(content, delimiter = ",", layout = null) {
   const normalized = String(content ?? "").replace(/^\uFEFF/, "");
   if (!normalized) return [];
   const records = [];
@@ -2972,7 +2972,9 @@ function parseDelimitedRecords(content, delimiter = ",") {
       field = "";
       fieldStarted = false;
     } else if (ch === "\r" || ch === "\n") {
-      if (ch === "\r" && normalized[i + 1] === "\n") i += 1;
+      const ending = ch === "\r" && normalized[i + 1] === "\n" ? "\r\n" : ch;
+      i += ending.length - 1;
+      layout?.rows.push({ width: row.length + 1, ending });
       row.push(field);
       field = "";
       fieldStarted = false;
@@ -2983,7 +2985,9 @@ function parseDelimitedRecords(content, delimiter = ",") {
       fieldStarted = true;
     }
   }
+  if (inQuotes) throw makeHostError("Unterminated quoted field.", "ERR_IMPORT_FAILED");
   if (fieldStarted || field.length > 0 || row.length > 0) {
+    layout?.rows.push({ width: row.length + 1, ending: "" });
     row.push(field);
     records.push(row);
   }
@@ -2993,8 +2997,8 @@ function parseDelimitedRecords(content, delimiter = ",") {
   return records;
 }
 
-function buildSpreadsheetStateFromDelimited(content, delimiter = ",", sheetName = "Sheet1") {
-  const records = parseDelimitedRecords(content, delimiter);
+function buildSpreadsheetStateFromDelimited(content, delimiter = ",", sheetName = "Sheet1", layout = null) {
+  const records = parseDelimitedRecords(content, delimiter, layout);
   const maxCols = records.reduce((m, rec) => Math.max(m, rec.length), 0);
   if (maxCols > MAX_DELIMITED_COLS) {
     throw makeHostError(
@@ -3042,30 +3046,36 @@ function buildDelimitedExportBuffer(session, delimiter = ",") {
   evaluateWorkbookFormulas(wb);
   const sheet = wb.sheets.find((s) => s.id === wb.activeSheetId) || wb.sheets[0];
   if (!sheet) return Buffer.from("", "utf8");
-  let maxRow = 0;
-  let maxCol = 0;
-  let hasAny = false;
+  // Keep physical record boundaries separate from newlines inside quoted cells.
+  const layout = session.delimitedLayout;
+  const rows = layout?.rows ?? [];
+  const defaultEnding = rows[0]?.ending || "\n";
+  const finalEnding = rows.at(-1)?.ending ?? (layout ? "" : defaultEnding);
+  let maxRow = rows.length;
+  let maxWidth = 0;
+  const widths = new Map();
   for (const key of Object.keys(sheet.cells || {})) {
     const parsed = parseCellRef(key);
     if (!parsed) continue;
-    hasAny = true;
-    if (parsed.row > maxRow) maxRow = parsed.row;
-    if (parsed.col > maxCol) maxCol = parsed.col;
+    maxRow = Math.max(maxRow, parsed.row);
+    maxWidth = Math.max(maxWidth, parsed.col + 1);
+    widths.set(parsed.row, Math.max(widths.get(parsed.row) || 0, parsed.col + 1));
   }
-  if (!hasAny) return Buffer.from("", "utf8");
-  const lines = [];
+  const lines = [layout?.bom ? "\uFEFF" : ""];
   for (let r = 1; r <= maxRow; r += 1) {
+    const row = rows[r - 1];
+    const width = row ? Math.max(row.width, widths.get(r) || 0) : maxWidth;
     const cols = [];
-    for (let c = 0; c <= maxCol; c += 1) {
+    for (let c = 0; c < width; c += 1) {
       const ref = `${colIndexToLetters(c)}${r}`;
       const cell = sheet.cells[ref];
       const raw = cell ? String(cell.computed ?? cell.value ?? "") : "";
       const needsQuote = raw.includes(delimiter) || raw.includes('"') || raw.includes("\n") || raw.includes("\r");
       cols.push(needsQuote ? `"${raw.replace(/"/g, '""')}"` : raw);
     }
-    lines.push(cols.join(delimiter));
+    lines.push(cols.join(delimiter), r === maxRow ? finalEnding : row?.ending || defaultEnding);
   }
-  return Buffer.from(`${lines.join("\n")}\n`, "utf8");
+  return Buffer.from(lines.join(""), "utf8");
 }
 
 function inferSourceFormat(artifactType, sourceFormat, filePath, delimiter) {
@@ -3224,6 +3234,7 @@ function createArtifactSessionHost({
     const normalizedFilePath = typeof filePath === "string" && filePath.trim() ? filePath.trim() : null;
     let resolvedInitialState = initialState;
     let sourceFileHash = null;
+    let delimitedLayout = null;
 
     if (!resolvedInitialState) {
       const fmt = inferSourceFormat(artifactType, sourceFormat, normalizedFilePath, delimiter);
@@ -3252,7 +3263,14 @@ function createArtifactSessionHost({
             const sheetTitle = normalizedFilePath
               ? path.basename(normalizedFilePath, path.extname(normalizedFilePath)).slice(0, 31) || "Sheet1"
               : "Sheet1";
-            resolvedInitialState = buildSpreadsheetStateFromDelimited(sourceBuf.toString("utf8"), sep, sheetTitle);
+            let content;
+            try {
+              content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(sourceBuf);
+            } catch {
+              throw makeHostError("Delimited file is not valid UTF-8.", "ERR_IMPORT_FAILED");
+            }
+            delimitedLayout = { bom: content.startsWith("\uFEFF"), rows: [] };
+            resolvedInitialState = buildSpreadsheetStateFromDelimited(content, sep, sheetTitle, delimitedLayout);
           } else {
             resolvedInitialState = parseXlsxBufferToState(sourceBuf);
           }
@@ -3279,6 +3297,7 @@ function createArtifactSessionHost({
       title: typeof title === "string" && title.trim() ? title.trim().slice(0, 200) : `Untitled ${artifactType}`,
       filePath: normalizedFilePath,
       sourceFileHash,
+      delimitedLayout,
       state,
       revision: 1,
       lamportClock: 1,

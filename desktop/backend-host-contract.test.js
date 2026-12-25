@@ -1326,3 +1326,33 @@ sys.stdout.buffer.write(out.getvalue())`, damage, format,
     });
   }
 }
+
+for (const [ext, source] of [
+  ["csv", '\uFEFFold,"a\nb",\r\nsecond,row\r\n\r\n'],
+  ["tsv", 'old\t"a\r\nb"\rsecond\trow'],
+  ["csv", "old,a\r\nb,c\nd,e\r"],
+  ["csv", "old"],
+]) {
+  test("FE-004 preserves delimited record boundaries " + JSON.stringify(source), (t) => {
+    const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "records-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const host = require("./artifact-session-host").createArtifactSessionHost();
+    t.after(() => host.dispose());
+    const filePath = path.join(dir, "table." + ext);
+    fs.writeFileSync(filePath, source);
+    const { sessionId } = host.createSession({ artifactType: "spreadsheet", filePath });
+    host.applyOps({ sessionId, ops: [{ type: "cell.set", cell: "A1", value: "new" }] });
+    host.markSaved({ sessionId });
+    assert.deepEqual(fs.readFileSync(filePath), Buffer.from(source.replace("old", "new")));
+  });
+}
+
+for (const bytes of [Buffer.from([0xc3, 0x28]), Buffer.from('name\t"unfinished\n')]) {
+  test("FE-004 rejects damaged delimited input " + bytes.toString("hex"), (t) => {
+    const host = require("./artifact-session-host").createArtifactSessionHost();
+    t.after(() => host.dispose());
+    assert.throws(() => host.createSession({
+      artifactType: "spreadsheet", sourceFormat: "tsv", sourceBytesBase64: bytes.toString("base64"),
+    }), { code: "ERR_IMPORT_FAILED" });
+  });
+}
