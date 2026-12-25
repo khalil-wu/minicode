@@ -102,7 +102,8 @@ describe("SIDEBAR-VIEWER-01: real Markdown file click to viewer request and pane
     fireEvent.click(fileChip("report.mctest"));
     await waitFor(() => expect(useMcpAppSurfaces.getState().fileRequests).toHaveLength(1));
     const [request] = useMcpAppSurfaces.getState().fileRequests;
-    render(<McpAppPanelSlot id={request.id} />);
+    const panel = render(<McpAppPanelSlot id={request.id} />);
+    expect(panel.container.querySelector("svg[aria-hidden]")?.getAttribute("viewBox")).toBe("0 0 32 32");
     expect(screen.getByText("是否允许 File Viewer 打开 .mctest 文件？")).toBeTruthy();
     expect(screen.getByText("/workspace/run/report.mctest")).toBeTruthy();
     expect(openViewer).not.toHaveBeenCalled();
