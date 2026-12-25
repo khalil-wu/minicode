@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import struct
 import sys
 import tempfile
@@ -52,37 +53,37 @@ async def test_terminal_tool_rejects_invented_target_and_line_limit_without_read
     (None, "No app terminal session is attached to this thread yet.", False),
 ])
 async def test_terminal_tool_uses_authenticated_pipe_and_caller_window(tmp_path, monkeypatch, repository, snapshot, expected, success):
-    # macOS AF_UNIX paths are limited to 104 bytes; audit basetemps may be long.
-    socket_directory = tempfile.TemporaryDirectory(prefix="mc-terminal-", dir="/tmp")
-    socket_path = Path(socket_directory.name) / "app.sock"
-    monkeypatch.setenv("MINICODE_APP_TOOLS_PIPE", str(socket_path))
-    monkeypatch.setenv("MINICODE_APP_TOOLS_TOKEN", "owned-terminal-fixture")
     seen = []
 
     async def reply(reader, writer):
-        size, = struct.unpack("<I", await reader.readexactly(4))
-        seen.append(json.loads(await reader.readexactly(size)))
-        body = json.dumps({"ok": True, "result": {"contentItems": [{"type": "inputText", "text": expected}], "success": success}}).encode()
-        writer.write(struct.pack("<I", len(body)) + body)
-        await writer.drain()
-        writer.close()
-        await writer.wait_closed()
+        try:
+            size, = struct.unpack("<I", await reader.readexactly(4))
+            seen.append(json.loads(await reader.readexactly(size)))
+            body = json.dumps({"ok": True, "result": {"contentItems": [{"type": "inputText", "text": expected}], "success": success}}).encode()
+            writer.write(struct.pack("<I", len(body)) + body)
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
 
-    server = await asyncio.start_unix_server(reply, path=str(socket_path))
     owner = SimpleNamespace(window_instance_id="caller-window", conversation_repo=repository)
     manager = SimpleNamespace(execution_session_for_conversation=lambda identity: owner if identity == "caller" else None)
     metadata = {"x-codex-turn-metadata": {"session_id": "caller"}, "openai/toolCallId": "read-call"}
-    try:
-        result = await execute_codex_app_tool("read_thread_terminal", {}, repository=repository,
-            meta=metadata, ws_manager=manager)
-        assert result == {"contentItems": [{"type": "inputText", "text": expected}], "success": success}
-        assert seen[0]["params"] == {"name": "read_thread_terminal", "arguments": {}}
-        assert seen[0]["_meta"] == {**metadata, "windowId": "caller-window"}
-        assert seen[0]["token"] == "owned-terminal-fixture"
-    finally:
-        server.close()
-        await server.wait_closed()
-        socket_directory.cleanup()
+    # Keep AF_UNIX paths short even for parametrized cases. Use the pytest base
+    # directory so a socket setup failure cannot leave a global temp directory.
+    with tempfile.TemporaryDirectory(prefix="mc-terminal-", dir=tmp_path.parent) as directory:
+        socket_path = Path(directory) / "app.sock"
+        if sys.platform == "darwin":
+            assert len(os.fsencode(socket_path)) < 104, "Use a shorter pytest --basetemp for macOS sockets"
+        monkeypatch.setenv("MINICODE_APP_TOOLS_PIPE", str(socket_path))
+        monkeypatch.setenv("MINICODE_APP_TOOLS_TOKEN", "owned-terminal-fixture")
+        async with await asyncio.start_unix_server(reply, path=str(socket_path)):
+            result = await execute_codex_app_tool("read_thread_terminal", {}, repository=repository,
+                meta=metadata, ws_manager=manager)
+            assert result == {"contentItems": [{"type": "inputText", "text": expected}], "success": success}
+            assert seen[0]["params"] == {"name": "read_thread_terminal", "arguments": {}}
+            assert seen[0]["_meta"] == {**metadata, "windowId": "caller-window"}
+            assert seen[0]["token"] == "owned-terminal-fixture"
 
 
 @pytest.mark.asyncio
@@ -111,9 +112,16 @@ for line in sys.stdin:
     else: result = {}
     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
 ''', encoding="utf-8")
-    client = MCPClient("terminal-owner", command=sys.executable, args=["-u", str(peer)], workspace_root=tmp_path)
-    await client.connect()
+    client = MCPClient(
+        "terminal-owner", command=sys.executable, args=["-B", "-u", str(peer)],
+        workspace_root=tmp_path, cwd=str(tmp_path),
+        env={name: os.environ[name] for name in (
+            "TMP", "TEMP", "CFFIXED_USER_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
+        ) if name in os.environ},
+    )
     try:
+        await client.connect()
         [definition] = await client.list_tools()
         proxy = MCPToolProxy("terminal-owner", definition, client)
         contexts = [ToolExecutionContext(permission=PermissionContext(), conversation_id=owner,
