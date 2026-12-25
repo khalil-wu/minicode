@@ -475,6 +475,8 @@ export function projectTurn(
     if (sawCompletedFinalItem) completedFinalItemAfterward = false;
   };
   blocks.forEach((block, index) => {
+    // 509236 omits sleep from the transcript. Its timing belongs to the turn.
+    if (block.type === "sleep") return;
     // A typed lifecycle owns its persisted progress mirror.
     if (block.type === "progress" && block.toolCallId && typedToolIds.has(block.toolCallId)) return;
     const codeModeWrapper = block.type === "tool_call" && codeModeToolKind(block.record);

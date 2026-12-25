@@ -1009,6 +1009,20 @@ const applyChatStreamEvent = (
     activateQueuedTurnFromFirstStreamEvent(conversationId, eventMessageId(e));
     s.bindStreamingTurn(conversationId, eventMessageId(e), eventTurnId(e));
   }
+  if ((e.type === "item.started" || e.type === "item.completed") && e.item?.type === "sleep") {
+    const messageId = eventMessageId(e);
+    const turnId = eventTurnId(e);
+    if (!conversationId || !messageId || !turnId || markStaleTurnEventIfMissing(conversationId, messageId)) return true;
+    flushLiveBuffers(handlers);
+    // Older desktop WS envelopes have the event timestamp only. Never
+    // substitute the earlier tool announcement or a local replay time.
+    const eventTime = e.timestamp ? Date.parse(e.timestamp) : null;
+    s.recordSleepItem({ type: "sleep", id: e.item.id, durationMs: e.item.duration_ms,
+      startedAtMs: e.started_at_ms ?? (e.type === "item.started" ? eventTime : null),
+      completedAtMs: e.type === "item.completed" ? e.completed_at_ms ?? eventTime : null,
+    }, conversationId, messageId, turnId);
+    return true;
+  }
   switch (e.type) {
     case "thinking_delta":
     case "thinking": {

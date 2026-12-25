@@ -25,6 +25,7 @@ import {
   type AgentProgressStage,
   isAgentProgressPhase,
   isAgentProgressProviderState,
+  isSleepDuration,
 } from "../protocol/streaming-types";
 import { normalizeStructuredTurnError, recordTurnError } from "./turnErrorRegistry";
 import type {
@@ -584,7 +585,16 @@ export const normalizeContentBlocks = (value: unknown): ContentBlock[] | undefin
     if (type === "guardian_warning" && typeof item.message === "string" && typeof item.turnId === "string") { pushBlock({ type, message: item.message, turnId: item.turnId, interruption: booleanValue(item.interruption) }); continue; }
     if (type === "thread_item") {
       if (!item.item || typeof item.item !== "object" || Array.isArray(item.item)) continue;
-      const reasoning = item.item as Record<string, unknown>;
+      const threadItem = item.item as Record<string, unknown>;
+      if (threadItem.type === "sleep") {
+        const { id, durationMs, startedAtMs, completedAtMs } = threadItem;
+        if (typeof id !== "string" || !id.trim() || id.length > 1_024 || !isSleepDuration(durationMs)) continue;
+        if (startedAtMs != null && (typeof startedAtMs !== "number" || !Number.isSafeInteger(startedAtMs) || startedAtMs < 0)) continue;
+        if (completedAtMs != null && (typeof completedAtMs !== "number" || !Number.isSafeInteger(completedAtMs) || completedAtMs < 0)) continue;
+        pushBlock({ type: "sleep", id, durationMs, startedAtMs: startedAtMs ?? null, completedAtMs: completedAtMs ?? null });
+        continue;
+      }
+      const reasoning = threadItem;
       const itemId = stringValue(reasoning.id);
       const wrapperReasoningType = providerReasoningType(item);
       const reasoningType = providerReasoningType(reasoning);

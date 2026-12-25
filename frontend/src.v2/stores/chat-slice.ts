@@ -1433,6 +1433,32 @@ export const createChatSlice: StateCreator<AppStore, [], [], ChatSlice> = (set, 
       next[idx] = { ...message, isThinkingStreaming: false, blocks };
       return next;
     })),
+  recordSleepItem: (item, conversationId, messageId, turnId) =>
+    set((s) => updateMessagesForConversation(s, conversationId, (messages) => {
+      const index = findOpenAssistantIndexForMessage(messages, messageId);
+      if (index < 0) return null;
+      const message = messages[index];
+      if (message.turnId !== turnId) return null;
+      const current = message.blocks ?? [];
+      const position = current.findIndex(block => block.type === "sleep" && block.id === item.id);
+      const previous = current[position];
+      const next = messages.slice();
+      // Replayed starts may complete the timing of an earlier completion.
+      // They must not restart it, reorder it or settle a later reasoning item.
+      if (previous?.type === "sleep") {
+        const startedAtMs = previous.startedAtMs ?? item.startedAtMs;
+        const completedAtMs = previous.completedAtMs ?? item.completedAtMs;
+        if (previous.startedAtMs === startedAtMs && previous.completedAtMs === completedAtMs) return null;
+        const blocks = current.slice();
+        blocks[position] = { ...previous, startedAtMs, completedAtMs };
+        next[index] = { ...message, blocks };
+      } else {
+        const blocks = settleThinkingBlocks(current);
+        blocks.push(item);
+        next[index] = { ...message, blocks, isThinkingStreaming: false };
+      }
+      return next;
+    })),
   appendProcessItem: (item, conversationId, messageId) =>
     set((s) => {
       return updateMessagesForConversation(s, conversationId, (messages) => {

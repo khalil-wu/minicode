@@ -1,0 +1,14 @@
+ChatGPT Desktop 26.1218.51550 (48034), webview.asar
+webview/assets/async/509236.9d5822ab29.js
+SHA-256 415579242dff28b125fdd2a0d8cdff71efb98f25672e9cfc6e53eb98190f424a
+
+UTF-16 offset 2248114 maps the sleep item by id and requested durationMs.
+TFVm.D at 6878048 reads startedAtMs and completedAtMs from the last item
+or its timing record. BZI7.V at 1885679 checks the in-progress turn and
+its requested reasoning effort before presenting persistent status.
+The transcript projection at 9589333 omits sleep cells.
+
+MiniCode's desktop socket emits item.started / item.completed. See
+backend/agent/turn_state.py, backend/ws/stream_state.py and the persisted
+thread_item in backend/conversations/public_projection.py. The debug tool
+record has separate announcement times and does not drive this lifecycle.
