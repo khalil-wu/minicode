@@ -1002,8 +1002,8 @@ def _reasoning_effort_projection(
     return {
         "configured_reasoning_effort": normalized_configured,
         "effective_reasoning_effort": effective,
-        "wire_reasoning_effort": reasoning_effort_wire_value(model, effective),
-        "reasoning_effort_wire_map": reasoning_effort_wire_map(model),
+        "wire_reasoning_effort": reasoning_effort_wire_value(model, effective, wire_api),
+        "reasoning_effort_wire_map": reasoning_effort_wire_map(model, levels, wire_api),
         "reasoning_effort_supported": bool(levels),
     }
 

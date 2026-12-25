@@ -150,7 +150,9 @@ from backend.llm.openai_usage import (
 )
 from backend.tools.catalog import canonicalize_tool_schemas
 from backend.secret_redaction import redact_secrets
-from backend.llm.reasoning_effort import normalize_reasoning_effort, reasoning_effort_wire_value, reasoning_effort_levels
+from backend.llm.reasoning_effort import (
+    normalize_reasoning_effort, reasoning_effort_levels, reasoning_effort_wire_map, reasoning_effort_wire_value,
+)
 from backend.llm.provider_contracts import ReasoningPolicy
 from backend.permissions.network import (
     actual_peer_network_error,
@@ -432,7 +434,7 @@ def _chat_reasoning_effort(
         requested = (
             str(getattr(settings, "default_reasoning_effort", "") or "").strip().lower()
         )
-    return reasoning_effort_wire_value(wire_model, requested) if requested in levels else ""
+    return reasoning_effort_wire_value(wire_model, requested, "chat") if requested in levels else ""
 
 
 def _chat_thinking_control(
@@ -2981,7 +2983,9 @@ class OpenAIAdapter(LLMAdapter):
             capabilities = replace(capabilities, native_compaction=self.remote_compaction_v2)
         policy = getattr(self, "_reasoning_policy", None)
         if isinstance(policy, ReasoningPolicy):
-            return replace(capabilities, reasoning_effort_levels=policy.levels or capabilities.reasoning_effort_levels,
+            levels = policy.levels or capabilities.reasoning_effort_levels
+            return replace(capabilities, reasoning_effort_levels=levels,
+                reasoning_effort_wire_map=reasoning_effort_wire_map(capabilities.model, levels, capabilities.wire_api),
                 configured_reasoning_effort=policy.level, effective_reasoning_effort=policy.level,
                 wire_reasoning_effort=policy.wire_level, wire_reasoning_effort_levels=policy.wire_levels)
         return capabilities

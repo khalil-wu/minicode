@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 from urllib.parse import urlparse
 from backend.config import LLMSettings, normalize_custom_wire_api
-from backend.llm.reasoning_effort import normalize_reasoning_effort, reasoning_effort_levels, reasoning_effort_wire_map, reasoning_effort_wire_value
+from backend.llm.reasoning_effort import normalize_reasoning_effort, reasoning_effort_levels, reasoning_effort_wire_map
 
 
 @dataclass(frozen=True)
@@ -161,7 +161,7 @@ def capabilities_from_openai_settings(
         and not settings.context_window_verified
     ):
         limitations.append("context_window_fallback_unverified")
-    wire_map = reasoning_effort_wire_map(model)
+    wire_map = reasoning_effort_wire_map(model, effort_levels, wire_api)
     if dedicated_image_model:
         wire_effort = ""
         wire_levels: tuple[str, ...] = ()
