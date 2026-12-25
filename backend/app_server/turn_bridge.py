@@ -3296,29 +3296,13 @@ def normalize_dynamic_tools(raw_tools: Any) -> list[dict[str, Any]]:
     if not raw_tools:
         return []
 
-    def _is_legacy(item: Mapping[str, Any]) -> bool:
-        return (
-            "namespace" in item
-            or "exposeToContext" in item
-            or "expose_to_context" in item
-            or "type" not in item
-        )
+    from .dynamic_tools import canonical_dynamic_tools
 
     for entry in raw_tools:
         if not isinstance(entry, Mapping):
             raise ValueError("Each dynamicTools entry must be an object")
 
-    has_canonical = any("type" in entry for entry in raw_tools)
-    has_legacy = any(
-        _is_legacy(entry)
-        or (
-            isinstance(entry.get("tools"), list)
-            and any(isinstance(sub, Mapping) and _is_legacy(sub) for sub in entry["tools"])
-        )
-        for entry in raw_tools
-    )
-    if has_canonical and has_legacy:
-        raise ValueError("dynamic tools must use either canonical or legacy format consistently")
+    has_canonical = canonical_dynamic_tools(raw_tools, internal=True)
 
     normalized: list[dict[str, Any]] = []
     seen_names: set[str] = set()

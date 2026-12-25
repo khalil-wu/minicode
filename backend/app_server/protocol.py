@@ -1089,13 +1089,20 @@ class JsonRpcSession:
             except JsonRpcError as exc:
                 await self._send_response(req_id, error=exc)
                 return
-        if not self.experimental_api and method in {"thread/items/list", "thread/items/read", "thread/resume", "thread/start"}:
+        if method == "thread/start" or (not self.experimental_api and method in {
+            "thread/items/list", "thread/items/read", "thread/resume",
+        }):
             from .thread_items import validate_params
             from .thread_turns import validate_resume_page, validate_start_history_mode
 
             try:
                 if method == "thread/start":
                     reason = validate_start_history_mode(params)
+                    if params.get("dynamicTools") is not None:
+                        from .dynamic_tools import decode_dynamic_tools
+
+                        params = {**params, "dynamicTools": decode_dynamic_tools(params["dynamicTools"])}
+                        reason = reason or "thread/start.dynamicTools"
                 elif method == "thread/resume":
                     reason = validate_resume_page(params)
                 else:
