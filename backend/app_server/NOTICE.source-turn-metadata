@@ -45,3 +45,9 @@ core/src/session/session.rs::compaction_responses_metadata_for_window and
 core/src/turn_metadata.rs::to_responses_metadata supply the standalone
 compaction turn's own identity, start time, history and fork metadata.
 The preceding turn's execution settings and client extras stay local to it.
+
+core/src/session/turn.rs::run_pre_sampling_compact runs within the pending
+turn. core/src/turn_metadata.rs::is_targeted_continuation and
+TurnMetadataState::to_responses_metadata withhold a reviewed target from
+local and remote compaction while retaining legacy timestamps, as tested
+in core/src/turn_metadata_tests.rs at the compaction request boundary.

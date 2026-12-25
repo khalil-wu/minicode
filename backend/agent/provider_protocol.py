@@ -797,6 +797,17 @@ _RESERVED_RESPONSES_METADATA = frozenset({
 })
 
 
+def is_targeted_continuation(value: Any) -> bool:
+    """turn_metadata.rs treats a top-level review_target, even null, as targeted."""
+    if not isinstance(value, str):
+        return False
+    try:
+        parsed = json.loads(value)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(parsed, dict) and "review_target" in parsed
+
+
 def update_responses_client_metadata(
     metadata: dict[str, Any], replacement: Mapping[str, str] | None, patch: Mapping[str, str] | None,
 ) -> None:
@@ -809,13 +820,8 @@ def update_responses_client_metadata(
     client = {key: value for key, value in extra.items() if key not in _RESERVED_RESPONSES_METADATA}
     # A steer cannot replace the specific block the user already reviewed.
     continuation = previous.get("misalignment_override")
-    if isinstance(continuation, str):
-        try:
-            value = json.loads(continuation)
-        except (ValueError, RecursionError):
-            value = None
-        if isinstance(value, dict) and "review_target" in value:
-            client["misalignment_override"] = continuation
+    if is_targeted_continuation(continuation):
+        client["misalignment_override"] = continuation
     source = dict(metadata.get("_source_responses_metadata") or {})
     for key in previous:
         if key not in _RESERVED_RESPONSES_METADATA:
