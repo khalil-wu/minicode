@@ -1525,6 +1525,8 @@ export interface ChatMessage {
   timestamp: number;
   /** Original execution start received from main run-start or stream_resume. */
   runStartedAt?: number;
+  /** Main turn's admitted effort, independent of later composer and provider changes. */
+  requestedReasoningEffort?: EffortLevel;
   completedAt?: number;
   durationMs?: number;
   isStreaming?: boolean;
@@ -1774,7 +1776,8 @@ export interface ChatSlice {
   setActiveGoal: (goal: ConversationGoal | null, conversationId?: string, revision?: number) => void;
   hydrateConversationMessages: (id: string, messages: ChatMessage[], options?: { activate?: boolean; isStreaming?: boolean; historyPage?: ConversationHistoryPage; confirmedUserMessageIds?: string[] }) => void;
   recordTurnUserInput: (message: ChatMessage, conversationId: string, assistantMessageId: string) => void;
-  bindStreamingTurn: (conversationId: string | undefined, messageId: string | undefined, turnId: string | undefined, startedAt?: number) => void;
+  bindStreamingTurn: (conversationId: string | undefined, messageId: string | undefined, turnId: string | undefined,
+    startedAt?: number, requestedReasoningEffort?: EffortLevel) => void;
   startAgentMessage: (
     itemId: string,
     conversationId?: string,
@@ -1851,6 +1854,7 @@ export interface ChatSlice {
     turnId?: string,
     snapshotBlocks?: ContentBlock[],
     startedAt?: number,
+    requestedReasoningEffort?: EffortLevel,
   ) => void;
   setConnected: (c: boolean) => void;
   setConnectionState: (

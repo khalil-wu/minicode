@@ -558,6 +558,7 @@ export interface AgentRunRecordPayload {
 
 export interface AgentRunStartedEvent extends AgentRunRecordPayload {
   type: "agent.run.started";
+  requested_reasoning_effort?: string;
 }
 
 export interface AgentRunCompletedEvent extends AgentRunRecordPayload {
@@ -715,6 +716,7 @@ export interface StreamResumeEvent {
   turn_id?: string;
   /** Original main run's Unix-millisecond start, never the viewer's restore time. */
   started_at?: number;
+  requested_reasoning_effort?: string;
   /** Ordered authoritative projection for an in-flight assistant turn. */
   content_blocks?: Array<Record<string, unknown>>;
   phase?: string;

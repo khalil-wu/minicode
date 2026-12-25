@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeInboundServerEvent } from "../protocol/server-event-validation";
 import { useAppStore } from "../stores";
+import { handleRuntimeEvent } from "./runtimeEvents";
 import { handleChatStreamEvent } from "./chatStreamEvents";
 import { projectMessagesToTurns } from "./chatSurfaceState";
 import { hydrateMessages, normalizeContentBlocks } from "./transcriptHydration";
@@ -107,5 +108,51 @@ describe("Desktop sleep item lifecycle", () => {
     }
     expect(normalizeInboundServerEvent({ ...event(true), completed_at_ms: 1.5 })).toBeNull();
     expect(normalizeContentBlocks([{ type: "thread_item", item: { ...expected(), startedAtMs: "bad" } }]) ?? []).toEqual([]);
+  });
+});
+
+const runStart = (effort: unknown, owner = "active", role = "main") => ({
+  type: "agent.run.started", conversation_id: owner, message_id: "answer", turn_id: "run",
+  run_id: "run", role, status: "running", started_at: time, requested_reasoning_effort: effort,
+});
+
+describe("Requested reasoning is a property of the admitted turn", () => {
+  it("keeps the first main effort when the footer changes or another start is replayed", () => {
+    const start = (effort: string, owner?: string, role?: string) => {
+      const wire = normalizeInboundServerEvent(runStart(effort, owner, role));
+      expect(wire).not.toBeNull();
+      expect(handleRuntimeEvent(wire!, "active")).toBe(true);
+    };
+    useAppStore.setState({ effortLevel: "medium", conversationMessages: { background: [assistant()] },
+      conversationStreaming: { active: true, background: true } });
+    start("low", "active", "subagent");
+    expect(messages()[0].requestedReasoningEffort).toBeUndefined();
+    start("persistent");
+    useAppStore.setState({ effortLevel: "high" });
+    start("low", "background");
+    start("high");
+    expect(messages()[0].requestedReasoningEffort).toBe("persistent");
+    expect(useAppStore.getState().conversationMessages.background[0].requestedReasoningEffort).toBe("low");
+    expect(useAppStore.getState()).toMatchObject({ effortLevel: "high", draft: "KEEP" });
+  });
+
+  it("restores the sleeping assistant and its effort atomically on the final snapshot page", () => {
+    const base = { type: "stream_resume", conversation_id: "active", message_id: "answer", turn_id: "run",
+      stream_status: "running", snapshot_id: "sleep-pages", tool_calls_pending: [], tool_states: [],
+      started_at: time - 800, requested_reasoning_effort: "persistent" };
+    useAppStore.setState({ messages: [], isStreaming: false, effortLevel: "low" });
+    accept({ ...base, snapshot_part: 0, snapshot_complete: false, content_blocks: [] });
+    expect(messages()).toEqual([]);
+    accept({ ...base, snapshot_part: 1, snapshot_complete: true, content_blocks: [{ type: "thread_item", item: expected() }] });
+    expect(messages()[0]).toMatchObject({ requestedReasoningEffort: "persistent", runStartedAt: time - 800,
+      blocks: [expected()], isStreaming: true, turnId: "run" });
+    accept(event(true));
+    expect(messages()[0]).toMatchObject({ requestedReasoningEffort: "persistent", blocks: [expected(true)] });
+  });
+
+  it.each([false, "", " ", ["persistent"], "x".repeat(257)])("rejects a malformed requested effort %j", value => {
+    expect(normalizeInboundServerEvent(runStart(value))).toBeNull();
+    expect(normalizeInboundServerEvent({ type: "stream_resume", conversation_id: "active", message_id: "answer",
+      tool_calls_pending: [], requested_reasoning_effort: value })).toBeNull();
   });
 });
