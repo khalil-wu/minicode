@@ -64,7 +64,7 @@ import { executeArchiveWithUndo, executePinWithUndo } from "../lib/thread-undo";
 import { ActivityViewOptions, readActivityViewOptions, writeActivityViewOptions, type ActivityViewOptionsState } from "./ActivityViewOptions";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { useSidebarSections, type SidebarSection } from "../protocol/thread-metadata";
-import { SidebarSectionFrame, SidebarSections } from "./SidebarSections";
+import { SidebarSectionFrame, SidebarSectionToggle, SidebarSections } from "./SidebarSections";
 import { SidebarMarqueeText } from "./SidebarMarqueeText";
 import { handoffConversationWorktree } from "../lib/handoff-worktree";
 import { fetchConversationDirectory, publishDirectoryPage } from "../protocol/conversation-directory";
@@ -960,25 +960,30 @@ export const ConversationsTab = memo(function ConversationsTab({
     const pinnedGroup: ActivityGroup = { key: "pinned", label: formatMessage({ id: "sidebarElectron.pinnedThreads" }), items: [] };
     const todayGroup: ActivityGroup = { key: "today", label: formatMessage({ id: "sidebarElectron.priorityThreads.recent.today" }), items: [] };
     const yesterdayGroup: ActivityGroup = { key: "yesterday", label: formatMessage({ id: "sidebarElectron.priorityThreads.recent.yesterday" }), items: [] };
-    const pinnedInActivity = (item: EnrichedConversation) => activityOptions.pinned && item.pinned;
     const snapshot = new Set([...retainedPriority, ...livePriorityIds]);
     const priorityOrder = new Map([...snapshot].map((id, index) => [id, index]));
-    const priority = (item: EnrichedConversation) => activityOptions.priority && !pinnedInActivity(item) && snapshot.has(item.id);
-    const order = (item: EnrichedConversation) => priority(item) ? priorityOrder.get(item.id)!
-      : pinnedInActivity(item) ? snapshot.size : snapshot.size + 1;
-    const ordered = activityCandidates
-      .filter(item => pinnedInActivity(item) || snapshot.has(item.id) || Date.parse(item.updatedAt) >= activityWeekStart)
-      .sort((a, b) => order(a) - order(b) || Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
-    const fullPriority = ordered.filter(priority);
+    // Pe47.eG/tn use the shared pinned order and remove pins from the other groups.
+    const pins = activityOptions.pinned ? pinnedConversations.filter(item => activityOptions.scheduled || item.threadSource !== "automation") : [];
+    const fullPriority: EnrichedConversation[] = [];
+    const recent: EnrichedConversation[] = [];
+    for (const item of activityCandidates) {
+      if (activityOptions.pinned && item.pinned) continue;
+      if (activityOptions.priority && snapshot.has(item.id)) fullPriority.push(item);
+      else if (snapshot.has(item.id) || Date.parse(item.updatedAt) >= activityWeekStart) recent.push(item);
+    }
+    fullPriority.sort((a, b) => priorityOrder.get(a.id)! - priorityOrder.get(b.id)!);
+    recent.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+    // Pe47.eB counts only expanded pins against the page and keyboard navigation.
+    priorityGroup.items = fullPriority.slice(0, activityLimit).map(item => ({ ...item, treeDepth: 0 }));
+    const afterPriority = activityLimit - priorityGroup.items.length;
+    if (!pinnedCollapsed) pinnedGroup.items = pins.slice(0, afterPriority);
     const weekday = new Intl.DateTimeFormat(locale, { weekday: "long" });
     const days = new Map<string, ActivityGroup>();
-    for (const conversation of ordered.slice(0, activityLimit)) {
+    for (const conversation of recent.slice(0, afterPriority - pinnedGroup.items.length)) {
       const item = { ...conversation, treeDepth: 0 };
       const updated = new Date(conversation.updatedAt);
       const date = updated.toDateString();
-      if (pinnedInActivity(conversation)) pinnedGroup.items.push(item);
-      else if (priority(conversation)) priorityGroup.items.push(item);
-      else if (date === today.toDateString()) todayGroup.items.push(item);
+      if (date === today.toDateString()) todayGroup.items.push(item);
       else if (date === yesterday.toDateString()) yesterdayGroup.items.push(item);
       else if (Number.isFinite(updated.getTime())) {
         if (!days.has(date)) days.set(date, { key: `day:${date}`, label: weekday.format(updated), items: [] });
@@ -987,15 +992,18 @@ export const ConversationsTab = memo(function ConversationsTab({
     }
     // Pe47.eB keeps an enabled Priority section even with no attention items.
     // RSO8.mQ leaves the options on Today if no other section is visible.
-    const groups = [pinnedGroup, todayGroup, yesterdayGroup, ...days.values()].filter(group => group.items.length > 0);
+    const groups = [todayGroup, yesterdayGroup, ...days.values()].filter(group => group.items.length > 0);
+    const showPinned = pinnedCollapsed ? pins.length > 0 : pinnedGroup.items.length > 0;
+    if (activityOptions.pinned && (hasPinnedFiles || showPinned)) groups.unshift(pinnedGroup);
     if (activityOptions.priority) groups.unshift(priorityGroup);
     if (!groups.length) groups.push(todayGroup);
     return {
       activityGroups: groups,
       activityPriority: fullPriority,
-      activityCount: ordered.length,
+      activityCount: fullPriority.length + (pinnedCollapsed ? 0 : pins.length) + recent.length,
     };
-  }, [activityWeekStart, activityCandidates, activityLimit, tr, formatMessage, locale, activityOptions, retainedPriority, livePriorityIds]);
+  }, [activityWeekStart, activityCandidates, activityLimit, tr, formatMessage, locale, activityOptions, retainedPriority, livePriorityIds,
+    pinnedConversations, pinnedCollapsed, hasPinnedFiles]);
   const activityUnread = activityPriority.filter(conversation => conversation.hasUnreadTurn && canUpdateThreadReadState(conversation));
   const hasReadPriority = activityPriority.some(conversation => attentionRank(conversation) === 3);
   const archivePriorityChats = async () => {
@@ -1625,6 +1633,23 @@ export const ConversationsTab = memo(function ConversationsTab({
           [group.path, items.slice(0, 5).map(item => item.id)])) });
     } finally { setPendingSortMode(current => current === pending ? null : current); }
   };
+  const renderActivityTask = (conversation: TreeConversation, group: string, binding?: SidebarDragBinding) => {
+    const row = renderSessionRow(conversation, `activity-${group}`);
+    return <div key={conversation.id} className="mc-sidebar-activity-task">
+      {binding ? cloneElement(row, binding) : row}
+      <ActivitySummary summary={conversation.summary} />
+    </div>;
+  };
+  const renderPinnedRows = (items: TreeConversation[]) => <>
+    <PinnedWorkspaceFiles />
+    <PinnedConversationList conversations={items} renamingId={renaming}
+      renderRow={(conversation, binding) => activityView ? renderActivityTask(conversation, "pinned", binding)
+        : cloneElement(renderSessionRow(conversation, "pinned"), binding)}
+      retainedIds={menuFor ? [menuFor.slice(menuFor.indexOf(":") + 1)] : []}
+      onDragStart={() => setMenuFor(null)} onReorder={async (movedId, beforeId, visibleIds) => Boolean(await runMenuCommand({
+        type: "conversation.pin.reorder", moved_conversation_id: movedId, before_conversation_id: beforeId, visible_conversation_ids: visibleIds,
+      }))} />
+  </>;
   const renderSortableThreads = (items: TreeConversation[], scope: "project" | "recent", projectId?: string) => {
     const projectKey = projectId === undefined ? undefined : workspaceGroupIdentity(projectId);
     const cursor = projectKey === undefined ? directory?.nextCursor : directory?.projectCursors[projectKey];
@@ -2002,12 +2027,7 @@ export const ConversationsTab = memo(function ConversationsTab({
           })) !== undefined} onMoveAcrossSections={moveItemAcrossSections} />}
         {!activityView && (pinnedConversations.length > 0 || hasPinnedFiles) && <SidebarSectionFrame label={tr("已固定")} className="mc-sidebar-pinned"
           collapsed={pinnedCollapsed} onToggle={() => toggleGroup("builtin:pinned")}>
-          <PinnedWorkspaceFiles />
-          <PinnedConversationList conversations={pinnedConversations} renderRow={renderSessionRow} renamingId={renaming}
-            retainedIds={menuFor ? [menuFor.slice(menuFor.indexOf(":") + 1)] : []}
-            onDragStart={() => setMenuFor(null)} onReorder={async (movedId, beforeId, visibleIds) => Boolean(await runMenuCommand({
-              type: "conversation.pin.reorder", moved_conversation_id: movedId, before_conversation_id: beforeId, visible_conversation_ids: visibleIds,
-            }))} />
+          {renderPinnedRows(pinnedConversations)}
         </SidebarSectionFrame>}
         {!activityView && organizeMode === "project" && <SidebarSectionFrame label={tr("项目")} collapsed={projectsCollapsed}
           onToggle={() => toggleGroup("builtin:projects")} actions={<>
@@ -2148,7 +2168,9 @@ export const ConversationsTab = memo(function ConversationsTab({
             <section key={index === 0 ? "activity-first" : group.key} aria-label={group.label} className="mc-sidebar-activity-group">
               <div className="mc-sidebar-activity-heading" data-sidebar-sticky-heading="true"
                 data-testid={index === 0 ? "sidebar-activity-heading" : undefined}>
-                <span className="mc-sidebar-project-label">{group.label}</span>
+                {group.key === "pinned"
+                  ? <SidebarSectionToggle label={group.label} collapsed={pinnedCollapsed} onToggle={() => toggleGroup("builtin:pinned")} />
+                  : <span className="mc-sidebar-project-label">{group.label}</span>}
                 {index === 0 && <ActivityViewOptions options={activityOptions} onChange={changeActivityOptions} onRefresh={refreshActivity}
                   hasReadPriority={hasReadPriority} canMarkAllRead={activityUnread.length > 0} canArchive={activityPriority.length > 0}
                   onMarkAllRead={() => { for (const conversation of activityUnread) setReadState(conversation.id, false, conversation.readState?.revision); }}
@@ -2157,10 +2179,8 @@ export const ConversationsTab = memo(function ConversationsTab({
               <div className="mc-sidebar-activity-content" key={group.key}>
                 <div className="mc-sidebar-activity-clip"><div className="mc-sidebar-activity-rows">
                   {group.key === "priority" && !group.items.length && <div className="mc-sidebar-activity-empty">{tr("暂无需要关注的聊天")}</div>}
-                  {group.items.map(conversation => <div key={conversation.id} className="mc-sidebar-activity-task">
-                    {renderSessionRow(conversation, `activity-${group.key}`)}
-                    <ActivitySummary summary={conversation.summary} />
-                  </div>)}
+                  {group.key === "pinned" ? !pinnedCollapsed && renderPinnedRows(group.items)
+                    : group.items.map(conversation => renderActivityTask(conversation, group.key))}
                 </div></div>
               </div>
             </section>

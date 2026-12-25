@@ -37,7 +37,7 @@ beforeEach(() => {
     recentWorkspaces: [{ path: "C:/Original", name: "Original", projectType: "unknown", lastOpened: 1 }],
   }); publish();
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); localStorage.removeItem("minicode.sidebar.activityOptions"); });
 
 it("actual Source Alt-Up gesture routes only global pinned order and authoritative inventory keeps unread and draft", async () => {
   const originalAttachments = useAppStore.getState().attachments;
@@ -82,4 +82,70 @@ it("older order snapshots cannot replace the current canonical ordering", () => 
   const latest = useAppStore.getState().conversationInventoryRevision;
   revision = latest - 2; publish(["alpha", "bravo", "charlie"]);
   expect(useAppStore.getState().pinnedConversationIds).toEqual(["charlie", "alpha", "bravo"]);
+});
+
+it("activity honors the same pinned order and sends only visible pinned chats to the shared reorder command", async () => {
+  localStorage.setItem("minicode.sidebar.activityOptions", JSON.stringify({ pinned: true }));
+  publish(["bravo", "alpha", "charlie"]);
+  const { conversations } = useAppStore.getState();
+  useAppStore.setState({ conversations: conversations.map(item => item.id === "alpha" ? { ...item, threadSource: "automation" } : item) });
+  const props = { conversationId: "reader", onSetConfirmDialog: vi.fn() };
+  const { rerender } = render(<ConversationsTab {...props} activityView />);
+  const pinned = within(screen.getByRole("region", { name: "置顶" }));
+  expect(pinned.getAllByRole("listitem").map(row => row.dataset.pinnedSortableId)).toEqual(["bravo", "charlie"]);
+  expect(screen.queryByText("Alpha")).toBeNull();
+  const primary = pinned.getByText("Charlie").closest("button")!;
+  primary.focus(); fireEvent.keyDown(primary, { key: "ArrowUp", altKey: true });
+  await waitFor(() => expect(mocks.send).toHaveBeenCalledExactlyOnceWith({ type: "conversation.pin.reorder", moved_conversation_id: "charlie",
+    before_conversation_id: "bravo", visible_conversation_ids: ["bravo", "charlie"] }, "conversation.pin.reorder", expect.anything()));
+  publish(["charlie", "alpha", "bravo"]);
+  expect(pinned.getAllByRole("listitem").map(row => row.dataset.pinnedSortableId)).toEqual(["charlie", "alpha", "bravo"]);
+  rerender(<ConversationsTab {...props} />);
+  expect(shownIds()).toEqual(["charlie", "alpha", "bravo"]);
+  expect(mocks.switch).not.toHaveBeenCalled();
+  expect(useAppStore.getState().draft).toBe("Original reader draft");
+});
+
+it("collapsing pins in activity frees their page slots and shares the disclosure with the ordinary sidebar", () => {
+  localStorage.setItem("minicode.sidebar.activityOptions", JSON.stringify({ pinned: true }));
+  const updatedAt = new Date().toISOString();
+  useAppStore.setState({ conversations: [...useAppStore.getState().conversations.filter(item => item.pinned),
+    ...Array.from({ length: 10 }, (_, i) => ({ id: "recent-" + i, title: "Recent " + i, updatedAt, hasUnreadTurn: i === 0 }))] });
+  const props = { conversationId: "reader", onSetConfirmDialog: vi.fn() };
+  const { container, rerender } = render(<ConversationsTab {...props} activityView />);
+  const visibleRows = (name: string) => screen.getByRole("region", { name }).querySelectorAll('[data-session-row="true"]');
+  expect(visibleRows("优先事项")).toHaveLength(1);
+  expect(visibleRows("置顶")).toHaveLength(3);
+  expect(visibleRows("今天")).toHaveLength(6);
+  expect(container.querySelector(".mc-sidebar-activity-next")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "置顶", expanded: true }));
+  expect(visibleRows("置顶")).toHaveLength(0);
+  expect(visibleRows("今天")).toHaveLength(9);
+  expect(container.querySelector(".mc-sidebar-activity-next")).toBeNull();
+  rerender(<ConversationsTab {...props} />);
+  fireEvent.click(screen.getByRole("button", { name: "已固定", expanded: false }));
+  rerender(<ConversationsTab {...props} activityView />);
+  expect(visibleRows("置顶")).toHaveLength(3);
+  expect(visibleRows("今天")).toHaveLength(6);
+});
+
+it("keeps a file-only pinned section available in activity and releases it after unpinning", () => {
+  localStorage.setItem("minicode.sidebar.activityOptions", JSON.stringify({ pinned: true, priority: false }));
+  useAppStore.setState({ conversations: [], workspaceFileTabs: [] });
+  const owner = { scopeId: "conversation:reader", conversationId: "reader", executionCwd: "C:/Original", browserRoot: "C:/Original" };
+  const id = useAppStore.getState().openWorkspaceFileTab(owner, "reference.ts");
+  useAppStore.getState().pinWorkspaceFileTab(id, true);
+  useAppStore.getState().closeWorkspaceFileTab(id);
+  render(<ConversationsTab conversationId="reader" onSetConfirmDialog={vi.fn()} activityView />);
+  const options = screen.getByRole("button", { name: "活动视图选项" });
+  const pinned = within(screen.getByRole("region", { name: "置顶" }));
+  const file = pinned.getByRole("button", { name: "reference.ts" });
+  fireEvent.click(file);
+  expect(useAppStore.getState().workspaceFileTabs).toEqual([expect.objectContaining({ id, owner, open: true, pinned: true })]);
+  fireEvent.contextMenu(file);
+  fireEvent.click(screen.getByRole("menuitem", { name: "取消置顶到侧边栏" }));
+  expect(screen.queryByRole("region", { name: "置顶" })).toBeNull();
+  expect(within(screen.getByRole("region", { name: "今天" })).getByRole("button", { name: "活动视图选项" })).toBe(options);
+  expect(useAppStore.getState().workspaceFileTabs).toEqual([expect.objectContaining({ id, owner, open: true, pinned: false })]);
+  expect(useAppStore.getState().draft).toBe("Original reader draft");
 });

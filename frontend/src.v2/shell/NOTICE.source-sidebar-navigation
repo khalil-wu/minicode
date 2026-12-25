@@ -167,3 +167,17 @@ Activity headings, ChatGPT.app 26.1218.51550
   The restore action uses arrow-rotate-counterclockwise-light-16 inside
   a 14px slot. The dropdown follows MenuList in 7132d46ae795.css and
   the overlay ring, inset dark stroke and shadow in c1686baad7bb.css.
+
+Activity pins, ChatGPT.app 26.1218.51550
+
+657527.841353d60c.js, Pe47.eG, tn and eB
+  Visible pins use the ordinary pinned order. Priority takes the first
+  page slots. A collapsed pinned section contributes no visible rows.
+946952.edf0b1fbea.js, RSO8.mQ and mq, and 509236.9d5822ab29.js, beOM.v
+  The activity section shares the pinned disclosure and order. Pinned
+  content tabs keep the section available without any thread rows.
+  MiniCode uses its existing workspace file tabs and the same sortable
+  list and conversation.pin.reorder handler as the ordinary sidebar.
+182679.127b0c668f.js, Pgyf.A, and c1686baad7bb.css
+  The shared 14px disclosure path uses the 20 by 21 viewBox. The native
+  thin scrollbar prevents reserving a custom 6px track on macOS.
