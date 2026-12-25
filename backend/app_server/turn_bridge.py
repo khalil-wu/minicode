@@ -3530,7 +3530,7 @@ def _dynamic_tool_declaration(spec: Mapping[str, Any], *, registered_name: str |
                 parameters=input_schema,
                 namespace=namespace or "",
                 namespace_description=namespace_description,
-                namespace_tool_name=raw_name if namespace else "",
+                namespace_tool_name=raw_name if namespace or reg_name != raw_name else "",
             )
 
         def model_schema(self) -> ToolSchema:

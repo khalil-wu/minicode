@@ -5,7 +5,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from typing import Any
 
-from backend.tools.catalog import qualified_dynamic_name
+from backend.tools.catalog import CLOCK_TOOL_KEYS, qualified_dynamic_name
 from .protocol import INVALID_REQUEST, JsonRpcError
 from .thread_items import invalid_type
 
@@ -32,7 +32,8 @@ def dynamic_tool_registrations(
     for flat, namespace, name, spec in entries:
         # A dot cannot appear in either validated Responses identifier. This
         # private key never replaces the provider's namespace or function name.
-        key = qualified_dynamic_name(namespace, name) if namespace and counts[flat] > 1 else flat
+        collision = flat in CLOCK_TOOL_KEYS or (namespace and counts[flat] > 1)
+        key = qualified_dynamic_name(namespace, name) if collision else flat
         yield key, spec
 
 
