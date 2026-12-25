@@ -4,7 +4,8 @@ from __future__ import annotations
 import base64
 from typing import Any
 
-from backend.llm.openai_adapter import _openai_http_stream, _responses_client_metadata
+from backend.llm.openai_adapter import _openai_http_stream
+from backend.llm.responses_metadata import extension_turn_metadata
 from backend.llm.base import emit_provider_lifecycle_response
 
 
@@ -46,9 +47,11 @@ async def native_image_request(adapter, prompt, *, input_images, transparent_bac
     sent_payload, headers = await adapter._prepare_http_request(payload, metadata=metadata,
         base_headers=adapter._images_headers())
     headers["x-codex-image-turn-id"] = context.turn_id
-    identity = _responses_client_metadata(metadata)
-    if identity.get("x-codex-turn-metadata"):
-        headers["x-codex-turn-metadata"] = identity["x-codex-turn-metadata"]
+    step = context.model_execution
+    turn_metadata = extension_turn_metadata(metadata, configured=step.config.llm.responses_api_metadata,
+        model=step.model, reasoning_effort=step.thinking_level)
+    if turn_metadata:
+        headers["x-codex-turn-metadata"] = turn_metadata
     operation = "edits" if input_images else "generations"
     async with _openai_http_stream(adapter._http_client, "POST", adapter._images_url(operation),
             headers=headers, json_payload=sent_payload) as response:

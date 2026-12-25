@@ -30,6 +30,7 @@ from backend.services.tool_registry_factory import build_tool_registry
 from backend.tests.test_code_execution import ScriptModel, run_model
 from backend.tools.native_web_search import NativeWebSearchTool, recent_search_input
 from backend.tools.toolsets import ACTIVE_TOOLSET_POLICY_METADATA_KEY, ToolsetPolicy
+from backend.version import __version__
 
 
 def config_and_model(*, standalone=False, lite=False, mode="cached", provider="openai", declared=True, literature=False):
@@ -137,12 +138,15 @@ async def test_main_responses_payload_receives_source_hosted_search_from_actual_
 
 
 @pytest.mark.asyncio
-async def test_real_authorized_native_search_uses_current_provider_route_history_settings_and_model_output(tmp_path):
+@pytest.mark.parametrize("targeted", [False, True])
+async def test_real_authorized_native_search_uses_current_provider_route_history_settings_and_model_output(tmp_path, targeted):
     requests = []
     def handler(request):
         requests.append(request)
         return httpx.Response(200, json={"output": "Native source result", "results": {"source": "retained"}})
     config, model = config_and_model(standalone=True, mode="indexed", literature=True)
+    config = replace(config, llm=replace(config.llm, reasoning_effort="off",
+        responses_api_metadata=(("origin", "configured"), ("misalignment_override", "invalid"))))
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     adapter = OpenAIAdapter(config.llm, http_client=client)
     snapshot = ModelExecutionSnapshot(config=config, llm=adapter, provider=model.provider, model=model.id, model_info=model)
@@ -163,6 +167,12 @@ async def test_real_authorized_native_search_uses_current_provider_route_history
         sandbox_policy=SandboxPolicy.bypass(), tool_registry=registry, model_execution=snapshot,
         run_context=owner, permission_checker=PermissionChecker(config.permissions, tmp_path),
         metadata={ACTIVE_TOOLSET_POLICY_METADATA_KEY: active, "_source_responses_metadata": {"turn_id": "source-turn", "request_kind": "turn"}})
+    override = '{"review_target":{"id":"approved"}}' if targeted else '{"timestamp":1750000000}'
+    source = context.metadata["_source_responses_metadata"]
+    source.update(origin="client", misalignment_override=override, model="client", reasoning_effort="client",
+        agent_name="/root", root_turn_id="root", parent_turn_id="parent", window_id="window", installation_id="installation",
+        tool_namespaces_info={"private": {}}, mcp_request_meta="search context", codex_version="client")
+    original = dict(source)
     args = {"literature_search_query": [{"q": "source query", "domains": ["primary.test"]}], "response_length": "short"}
     try:
         call = ToolCallEvent(id=context.tool_call_id, name="web__run", arguments=args)
@@ -180,7 +190,10 @@ async def test_real_authorized_native_search_uses_current_provider_route_history
         assert str(request.url) == "https://source.invalid/v1/alpha/search?source=fixture"
         assert request.headers["authorization"] == "Bearer active-provider-key"
         assert request.headers["x-active-provider"] == "retained"
-        assert json.loads(request.headers["x-codex-turn-metadata"]) == {"turn_id": "source-turn", "request_kind": "turn"}
+        assert json.loads(request.headers["x-codex-turn-metadata"]) == {"turn_id": "source-turn", "origin": "configured",
+            "model": model.id, "codex_version": __version__, "mcp_request_meta": "search context",
+            **({} if targeted else {"misalignment_override": override})}
+        assert context.metadata["_source_responses_metadata"] == original
         payload = json.loads(request.content)
         assert payload["id"] == "source-session" and payload["model"] == model.id
         assert payload["commands"] == args and payload["max_output_tokens"] == 1200
