@@ -358,9 +358,11 @@ test("W11SET-03: dual-screen presentation slideshow syncs slides/notes/timer and
   const { createArtifactSessionHost } = require("./artifact-session-host");
 
   const createdWindows = [];
+  let failNotes = false;
   class FakeSlideshowWindow extends EventEmitter {
     constructor(options) {
       super();
+      if (failNotes && options.title.endsWith(" — Presenter Notes")) throw new Error("notes unavailable");
       this.options = options;
       this.destroyed = false;
       this.sent = [];
@@ -503,6 +505,18 @@ test("W11SET-03: dual-screen presentation slideshow syncs slides/notes/timer and
   assert.equal(stageWin2.isDestroyed(), true);
   assert.equal(notesWin2.isDestroyed(), true);
   assert.equal(wm.getPresentationSlideshowState("deck-show-2"), null);
+
+  // The stage already exists when construction of the presenter window fails.
+  const retry = { sessionId: "deck-retry", withNotes: true, ownerWindow: ownerWin };
+  failNotes = true;
+  assert.throws(() => wm.openPresentationSlideshowWindow(retry), /notes unavailable/);
+  assert.equal(createdWindows.at(-1).isDestroyed(), true, "failed notes must not orphan the stage");
+  assert.equal(wm.getAuxiliaryWindows().length, 0);
+  assert.equal(wm.getPresentationSlideshowState(retry.sessionId), null);
+  failNotes = false;
+  assert.equal(wm.openPresentationSlideshowWindow(retry).notesWindowOpen, true);
+  assert.equal(wm.closeAllPresentationSlideshows(), 1);
+  assert.equal(wm.getAuxiliaryWindows().length, 0);
 
   // Verify presentation-slideshow-preload exposes only read-only onSlideshowState
   let exposedSlideshowBridge = null;
