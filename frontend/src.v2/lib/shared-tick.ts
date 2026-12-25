@@ -15,30 +15,35 @@ type SecondTickListener = (now: number) => void;
 const listeners = new Set<SecondTickListener>();
 let intervalId: ReturnType<typeof setInterval> | null = null;
 
-function ensureRunning(): void {
-  if (intervalId !== null) return;
-  intervalId = setInterval(() => {
-    const now = Date.now();
-    for (const fn of [...listeners]) {
-      fn(now);
-    }
-  }, 1000);
+function tick(): void {
+  const now = Date.now();
+  for (const listener of [...listeners]) listener(now);
 }
 
-function maybeStop(): void {
-  if (listeners.size === 0 && intervalId !== null) {
-    clearInterval(intervalId);
-    intervalId = null;
-  }
+// Desktop H7Fm refreshes the clock at each visibility transition. A hidden
+// window has no running interval and catches up immediately on return.
+function updateInterval(): void {
+  if (intervalId !== null) clearInterval(intervalId);
+  intervalId = listeners.size && document.visibilityState !== "hidden" ? setInterval(tick, 1_000) : null;
 }
 
-/** Subscribe to the shared 1s tick. Returns an unsubscribe function. */
+function onVisibilityChange(): void {
+  tick();
+  updateInterval();
+}
+
 function subscribeSecondTick(fn: SecondTickListener): () => void {
   listeners.add(fn);
-  ensureRunning();
+  if (listeners.size === 1) {
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    updateInterval();
+  }
   return () => {
     listeners.delete(fn);
-    maybeStop();
+    if (!listeners.size) {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      updateInterval();
+    }
   };
 }
 
