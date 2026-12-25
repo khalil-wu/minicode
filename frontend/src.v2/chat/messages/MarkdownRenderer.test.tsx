@@ -268,6 +268,32 @@ describe("remote image confirmation", () => {
 });
 
 describe("MarkdownRenderer", () => {
+  it("copies a projectless transcript path and reads the same task file through its browser root", async () => {
+    const { workingDirectory, conversations } = useAppStore.getState();
+    const cwd = "/tasks/2026-12-25/report";
+    useAppStore.setState({ conversationId: "task", workingDirectory: cwd,
+      conversations: [{ id: "task", title: "Task", updatedAt: "", executionCwd: cwd, projectlessBrowserRoot: "/tasks" }] });
+    const fetch = vi.spyOn(protocolApi, "fetchWithTimeout").mockResolvedValue(new Response("task file"));
+    const copy = vi.spyOn(clipboard, "copyText").mockResolvedValue(true);
+    try {
+      render(<MarkdownRenderer content="[Source](outputs/app.ts)" workspaceRoot={cwd} conversationId="task" openFileLinksInSidePanel />);
+      const chip = screen.getByRole("button", { name: "Source" });
+      fireEvent.contextMenu(chip);
+      fireEvent.click(screen.getByRole("menuitem", { name: "复制文件内容" }));
+      await waitFor(() => expect(copy).toHaveBeenCalledWith("task file", "文件内容", "文件内容已复制。"));
+      const raw = new URL(String(fetch.mock.calls.at(-1)![0]));
+      expect(Object.fromEntries(raw.searchParams)).toMatchObject({ conversation_id: "task", execution_cwd: cwd,
+        browser_root: "/tasks", path: "2026-12-25/report/outputs/app.ts" });
+      fireEvent.contextMenu(chip);
+      fireEvent.click(screen.getByRole("menuitem", { name: "复制路径" }));
+      expect(copy).toHaveBeenCalledWith(cwd + "/outputs/app.ts", "路径");
+    } finally {
+      fetch.mockRestore();
+      copy.mockRestore();
+      useAppStore.setState({ workingDirectory, conversations });
+    }
+  });
+
   it.each(["absolute", "base-relative"] as const)("keeps a projectless file-viewer %s link and local image with its captured execution owner", async location => {
     const base = "C:/tasks", cwd = `${base}/2026-10-25/report`;
     const owner: WorkspaceFileOwner = { scopeId: "conversation:file-owner", conversationId: "file-owner", executionCwd: cwd, browserRoot: base, environmentId: "local" };

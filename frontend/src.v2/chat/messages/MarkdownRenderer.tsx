@@ -2531,9 +2531,10 @@ const splitFileLabelMeta = (value: string): { fileName: string; meta: string; se
   return { fileName: value, meta: "", separator: "" };
 };
 
-const absoluteReferencePath = (path: string, workspaceRoot: string, conversationId?: string, fileOwner?: WorkspaceFileOwner): string =>
-  workspaceFileAbsolutePath(fileOwner ? { ...fileOwner, browserRoot: workspaceRoot }
-    : fileWorkspaceOwner(useAppStore.getState(), conversationId ?? null, workspaceRoot), path);
+// zkHm.V resolves a chat link against its supplied cwd. A projectless
+// conversation's broader Files root only applies when requesting the bytes.
+const absoluteReferencePath = (path: string, workspaceRoot: string): string =>
+  workspaceFileAbsolutePath({ browserRoot: workspaceRoot }, path);
 
 type MessageResourceScope = { workspaceRoot?: string; documentDirectory?: string; conversationId?: string; turnId?: string; sourceThreadId?: string; knownFilePaths?: string[]; fileOwner?: WorkspaceFileOwner; openFileLinksInSidePanel?: boolean; allowPlayableMedia?: boolean };
 
@@ -2601,13 +2602,13 @@ function useChipOpenTargets(): DesktopPreferenceTargets["fileOpenTargets"] {
 }
 
 async function readChipFileBlob(
-  targetPath: string,
+  absolutePath: string,
   workingDirectory: string,
   conversationId?: string,
   fileOwner?: WorkspaceFileOwner,
 ): Promise<Blob> {
   const owner = fileOwner ?? fileWorkspaceOwner(useAppStore.getState(), conversationId ?? null, workingDirectory || undefined);
-  return await readFileWorkspaceOriginal(owner, targetPath);
+  return await readFileWorkspaceOriginal(owner, absolutePath);
 }
 
 const FileReferenceChip = ({ target, children, workspaceRoot, conversationId, fileOwner, openFileLinksInSidePanel, tooltipText, presentation = "link" }: { target: EditorTarget; children: React.ReactNode; tooltipText?: string; presentation?: "link" | "code" } & MessageResourceScope) => {
@@ -2618,7 +2619,7 @@ const FileReferenceChip = ({ target, children, workspaceRoot, conversationId, fi
   const label = textFromReactNode(children) || target.path;
   const { directory, name } = displayPathParts(label);
   const { fileName, meta, separator } = splitFileLabelMeta(name);
-  const titlePath = absoluteReferencePath(target.path, workingDirectory, conversationId, fileOwner);
+  const titlePath = absoluteReferencePath(target.path, workingDirectory);
   const extension = fileExtensionFromPath(target.path) || fileExtensionFromPath(label);
   const externalTargets = useChipOpenTargets();
   const openInEditor = () => {
@@ -2655,7 +2656,7 @@ const FileReferenceChip = ({ target, children, workspaceRoot, conversationId, fi
   };
   const saveFileAs = async () => {
     try {
-      const blob = await readChipFileBlob(target.path, workingDirectory, conversationId, fileOwner);
+      const blob = await readChipFileBlob(titlePath, workingDirectory, conversationId, fileOwner);
       await saveBlobFile(blob, fileName || target.path.split(/[\\/]/).pop() || "file");
     } catch (error) {
       pushToast(error instanceof Error ? error.message : t("保存副本失败"), "error");
@@ -2663,7 +2664,7 @@ const FileReferenceChip = ({ target, children, workspaceRoot, conversationId, fi
   };
   const copyFileContents = async () => {
     try {
-      const blob = await readChipFileBlob(target.path, workingDirectory, conversationId, fileOwner);
+      const blob = await readChipFileBlob(titlePath, workingDirectory, conversationId, fileOwner);
       await copyText(await blob.text(), t("文件内容"), t("文件内容已复制。"));
     } catch (error) {
       pushToast(error instanceof Error ? error.message : String(error), "error");
@@ -2743,7 +2744,7 @@ const GenericFileReferenceChip = ({ target, children, workspaceRoot, conversatio
   const workingDirectory = useAppStore((s) => workspaceRoot ?? s.workingDirectory);
   const label = textFromReactNode(children) || target.path;
   const { directory, name } = displayPathParts(label);
-  const titlePath = absoluteReferencePath(target.path, workingDirectory, conversationId, fileOwner);
+  const titlePath = absoluteReferencePath(target.path, workingDirectory);
   const previewInsideWorkspace = pathWithinWorkspace(titlePath, workingDirectory || "");
   const extension = fileExtensionFromPath(target.path) || fileExtensionFromPath(label);
   const externalTargets = useChipOpenTargets();
@@ -2772,7 +2773,7 @@ const GenericFileReferenceChip = ({ target, children, workspaceRoot, conversatio
   };
   const saveFileAs = async () => {
     try {
-      const blob = await readChipFileBlob(target.path, workingDirectory, conversationId, fileOwner);
+      const blob = await readChipFileBlob(titlePath, workingDirectory, conversationId, fileOwner);
       await saveBlobFile(blob, name || target.path.split(/[\\/]/).pop() || "file");
     } catch (error) {
       pushToast(error instanceof Error ? error.message : t("保存副本失败"), "error");

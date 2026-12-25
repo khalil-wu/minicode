@@ -27,7 +27,7 @@ export function fileWorkspaceOwner(state: Pick<AppStore, "conversations" | "work
       ? conversation.projectlessBrowserRoot : cwd };
 }
 
-export function workspaceFileAbsolutePath(owner: WorkspaceFileOwner, path: string): string {
+export function workspaceFileAbsolutePath(owner: Pick<WorkspaceFileOwner, "browserRoot">, path: string): string {
   if (path.startsWith("file:")) return path;
   const value = normalizeWorkspacePath(path);
   if (value.startsWith("/") || /^[a-z]:\//i.test(value)) return value;
