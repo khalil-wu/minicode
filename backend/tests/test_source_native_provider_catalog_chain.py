@@ -94,6 +94,32 @@ def test_native_decoder_requires_model_info_and_keeps_literal_slugs_and_empty_va
             helpers.parse_native_model_catalog(bad, explicit=True)
 
 
+def test_native_catalog_keeps_persistent_local_and_limits_it_to_advertised_models():
+    from backend.llm.model_request_policy import native_reasoning_policy
+    from backend.llm.model_runtime_definitions import _native_catalog_model
+    from backend.llm.model_selection import model_thinking_levels
+
+    levels = [{"effort": "persistent", "description": "Persistent"}]
+    active = native_model(slug="persistent-model", default_reasoning_level="persistent",
+        supported_reasoning_levels=levels, multi_agent_reasoning_effort="persistent",
+        model_messages={"instructions_template": "Base", "persistent_instructions": "",
+            "guardian_v2": {"reasoning_effort": "persistent"}})
+    disabled = native_model(slug="disabled-model", default_reasoning_level=None, supported_reasoning_levels=[])
+    records = helpers.parse_native_model_catalog({"models": [active, disabled, native_model()]}, explicit=True)
+    model, empty, ordinary = [_native_catalog_model("fixture", record, {}) for record in records]
+    assert model_thinking_levels(model) == ("persistent",)
+    assert model.extra["multi_agent_reasoning_effort"] == "persistent"
+    assert model.model_messages == active["model_messages"]
+    reasoning = native_reasoning_policy(model, "")
+    assert (reasoning.level, reasoning.wire_level) == ("persistent", "disabled")
+    assert empty.reasoning_effort_levels == ()
+    assert "persistent" not in model_thinking_levels(empty) + model_thinking_levels(ordinary)
+    for invalid in (dict(default_reasoning_level="disabled"), dict(multi_agent_reasoning_effort=""),
+            dict(supported_reasoning_levels=[{"effort": "disabled", "description": "Wire only"}])):
+        with pytest.raises(ValueError, match="failed to decode models response"):
+            helpers.parse_native_model_catalog({"models": [{**active, **invalid}]}, explicit=True)
+
+
 @pytest.mark.asyncio
 async def test_actual_http_owner_runtime_model_list_updates_empty_and_cold_cache(isolated, monkeypatch):
     requests = []
