@@ -51,6 +51,34 @@ class CompactionTurnMetadata:
 COMPACTION_USER_INPUT_MAX_TOKENS = 20_000
 
 
+def trim_compaction_input(messages: list[LLMMessage]) -> list[LLMMessage]:
+    """Remove the oldest item and its paired call or output from a retry.
+
+    Codex 37103d7f, context_manager/history.rs::remove_first_item and
+    normalize.rs::remove_corresponding_for. MiniCode stores a parallel call
+    batch in one assistant message, including its native replay data.
+    """
+    first, *remaining = messages
+    consumed = None
+    if first.role == "tool" and first.tool_call_id and first.content_kind != "code_mode.notify":
+        consumed = first.tool_call_id
+        for index, item in enumerate(remaining):
+            if any(call.id == consumed for call in item.tool_calls or ()):
+                first = remaining.pop(index)
+                break
+
+    pending = {call.id for call in first.tool_calls or () if call.id and call.id != consumed}
+    if not pending:
+        return remaining
+    retained = []
+    for item in remaining:
+        if item.role == "tool" and item.content_kind != "code_mode.notify" and item.tool_call_id in pending:
+            pending.remove(item.tool_call_id)
+        else:
+            retained.append(item)
+    return retained
+
+
 def active_input_context(world_state: dict[str, Any], messages: list[LLMMessage]) -> list[LLMMessage]:
     """Recover delivered source items in their original history order by durable ID."""
     section = world_state.get("additional_context")
