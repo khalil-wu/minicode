@@ -211,8 +211,43 @@ async def test_review_metadata_tracks_configured_reviewer_and_catalog(tmp_path, 
         assert meta["node_repl_disabled"] is False
 
 
+@pytest.mark.parametrize("remote,expected", [
+    ("https://alice%40example.test:fixture%3Apw@host/a%2Fb%3Fc%23d.git", "https://host/a%2Fb%3Fc%23d.git"),
+    ("http://fixture-token@host:8080/repo", "http://host:8080/repo"),
+    ("https://git@host/repo", "https://host/repo"),
+    ("ssh://git:fixture-pw@host/repo", "ssh://git@host/repo"),
+    ("ssh://alice:fixture?pw@host:22/repo", "ssh://host:22/repo"),
+    ("git://alice:fixture#pw@host/repo", "git://host/repo"),
+    ("file://git:fixture-pw@server/repo", "file://server/repo"),
+    ("git@host:org/repo.git", "git@host:org/repo.git"),
+    ("alice@[::1]:dir name/r.git", "[::1]:dir name/r.git"),
+    ("git@[2001:db8::1]:repo%FF.git", "git@[2001:db8::1]:repo%FF.git"),
+    ("remote-hg::alice@host:r.git", "remote-hg::host:r.git"),
+    ("hg::" * 4096 + "https://alice:fixture-pw@host/r", "hg::" * 4096 + "https://host/r"),
+], ids=["escaped", "token", "https-git", "ssh-git", "ssh", "git", "file", "scp", "ipv6", "ipv6-git", "helper", "nested"])
+def test_workspace_remote_omits_userinfo_and_preserves_escaped_paths(remote, expected):
+    from backend.agent.turn_metadata import _fetch_remote_urls
+
+    output = f"origin\t{remote} (fetch)\norigin\tssh://fixture-push@internal/other (push)\n"
+    assert _fetch_remote_urls(output.encode()) == {"origin": expected}
+
+
+def test_workspace_remotes_skip_ambiguous_urls_and_malformed_output():
+    from backend.agent.turn_metadata import _fetch_remote_urls
+
+    bad = ["https://alice:fixture-pw@[invalid", "https://host:70000/path", "https://host/r?token=fixture-pw",
+           "https://host/r#fixture-pw", "ssh://alice:fixture-pw@/x", "alice:fixture-pw@host:repo",
+           "C:/personal/checkout", "/personal/checkout", "git:/fixture-pw", "https:/fixture-pw",
+           "ext::sshpass -p fixture-pw ssh host git-upload-pack /repo", "ext::ssh://host/repo", "opaque::fixture-pw",
+           "https://user:fixture-pw\\@host/path", "https://host/path\tfixture-pw", "https://user:fixture-pw@host"]
+    lines = [f"bad{i}\t{remote} (fetch)" for i, remote in enumerate(bad)]
+    lines.extend(["z ssh://alice@host/repo (fetch)", "a\thttps://host/r (fetch)", "a\tfile://internal/r (push)"])
+    assert list(_fetch_remote_urls("\n".join(lines).encode()).items()) == [("a", "https://host/r"), ("z", "ssh://host/repo")]
+    assert not _fetch_remote_urls(b"origin\thttps://host/r (fetch)\ninvalid\t\xff (fetch)\n")
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("finish", ["complete", "clean", "hold", "failure"])
+@pytest.mark.parametrize("finish", ["complete", "clean", "hold", "failure", "remotes-timeout"])
 async def test_workspace_enrichment_never_holds_sampling_or_outlives_its_turn(tmp_path, monkeypatch, finish):
     from backend.workspace import executor_git
 
@@ -230,11 +265,18 @@ async def test_workspace_enrichment_never_holds_sampling_or_outlives_its_turn(tm
     head = git("rev-parse", "HEAD")
     if finish == "complete":
         (repo / "untracked").write_text("work in progress")
+        git("config", "url.https://alice:fixture-pass@example.invalid/org/.insteadOf", "org:")
+        git("remote", "add", "origin", "org:repo.git")
+        git("remote", "set-url", "--push", "origin", "https://fixture-push@example.invalid/mirror.git")
+        git("remote", "add", "other", "git@example.invalid:other/repo.git")
+        git("remote", "add", "invalid", "https://alice:fixture-bad@[invalid")
     issued, deliver, probing, resume = (asyncio.Event() for _ in range(4))
     real_git = executor_git.run_executor_git_metadata
     owners = []
 
     async def observe(service, args, **kwargs):
+        if args == ("remote", "-v") and finish == "remotes-timeout":
+            raise TimeoutError("optional remotes unavailable")
         if args == ("status", "--porcelain"):
             owners.append(service.context.run_context)
             probing.set()
@@ -279,10 +321,17 @@ async def test_workspace_enrichment_never_holds_sampling_or_outlives_its_turn(tm
         else:
             first, later = endpoint.requests
             expected = {"latest_git_commit_hash": head}
+            if finish == "complete":
+                expected["associated_remote_urls"] = {"origin": "https://example.invalid/org/repo.git",
+                                                      "other": "git@example.invalid:other/repo.git"}
+                for captured in (first, later):
+                    wire = json.dumps([captured.headers, captured.body])
+                    assert all(value not in wire for value in ("alice:", "fixture-pass", "fixture-push", "fixture-bad"))
             if finish != "failure":
                 expected["has_changes"] = finish == "complete"
             assert "workspaces" not in json.loads(first.body["client_metadata"]["x-codex-turn-metadata"])
             assert json.loads(later.headers["x-codex-turn-metadata"])["workspaces"] == {str(repo.resolve()): expected}
+            assert json.loads(later.body["client_metadata"]["x-codex-turn-metadata"])["workspaces"] == {str(repo.resolve()): expected}
 
 
 @pytest.mark.asyncio
