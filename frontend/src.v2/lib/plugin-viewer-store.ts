@@ -44,12 +44,6 @@ function generateViewerResourceId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-let webSnapshot: ViewerPreferencesSnapshot = {
-  preferredViewers: {},
-  preferredUrlViewers: {},
-  loaded: false,
-};
-
 function notifyListeners() {
   for (const listener of listeners) listener();
 }
@@ -105,7 +99,6 @@ export async function readPluginViewerPreferences(): Promise<{
   }
   const preferredViewers = readWebStringMap(WEB_VIEWERS_KEY);
   const preferredUrlViewers = readWebStringMap(WEB_URL_VIEWERS_KEY, MCP_DEEP_LINK_SERVER_PREFIX);
-  webSnapshot = { preferredViewers, preferredUrlViewers, loaded: true };
   return { preferredViewers, preferredUrlViewers };
 }
 
@@ -128,7 +121,6 @@ export async function savePreferredFileViewer(
       return next;
     }
     writeWebStringMap(WEB_VIEWERS_KEY, next);
-    webSnapshot = { ...webSnapshot, preferredViewers: next, loaded: true };
     notifyListeners();
     return next;
   });
@@ -151,7 +143,6 @@ export async function savePreferredUrlViewer(
       return next;
     }
     writeWebStringMap(WEB_URL_VIEWERS_KEY, next);
-    webSnapshot = { ...webSnapshot, preferredUrlViewers: next, loaded: true };
     notifyListeners();
     return next;
   });
@@ -171,7 +162,6 @@ export async function removePreferredUrlViewer(
       return next;
     }
     writeWebStringMap(WEB_URL_VIEWERS_KEY, next);
-    webSnapshot = { ...webSnapshot, preferredUrlViewers: next, loaded: true };
     notifyListeners();
     return next;
   });
@@ -190,15 +180,16 @@ export function usePluginViewerPreferences(): ViewerPreferencesSnapshot {
   });
 
   useEffect(() => {
-    let active = true;
+    let revision = 0;
     const sync = () => {
+      const requested = ++revision;
       void readPluginViewerPreferences()
         .then((next) => {
-          if (!active) return;
+          if (requested !== revision) return;
           setSnapshot({ ...next, loaded: true });
         })
         .catch(() => {
-          if (!active) return;
+          if (requested !== revision) return;
           setSnapshot((prev) => ({ ...prev, loaded: true }));
         });
     };
@@ -209,7 +200,8 @@ export function usePluginViewerPreferences(): ViewerPreferencesSnapshot {
     const unsubDesktop =
       typeof prefsApi?.onChanged === "function"
         ? prefsApi.onChanged((prefs) => {
-            if (!active) return;
+            // A cross-window change supersedes any older preferences:get still in flight.
+            revision++;
             setSnapshot({
               preferredViewers: sanitizeMap(prefs.preferredViewers),
               preferredUrlViewers: sanitizeMap(prefs.preferredUrlViewers, MCP_DEEP_LINK_SERVER_PREFIX),
@@ -219,7 +211,7 @@ export function usePluginViewerPreferences(): ViewerPreferencesSnapshot {
         : undefined;
 
     return () => {
-      active = false;
+      revision++;
       listeners.delete(sync);
       unsubDesktop?.();
     };

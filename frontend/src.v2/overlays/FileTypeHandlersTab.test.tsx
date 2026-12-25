@@ -276,6 +276,76 @@ describe("plugin viewer preferences core logic", () => {
 });
 
 describe("FileTypeHandlersTab UI & persistence", () => {
+  it("keeps an unavailable compound extension independent from its shorter suffix in Settings", async () => {
+    const csv = preferredViewerStorageKey("local", "csv");
+    const compound = preferredViewerStorageKey("local", "data.csv");
+    const { getPrefs } = createDesktopStub({
+      catalogs: { local: { hostId: "local", fileViewers: [ALPHA_VIEWER], urlViewers: [] } },
+      initialPreferredViewers: { [csv]: "default", [compound]: pluginViewerIdentity(BETA_VIEWER) },
+    });
+    render(<LanguageProvider locale="zh-CN"><FileTypeHandlersTab /></LanguageProvider>);
+    const trigger = await screen.findByRole("button", { name: /^选择 \.data\.csv 文件的查看器/ });
+    expect(trigger.textContent).toContain("未设置");
+    expect(screen.getByRole("button", { name: /^选择 \.csv 文件的查看器/ }).textContent).toContain("内置");
+    // File opening still walks suffixes. The row must let us explicitly replace the missing plugin.
+    expect(resolvePreferredFileViewer("local", "report.data.csv", [ALPHA_VIEWER], getPrefs().preferredViewers as Record<string, string>)).toBe("default");
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole("option", { name: "内置" }));
+    await waitFor(() => expect(getPrefs().preferredViewers).toEqual({ [csv]: "default", [compound]: "default" }));
+  });
+
+  it("does not replace a newer desktop change with the late initial preference snapshot", async () => {
+    const { stub } = createDesktopStub({
+      catalogs: { local: { hostId: "local", fileViewers: [ALPHA_VIEWER, BETA_VIEWER], urlViewers: [] } },
+      initialPreferredViewers: { [preferredViewerStorageKey("local", "csv")]: pluginViewerIdentity(ALPHA_VIEWER) },
+    });
+    const previous = await stub.preferences.get();
+    let release!: () => void;
+    stub.preferences.get.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(previous); }));
+    render(<LanguageProvider locale="zh-CN"><FileTypeHandlersTab /></LanguageProvider>);
+    const trigger = await screen.findByRole("button", { name: /^选择 \.csv 文件的查看器/ });
+    await act(async () => { await stub.preferences.set({ preferredViewers: {
+      [preferredViewerStorageKey("local", "csv")]: pluginViewerIdentity(BETA_VIEWER),
+    } }); });
+    expect(trigger.textContent).toContain("Sheet Beta");
+    await act(async () => release());
+    expect(trigger.textContent).toContain("Sheet Beta");
+  });
+
+  it("retains the failed row and its busy retry while an in-flight retry can be superseded", async () => {
+    const { stub, getPrefs } = createDesktopStub({
+      catalogs: { local: { hostId: "local", fileViewers: [ALPHA_VIEWER, BETA_VIEWER], urlViewers: [] } },
+      failSetOnce: true,
+    });
+    render(<LanguageProvider locale="zh-CN"><FileTypeHandlersTab /></LanguageProvider>);
+    const trigger = await screen.findByRole("button", { name: /^选择 \.csv 文件的查看器/ });
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole("option", { name: "Sheet Alpha" }));
+    const retry = await screen.findByRole("button", { name: "重试" });
+    let rejectRetry!: () => void;
+    stub.preferences.set.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      rejectRetry = () => reject(new Error("retry failed"));
+    }));
+    fireEvent.click(retry);
+    await waitFor(() => expect(rejectRetry).toBeDefined());
+    try {
+      expect(screen.getByRole("alert").textContent).toContain("无法保存");
+      expect(retry.getAttribute("aria-busy")).toBe("true");
+      expect(document.getElementById(retry.getAttribute("aria-describedby")!)?.textContent).toBe(".csv");
+      fireEvent.click(trigger);
+      fireEvent.click(await screen.findByRole("option", { name: "Sheet Beta" }));
+      expect(trigger.textContent).toContain("Sheet Beta");
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      await act(async () => rejectRetry());
+    }
+    await waitFor(() => expect(getPrefs().preferredViewers).toEqual({
+      [preferredViewerStorageKey("local", "csv")]: pluginViewerIdentity(BETA_VIEWER),
+    }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(trigger.textContent).toContain("Sheet Beta");
+  });
+
   it("shows the existing failure and retry state when web localStorage rejects a viewer preference write", async () => {
     const { stub } = createDesktopStub({
       catalogs: { local: { hostId: "local", fileViewers: [ALPHA_VIEWER], urlViewers: [] } },
