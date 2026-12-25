@@ -23,6 +23,7 @@ from backend.mcp.registry import MCPToolProxy
 from backend.permissions.checker import PermissionChecker
 from backend.permissions.context import PermissionContext
 from backend.services.tool_registry_factory import build_tool_registry
+from backend.tests.test_agent_plugin_mcp_contract import isolated_plugins  # noqa: F401
 from backend.tests.test_harness_native_tool_protocol import completed
 from backend.tests.test_source_agent_plugin_namespace import _installed_manager
 from backend.tests.test_source_mcp_schema_chain import _peer, _text_payloads
@@ -30,8 +31,6 @@ from backend.tests.test_source_rate_limit_chain import RateEndpoint
 from backend.tools.schema import code_mode_tool_name
 from backend.tools.tool_search import DeferredToolCatalog, _loadable_tools
 from backend.tools.toolsets import SESSION_TOOLSET_POLICY_METADATA_KEY, ToolsetPolicy
-
-pytest_plugins = ("backend.tests.test_agent_plugin_mcp_contract",)
 
 DESCRIPTION = "SOURCE_EXPOSURE_CHAIN"
 NAMESPACE = "mcp__plugin_namespace_contract_local_worker"

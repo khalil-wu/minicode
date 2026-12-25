@@ -23,6 +23,7 @@ from backend.mcp.registry import MCPToolProxy
 from backend.permissions.checker import PermissionChecker
 from backend.permissions.context import PermissionContext, ToolExecutionContext
 from backend.services.tool_registry_factory import build_tool_registry
+from backend.tests.test_agent_plugin_mcp_contract import isolated_plugins  # noqa: F401
 from backend.tests.test_harness_native_tool_protocol import completed
 from backend.tests.test_source_agent_plugin_namespace import _installed_manager
 from backend.tests.test_source_mcp_schema_chain import (
@@ -39,8 +40,6 @@ from backend.tools.source_code_mode import (
 )
 from backend.tools.tool_search import DeferredToolCatalog, _loadable_tools
 from backend.tools.toolsets import SESSION_TOOLSET_POLICY_METADATA_KEY, ToolsetPolicy
-
-pytest_plugins = ("backend.tests.test_agent_plugin_mcp_contract",)
 
 DESCRIPTION = "SOURCE_EXPLICIT_SCHEMA_BUDGET"
 FIELD_DESCRIPTION = "EXPLICIT_BUDGET_PRESERVES_COMMENT " + "界" * 6000
