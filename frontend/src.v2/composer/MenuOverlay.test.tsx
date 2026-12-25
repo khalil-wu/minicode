@@ -332,6 +332,27 @@ describe("MenuOverlay mentions", () => {
     expect(await screen.findByRole("option", { name: /app/ })).toBeTruthy();
   });
 
+  it.each(["tree", "search"])("keeps the %s cache with its composer owner even in a shared workspace", async mode => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    const source = mode === "tree" ? fsListTree : fsSearchFiles;
+    source.mockResolvedValueOnce([{ name: "first.ts", path: "first.ts", kind: "file", isDirectory: false }])
+      .mockResolvedValueOnce([{ name: "second.ts", path: "second.ts", kind: "file", isDirectory: false }]);
+    useAppStore.setState({ workingDirectory: "/shared", conversationId: "first" });
+    const menu = (ownerKey?: string) => <MenuOverlay open kind="mention" filter={mode === "tree" ? "@" : "@ts"} ownerKey={ownerKey} onSelect={vi.fn()} />;
+    const view = render(menu());
+    await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+    expect(screen.getByRole("option", { name: /first\.ts/ })).toBeTruthy();
+    view.rerender(menu("second"));
+    expect(screen.queryByRole("option", { name: /first\.ts/ })).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+    expect(screen.getByRole("option", { name: /second\.ts/ })).toBeTruthy();
+    view.rerender(menu());
+    expect(screen.getByRole("option", { name: /first\.ts/ })).toBeTruthy();
+    act(() => useAppStore.setState({ conversationId: "second" }));
+    expect(screen.getByRole("option", { name: /second\.ts/ })).toBeTruthy();
+    expect(source).toHaveBeenCalledTimes(2);
+  });
+
   it("debounces and caches @ file searches while typing", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     fsSearchFiles.mockResolvedValue([

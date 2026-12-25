@@ -305,7 +305,9 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
   // Mention mode: extract query from @<query>
   const mentionQuery = kind === "mention" ? (variant === "add" ? filter ?? "" : (filter ?? "").replace(/^@/, "")).trim() : "";
   const mentionSearchQuery = stripLineAnchor(mentionQuery);
-  const fileResultKey = `${isDesktop() ? "desktop" : "web"}:${locale}:${workingDirectory}:revision:${fileTreeVersion}:${ownerKey ?? guardianOwner}:${source ?? "root"}:${mentionSearchQuery}`;
+  const desktopMode = isDesktop();
+  const cacheScope = JSON.stringify([desktopMode, locale, workingDirectory, fileTreeVersion, ownerKey ?? guardianOwner]);
+  const fileResultKey = `${cacheScope}:${source ?? "root"}:${mentionSearchQuery}`;
   const fileResults = fileState.key === fileResultKey ? fileState.items : [];
   const searching = fileState.key === fileResultKey && fileState.searching;
   const fileSearchError = fileState.key === fileResultKey ? fileState.error : "";
@@ -522,9 +524,7 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
 
     const searchId = ++searchSequenceRef.current;
     const invalidate = () => { searchSequenceRef.current += 1; };
-    const desktopMode = isDesktop();
     const root = workingDirectory || "";
-    const cacheScope = `${desktopMode ? "desktop" : "web"}:${locale}:${root}:revision:${fileTreeVersion}`;
     setFileSearchError("");
     setFileResults([]);
 
@@ -664,7 +664,7 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
     }, MENTION_SEARCH_DEBOUNCE_MS);
 
     return () => { window.clearTimeout(timer); invalidate(); };
-  }, [open, kind, isRootAddMenu, mentionSearchQuery, workingDirectory, fileTreeVersion, source, ownerKey, guardianOwner, locale]);
+  }, [open, kind, isRootAddMenu, mentionSearchQuery, workingDirectory, desktopMode, cacheScope, source]);
 
   const candidate = (item: MenuItem): ComposerSuggestionCandidate<MenuItem> => ({
     key: item.path ?? item.name, label: item.displayName ?? item.name.replace(/^@/, ""), detail: item.description,
