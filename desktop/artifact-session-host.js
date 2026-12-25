@@ -2158,6 +2158,30 @@ function readOfficeXml(entries, part, root, visit, onText) {
   }
 }
 
+function resolveOfficePart(source, relations, id, type) {
+  const rel = relations.get(id);
+  if (!rel?.type.endsWith("/" + type) || (rel.targetMode && rel.targetMode !== "Internal")) {
+    throw makeHostError(`Invalid Office file: unresolved ${type} relationship in ${source}.`, "ERR_IMPORT_FAILED");
+  }
+  return resolveZipRelativePath(source, rel.target);
+}
+
+function readOfficeImage(entries, source, relations, attrs) {
+  if (attrs["r:embed"] !== undefined) {
+    const path = resolveOfficePart(source, relations, attrs["r:embed"], "image");
+    const bytes = entries.get(path);
+    if (!bytes?.length) throw makeHostError(`Invalid Office file: missing or empty ${path}.`, "ERR_IMPORT_FAILED");
+    return `data:${guessImageMimeFromPath(path)};base64,${bytes.toString("base64")}`;
+  }
+  const link = relations.get(attrs["r:link"]);
+  return link && isSafeHttpImageUrl(link.target) ? link.target : "";
+}
+
+function readOfficeChart(entries, source, relations, attrs, id) {
+  const path = resolveOfficePart(source, relations, parseXmlAttrs(attrs)["r:id"], "chart");
+  return parseChartPartXml(readOfficeXml(entries, path, "c:chartSpace"), id);
+}
+
 function readOfficeManifest(entries, workbook) {
   const main = workbook ? "xl/workbook.xml" : "ppt/presentation.xml";
   const root = workbook ? "workbook" : "p:presentation";
@@ -2169,11 +2193,7 @@ function readOfficeManifest(entries, workbook) {
   const seen = new Set();
   const xml = readOfficeXml(entries, main, root, (name, attrs, stack) => {
     if (name !== item || stack.length !== 2 || stack[1] !== list) return;
-    const rel = relations.get(attrs["r:id"]);
-    if (!rel?.type.endsWith("/" + type) || (rel.targetMode && rel.targetMode !== "Internal")) {
-      throw new Error(`unresolved ${type} relationship`);
-    }
-    const path = resolveZipRelativePath(main, rel.target);
+    const path = resolveOfficePart(main, relations, attrs["r:id"], type);
     if (seen.has(path)) throw new Error(`duplicate ${type} reference`);
     seen.add(path);
     parts.push({ path, name: attrs.name });
@@ -2429,7 +2449,13 @@ function parseXlsxBufferToState(buffer) {
     let freeze = null;
 
     {
-      const sheetXml = readOfficeXml(entries, sheetPath, "worksheet");
+      const sheetRels = parseRelsXml(entries, sheetPath);
+      const drawings = [];
+      const sheetXml = readOfficeXml(entries, sheetPath, "worksheet", (name, attrs, stack) => {
+        if (name === "drawing" && stack.length === 1) {
+          drawings.push(resolveOfficePart(sheetPath, sheetRels, attrs["r:id"], "drawing"));
+        }
+      });
 
       // Column widths
       const colRe = /<col\b([^>]*)\/?>/g;
@@ -2523,14 +2549,9 @@ function parseXlsxBufferToState(buffer) {
         }
       }
 
-      // Drawings: charts & objects
-      const sheetRels = parseRelsXml(entries, sheetPath);
-      for (const sRel of sheetRels.values()) {
-        if (!sRel.type.includes("/drawing")) continue;
-        const drawingPath = resolveZipRelativePath(sheetPath, sRel.target);
-        const drawingBuf = entries.get(drawingPath);
-        if (!drawingBuf) continue;
-        const drawingXml = drawingBuf.toString("utf8");
+      // Only import drawings referenced by this sheet.
+      for (const drawingPath of drawings) {
+        const drawingXml = readOfficeXml(entries, drawingPath, "xdr:wsDr");
         const drawingRels = parseRelsXml(entries, drawingPath);
 
         const anchorRe = /<xdr:twoCellAnchor\b[\s\S]*?<\/xdr:twoCellAnchor>/g;
@@ -2550,25 +2571,18 @@ function parseXlsxBufferToState(buffer) {
             height: Math.max(36, (toRow - fromRow) * 20),
           };
 
-          const chartRefMatch = anchor.match(/<c:chart\b[^>]*r:id="([^"]+)"/);
+          const chartRefMatch = anchor.match(/<c:chart\b([^>]*)>/);
           if (chartRefMatch) {
-            const cRel = drawingRels.get(chartRefMatch[1]);
-            if (cRel) {
-              const chartPath = resolveZipRelativePath(drawingPath, cRel.target);
-              const chartBuf = entries.get(chartPath);
-              if (chartBuf) {
-                const parsedChart = parseChartPartXml(chartBuf.toString("utf8"), `chart-${sheetIdx}-${objIdx}`);
-                charts.push({
-                  id: parsedChart.id,
-                  type: parsedChart.type,
-                  title: parsedChart.title,
-                  dataRange: "",
-                  series: parsedChart.series,
-                  position,
-                  options: {},
-                });
-              }
-            }
+            const parsedChart = readOfficeChart(entries, drawingPath, drawingRels, chartRefMatch[1], `chart-${sheetIdx}-${objIdx}`);
+            charts.push({
+              id: parsedChart.id,
+              type: parsedChart.type,
+              title: parsedChart.title,
+              dataRange: "",
+              series: parsedChart.series,
+              position,
+              options: {},
+            });
             continue;
           }
 
@@ -2576,20 +2590,7 @@ function parseXlsxBufferToState(buffer) {
           if (picMatch) {
             const blipAttrs = parseXmlAttrs((picMatch[0].match(/<a:blip\b([^>]*)\/?>/) || [])[1] || "");
             const cNvPrAttrs = parseXmlAttrs((picMatch[0].match(/<xdr:cNvPr\b([^>]*)\/?>/) || [])[1] || "");
-            let src = "";
-            if (blipAttrs["r:embed"]) {
-              const iRel = drawingRels.get(blipAttrs["r:embed"]);
-              if (iRel) {
-                const mediaPath = resolveZipRelativePath(drawingPath, iRel.target);
-                const mediaBuf = entries.get(mediaPath);
-                if (mediaBuf) {
-                  src = `data:${guessImageMimeFromPath(mediaPath)};base64,${mediaBuf.toString("base64")}`;
-                }
-              }
-            } else if (blipAttrs["r:link"]) {
-              const iRel = drawingRels.get(blipAttrs["r:link"]);
-              if (iRel && isSafeHttpImageUrl(iRel.target)) src = iRel.target;
-            }
+            const src = readOfficeImage(entries, drawingPath, drawingRels, blipAttrs);
             objects.push({
               id: cNvPrAttrs.name || `img-${sheetIdx}-${objIdx}`,
               kind: "image",
@@ -2775,20 +2776,7 @@ function parsePptxBufferToState(buffer) {
 
       if (tag === "p:pic") {
         const blipAttrs = parseXmlAttrs((block.match(/<a:blip\b([^>]*)\/?>/) || [])[1] || "");
-        let src = "";
-        if (blipAttrs["r:embed"]) {
-          const iRel = slideRels.get(blipAttrs["r:embed"]);
-          if (iRel) {
-            const mediaPath = resolveZipRelativePath(slidePath, iRel.target);
-            const mediaBuf = entries.get(mediaPath);
-            if (mediaBuf) {
-              src = `data:${guessImageMimeFromPath(mediaPath)};base64,${mediaBuf.toString("base64")}`;
-            }
-          }
-        } else if (blipAttrs["r:link"]) {
-          const iRel = slideRels.get(blipAttrs["r:link"]);
-          if (iRel && isSafeHttpImageUrl(iRel.target)) src = iRel.target;
-        }
+        const src = readOfficeImage(entries, slidePath, slideRels, blipAttrs);
         const srcRectMatch = block.match(/<a:srcRect\b([^>]*)\/?>/);
         let crop = null;
         if (srcRectMatch) {
@@ -2819,28 +2807,21 @@ function parsePptxBufferToState(buffer) {
       }
 
       if (tag === "p:graphicFrame") {
-        const chartMatch = block.match(/<c:chart\b[^>]*r:id="([^"]+)"/);
+        const chartMatch = block.match(/<c:chart\b([^>]*)>/);
         if (chartMatch) {
-          const cRel = slideRels.get(chartMatch[1]);
-          if (cRel) {
-            const chartPath = resolveZipRelativePath(slidePath, cRel.target);
-            const chartBuf = entries.get(chartPath);
-            if (chartBuf) {
-              const parsedChart = parseChartPartXml(chartBuf.toString("utf8"), elId);
-              elements.push({
-                id: elId,
-                kind: "chart",
-                chartType: parsedChart.chartType,
-                title: parsedChart.title || cNvPrAttrs.name || "",
-                series: parsedChart.series,
-                x,
-                y,
-                width,
-                height,
-                ...(rotation ? { rotation } : {}),
-              });
-            }
-          }
+          const parsedChart = readOfficeChart(entries, slidePath, slideRels, chartMatch[1], elId);
+          elements.push({
+            id: elId,
+            kind: "chart",
+            chartType: parsedChart.chartType,
+            title: parsedChart.title || cNvPrAttrs.name || "",
+            series: parsedChart.series,
+            x,
+            y,
+            width,
+            height,
+            ...(rotation ? { rotation } : {}),
+          });
         }
         continue;
       }
