@@ -225,6 +225,24 @@ describe("actual composer durable admission boundary", () => {
     expect(readDiffCommentState("main").comments).toEqual([]);
   });
 
+  it("keeps an unsubmitted review off the wire and restores only the rejected composer input", async () => {
+    const pending = { ...secondComment, pendingReview: true as const, localGitReviewDraft: true as const };
+    useAppStore.setState({ draft: "ordinary request" });
+    setDiffComments("main", [pending, comment]);
+    render(<Composer />);
+    expect(screen.getByRole("button", { name: "查看 1 条评论" })).toBeTruthy();
+    submit();
+    await waitFor(() => expect(wire.commands).toHaveLength(1));
+    const command = wire.commands[0];
+    expect(command.content).toBe(formatDiffCommentsPrompt("ordinary request", [comment]));
+    expect(command.context_refs).toEqual([{ kind: "diff_comment", name: "src/app.ts", path: "src/app.ts", comment }]);
+    expect(JSON.stringify(command)).not.toContain(secondComment.position.path);
+    expect(readDiffCommentState("main").comments).toEqual([pending]);
+    await act(async () => handleCommandResultEvent(receipt(command, { admitted: false }, "error")));
+    await waitFor(() => expect(useAppStore.getState().draft).toBe("ordinary request"));
+    expect(readDiffCommentState("main").comments).toEqual([pending, comment]);
+  });
+
   it.each(["untouched", "new-comment", "typed-then-cleared"] as const)("restores a rejected submitted draft only while its claim is %s", async edit => {
     useAppStore.setState({ draft: "原始问题" }); setDiffComments("main", [comment]);
     render(<Composer />); submit();

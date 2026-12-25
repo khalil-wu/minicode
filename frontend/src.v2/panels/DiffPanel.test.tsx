@@ -10,7 +10,7 @@ import { DiffPanel } from "./DiffPanel";
 import { __resetOpenWebInBrowserForTests, subscribeBrowserRequests } from "../chat/openWebInBrowser";
 import * as deferredTurnDiff from "../chat/loadMessageTurnDiff";
 import type { ChatMessage, GitChangeFile, GitChangesState, GitComparisonState, GitDiffSource, GitReviewSelection, TurnDiffState } from "../stores/types";
-import { clearDiffCommentScope, clearDiffReaderDrafts, readDiffCommentState } from "../lib/diff-comment-storage";
+import { clearDiffCommentScope, clearDiffReaderDrafts, readComposerDiffCommentState, readDiffCommentState } from "../lib/diff-comment-storage";
 import { setWordDiffsEnabled } from "../chat/diff/word-diff-preference";
 import { setDiffViewPreference } from "../chat/diff/diff-view-preferences";
 import { clearGitReviewSelection } from "../chat/diff/git-review-selection";
@@ -1997,10 +1997,13 @@ describe("Source ordinary Diff annotations", () => {
       })));
       await waitFor(() => expect(screen.getByTestId("diff-review-batch-bar").textContent).toContain("1 条待提交评论"));
 
+      expect(readComposerDiffCommentState("conv-diff").comments).toEqual([]);
+      expect(JSON.parse(localStorage.getItem("minicode.diff_comments.conv-diff")!)).toMatchObject([{ pendingReview: true }]);
       // Submit review clears batch indicator
       fireEvent.click(screen.getByRole("button", { name: "提交评审 (1)" }));
       expect(screen.queryByTestId("diff-review-batch-bar")).toBeNull();
 
+      expect(readComposerDiffCommentState("conv-diff").comments).toMatchObject([{ content: [{ text: "Batch note two" }] }]);
       // 2. Revert "Don't ask again" skips subsequent confirmation dialog
       vi.mocked(showConfirm).mockClear();
       prLinks.setSkipDiffRevertConfirm(true);

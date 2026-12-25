@@ -125,6 +125,23 @@ function readEntry(scope: string): Entry {
 
 export const readDiffCommentState = (scope: string): DiffCommentState => readEntry(scope).snapshot;
 
+// Keep pending reviews in the same durable record as their text. A separate
+// in-memory key loses ownership on edit, window transfer or reload.
+const composerSnapshots = new WeakMap<DiffCommentState, DiffCommentState>();
+export function readComposerDiffCommentState(scope: string): DiffCommentState {
+  const snapshot = readDiffCommentState(scope);
+  const cached = composerSnapshots.get(snapshot);
+  if (cached) return cached;
+  const comments = snapshot.comments.filter(comment => !comment.pendingReview);
+  const visible = comments.length === snapshot.comments.length ? snapshot : { ...snapshot, comments };
+  composerSnapshots.set(snapshot, visible);
+  return visible;
+}
+
+export function setComposerDiffComments(scope: string, comments: readonly DiffComment[]): void {
+  setDiffComments(scope, current => [...current.filter(comment => comment.pendingReview), ...comments]);
+}
+
 const emit = (scope?: string) => { for (const listener of listeners) listener(scope); };
 
 function onStorage(event: StorageEvent) {
@@ -178,7 +195,7 @@ export function removeDiffComment(scope: string, key: string): void {
 /** Delete only the submitted immutable snapshot; a later edit is a new key. */
 export function clearSubmittedDiffComments(scope: string, submitted: readonly DiffComment[]): void {
   const keys = new Set(submitted.map(diffCommentKey));
-  setDiffComments(scope, comments => comments.filter(comment => !keys.has(diffCommentKey(comment))));
+  setDiffComments(scope, comments => comments.filter(comment => comment.pendingReview || !keys.has(diffCommentKey(comment))));
 }
 
 /** The composer owns the submitted draft token; this only merges its context. */

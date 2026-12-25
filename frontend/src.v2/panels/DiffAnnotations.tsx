@@ -8,14 +8,8 @@ import { diffFilePathsEqual } from "../chat/diffReviewState";
 import { commentWorkspaceKey, diffCommentKey, diffCommentText, type DiffComment, type DiffCommentDraft, type DiffCommentPosition } from "../lib/diff-comments";
 import {
   getDiffCommentScope, readDiffCommentState, subscribeDiffComments,
-  saveDiffComment, removeDiffComment, setDiffCommentDraft, removeDiffCommentDraft,
+  saveDiffComment, removeDiffComment, setDiffComments, setDiffCommentDraft, removeDiffCommentDraft,
 } from "../lib/diff-comment-storage";
-import {
-  addToDiffReviewBatch,
-  clearDiffReviewBatch,
-  removeFromDiffReviewBatch,
-  useDiffReviewBatchKeys,
-} from "../lib/conversation-pr-links";
 import {
   createDiffSelectionMatcher, diffCommentHunk, diffCommentPosition,
   type DiffLine, type DiffLineLocation, type DiffLineSelection,
@@ -43,12 +37,7 @@ export function useDiffAnnotations({ lines, rawPatch, filePath, workspaceRoot, c
   const workspaceKey = commentWorkspaceKey(sourceWorkspaceRoot);
   const scope = getDiffCommentScope(conversationId === undefined ? currentConversation || draftId : conversationId, sourceWorkspaceRoot);
   const snapshot = useSyncExternalStore(subscribeDiffComments, () => readDiffCommentState(scope));
-  const batchKeys = useDiffReviewBatchKeys(scope);
-  const batchKeySet = useMemo(() => new Set(batchKeys), [batchKeys]);
-  const activeBatchCount = useMemo(
-    () => snapshot.comments.filter((comment) => batchKeySet.has(diffCommentKey(comment))).length,
-    [snapshot.comments, batchKeySet],
-  );
+  const activeBatchCount = snapshot.comments.filter(comment => comment.pendingReview).length;
   const baseOwnerId = `${useContext(DiffReaderOwnerContext)}::${sourceKey}`;
   const [selection, setSelection] = useState<DiffLineSelection | null>(null);
   const selectionMatches = useMemo(() => createDiffSelectionMatcher(lines), [lines]);
@@ -150,20 +139,14 @@ export function useDiffAnnotations({ lines, rawPatch, filePath, workspaceRoot, c
       if (!previous && sourceKey.startsWith("git:") && currentConversation && scope === currentConversation && !runtime()?.remoteHost) {
         comment = { ...comment, localGitReviewDraft: true };
       }
-      saveDiffComment(scope, comment, previous);
-      if (options?.addToBatch) {
-        addToDiffReviewBatch(scope, diffCommentKey(comment));
-      }
+      saveDiffComment(scope, options?.addToBatch ? { ...comment, pendingReview: true } : comment, previous);
     }
     clearSelection();
   };
   const remove = (comment: DiffComment) => {
     const key = diffCommentKey(comment);
     if (approval) onApprovalRemove!(comment.position);
-    else {
-      removeDiffComment(scope, key);
-      removeFromDiffReviewBatch(scope, key);
-    }
+    else removeDiffComment(scope, key);
     clearSelection();
   };
   const enter = (location: DiffLineLocation) => {
@@ -196,7 +179,7 @@ export function useDiffAnnotations({ lines, rawPatch, filePath, workspaceRoot, c
         const commentKey = diffCommentKey(comment);
         const key = `${ownerId}:edit:${commentKey}`;
         return <DiffCommentCard key={commentKey} comment={comment} text={activeDraftStore[key]?.text} disabled={!enabled}
-          inBatchReview={!approval && batchKeySet.has(commentKey)}
+          inBatchReview={!approval && comment.pendingReview}
           onTextChange={text => writeDraft({ key, ownerId, position: comment.position, text,
             localWorkspaceRoot: comment.localWorkspaceRoot, localDiffHunk: comment.localDiffHunk })}
           onSave={text => { save({ ...comment, content: [{ content_type: "text", text }] }, comment); deleteDraft(key); }}
@@ -256,16 +239,16 @@ export function DiffReviewBatchBar({
     workspaceRoot ?? currentWorkspace,
   );
   const snapshot = useSyncExternalStore(subscribeDiffComments, () => readDiffCommentState(scope));
-  const batchKeys = useDiffReviewBatchKeys(scope);
-  const batchSet = useMemo(() => new Set(batchKeys), [batchKeys]);
-  const pendingComments = useMemo(
-    () => snapshot.comments.filter((comment) => batchSet.has(diffCommentKey(comment))),
-    [snapshot.comments, batchSet],
-  );
+  const pendingComments = snapshot.comments.filter(comment => comment.pendingReview);
   if (pendingComments.length === 0) return null;
 
   const submitReview = () => {
-    clearDiffReviewBatch(scope);
+    const keys = new Set(pendingComments.map(diffCommentKey));
+    setDiffComments(scope, comments => comments.map(comment => {
+      if (!comment.pendingReview || !keys.has(diffCommentKey(comment))) return comment;
+      const { pendingReview: _, ...ready } = comment;
+      return ready;
+    }));
     window.dispatchEvent(new Event("composer:focus"));
     pushToast(
       isEn
@@ -287,10 +270,8 @@ export function DiffReviewBatchBar({
       danger: true,
     });
     if (!confirmed) return;
-    for (const comment of pendingComments) {
-      removeDiffComment(scope, diffCommentKey(comment));
-    }
-    clearDiffReviewBatch(scope);
+    const keys = new Set(pendingComments.map(diffCommentKey));
+    setDiffComments(scope, comments => comments.filter(comment => !comment.pendingReview || !keys.has(diffCommentKey(comment))));
   };
 
   return (

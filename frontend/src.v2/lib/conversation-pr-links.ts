@@ -17,16 +17,13 @@ const HIDE_MERGED_STORAGE_KEY = "minicode.contextCard.hideMergedPrs";
 const SKIP_DIFF_REVERT_CONFIRM_KEY = "minicode.diff.skipRevertConfirm";
 
 const EMPTY_PR_LIST: LinkedConversationPr[] = [];
-const EMPTY_BATCH_KEYS: string[] = [];
 
 const prLinkListeners = new Set<() => void>();
 const hideMergedListeners = new Set<() => void>();
-const batchListeners = new Set<() => void>();
 
 let cachedPrMapRaw: string | null | undefined;
 let cachedPrMap: Record<string, LinkedConversationPr[]> = {};
 const lastDetachedByConversation = new Map<string, LinkedConversationPr>();
-const reviewBatchByScope = new Map<string, string[]>();
 
 function notifyPrListeners(): void {
   prLinkListeners.forEach((listener) => listener());
@@ -34,10 +31,6 @@ function notifyPrListeners(): void {
 
 function notifyHideMergedListeners(): void {
   hideMergedListeners.forEach((listener) => listener());
-}
-
-function notifyBatchListeners(): void {
-  batchListeners.forEach((listener) => listener());
 }
 
 function readPrMap(): Record<string, LinkedConversationPr[]> {
@@ -226,48 +219,10 @@ export function setSkipDiffRevertConfirm(skip: boolean): void {
   }
 }
 
-function subscribeReviewBatch(listener: () => void): () => void {
-  batchListeners.add(listener);
-  return () => batchListeners.delete(listener);
-}
-
-export function getDiffReviewBatchKeys(scope: string): string[] {
-  return reviewBatchByScope.get(scope) ?? EMPTY_BATCH_KEYS;
-}
-
-export function useDiffReviewBatchKeys(scope: string): string[] {
-  return useSyncExternalStore(
-    subscribeReviewBatch,
-    () => getDiffReviewBatchKeys(scope),
-  );
-}
-
-export function addToDiffReviewBatch(scope: string, commentKey: string): void {
-  const current = reviewBatchByScope.get(scope) ?? EMPTY_BATCH_KEYS;
-  if (current.includes(commentKey)) return;
-  reviewBatchByScope.set(scope, [...current, commentKey]);
-  notifyBatchListeners();
-}
-
-export function removeFromDiffReviewBatch(scope: string, commentKey: string): void {
-  const current = reviewBatchByScope.get(scope);
-  if (!current || !current.includes(commentKey)) return;
-  const next = current.filter((key) => key !== commentKey);
-  if (next.length === 0) reviewBatchByScope.delete(scope);
-  else reviewBatchByScope.set(scope, next);
-  notifyBatchListeners();
-}
-
-export function clearDiffReviewBatch(scope: string): void {
-  if (!reviewBatchByScope.delete(scope)) return;
-  notifyBatchListeners();
-}
-
 export function resetConversationPrLinksForTests(): void {
   cachedPrMapRaw = undefined;
   cachedPrMap = {};
   lastDetachedByConversation.clear();
-  reviewBatchByScope.clear();
   try {
     localStorage.removeItem(PR_LINKS_STORAGE_KEY);
     localStorage.removeItem(HIDE_MERGED_STORAGE_KEY);
@@ -277,5 +232,4 @@ export function resetConversationPrLinksForTests(): void {
   }
   notifyPrListeners();
   notifyHideMergedListeners();
-  notifyBatchListeners();
 }

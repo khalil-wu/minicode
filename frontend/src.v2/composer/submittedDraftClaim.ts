@@ -1,6 +1,6 @@
 import { useAppStore } from "../stores";
 import { composerWorkspaceKey, emptyComposerDraft, isComposerConversationDeleted, type ComposerDraft } from "../stores/composer-drafts";
-import { getDiffCommentScope, readDiffCommentState, subscribeDiffComments } from "../lib/diff-comment-storage";
+import { getDiffCommentScope, readComposerDiffCommentState, subscribeDiffComments } from "../lib/diff-comment-storage";
 import { workspaceRootsEqual } from "../lib/workspace-path";
 
 /** One optimistically cleared draft, until its delivery result owns the input. */
@@ -30,7 +30,7 @@ export function claimSubmittedDraft({ conversationId, draftId, workspaceRoot, us
   const signature = () => {
     const { active, draft, scope } = location();
     return JSON.stringify([draft.draft, draft.richDraft, draft.attachments, draft.selectedMentions, draft.selectedSkills,
-      draft.quotedMessage, readDiffCommentState(scope).comments, active ? selectedCommand() : null]);
+      draft.quotedMessage, readComposerDiffCommentState(scope).comments, active ? selectedCommand() : null]);
   };
   const baseline = signature();
   let untouched = true;
@@ -47,7 +47,7 @@ export function claimSubmittedDraft({ conversationId, draftId, workspaceRoot, us
       const { active, draft, scope } = location();
       if (owner && isComposerConversationDeleted(owner)) return false;
       return !draft.draft && !draft.attachments.length && !draft.selectedMentions.length
-        && !draft.selectedSkills.length && !draft.quotedMessage && !readDiffCommentState(scope).comments.length
+        && !draft.selectedSkills.length && !draft.quotedMessage && !readComposerDiffCommentState(scope).comments.length
         && (!active || !selectedCommand());
     },
     location,
