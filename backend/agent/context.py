@@ -11,6 +11,7 @@ import math
 import os
 import re
 import time
+import weakref
 from contextlib import aclosing
 from copy import copy, deepcopy
 from dataclasses import asdict, dataclass, replace
@@ -981,7 +982,7 @@ class ContextBuilder:
         self._skill_role_features = role_features or {}
         self._feature_flags: Any | None = None
         self._source_agent_role = source_agent_role
-        self._skill_snapshot_source: tuple[int, str, str | None] | None = None
+        self._skill_snapshot_source: tuple[weakref.ReferenceType[SkillManager], str, str | None] | None = None
         self._skill_snapshot_turn_id = ""
         if isinstance(skill_manager, SkillManager):
             self.bind_skill_manager(skill_manager, workspace_root)
@@ -1156,14 +1157,17 @@ class ContextBuilder:
         # for a fresh snapshot; repeated binds within that turn use this one.
         if config_stack is not None:
             self._skill_config_stack = config_stack
-        source = (id(manager), os.path.normcase(os.path.normpath(str(workspace_root or ""))),
+        # The temporary host manager can die before the prepared executor binds.
+        # A recycled numeric id would silently keep the host-only prompt prefix.
+        source = (weakref.ref(manager), os.path.normcase(os.path.normpath(str(workspace_root or ""))),
             self._skill_config_stack.fingerprint if self._skill_config_stack is not None else None)
-        if (not force_reload and (manager is self._skill_manager or source == self._skill_snapshot_source) and turn_id
-                and turn_id == self._skill_snapshot_turn_id and self._skill_snapshot_source is not None
-                and source[1:] == self._skill_snapshot_source[1:]):
-            return
-        if not refresh and not force_reload and source == self._skill_snapshot_source:
-            return
+        previous = self._skill_snapshot_source
+        if not force_reload and previous is not None and previous[1:] == source[1:]:
+            same_source = previous[0]() is manager
+            if turn_id and turn_id == self._skill_snapshot_turn_id and (same_source or manager is self._skill_manager):
+                return
+            if same_source and not refresh:
+                return
         self._skill_manager = manager.snapshot(workspace_root, role_config=self._skill_role_config, role_features=self._skill_role_features, config_stack=self._skill_config_stack, force_reload=force_reload)
         self._skill_snapshot_source = source
         if turn_id:

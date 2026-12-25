@@ -1,6 +1,7 @@
 """One real turn shares discovery; the next turn refreshes physical skills."""
 from __future__ import annotations
 
+import weakref
 from types import SimpleNamespace
 
 import pytest
@@ -74,6 +75,31 @@ def test_same_turn_rebind_keeps_the_captured_owner_until_scope_or_config_changes
     assert context.skill_manager.get_meta("owned") is None
     context.bind_skill_manager(captured, root_a, refresh=True, force_reload=True, config_stack=stack, turn_id="turn-b")
     assert context.skill_manager.get_meta("owned").description == "Edited while running"
+
+
+@pytest.mark.parametrize("refresh", [False, True])
+def test_prepared_executor_rebinds_after_temporary_host_source_expires(tmp_path, monkeypatch, refresh):
+    _skill(tmp_path, "owned", "Original")
+    stack = ConfigLayerStack(())
+    host, scans = _host(tmp_path, monkeypatch, stack)
+    context = ContextBuilder(workspace_root=tmp_path, skill_config_stack=stack)
+    context.bind_skill_manager(host, tmp_path, refresh=True, turn_id="turn")
+    retired, address = weakref.ref(host), id(host)
+    del host
+    assert retired() is None
+
+    # The query's temporary host source can die before bootstrap binds the
+    # prepared executor. Reproduce address reuse without relying on allocator timing.
+    prepared = context.skill_manager.clone_host_catalog()
+    catalog, _ = _catalog()
+    prepared.attach_executor_catalog(catalog)
+    monkeypatch.setattr("backend.agent.context.id", lambda value: address if value is prepared else id(value),
+                        raising=False)
+    count = len(scans)
+    context.bind_skill_manager(prepared, tmp_path, refresh=refresh, turn_id="turn" if refresh else "")
+    assert context.skill_manager.executor_catalog is catalog
+    assert "executor package:" in context._build_skill_catalog()
+    assert len(scans) == count
 
 
 def test_captured_host_roles_and_executor_catalog_project_without_rediscovery(tmp_path, monkeypatch):
