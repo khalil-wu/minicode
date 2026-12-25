@@ -6,7 +6,7 @@ import type { VisualizationLabels } from "./visualization-labels";
 import { VisualizationPortal } from "./VisualizationPortal";
 import { VisualizationPromptEditor, type VisualizationPromptCodec } from "./VisualizationPromptEditor";
 import { VisualizationPreviewCloseIcon } from "./VisualizationSourceIcons";
-import { observeVisualizationDialogHeight } from "./visualization-dialog-height";
+import { observeDialogHeight } from "../../lib/dialog-height";
 
 export function VisualizationConfirmationDialog({ controller, windowZoom, labels, style, promptCodec }: {
   controller: VisualizationConfirmationController; windowZoom: number; labels: VisualizationLabels;
@@ -30,7 +30,7 @@ function EditableConfirmation({ confirmation, controller, windowZoom, labels, st
   const json = useRef<HTMLTextAreaElement>(null);
   useEscapeKey(controller.cancel, true, dialog);
   useLayoutEffect(() => { if (state.page === "widget-state") json.current?.focus(); }, [state.page]);
-  useLayoutEffect(() => observeVisualizationDialogHeight(dialog.current!, body.current!), [dialog]);
+  useLayoutEffect(() => observeDialogHeight(dialog.current!, body.current!), [dialog]);
   const send = () => { if (state.prompt.trim().length > 0) controller.confirm(draft.outgoingPrompt()); };
   return <VisualizationPortal windowZoom={windowZoom} style={style}>
     <div className="mc-visualization-confirmation-backdrop" onPointerDown={event => {

@@ -17,3 +17,12 @@ Adaptation for MiniCode: id maps to hostId. Discovered targets keep
 their immutable SSH alias and do not validate resolved metadata as
 editable inputs. Keep the existing leading-dash check before IPC and
 the native save validation in RemoteHosts.saveMany for concurrent edits.
+
+The add and edit panels follow xupO, xqfF, jl07 and w5yu. R9U2 in
+webview/assets/async/182679.127b0c668f.js measures the inner form and
+centers the resulting integer-height panel. Reuse the JNtf height
+observer in lib/dialog-height.ts and the registered 16px destination
+and close artwork. The close button follows the form in tab order.
+The panel, controls and alert use the desktop theme roles and geometry
+from webview/assets/c1686baad7bb.css and async/900f986371e1.css.
+The inner form can scroll in short MiniCode windows.

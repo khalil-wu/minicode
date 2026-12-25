@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, Copy, Info, Laptop, LogIn, LogOut, Monitor, MoreHorizontal, Pencil, Plus, RefreshCw, Server, X } from "../lib/icons";
 import { desktop, type RemoteDesktopConnection, type RemoteConnectionColor } from "../desktop/runtime";
@@ -10,6 +10,9 @@ import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { copyText } from "../lib/clipboard";
 import { consumePendingSettingsDeepLink, type SettingsDeepLinkIntent } from "../lib/settings-navigation";
 import { pushToast } from "./ToastContainer";
+import { BrowserLinkIcon } from "../lib/destination-icons";
+import { observeDialogHeight } from "../lib/dialog-height";
+import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
 import "./ConnectionsTab.css";
 
 const stripIpcErrorPrefix = (message: string): string =>
@@ -910,7 +913,9 @@ function ConnectionColorPicker({ color, disabled, onChange }: { color?: RemoteCo
   const labels = { black: tr("默认"), red: tr("红色"), orange: tr("橙色"), yellow: tr("黄色"), green: tr("绿色"), blue: tr("蓝色"), purple: tr("紫色"), pink: tr("粉色") };
   return <>
     <button type="button" className="settings-action-button remote-connection-color-trigger" aria-label={tr("颜色")} aria-haspopup="menu" aria-expanded={Boolean(anchor)} disabled={disabled}
-      onClick={event => setAnchor(anchor ? null : event.currentTarget)}><ConnectionMarker color={color} /></button>
+      onClick={event => setAnchor(anchor ? null : event.currentTarget)}>
+      <BrowserLinkIcon size={16} aria-hidden="true" style={color ? { color: PROJECT_COLORS[color][variant === "light" ? 0 : 1] } : undefined} />
+    </button>
     {anchor && <ContextMenu anchor={anchor} position={{ x: 0, y: 0 }} onClose={() => setAnchor(null)} ariaLabel={tr("颜色")} className="remote-connection-color-menu"
       items={colors.map(value => ({ label: labels[value], checkType: "radio", checked: (color ?? "black") === value,
         iconWidth: 24, icon: <span className="remote-connection-color-swatch" data-selected={(color ?? "black") === value}
@@ -930,6 +935,11 @@ function ConnectionEditor({ active = true, mode, draft, connections, saving, err
   const [identity, setIdentity] = useState(draft.identity || ""), [auth, setAuth] = useState(draft.identity ? "identity" : "default");
   const [color, setColor] = useState(draft.color);
   const [submissionAttempts, setSubmissionAttempts] = useState(0);
+  const panel = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLFormElement>(null);
+  useLayoutEffect(() => {
+    if (active && panel.current && body.current) return observeDialogHeight(panel.current, body.current);
+  }, [active]);
   const focus = useFocusTrap(active);
   useEscapeKey(() => { if (!saving) onClose(); }, active, focus);
   if (!active) return null;
@@ -982,26 +992,29 @@ function ConnectionEditor({ active = true, mode, draft, connections, saving, err
   };
   const showValidation = !saving && submissionAttempts > 0 && errors.length > 0;
   return createPortal(<div ref={focus} className="mc-dialog-backdrop remote-connection-backdrop" data-dialog-variant="default" onMouseDown={event => { if (event.target === event.currentTarget && !saving) onClose(); }}>
-    <form noValidate className="mc-dialog-panel remote-connection-dialog remote-connection-editor" data-mode={mode} role="dialog" aria-modal="true" aria-label={tr(mode === "add" ? "添加 SSH 连接" : "编辑连接")} onKeyDown={event => {
+    <div ref={panel} className="mc-dialog-panel remote-connection-dialog remote-connection-editor" data-mode={mode} role="dialog" aria-modal="true" aria-label={tr(mode === "add" ? "添加 SSH 连接" : "编辑连接")} onKeyDown={event => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (isImeComposing(event)) { event.stopPropagation(); return; }
       event.preventDefault();
       event.stopPropagation();
       if (!saving) onClose();
-    }} onSubmit={event => { event.preventDefault(); submit(); }}>
-      <header><h3>{tr(mode === "add" ? "添加 SSH 连接" : "编辑连接")}</h3><button type="button" className="mc-icon-btn" aria-label={tr("关闭")} disabled={saving} onClick={onClose}><X size={16} /></button></header>
-      {showValidation && <div key={submissionAttempts} role="alert" className="remote-connection-validation">
-        {errors.map(message => <div key={message}>{message}</div>)}
-      </div>}
-      <div className="remote-connection-editor-fields">
-        <div className="remote-connection-name-field"><label className={mode === "edit" ? "sr-only" : undefined} htmlFor="remote-connection-display-name">{tr("显示名称")}</label><div className="remote-connection-name-input"><ConnectionColorPicker color={color} disabled={saving} onChange={setColor} /><input id="remote-connection-display-name" required autoFocus={mode === "add"} disabled={saving} value={name} onChange={event => { setName(event.target.value); clearSaveError(); }} /></div></div>
-        <label><span>{formatMessage({ id: discovered ? "settings.remoteConnections.dialog.field.alias" : "settings.remoteConnections.dialog.field.sshHost" })}</span><input required disabled={saving || discovered} value={host} onChange={event => { setHost(event.target.value); clearSaveError(); }} placeholder={discovered ? undefined : formatMessage({ id: "settings.remoteConnections.dialog.field.sshHost.placeholder" })} /></label>
-        {!discovered && <label><span>{tr("SSH 端口")} <span className="remote-connection-field-optional">{tr("（可选）")}</span></span><input aria-label={tr("SSH 端口")} type="text" disabled={saving} value={port} onChange={event => { setPort(event.target.value); clearSaveError(); }} /></label>}
-        {!discovered && <div className="remote-connection-auth-method" role="group" aria-label={formatMessage({ id: "settings.remoteConnections.dialog.authMode.ariaLabel" })}><button type="button" aria-pressed={auth === "default"} disabled={saving} onClick={() => { setAuth("default"); clearSaveError(); }}>{formatMessage({ id: "settings.remoteConnections.dialog.authMode.none" })}</button><button type="button" aria-pressed={auth === "identity"} disabled={saving} onClick={() => { setAuth("identity"); clearSaveError(); }}>{tr("身份文件")}</button></div>}
-        {!discovered && auth === "identity" && <label><span>{tr("身份文件路径")}</span><input required disabled={saving} value={identity} onChange={event => { setIdentity(event.target.value); clearSaveError(); }} /></label>}
-      </div>
-      {!showValidation && error && <p className="settings-note" role="alert">{error}</p>}
-      <footer><button type="button" className="settings-action-button" disabled={saving} onClick={onClose}>{tr("取消")}</button><button type="submit" className="settings-action-button" data-primary="true" disabled={saving}>{saving ? tr("正在保存…") : tr("保存")}</button></footer>
-    </form>
+    }}>
+      <form ref={body} noValidate onSubmit={event => { event.preventDefault(); submit(); }}>
+        <header><h3>{tr(mode === "add" ? "添加 SSH 连接" : "编辑连接")}</h3></header>
+        {showValidation && <div key={submissionAttempts} role="alert" className="remote-connection-validation">
+          {errors.map(message => <div key={message}>{message}</div>)}
+        </div>}
+        <div className="remote-connection-editor-fields">
+          <div className="remote-connection-name-field"><label className={mode === "edit" ? "sr-only" : undefined} htmlFor="remote-connection-display-name">{tr("显示名称")}</label><div className="remote-connection-name-input"><ConnectionColorPicker color={color} disabled={saving} onChange={setColor} /><input id="remote-connection-display-name" required autoFocus={mode === "add"} disabled={saving} value={name} onChange={event => { setName(event.target.value); clearSaveError(); }} /></div></div>
+          <label><span>{formatMessage({ id: discovered ? "settings.remoteConnections.dialog.field.alias" : "settings.remoteConnections.dialog.field.sshHost" })}</span><input required disabled={saving || discovered} value={host} onChange={event => { setHost(event.target.value); clearSaveError(); }} placeholder={discovered ? undefined : formatMessage({ id: "settings.remoteConnections.dialog.field.sshHost.placeholder" })} /></label>
+          {!discovered && <label><span>{tr("SSH 端口")} <span className="remote-connection-field-optional">{tr("（可选）")}</span></span><input aria-label={tr("SSH 端口")} type="text" disabled={saving} value={port} onChange={event => { setPort(event.target.value); clearSaveError(); }} /></label>}
+          {!discovered && <div className="remote-connection-auth-method" role="group" aria-label={formatMessage({ id: "settings.remoteConnections.dialog.authMode.ariaLabel" })}><button type="button" aria-pressed={auth === "default"} disabled={saving} onClick={() => { setAuth("default"); clearSaveError(); }}>{formatMessage({ id: "settings.remoteConnections.dialog.authMode.none" })}</button><button type="button" aria-pressed={auth === "identity"} disabled={saving} onClick={() => { setAuth("identity"); clearSaveError(); }}>{tr("身份文件")}</button></div>}
+          {!discovered && auth === "identity" && <label><span>{tr("身份文件路径")}</span><input required disabled={saving} value={identity} onChange={event => { setIdentity(event.target.value); clearSaveError(); }} /></label>}
+        </div>
+        {!showValidation && error && <p className="settings-note" role="alert">{error}</p>}
+        <footer><button type="button" className="settings-action-button" disabled={saving} onClick={onClose}>{tr("取消")}</button><button type="submit" className="settings-action-button" data-primary="true" disabled={saving}>{saving ? tr("正在保存…") : tr("保存")}</button></footer>
+      </form>
+      <button type="button" className="mc-icon-btn" aria-label={tr("关闭")} disabled={saving} onClick={onClose}><SettingsHotkeySourceIcon icon="close" /></button>
+    </div>
   </div>, document.body);
 }
