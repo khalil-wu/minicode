@@ -136,6 +136,40 @@ describe("original draft owner to source command transport", () => {
     expect(fixture.hide).not.toHaveBeenCalled();
   });
 
+  it("retains titlebar clicks during show until the presenting source is confirmed", async () => {
+    const onShellAction = vi.fn();
+    const action = { kind: "toggle-chat", workspaceRoot: "/workspace", serverPid: 42, presentationId: "live-source" } as const;
+    fixture.show.mockImplementationOnce(async () => {
+      fixture.shellActionListener?.({ ...action, presentationId: "stale" });
+      fixture.shellActionListener?.({ ...action, serverPid: 99 });
+      fixture.shellActionListener?.(action);
+      expect(onShellAction).not.toHaveBeenCalled();
+      return { workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42, presentationId: "live-source" };
+    });
+    render(<NativeVSCodeWorkbench workspaceRoot="/workspace" onShellAction={onShellAction} />);
+    await waitFor(() => expect(onShellAction).toHaveBeenCalledExactlyOnceWith(action));
+    expect(fixture.getState).not.toHaveBeenCalled();
+  });
+
+  it("drops pending titlebar clicks when the workbench is hidden before show returns", async () => {
+    const onShellAction = vi.fn();
+    const action = { kind: "toggle-chat", workspaceRoot: "/workspace", serverPid: 42, presentationId: "cancelled" } as const;
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    fixture.show.mockImplementationOnce(async () => {
+      fixture.shellActionListener?.(action);
+      await pending;
+      return { workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42, presentationId: "cancelled" };
+    });
+    const view = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" onShellAction={onShellAction} />);
+    await waitFor(() => expect(fixture.show).toHaveBeenCalledOnce());
+    expect(fixture.shellActionListener).toBeTypeOf("function");
+    view.rerender(<NativeVSCodeWorkbench workspaceRoot="/workspace" visible={false} onShellAction={onShellAction} />);
+    expect(fixture.shellActionListener).toBeNull();
+    await act(async () => release());
+    expect(onShellAction).not.toHaveBeenCalled();
+  });
+
   it("delivers live source shell actions before the health poll and rejects another owner", async () => {
     const onShellAction = vi.fn();
     fixture.show.mockResolvedValue({ workspaceRoot: "/workspace", status: "ready", visible: true,

@@ -223,21 +223,6 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
 
   useEffect(() => {
     const api = desktop()?.vscodeWorkbench;
-    if (!visible || presentation !== "ready" || !api?.onShellAction) return;
-    return api.onShellAction(action => {
-      const current = useAppStore.getState(), source = sourcePresentation.current;
-      if (!current.pendingConversationSwitchId && current.composerDraftsReady && current.appMode === "code"
-        && current.conversationId === conversationId && current.activeConversationDraftId === activeDraftId
-        && workspaceSessionId() === requestSessionId
-        && current.workingDirectory === workspaceRoot && action.workspaceRoot === workspaceRoot
-        && source && action.presentationId === source.id && action.serverPid === source.serverPid) {
-        shellCallbacks.current.onShellAction?.(action);
-      }
-    });
-  }, [visible, presentation, workspaceRoot, serverPid, conversationId, activeDraftId, requestSessionId]);
-
-  useEffect(() => {
-    const api = desktop()?.vscodeWorkbench;
     if (!api?.onWorkspaceFolderRequest || !visible || presentation !== "ready") return;
     let cancelled = false;
     const owned = (request: VSCodeWorkspaceFolderRequest) => {
@@ -303,6 +288,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
   useLayoutEffect(() => {
     const api = desktop()?.vscodeWorkbench;
     let cancelled = false;
+    let unsubscribeActions: (() => void) | undefined;
     let frame = 0;
     let timer: ReturnType<typeof setInterval> | undefined;
     let zoom = 1;
@@ -425,6 +411,19 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
           || workspaceSessionId() !== requestSessionId) return;
         // URL admission contains metadata only. Body delivery uses the existing
         // main host -> web.factory -> original CommandsRegistry service path.
+        // Native titlebar actions can arrive before show() resolves. Keep
+        // them local to this admission until its source and drafts are ready.
+        let pendingActions: VSCodeWorkbenchShellAction[] | undefined = [];
+        const receiveAction = (action: VSCodeWorkbenchShellAction) => {
+          if (!owned() || errorOrigin.current || action.workspaceRoot !== workspaceRoot
+            || useAppStore.getState().workingDirectory !== workspaceRoot) return;
+          if (pendingActions) { pendingActions.push(action); return; }
+          const source = sourcePresentation.current;
+          if (source && action.presentationId === source.id && action.serverPid === source.serverPid) {
+            shellCallbacks.current.onShellAction?.(action);
+          }
+        };
+        unsubscribeActions = api.onShellAction?.(receiveAction);
         const result = await api.show({ workspaceRoot, bounds: bounds(), ...(prepared ? { migration: prepared.admission } : {}) });
         starting = false;
         if (!owned()) return;
@@ -449,6 +448,10 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
         await applySourceDrafts(prepared, result.migrationScope);
         if (!owned()) return;
         setPresentation("ready");
+        const queued = pendingActions;
+        pendingActions = undefined;
+        for (const action of queued) receiveAction(action);
+        if (!owned()) return;
         let lifecycleUnavailable = false, stateReadFailed = false;
         const failedCommitEvents = new Set<string>();
         const eventKey = (event: VSCodeDraftMigrationEvent) => JSON.stringify(event);
@@ -533,6 +536,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
       observer.disconnect();
       window.removeEventListener("resize", resize);
       unsubscribeWindow?.();
+      unsubscribeActions?.();
       // hide preserves the source editor/session/extension-host processes.
       // The main-process owner alone disposes them when its window closes.
       void api?.hide().catch(() => {});
