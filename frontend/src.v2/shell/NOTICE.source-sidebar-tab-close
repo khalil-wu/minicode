@@ -50,3 +50,7 @@ Installed Codex Desktop 26.1218.51550, webview/assets/async/509236.9d5822ab29.js
   CcBj.C, 860372.ef7d37dcc3.js, and webview/assets/c1686baad7bb.css set
   a two-pixel focus ring with zero offset. The iF8Z preset derives active
   fills from foreground alpha (12% light and 16% dark) in Oklab.
+  The separate role=tab button in _q (4029976) keeps the native keyboard
+  outline. The tab strip (_J at 4039469, scroller at 4048496) clips it
+  at the scroll boundary.
+  The main tab face uses rounded-md with no additional outline offset.

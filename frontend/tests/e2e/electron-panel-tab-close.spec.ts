@@ -56,7 +56,10 @@ test("pressing the upper half of a sidebar close button keeps the icon and hit t
       await expect(close).toHaveCSS("pointer-events", active ? "auto" : "none");
       // The close button has tabindex=-1. Set keyboard modality before moving focus explicitly.
       await page.keyboard.press("Tab");
-      await tab.getByRole("tab").focus();
+      const mainButton = tab.getByRole("tab");
+      await mainButton.focus();
+      await expect(mainButton).toHaveCSS("outline-style", "auto");
+      await expect(mainButton).toHaveCSS("outline-offset", "0px");
       await expect(close).toHaveCSS("opacity", "1");
       await close.focus();
       await expect(close).toHaveCSS("box-shadow", /0px 0px 0px 2px/);
