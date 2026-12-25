@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { desktop, runtime, subscribeRuntimeUpdates, type VSCodeDraftMigrationAdmission, type VSCodeDraftMigrationEvent, type VSCodeDraftMigrationScope, type VSCodeWorkbenchState, type VSCodeWorkspaceFolderRequest, type VSCodeWorkbenchChrome, type VSCodeWorkbenchShellAction, type VSCodeWorkbenchBounds as Bounds } from "../desktop/runtime";
-import { useI18n } from "../i18n";
+import { type Translate, useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { cachedEditorDrafts, flushEditorDrafts, readEditorDraftMigrationReceipts, reserveEditorDraftMigration, updateEditorDraftMigrationReceipt } from "../stores/editor-drafts";
 import { editorWorkspaceKey, persistEditorTabs, restoreWorkspaceEditorDrafts } from "../stores/shared-helpers";
@@ -13,6 +13,19 @@ import { activateEmptyWorkspace, activateWorkspaceFolder } from "../workspace/op
 import "./NativeVSCodeWorkbench.css";
 
 type Presentation = "starting" | "ready" | "unavailable" | "failed";
+
+function fileIntentError(cause: unknown, tr: Translate) {
+  const message = cause instanceof Error ? cause.message : String(cause);
+  // Electron includes the filesystem operation and full path in openFile
+  // rejections. Keep local presentation errors separate from that transport.
+  const detail = message.replace(/^(?:(?:[A-Za-z]*Error:\s*)?Error invoking remote method 'minicode:vscodeWorkbench:openFile':\s*)+(?:[A-Za-z]*Error:\s*)?/, "");
+  if (detail === message) return message;
+  if (/^(?:ENOENT|ENOTDIR):/.test(detail)) return tr("文件不存在或已移动");
+  if (/^Code (?:file|workspace) is outside the trusted workspace\.$/.test(detail) || detail === "Cannot reveal a path outside the Code workspace.") {
+    return tr("请求尝试访问当前工作区之外的路径，已被阻止。请切换到正确的工作区，或使用工作区内的路径。");
+  }
+  return tr("无法读取工作区文件，请重试。");
+}
 
 const snapshotFingerprint = async (snapshot: string) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(snapshot))),
   byte => byte.toString(16).padStart(2, "0")).join("");
@@ -580,7 +593,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
         try { await api.openFile({ workspaceRoot, path: request.path, revealInExplorer: true }); }
         catch (cause) {
           // A missing link must not stall subsequent file opens or hide a dirty editor.
-          if (currentOwner()) pushToast(cause instanceof Error ? cause.message : String(cause), "error");
+          if (currentOwner()) pushToast(fileIntentError(cause, tr), "error");
         }
         if (currentOwner()) useAppStore.getState().consumeFileTreeRevealRequest(request.id);
         return;
@@ -592,7 +605,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
     })().catch(cause => {
       if (currentOwner()) {
         errorOrigin.current = "other";
-        setError(cause instanceof Error ? cause.message : String(cause));
+        setError(fileIntentError(cause, tr));
         setPresentation("failed");
       }
     }).finally(() => {
