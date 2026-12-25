@@ -92,6 +92,41 @@ describe("saved Diff comments and reader-owned in-memory drafts", () => {
     expect(storage.readDiffCommentState("thread-a").comments).toEqual([saved("edited"), saved("another", 300)]);
   });
 
+  it("keeps identical pending and sendable comments distinct on transfer, recovery and removal", async () => {
+    const pending = { ...saved(), pendingReview: true as const, localGitReviewDraft: true as const };
+    storage.saveDiffComment("client-a", pending);
+    storage.saveDiffComment("thread-a", saved());
+    storage.transferDiffComments("client-a", "thread-a");
+    vi.resetModules();
+    const reopened = await import("./diff-comment-storage");
+    expect(reopened.readDiffCommentState("thread-a").comments).toEqual([saved(), pending]);
+    reopened.removeDiffComment("thread-a", diffCommentKey(saved()));
+    expect(reopened.readDiffCommentState("thread-a").comments).toEqual([pending]);
+    reopened.restoreSubmittedDiffComments("thread-a", [saved()]);
+    reopened.restoreSubmittedDiffComments("thread-a", [saved()]);
+    expect(reopened.readDiffCommentState("thread-a").comments).toEqual([pending, saved()]);
+    reopened.setComposerDiffComments("thread-a", [saved()]);
+    reopened.removeDiffComment("thread-a", diffCommentKey(pending));
+    expect(reopened.readDiffCommentState("thread-a").comments).toEqual([saved()]);
+  });
+
+  it("ignores stale edits from a second window after review membership changes in either direction", async () => {
+    const pending = { ...saved(), pendingReview: true as const };
+    vi.resetModules();
+    const peer = await import("./diff-comment-storage");
+    for (const [previous, current] of [[saved(), pending], [pending, saved()]]) {
+      storage.setDiffComments("thread-a", [previous]);
+      const [snapshot] = peer.readDiffCommentState("thread-a").comments;
+      storage.setDiffComments("thread-a", [current]);
+      const write = vi.spyOn(Storage.prototype, "setItem");
+      peer.saveDiffComment("thread-a", { ...snapshot, content: saved("stale edit").content }, snapshot);
+      expect(write).not.toHaveBeenCalled();
+      write.mockRestore();
+      expect(storage.readDiffCommentState("thread-a").comments).toEqual([current]);
+      expect(storage.readComposerDiffCommentState("thread-a").comments).toEqual(current.pendingReview ? [] : [current]);
+    }
+  });
+
   it("migrates client comments into a populated conversation with existing-first deduplication", () => {
     storage.saveDiffComment("client-a", saved());
     storage.saveDiffComment("client-a", saved("new", 400));

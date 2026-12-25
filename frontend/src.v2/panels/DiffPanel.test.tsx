@@ -10,7 +10,7 @@ import { DiffPanel } from "./DiffPanel";
 import { __resetOpenWebInBrowserForTests, subscribeBrowserRequests } from "../chat/openWebInBrowser";
 import * as deferredTurnDiff from "../chat/loadMessageTurnDiff";
 import type { ChatMessage, GitChangeFile, GitChangesState, GitComparisonState, GitDiffSource, GitReviewSelection, TurnDiffState } from "../stores/types";
-import { clearDiffCommentScope, clearDiffReaderDrafts, readComposerDiffCommentState, readDiffCommentState } from "../lib/diff-comment-storage";
+import { clearDiffCommentScope, clearDiffReaderDrafts, readComposerDiffCommentState, readDiffCommentState, setComposerDiffComments } from "../lib/diff-comment-storage";
 import { setWordDiffsEnabled } from "../chat/diff/word-diff-preference";
 import { setDiffViewPreference } from "../chat/diff/diff-view-preferences";
 import { clearGitReviewSelection } from "../chat/diff/git-review-selection";
@@ -2004,6 +2004,19 @@ describe("Source ordinary Diff annotations", () => {
       expect(screen.queryByTestId("diff-review-batch-bar")).toBeNull();
 
       expect(readComposerDiffCommentState("conv-diff").comments).toMatchObject([{ content: [{ text: "Batch note two" }] }]);
+      // A recovered composer can contain the same feedback as an unsubmitted review.
+      fireEvent.click(screen.getByRole("button", { name: "评论 R2" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "评论 R2" }), { target: { value: "Same feedback" } });
+      fireEvent.click(screen.getByRole("button", { name: "开始评审" }));
+      const [first, pending] = readDiffCommentState("conv-diff").comments;
+      const { pendingReview, localGitReviewDraft, ...duplicate } = pending;
+      expect(pendingReview && localGitReviewDraft).toBe(true);
+      const existing = { ...duplicate, localDiffHunk: "existing hunk" };
+      act(() => setComposerDiffComments("conv-diff", [first, existing]));
+      fireEvent.click(screen.getByRole("button", { name: "提交评审 (1)" }));
+      expect(readDiffCommentState("conv-diff").comments).toEqual([first, { ...existing, localGitReviewDraft: true }]);
+      expect(screen.queryByTestId("diff-review-batch-bar")).toBeNull();
+
       // 2. Revert "Don't ask again" skips subsequent confirmation dialog
       vi.mocked(showConfirm).mockClear();
       prLinks.setSkipDiffRevertConfirm(true);

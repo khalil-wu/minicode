@@ -70,7 +70,10 @@ export function commentWorkspaceKey(value: string): string {
 /** Comment identity includes authored text and workspace, but not the hunk. */
 export function diffCommentKey(comment: DiffComment): string {
   const workspace = comment.localWorkspaceRoot == null ? "" : `${commentWorkspaceKey(comment.localWorkspaceRoot)}|`;
-  return `${workspace}${comment.position.path}|${comment.position.side}|${formatDiffCommentLines(comment.position)}|${diffCommentText(comment)}`;
+  // A real path cannot start with NUL. Keep the ordinary source key intact
+  // while separating a pending review from identical composer feedback.
+  const review = comment.pendingReview ? "\0pending:" : "";
+  return `${review}${workspace}${comment.position.path}|${comment.position.side}|${formatDiffCommentLines(comment.position)}|${diffCommentText(comment)}`;
 }
 
 export const cloneDiffComment = (comment: DiffComment): DiffComment => ({
@@ -80,13 +83,16 @@ export const cloneDiffComment = (comment: DiffComment): DiffComment => ({
 export const cloneDiffComments = (comments: readonly DiffComment[]): DiffComment[] => comments.map(cloneDiffComment);
 
 export function mergeDiffComments(current: readonly DiffComment[], incoming: readonly DiffComment[]): DiffComment[] {
-  const seen = new Set<string>();
-  return [...current, ...incoming].filter(comment => {
+  const merged = new Map<string, DiffComment>();
+  for (const comment of [...current, ...incoming]) {
     const key = diffCommentKey(comment);
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  }).map(cloneDiffComment);
+    const existing = merged.get(key);
+    if (!existing) merged.set(key, cloneDiffComment(comment));
+    // Preserve the original hunk, but never lose a local Git quit warning
+    // when a submitted review matches feedback already in the composer.
+    else if (comment.localGitReviewDraft === true) existing.localGitReviewDraft = true;
+  }
+  return [...merged.values()];
 }
 
 /** Ordinary file-comment context for the prompt. */

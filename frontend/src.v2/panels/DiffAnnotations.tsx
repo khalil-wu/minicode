@@ -5,7 +5,7 @@ import { useAppStore } from "../stores";
 import { runtime } from "../desktop/runtime";
 import type { DiffLineComment } from "../stores/types";
 import { diffFilePathsEqual } from "../chat/diffReviewState";
-import { commentWorkspaceKey, diffCommentKey, diffCommentText, type DiffComment, type DiffCommentDraft, type DiffCommentPosition } from "../lib/diff-comments";
+import { commentWorkspaceKey, diffCommentKey, diffCommentText, mergeDiffComments, type DiffComment, type DiffCommentDraft, type DiffCommentPosition } from "../lib/diff-comments";
 import {
   getDiffCommentScope, readDiffCommentState, subscribeDiffComments,
   saveDiffComment, removeDiffComment, setDiffComments, setDiffCommentDraft, removeDiffCommentDraft,
@@ -244,11 +244,17 @@ export function DiffReviewBatchBar({
 
   const submitReview = () => {
     const keys = new Set(pendingComments.map(diffCommentKey));
-    setDiffComments(scope, comments => comments.map(comment => {
-      if (!comment.pendingReview || !keys.has(diffCommentKey(comment))) return comment;
-      const { pendingReview: _, ...ready } = comment;
-      return ready;
-    }));
+    setDiffComments(scope, comments => {
+      const ready: DiffComment[] = [];
+      const remaining: DiffComment[] = [];
+      for (const comment of comments) {
+        if (comment.pendingReview && keys.has(diffCommentKey(comment))) {
+          const { pendingReview: _, ...submitted } = comment;
+          ready.push(submitted);
+        } else remaining.push(comment);
+      }
+      return mergeDiffComments(remaining, ready);
+    });
     window.dispatchEvent(new Event("composer:focus"));
     pushToast(
       isEn
