@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { ClipboardCopy, Code2, DisableRichView, DisableWordWrap, EnableRichView, EnableWordWrap, ExternalLink, FileDiff, GitBranch, Github, Table2 } from "../lib/icons";
 import { ChevronDown, ChevronUp, LoaderCircle, MoreHorizontal, Search, X } from "../lib/icons";
 import { useAppStore } from "../stores";
@@ -440,9 +440,10 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   const comparisonError = (withinComparisonRoot && branchState?.key === gitOwnerKey ? branchState.error : undefined)
     || (comparisonFailure?.key === refreshKey && comparisonFailure.base === base ? comparisonFailure.message : "");
   const treeOwner = useMemo(() => fileWorkspaceComparisonOwner(tab.owner, treeRoot), [tab.owner, treeRoot]);
-  const readOriginal = (signal?: AbortSignal) => tab.comparisonTarget
+  const readOriginal = useCallback((signal?: AbortSignal) => tab.comparisonTarget
     ? readFileWorkspaceComparisonOriginal(tab.owner, tab.path, tab.comparisonTarget, tab.isDeleted ? "old" : "new", signal, comparisonRoot)
-    : readFileWorkspaceOriginal(tab.owner, tab.path, signal);
+    : readFileWorkspaceOriginal(tab.owner, tab.path, signal),
+    [tab.owner, tab.path, tab.comparisonTarget, tab.isDeleted, comparisonRoot]);
 
   useEffect(() => { useAppStore.getState().reconcileWorkspaceFileTabs(); }, [storedTab, conversation]);
 
@@ -1191,7 +1192,8 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
                   </div>
                 )}
                 <Suspense fallback={<div className="mc-file-viewer-message" role="status"><LoaderCircle size={18} className="animate-spin" aria-label={t("正在加载文件…")} /></div>}>
-                  <LazyHexBinaryViewer path={absolutePath} workingDirectory={tab.owner.executionCwd} owner={binaryOwner} />
+                  <LazyHexBinaryViewer key={refreshKey} path={absolutePath} workingDirectory={tab.owner.executionCwd}
+                    owner={binaryOwner} readComparison={tab.comparisonTarget ? readOriginal : undefined} />
                 </Suspense>
               </div>
             ) : (

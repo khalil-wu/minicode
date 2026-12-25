@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n";
 import { formatBytes } from "../lib/format-bytes";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
@@ -96,10 +96,12 @@ export function HexBinaryViewer({
   path,
   workingDirectory,
   owner,
+  readComparison,
 }: {
   path: string;
   workingDirectory: string;
   owner?: WorkspaceRequestOwner;
+  readComparison?: (signal: AbortSignal) => Promise<Blob>;
 }) {
   const { t: tr } = useI18n();
   const [offset, setOffset] = useState(0);
@@ -110,6 +112,8 @@ export function HexBinaryViewer({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const comparison = useRef<Blob | null>(null);
+  useEffect(() => { comparison.current = null; }, [readComparison]);
   const ownerKey = `${owner?.session_id ?? ""}\0${owner?.conversation_id ?? ""}\0${owner?.environment_id ?? ""}`;
 
   useEffect(() => {
@@ -126,18 +130,27 @@ export function HexBinaryViewer({
     const controller = new AbortController();
     setLoading(true);
     setError(null);
-    const url = new URL("/api/workspace/hex", apiBase());
-    url.searchParams.set("path", workspaceRequestPath(path, workingDirectory));
-    url.searchParams.set("workspace_root", workingDirectory);
-    url.searchParams.set("offset", String(offset));
-    url.searchParams.set("limit", String(PAGE_SIZE));
-    appendWorkspaceOwner(url, owner);
+    async function loadPage() {
+      // The workspace hex endpoint reads the live file. Page through one Git snapshot instead.
+      if (readComparison) {
+        const blob = comparison.current ?? await readComparison(controller.signal);
+        if (controller.signal.aborted) return;
+        comparison.current = blob;
+        const page = await blob.slice(offset, offset + PAGE_SIZE).arrayBuffer();
+        return { size: blob.size, data: new Uint8Array(page) };
+      }
+      const url = new URL("/api/workspace/hex", apiBase());
+      url.searchParams.set("path", workspaceRequestPath(path, workingDirectory));
+      url.searchParams.set("workspace_root", workingDirectory);
+      url.searchParams.set("offset", String(offset));
+      url.searchParams.set("limit", String(PAGE_SIZE));
+      appendWorkspaceOwner(url, owner);
 
-    void fetchWithTimeout(url, {
-      method: "GET",
-      signal: controller.signal,
-      headers: authHeaders(),
-    }).then(async (response) => {
+      const response = await fetchWithTimeout(url, {
+        method: "GET",
+        signal: controller.signal,
+        headers: authHeaders(),
+      });
       if (!response.ok) {
         throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
       }
@@ -146,9 +159,12 @@ export function HexBinaryViewer({
         offset?: number;
         bytes_b64?: string;
       };
-      if (controller.signal.aborted) return;
-      setSizeBytes(Number(payload.size_bytes ?? 0));
-      setBytes(decodeBase64Bytes(String(payload.bytes_b64 ?? "")));
+      return { size: Number(payload.size_bytes ?? 0), data: decodeBase64Bytes(String(payload.bytes_b64 ?? "")) };
+    }
+    void loadPage().then(page => {
+      if (!page || controller.signal.aborted) return;
+      setSizeBytes(page.size);
+      setBytes(page.data);
       setLoading(false);
     }).catch((err) => {
       if (controller.signal.aborted) return;
@@ -157,7 +173,7 @@ export function HexBinaryViewer({
     });
 
     return () => controller.abort();
-  }, [path, workingDirectory, offset, ownerKey, tr]);
+  }, [path, workingDirectory, offset, ownerKey, tr, readComparison]);
 
   const rows = useMemo(() => formatHexRows(bytes, offset), [bytes, offset]);
   const match = useMemo(() => findByteSequence(bytes, searchQuery), [bytes, searchQuery]);
