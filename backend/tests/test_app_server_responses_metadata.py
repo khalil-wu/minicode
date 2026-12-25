@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import json
 
 import pytest
@@ -79,12 +80,8 @@ def _turn_metadata(body, tid, source, *, prewarm=False):
     return meta
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("source", [None, "", "界/✅"])
-async def test_metadata_in_websocket_prewarm_real_turn_and_cold_resume(tmp_path, monkeypatch, source):
-    settings = _isolate_settings_env(monkeypatch, tmp_path)
-    workspace, store = tmp_path / "workspace", tmp_path / "store"
-    workspace.mkdir()
+@asynccontextmanager
+async def _responses_socket(settings, workspace):
     received = []
 
     async def respond(socket):
@@ -101,6 +98,16 @@ async def test_metadata_in_websocket_prewarm_real_turn_and_cold_resume(tmp_path,
 
     async with serve(respond, "127.0.0.1", 0) as server:
         _write_websocket_settings(settings, workspace, server.sockets[0].getsockname()[1])
+        yield received
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", [None, "", "界/✅"])
+async def test_metadata_in_websocket_prewarm_real_turn_and_cold_resume(tmp_path, monkeypatch, source):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    async with _responses_socket(settings, workspace) as received:
         async with _desktop_socket(workspace, store) as (rpc, receive, _):
             tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture",
                              threadSource=source))["thread"]["id"]
@@ -183,3 +190,34 @@ def test_metadata_update_preserves_reviewed_target_and_drops_previous_fields():
     update_responses_client_metadata(ordinary, {}, None)
     assert ordinary["_source_responses_metadata"] == source
     assert ordinary["responsesapi_client_metadata"] == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("websocket", [True, False])
+async def test_ephemeral_fork_shares_cache_but_keeps_its_session_identity(tmp_path, monkeypatch, websocket):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+
+    async def respond(request, reader, writer):
+        await send_sse(writer, _responses([(f"answer-{request.index}", "final_answer", "Done.")]))
+
+    transport = _responses_socket(settings, workspace) if websocket else http_endpoint(respond)
+    async with transport as endpoint:
+        if not websocket:
+            _write_phase_settings(settings, workspace, endpoint)
+        async with _desktop_socket(workspace, store) as (rpc, receive, _):
+            parent = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            assert (await _run_turn(rpc, receive, parent))["status"] == "completed"
+            child = (await rpc("thread/fork", threadId=parent, excludeTurns=True, ephemeral=True,
+                               threadSource="temporary"))["thread"]["id"]
+            assert (await _run_turn(rpc, receive, child, "Child."))["status"] == "completed"
+            assert (await _run_turn(rpc, receive, parent, "Parent."))["status"] == "completed"
+        bodies = endpoint if websocket else [r.body for r in endpoint.requests]
+        expected = [parent, parent, child, child, parent] if websocket else [parent, child, parent]
+        assert child != parent
+        for i, (body, tid) in enumerate(zip(bodies, expected, strict=True)):
+            assert body["prompt_cache_key"] == parent
+            client = body["client_metadata"]
+            assert client["session_id"] == client["thread_id"] == tid
+            _turn_metadata(body, tid, "temporary" if tid == child else None, prewarm=websocket and i in (0, 2))

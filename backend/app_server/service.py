@@ -9353,7 +9353,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             async with asyncio.timeout(10):
                 selection = record.model_selection or {}
                 stored = (record.context_snapshot or {}).get("app_server_settings") or {}
-                config = thread_model_config(config, selected_model=selection.get("model") or config.llm.model,
+                config = thread_model_config(config, record=record, selected_model=selection.get("model") or config.llm.model,
                     selected_provider=selection.get("provider") or config.llm.provider,
                     selected_effort=selection.get("reasoning_effort") or "", effective_summary=stored.get("summary"),
                     effective_service_tier=stored.get("service_tier"))
@@ -9427,10 +9427,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 base_instructions=builder._base_instructions, personality=builder._role_personality,
                 captured_model_messages=model_messages, has_captured_model=has_model, include_host_context=False,
                 update_plan_enabled=builder._prompt_config_flag("update_plan_enabled", state)).stable
-            # An ephemeral fork shares the parent's cache route, not its thread identity.
-            session_id = (record.parent_conversation_id if record.ephemeral and record.branch_kind == "fork"
-                          and record.parent_conversation_id else tid)
-            metadata = {"session_id": session_id, "thread_id": tid, "conversation_id": tid, "turn_id": "",
+            metadata = {"session_id": tid, "thread_id": tid, "conversation_id": tid, "turn_id": "",
                 "query_source": "user", "_source_hosted_web_search_tool": run.toolset_policy.hosted_web_search_tool}
             if (source := thread_source_label(record)) is not None:
                 metadata["_source_responses_metadata"] = {"thread_source": source}
@@ -9493,7 +9490,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
     ) -> dict[str, Any]:
         """Execute manual compaction. In-process callers await the committed summary."""
         from backend.agent.context import CompactionNoopError
-        from backend.app_server.turn_bridge import ThreadModelResources
+        from backend.app_server.turn_bridge import ThreadModelResources, thread_model_config
         from backend.conversations.public_projection import build_structured_turn_error
 
         tid = str(params.get("threadId") or "").strip()
@@ -9575,26 +9572,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
             selected_model = model_updates.get("model") or str(selection.get("model") or "").strip()
             selected_provider = model_updates.get("provider") or str(selection.get("provider") or "").strip()
             selected_effort = model_updates.get("reasoning_effort") or str(selection.get("reasoning_effort") or "").strip()
-            if selected_model or selected_provider or selected_effort:
-                llm_updates: dict[str, Any] = {}
-                if selected_model:
-                    llm_updates["model"] = selected_model
-                if selected_provider:
-                    llm_updates["provider"] = selected_provider
-                if selected_effort:
-                    llm_updates["reasoning_effort"] = selected_effort
-                config = replace(config, llm=replace(config.llm, **llm_updates))
             stored = (record.context_snapshot or {}).get("app_server_settings") or {}
-            if stored.get("summary") is not None or stored.get("service_tier") is not None:
-                from backend.llm.model_request_policy import enabled_service_tier, resolve_model_request_policy
-
-                policy = config.model_request_policy or resolve_model_request_policy(
-                    config, model=config.llm.model, root_service_tier=stored.get("service_tier"))
-                if stored.get("summary") is not None:
-                    policy = replace(policy, reasoning_summary=stored["summary"])
-                if stored.get("service_tier") is not None and config.model_request_policy is not None:
-                    policy = replace(policy, service_tier=enabled_service_tier(config, stored["service_tier"]))
-                config = replace(config, model_request_policy=policy)
+            config = thread_model_config(config, record=record, selected_model=selected_model,
+                selected_provider=selected_provider, selected_effort=selected_effort,
+                effective_summary=stored.get("summary"), effective_service_tier=stored.get("service_tier"))
             model_resources = ThreadModelResources()
             compact_artifact_store = None
             compact_run = None
