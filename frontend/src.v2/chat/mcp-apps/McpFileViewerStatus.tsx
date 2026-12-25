@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { Tip } from "../../components/Tooltip";
 import { useI18n } from "../../i18n";
 import "./McpFileViewerStatus.css";
 
@@ -51,6 +52,8 @@ let viewerPathCanvas: CanvasRenderingContext2D | null;
 const ViewerPath = ({ text }: { text: string }) => {
   const ref = useRef<HTMLSpanElement>(null);
   const [displayed, setDisplayed] = useState(text);
+  const truncated = displayed !== text;
+  // Switching the tooltip wrapper remounts the measured span.
   useLayoutEffect(() => {
     const element = ref.current!;
     const measure = () => {
@@ -77,8 +80,9 @@ const ViewerPath = ({ text }: { text: string }) => {
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [text]);
-  return <span ref={ref} className="mc-mcp-viewer-path" title={displayed !== text ? text : undefined}>{displayed}</span>;
+  }, [text, truncated]);
+  const path = <span ref={ref} className="mc-mcp-viewer-path">{displayed}</span>;
+  return truncated ? <Tip content={text}>{path}</Tip> : path;
 };
 
 // 509236.9d5822ab29.js a281.y/C, wide file approval surface.

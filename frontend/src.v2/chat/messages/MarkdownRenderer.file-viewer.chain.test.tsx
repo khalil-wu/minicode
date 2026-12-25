@@ -105,7 +105,7 @@ describe("SIDEBAR-VIEWER-01: real Markdown file click to viewer request and pane
     const panel = render(<McpAppPanelSlot id={request.id} />);
     expect(panel.container.querySelector("svg[aria-hidden]")?.getAttribute("viewBox")).toBe("0 0 32 32");
     expect(screen.getByText("是否允许 File Viewer 打开 .mctest 文件？")).toBeTruthy();
-    expect(screen.getByText("/workspace/run/report.mctest")).toBeTruthy();
+    expect(screen.getByText("/workspace/run/report.mctest").closest(".mc-tip")).toBeNull();
     expect(openViewer).not.toHaveBeenCalled();
     if (action === "关闭") act(() => closeMcpAppPanel(request.id));
     else fireEvent.click(screen.getByRole("button", { name: action === "内置" ? /MiniCode/ : action }));
@@ -115,6 +115,27 @@ describe("SIDEBAR-VIEWER-01: real Markdown file click to viewer request and pane
       await waitFor(() => expect(preferences.preferredViewers[key]).toBe(action === "内置" ? "default" : pluginViewerIdentity(VIEWER)));
     } else expect(bridge.preferences.set).not.toHaveBeenCalled();
     expect(useAppStore.getState().workspaceFileTabs).toHaveLength(action === "内置" ? 1 : 0);
+  });
+
+  it("reveals the full path on hover only when the approval path is truncated", async () => {
+    const { readCatalog, openViewer } = installDesktop();
+    readCatalog.mockResolvedValue({ ...CATALOG, fileViewers: [{ ...VIEWER, extensions: ["mctest"] }] });
+    fireEvent.click(fileChip("report.mctest"));
+    await waitFor(() => expect(useMcpAppSurfaces.getState().fileRequests).toHaveLength(1));
+    const [request] = useMcpAppSurfaces.getState().fileRequests;
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(124);
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      measureText: (value: string) => ({ width: value.length * 10 }),
+    } as CanvasRenderingContext2D);
+    const panel = render(<McpAppPanelSlot id={request.id} />);
+    const path = screen.getByText("/work…test");
+    expect(path.hasAttribute("title")).toBe(false);
+    fireEvent.pointerMove(path, { pointerType: "mouse" });
+    expect((await screen.findByRole("tooltip")).textContent).toBe("/workspace/run/report.mctest");
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(panel.container.contains(path)).toBe(true);
+    expect(openViewer).not.toHaveBeenCalled();
   });
 
   it("re-prompts after a failed preference write and ignores a stale approval", async () => {
