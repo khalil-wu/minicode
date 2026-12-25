@@ -551,6 +551,11 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 }
 .mc-sidebar-right-tab-frame[data-active="true"] > .mc-sidebar-right-tab { color: var(--panel-tab-foreground); }
 .mc-sidebar-right-tab-frame > .mc-sidebar-right-tab:disabled { opacity: .5; }
+/* Codex _q keeps Chromium's native keyboard outline on the tab face. */
+#root .mc-sidebar-right-tab-frame > .mc-sidebar-right-tab:focus-visible {
+  outline: revert;
+  outline-offset: revert;
+}
 .mc-sidebar-right-tab-frame .mc-sidebar-tab-icon {
   width: 16px !important;
   height: 16px !important;
