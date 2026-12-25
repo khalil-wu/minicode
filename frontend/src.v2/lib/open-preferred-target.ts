@@ -19,6 +19,7 @@ import {
   savedViewerExtensionsForHost,
 } from "./plugin-viewer-preferences";
 import {
+  getCachedPluginViewerCatalog,
   openPluginFileViewerApp,
   openPluginUrlViewerApp,
   readFileViewerPreferencesForOpen,
@@ -74,11 +75,14 @@ export async function tryOpenWithPluginFileViewer(
   if (preferences && savedViewerExtensionsForHost(hostId, preferences.preferredViewers).length === 0) {
     return false;
   }
-  const catalog = await resolveHostViewerCatalog(hostId, root || null);
+  const cached = getCachedPluginViewerCatalog(hostId, root || null);
+  const catalog = cached ?? await resolveHostViewerCatalog(hostId, root || null);
   if (!isCurrent()) return false;
   const matching = matchingFileViewers(absolutePath, catalog.fileViewers);
   if (matching.length === 0) return false;
-  if (preferences && !preferences.isCurrent()) {
+  // AwDt.p reads Zoa6.B at selection time. A cold catalog request may span
+  // a preference change in another window, outside this renderer’s queue.
+  if (preferences && (!cached || !preferences.isCurrent())) {
     preferences = await readFileViewerPreferencesForOpen();
     if (!isCurrent()) return false;
   }

@@ -212,6 +212,18 @@ describe("SIDEBAR-VIEWER-01: real Markdown file click to viewer request and pane
     expect(bridge.embeddedBrowser.fileUrl).not.toHaveBeenCalled();
   });
 
+  it("respects a different window selecting the built-in viewer while the catalog loads", async () => {
+    const { preferences, readCatalog, openViewer } = installDesktop();
+    const catalog = deferred<PluginViewerCatalog>();
+    readCatalog.mockReturnValueOnce(catalog.promise);
+    fireEvent.click(fileChip());
+    await waitFor(() => expect(readCatalog).toHaveBeenCalledTimes(1));
+    preferences.preferredViewers[preferredViewerStorageKey("local", "csv")] = "default";
+    await act(async () => { catalog.resolve(CATALOG); await catalog.promise; });
+    expect(openViewer).not.toHaveBeenCalled();
+    await waitFor(() => expect(useAppStore.getState().workspaceFileTabs[0]).toMatchObject({ owner: OWNER }));
+  });
+
   it("retains the built-in owner when the saved plugin has been uninstalled", async () => {
     const { bridge, readCatalog, openViewer } = installDesktop();
     readCatalog.mockResolvedValue({ ...CATALOG, fileViewers: [] });
