@@ -45,6 +45,7 @@ function installDesktop(selection = pluginViewerIdentity(VIEWER)) {
     platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
     preferences: {
       get: vi.fn(async () => preferences),
+      set: vi.fn(async (value: Partial<typeof preferences>) => { Object.assign(preferences, value); }),
       getTargets: vi.fn(async () => ({ fileOpenTargets: [], terminalShellTargets: [] })),
     },
     settings: {
@@ -93,6 +94,54 @@ afterEach(() => {
 });
 
 describe("SIDEBAR-VIEWER-01: real Markdown file click to viewer request and panel", () => {
+  it.each(["允许一次", "始终允许", "内置", "关闭"])("requires approval for an unsupported file before %s", async action => {
+    const { bridge, openViewer, preferences, readCatalog } = installDesktop();
+    const key = preferredViewerStorageKey("local", "mctest");
+    preferences.preferredViewers = action === "始终允许" ? { [key]: "removed-plugin" } : {};
+    readCatalog.mockResolvedValue({ ...CATALOG, fileViewers: [{ ...VIEWER, extensions: ["mctest"] }] });
+    fireEvent.click(fileChip("report.mctest"));
+    await waitFor(() => expect(useMcpAppSurfaces.getState().fileRequests).toHaveLength(1));
+    const [request] = useMcpAppSurfaces.getState().fileRequests;
+    render(<McpAppPanelSlot id={request.id} />);
+    expect(screen.getByText("是否允许 File Viewer 打开 .mctest 文件？")).toBeTruthy();
+    expect(screen.getByText("/workspace/run/report.mctest")).toBeTruthy();
+    expect(openViewer).not.toHaveBeenCalled();
+    if (action === "关闭") act(() => closeMcpAppPanel(request.id));
+    else fireEvent.click(screen.getByRole("button", { name: action === "内置" ? /MiniCode/ : action }));
+    await waitFor(() => expect(useMcpAppSurfaces.getState().fileRequests).toHaveLength(0));
+    expect(openViewer).toHaveBeenCalledTimes(action === "始终允许" || action === "允许一次" ? 1 : 0);
+    if (action === "始终允许" || action === "内置") {
+      await waitFor(() => expect(preferences.preferredViewers[key]).toBe(action === "内置" ? "default" : pluginViewerIdentity(VIEWER)));
+    } else expect(bridge.preferences.set).not.toHaveBeenCalled();
+    expect(useAppStore.getState().workspaceFileTabs).toHaveLength(action === "内置" ? 1 : 0);
+  });
+
+  it("re-prompts after a failed preference write and ignores a stale approval", async () => {
+    const { bridge, openViewer, preferences, readCatalog } = installDesktop();
+    preferences.preferredViewers = {};
+    readCatalog.mockResolvedValue({ ...CATALOG, fileViewers: [{ ...VIEWER, extensions: ["mctest"] }] });
+    bridge.preferences.set.mockRejectedValueOnce(new Error("write failed"));
+    render(<ToastContainer />);
+    const chip = fileChip("report.mctest");
+    fireEvent.click(chip);
+    const approval = () => useMcpAppSurfaces.getState().fileRequests[0]?.approval;
+    await waitFor(() => expect(approval()).toBeDefined());
+    const first = approval()!;
+    act(() => first.choose("always"));
+    await screen.findByText("未能保存您的文件处理程序偏好设置");
+    expect(preferences.preferredViewers).toEqual({});
+    fireEvent.click(chip);
+    await waitFor(() => expect(approval()).toBeDefined());
+    act(() => {
+      first.choose("always");
+      useAppStore.setState({ pendingConversationSwitchId: "next" });
+      approval()!.choose("always");
+    });
+    expect(openViewer).toHaveBeenCalledTimes(1);
+    expect(bridge.preferences.set).toHaveBeenCalledTimes(1);
+    expect(approval()).toBeUndefined();
+  });
+
   it.each(["plugin", "default"])("resolves a projectless transcript against its execution directory before opening %s", async selection => {
     const { bridge, openViewer } = installDesktop(selection === "plugin" ? pluginViewerIdentity(VIEWER) : selection);
     const cwd = "/tasks/2026-12-25/report";

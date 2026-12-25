@@ -6,6 +6,7 @@ import { openWorkspaceSourceFile } from "../workspace/openWorkspaceFolder";
 import { normalizeWorkspacePath, workspaceRootsEqual } from "./workspace-path";
 import { pushToast } from "../overlays/ToastContainer";
 import { useAppStore } from "../stores";
+import { hasBuiltInFileViewer } from "./built-in-file-viewer";
 import nativeFileExtensions from "../../../desktop/native-open-file-extensions.json";
 import { matchesExternalBrowserClick, resolveWebLinkClickDisposition, type LinkClickModifiers } from "./shortcut-navigation";
 import { currentSettingsHost } from "../protocol/settings-host";
@@ -40,6 +41,7 @@ export function preferredFileTargetForWorkspace(preferences: DesktopPreferences,
 export interface PluginFileViewerOpenOptions extends OpenPreferredPathOptions {
   hostId?: string;
   isCurrent?: () => boolean;
+  openBuiltIn?: () => boolean;
 }
 
 function captureViewerOwner() {
@@ -72,7 +74,10 @@ export async function tryOpenWithPluginFileViewer(
   const hasExplicitViewer = typeof options.fileViewer === "string" && options.fileViewer.length > 0;
   let preferences = hasExplicitViewer ? null : await readFileViewerPreferencesForOpen();
   if (!isCurrent()) return false;
-  if (preferences && savedViewerExtensionsForHost(hostId, preferences.preferredViewers).length === 0) {
+  // orpw.N → AwDt.p: only a side-panel file without a built-in handler
+  // can offer the first matching extension without a saved preference.
+  const fallback = options.openBuiltIn && !hasBuiltInFileViewer(absolutePath) ? options.openBuiltIn : undefined;
+  if (!fallback && preferences && savedViewerExtensionsForHost(hostId, preferences.preferredViewers).length === 0) {
     return false;
   }
   const cached = getCachedPluginViewerCatalog(hostId, root || null);
@@ -89,8 +94,9 @@ export async function tryOpenWithPluginFileViewer(
   const selection = preferences
     ? resolvePreferredFileViewer(hostId, absolutePath, matching, preferences.preferredViewers)
     : options.fileViewer;
-  if (!selection || selection === BUILT_IN_VIEWER_SELECTION) return false;
-  const viewer = matching.find((candidate) => pluginViewerIdentity(candidate) === selection);
+  if (selection === BUILT_IN_VIEWER_SELECTION) return false;
+  const approvalFallback = selection == null ? fallback : undefined;
+  const viewer = approvalFallback ? matching[0] : matching.find((candidate) => pluginViewerIdentity(candidate) === selection);
   if (!viewer) return false;
   const conversationId =
     options.conversationId || useAppStore.getState().conversationId || "viewer";
@@ -99,6 +105,7 @@ export async function tryOpenWithPluginFileViewer(
     workspaceRoot: root || undefined,
     conversationId,
     hostId,
+    approvalFallback,
     isCurrent,
   });
   return true;

@@ -42,3 +42,11 @@
 }
 .mc-mcp-viewer-actions button:hover { background: color-mix(in oklab, currentColor 10%, transparent); }
 #root .mc-mcp-viewer-actions button:focus-visible { outline: none; box-shadow: 0 0 0 2px light-dark(#0169cc, #0285ff); }
+
+.mc-mcp-viewer-approval { overflow-wrap: anywhere; }
+.mc-mcp-viewer-approval .mc-mcp-viewer-art img { width: 32px; height: 32px; translate: none; }
+.mc-mcp-viewer-approval h1, .mc-mcp-viewer-path, .mc-mcp-viewer-approval .mc-mcp-viewer-actions { width: min(448px, 100%); }
+.mc-mcp-viewer-path { padding: 8px 12px; border-radius: 6px; background: color-mix(in oklab, currentColor 5%, transparent); user-select: text; }
+.mc-mcp-viewer-approval .mc-mcp-viewer-actions { padding-top: 16px; gap: 8px; }
+.mc-mcp-viewer-approval button { margin: 0; width: 100%; justify-content: center; }
+.mc-mcp-viewer-approval button:first-child { background: var(--text-primary); color: light-dark(white, black); }

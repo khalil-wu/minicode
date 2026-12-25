@@ -10,6 +10,8 @@ import {
   matchViewerExtension,
   MCP_DEEP_LINK_SERVER_PREFIX,
   preferredViewerStorageKey,
+  pluginViewerIdentity,
+  BUILT_IN_VIEWER_SELECTION,
   type PluginFileViewer,
   type PluginUrlViewerServer,
   type PluginViewerCatalog,
@@ -308,18 +310,19 @@ export async function resolveHostViewerCatalog(
 
 export async function openPluginFileViewerApp(
   viewer: PluginFileViewer,
-  params: { path: string; workspaceRoot?: string; conversationId: string; hostId?: string; isCurrent: () => boolean },
+  params: { path: string; workspaceRoot?: string; conversationId: string; hostId?: string; approvalFallback?: () => boolean; isCurrent: () => boolean },
 ): Promise<void> {
   const hostId = params.hostId || viewer.hostId || currentSettingsHost().id;
   const file = {
     id: "file-" + generateViewerResourceId(),
-    key: JSON.stringify([hostId, params.path, viewer.server, viewer.tool.name, viewer.resourceUri,
+    key: JSON.stringify([hostId, params.path, pluginViewerIdentity(viewer),
       params.conversationId, params.workspaceRoot]),
     name: fileViewerBasename(params.path),
   };
+  const matchedExtension = matchViewerExtension(params.path, viewer);
+  const fallback = params.approvalFallback;
   await openMcpFileViewer(file, viewer.title, params.conversationId, params.isCurrent, () => {
     const resourceUri = `codex-resource://${generateViewerResourceId()}`;
-    const matchedExtension = matchViewerExtension(params.path, viewer);
     return settingsRequest<McpAppReceipt>(hostId, "open-plugin-viewer", {
       conversation_id: params.conversationId,
       server: viewer.server,
@@ -339,7 +342,12 @@ export async function openPluginFileViewerApp(
       },
       ...(params.workspaceRoot ? { workspace_root: params.workspaceRoot } : {}),
     });
-  });
+  }, fallback ? {
+    path: params.path, extension: matchedExtension, plugin: viewer.serverTitle ?? viewer.server,
+    icon: viewer.icon?.src, fallback,
+    save: builtIn => savePreferredFileViewer(hostId, matchedExtension,
+      builtIn ? BUILT_IN_VIEWER_SELECTION : pluginViewerIdentity(viewer)),
+  } : undefined);
 }
 
 export async function openPluginUrlViewerApp(

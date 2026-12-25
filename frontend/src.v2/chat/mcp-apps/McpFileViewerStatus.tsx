@@ -24,3 +24,30 @@ export function McpFileViewerStatus({ title, loading, retry }: {
     </div>
   </div>;
 }
+
+export interface ViewerApproval {
+  plugin: string;
+  extension: string;
+  path: string;
+  icon?: string;
+  choose: (choice: "always" | "once" | "default") => void;
+}
+
+// 509236.9d5822ab29.js a281.y/C, wide file approval surface.
+export function McpFileViewerApproval({ plugin, extension, path, icon, choose }: ViewerApproval) {
+  const { formatMessage } = useI18n();
+  return <div className="mc-mcp-viewer-recovery">
+    <div className="mc-mcp-viewer-content mc-mcp-viewer-approval">
+      <div className="mc-mcp-viewer-art">
+        {icon?.startsWith("data:image/") && <img src={icon} alt="" draggable={false} />}
+      </div>
+      <h1>{formatMessage({ id: "fileViewer.allowExtension.title" }, { plugin, extension: "." + extension })}</h1>
+      <div className="mc-mcp-viewer-path">{path}</div>
+      <div className="mc-mcp-viewer-actions">
+        <button type="button" onClick={() => choose("always")}>{formatMessage({ id: "fileViewer.alwaysAllow" })}</button>
+        <button type="button" onClick={() => choose("once")}>{formatMessage({ id: "fileViewer.allowOnce" })}</button>
+        <button type="button" onClick={() => choose("default")}>{formatMessage({ id: "fileViewer.openInViewer" }, { appName: "MiniCode" })}</button>
+      </div>
+    </div>
+  </div>;
+}
