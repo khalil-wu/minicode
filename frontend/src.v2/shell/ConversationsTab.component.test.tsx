@@ -996,6 +996,85 @@ describe('ConversationsTab project navigation', () => {
     history.resetQueuedMessageHistoryForTests()
   })
 
+  it('reads every owner project and warns about both paused and active priority heartbeats without changing the reader inventory', async () => {
+    localStorage.removeItem('minicode.sidebar.activityOptions')
+    const { showConfirm } = await vi.importActual<typeof import('../overlays/DialogService')>('../overlays/DialogService')
+    const { publishSchedulerChange } = await import('../lib/automations-navigation')
+    showConfirmMock.mockImplementation(showConfirm)
+    const readerTask = { id: 'reader-task', kind: 'cron' as const, conversation_id: 'priority', enabled: true,
+      name: 'Daily', prompt: 'Read only', schedule: '0 0 * * *', permission_mode: 'confirm' }
+    useAppStore.setState({ conversationId: 'reader', workingDirectory: '/reader', isConnected: true, draft: 'Keep the reader draft', scheduledTasks: [readerTask],
+      conversations: [
+        { id: 'priority', title: 'Priority', updatedAt: new Date().toISOString(), hasUnreadTurn: true },
+        { id: 'reader', title: 'Recent', updatedAt: new Date().toISOString() },
+      ] })
+    const heartbeat = { ...readerTask, id: 'schedule', kind: 'heartbeat', workspace_root: '/another-owner', enabled: false }
+    const outbox = vi.mocked(sendClientCommandAwaitResult)
+    const tasks = [readerTask, heartbeat]
+    let allTasks = tasks
+    outbox.mockImplementation(async command => ({ type: 'command.result', command: command.type, level: 'success', message: '', data: {
+      tasks: command.type === 'scheduler.list' && 'scheduler_scope' in command && command.scheduler_scope === 'global' ? allTasks : tasks,
+    } }))
+    render(<ConversationsTab conversationId="reader" activityView onSetConfirmDialog={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: '活动视图选项' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '归档聊天' }))
+    const dialog = await screen.findByRole('dialog', { name: '要归档 1 个优先聊天吗？' })
+    const scoped = within(dialog)
+    const submit = await scoped.findByRole('button', { name: '归档并移除' })
+    expect(outbox).toHaveBeenCalledWith({ type: 'scheduler.list', scheduler_scope: 'global' }, 'scheduler.list', { silent: true })
+    expect(scoped.getByText('此操作会移除这些聊天中定时任务，这些任务之后将不再运行')).toBeTruthy()
+    expect(scoped.getByText('最近的聊天不会被归档')).toBeTruthy()
+    act(() => useAppStore.setState({ isConnected: false }))
+    expect(scoped.getByText('归档这些聊天还会移除所有关联的定时任务')).toBeTruthy()
+    act(() => useAppStore.setState({ isConnected: true }))
+    await waitFor(() => expect(submit.textContent).toBe('归档并移除'))
+    expect(document.activeElement).toBe(scoped.getByRole('button', { name: '取消' }))
+    allTasks = [readerTask, { ...heartbeat, conversation_id: 'reader' }]
+    act(() => publishSchedulerChange())
+    await waitFor(() => expect(submit.textContent).toBe('归档'))
+    expect(scoped.queryByText('此操作会移除这些聊天中定时任务，这些任务之后将不再运行')).toBeNull()
+    allTasks = [{ ...heartbeat, enabled: true }]
+    act(() => publishSchedulerChange())
+    await waitFor(() => expect(submit.textContent).toBe('归档并移除'))
+    act(() => useAppStore.setState({ conversationStreaming: { priority: true } }))
+    expect(submit.textContent).toBe('停止并归档')
+    expect(scoped.getByText('归档会停止正在进行的工作，并移除定时任务，使其今后不再运行。你可以稍后在设置中恢复这些聊天。')).toBeTruthy()
+    expect(scoped.queryByText('最近的聊天不会被归档')).toBeNull()
+    fireEvent.click(scoped.getByRole('button', { name: '取消' }))
+    expect(useAppStore.getState().scheduledTasks).toEqual([readerTask])
+    expect(useAppStore.getState().draft).toBe('Keep the reader draft')
+    expect(outbox.mock.calls.filter(([command]) => command.type === 'conversation.archive')).toHaveLength(0)
+    const reads = outbox.mock.calls.length
+    act(() => publishSchedulerChange())
+    expect(outbox.mock.calls.length).toBe(reads)
+  })
+
+  it('shows the possible schedule warning on pending, unreadable and stale scheduler responses', async () => {
+    localStorage.removeItem('minicode.sidebar.activityOptions')
+    const { showConfirm } = await vi.importActual<typeof import('../overlays/DialogService')>('../overlays/DialogService')
+    const { publishSchedulerChange } = await import('../lib/automations-navigation')
+    showConfirmMock.mockImplementation(showConfirm)
+    useAppStore.setState({ isConnected: true, conversationId: null,
+      conversations: [{ id: 'priority', title: 'Priority', updatedAt: new Date().toISOString(), hasUnreadTurn: true }] })
+    let release!: () => void
+    const outbox = vi.mocked(sendClientCommandAwaitResult)
+    outbox.mockImplementationOnce(async command => {
+      await new Promise<void>(resolve => { release = resolve })
+      return { type: 'command.result', command: command.type, level: 'success', message: '', data: { tasks: [] } }
+    }).mockRejectedValueOnce(new Error('offline'))
+    render(<ConversationsTab conversationId="" activityView onSetConfirmDialog={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: '活动视图选项' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '归档聊天' }))
+    const warning = await screen.findByText('归档这些聊天还会移除所有关联的定时任务')
+    await act(async () => publishSchedulerChange())
+    await act(async () => release())
+    expect(warning.isConnected).toBe(true)
+    expect(screen.getByRole('dialog').textContent).toContain('最近的聊天不会被归档')
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '归档' }))
+    await waitFor(() => expect(outbox.mock.calls.filter(([command]) => command.type === 'conversation.archive')).toHaveLength(1))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
   it('holds the priority dialog until completion, blocks duplicate submits and can reopen after a failure', async () => {
     localStorage.removeItem('minicode.sidebar.activityOptions')
     const { showConfirm } = await vi.importActual<typeof import('../overlays/DialogService')>('../overlays/DialogService')
