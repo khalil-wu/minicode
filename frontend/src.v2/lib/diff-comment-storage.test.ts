@@ -127,6 +127,19 @@ describe("saved Diff comments and reader-owned in-memory drafts", () => {
     }
   });
 
+  it("keeps the live Git review marker and hunk when a peer edits an older copy of the same comment", async () => {
+    storage.saveDiffComment("thread-a", saved());
+    vi.resetModules();
+    const peer = await import("./diff-comment-storage");
+    const [snapshot] = peer.readDiffCommentState("thread-a").comments;
+    const current = { ...saved(), localGitReviewDraft: true as const, localDiffHunk: "@@ -100 +202 @@\n-old\n+newer" };
+    storage.setDiffComments("thread-a", [current]);
+
+    const content = saved("edited").content;
+    peer.saveDiffComment("thread-a", { ...snapshot, content }, snapshot);
+    expect(storage.readComposerDiffCommentState("thread-a").comments).toEqual([{ ...current, content }]);
+  });
+
   it("migrates client comments into a populated conversation with existing-first deduplication", () => {
     storage.saveDiffComment("client-a", saved());
     storage.saveDiffComment("client-a", saved("new", 400));
