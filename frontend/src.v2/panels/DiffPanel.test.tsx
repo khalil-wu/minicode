@@ -1604,11 +1604,31 @@ describe("Source ordinary Diff annotations", () => {
     fireEvent.click(screen.getByRole("button", { name: "评论", exact: true }));
     expect(readDiffCommentState("conv-diff").comments).toEqual([{
       type: "comment", content: [{ content_type: "text", text: "Use the actual new line" }],
+      ...(entry === "git" ? { localGitReviewDraft: true } : {}),
       position: { path, side: "right", line: 200 }, localWorkspaceRoot: "C:\\workspace",
       localDiffHunk: "@@ -100,3 +200,3 @@\r\n-old value\r\n+new value\r\n unchanged\r\n last context",
     }]);
     expect(sendPromptResponseCommand).not.toHaveBeenCalled();
     expect(useAppStore.getState().diffReview?.lineComments ?? []).toHaveLength(0);
+  });
+
+  it("keeps remote Git feedback out of the local quit warning", () => {
+    const original = window.__MINICODE_RUNTIME__;
+    try {
+      window.__MINICODE_RUNTIME__ = { remoteHost: { id: "remote", kind: "ssh", displayName: "Remote", platform: "linux", home: "/work", generation: "1" } };
+      useAppStore.setState({ gitChanges: gitFixture([{ path, patch, additions: 1, deletions: 1 }]) });
+      render(<DiffPanel />);
+      openGitFile(path);
+      fireEvent.click(screen.getByRole("button", { name: "评论 R200" }));
+      const input = screen.getByRole("textbox", { name: "评论 R200" });
+      fireEvent.change(input, { target: { value: "Remote feedback" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      const [saved] = readDiffCommentState("conv-diff").comments;
+      expect(saved.content[0].text).toBe("Remote feedback");
+      expect(saved.localGitReviewDraft).toBeUndefined();
+    } finally {
+      window.__MINICODE_RUNTIME__ = original;
+    }
   });
 
   it("preserves a cross-side range and permits editing and deleting the saved comment", () => {

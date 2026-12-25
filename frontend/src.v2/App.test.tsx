@@ -53,9 +53,83 @@ vi.mock("./shell/WorkbenchShell", () => ({ WorkbenchShell: () => {
 
 import { useAppStore } from "./stores";
 import { App } from "./App";
+import { clearDiffCommentScope, clearSubmittedDiffComments, removeDiffComment, restoreSubmittedDiffComments,
+  saveDiffComment, setDiffCommentDraft } from "./lib/diff-comment-storage";
+import { diffCommentKey, type DiffComment } from "./lib/diff-comments";
+import type { MiniCodeDesktop } from "./desktop/runtime";
 
 beforeEach(() => { useAppStore.setState({ modelsOpen: false, modelsSearchTarget: null }); vi.spyOn(navigator, "language", "get").mockReturnValue("zh-CN"); });
 afterEach(() => { cleanup(); lifecycle.failSettings = false; lifecycle.failQuickOpen = false; lifecycle.pendingSettings = null; vi.restoreAllMocks(); });
+
+const gitReview: DiffComment = { type: "comment", localGitReviewDraft: true,
+  position: { path: "private-file", line: 1, side: "right" }, content: [{ content_type: "text", text: "private feedback" }] };
+
+it("reports only saved local Git feedback for this window, including failed submissions after switching threads", () => {
+  const original = window.__MINICODE_RUNTIME__;
+  const { conversationId } = useAppStore.getState();
+  const send = vi.fn().mockResolvedValue({});
+  const a = "first-review", b = "second-review", other = "other-window";
+  try {
+    window.__MINICODE_RUNTIME__ = { windowOwnerId: "primary", desktop: { appHost: { setUnsentReviewComments: send } } as MiniCodeDesktop };
+    useAppStore.setState({ conversationId: a });
+    saveDiffComment(a, gitReview);
+    const view = render(<App />);
+    expect(send.mock.calls).toEqual([[{ count: 1, conversationId: a }]]);
+    act(() => {
+      setDiffCommentDraft(a, { ownerId: "reader", key: "key", position: gitReview.position, text: "private draft" });
+      saveDiffComment(a, { ...gitReview, position: { ...gitReview.position, line: 2 }, localGitReviewDraft: undefined });
+      saveDiffComment(other, gitReview);
+      useAppStore.setState({ conversationId: b });
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    act(() => saveDiffComment(b, gitReview));
+    expect(send).toHaveBeenLastCalledWith({ count: 2, conversationId: "" });
+    act(() => clearSubmittedDiffComments(a, [gitReview]));
+    expect(send).toHaveBeenLastCalledWith({ count: 1, conversationId: b });
+    act(() => restoreSubmittedDiffComments(a, [gitReview]));
+    expect(send).toHaveBeenLastCalledWith({ count: 2, conversationId: "" });
+    act(() => removeDiffComment(b, diffCommentKey(gitReview)));
+    expect(send).toHaveBeenLastCalledWith({ count: 1, conversationId: a });
+    const key = "minicode.diff_comments." + a;
+    localStorage.removeItem(key);
+    act(() => { window.dispatchEvent(new StorageEvent("storage", { key })); });
+    expect(send).toHaveBeenLastCalledWith({ count: 0, conversationId: "" });
+    view.unmount();
+    saveDiffComment(a, gitReview);
+    expect(send).toHaveBeenCalledTimes(6);
+  } finally {
+    cleanup();
+    window.__MINICODE_RUNTIME__ = original;
+    useAppStore.setState({ conversationId });
+    [a, b, other].forEach(clearDiffCommentScope);
+  }
+});
+
+it("retries a failed desktop update and ignores a stale rejection after a newer count", async () => {
+  const original = window.__MINICODE_RUNTIME__;
+  const { conversationId } = useAppStore.getState();
+  const id = "review-retry";
+  const send = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue({});
+  vi.useFakeTimers();
+  try {
+    window.__MINICODE_RUNTIME__ = { desktop: { appHost: { setUnsentReviewComments: send } } as MiniCodeDesktop };
+    useAppStore.setState({ conversationId: id });
+    render(<App />);
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    expect(send.mock.calls).toEqual([[{ count: 0, conversationId: "" }], [{ count: 0, conversationId: "" }]]);
+    send.mockRejectedValueOnce(new Error("stale"));
+    act(() => { saveDiffComment(id, gitReview); clearDiffCommentScope(id); });
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    expect(send).toHaveBeenCalledTimes(4);
+    expect(send).toHaveBeenLastCalledWith({ count: 0, conversationId: "" });
+  } finally {
+    cleanup();
+    vi.useRealTimers();
+    window.__MINICODE_RUNTIME__ = original;
+    useAppStore.setState({ conversationId });
+    clearDiffCommentScope(id);
+  }
+});
 
 it.each(["/settings/computer-use/chrome", "/#/settings/computer-use/google-chrome", "/settings/computer-use/brave"])("canonical browser route %s forwards the decoded family without a second path prefix", async (route) => {
   consumePendingSettingsDeepLink();

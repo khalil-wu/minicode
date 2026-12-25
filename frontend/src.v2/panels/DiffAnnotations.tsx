@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyn
 import { Plus, UserRound } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
+import { runtime } from "../desktop/runtime";
 import type { DiffLineComment } from "../stores/types";
 import { diffFilePathsEqual } from "../chat/diffReviewState";
 import { commentWorkspaceKey, diffCommentKey, diffCommentText, type DiffComment, type DiffCommentDraft, type DiffCommentPosition } from "../lib/diff-comments";
@@ -145,6 +146,10 @@ export function useDiffAnnotations({ lines, rawPatch, filePath, workspaceRoot, c
       onApprovalSave!({ filePath, position: comment.position, content: diffCommentText(comment),
         localDiffHunk: comment.localDiffHunk, localWorkspaceRoot: comment.localWorkspaceRoot }, old);
     } else {
+      // The source marks a newly submitted local Git annotation, keeping its provenance on edits.
+      if (!previous && sourceKey.startsWith("git:") && currentConversation && scope === currentConversation && !runtime()?.remoteHost) {
+        comment = { ...comment, localGitReviewDraft: true };
+      }
       saveDiffComment(scope, comment, previous);
       if (options?.addToBatch) {
         addToDiffReviewBatch(scope, diffCommentKey(comment));

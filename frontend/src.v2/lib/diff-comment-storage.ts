@@ -12,7 +12,8 @@ export interface DiffCommentState {
 
 interface Entry { raw: string | null; snapshot: DiffCommentState }
 const entries = new Map<string, Entry>();
-const listeners = new Set<() => void>();
+type DiffCommentListener = (changedScope?: string) => void;
+const listeners = new Set<DiffCommentListener>();
 const EMPTY_SNAPSHOT: DiffCommentState = Object.freeze({ comments: [], drafts: {}, revision: 0 });
 const MAX_CACHED_SCOPES = 64;
 
@@ -124,7 +125,7 @@ function readEntry(scope: string): Entry {
 
 export const readDiffCommentState = (scope: string): DiffCommentState => readEntry(scope).snapshot;
 
-const emit = () => { for (const listener of listeners) listener(); };
+const emit = (scope?: string) => { for (const listener of listeners) listener(scope); };
 
 function onStorage(event: StorageEvent) {
   if (event.key !== null && !event.key.startsWith(storagePrefix)) return;
@@ -140,10 +141,10 @@ function onStorage(event: StorageEvent) {
       if (next !== entry) changed = true;
     }
   }
-  if (changed) emit();
+  if (changed) emit(event.key?.slice(storagePrefix.length));
 }
 
-export function subscribeDiffComments(listener: () => void): () => void {
+export function subscribeDiffComments(listener: DiffCommentListener): () => void {
   if (listeners.size === 0) window.addEventListener("storage", onStorage);
   listeners.add(listener);
   return () => {
@@ -159,7 +160,7 @@ export function setDiffComments(scope: string, value: readonly DiffComment[] | (
   const persisted = writeStorageRaw(scope, raw);
   const nextRaw = persisted ? raw : readStorageRaw(scope);
   setEntry(scope, { raw: nextRaw, snapshot: { ...entry.snapshot, comments, revision: entry.snapshot.revision + 1 } });
-  emit();
+  emit(scope);
 }
 
 export function saveDiffComment(scope: string, comment: DiffComment, previous?: DiffComment): void {
@@ -209,13 +210,13 @@ export function transferDiffComments(fromScope: string, toScope: string): void {
   }
   writeStorageRaw(fromScope, null);
   entries.delete(fromScope);
-  emit();
+  emit(fromScope);
 }
 
 export function clearDiffCommentScope(scope: string): void {
   writeStorageRaw(scope, null);
   entries.delete(scope);
-  emit();
+  emit(scope);
 }
 
 export function setDiffCommentDraft(scope: string, draft: DiffCommentDraft): void {
@@ -224,7 +225,7 @@ export function setDiffCommentDraft(scope: string, draft: DiffCommentDraft): voi
     ...draft, position: { ...draft.position },
   } }, revision: entry.snapshot.revision + 1 };
   setEntry(scope, { ...entry, snapshot });
-  emit();
+  emit(scope);
 }
 
 export function removeDiffCommentDraft(scope: string, key: string): void {
@@ -232,7 +233,7 @@ export function removeDiffCommentDraft(scope: string, key: string): void {
   const { [key]: removed, ...drafts } = entry.snapshot.drafts;
   if (!removed) return;
   setEntry(scope, { ...entry, snapshot: { ...entry.snapshot, drafts, revision: entry.snapshot.revision + 1 } });
-  emit();
+  emit(scope);
 }
 
 /** A reader host owns all of its source views, including currently hidden scopes. */

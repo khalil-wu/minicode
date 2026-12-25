@@ -1576,6 +1576,9 @@ export type InitialSettingsTarget =
   | { kind: "hook"; hookKey: string; hostId?: string; workspaceRoot?: string | null };
 
 export interface MiniCodeDesktop {
+  appHost?: {
+    setUnsentReviewComments?(payload: { count: number; conversationId: string }): Promise<unknown>;
+  };
   startup?: {
     onProgress(callback: (event: { stage: string; progress: number; detail: string; timestamp: number }) => void): () => void;
     finishStartupScreen(): Promise<unknown>;
