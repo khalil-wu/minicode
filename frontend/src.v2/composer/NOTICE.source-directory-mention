@@ -32,7 +32,9 @@ to the top. The same cached file candidates feed both ranking contexts.
 
 The typed mention list uses nSlY.y, GfJU.s, zUwx.W and zUwx.t from
 509236. Its default variant has a 1px border, opaque secondary elevated
-surface, no shadow and radius-xl rows. D1Hc.u selects the directory icon
+surface, no shadow and radius-xl rows. zUwx.t clips each row, enables
+content-visibility auto and reserves an intrinsic block size of auto 1lh.
+D1Hc.u selects the directory icon
 or bgOt.U[bgOt.r(path)]. MiniCode reuses its existing user attachment
 file kind and artwork registry, including the 182679 uPfr document path.
 

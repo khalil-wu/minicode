@@ -1777,6 +1777,9 @@ html[data-reduced-motion="true"] :is(.composer-model-menu, .composer-model-menu 
 .composer-menu-list[data-kind="mention"][role="listbox"] .composer-menu-item {
   border-radius: var(--radius-xl);
   corner-shape: round;
+  overflow: hidden;
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 1lh;
 }
 
 .composer-menu-section-label {
