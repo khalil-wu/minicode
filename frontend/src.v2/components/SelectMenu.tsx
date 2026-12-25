@@ -46,6 +46,7 @@ type SelectMenuProps = ({
   loading?: boolean;
   className?: string;
   popoverClassName?: string;
+  popoverMargin?: number;
   style?: CSSProperties;
   menuMaxHeight?: number | "viewport";
   menuTitle?: string;
@@ -129,6 +130,7 @@ export const SelectMenu = (props: SelectMenuProps) => {
     loading = false,
     className = "",
     popoverClassName = "",
+    popoverMargin = 0,
     style,
     menuMaxHeight = 280,
     menuTitle,
@@ -221,25 +223,26 @@ export const SelectMenu = (props: SelectMenuProps) => {
       const sideOffset = requestedSideOffset ?? (settingsSelect ? 2 : 6);
       // MrQ5 bounds an uncapped menu by the viewport and the space on its chosen side.
       const limit = menuMaxHeight === "viewport" ? Math.max(0, window.innerHeight - 16) : menuMaxHeight;
-      const inset = menuMaxHeight === "viewport" ? 12 : 14;
-      const height = Math.min(menu.scrollHeight, limit);
+      const margin = popoverMargin * 2;
+      const inset = menuMaxHeight === "viewport" ? 12 - margin : 14;
+      const height = Math.min(menu.scrollHeight + margin, limit);
       const below = window.innerHeight - rect.bottom - inset;
       const above = rect.top - inset;
       const useAbove = below < height && above > below;
       const maxHeight = Math.max(0, Math.min(limit, useAbove ? above : below));
       // Menus size to their contents unless the consumer requests a width.
       const minWidth = Math.min(menuWidth ?? 0, window.innerWidth - 16);
-      const width = Math.min(Math.max(menu.offsetWidth, minWidth), window.innerWidth - 16);
+      const width = Math.min(Math.max(menu.offsetWidth, minWidth) + margin, window.innerWidth - 16);
       const left = align === "end" ? rect.right - width : rect.left;
       // Codex MrQ5 uses the floating box (including subpixels), not rounded scrollHeight.
-      const heightInView = Math.min(commandMenu ? menu.getBoundingClientRect().height : menu.scrollHeight, maxHeight);
+      const heightInView = Math.min((commandMenu ? menu.getBoundingClientRect().height : menu.scrollHeight) + margin, maxHeight);
       const top = useAbove ? rect.top - sideOffset - heightInView : rect.bottom + sideOffset;
       // Match the desktop floating UI renderer (563538) at fractional device scales.
       const dpr = window.devicePixelRatio || 1;
       const snap = (value: number) => commandMenu ? Math.round(value * dpr) / dpr : value;
       setPosition({ left: snap(Math.max(8, Math.min(left, window.innerWidth - width - 8))),
         top: snap(settingsSelect ? Math.max(8, Math.min(top, window.innerHeight - heightInView - 8)) : top),
-        width: minWidth, maxHeight, above: useAbove });
+        width: minWidth, maxHeight: Math.max(0, maxHeight - margin), above: useAbove });
     };
     place();
     const observer = new ResizeObserver(place);
@@ -256,7 +259,7 @@ export const SelectMenu = (props: SelectMenuProps) => {
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", followScroll, true);
     };
-  }, [open, menuMaxHeight, menuWidth, requestedSideOffset, options, align, settingsSelect, commandMenu]);
+  }, [open, menuMaxHeight, menuWidth, popoverMargin, requestedSideOffset, options, align, settingsSelect, commandMenu]);
 
   useEffect(() => {
     if (!open) return;
@@ -422,6 +425,12 @@ export const SelectMenu = (props: SelectMenuProps) => {
       </button>
     </div>;
   };
+  // Desktop menu content with an outer margin sits in the translated floating box.
+  const positionMenu = (content: ReactNode) => popoverMargin ? (
+    <div className="mc-select-positioner" style={{ transform: `translate(${position.left}px, ${position.top}px)` }}>
+      {content}
+    </div>
+  ) : content;
   return (
     <div ref={rootRef} className={`mc-select-menu ${className}`.trim()} style={style} data-open={open ? "true" : "false"}
       onBlur={(event) => {
@@ -481,7 +490,7 @@ export const SelectMenu = (props: SelectMenuProps) => {
         </span>
         {settingsSelect ? <MenuControlSourceIcon icon={toolbarChevron ? "toolbarChevron" : "chevronDown"} size={toolbarChevron ? 12 : 14} /> : <ChevronDown size={15} aria-hidden="true" />}
       </button>
-      {open && createPortal(
+      {open && createPortal(positionMenu(
         <div
           ref={menuRef}
           id={menuId}
@@ -497,7 +506,8 @@ export const SelectMenu = (props: SelectMenuProps) => {
           ].filter(Boolean).join(" ")}
           data-placement={position.above ? "top" : "bottom"}
           data-settings-select={settingsSelect ? "true" : undefined}
-          style={{ left: position.left, top: position.top, minWidth: position.width, width: menuWidth, maxHeight: position.maxHeight }}
+          style={{ ...(popoverMargin ? { position: "static", margin: popoverMargin } : { left: position.left, top: position.top }),
+            minWidth: position.width, width: menuWidth, maxHeight: position.maxHeight }}
         >
           {menuTitle && <div className="mc-select-title">{menuTitle}</div>}
           {search ? <>
@@ -518,7 +528,7 @@ export const SelectMenu = (props: SelectMenuProps) => {
             ? <div className="mc-select-options" style={{ maxHeight: optionListMaxHeight }}>{menuOptions.map(option => renderOption(option))}</div>
             : menuOptions.map(option => renderOption(option))}
           {status}
-        </div>, document.body
+        </div>), document.body
       )}
     </div>
   );
