@@ -98,6 +98,7 @@ from backend.llm.reasoning_effort import reasoning_effort_wire_map
 if TYPE_CHECKING:
     from backend.agent.agents_md_world_state import AgentsMdState
     from backend.agent.permissions_world_state import CompactPermissionsState, PermissionsState
+    from backend.llm.errors import LLMErrorType
     from backend.permissions.context import ToolExecutionContext
 
 logger = logging.getLogger(__name__)
@@ -233,6 +234,14 @@ class CompactionNoopError(RuntimeError):
 
     def __init__(self, message: str = "Nothing to compact") -> None:
         super().__init__(message)
+
+
+class _CompactionStreamError(RuntimeError):
+    """Keep the provider classification even when the diagnostic is localized."""
+
+    def __init__(self, message: str, error_type: LLMErrorType) -> None:
+        super().__init__(message)
+        self.error_type = error_type
 
 
 def _manual_compaction_request(metadata: dict[str, Any] | None) -> bool:
@@ -7047,10 +7056,10 @@ class ContextBuilder:
                         content="stream closed before response.completed", raw={"provider_error_type": "network"})
                 classification_input, classification, _ = provider_error_details(error)
                 if classification.error_type == "prompt_too_long" or classification.fatal:
-                    raise RuntimeError(classification_input)
+                    raise _CompactionStreamError(classification_input, classification.error_type)
                 next_attempt, delay = plan_stream_retry(retry_policy, classification_input, attempt, query_source="compact")
                 if delay is None:
-                    raise RuntimeError(classification_input)
+                    raise _CompactionStreamError(classification_input, classification.error_type)
                 header_delay = parse_retry_after_seconds(error.raw)
                 attempt = next_attempt
                 await asyncio.sleep(delay if header_delay is None else header_delay)
@@ -7170,7 +7179,11 @@ class ContextBuilder:
                 except Exception as exc:
                     # compact.rs resets the stream retry budget after trimming,
                     # while the same compact attempt owns all request usage.
-                    if is_context_overflow_error(exc) and working_messages:
+                    # compact.rs:347-358 checks ContextWindowExceeded directly.
+                    # Only validation and non-streaming adapters lack a typed event.
+                    overflow = (exc.error_type == "prompt_too_long" if isinstance(exc, _CompactionStreamError)
+                        else is_context_overflow_error(exc))
+                    if overflow and working_messages:
                         logger.warning(
                             "Context window exceeded while compacting; removing oldest history item (%d -> %d). Error: %s",
                             len(working_messages), len(working_messages) - 1, exc,
