@@ -4,7 +4,7 @@ const crypto = require("node:crypto");
 const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
 const net = require("node:net");
-const os = require("node:os");
+const { createLocalIpcServer } = require("./local-ipc-server");
 const path = require("node:path");
 const zlib = require("node:zlib");
 const { buildBoundedZipBuffer } = require("./crash-reporter");
@@ -3114,19 +3114,9 @@ function writeBufferAtomically(targetPath, buffer) {
 // ArtifactSessionHostLifecycle (Socket + 3-token Auth + Generation Guard)
 // ---------------------------------------------------------------------------
 
-function defaultSocketPath({ platform = process.platform, socketDir = os.tmpdir() } = {}) {
-  const shortId = crypto.randomBytes(4).toString("hex");
-  if (platform === "win32") {
-    return `\\\\.\\pipe\\minicode-artifact-${process.pid}-${shortId}`;
-  }
-  // Keep Unix socket path safely under the 104-byte macOS sun_path limit.
-  const dir = socketDir && socketDir.length <= 64 ? socketDir : "/tmp";
-  return path.join(dir, `mc-art-${process.pid}-${shortId}.sock`);
-}
-
 function createArtifactSessionHost({
   socketPath = null,
-  socketDir = os.tmpdir(),
+  socketDir,
   platform = process.platform,
   maxOps = DEFAULT_MAX_OPS,
   maxBytes = DEFAULT_MAX_BYTES,
@@ -3134,12 +3124,8 @@ function createArtifactSessionHost({
 } = {}) {
   const emitter = new EventEmitter();
   const sessions = new Map();
-  const sockets = new Set();
   const subscribersBySession = new Map();
 
-  let server = null;
-  let boundSocketPath = null;
-  let disposed = false;
   let generationSeq = 0;
   let currentGeneration = "";
   let tokens = { admin: "", mcp: "", viewer: "" };
@@ -3588,9 +3574,9 @@ function createArtifactSessionHost({
       case "host.stats":
         return {
           generation: currentGeneration,
-          socketPath: boundSocketPath,
+          socketPath: endpoint.path,
           sessionCount: sessions.size,
-          connectedClients: sockets.size,
+          connectedClients: endpoint.connectionCount,
         };
       case "host.rotateGeneration": {
         const nextGen = rotateCredentials();
@@ -3639,115 +3625,87 @@ function createArtifactSessionHost({
     }
   };
 
-  const start = async () => {
-    if (disposed) throw makeHostError("Artifact session host has been disposed.", "ERR_DISPOSED");
-    if (server && boundSocketPath) return getConnectionInfo();
-    const targetPath = socketPath || defaultSocketPath({ platform, socketDir });
-    if (platform !== "win32") {
-      try { fs.unlinkSync(targetPath); } catch { /* ignore ENOENT */ }
-    }
-    await new Promise((resolve, reject) => {
-      const nextServer = net.createServer((socket) => {
-        sockets.add(socket);
-        let buffer = Buffer.alloc(0);
-        const cleanupSocket = () => {
-          sockets.delete(socket);
-          for (const subs of subscribersBySession.values()) subs.delete(socket);
-        };
-        socket.on("close", cleanupSocket);
-        socket.on("error", cleanupSocket);
-        socket.on("data", (chunk) => {
-          buffer = Buffer.concat([buffer, chunk]);
-          if (buffer.length > MAX_FRAME_BYTES) {
-            socket.write(`${JSON.stringify({ id: null, ok: false, error: { code: "ERR_FRAME_TOO_LARGE", message: "Message frame exceeded 8 MiB limit." } })}\n`);
-            socket.destroy();
-            return;
-          }
-          let newlineIdx = buffer.indexOf(0x0a);
-          while (newlineIdx !== -1) {
-            const rawLine = buffer.subarray(0, newlineIdx).toString("utf8").trim();
-            buffer = buffer.subarray(newlineIdx + 1);
-            if (rawLine) {
-              let reqId = null;
-              try {
-                const parsed = JSON.parse(rawLine);
-                reqId = parsed?.id ?? null;
-                const result = handleRpcRequest(parsed, socket);
-                socket.write(`${JSON.stringify({ id: reqId, ok: true, result })}\n`);
-              } catch (err) {
-                socket.write(`${JSON.stringify({
-                  id: reqId,
-                  ok: false,
-                  error: {
-                    code: err?.code || "ERR_INTERNAL",
-                    message: err instanceof Error ? err.message : String(err),
-                    ...(err?.details ? { details: err.details } : {}),
-                  },
-                })}\n`);
-              }
-            }
-            newlineIdx = buffer.indexOf(0x0a);
-          }
-        });
-      });
-      nextServer.once("error", reject);
-      nextServer.listen(targetPath, () => {
-        nextServer.removeListener("error", reject);
-        if (platform !== "win32") {
-          try { fs.chmodSync(targetPath, 0o600); } catch (err) {
-            logger(`[artifact-session-host] failed to chmod 0o600 on ${targetPath}: ${err.message}`);
-          }
+  const endpoint = createLocalIpcServer({
+    platform,
+    socketDir,
+    socketPath,
+    unixPrefix: "mc-art",
+    pipeName: "artifact",
+    onListening(address) {
+      logger(`[artifact-session-host] listening on ${address} (${currentGeneration})`);
+    },
+    onConnection(socket) {
+      let buffer = Buffer.alloc(0);
+      const cleanupSocket = () => {
+        for (const subs of subscribersBySession.values()) subs.delete(socket);
+      };
+      socket.on("close", cleanupSocket);
+      socket.on("error", cleanupSocket);
+      socket.on("data", (chunk) => {
+        buffer = Buffer.concat([buffer, chunk]);
+        if (buffer.length > MAX_FRAME_BYTES) {
+          socket.write(`${JSON.stringify({ id: null, ok: false, error: { code: "ERR_FRAME_TOO_LARGE", message: "Message frame exceeded 8 MiB limit." } })}\n`);
+          socket.destroy();
+          return;
         }
-        server = nextServer;
-        boundSocketPath = targetPath;
-        resolve();
+        let newlineIdx = buffer.indexOf(0x0a);
+        while (newlineIdx !== -1) {
+          const rawLine = buffer.subarray(0, newlineIdx).toString("utf8").trim();
+          buffer = buffer.subarray(newlineIdx + 1);
+          if (rawLine) {
+            let reqId = null;
+            try {
+              const parsed = JSON.parse(rawLine);
+              reqId = parsed?.id ?? null;
+              const result = handleRpcRequest(parsed, socket);
+              socket.write(`${JSON.stringify({ id: reqId, ok: true, result })}\n`);
+            } catch (err) {
+              socket.write(`${JSON.stringify({
+                id: reqId,
+                ok: false,
+                error: {
+                  code: err?.code || "ERR_INTERNAL",
+                  message: err instanceof Error ? err.message : String(err),
+                  ...(err?.details ? { details: err.details } : {}),
+                },
+              })}\n`);
+            }
+          }
+          newlineIdx = buffer.indexOf(0x0a);
+        }
       });
-    });
-    logger(`[artifact-session-host] listening on ${boundSocketPath} (${currentGeneration})`);
+    },
+  });
+
+  const start = async () => {
+    await endpoint.start();
     return getConnectionInfo();
   };
 
   const getConnectionInfo = () => ({
-    running: Boolean(server && boundSocketPath && !disposed),
-    socketPath: boundSocketPath,
+    running: Boolean(endpoint.path),
+    socketPath: endpoint.path,
     generation: currentGeneration,
     tokens: { ...tokens },
   });
 
   const getViewerBootstrap = () => ({
-    running: Boolean(server && boundSocketPath && !disposed),
-    socketPath: boundSocketPath,
+    running: Boolean(endpoint.path),
+    socketPath: endpoint.path,
     generation: currentGeneration,
     viewerToken: tokens.viewer,
   });
 
-  const getBackendEnv = () => (boundSocketPath && !disposed ? {
-    MINICODE_ARTIFACT_SESSION_SOCKET: boundSocketPath,
+  const getBackendEnv = () => (endpoint.path ? {
+    MINICODE_ARTIFACT_SESSION_SOCKET: endpoint.path,
     MINICODE_ARTIFACT_SESSION_MCP_TOKEN: tokens.mcp,
     MINICODE_ARTIFACT_SESSION_GENERATION: currentGeneration,
   } : {});
 
   const dispose = async () => {
-    if (disposed) return;
-    disposed = true;
-    for (const sock of Array.from(sockets)) {
-      try { sock.destroy(); } catch { /* ignore */ }
-    }
-    sockets.clear();
     subscribersBySession.clear();
     sessions.clear();
-    const activeServer = server;
-    const activePath = boundSocketPath;
-    server = null;
-    boundSocketPath = null;
-    if (activeServer) {
-      await new Promise((resolve) => {
-        try { activeServer.close(() => resolve()); } catch { resolve(); }
-      });
-    }
-    if (activePath && platform !== "win32") {
-      try { fs.unlinkSync(activePath); } catch { /* ignore */ }
-    }
+    await endpoint.dispose();
   };
 
   return {

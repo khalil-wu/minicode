@@ -1,10 +1,8 @@
 "use strict";
 
 const crypto = require("node:crypto");
-const fs = require("node:fs");
 const net = require("node:net");
-const os = require("node:os");
-const path = require("node:path");
+const { createLocalIpcServer } = require("./local-ipc-server");
 const { parseSafeHttpUrl } = require("./deep-link");
 
 const MAX_FRAME_BYTES = 8 * 1024 * 1024;
@@ -43,15 +41,6 @@ function timingSafeEquals(aStr, bStr) {
   return crypto.timingSafeEqual(a, b);
 }
 
-function defaultPipePath({ platform = process.platform, socketDir = os.tmpdir() } = {}) {
-  const shortId = crypto.randomBytes(4).toString("hex");
-  if (platform === "win32") {
-    return `\\\\.\\pipe\\minicode-app-tools-${process.pid}-${shortId}`;
-  }
-  const dir = socketDir && socketDir.length <= 64 ? socketDir : "/tmp";
-  return path.join(dir, `mc-app-${process.pid}-${shortId}.sock`);
-}
-
 function encodeFrame(payload, framingMode) {
   const jsonBuf = Buffer.from(JSON.stringify(payload), "utf8");
   if (framingMode === "length-prefixed") {
@@ -76,7 +65,7 @@ function extractBearerToken(request) {
 
 function createCodexAppPipe({
   pipePath = null,
-  socketDir = os.tmpdir(),
+  socketDir,
   platform = process.platform,
   defaultRelayTimeoutMs = DEFAULT_RELAY_TIMEOUT_MS,
   getMainWindows = () => [],
@@ -98,11 +87,7 @@ function createCodexAppPipe({
   },
   logger = () => {},
 } = {}) {
-  const sockets = new Set();
   const pendingRelays = new Map();
-  let server = null;
-  let boundPipePath = null;
-  let disposed = false;
   let authToken = crypto.randomBytes(32).toString("hex");
 
   const resolveTargetWindow = (args = {}) => {
@@ -379,182 +364,154 @@ function createCodexAppPipe({
     throw makePipeError("Request method is required.", "ERR_METHOD_NOT_FOUND");
   };
 
-  const start = async () => {
-    if (disposed) throw makePipeError("codex_app pipe has been disposed.", "ERR_DISPOSED");
-    if (server && boundPipePath) return getInternalConnectionInfo();
-    authToken = crypto.randomBytes(32).toString("hex");
-    const targetPath = pipePath || defaultPipePath({ platform, socketDir });
-    if (platform !== "win32") {
-      try { fs.unlinkSync(targetPath); } catch { /* ignore ENOENT */ }
-    }
-    await new Promise((resolve, reject) => {
-      const nextServer = net.createServer((socket) => {
-        sockets.add(socket);
-        let buffer = Buffer.alloc(0);
-        let framingMode = null; // "ndjson" | "length-prefixed"
+  const endpoint = createLocalIpcServer({
+    platform,
+    socketDir,
+    socketPath: pipePath,
+    unixPrefix: "mc-app",
+    pipeName: "app-tools",
+    onListening(address) {
+      authToken = crypto.randomBytes(32).toString("hex");
+      logger(`[codex-app-pipe] listening on ${address}`);
+    },
+    onConnection(socket) {
+      let buffer = Buffer.alloc(0);
+      let framingMode = null; // "ndjson" | "length-prefixed"
 
-        const cleanupSocket = () => {
-          sockets.delete(socket);
-          for (const [reqId, pending] of Array.from(pendingRelays.entries())) {
-            if (pending.sourceSocket === socket) {
-              cancelRelayById(reqId, "Client pipe disconnected before relay completed.");
-            }
-          }
-        };
-        socket.on("close", cleanupSocket);
-        socket.on("error", cleanupSocket);
-
-        const processMessageText = (rawText, mode) => {
-          const trimmed = rawText.trim();
-          if (!trimmed) return;
-          let reqId = null;
-          let parsed;
-          try {
-            parsed = JSON.parse(trimmed);
-            reqId = parsed?.id ?? null;
-          } catch (err) {
-            if (!socket.destroyed && socket.writable) {
-              socket.write(encodeFrame({
-                id: null,
-                ok: false,
-                error: { code: "ERR_PARSE", message: `Invalid JSON: ${err instanceof Error ? err.message : String(err)}` },
-              }, mode));
-            }
-            return;
-          }
-          void handleRequest(parsed, socket).then(
-            (result) => {
-              if (!socket.destroyed && socket.writable) {
-                socket.write(encodeFrame({ id: reqId, ok: true, result }, mode));
-              }
-            },
-            (err) => {
-              if (!socket.destroyed && socket.writable) {
-                socket.write(encodeFrame({
-                  id: reqId,
-                  ok: false,
-                  error: {
-                    code: err?.code || "ERR_INTERNAL",
-                    message: err instanceof Error ? err.message : String(err),
-                    ...(err?.details ? { details: err.details } : {}),
-                  },
-                }, mode));
-              }
-            },
-          );
-        };
-
-        socket.on("data", (chunk) => {
-          buffer = Buffer.concat([buffer, chunk]);
-          if (buffer.length > MAX_FRAME_BYTES + 4) {
-            socket.destroy();
-            return;
-          }
-          if (!framingMode && buffer.length > 0) {
-            // W10DW8-05: Collision-free dual-frame detection.
-            // Any valid 4-byte UInt32LE frame <= 8 MiB (0x00800000) ALWAYS has byte[3] === 0x00,
-            // whereas valid UTF-8 JSON NDJSON text never contains a NUL byte at index 3.
-            if (buffer.length < 4) {
-              if (buffer[0] === 0x7b && buffer.includes(0x0a)) {
-                framingMode = "ndjson";
-              } else {
-                return;
-              }
-            } else {
-              const candidateLen = buffer.readUInt32LE(0);
-              const isValidLengthPrefixed = buffer[3] === 0x00
-                && candidateLen >= 2
-                && candidateLen <= MAX_FRAME_BYTES
-                && (buffer.length < 5
-                  || buffer[4] === 0x7b
-                  || buffer[4] === 0x20
-                  || buffer[4] === 0x09
-                  || buffer[4] === 0x0d
-                  || buffer[4] === 0x0a);
-              framingMode = isValidLengthPrefixed ? "length-prefixed" : "ndjson";
-            }
-          }
-          if (framingMode === "length-prefixed") {
-            while (buffer.length >= 4) {
-              const frameLen = buffer.readUInt32LE(0);
-              if (frameLen === 0 || frameLen > MAX_FRAME_BYTES) {
-                socket.destroy();
-                return;
-              }
-              if (buffer.length < 4 + frameLen) break;
-              const body = buffer.subarray(4, 4 + frameLen).toString("utf8");
-              buffer = buffer.subarray(4 + frameLen);
-              processMessageText(body, "length-prefixed");
-            }
-          } else {
-            let nl = buffer.indexOf(0x0a);
-            while (nl !== -1) {
-              const line = buffer.subarray(0, nl).toString("utf8");
-              buffer = buffer.subarray(nl + 1);
-              processMessageText(line, "ndjson");
-              nl = buffer.indexOf(0x0a);
-            }
-          }
-        });
-      });
-      nextServer.once("error", reject);
-      nextServer.listen(targetPath, () => {
-        nextServer.removeListener("error", reject);
-        if (platform !== "win32") {
-          try { fs.chmodSync(targetPath, 0o600); } catch (err) {
-            logger(`[codex-app-pipe] failed to chmod 0o600 on ${targetPath}: ${err.message}`);
+      const cleanupSocket = () => {
+        for (const [reqId, pending] of Array.from(pendingRelays.entries())) {
+          if (pending.sourceSocket === socket) {
+            cancelRelayById(reqId, "Client pipe disconnected before relay completed.");
           }
         }
-        server = nextServer;
-        boundPipePath = targetPath;
-        resolve();
+      };
+      socket.on("close", cleanupSocket);
+      socket.on("error", cleanupSocket);
+
+      const processMessageText = (rawText, mode) => {
+        const trimmed = rawText.trim();
+        if (!trimmed) return;
+        let reqId = null;
+        let parsed;
+        try {
+          parsed = JSON.parse(trimmed);
+          reqId = parsed?.id ?? null;
+        } catch (err) {
+          if (!socket.destroyed && socket.writable) {
+            socket.write(encodeFrame({
+              id: null,
+              ok: false,
+              error: { code: "ERR_PARSE", message: `Invalid JSON: ${err instanceof Error ? err.message : String(err)}` },
+            }, mode));
+          }
+          return;
+        }
+        void handleRequest(parsed, socket).then(
+          (result) => {
+            if (!socket.destroyed && socket.writable) {
+              socket.write(encodeFrame({ id: reqId, ok: true, result }, mode));
+            }
+          },
+          (err) => {
+            if (!socket.destroyed && socket.writable) {
+              socket.write(encodeFrame({
+                id: reqId,
+                ok: false,
+                error: {
+                  code: err?.code || "ERR_INTERNAL",
+                  message: err instanceof Error ? err.message : String(err),
+                  ...(err?.details ? { details: err.details } : {}),
+                },
+              }, mode));
+            }
+          },
+        );
+      };
+
+      socket.on("data", (chunk) => {
+        buffer = Buffer.concat([buffer, chunk]);
+        if (buffer.length > MAX_FRAME_BYTES + 4) {
+          socket.destroy();
+          return;
+        }
+        if (!framingMode && buffer.length > 0) {
+          // W10DW8-05: Collision-free dual-frame detection.
+          // Any valid 4-byte UInt32LE frame <= 8 MiB (0x00800000) ALWAYS has byte[3] === 0x00,
+          // whereas valid UTF-8 JSON NDJSON text never contains a NUL byte at index 3.
+          if (buffer.length < 4) {
+            if (buffer[0] === 0x7b && buffer.includes(0x0a)) {
+              framingMode = "ndjson";
+            } else {
+              return;
+            }
+          } else {
+            const candidateLen = buffer.readUInt32LE(0);
+            const isValidLengthPrefixed = buffer[3] === 0x00
+              && candidateLen >= 2
+              && candidateLen <= MAX_FRAME_BYTES
+              && (buffer.length < 5
+                || buffer[4] === 0x7b
+                || buffer[4] === 0x20
+                || buffer[4] === 0x09
+                || buffer[4] === 0x0d
+                || buffer[4] === 0x0a);
+            framingMode = isValidLengthPrefixed ? "length-prefixed" : "ndjson";
+          }
+        }
+        if (framingMode === "length-prefixed") {
+          while (buffer.length >= 4) {
+            const frameLen = buffer.readUInt32LE(0);
+            if (frameLen === 0 || frameLen > MAX_FRAME_BYTES) {
+              socket.destroy();
+              return;
+            }
+            if (buffer.length < 4 + frameLen) break;
+            const body = buffer.subarray(4, 4 + frameLen).toString("utf8");
+            buffer = buffer.subarray(4 + frameLen);
+            processMessageText(body, "length-prefixed");
+          }
+        } else {
+          let nl = buffer.indexOf(0x0a);
+          while (nl !== -1) {
+            const line = buffer.subarray(0, nl).toString("utf8");
+            buffer = buffer.subarray(nl + 1);
+            processMessageText(line, "ndjson");
+            nl = buffer.indexOf(0x0a);
+          }
+        }
       });
-    });
-    logger(`[codex-app-pipe] listening on ${boundPipePath}`);
+    },
+  });
+
+  const start = async () => {
+    await endpoint.start();
     return getInternalConnectionInfo();
   };
 
   const getInternalConnectionInfo = () => ({
-    running: Boolean(server && boundPipePath && !disposed),
-    pipePath: boundPipePath,
+    running: Boolean(endpoint.path),
+    pipePath: endpoint.path,
     token: authToken,
     mainProcessTools: MAIN_PROCESS_TOOLS,
   });
 
   const getPublicStatus = () => ({
-    running: Boolean(server && boundPipePath && !disposed),
+    running: Boolean(endpoint.path),
     toolCount: MAIN_PROCESS_TOOLS.length,
     relaySupported: true,
     pendingRelays: pendingRelays.size,
   });
 
-  const getBackendEnv = () => (boundPipePath && !disposed ? {
-    MINICODE_APP_TOOLS_PIPE: boundPipePath,
+  const getBackendEnv = () => (endpoint.path ? {
+    MINICODE_APP_TOOLS_PIPE: endpoint.path,
     MINICODE_APP_TOOLS_TOKEN: authToken,
   } : {});
 
   const dispose = async () => {
-    if (disposed) return;
-    disposed = true;
     for (const [reqId] of Array.from(pendingRelays.entries())) {
       cancelRelayById(reqId, "codex_app pipe shutting down.");
     }
-    for (const sock of Array.from(sockets)) {
-      try { sock.destroy(); } catch { /* ignore */ }
-    }
-    sockets.clear();
-    const activeServer = server;
-    const activePath = boundPipePath;
-    server = null;
-    boundPipePath = null;
-    if (activeServer) {
-      await new Promise((resolve) => {
-        try { activeServer.close(() => resolve()); } catch { resolve(); }
-      });
-    }
-    if (activePath && platform !== "win32") {
-      try { fs.unlinkSync(activePath); } catch { /* ignore */ }
-    }
+    await endpoint.dispose();
   };
 
   return {
