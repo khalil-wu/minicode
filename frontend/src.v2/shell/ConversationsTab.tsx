@@ -26,7 +26,7 @@ const SidebarRemoteHostEditorModal = lazy(() =>
   import("./SidebarSecondaryOverlays").then((m) => ({ default: m.SidebarRemoteHostEditorModal })),
 );
 import { useAppStore } from "../stores";
-import type { AgentProgressEntry, AppStore, ChatMessage, ConversationMeta, ScheduledTaskEntry } from "../stores/types";
+import type { AgentProgressEntry, AppStore, ChatMessage, ConversationMeta } from "../stores/types";
 import type { ClientCommand, CommandResultEvent } from "../protocol/events";
 import { showConfirm, showPrompt } from "../overlays/DialogService";
 import { showSidebarRenameDialog } from "./SidebarRenameDialog";
@@ -60,8 +60,8 @@ import { useArchivedPreviewStore } from "../chat/archivedPreviewStore";
 import { SidebarArchivedChats } from "./SidebarArchivedChats";
 import { useDotUnreadConversationIds } from "../chat/completionNotifications";
 import { dispatchQueuedMessageHistory, recordAppUndo } from "../composer/queued-message-undo";
-import { executeArchiveWithUndo, executePinWithUndo } from "../lib/thread-undo";
-import { subscribeSchedulerChanges } from "../lib/automations-navigation";
+import { executePinWithUndo } from "../lib/thread-undo";
+import { archiveSchedules, archiveThreadWithConfirmation, watchArchiveSchedules } from "../lib/archive-confirmation";
 import { ActivityViewOptions, readActivityViewOptions, writeActivityViewOptions, type ActivityViewOptionsState } from "./ActivityViewOptions";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { useSidebarSections, type SidebarSection } from "../protocol/thread-metadata";
@@ -1048,45 +1048,14 @@ export const ConversationsTab = memo(function ConversationsTab({
     };
     const archivedIds: string[] = [];
     let started = false;
-    // L23R.M and LJc3.B use all ACTIVE/PAUSED heartbeats on the thread's host.
-    // The global ACK is scoped to this connection, unlike the active project's
-    // scheduledTasks list. Never copy it into the reader's workspace state.
-    const targets = new Set(targetIds);
-    let hasSchedules: boolean | null = isConnected ? null : false;
-    const subscribe = (listener: () => void) => {
-      let version = 0;
-      const refresh = async () => {
-        if (started) return;
-        const request = ++version;
-        const connected = useAppStore.getState().isConnected;
-        hasSchedules = null;
-        listener();
-        if (!connected) return;
-        try {
-          const result = await wsOutbox.sendClientCommandAwaitResult(
-            { type: "scheduler.list", scheduler_scope: "global" }, "scheduler.list", { silent: true },
-          );
-          if (version !== request || started) return;
-          const tasks = result.data?.tasks;
-          if (wsOutbox.commandResultSucceeded(result) && Array.isArray(tasks)) {
-            hasSchedules = tasks.some((task: ScheduledTaskEntry) => task.kind === "heartbeat"
-              && targets.has(task.conversation_id ?? ""));
-            listener();
-          }
-        } catch {
-          // An unavailable inventory keeps the possible-schedules warning.
-        }
-      };
-      const stopChanges = subscribeSchedulerChanges(refresh);
-      const stopStore = useAppStore.subscribe((next, previous) => {
-        if (next.isConnected !== previous.isConnected) void refresh();
-        else listener();
-      });
-      // U4R8.P refreshes every minute even if another client did not publish a change.
-      const timer = window.setInterval(refresh, 60_000);
-      void refresh();
-      return () => { version++; window.clearInterval(timer); stopChanges(); stopStore(); };
+    const hasTargetSchedules = () => {
+      const inventory = archiveSchedules();
+      return inventory && targetIds.some(id => inventory.has(id));
     };
+    let hasSchedules = isConnected ? hasTargetSchedules() : false;
+    const subscribe = (listener: () => void) => watchArchiveSchedules(() => {
+      if (!started) listener();
+    });
     const archive = async (id: string, goHome = false) => {
       markArchivePending(id, true);
       try {
@@ -1141,6 +1110,7 @@ export const ConversationsTab = memo(function ConversationsTab({
         ...confirmOptionsFor(confirmedRunning, hasSchedules),
         subscribe,
         resolveOptions: () => {
+          if (!started) hasSchedules = hasTargetSchedules();
           if (hasRunningPriorityTargets()) confirmedRunning = true;
           return confirmOptionsFor(confirmedRunning, hasSchedules);
         },
@@ -1257,21 +1227,11 @@ export const ConversationsTab = memo(function ConversationsTab({
 
   const archiveConversation = useCallback(async (id: string, archived: boolean) => {
     const state = useAppStore.getState();
-    const owner = state.conversations.find((conversation) => conversation.id === id)!;
-    const running = owner.sessionStatus === "running" || owner.sessionStatus === "waiting" || isConversationRunning({
-      conversationId: id, activeConversationId: state.conversationId, activeIsStreaming: state.isStreaming,
-      conversationStreaming: state.conversationStreaming,
-    });
-    if (archived && running && !await showConfirm({ title: tr("停止并归档此聊天？"),
-      message: tr("归档会停止所有正在进行的工作。你可以稍后在设置中恢复该聊天。"), confirmLabel: tr("停止并归档"), danger: true })) return;
+    const owner = state.conversations.find((conversation) => conversation.id === id);
+    if (!owner) return;
     try {
       if (archived) {
-        await executeArchiveWithUndo({
-          conversationId: id,
-          archiveCommand: setConversationArchived,
-          isSucceeded: wsOutbox.commandResultSucceeded,
-          onError: (message) => pushToast(message, "error", 6000),
-        });
+        if (!await archiveThreadWithConfirmation(id, message => pushToast(message, "error", 6000))) return;
         // W11UI-18: Track consecutive archives in the same project/group (>= 3 within 2 min)
         const groupPath = conversationWorkspacePath(owner);
         const groupKey = groupPath ? workspaceGroupIdentity(groupPath) : "recent";

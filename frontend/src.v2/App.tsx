@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "re
 import { LoaderCircle } from "./lib/icons";
 import { WorkbenchShell } from "./shell/WorkbenchShell";
 import { ToastContainer } from "./overlays/ToastContainer";
+import { watchArchiveSchedules } from "./lib/archive-confirmation";
 import { useWebSocketConnection } from "./hooks/useWebSocket";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { useDesktopEvents } from "./hooks/useDesktopEvents";
@@ -87,6 +88,7 @@ const AppContent = () => {
   const { t, locale } = useI18n();
   const isEn = locale === "en-US";
   useWebSocketConnection();
+  useEffect(watchArchiveSchedules, []);
   useKeyboardShortcuts();
   useDesktopEvents();
   useNativeWindowAppearance();

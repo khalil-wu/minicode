@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => {
@@ -20,6 +20,8 @@ vi.mock("./clipboard", () => ({ copyText: mocks.copy }));
 import { useAppStore } from "../stores";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
 import { useDesktopEvents } from "../hooks/useDesktopEvents";
+import { watchArchiveSchedules } from "./archive-confirmation";
+import { publishSchedulerChange } from "./automations-navigation";
 import { DEFAULT_SHORTCUT_BINDINGS } from "./keyboard-shortcuts";
 import { canExecuteThreadAction, captureThreadActionOwner, executeThreadAction, THREAD_ACTION_EVENTS } from "./thread-actions";
 import { automaticReadHolds } from "../chat/threadReadState";
@@ -112,6 +114,74 @@ describe("Source chat shortcut execution", () => {
     await act(async () => finish(true));
     expect(mocks.send).toHaveBeenCalledExactlyOnceWith({ type: "conversation.archive", conversation_id: "A", archived: true, archive_navigation: "home" }, "conversation.archive");
     expect(useAppStore.getState()).toMatchObject({ conversationId: "B", draft: "Retain B draft" });
+  });
+
+  it("guards shortcut and native archive against pending, failed, stale and refreshed global replies", async () => {
+    const { showConfirm } = await vi.importActual<typeof import("../overlays/DialogService")>("../overlays/DialogService");
+    mocks.confirm.mockImplementation(showConfirm);
+    useAppStore.setState({ isConnected: true, isStreaming: false, conversationStreaming: {} });
+    const ack = (tasks: object[]) => ({ type: "command.result", command: "scheduler.list", level: "success", data: { tasks } });
+    let release!: () => void;
+    mocks.send.mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { release = resolve; });
+      return ack([]);
+    }).mockRejectedValueOnce(new Error("scheduler unavailable"));
+    const stop = watchArchiveSchedules();
+    try {
+      render(<><KeyboardHarness /><DesktopHarness /></>);
+      act(() => { key("a", "shift"); key("a", "shift"); });
+      const dialog = await screen.findByRole("dialog", { name: "归档对话？" });
+      const scoped = within(dialog);
+      const warning = scoped.getByText("归档还会移除与此聊天关联的所有已安排的任务");
+      expect(dialog.textContent).toContain("稍后可在已归档的聊天中找到。");
+      expect(document.activeElement).toBe(scoped.getByRole("button", { name: "归档" }));
+      await act(async () => publishSchedulerChange());
+      await act(async () => release());
+      expect(warning.isConnected).toBe(true);
+      expect(mocks.toast).not.toHaveBeenCalled();
+      fireEvent.keyDown(dialog, { key: "Escape" });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(mocks.send).toHaveBeenCalledTimes(2);
+      expect(dispatchQueuedMessageHistory("undo")).toBe(false);
+      const task = { id: "heartbeat", kind: "heartbeat", conversation_id: "A", name: "A regular task" };
+      mocks.send.mockResolvedValueOnce(ack([task]));
+      await act(async () => publishSchedulerChange());
+      fireEvent(window, new Event("archive-thread"));
+      const second = await screen.findByRole("dialog", { name: "要归档聊天并移除已安排的任务吗？" });
+      expect(second.querySelector("strong")?.textContent).toBe(task.name);
+      act(() => useAppStore.setState({ conversationId: "B", draft: "Keep B draft", isStreaming: true }));
+      const confirm = within(second).getByRole("button", { name: "归档并移除" });
+      fireEvent.click(confirm);
+      await waitFor(() => expect(mocks.send).toHaveBeenLastCalledWith({ type: "conversation.archive", conversation_id: "A", archived: true, archive_navigation: "home" }, "conversation.archive"));
+      expect(mocks.send.mock.calls.filter(([command]) => command.type === "conversation.archive")).toHaveLength(1);
+      expect(useAppStore.getState()).toMatchObject({ conversationId: "B", draft: "Keep B draft", isStreaming: true });
+    } finally { stop(); }
+  });
+
+  it("archives without a prompt only for a fresh inventory with no matching heartbeat, and releases the minute timer", async () => {
+    vi.useFakeTimers();
+    useAppStore.setState({ isConnected: true, isStreaming: false, conversationStreaming: {} });
+    const tasks = [{ kind: "cron", conversation_id: "A" }, { kind: "heartbeat", conversation_id: "B" }];
+    mocks.send.mockResolvedValue({ type: "command.result", level: "success", data: { tasks } });
+    const stop = watchArchiveSchedules();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const owner = captureThreadActionOwner()!;
+      await executeThreadAction("archiveThread", owner);
+      expect(mocks.confirm).not.toHaveBeenCalled();
+      expect(mocks.send).toHaveBeenLastCalledWith({ type: "conversation.archive", conversation_id: "A", archived: true, archive_navigation: "home" }, "conversation.archive");
+      mocks.send.mockResolvedValueOnce({ type: "command.result", level: "error", data: { tasks: [] } });
+      await vi.advanceTimersByTimeAsync(60_000);
+      mocks.confirm.mockResolvedValueOnce(false);
+      await executeThreadAction("archiveThread", owner);
+      expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ title: "归档对话？", initialFocus: "confirm" }));
+      expect(mocks.send).toHaveBeenCalledTimes(3);
+    } finally {
+      stop();
+      await vi.advanceTimersByTimeAsync(60_000);
+      vi.useRealTimers();
+    }
+    expect(mocks.send).toHaveBeenCalledTimes(3);
   });
 
   it("does not send an archive command after the running-owner confirmation is cancelled", async () => {
