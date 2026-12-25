@@ -90,13 +90,6 @@ def _paginate_slice(items: list[Any], *, start: int, limit: int) -> tuple[list[A
     return page, next_cursor
 
 
-def _extract_summary_text(summary_or_record: Any) -> str:
-    summary_text = str(getattr(summary_or_record, "summary", "") or "").strip()
-    if summary_text:
-        return summary_text
-    return str(getattr(summary_or_record, "title", "") or "").strip()
-
-
 def _message_searchable_text(msg: Mapping[str, Any]) -> str:
     parts: list[str] = []
     content = msg.get("content")
@@ -142,19 +135,9 @@ class AppServerExtendedHandlersMixin:
         return {"data": presets}
 
     async def handle_get_conversation_summary(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        """Return structured conversation summary metadata for conversationId / threadId / rolloutPath."""
-        tid = str(params.get("conversationId") or params.get("threadId") or "").strip()
-        if not tid and isinstance(params.get("rolloutPath"), str):
-            raw_path = params["rolloutPath"].strip()
-            if raw_path:
-                tid = Path(raw_path).stem
-        if not tid:
-            raise JsonRpcError(INVALID_PARAMS, "conversationId or rolloutPath is required")
+        from .thread_rollout import resolve_summary, summary_time
 
-        summary = await to_thread_cancel_safe(self.repository.get_conversation_summary, tid)
-        if summary is None:
-            raise JsonRpcError(INVALID_PARAMS, f"Conversation not found: {tid}")
-
+        summary, transcript_path = await to_thread_cancel_safe(resolve_summary, self.repository, params)
         selection = dict(getattr(summary, "model_selection", {}) or {})
         provider = str(selection.get("provider") or "").strip()
         if not provider:
@@ -165,14 +148,13 @@ class AppServerExtendedHandlersMixin:
         from backend.app_server import service as _svc
 
         cwd = str(getattr(summary, "execution_cwd", "") or getattr(summary, "workspace_root", "") or self.default_workspace)
-        transcript_path = str(self.repository.transcript_path(tid))
         return {
             "summary": {
                 "conversationId": str(summary.id),
-                "path": transcript_path,
-                "preview": _extract_summary_text(summary) or str(summary.title or ""),
-                "timestamp": str(summary.created_at or ""),
-                "updatedAt": str(summary.updated_at or ""),
+                "path": str(transcript_path),
+                "preview": _svc._extract_thread_preview(summary),
+                "timestamp": summary_time(summary.created_at),
+                "updatedAt": summary_time(summary.updated_at),
                 "modelProvider": provider,
                 "cwd": cwd,
                 "cliVersion": "0.1.0",
