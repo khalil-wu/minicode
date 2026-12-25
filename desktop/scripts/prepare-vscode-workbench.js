@@ -133,7 +133,7 @@ async function verifyBrowserExtensionEntrypoints(root) {
   return entries;
 }
 
-async function prepareSignatureVerification(snapshot, node, env, buildRoot) {
+async function prepareSignatureVerification(snapshot, node, env, buildRoot, signal) {
   const pin = production.signatureVerification;
   const lock = await fs.readFile(path.join(snapshot, pin.lockfile));
   if (sha256(lock) !== pin.lockfileSHA256) throw new Error("Original signature dependency lockfile differs.");
@@ -157,7 +157,7 @@ async function prepareSignatureVerification(snapshot, node, env, buildRoot) {
     const integrity = parsed.packages[`${name}@${version}`]?.resolution?.integrity;
     if (!/^sha512-[A-Za-z0-9+/]+=*$/.test(integrity || "")) throw new Error("Original signature package integrity is missing.");
     const url = `https://registry.npmjs.org/${name}/-/${name.split("/").at(-1)}-${version}.tgz`;
-    const response = await fetch(url);
+    const response = await fetch(url, { signal });
     if (!response.ok) throw new Error(`Original signature package download failed: ${response.status}`);
     const archive = Buffer.from(await response.arrayBuffer());
     if (`sha512-${crypto.createHash("sha512").update(archive).digest("base64")}` !== integrity) throw new Error("Original signature package integrity differs.");
@@ -199,7 +199,7 @@ async function installProductionArtifact(artifact, destinationRoot, previousRoot
   if (!resolveProductionVSCodeWorkbenchRuntime(artifact)) throw new Error("Original production artifact verification failed; preserve its build output.");
   await fs.mkdir(path.dirname(destinationRoot), { recursive: true });
   const candidate = destinationRoot + `-candidate-${process.pid}`;
-  try { await fs.access(candidate); throw new Error("Existing Code runtime candidate differs; preserve it before installation."); }
+  try { await fs.lstat(candidate); throw new Error("Existing Code runtime candidate differs; preserve it before installation."); }
   catch (error) { if (error.code !== "ENOENT") throw error; }
   await copyBuildDirectory(artifact, candidate);
   if (!resolveProductionVSCodeWorkbenchRuntime(candidate)) throw new Error("Copied production artifact verification failed; preserve its candidate.");
@@ -207,6 +207,8 @@ async function installProductionArtifact(artifact, destinationRoot, previousRoot
   try {
     await fs.access(destinationRoot);
     if (!resolveProductionVSCodeWorkbenchRuntime(destinationRoot)) throw new Error("Existing Code runtime differs; preserve it before installation.");
+    try { await fs.lstat(previousRoot); throw new Error("The previous runtime recovery path already exists."); }
+    catch (error) { if (error.code !== "ENOENT") throw error; }
     await fs.rename(destinationRoot, previousRoot);
     movedPreviousRuntime = true;
   } catch (error) { if (error.code !== "ENOENT") throw error; }
@@ -230,6 +232,7 @@ async function installProductionArtifact(artifact, destinationRoot, previousRoot
     }
     throw installError;
   }
+  return movedPreviousRuntime ? previousRoot : undefined;
 }
 
 async function resolveProductionTemporaryRoot(temporaryRoot, projectRoot = path.resolve(__dirname, "../..")) {
@@ -248,11 +251,120 @@ async function resolveProductionTemporaryRoot(temporaryRoot, projectRoot = path.
   if (!mainProject || !path.isAbsolute(mainProject)) throw new Error("The original main project temporary directory cannot be resolved.");
   const { stdout: mainCommon } = await execute("git", commonArgs, { cwd: mainProject });
   if (await fs.realpath(common.trim()) !== await fs.realpath(mainCommon.trim())) throw new Error("The temporary directory belongs to another Git project.");
-  return path.join(mainProject, ".tmp");
+  return path.join(path.dirname(mainProject), `${path.basename(mainProject)}-worktrees`, ".minicode-runtime", "wb");
+}
+
+class BuildStillRunning extends Error {}
+
+// Only this invocation's private staging directory may be removed recursively.
+// Both the caller's requested output and the previous verified runtime live
+// outside it, including when a failed candidate swap needs manual recovery.
+async function withProductionWorkspace({ temporaryRoot, buildRoot, destinationRoot, signal }, build) {
+  signal?.throwIfAborted();
+  if (buildRoot) {
+    try { await fs.lstat(buildRoot); throw new Error("The requested production build directory already exists."); }
+    catch (error) { if (error.code !== "ENOENT") throw error; }
+  }
+  let created, directory, identity;
+  try {
+    created = await fs.mkdir(temporaryRoot, { recursive: true });
+    directory = await fs.mkdtemp((await fs.realpath(temporaryRoot)) + path.sep);
+    identity = await fs.lstat(directory);
+    const tmp = path.join(directory, "t");
+    await fs.mkdir(tmp, { mode: 0o700 });
+    signal?.throwIfAborted();
+    const receipt = await build(directory, tmp);
+    signal?.throwIfAborted();
+    const name = `vscode-reh-web-${process.platform}-${process.arch}`;
+    let artifact = path.join(directory, name);
+    if (buildRoot) {
+      // Reserve exclusively only when publication is ready. Never reuse a
+      // directory that may have appeared during the build.
+      await fs.mkdir(buildRoot);
+      await fs.rename(artifact, path.join(buildRoot, name));
+      artifact = path.join(buildRoot, name);
+    }
+    const previousRoot = buildRoot ? path.join(buildRoot, "previous-runtime")
+      : `${destinationRoot}-previous-${path.basename(directory)}`;
+    const previous = await installProductionArtifact(artifact, destinationRoot, previousRoot);
+    return { ...receipt, buildRoot: buildRoot || path.dirname(destinationRoot), artifact: buildRoot ? artifact : destinationRoot,
+      destinationRoot, ...(previous && { previousRoot: previous }) };
+  } catch (error) {
+    if (error instanceof BuildStillRunning) directory = undefined; // Do not remove an active working directory.
+    throw error;
+  } finally {
+    try {
+      if (directory) {
+        const current = await fs.lstat(directory);
+        if (!current.isDirectory() || current.dev !== identity?.dev || current.ino !== identity?.ino ||
+          await fs.realpath(directory) !== directory) {
+          throw new Error(`Production staging directory changed during the build. Preserving ${directory}.`);
+        }
+        await fs.rm(directory, { recursive: true, maxRetries: 4 });
+      }
+    } finally {
+      // mkdir returns the first directory we created, or undefined when the
+      // caller already owned the parent. Never remove shared contents.
+      if (created) {
+        for (let dir = temporaryRoot; ; dir = path.dirname(dir)) {
+          try { await fs.rmdir(dir); }
+          catch (error) {
+            if (["ENOENT", "ENOTEMPTY", "EEXIST"].includes(error.code)) break;
+            throw error;
+          }
+          if (dir === created) break;
+        }
+      }
+    }
+  }
+}
+
+async function runProductionCommand(node, args, { cwd, env, signal }) {
+  signal?.throwIfAborted();
+  const group = process.platform !== "win32";
+  const child = spawn(node, args, { cwd, env, stdio: "inherit", detached: group });
+  let failure, timer;
+  const stop = how => {
+    if (!(child.pid > 1)) return;
+    try {
+      if (group) process.kill(-child.pid, how);
+      else child.kill(how);
+    } catch (error) { if (error.code !== "ESRCH") failure = error; }
+  };
+  const cancel = () => {
+    if (timer) return;
+    stop("SIGTERM");
+    timer = setTimeout(() => stop("SIGKILL"), 3000);
+  };
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    const code = await new Promise(resolve => {
+      child.once("error", error => { failure = error; });
+      child.once("close", resolve);
+    });
+    if (group && child.pid > 1) {
+      // Gulp can leave workers after its leader exits. Confirm the entire
+      // dedicated group is gone before removing their working directory.
+      const deadline = Date.now() + 6000;
+      for (;;) {
+        try { process.kill(-child.pid, 0); }
+        catch (error) { if (error.code === "ESRCH") break; if (error.code !== "EPERM") throw error; }
+        if (!timer) cancel();
+        if (Date.now() >= deadline) throw new BuildStillRunning(`Process group ${child.pid} did not stop. Preserving ${cwd}.`);
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+    }
+    if (failure) throw failure;
+    signal?.throwIfAborted();
+    if (code !== 0) throw new Error(`Original VS Code production build failed with exit ${code}.`);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
+  }
 }
 
 async function prepareProduction({ sourceRoot = path.resolve(__dirname, "../../vendor/vscode"), nodeExecutable,
-  buildRoot, temporaryRoot, destinationRoot = path.resolve(__dirname, "../.tmp/vscode-workbench-production") } = {}) {
+  buildRoot, temporaryRoot, destinationRoot = path.resolve(__dirname, "../.tmp/vscode-workbench-production"), signal } = {}) {
   sourceRoot = path.resolve(sourceRoot);
   destinationRoot = path.resolve(destinationRoot);
   const { stdout: head } = await execute("git", ["rev-parse", "HEAD"], { cwd: sourceRoot });
@@ -262,19 +374,23 @@ async function prepareProduction({ sourceRoot = path.resolve(__dirname, "../../v
   nodeExecutable = await resolveBuildNodeExecutable(sourceRoot, nodeExecutable);
   const { stdout: nodeVersion } = await execute(nodeExecutable, ["--version"]);
   if (nodeVersion.trim() !== `v${source.nodeVersion}`) throw new Error(`Preparing VS Code requires Node.js ${source.nodeVersion}.`);
-  if (!buildRoot) {
-    const output = path.resolve(__dirname, "../../output/vscode-workbench-production");
-    await fs.mkdir(output, { recursive: true });
-    buildRoot = await fs.mkdtemp(path.join(output, `${process.platform}-${process.arch}-`));
-  } else {
-    buildRoot = path.resolve(buildRoot);
-    if (buildRoot === sourceRoot || buildRoot.startsWith(sourceRoot + path.sep)) throw new Error("The production build must be isolated from the original source directory.");
-    await fs.mkdir(buildRoot); // A build must never reuse or clean another output.
-  }
-  if (buildRoot === sourceRoot || buildRoot.startsWith(sourceRoot + path.sep)) throw new Error("The production build must be isolated from the original source directory.");
   temporaryRoot = await resolveProductionTemporaryRoot(temporaryRoot);
+  if (buildRoot !== undefined) {
+    if (typeof buildRoot !== "string" || !buildRoot.trim()) throw new TypeError("An explicit --build-root path is required.");
+    buildRoot = path.resolve(buildRoot);
+  }
+  for (const root of [temporaryRoot, buildRoot]) {
+    if (root && (root === sourceRoot || root.startsWith(sourceRoot + path.sep))) throw new Error("The production build must be isolated from the original source directory.");
+  }
+  return withProductionWorkspace({ temporaryRoot, buildRoot, destinationRoot, signal },
+    (directory, tmp) => buildProductionArtifact(sourceRoot, nodeExecutable, directory, tmp, signal));
+}
+
+async function buildProductionArtifact(sourceRoot, node, buildRoot, tmp, signal) {
+  signal?.throwIfAborted();
   const snapshot = path.join(buildRoot, "vscode");
   await copyBuildDirectory(sourceRoot, snapshot);
+  signal?.throwIfAborted();
   // Nested submodules can have a .git file pointing at the parent checkout.
   // Replace only this newly copied metadata with an independent local clone.
   const gitClone = path.join(buildRoot, "source-git");
@@ -282,22 +398,21 @@ async function prepareProduction({ sourceRoot = path.resolve(__dirname, "../../v
   await fs.rm(path.join(snapshot, ".git"), { recursive: true, force: true });
   await fs.rename(path.join(gitClone, ".git"), path.join(snapshot, ".git"));
   await fs.rm(gitClone, { recursive: true, force: true });
-  const node = nodeExecutable;
-  // The original tsx postinstall opens a Unix-domain socket under os.tmpdir().
-  // Keep that path short; callers can select a temporary directory on their
-  // requested volume without changing any original build or extension script.
-  temporaryRoot = path.resolve(temporaryRoot); await fs.mkdir(temporaryRoot, { recursive: true });
-  const tmp = await fs.mkdtemp(path.join(temporaryRoot, "vscode-"));
-  const env = { ...process.env, PATH: `${path.dirname(node)}${path.delimiter}${process.env.PATH || ""}`, TMPDIR: tmp, TMP: tmp, TEMP: tmp };
+  signal?.throwIfAborted();
+  // tsx opens a Unix socket in os.tmpdir(). Keep the socket directory short
+  // and the build's home, caches and downloaded archives inside this run.
+  const home = path.join(buildRoot, "home"), cache = path.join(buildRoot, "cache");
+  await fs.mkdir(home);
+  const env = { ...process.env, PATH: `${path.dirname(node)}${path.delimiter}${process.env.PATH || ""}`, TMPDIR: tmp, TMP: tmp, TEMP: tmp,
+    HOME: home, USERPROFILE: home, CFFIXED_USER_HOME: home, XDG_CACHE_HOME: cache, XDG_CONFIG_HOME: path.join(home, ".config"),
+    XDG_STATE_HOME: path.join(home, ".local/state"), XDG_DATA_HOME: path.join(home, ".local/share"), XDG_RUNTIME_DIR: tmp,
+    npm_config_cache: path.join(cache, "npm"), NPM_CONFIG_CACHE: path.join(cache, "npm"), YARN_CACHE_FOLDER: path.join(cache, "yarn"),
+    PYTHONPYCACHEPREFIX: path.join(cache, "python"), PIP_CACHE_DIR: path.join(cache, "pip") };
   delete env.ELECTRON_RUN_AS_NODE; delete env.NODE_OPTIONS; delete env.VSCODE_DEV;
   // getVersion() reads the fixed independent Git HEAD. CI publication variables
   // belong to the original release pipeline, which this local build does not run.
   delete env.BUILD_SOURCEVERSION; delete env.VSCODE_QUALITY;
-  const run = args => new Promise((resolve, reject) => {
-    const child = spawn(node, args, { cwd: snapshot, env, stdio: "inherit" });
-    child.once("error", reject);
-    child.once("exit", code => code === 0 ? resolve() : reject(new Error(`Original VS Code production build failed with exit ${code}.`)));
-  });
+  const run = args => runProductionCommand(node, args, { cwd: snapshot, env, signal });
   const productPath = path.join(snapshot, "product.json"), originalProduct = await fs.readFile(productPath);
   const original = JSON.parse(originalProduct);
   if (original.version && original.version !== source.version) throw new Error("VS Code product version differs from the fixed source.");
@@ -314,7 +429,7 @@ async function prepareProduction({ sourceRoot = path.resolve(__dirname, "../../v
     if (JSON.stringify(JSON.parse(await fs.readFile(productPath)).builtInExtensions) !== JSON.stringify(original.builtInExtensions)) {
       throw new Error("Original product mixin did not preserve the fixed built-in extensions.");
     }
-    signatureVerification = await prepareSignatureVerification(snapshot, node, env, buildRoot);
+    signatureVerification = await prepareSignatureVerification(snapshot, node, env, buildRoot, signal);
     // The REH web bundler includes every manifest with a browser entry in its
     // original built-in web registry. Build those entries with the original
     // browser task before REH's vsce packaging collects their dist directories.
@@ -344,9 +459,7 @@ async function prepareProduction({ sourceRoot = path.resolve(__dirname, "../../v
   receipt.browserExtensionEntriesSHA256 = sha256(JSON.stringify(receipt.browserExtensionEntries));
   receipt.artifactSHA256 = sha256(JSON.stringify(receipt.files));
   await fs.writeFile(path.join(artifact, production.receiptFile), JSON.stringify(receipt, null, 2) + "\n", { flag: "wx" });
-  await installProductionArtifact(artifact, destinationRoot, path.join(buildRoot, "previous-runtime"));
-  await fs.rm(tmp, { recursive: true, force: true });
-  return { ...receipt, buildRoot, artifact, destinationRoot };
+  return receipt;
 }
 
 async function resolveBuildNodeExecutable(sourceRoot, nodeExecutable) {
@@ -416,12 +529,20 @@ if (require.main === module) {
   const buildIndex = process.argv.indexOf("--build-root");
   const temporaryIndex = process.argv.indexOf("--tmp-root");
   const prepareRuntime = process.argv.includes("--development") ? prepare : prepareProduction;
-  prepareRuntime({ nodeExecutable: index < 0 ? undefined : process.argv[index + 1] ?? "",
+  const controller = new AbortController();
+  const signals = prepareRuntime === prepareProduction ? ["SIGHUP", "SIGINT", "SIGTERM"] : [];
+  const cancel = signal => {
+    controller.abort(new Error(`Production workbench preparation cancelled by ${signal}.`));
+    process.exitCode = 128 + require("node:os").constants.signals[signal];
+  };
+  for (const signal of signals) process.on(signal, cancel);
+  prepareRuntime({ signal: controller.signal, nodeExecutable: index < 0 ? undefined : process.argv[index + 1] ?? "",
     buildRoot: buildIndex < 0 ? undefined : process.argv[buildIndex + 1] ?? "",
     temporaryRoot: temporaryIndex < 0 ? undefined : process.argv[temporaryIndex + 1] ?? "" }).then(receipt => {
     process.stdout.write(JSON.stringify(receipt, null, 2) + "\n");
-  }).catch(error => { process.stderr.write(error.message + "\n"); process.exitCode = 1; });
+  }).catch(error => { process.stderr.write(error.message + "\n"); process.exitCode ||= 1; })
+    .finally(() => { for (const signal of signals) process.off(signal, cancel); });
 }
 
-module.exports = { prepare, prepareProduction, withWorkbenchConfigurationDefaults, withLegacyDraftRecoveryPatch,
+module.exports = { prepare, prepareProduction, withProductionWorkspace, runProductionCommand, withWorkbenchConfigurationDefaults, withLegacyDraftRecoveryPatch,
   withWorkbenchFacadeExports, productionArtifactFiles, verifyBrowserExtensionEntrypoints, installProductionArtifact, resolveBuildNodeExecutable, resolveProductionTemporaryRoot };
