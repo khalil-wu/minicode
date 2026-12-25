@@ -259,3 +259,12 @@ The classic layout retains its outside padding and toolbar space. The
 separate personalization instructions editor owns its full-width toolbar.
 The installed ZjnI page and the shared heading/body probes are recorded
 separately under output/parity-1223/panels in the integration worktree.
+
+Appearance search rows, ChatGPT 26.1218.51550, webview.asar/webview/assets/async/
+950469.01942da596.js, UTF-16 offsets 153062, 164444 and 168930, passes
+separateModes, spellCheck and diffMarkers to the shared settings row.
+At 183206 searchAnchor receives the catalog ID by default. In particular,
+Spell check retains general-composer-spell-check in the appearance panel.
+182679.127b0c668f.js at 1519681 assigns id, data-settings-search-entry
+and tabIndex -1. 317020.5a3de4987d.js at 18106 centers and focuses that
+row. The existing SettingsCenter lookup handles these three anchors.

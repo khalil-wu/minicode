@@ -51,6 +51,13 @@ export const SPEED_SETTING = {
   enDescription: "Choose how quickly MiniCode runs across chats, subagents, and compaction", keywords: "",
 } as const satisfies SettingsOption;
 
+// 950469.01942da596.js shares these IDs between the catalog and the row.
+export const APPEARANCE_SETTING_IDS = {
+  spellCheck: "general-composer-spell-check",
+  diffMarkers: "appearance-diff-markers",
+  separateModes: "appearance-separate-modes",
+} as const;
+
 // 193643.a83ed1265d.js, Hu5Z.B / Hu5Z.f. Mini mode registers the
 // collection, creator, shortcut, visibility choices and selected pet size.
 export const PET_SETTINGS = {
@@ -213,16 +220,16 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["界面字号", "调整 MiniCode 的基础字号", "字号 字体 px"],
     ["代码字体大小", "调整聊天和差异视图中代码使用的基础字号", "字号 代码 字体 px diff"],
     ["减少动态效果", "减少动画效果或匹配系统设置", "减少动画 动效 无动画 system on off"],
-    ["分别设置浅色和深色模式", "分别选择各自的主题、颜色和字体", "light dark separate 浅色 深色"],
+    ["分别设置浅色和深色模式", "分别选择各自的主题、颜色和字体", "light dark separate 浅色 深色", { settingId: APPEARANCE_SETTING_IDS.separateModes }],
     // Installed LEaj.vx/L2: these entries target the existing AppearanceColors rows.
     ["强调色", "设置高亮显示和选中控件的颜色", ""],
     ["背景", "设置应用内容的背景颜色", ""],
     ["前景", "选择主要文本颜色", ""],
     ["对比度", "调整浅色或深色主题的对比度。", "contrast 主题 背景 前景"],
     ["半透明侧边栏", "让背景透过侧边栏显示", "", { requiresTranslucency: true, enTitle: "Translucent sidebar", enDescription: "Let the background show through the sidebar" }],
-    ["差异标记", "使用颜色或 +/- 标记显示更改", "diff markers symbols 颜色 符号 更改"],
+    ["差异标记", "使用颜色或 +/- 标记显示更改", "diff markers symbols 颜色 符号 更改", { settingId: APPEARANCE_SETTING_IDS.diffMarkers }],
     ["使用指针光标", "悬停交互元素时切换为指针光标", "pointer cursor mouse 鼠标 光标 手形"],
-    ["拼写检查", "输入时自动为拼写错误的单词添加下划线", "spell check spelling 拼写 单词 下划线"],
+    ["拼写检查", "输入时自动为拼写错误的单词添加下划线", "spell check spelling 拼写 单词 下划线", { settingId: APPEARANCE_SETTING_IDS.spellCheck }],
     ["Dock 图标", "选择应用在 Dock 中使用的图标", "dock icon macOS 图标"],
     ["字体平滑", "使用 macOS 原生字体抗锯齿", "font smoothing antialiasing 字体 平滑"],
   ]),

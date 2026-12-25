@@ -104,7 +104,7 @@ describe("Native Settings search destinations", () => {
     const localizedCatalog = catalog.map(option => option.sourceTitle === "拼写检查" ? { ...option, title } : option);
     expect(rankSettingsSearchResults(panels, localizedCatalog, title)).toContainEqual({
       tab: "appearance", panelTab: "appearance", panelLabel: "外观", label: title,
-      target: { title, sourceTitle: "拼写检查" },
+      target: { title, sourceTitle: "拼写检查", settingId: "general-composer-spell-check" },
     });
   });
 
