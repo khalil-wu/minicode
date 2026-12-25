@@ -22,6 +22,73 @@
   gap: 10px;
 }
 
+[data-settings-section="file-type-handlers-files"] {
+  --settings-hairline-border: var(--border-subtle);
+  --codex-border-default: var(--border-subtle);
+  gap: 0;
+}
+
+.settings-center-main[data-settings-panel="fileTypeHandlers"] .file-type-handlers-section .settings-section-heading:has(.settings-section-description) {
+  gap: 2px;
+}
+
+.settings-center-main[data-settings-panel] [data-settings-section="file-type-handlers-files"] .settings-section-description {
+  font-weight: 400;
+}
+
+.file-type-handlers-section > .settings-row {
+  padding-inline: 0;
+}
+
+[data-file-viewer-extension] .settings-row-description [role="alert"] {
+  color: var(--color-text-danger);
+}
+
+.settings-action-button.file-type-handlers-retry {
+  border-radius: 10px;
+  corner-shape: round;
+}
+
+/* The desktop outline button shows feedback on press or open, the web button on hover. */
+[data-file-viewer-extension] .settings-select .mc-select-trigger,
+:root[data-minicode-window-type="electron"] [data-file-viewer-extension] .settings-select:not([data-open="true"]) .mc-select-trigger:hover:not(:active) {
+  background: light-dark(var(--codex-background-control), rgb(from var(--codex-base-ink) r g b / .03));
+  border-color: var(--codex-border-default);
+  font-weight: var(--font-ui-weight);
+}
+
+[data-file-viewer-extension] .settings-select[data-open="true"] .mc-select-trigger,
+[data-file-viewer-extension] .settings-select .mc-select-trigger:active {
+  background: var(--codex-background-secondary-soft-alpha);
+}
+
+#root [data-file-viewer-extension] .mc-select-trigger:focus-visible {
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--codex-ring-secondary);
+}
+
+.mc-select-popover.file-type-handlers-menu[data-settings-select="true"] {
+  --menu-surface: var(--codex-surface-elevated-secondary);
+  margin-inline-start: -1px;
+  padding: 6px;
+  outline: none;
+}
+
+:root[data-theme="dark"] .file-type-handlers-menu {
+  --settings-menu-shadow: inset 0 0 0 .5px var(--border-subtle), 0 8px 16px -4px rgb(0 0 0 / 12%);
+}
+
+.file-type-handlers-menu .mc-select-option-label {
+  font-weight: var(--fw-medium);
+}
+
+.mc-select-popover.file-type-handlers-menu[data-settings-select="true"] .mc-select-check {
+  display: inline-flex;
+  flex: 0 0 18px;
+  opacity: 1;
+}
+
 .file-type-handlers-row {
   display: flex;
   flex-direction: column;
@@ -103,11 +170,6 @@
   padding: 12px 14px;
   font-size: var(--text-sm);
   color: var(--text-secondary);
-}
-
-.file-type-handlers-status-row + .file-type-handlers-status-row,
-.file-type-handlers-row + .file-type-handlers-status-row {
-  border-top: 1px solid var(--border-subtle);
 }
 
 .file-type-handlers-loading {

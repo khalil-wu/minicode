@@ -290,7 +290,11 @@ describe("FileTypeHandlersTab UI & persistence", () => {
     // File opening still walks suffixes. The row must let us explicitly replace the missing plugin.
     expect(resolvePreferredFileViewer("local", "report.data.csv", [ALPHA_VIEWER], getPrefs().preferredViewers as Record<string, string>)).toBe("default");
     fireEvent.click(trigger);
-    fireEvent.click(await screen.findByRole("option", { name: "内置" }));
+    const builtIn = await screen.findByRole("menuitemradio", { name: "内置" });
+    expect(builtIn.getAttribute("aria-checked")).toBe("false");
+    expect(trigger.getAttribute("aria-haspopup")).toBe("menu");
+    expect(screen.getByRole("menu").contains(builtIn)).toBe(true);
+    fireEvent.click(builtIn);
     await waitFor(() => expect(getPrefs().preferredViewers).toEqual({ [csv]: "default", [compound]: "default" }));
   });
 
@@ -320,7 +324,7 @@ describe("FileTypeHandlersTab UI & persistence", () => {
     render(<LanguageProvider locale="zh-CN"><FileTypeHandlersTab /></LanguageProvider>);
     const trigger = await screen.findByRole("button", { name: /^选择 \.csv 文件的查看器/ });
     fireEvent.click(trigger);
-    fireEvent.click(await screen.findByRole("option", { name: "Sheet Alpha" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "Sheet Alpha" }));
     const retry = await screen.findByRole("button", { name: "重试" });
     let rejectRetry!: () => void;
     stub.preferences.set.mockImplementationOnce(() => new Promise((_resolve, reject) => {
@@ -329,11 +333,13 @@ describe("FileTypeHandlersTab UI & persistence", () => {
     fireEvent.click(retry);
     await waitFor(() => expect(rejectRetry).toBeDefined());
     try {
-      expect(screen.getByRole("alert").textContent).toContain("无法保存");
+      expect(screen.getByRole("alert").textContent).toContain("未能保存您的文件处理程序偏好设置");
       expect(retry.getAttribute("aria-busy")).toBe("true");
+      expect(retry.hasAttribute("disabled")).toBe(true);
+      expect(retry.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
       expect(document.getElementById(retry.getAttribute("aria-describedby")!)?.textContent).toBe(".csv");
       fireEvent.click(trigger);
-      fireEvent.click(await screen.findByRole("option", { name: "Sheet Beta" }));
+      fireEvent.click(await screen.findByRole("menuitemradio", { name: "Sheet Beta" }));
       expect(trigger.textContent).toContain("Sheet Beta");
       expect(screen.queryByRole("alert")).toBeNull();
     } finally {
@@ -370,15 +376,15 @@ describe("FileTypeHandlersTab UI & persistence", () => {
 
     const csvTrigger = await screen.findByRole("button", { name: /^选择 .csv 文件的查看器/ });
     fireEvent.click(csvTrigger);
-    fireEvent.click(await screen.findByRole("option", { name: "Sheet Alpha" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "Sheet Alpha" }));
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("无法保存你的文件处理程序偏好设置");
+    expect(alert.textContent).toContain("未能保存您的文件处理程序偏好设置");
     expect(csvTrigger.textContent).toContain("Sheet Alpha");
     expect(window.localStorage.getItem("minicode:preferredViewers")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
-    await waitFor(() => expect(screen.queryByText("无法保存你的文件处理程序偏好设置")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("未能保存您的文件处理程序偏好设置")).toBeNull());
     expect(JSON.parse(window.localStorage.getItem("minicode:preferredViewers") || "{}")).toEqual({
       [preferredViewerStorageKey("local", "csv")]: pluginViewerIdentity(ALPHA_VIEWER),
     });
@@ -402,7 +408,7 @@ describe("FileTypeHandlersTab UI & persistence", () => {
 
     // Pick Sheet Alpha
     fireEvent.click(csvTrigger);
-    fireEvent.click(await screen.findByRole("option", { name: "Sheet Alpha" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "Sheet Alpha" }));
     await waitFor(() => expect(csvTrigger.textContent).toContain("Sheet Alpha"));
     expect((getPrefs().preferredViewers as Record<string, string>)[preferredViewerStorageKey("local", "csv")]).toBe(
       pluginViewerIdentity(ALPHA_VIEWER),
@@ -410,7 +416,8 @@ describe("FileTypeHandlersTab UI & persistence", () => {
 
     // Switch to Built-in
     fireEvent.click(csvTrigger);
-    fireEvent.click(await screen.findByRole("option", { name: "内置" }));
+    expect((await screen.findByRole("menuitemradio", { name: "Sheet Alpha" })).getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "内置" }));
     await waitFor(() => expect(csvTrigger.textContent).toContain("内置"));
 
     // Remount and verify Built-in persisted
@@ -486,11 +493,11 @@ describe("FileTypeHandlersTab UI & persistence", () => {
 
     // Catalog error banner appears with Retry
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("无法加载文件处理程序");
+    expect(alert.textContent).toContain("文件处理程序加载失败");
 
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
 
-    await waitFor(() => expect(screen.queryByText("无法加载文件处理程序")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("文件处理程序加载失败")).toBeNull());
     // Saved Alpha plugin is not in reloaded catalog -> shows "未设置"
     expect(screen.getByRole("button", { name: /^选择 \.csv 文件的查看器/ }).textContent).toContain("未设置");
     // Saved Owned App server is not in reloaded catalog -> shows "不可用"
@@ -515,15 +522,15 @@ describe("FileTypeHandlersTab UI & persistence", () => {
 
     const csvTrigger = await screen.findByRole("button", { name: /^选择 \.csv 文件的查看器/ });
     fireEvent.click(csvTrigger);
-    fireEvent.click(await screen.findByRole("option", { name: "Sheet Alpha" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "Sheet Alpha" }));
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("无法保存你的文件处理程序偏好设置");
+    expect(alert.textContent).toContain("未能保存您的文件处理程序偏好设置");
     // Attempted selection stays visible while in error state
     expect(csvTrigger.textContent).toContain("Sheet Alpha");
 
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
-    await waitFor(() => expect(screen.queryByText("无法保存你的文件处理程序偏好设置")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("未能保存您的文件处理程序偏好设置")).toBeNull());
     expect((getPrefs().preferredViewers as Record<string, string>)[preferredViewerStorageKey("local", "csv")]).toBe(
       pluginViewerIdentity(ALPHA_VIEWER),
     );

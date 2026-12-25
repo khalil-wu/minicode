@@ -1,10 +1,20 @@
 File viewer preference rows
 
 Source reviewed in the installed ChatGPT 26.1218.51550 (48034) webview.asar.
-webview/assets/async/139892.6783df5362.js, sPQ7.E, L and D
+webview/assets/async/139892.6783df5362.js, VqFf, sPQ7.F, E, L, D, O and N
 SHA-256 5ce4184c339556bdd23736caca14da9bd0d7374e880a1bd297cb1fffadda545c
 webview/assets/async/509236.9d5822ab29.js, AwDt.p, Zoa6, H5Ag
-SHA-256 $(node -p "require('/Users/wujiawei/.codex/worktrees/minicode-desktop-integration-20261214/MiniCode/output/continue-1225/viewers/modules.json').find(x=>x.id==='Zoa6').hash")
+SHA-256 415579242dff28b125fdd2a0d8cdff71efb98f25672e9cfc6e53eb98190f424a
+webview/assets/async/182679.127b0c668f.js, CqHs.i, krsY.t, G6yb.A and RadioGroup
+SHA-256 a944b39a1b74c7452ff6aa51cccf841f2e78e8ec803c93223534e1402d11c327
+webview/assets/async/250745.c4eaeae9c7.js, R60d.v
+SHA-256 09bff91ef0a6f7460261f47743bc473bab9658bce69feea62d33bbf25661e39d
+webview/assets/async/102377.35a61144c2.js, yPHX.X.Header
+SHA-256 d68b2029dcde44c4605cbd15d92cfefcb7c0bc38cea8e37994c2fb28f3d4fc63
+
+The non-standalone settings container in 946952.edf0b1fbea.js (a0)
+sets data-settings-panel. The content wrapper in 317020.5a3de4987d.js
+(hVgX.P) provides the settings group and density for the section and rows.
 
 The settings row reads its exact host and extension. Only the file opener
 falls back to shorter suffixes. The latest mutation owns the displayed
