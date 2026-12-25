@@ -3090,7 +3090,7 @@ function inferSourceFormat(artifactType, sourceFormat, filePath, delimiter) {
   return artifactType === "presentation" ? "pptx" : "xlsx";
 }
 
-function writeBufferAtomically(targetPath, buffer) {
+function writeBufferAtomically(targetPath, buffer, expectedHash, originalPath) {
   const resolved = path.resolve(targetPath);
   const dir = path.dirname(resolved);
   const base = path.basename(resolved);
@@ -3100,9 +3100,28 @@ function writeBufferAtomically(targetPath, buffer) {
   const tmpPath = path.join(dir, `.${base}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`);
   try {
     fs.writeFileSync(tmpPath, buffer);
+    // Verify after staging, as in artifactDocuments.materialize. Only a new
+    // copy may be absent when saving an imported file.
+    if (expectedHash) {
+      let diskHash = null;
+      try {
+        diskHash = sha256Hex(fs.readFileSync(resolved));
+      } catch (err) {
+        if (err?.code !== "ENOENT") throw err;
+      }
+      const newCopy = diskHash === null && (!originalPath || resolved !== path.resolve(originalPath));
+      if (!newCopy && diskHash !== expectedHash) {
+        throw makeHostError(
+          `File '${targetPath}' was modified externally since it was opened. Resolve conflict or export a copy.`,
+          "ERR_EXTERNAL_CONFLICT",
+          { filePath: targetPath },
+        );
+      }
+    }
     fs.renameSync(tmpPath, resolved);
   } catch (err) {
     try { fs.unlinkSync(tmpPath); } catch { /* ignore cleanup failure */ }
+    if (err?.code === "ERR_EXTERNAL_CONFLICT") throw err;
     throw makeHostError(
       `Failed to save artifact to '${targetPath}': ${err instanceof Error ? err.message : String(err)}`,
       "ERR_SAVE_FAILED",
@@ -3484,20 +3503,6 @@ function createArtifactSessionHost({
     const session = requireSession(sessionId);
     const targetPath = typeof filePath === "string" && filePath.trim() ? filePath.trim() : session.filePath;
     if (targetPath) {
-      if (session.sourceFileHash && !force && fs.existsSync(targetPath)) {
-        try {
-          const currentDiskHash = sha256Hex(fs.readFileSync(targetPath));
-          if (currentDiskHash !== session.sourceFileHash) {
-            throw makeHostError(
-              `File '${targetPath}' was modified externally since it was opened. Resolve conflict or export a copy.`,
-              "ERR_EXTERNAL_CONFLICT",
-              { filePath: targetPath },
-            );
-          }
-        } catch (err) {
-          if (err?.code === "ERR_EXTERNAL_CONFLICT") throw err;
-        }
-      }
       const lower = targetPath.toLowerCase();
       let payloadBuffer;
       if (session.artifactType === "spreadsheet") {
@@ -3513,7 +3518,7 @@ function createArtifactSessionHost({
       } else {
         payloadBuffer = Buffer.from(`${JSON.stringify(serializeSession(session), null, 2)}\n`, "utf8");
       }
-      writeBufferAtomically(targetPath, payloadBuffer);
+      writeBufferAtomically(targetPath, payloadBuffer, force ? null : session.sourceFileHash, session.filePath);
       session.filePath = targetPath;
       session.sourceFileHash = sha256Hex(payloadBuffer);
     }
