@@ -213,6 +213,51 @@ async def test_mid_turn_settings_keep_the_issuing_request_and_restore_the_next_t
             await service.shutdown()
 
 
+@pytest.mark.parametrize("native", [True, False])
+def test_same_slug_profiles_only_use_the_active_catalog(tmp_path, native):
+    from backend.config_helpers import get_provider_profiles
+    from backend.llm.model_catalog import scoped_custom_model_catalog
+    from backend.llm.model_runtime import ModelRuntime
+
+    slug = "paired-profile-model"
+    row = {**(_persistent_record(slug) if native else {"slug": slug}),
+        "context_window": 126_000, "max_context_window": 126_000,
+        "model_messages": {"instructions_template": "Base", "persistent_instructions": "Scoped template."},
+        "experimental_supported_tools": ["send_user_message_async"],
+        "supported_reasoning_levels": [{"effort": "persistent", "description": "Persistent"}],
+        "default_reasoning_level": "persistent"}
+    path = tmp_path / "models.json"
+    path.write_text(json.dumps({"models": [row, {**row, "slug": "second-model"}]}))
+    profiles = {name: {"provider": "custom", "model": slug, "wire_api": "responses",
+        "base_url": f"http://127.0.0.1:{port}/v1", "available_models": [slug, slug + "-preview"]}
+        for port, name in enumerate(("first", "other", "explicit"), start=10)}
+    profiles["explicit"]["reasoning_effort_levels"] = ["high"]
+
+    def config(active):
+        return {"llm": {"provider": active, "provider_profiles": profiles}, "model_catalog_json": str(path)}
+
+    runtime = ModelRuntime(settings_snapshot=config("first"), provider_configs={}, cwd=tmp_path)
+    try:
+        for active, inactive in (("first", "other"), ("other", "first")):
+            if active == "other":
+                runtime.refresh(settings_snapshot=config(active))
+            with scoped_custom_model_catalog(runtime.custom_model_catalog):
+                sections = get_provider_profiles(config(active), resolve_credentials=False)
+            for pid, expected in ((active, ["persistent"]), (inactive, []), ("explicit", ["high"])):
+                model = runtime.get_model(pid, slug)
+                payload = runtime.provider_payload(pid, slug)
+                assert model.reasoning_effort_levels == tuple(expected)
+                assert sections[pid]["reasoning_effort_levels"] == payload["reasoning_effort_levels"] == expected
+                assert payload["reasoning_effort_wire_map"] == ({"persistent": "disabled"} if pid == active else {})
+                assert model.model_messages.get("persistent_instructions") == ("Scoped template." if pid == active else None)
+                assert model.extra.get("experimental_supported_tools") == (row["experimental_supported_tools"] if pid == active else None)
+                assert (model.context_window == row["context_window"]) == (pid == active)
+                assert (runtime.get_model(pid, slug + "-preview").context_window == row["context_window"]) == (pid == active)
+                assert (runtime.get_model(pid, "second-model") is not None) == (native and pid == active)
+    finally:
+        runtime.retire()
+
+
 def test_scoped_compact_catalog_keeps_provider_overrides_and_never_lends_prompts_to_prefixes():
     from backend.llm.model_catalog import parse_custom_model_catalog_payload, scoped_custom_model_catalog
     from backend.llm.model_runtime_definitions import _base_model

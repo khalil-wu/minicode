@@ -319,12 +319,14 @@ def is_custom_model_catalog_scoped() -> bool:
 @contextmanager
 def scoped_custom_model_catalog(
     entries: Mapping[str, ResponsesModelCatalogEntry] | None,
+    *,
+    provider_id: str | None = None,
 ):
-    """Bind an isolated custom model catalog for the current config/runtime evaluation."""
+    """Scope every lookup, including context prefixes and effort aliases, to one catalog owner."""
     normalized = {
         str(slug or "").strip().lower(): entry
         for slug, entry in (entries or {}).items()
-        if str(slug or "").strip()
+        if str(slug or "").strip() and (provider_id is None or entry.belongs_to(provider_id))
     }
     token = _SCOPED_CUSTOM_MODEL_CATALOG.set(normalized)
     try:

@@ -13,6 +13,7 @@ from backend.atomic_io import (
 from backend.feature_flags import coerce_feature_bool
 from backend.llm.model_catalog import (
     MODEL_CONTEXT_WINDOW_DEFAULT,
+    custom_model_catalog_snapshot,
     is_custom_model_catalog_scoped,
     resolve_custom_model_catalog_from_settings,
     responses_model_catalog_entry,
@@ -1008,6 +1009,24 @@ def _reasoning_effort_projection(
     }
 
 
+def _provider_model_settings(
+    provider_id: str, model: str, wire_api: str, effort: str, model_metadata: Mapping[str, Any], declared_levels: Any,
+) -> tuple[dict[str, Any], list[str], dict[str, Any]]:
+    from backend.llm.reasoning_effort import reasoning_effort_levels
+
+    # Resolving a profile projects model defaults back into its settings. Limit
+    # all fallback lookups before those values can become explicit declarations.
+    entries = custom_model_catalog_snapshot() if wire_api == "responses" else {}
+    with scoped_custom_model_catalog(entries, provider_id=provider_id):
+        metadata = get_provider_model_metadata({
+            "model": model, "model_metadata": model_metadata, "reasoning_effort_levels": declared_levels,
+        }, model)
+        levels = list(reasoning_effort_levels(model, wire_api, metadata["reasoning_effort_levels"]))
+        projection = _reasoning_effort_projection(model=model, wire_api=wire_api, configured=effort, levels=levels,
+            default_effort=metadata["default_reasoning_effort"])
+    return metadata, levels, projection
+
+
 def _select_custom_model(model: str, available_models: list[str]) -> str:
     """Select a model without inferring its vendor from the wire protocol.
 
@@ -1228,30 +1247,9 @@ def _normalize_provider_profile_section(
     models_source = str(provider_data.get("models_source") or "").strip()
     model_metadata = _coerce_model_metadata(provider_data.get("model_metadata"))
     model_labels = _coerce_model_labels(provider_data.get("model_labels"))
-    resolved_metadata = get_provider_model_metadata(
-        {
-            "model": model,
-            "model_metadata": model_metadata,
-            "reasoning_effort_levels": provider_data.get("reasoning_effort_levels"),
-        },
-        model,
-    )
     reasoning_effort = str(provider_data.get("reasoning_effort") or "").strip().lower()
-    from backend.llm.reasoning_effort import reasoning_effort_levels as resolve_effort_levels
-
-    reasoning_effort_levels = list(
-        resolve_effort_levels(
-            model,
-            wire_api,
-            resolved_metadata["reasoning_effort_levels"],
-        )
-    )
-    reasoning_projection = _reasoning_effort_projection(
-        model=model,
-        wire_api=wire_api,
-        configured=reasoning_effort,
-        levels=reasoning_effort_levels,
-        default_effort=resolved_metadata["default_reasoning_effort"],
+    resolved_metadata, reasoning_effort_levels, reasoning_projection = _provider_model_settings(
+        profile_id, model, wire_api, reasoning_effort, model_metadata, provider_data.get("reasoning_effort_levels"),
     )
     if normalized_base == "anthropic":
         responses_reasoning_summary = "off"
@@ -1641,30 +1639,16 @@ def _llm_history(
         )
         available_models = _coerce_model_list(raw.get("available_models"))
         model_metadata = _coerce_model_metadata(raw.get("model_metadata"))
-        resolved_metadata = get_provider_model_metadata(
-            {
-                "model": model,
-                "model_metadata": model_metadata,
-                "reasoning_effort_levels": raw.get("reasoning_effort_levels"),
-            },
-            model,
-        )
         reasoning_effort = str(raw.get("reasoning_effort") or "").strip().lower()
-        reasoning_projection = (
-            _reasoning_effort_projection(
-                model=model,
-                wire_api=wire_api,
-                configured=reasoning_effort,
-                levels=resolved_metadata["reasoning_effort_levels"],
-                default_effort=resolved_metadata["default_reasoning_effort"],
-            )
-            if provider != "anthropic"
-            else {
+        resolved_metadata, _, reasoning_projection = _provider_model_settings(
+            resolved_profile_id, model, wire_api, reasoning_effort, model_metadata, raw.get("reasoning_effort_levels"),
+        )
+        if provider == "anthropic":
+            reasoning_projection = {
                 "configured_reasoning_effort": "",
                 "effective_reasoning_effort": "",
                 "reasoning_effort_supported": False,
             }
-        )
         api_key = _profile_api_key(provider, base_url, profile_id=resolved_profile_id)
         request_material = _provider_request_material(
             raw,
@@ -2053,29 +2037,8 @@ def get_openai_settings(settings_data: dict[str, Any] | None = None, *, resolve_
     models_source = str(provider_data.get("models_source") or "").strip()
     model_metadata = _coerce_model_metadata(provider_data.get("model_metadata"))
     model_labels = _coerce_model_labels(provider_data.get("model_labels"))
-    resolved_metadata = get_provider_model_metadata(
-        {
-            "model": model,
-            "model_metadata": model_metadata,
-            "reasoning_effort_levels": provider_data.get("reasoning_effort_levels"),
-        },
-        model,
-    )
-    from backend.llm.reasoning_effort import reasoning_effort_levels as resolve_effort_levels
-
-    reasoning_effort_levels = list(
-        resolve_effort_levels(
-            model,
-            wire_api,
-            resolved_metadata["reasoning_effort_levels"],
-        )
-    )
-    reasoning_projection = _reasoning_effort_projection(
-        model=model,
-        wire_api=wire_api,
-        configured=reasoning_effort,
-        levels=reasoning_effort_levels,
-        default_effort=resolved_metadata["default_reasoning_effort"],
+    resolved_metadata, reasoning_effort_levels, reasoning_projection = _provider_model_settings(
+        "openai", model, wire_api, reasoning_effort, model_metadata, provider_data.get("reasoning_effort_levels"),
     )
     image_fields = _provider_image_fields(
         "openai",
@@ -2176,32 +2139,11 @@ def get_anthropic_settings(settings_data: dict[str, Any] | None = None, *, resol
     models_source = str(provider_data.get("models_source") or "").strip()
     model_metadata = _coerce_model_metadata(provider_data.get("model_metadata"))
     model_labels = _coerce_model_labels(provider_data.get("model_labels"))
-    resolved_metadata = get_provider_model_metadata(
-        {
-            "model": model,
-            "model_metadata": model_metadata,
-            "reasoning_effort_levels": provider_data.get("reasoning_effort_levels"),
-        },
-        model,
-    )
     reasoning_effort = str(
         provider_data.get("reasoning_effort") or os.getenv("ANTHROPIC_REASONING_EFFORT", "")
     ).strip().lower()
-    from backend.llm.reasoning_effort import reasoning_effort_levels as resolve_effort_levels
-
-    reasoning_effort_levels = list(
-        resolve_effort_levels(
-            model,
-            "anthropic",
-            resolved_metadata["reasoning_effort_levels"],
-        )
-    )
-    reasoning_projection = _reasoning_effort_projection(
-        model=model,
-        wire_api="anthropic",
-        configured=reasoning_effort,
-        levels=reasoning_effort_levels,
-        default_effort=resolved_metadata["default_reasoning_effort"],
+    resolved_metadata, reasoning_effort_levels, reasoning_projection = _provider_model_settings(
+        "anthropic", model, "anthropic", reasoning_effort, model_metadata, provider_data.get("reasoning_effort_levels"),
     )
     image_fields = _provider_image_fields(
         "anthropic",
@@ -2344,29 +2286,8 @@ def get_custom_settings(settings_data: dict[str, Any] | None = None, *, resolve_
     models_source = str(provider_data.get("models_source") or "").strip()
     model_metadata = _coerce_model_metadata(provider_data.get("model_metadata"))
     model_labels = _coerce_model_labels(provider_data.get("model_labels"))
-    resolved_metadata = get_provider_model_metadata(
-        {
-            "model": model,
-            "model_metadata": model_metadata,
-            "reasoning_effort_levels": provider_data.get("reasoning_effort_levels"),
-        },
-        model,
-    )
-    from backend.llm.reasoning_effort import reasoning_effort_levels as resolve_effort_levels
-
-    reasoning_effort_levels = list(
-        resolve_effort_levels(
-            model,
-            wire_api,
-            resolved_metadata["reasoning_effort_levels"],
-        )
-    )
-    reasoning_projection = _reasoning_effort_projection(
-        model=model,
-        wire_api=wire_api,
-        configured=reasoning_effort,
-        levels=reasoning_effort_levels,
-        default_effort=resolved_metadata["default_reasoning_effort"],
+    resolved_metadata, reasoning_effort_levels, reasoning_projection = _provider_model_settings(
+        "custom", model, wire_api, reasoning_effort, model_metadata, provider_data.get("reasoning_effort_levels"),
     )
     image_fields = _provider_image_fields(
         "custom",
