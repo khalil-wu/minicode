@@ -592,11 +592,11 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
     let highlighted: Element | undefined;
     let clearHighlight: number;
     let highlightAnimation: Animation | undefined;
-    // jxU8.P (11564.2aba765e87.js) re-centers registered rows after layout
-    // changes until the user takes over. Never focus a hidden or stale pane.
-    const resize = searchTarget.settingId ? new ResizeObserver(() => {
-      if (highlighted && !highlighted.closest('[hidden], [aria-hidden="true"]')) highlighted.scrollIntoView?.({ block: "center" });
-    }) : null;
+    const clearPrevious = () => {
+      highlightAnimation?.cancel();
+      window.clearTimeout(clearHighlight);
+      highlighted?.classList.remove("settings-search-highlight");
+    };
     const locate = () => {
       const target = searchTarget.settingId
         ? Array.from(pane.querySelectorAll<HTMLElement>("[data-settings-search-entry]"))
@@ -604,6 +604,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
         : Array.from(pane.querySelectorAll<HTMLElement>("h3, .settings-row-title, .feature-flag-row span, [aria-label]"))
           .find((element) => [searchTarget.title, searchTarget.sourceTitle].includes(element.textContent?.trim() || "") || [searchTarget.title, searchTarget.sourceTitle].includes(element.getAttribute("aria-label") || ""));
       if (!target) {
+        if (highlighted) return;
         // The source Advanced button conditionally mounts its body. Use its
         // existing click consumer; the observer then locates the real control.
         pane.querySelector<HTMLButtonElement>('.settings-appearance-advanced-trigger[aria-expanded="false"]')?.click();
@@ -612,6 +613,11 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
       // The IPC snapshot enables the recorder and Create button in place.
       // A disabled button cannot receive focus. Keep waiting until it can.
       if (waitForEnabled && target.matches(":disabled")) return;
+      if (target === highlighted) {
+        target.scrollIntoView?.({ block: "center" });
+        return;
+      }
+      if (highlighted) clearPrevious();
       for (let disclosure = target.closest("details"); disclosure; disclosure = disclosure.parentElement?.closest("details") ?? null) {
         disclosure.open = true;
       }
@@ -645,6 +651,9 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
       clearHighlight = window.setTimeout(() => highlighted?.classList.remove("settings-search-highlight"), searchTarget.settingId ? 1400 : 2200);
       observer.disconnect();
     };
+    // 317020.5a3de4987d.js (26.1218.51550) resolves the visible row on
+    // every resize, but only focuses and animates a new element.
+    const resize = searchTarget.settingId ? new ResizeObserver(locate) : null;
     const observer = new MutationObserver(locate);
     const stopTracking = () => {
       observer.disconnect();
@@ -661,9 +670,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
     locate();
     return () => {
       stopTracking();
-      highlightAnimation?.cancel();
-      window.clearTimeout(clearHighlight);
-      highlighted?.classList.remove("settings-search-highlight");
+      clearPrevious();
     };
   }, [activeTab, licensesOpen, searchTarget, settingsOpen, isRemoteSettingsHost]);
 
