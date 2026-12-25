@@ -33,8 +33,8 @@ def _write_websocket_settings(settings, workspace, port):
     settings.write_text(json.dumps(config))
 
 
-async def _run_turn(rpc, receive, tid, text="Begin sampling."):
-    result = await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": text}])
+async def _run_turn(rpc, receive, tid, text="Begin sampling.", **params):
+    result = await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": text}], **params)
     while (end := await receive()).get("method") != "turn/completed":
         pass
     assert end["params"]["turn"]["id"] == result["turn"]["id"]
@@ -384,7 +384,8 @@ async def test_reconnect_keeps_only_finished_websocket_messages(tmp_path, monkey
 
 
 @asynccontextmanager
-async def _fallback_server(settings, workspace, *, sse_failures, compact_retries=None):
+async def _fallback_server(settings, workspace, *, sse_failures, compact_retries=None,
+                           first_usage=None, pause_compact=None):
     requests = []
 
     def generate(kind, body):
@@ -394,7 +395,11 @@ async def _fallback_server(settings, workspace, *, sse_failures, compact_retries
             from backend.tests.test_app_server_message_phase import _compaction_response
 
             if body["input"][-1].get("type") != "compaction_trigger":
-                return _provider_final(f"resp_{index}", "Done.")
+                answer = _provider_final(f"resp_{index}", "Done.")
+                if first_usage is not None and index == 1:
+                    answer[-1]["response"]["usage"] = {
+                        "input_tokens": first_usage, "output_tokens": 8, "total_tokens": first_usage + 8}
+                return answer
             frames = _compaction_response()
             if kind == "ws" or sum(k == "sse" for k, _ in requests) <= sse_failures:
                 return frames[:-1]
@@ -420,6 +425,9 @@ async def _fallback_server(settings, workspace, *, sse_failures, compact_retries
 
     async def http(request):
         frames = generate("sse", await request.json())
+        if pause_compact and not pause_compact[0].is_set():
+            pause_compact[0].set()
+            await asyncio.wait_for(pause_compact[1].wait(), 8)
         return Response("".join(f"data: {json.dumps(f)}\n\n" for f in frames), media_type="text/event-stream")
 
     app = Starlette(routes=[Route("/v1/responses", http, methods=["POST"]), WebSocketRoute("/v1/responses", websocket)])
@@ -431,6 +439,8 @@ async def _fallback_server(settings, workspace, *, sse_failures, compact_retries
             config = json.loads(settings.read_text())
             config["model_providers"]["phase_fixture"].update(
                 capabilities={"remote_compaction": "v2"}, stream_max_retries=compact_retries)
+            if first_usage is not None:
+                config.update(model_context_window=100_000, model_auto_compact_token_limit=80_000)
             settings.write_text(json.dumps(config))
         task = asyncio.create_task(server.serve(sockets=[listener]))
         try:
@@ -489,6 +499,117 @@ async def test_v2_compact_exhaustion_restarts_the_http_retry_budget_once(tmp_pat
             assert (await _run_turn(rpc, receive, tid, "After compaction."))["status"] == "completed"
             assert requests[-1][0] == "sse"
             assert ("fixture-window" in str(requests[-1][1]["input"])) == success
+            if success:
+                before = len(requests)
+                await rpc("thread/compact/start", threadId=tid)
+                while (end := await receive()).get("method") != "turn/completed":
+                    pass
+                assert end["params"]["turn"]["status"] == "completed"
+                [(kind, body)] = requests[before:]
+                assert kind == "sse" and body["input"][-1] == {"type": "compaction_trigger"}
+                assert json.loads(body["client_metadata"]["x-codex-turn-metadata"])["window_number"] == 1
+
+
+@pytest.mark.asyncio
+async def test_pre_turn_v2_compaction_retry_stays_on_the_sampling_turn(tmp_path, monkeypatch):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    async with _fallback_server(settings, workspace, sse_failures=1, compact_retries=2, first_usage=84_215) as requests:
+        async with _desktop_socket(workspace, tmp_path / "store") as (rpc, receive, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            assert (await _run_turn(rpc, receive, tid))["status"] == "completed"
+            mark = len(events)
+            final = await _run_turn(rpc, receive, tid, "Continue after compaction.",
+                additionalContext={"src": {"kind": "untrusted", "value": "Only on second turn"}})
+            assert final["status"] == "completed" and final["error"] is None
+            assert [kind for kind, _ in requests] == ["ws"] * 4 + ["sse"] * 3
+            assert all(body["client_metadata"]["turn_id"] == final["id"] for _, body in requests[1:])
+            for _, body in requests[1:-1]:
+                assert json.loads(body["client_metadata"]["x-codex-turn-metadata"])["compaction"]["phase"] == "pre_turn"
+                assert "Continue after compaction." not in str(body["input"])
+                assert "Only on second turn" not in str(body["input"])
+            assert "fixture-window" in str(requests[-1][1]["input"])
+            assert str(requests[-1][1]["input"]).count("Continue after compaction.") == 1
+            assert str(requests[-1][1]["input"]).count("Only on second turn") == 1
+            assert [e["params"]["item"]["type"] for e in events[mark:] if e.get("method") == "item/completed"] == [
+                "contextCompaction", "userMessage", "agentMessage"]
+            saved = (await rpc("thread/read", threadId=tid, includeTurns=True))["thread"]["turns"][-1]
+            assert [item["type"] for item in saved["items"]] == ["contextCompaction", "userMessage", "agentMessage"]
+            notices = [e for e in events[mark:] if e.get("method") in {"error", "warning"}]
+            assert [e["method"] for e in notices] == ["error", "warning", "error"]
+            assert all(e["params"]["threadId"] == tid for e in notices)
+            assert all(e["params"]["turnId"] == final["id"] and e["params"]["willRetry"] for e in notices[::2])
+
+
+@pytest.mark.asyncio
+async def test_pre_turn_limit_excludes_incoming_items(tmp_path, monkeypatch):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    async with _fallback_server(settings, workspace, sse_failures=0, compact_retries=0, first_usage=79_991) as requests:
+        async with _desktop_socket(workspace, tmp_path / "store") as (rpc, receive, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            assert (await _run_turn(rpc, receive, tid))["status"] == "completed"
+            assert (await _run_turn(rpc, receive, tid, "A new prompt much larger than a token."))["status"] == "completed"
+            assert [kind for kind, _ in requests] == ["ws", "ws"]
+            assert all(json.loads(b["client_metadata"]["x-codex-turn-metadata"])["window_number"] == 0 for _, b in requests)
+            assert not any(e.get("params", {}).get("item", {}).get("type") == "contextCompaction" for e in events)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interrupt", [False, True])
+async def test_pre_turn_compaction_preserves_unclaimed_input_on_failure_or_interrupt(tmp_path, monkeypatch, interrupt):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    ready, release = asyncio.Event(), asyncio.Event()
+    async with _fallback_server(settings, workspace, sse_failures=1, compact_retries=0, first_usage=84_215,
+                                pause_compact=(ready, release)) as requests:
+        async with _desktop_socket(workspace, store) as (rpc, receive, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            assert (await _run_turn(rpc, receive, tid))["status"] == "completed"
+            mark = len(events)
+            start = await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Pending message."}],
+                              clientUserMessageId="pending-id",
+                              additionalContext={"src": {"kind": "untrusted", "value": "Pending text."}})
+            turn_id = start["turn"]["id"]
+            try:
+                await asyncio.wait_for(ready.wait(), 5)
+                active = (await rpc("thread/read", threadId=tid, includeTurns=True))["thread"]["turns"][-1]
+                [user] = active["items"]
+                assert active["id"] == turn_id and active["status"] == "inProgress"
+                assert user["type"] == "userMessage" and user["clientId"] == "pending-id"
+                assert not any(e.get("method") == "item/completed" for e in events[mark:])
+                if interrupt:
+                    await rpc("turn/interrupt", threadId=tid, turnId=turn_id)
+                else:
+                    release.set()
+                while not any(e.get("method") == "turn/completed" for e in events[mark:]):
+                    await receive()
+                [end] = [e for e in events[mark:] if e.get("method") == "turn/completed"]
+            finally:
+                release.set()
+            turn = end["params"]["turn"]
+            assert turn["id"] == turn_id and turn["status"] == ("interrupted" if interrupt else "failed")
+            assert [k for k, _ in requests] == ["ws", "ws", "sse"]
+            assert not any("Pending message." in str(body) or "Pending text." in str(body) for _, body in requests)
+            observed = [e for e in events[mark:] if e.get("method") in {"item/started", "item/completed", "error"}]
+            assert [e["method"] for e in observed] == ["item/started", "item/started", "item/completed"] + (
+                [] if interrupt else ["error"])
+            assert observed[0]["params"]["item"]["type"] == "contextCompaction"
+            assert observed[2]["params"]["item"] == user
+            if not interrupt:
+                assert not observed[-1]["params"]["willRetry"] and observed[-1]["params"]["error"] == turn["error"]
+                assert turn["error"]["message"].startswith("Error running remote compact task")
+        async with _desktop_socket(workspace, store) as (rpc, receive, _):
+            saved = (await rpc("thread/resume", threadId=tid))["thread"]["turns"][-1]
+            assert saved["items"] == [user] and saved["id"] == turn_id and saved["status"] == turn["status"]
+            assert (await _run_turn(rpc, receive, tid, "Another attempt."))["status"] == "completed"
+            assert [k for k, _ in requests[3:]] == ["ws", "sse", "sse"]
+            for _, body in requests[3:]:
+                assert str(body["input"]).count("Pending message.") == str(body["input"]).count("Pending text.") == 1
+                assert ("Another attempt." in str(body["input"])) == (body is requests[-1][1])
 
 
 @pytest.mark.asyncio

@@ -226,6 +226,19 @@ async def _run_normal_compaction(
         )
         # Feed the circuit breaker in manage_context_budget.
         ctx.record_autocompact_failure()
+        if phase == "pre_turn":
+            # session/turn.rs::run_pre_sampling_compact terminates with the
+            # provider failure. There is no completed compaction or budget
+            # retry to persist. Input admission publishes this error last.
+            from backend.agent.turn_kernel import _set_terminal_reason
+            from backend.llm.errors import sanitize_llm_error_message
+
+            _set_terminal_reason(state, "api_error", status="failed")
+            detail = sanitize_llm_error_message(exc, include_provider_details=False)
+            if getattr(ctx._llm, "remote_compaction_v2", False):
+                detail = f"Error running remote compact task: {detail}"
+            yield AgentEvent.error(detail, recoverable=False)
+            return
         if not preserve_completed_turn:
             state.stopped_reason = "budget_exceeded"
         yield AgentEvent(

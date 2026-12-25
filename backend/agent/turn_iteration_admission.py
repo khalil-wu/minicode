@@ -186,10 +186,40 @@ class TurnIterationAdmission:
 
         depth = self.chain.next_iteration()
         logger.info("%s Iteration %d", self.chain.to_log_context(), depth)
+        # session/turn.rs::run_pre_sampling_compact checks the settled
+        # window before admitting the new input or its context changes.
+        step = None
+        pre_turn = initial_turn_pending and self.state.iterations == 0 and not self.context.token_budget_enabled
+        if pre_turn and self.context.history_length and not self.context.auto_compaction_disabled:
+            step = await self.iteration_runtime.prepare_step(
+                previous_tool_schema_state=previous_tool_schema_state, initial_turn_pending=True)
+            for event in step.events:
+                yield event
+            step.events.clear()
+            if not self.state.stopped_reason:
+                try:
+                    async with aclosing(manage_context_budget(
+                        self.context, self.state, self.token_budget, step.tool_schemas,
+                        request_metadata=self.llm_request_metadata, phase="pre_turn",
+                    )) as budget_events:
+                        async for event in budget_events:
+                            if event.type == "error":
+                                # Publish failures after the original input is recorded.
+                                step.events.append(event)
+                            else:
+                                yield event
+                except asyncio.CancelledError:
+                    # preserve_initial_input_during returns the unclaimed input
+                    # to its normal admission path before the abort marker.
+                    if self.tool_context.run_context.cancel_reason == "user_interrupted":
+                        await self.iteration_runtime.prepare(previous_tool_schema_state=previous_tool_schema_state,
+                            initial_turn_pending=True, pending_turn_context=pending_turn_context, step=step)
+                    raise
         iteration_preparation = await self.iteration_runtime.prepare(
             previous_tool_schema_state=previous_tool_schema_state,
             initial_turn_pending=initial_turn_pending,
             pending_turn_context=pending_turn_context,
+            step=step,
         )
         self.llm = self.iteration_runtime.llm
         # The transport snapshot was built before prepare admitted this input.
@@ -294,17 +324,18 @@ class TurnIterationAdmission:
         for warning_event in self._instruction_warning_events():
             yield warning_event
 
-        # Admission examines the exact post-media, post-mailbox and post-hook request.
+        # Later steps and token-budget rollover inspect the prepared request.
         compacted = False
-        async with aclosing(manage_context_budget(
-            self.context, self.state, self.token_budget, tool_schemas,
-            messages=prepared_context.messages,
-            request_metadata=self.llm_request_metadata,
-            phase="pre_turn" if self.state.iterations == 0 else "mid_turn",
-        )) as budget_events:
-            async for event in budget_events:
-                compacted = compacted or event.type == "context_compacted"
-                yield event
+        if not pre_turn:
+            async with aclosing(manage_context_budget(
+                self.context, self.state, self.token_budget, tool_schemas,
+                messages=prepared_context.messages,
+                request_metadata=self.llm_request_metadata,
+                phase="pre_turn" if self.state.iterations == 0 else "mid_turn",
+            )) as budget_events:
+                async for event in budget_events:
+                    compacted = compacted or event.type == "context_compacted"
+                    yield event
         if compacted and not self.state.stopped_reason:
             prepared_context = await prepare_turn_context(
                 context=self.context,

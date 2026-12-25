@@ -44,6 +44,33 @@ def test_two_repositories_cannot_overwrite_the_same_explicit_id(tmp_path: Path) 
     }
 
 
+def test_pre_turn_upsert_preserves_timeline_positions_across_retries_and_threads(tmp_path: Path) -> None:
+    repo = ConversationRepository(tmp_path)
+    rows = [{"id": "old", "role": "user", "turn_id": "first", "content": "Earlier"},
+            {"id": "input", "role": "user", "turn_id": "next", "content": "Now"},
+            {"id": "answer", "role": "assistant", "turn_id": "next", "content": ""}]
+    owner, other = (repo.create_conversation(transcript=rows) for _ in range(2))
+    item = {"id": "compact", "role": "system", "turn_id": "next", "content": ""}
+    barrier = threading.Barrier(2)
+
+    def commit():
+        writer = ConversationRepository(tmp_path)
+        barrier.wait(timeout=5)
+        writer.upsert_transcript_message(owner.id, item, before_message_id="input")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = pool.submit(commit), pool.submit(commit)
+        first.result(timeout=10)
+        second.result(timeout=10)
+    repo.upsert_transcript_message(owner.id, item, before_message_id="answer")
+    repo.upsert_transcript_message(owner.id, {**item, "id": "another"}, before_message_id="old")
+    cold = ConversationRepository(tmp_path)
+    assert [r["id"] for r in cold.get_conversation(other.id).transcript] == ["old", "input", "answer"]
+    assert [r["id"] for r in cold.get_conversation(owner.id).transcript] == ["old", "compact", "input", "answer", "another"]
+    page = cold.get_transcript_page(owner.id, limit=2, before_message_id="input")
+    assert [r["id"] for r in page["transcript"]] == ["old", "compact"]
+
+
 def test_repository_returns_detached_records_and_summaries(tmp_path: Path) -> None:
     repo = ConversationRepository(tmp_path / "conversations")
     created = repo.create_conversation(

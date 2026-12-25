@@ -948,6 +948,7 @@ async def test_pre_turn_compaction_reserves_review_target_for_the_user_request(t
                              threadSource="feature:parity", approvalPolicy="never", approvalsReviewer="auto_review"))["thread"]["id"]
             assert (await _run_turn(rpc, receive, tid))["status"] == "completed"
             turn = (await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Proceed."}],
+                              additionalContext={"src": {"kind": "untrusted", "value": "Pending private content"}},
                               responsesapiClientMetadata={"origin": "fixture", "misalignment_override": override}))["turn"]
             while (end := await receive()).get("method") != "turn/completed":
                 pass
@@ -959,6 +960,9 @@ async def test_pre_turn_compaction_reserves_review_target_for_the_user_request(t
         canonical = json.loads(compact.body["client_metadata"]["x-codex-turn-metadata"])
         final = _turn_metadata(sampling.body, tid, "feature:parity")
         assert canonical["request_kind"] == "compaction" and canonical["compaction"]["phase"] == "pre_turn"
+        for pending in ("Proceed.", "Pending private content"):
+            assert pending not in str(compact.body["input"])
+            assert str(sampling.body["input"]).count(pending) == 1
         for data in (canonical, final):
             assert all(data[key] is False for key in _REVIEW_FIELDS)
             assert (data["sandbox"], data["sandbox_mode"]) == (_PLATFORM_SANDBOX, "workspace-write")

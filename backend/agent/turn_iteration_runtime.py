@@ -37,6 +37,7 @@ class TurnIterationPreparation:
     tool_schema_state: TurnToolSchemaDerivation
     events: list[AgentEvent] = field(default_factory=list)
     terminal: bool = False
+    started_ms: float = 0.0
 
 
 class ModelToolSchemas:
@@ -246,13 +247,13 @@ class TurnIterationRuntime:
             self.tool_context.run_context.guardian_async_service.schedule_prewarm(self.tool_context)
         return self.llm
 
-    async def prepare(
+    async def prepare_step(
         self,
         *,
         previous_tool_schema_state: TurnToolSchemaDerivation | None,
         initial_turn_pending: bool,
-        pending_turn_context: list[str],
     ) -> TurnIterationPreparation:
+        """Capture the model, tools and permissions before claiming any input."""
         run_context = self.tool_context.run_context
         from backend.agent.turn_trace import turn_trace_shared
 
@@ -602,6 +603,26 @@ class TurnIterationRuntime:
                 warmup = self.llm.schedule_session_prewarm(prompt, tool_schemas, request_metadata)
                 if warmup is not None:
                     retain_cleanup_task(warmup, run_context.lifecycle_cleanup_tasks)
+        return TurnIterationPreparation(tool_schemas, schema_state, events, started_ms=prepare_started_ms)
+
+    async def prepare(
+        self,
+        *,
+        previous_tool_schema_state: TurnToolSchemaDerivation | None,
+        initial_turn_pending: bool,
+        pending_turn_context: list[str],
+        step: TurnIterationPreparation | None = None,
+    ) -> TurnIterationPreparation:
+        from backend.agent.turn_trace import turn_trace_shared
+
+        if step is None:
+            step = await self.prepare_step(previous_tool_schema_state=previous_tool_schema_state,
+                                           initial_turn_pending=initial_turn_pending)
+            if self.context.token_budget_enabled and self.state.stopped_reason:
+                return step
+        run_context = self.tool_context.run_context
+        trace = turn_trace_shared(f"turn[{getattr(self.tool_context, 'conversation_id', '') or ''}]")
+        tool_schemas, schema_state, events = step.tool_schemas, step.tool_schema_state, step.events
         boundary_input = await self.turn_kernel.take_boundary_input(
             initial_turn_pending=initial_turn_pending,
         )
@@ -824,8 +845,8 @@ class TurnIterationRuntime:
             f"iter_prepare:{id(self.state)}:{len(trace._spans)}",
             kind="prepare",
             name="iteration.prepare",
-            start_ms=prepare_started_ms,
-            end_ms=max(prepare_started_ms, (time.monotonic() - trace.started) * 1000.0),
+            start_ms=step.started_ms,
+            end_ms=max(step.started_ms, (time.monotonic() - trace.started) * 1000.0),
             parent_span_id=trace.root_span_id,
         )
 
