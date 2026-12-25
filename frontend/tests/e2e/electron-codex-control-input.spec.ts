@@ -6,7 +6,6 @@ import { createServer } from "node:http";
 import { createServer as portServer } from "node:net";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
-import { constants } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import path from "node:path";
@@ -15,7 +14,6 @@ import { pathToFileURL } from "node:url";
 
 type Fact = Record<string, any>;
 const root = path.resolve(import.meta.dirname, "../../..");
-const evidence = path.resolve(process.env.MINICODE_CONTROL_E2E_EVIDENCE_ROOT || path.join(root, "output/playwright/codex-control-audit-20261013/production-control-run01"));
 const model = "control-loopback";
 const questionArgs = { questions: [
   { id: "area", header: "Area", question: "Which area should the harness verify?", options: [
@@ -150,7 +148,7 @@ async function checkDirectory(directory: string) {
 
 type WriteEvidence = (filename: string, data: string | Buffer) => Promise<void>;
 
-async function prepareEvidence(): Promise<WriteEvidence> {
+async function prepareEvidence(evidence: string): Promise<WriteEvidence> {
   // Validate the nearest existing ancestor before mkdir can follow a link.
   for (let parent = evidence; ; parent = path.dirname(parent)) {
     try { await checkDirectory(parent); break; }
@@ -164,19 +162,13 @@ async function prepareEvidence(): Promise<WriteEvidence> {
     const current = await checkDirectory(evidence);
     if (current.dev !== directory.dev || current.ino !== directory.ino) throw new Error("Evidence directory changed: " + evidence);
     const file = path.join(evidence, filename);
-    const existing = await lstat(file).catch(error => {
-      if (error.code !== "ENOENT") throw error;
-      return undefined;
-    });
-    if (existing && (!existing.isFile() || existing.nlink !== 1)) throw new Error("Unsafe evidence file: " + file);
-    // Never truncate an existing report until its open handle matches the file we checked.
-    const handle = await open(file, existing ? constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0) : "wx", 0o600);
+    // Retries and concurrent jobs must never replace an earlier report or follow links.
+    const handle = await open(file, "wx", 0o600);
     try {
       const target = await handle.stat();
-      if (!target.isFile() || target.nlink !== 1 || target.dev !== directory.dev || (existing && target.ino !== existing.ino)) {
+      if (!target.isFile() || target.nlink !== 1 || target.dev !== directory.dev) {
         throw new Error("Evidence file changed: " + file);
       }
-      if (existing) await handle.truncate();
       await handle.writeFile(data);
     } finally { await handle.close(); }
   };
@@ -205,11 +197,15 @@ const createCapture = (writeEvidence: WriteEvidence) => async (app: ElectronAppl
 };
 
 test("Source controls, context branches and compaction through the production desktop",
-  async ({ onCleanup }) => {
+  async ({ onCleanup }, testInfo) => {
     test.setTimeout(180_000);
     const parent = await realpath(tmpdir());
     await checkDirectory(parent);
-    const writeEvidence = await prepareEvidence();
+    // The local runner removes Playwright's per-test output after exit.
+    // Only persist evidence outside that run when the caller requests it.
+    const writeEvidence = await prepareEvidence(path.resolve(
+      process.env.MINICODE_CONTROL_E2E_EVIDENCE_ROOT || testInfo.outputDir,
+    ));
     const capture = createCapture(writeEvidence);
     const directory = await mkdtemp(path.join(parent, "minicode-control-"));
     const identity = await lstat(directory);
