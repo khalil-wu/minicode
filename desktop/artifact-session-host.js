@@ -1360,11 +1360,43 @@ function positionToSpreadsheetAnchor(position = {}, defaultWidth = 400, defaultH
   const fromRowOff = Math.round((y % defaultRowPx) * EMU_PER_PX);
   const endX = x + width;
   const endY = y + height;
-  const toCol = Math.max(fromCol + 1, Math.floor(endX / defaultColPx));
+  const toCol = Math.floor(endX / defaultColPx);
   const toColOff = Math.round((endX % defaultColPx) * EMU_PER_PX);
-  const toRow = Math.max(fromRow + 1, Math.floor(endY / defaultRowPx));
+  const toRow = Math.floor(endY / defaultRowPx);
   const toRowOff = Math.round((endY % defaultRowPx) * EMU_PER_PX);
   return { fromCol, fromColOff, fromRow, fromRowOff, toCol, toColOff, toRow, toRowOff };
+}
+
+// Inverse of positionToSpreadsheetAnchor, using the same default cell grid.
+function spreadsheetAnchorPosition(anchor, kind) {
+  const invalid = () => makeHostError("Invalid spreadsheet drawing anchor.", "ERR_IMPORT_FAILED");
+  const marker = (xml) => {
+    if (!xml) throw invalid();
+    const values = {};
+    for (const [, key, value] of xml.matchAll(/<xdr:(col|row|colOff|rowOff)>\s*(-?\d+)\s*<\/xdr:\1>/g)) {
+      values[key] = Number(value);
+    }
+    return {
+      x: values.col * 64 + (values.colOff ?? 0) / EMU_PER_PX,
+      y: values.row * 20 + (values.rowOff ?? 0) / EMU_PER_PX,
+    };
+  };
+  const pos = parseXmlAttrs(anchor.match(/<xdr:pos\b([^>]*)>/)?.[1] ?? "");
+  const { x, y } = kind === "absoluteAnchor"
+    ? { x: Number(pos.x) / EMU_PER_PX, y: Number(pos.y) / EMU_PER_PX }
+    : marker(anchor.match(/<xdr:from\b[^>]*>([\s\S]*?)<\/xdr:from>/)?.[1]);
+  let width, height;
+  if (kind === "twoCellAnchor") {
+    const end = marker(anchor.match(/<xdr:to\b[^>]*>([\s\S]*?)<\/xdr:to>/)?.[1]);
+    width = end.x - x;
+    height = end.y - y;
+  } else {
+    const ext = parseXmlAttrs(anchor.match(/<xdr:ext\b([^>]*)>/)?.[1] ?? "");
+    width = Number(ext.cx) / EMU_PER_PX;
+    height = Number(ext.cy) / EMU_PER_PX;
+  }
+  if (![x, y, width, height].every(Number.isFinite)) throw invalid();
+  return { x, y, width, height };
 }
 
 function buildXlsxExportBuffer(session) {
@@ -2560,22 +2592,13 @@ function parseXlsxBufferToState(buffer) {
         const drawingXml = readOfficeXml(entries, drawingPath, "xdr:wsDr");
         const drawingRels = parseRelsXml(entries, drawingPath);
 
-        const anchorRe = /<xdr:twoCellAnchor\b[\s\S]*?<\/xdr:twoCellAnchor>/g;
+        const anchorRe = /<xdr:(twoCellAnchor|oneCellAnchor|absoluteAnchor)\b[\s\S]*?<\/xdr:\1>/g;
         let am;
         let objIdx = 0;
         while ((am = anchorRe.exec(drawingXml)) !== null) {
           objIdx += 1;
           const anchor = am[0];
-          const fromCol = Number((anchor.match(/<xdr:from>[\s\S]*?<xdr:col>(\d+)<\/xdr:col>/) || [])[1] || 0);
-          const fromRow = Number((anchor.match(/<xdr:from>[\s\S]*?<xdr:row>(\d+)<\/xdr:row>/) || [])[1] || 0);
-          const toCol = Number((anchor.match(/<xdr:to>[\s\S]*?<xdr:col>(\d+)<\/xdr:col>/) || [])[1] || fromCol + 4);
-          const toRow = Number((anchor.match(/<xdr:to>[\s\S]*?<xdr:row>(\d+)<\/xdr:row>/) || [])[1] || fromRow + 8);
-          const position = {
-            x: fromCol * 64,
-            y: fromRow * 20,
-            width: Math.max(80, (toCol - fromCol) * 64),
-            height: Math.max(36, (toRow - fromRow) * 20),
-          };
+          const position = spreadsheetAnchorPosition(anchor, am[1]);
 
           const chartRefMatch = anchor.match(/<c:chart\b([^>]*)>/);
           if (chartRefMatch) {

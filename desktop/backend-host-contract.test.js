@@ -1194,6 +1194,40 @@ for (const [artifactType, format, edit] of [
     : element.kind === "chart"
       ? { type: "chart.upsert", chart: { ...element, type: element.chartType } }
       : { type: "object.upsert", object: element });
+  if (format === "xlsx") {
+    for (const anchor of ["oneCellAnchor", "absoluteAnchor"]) {
+      test(`FE-004 imports and resaves images and charts at ${anchor} offsets`, (t) => {
+        const host = require("./artifact-session-host").createArtifactSessionHost();
+        t.after(() => host.dispose());
+        const { sessionId } = host.createSession({ artifactType });
+        host.applyOps({ sessionId, ops: graphics });
+        const bytes = require("node:child_process").execFileSync(process.env.MINICODE_TEST_PYTHON || "python3", ["-c",
+          `import io, re, sys, zipfile
+out = io.BytesIO()
+with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as src, zipfile.ZipFile(out, "w") as dst:
+    for name in src.namelist():
+        data = src.read(name)
+        if name == "xl/drawings/drawing1.xml":
+            pos = b'<xdr:pos x="647700" y="219075"/>' if sys.argv[1] == 'absoluteAnchor' else b'<xdr:from><xdr:col>1</xdr:col><xdr:colOff>38100</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>28575</xdr:rowOff></xdr:from>'
+            data = re.sub(b'<xdr:from>.*?</xdr:to>', pos + b'<xdr:ext cx="381000" cy="257175"/>', data, flags=re.S)
+            data = data.replace(b'twoCellAnchor', sys.argv[1].encode())
+        dst.writestr(name, data)
+sys.stdout.buffer.write(out.getvalue())`, anchor,
+        ], { input: Buffer.from(host.exportSession({ sessionId, format }).dataBase64, "base64") });
+        let sourceBytesBase64 = bytes.toString("base64");
+        for (let pass = 0; pass < 2; pass++) {
+          const imported = host.createSession({ artifactType, sourceBytesBase64 });
+          const sheet = imported.state.sheets[0];
+          assert.deepEqual(sheet.objects.map(item => item.src), [logo, link]);
+          assert.equal(sheet.charts.length, 1);
+          for (const item of [...sheet.objects, ...sheet.charts]) {
+            assert.deepEqual(item.position, { x: 68, y: 23, width: 40, height: 27 });
+          }
+          sourceBytesBase64 = host.exportSession({ sessionId: imported.sessionId, format }).dataBase64;
+        }
+      });
+    }
+  }
   for (const damage of ["missing chart", "broken chart", "missing image", "empty image", "missing graphic relationships", "missing body", "duplicate body",
     "empty disk file", "empty preview", "missing part", "missing relationship", "wrong target", "broken manifest", "broken XML", "duplicate reference", ...(format === "pptx" ? ["missing notes", "broken notes"] : ["missing drawing", "broken drawing", "missing drawing relationship"])]) {
     test(`AUDIT261205-FE-004: ${format} rejects ${damage} before registering an editable session`, (t) => {
