@@ -82,6 +82,9 @@ async function browseDirectory(locale: "zh-CN" | "en-US" = "zh-CN") {
 }
 
 async function expectPreview(owner: WorkspaceFileOwner, path: string) {
+  // SidebarRight lazy-loads the real viewer. Flush that import and Suspense
+  // before timing the preview read and shadow-root render.
+  await act(async () => { await vi.dynamicImportSettled(); });
   await waitFor(() => {
     const scope = document.querySelector(".mc-file-viewer-render-scope")?.shadowRoot;
     expect(scope?.querySelector(".mc-file-viewer-code")?.textContent).toContain(`from ${owner.browserRoot}/${path}`);
