@@ -1,23 +1,92 @@
+import { useLayoutEffect } from "react";
 import { RotateCcw } from "../lib/icons";
 import { useI18n } from "../i18n";
-import { ContextMenu } from "../components/ContextMenu";
+import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
+import type { DesktopContextMenuItem } from "../desktop/runtime";
 import { canOpenThreadWindow, openThreadWindow } from "./threadWindowActions";
 import { useAppStore } from "../stores";
 import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
+import { usePanelVisible } from "./panelVisibility";
 import { threadMenuIcon } from "./sidebarComponents";
 import { conversationMenuIcons as icons } from "./ConversationMenuIcons";
 import type { ConversationMenuProps } from "./ConversationMenu";
 import "./SidebarSectionMenu.css";
 
-const threadMenuShortcut = (binding: string[] | undefined, defaultBinding: string, singleKey: string): string => {
+interface ConversationMenuItem extends ContextMenuItem {
+  menuShortcut?: string;
+  submenu?: ConversationMenuItem[];
+}
+
+const threadMenuShortcut = (binding: string[] | undefined, defaultBinding: string, menuShortcut: string) => {
   const active = (binding ?? []).filter(Boolean);
-  if (!active.length) return defaultBinding ? "" : singleKey;
-  if (defaultBinding && active.length === 1 && active[0] === defaultBinding) return singleKey;
-  return formatShortcutForDisplay(active);
+  const shortcut = !active.length ? (defaultBinding ? "" : menuShortcut)
+    : active.length === 1 && active[0] === defaultBinding ? menuShortcut : formatShortcutForDisplay(active);
+  return { shortcut, menuShortcut };
 };
 
+// HklR.t → zuK9.t / R / b. The preload returns only an item id. The map
+// belongs to this invocation so duplicate project names remain independent.
+function prepareNativeMenu(items: ConversationMenuItem[]) {
+  const actions = new Map<string, () => void>();
+  let count = 0;
+  let supported = true;
+  const convert = (entries: ConversationMenuItem[]): DesktopContextMenuItem[] => entries.map(item => {
+    const id = String(++count);
+    if (item.separator) return { type: "separator", label: "" };
+    const label = item.checked ? "✓ " + item.label : item.label;
+    if (!label.trim() || label.trim().length > 256) supported = false;
+    if (item.onClick && !item.disabled && !item.submenu) actions.set(id, item.onClick);
+    // WflE.U and zuK9.n prefer menu-local letters over app-wide bindings.
+    return { id, label, enabled: !item.disabled, accelerator: item.menuShortcut,
+      submenu: item.submenu ? convert(item.submenu) : undefined };
+  });
+  const template = convert(items);
+  // Preserve all destinations if they exceed desktop/menu-popup.js limits.
+  return supported && count <= 200 ? { template, actions } : null;
+}
+
+function NativeConversationMenu({ anchor, position, show, menu, onClose }: {
+  anchor: HTMLElement;
+  position: { x: number; y: number };
+  show: NonNullable<ConversationMenuProps["nativeMenu"]>;
+  menu: NonNullable<ReturnType<typeof prepareNativeMenu>>;
+  onClose: () => void;
+}) {
+  const visible = usePanelVisible();
+  useLayoutEffect(() => {
+    if (!visible) { onClose(); return; }
+    const request = new AbortController();
+    // Let StrictMode cleanup and any immediate replacement cancel before IPC.
+    queueMicrotask(async () => {
+      if (request.signal.aborted) return;
+      if (!anchor.isConnected) { onClose(); return; }
+      document.dispatchEvent(new PointerEvent("pointercancel"));
+      const previous = document.activeElement;
+      let id: string | null;
+      try {
+        id = await show(menu.template, position);
+      } catch (error) {
+        if (!request.signal.aborted) {
+          console.error("Context menu preparation failed", error);
+          onClose();
+        }
+        return;
+      }
+      if (request.signal.aborted) return;
+      onClose();
+      if (!anchor.isConnected) return;
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+      if (id) menu.actions.get(id)?.();
+    });
+    // Each gesture creates a fresh position, even when the coordinates match.
+    // Ordinary store updates leave the open menu and its callbacks intact.
+    return () => request.abort();
+  }, [anchor, position, show, visible]);
+  return null;
+}
+
 export const ConversationMenuSurface = ({
-  anchor, position, focusFirst = true, menuId, conversationId, conversationType, environment, archived, canCopy, isIsolated,
+  anchor, position, nativeMenu, focusFirst = true, menuId, conversationId, conversationType, environment, archived, canCopy, isIsolated,
   pinned = false, hasUnreadTurn = false, currentProject = "", projectOptions = [], onPin, onReadState, onProjectChange,
   sectionOptions = [], currentSection, onSectionChange, onNewSection,
   onRename, onCopy, onCopyLink, onCopyMarkdown, onFork, onDelete, onArchive, onClose,
@@ -44,85 +113,90 @@ export const ConversationMenuSurface = ({
       onClick: () => onProjectChange(""),
     }] : []),
   ];
+  const items: ConversationMenuItem[] = [
+    ...(!archived ? [
+      { label: tr("重命名"), icon: icons.rename, ...threadMenuShortcut(shortcutBindings.renameThread, "Mod+Alt+R", "R"), onClick: onRename },
+      ...(onPin ? [{
+        label: pinned ? (isEn ? "Unpin" : "取消置顶") : (isEn ? "Pin" : "置顶"),
+        icon: pinned ? icons.unpin : icons.pin,
+        ...threadMenuShortcut(shortcutBindings.toggleThreadPin, "Mod+Alt+P", "P"),
+        onClick: onPin,
+      }] : []),
+      ...(onReadState ? [{
+        label: tr(hasUnreadTurn ? "标记为已读" : "标记为未读"),
+        icon: icons.read,
+        ...threadMenuShortcut(shortcutBindings.markThreadUnread, "", "U"),
+        onClick: onReadState,
+      }] : []),
+      ...(canOpenWindow ? [{
+        label: tr("在新窗口中打开"),
+        icon: icons.newWindow,
+        ...threadMenuShortcut(shortcutBindings.openThreadInNewWindow, "", "W"),
+        onClick: () => void openThreadWindow(conversationId),
+      }] : []),
+      ...(projectItems.length > 0 ? [{
+        label: formatMessage({ id: "threadHeader.moveToProject" }),
+        icon: icons.project,
+        submenu: projectItems,
+      }] : []),
+      ...(onSectionChange && onNewSection ? [{
+        label: formatMessage({ id: "sidebarCustomSections.moveTo" }),
+        icon: icons.section,
+        submenu: [
+          ...sectionOptions.map((section) => ({
+            label: section.name,
+            leadingCheckIcon: icons.checked,
+            checkType: "checkbox" as const,
+            checked: section.id === currentSection,
+            onClick: () => onSectionChange(section.id === currentSection ? null : section.id),
+          })),
+          ...(assignedSection ? [{
+            label: formatMessage({ id: "sidebarElectron.customSection.removeFromSection" }, { section: assignedSection.name }),
+            icon: icons.removeSection,
+            onClick: () => onSectionChange(null),
+          }] : []),
+          ...(sectionOptions.length > 0 ? [{ label: "", separator: true }] : []),
+          { label: formatMessage({ id: "sidebarCustomSections.newSection" }), icon: icons.newSection, onClick: onNewSection },
+        ],
+      }] : []),
+    ] : []),
+    ...(!archived && onFork ? [
+      { label: "", separator: true },
+      {
+        label: isEn ? "Branch chat" : "创建聊天分支",
+        icon: icons.fork,
+        submenu: [{
+          label: isIsolated
+            ? (isEn ? "Branch chat in the same worktree" : "在同一工作树中创建聊天分支")
+            : (isEn ? "Branch chat" : "创建聊天分支"),
+          icon: threadMenuIcon(isIsolated ? "worktree" : "local"),
+          onClick: onFork,
+        }],
+      },
+      { label: "", separator: true },
+    ] : []),
+    { label: tr("复制"), icon: icons.copy, submenu: [
+      { label: isEn ? "Copy deeplink" : "复制深度链接", icon: icons.copy, menuShortcut: "L", shortcut: formatShortcutForDisplay(shortcutBindings.copyDeeplink), onClick: onCopyLink },
+      { label: tr("复制为 Markdown"), icon: icons.copy, menuShortcut: "M", onClick: onCopyMarkdown },
+      { label: tr("复制工作目录"), icon: icons.copy, menuShortcut: "D", shortcut: formatShortcutForDisplay(shortcutBindings.copyWorkingDirectory), disabled: !canCopy, onClick: onCopy },
+    ] },
+    ...(position ? [{ label: "", separator: true }] : []),
+    { label: archived ? tr("取消归档") : tr("归档"), icon: archived ? <RotateCcw size={14} /> : icons.archive, ...(!archived && threadMenuShortcut(shortcutBindings.archiveThread, "Mod+Shift+A", "A")), onClick: onArchive },
+    ...(onDelete ? [{
+      label: isEn ? "Permanently delete" : "永久删除",
+      icon: icons.delete,
+      danger: true,
+      onClick: onDelete,
+    }] : []),
+  ];
+  if (nativeMenu && position && anchor) {
+    const menu = prepareNativeMenu(items);
+    if (menu) return <NativeConversationMenu key={menuId} anchor={anchor} position={position} show={nativeMenu} menu={menu} onClose={onClose} />;
+  }
   const bounds = anchor?.getBoundingClientRect() ?? { right: 260, bottom: 80 };
   const resolvedPosition = position ?? { x: bounds.right - 236, y: bounds.bottom + 6 };
   return <ContextMenu id={menuId} ariaLabel={tr("会话操作")} className="mc-conversation-menu"
     pointAnchor={!!position} focusFirst={focusFirst} itemFontSize={position ? "var(--text-sm)" : "var(--text-xs)"}
     anchor={position ? undefined : anchor ?? undefined} returnFocusTo={anchor ?? undefined}
-    position={resolvedPosition} onClose={onClose} items={[
-      ...(!archived ? [
-        { label: tr("重命名"), icon: icons.rename, shortcut: threadMenuShortcut(shortcutBindings.renameThread, "Mod+Alt+R", "R"), onClick: onRename },
-        ...(onPin ? [{
-          label: pinned ? (isEn ? "Unpin" : "取消置顶") : (isEn ? "Pin" : "置顶"),
-          icon: pinned ? icons.unpin : icons.pin,
-          shortcut: threadMenuShortcut(shortcutBindings.toggleThreadPin, "Mod+Alt+P", "P"),
-          onClick: onPin,
-        }] : []),
-        ...(onReadState ? [{
-          label: tr(hasUnreadTurn ? "标记为已读" : "标记为未读"),
-          icon: icons.read,
-          shortcut: threadMenuShortcut(shortcutBindings.markThreadUnread, "", "U"),
-          onClick: onReadState,
-        }] : []),
-        ...(canOpenWindow ? [{
-          label: tr("在新窗口中打开"),
-          icon: icons.newWindow,
-          shortcut: threadMenuShortcut(shortcutBindings.openThreadInNewWindow, "", "W"),
-          onClick: () => void openThreadWindow(conversationId),
-        }] : []),
-        ...(projectItems.length > 0 ? [{
-          label: formatMessage({ id: "threadHeader.moveToProject" }),
-          icon: icons.project,
-          submenu: projectItems,
-        }] : []),
-        ...(onSectionChange && onNewSection ? [{
-          label: formatMessage({ id: "sidebarCustomSections.moveTo" }),
-          icon: icons.section,
-          submenu: [
-            ...sectionOptions.map((section) => ({
-              label: section.name,
-              leadingCheckIcon: icons.checked,
-              checkType: "checkbox" as const,
-              checked: section.id === currentSection,
-              onClick: () => onSectionChange(section.id === currentSection ? null : section.id),
-            })),
-            ...(assignedSection ? [{
-              label: formatMessage({ id: "sidebarElectron.customSection.removeFromSection" }, { section: assignedSection.name }),
-              icon: icons.removeSection,
-              onClick: () => onSectionChange(null),
-            }] : []),
-            ...(sectionOptions.length > 0 ? [{ label: "", separator: true }] : []),
-            { label: formatMessage({ id: "sidebarCustomSections.newSection" }), icon: icons.newSection, onClick: onNewSection },
-          ],
-        }] : []),
-      ] : []),
-      ...(!archived && onFork ? [
-        { label: "", separator: true },
-        {
-          label: isEn ? "Branch chat" : "创建聊天分支",
-          icon: icons.fork,
-          submenu: [{
-            label: isIsolated
-              ? (isEn ? "Branch chat in the same worktree" : "在同一工作树中创建聊天分支")
-              : (isEn ? "Branch chat" : "创建聊天分支"),
-            icon: threadMenuIcon(isIsolated ? "worktree" : "local"),
-            onClick: onFork,
-          }],
-        },
-        { label: "", separator: true },
-      ] : []),
-      { label: tr("复制"), icon: icons.copy, submenu: [
-        { label: isEn ? "Copy deeplink" : "复制深度链接", icon: icons.copy, shortcut: formatShortcutForDisplay(shortcutBindings.copyDeeplink), onClick: onCopyLink },
-        { label: tr("复制为 Markdown"), icon: icons.copy, onClick: onCopyMarkdown },
-        { label: tr("复制工作目录"), icon: icons.copy, shortcut: formatShortcutForDisplay(shortcutBindings.copyWorkingDirectory), disabled: !canCopy, onClick: onCopy },
-      ] },
-      ...(position ? [{ label: "", separator: true }] : []),
-      { label: archived ? tr("取消归档") : tr("归档"), icon: archived ? <RotateCcw size={14} /> : icons.archive, shortcut: archived ? undefined : threadMenuShortcut(shortcutBindings.archiveThread, "Mod+Shift+A", "A"), onClick: onArchive },
-      ...(onDelete ? [{
-        label: isEn ? "Permanently delete" : "永久删除",
-        icon: icons.delete,
-        danger: true,
-        onClick: onDelete,
-      }] : []),
-    ]} />;
+    position={resolvedPosition} onClose={onClose} items={items} />;
 };

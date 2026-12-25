@@ -145,3 +145,30 @@ hover and visible focus selectors. MiniCode keeps its existing menu owner,
 aria-controls, Escape focus restoration and offscreen retention. Component
 captures for both applications and browser events from an isolated local
 backend are in output/ui-1223/ordinary/rowmenu* and rowmenu-live-main/.
+
+Native recent chat menu, ChatGPT Desktop 26.1218.51550
+
+Read-only webview.asar
+/webview/assets/async/509236.9d5822ab29.js, nJ1j.aW / a3, Z14h.L, h95v.n, WflE.U
+/webview/assets/async/182679.127b0c668f.js, HklR.t and zuK9.n / t / R / b
+/webview/assets/async/953835.37b8cf3858.js, KHOG.i / j
+Read-only app.asar
+/.vite/build/early-bootstrap-601-123723b3f74b8be0.js, showContextMenu
+
+RecentRows resolves its actions before showing the menu. HklR uses a native
+popup when the bridge is available and the window does not use application
+menu chrome with menu shortcuts. KHOG.j selects native chrome on macOS.
+The bridge receives CSS coordinates. The desktop process applies the owning
+window's zoom. WflE and zuK9 use menu-local letters, including U for read
+state and L, M, D in Copy. The reply selects one enabled item by id. A newer
+invocation, unmount or cancelled preparation invalidates the old request.
+
+MiniCode shares its existing conversation menu actions and preload IPC.
+The current desktop service accepts a bounded item tree and returns an id
+or null. Larger menus use the existing web presentation. Native icons,
+additional original menu actions, multi-selection and the rendered system
+menu remain separate checks. Local source component captures and isolated
+preload, menu construction and backend records are in the UI worktree at
+output/ui-1225/independent/native-* and recent-native-*. The native popup
+boundary was substituted in the test harness. The original resources and
+their declarations remain unchanged.

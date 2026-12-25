@@ -26,7 +26,7 @@ let ConversationMenu: ComponentType<ConversationMenuProps>;
 let loadConversationMenu: typeof import("./ConversationMenu")["loadConversationMenu"];
 let resolve!: () => void, reject!: (error: Error) => void;
 
-function Harness({ owner = "background-A" }: { owner?: string }) {
+function Harness({ owner = "background-A", nativeMenu }: { owner?: string; nativeMenu?: ConversationMenuProps["nativeMenu"] }) {
   useKeyboardShortcuts();
   const anchor = useRef<HTMLButtonElement>(null);
   const row = useRef<HTMLButtonElement>(null);
@@ -45,7 +45,7 @@ function Harness({ owner = "background-A" }: { owner?: string }) {
     <input aria-label="Other focus" />
     {open && <ConversationMenu anchor={context ? row.current : anchor.current} position={context ? { x: 100, y: 100 } : undefined}
       menuId={`menu-${owner}`} conversationId={owner}
-      archived={false} isIsolated={false} canCopy={true} canHandoff={false} onPin={() => wire.pin(owner)}
+      nativeMenu={nativeMenu} archived={false} isIsolated={false} canCopy={true} canHandoff={false} onPin={() => wire.pin(owner)}
       onReadState={() => {}} onProjectChange={() => {}} onRename={() => {}} onCopy={() => {}}
       onCopyLink={() => {}} onCopyMarkdown={() => {}} onHandoff={() => {}} onArchive={() => {}} onClose={close} />}
   </>;
@@ -142,6 +142,20 @@ it.each(["focus", "mousedown"])("retires the pending request on outside %s and n
   await act(async () => resolve());
   expect(wire.closed).toHaveBeenCalledOnce();
   expect(screen.queryByRole("menu")).toBeNull(); expect(document.activeElement).toBe(other);
+  expect(useAppStore.getState().draft).toBe("Keep this draft");
+});
+
+it.each(["pointerdown", "contextmenu", "blur"])("cancels native menu preparation on %s before the module loads", async type => {
+  const nativeMenu = vi.fn();
+  render(<Harness nativeMenu={nativeMenu} />);
+  fireEvent.contextMenu(screen.getByRole("button", { name: "Row background-A" }), { clientX: 100, clientY: 100 });
+  await waitFor(() => expect(wire.request).toHaveBeenCalledOnce());
+  if (type === "blur") fireEvent(window, new Event("blur"));
+  else fireEvent(document.body, new MouseEvent(type, { bubbles: true }));
+  expect(wire.closed).toHaveBeenCalledExactlyOnceWith("background-A");
+  await act(async () => resolve());
+  expect(nativeMenu).not.toHaveBeenCalled();
+  expect(screen.queryByRole("menu")).toBeNull();
   expect(useAppStore.getState().draft).toBe("Keep this draft");
 });
 

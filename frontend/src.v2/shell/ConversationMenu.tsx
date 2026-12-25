@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type ComponentType } from "react";
 import type { ConversationMeta } from "../stores/types";
+import type { MiniCodeDesktop } from "../desktop/runtime";
 import { pushToast } from "../overlays/ToastContainer";
 
 export interface ConversationMenuProps {
   anchor: HTMLElement | null;
   position?: { x: number; y: number };
+  nativeMenu?: MiniCodeDesktop["menu"]["showContextMenu"];
   focusFirst?: boolean;
   menuId: string;
   conversationId: string;
@@ -76,9 +78,17 @@ export const ConversationMenu = (props: ConversationMenuProps) => {
       if (event.key === "Escape") close(true);
     };
     function removeListeners() {
+      window.removeEventListener("blur", outside);
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("contextmenu", outside, true);
       window.removeEventListener("mousedown", outside);
       window.removeEventListener("focusin", outside);
       document.removeEventListener("keydown", keyboard, true);
+    }
+    if (props.nativeMenu) {
+      window.addEventListener("blur", outside);
+      document.addEventListener("pointerdown", outside, true);
+      document.addEventListener("contextmenu", outside, true);
     }
     window.addEventListener("mousedown", outside);
     window.addEventListener("focusin", outside);
@@ -95,6 +105,6 @@ export const ConversationMenu = (props: ConversationMenuProps) => {
       active = false;
       removeListeners();
     };
-  }, [Surface, props.conversationId, props.menuId]);
+  }, [Surface, props.conversationId, props.menuId, props.nativeMenu, props.position]);
   return Surface ? <Surface {...props} /> : null;
 };

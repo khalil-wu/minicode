@@ -2158,7 +2158,7 @@ html[data-reduced-motion="true"] .session-status-spinner {
 }
 @media (hover: hover) {
   /* HklR's web menu takes focus and prevents hover on the owner. */
-  #root [data-recent-row]:has(> [data-interactive-row-button][aria-expanded="true"]):not(:focus-within) {
+  #root [data-recent-row]:has(> [data-interactive-row-button][aria-expanded="true"][aria-controls]):not(:focus-within) {
     --session-action-space: 0px;
     & > .mc-session-action-rail { opacity: 0; }
     & > .mc-session-action-rail button { pointer-events: none; }
