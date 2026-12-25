@@ -66,3 +66,19 @@ ext/image-generation/src/backend.rs and ext/web-search/src/tool.rs forward it
 to the native provider. The provider sees the issuing model, configured extras
 and local package version without a Responses request kind, tool inventory or
 review target. See app-server/tests/suite/v2/{imagegen_extension,web_search}.rs.
+
+core/src/session/turn_context.rs and core/src/turn_metadata.rs initialize
+review metadata on the turn and apply the issuing step's settings to sampling
+and native extension requests. See ext/guardian-reviewer/src/routing.rs,
+protocol/src/openai_models/guardian.rs and app-server-protocol/src/protocol/v2/
+shared.rs for the reviewer route, computer-use scope and legacy alias.
+app-server/src/request_processors/thread_processor.rs and core/src/config/mod.rs
+apply typed reviewer overrides before configuration and constrain the selected
+value to config/src/config_requirements.rs::allowed_approvals_reviewers.
+
+core/src/sandbox_tags.rs, core/src/session/turn_context.rs and
+core/src/environment_selection.rs capture the initial primary permission
+profile or the configured fallback. See protocol/src/permissions.rs,
+sandboxing/src/policy_transforms.rs, core/src/tools/sandboxing.rs and
+protocol/src/sandbox.rs for configured roots, managed networking and
+platform labels. These fields are for diagnostics only.

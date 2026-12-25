@@ -197,6 +197,15 @@ class TurnIterationAdmission:
         if "responsesapi_client_metadata" in self.metadata and "_source_responses_metadata" in self.metadata:
             self.llm_request_metadata["_source_responses_metadata"] = dict(self.metadata["_source_responses_metadata"])
         snapshot = self.tool_context.model_execution
+        if (review := getattr(snapshot, "responses_auto_review_enabled", None)) is not None:
+            # Native extensions read the issuing step's tool context. Leave
+            # the original turn template intact for automatic compaction.
+            from backend.llm.responses_metadata import responses_review_metadata
+
+            source = self.metadata.get("_source_responses_metadata")
+            if source:
+                self.tool_context.metadata["_source_responses_metadata"] = {
+                    **source, **responses_review_metadata(snapshot.model_info, review)}
         owner = self.iteration_runtime.agent_session
         active_budget = snapshot.config.token_budget if snapshot is not None else getattr(owner, "token_budget", None)
         if active_budget is not None:

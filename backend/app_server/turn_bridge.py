@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 
 from backend.agent.message import MESSAGE_PHASES
 from backend.agent.provider_protocol import update_responses_client_metadata
+from backend.llm.responses_metadata import responses_review_metadata, routes_approval_policy_to_guardian
 from backend.agent.turn_input import TurnInput, TurnInputQueue
 from backend.agent.turn_state import complete_agent_message_block, content_from_blocks, record_user_input_block
 from backend.async_cleanup import to_thread_cancel_safe
@@ -5944,6 +5945,8 @@ async def run_thread_turn(
                         pass
 
                 next_exec = ModelExecutionSnapshot.capture(current_cfg, next_adapter)
+                next_exec = replace(next_exec, responses_auto_review_enabled=routes_approval_policy_to_guardian(
+                    permission_context.approval_policy, next_reviewer))
                 if next_exec.model_runtime is None and turn_model_runtime is not None:
                     resolved_info = next_exec.model_info or turn_model_runtime.get_model(
                         next_exec.provider,
@@ -5998,6 +6001,8 @@ async def run_thread_turn(
                     cancel_event=active_turn.cancel_event,
                 )
 
+        model_execution = replace(model_execution, responses_auto_review_enabled=routes_approval_policy_to_guardian(
+            permission_context.approval_policy, effective_reviewer))
         run_context = RunContext(
             app_server_message_phases=True,
             response_item_id_generator=(
@@ -6898,6 +6903,7 @@ async def run_thread_turn(
         source_metadata = thread_turn_responses_metadata(
             record, thread_runtime.history_initialization, turn_id, turn_started_at_ms)
         source_metadata["request_kind"] = "turn"
+        source_metadata.update(responses_review_metadata(model_execution.model_info, model_execution.responses_auto_review_enabled))
         turn_base_metadata["_source_responses_metadata"] = source_metadata
         update_responses_client_metadata(turn_base_metadata, raw_responses_meta,
                                          params.get("responsesapiClientMetadataPatch"))

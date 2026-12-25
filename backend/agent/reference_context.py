@@ -3,12 +3,66 @@ from __future__ import annotations
 
 from copy import deepcopy
 from pathlib import Path
+import sys
 from typing import Any
 
-from backend.permissions.environment_scope import executor_permission_profile
+from backend.permissions.environment_scope import (
+    EnvironmentPermissionScope, executor_permission_profile, permission_profile_from_executor_wire,
+)
 from backend.permissions.prompt import approval_reviewer_for_context
 from backend.sandbox import sandbox_policy_for_permission_context
+from backend.sandbox.policy import NetworkSandboxPolicy, SandboxEnforcement
 from backend.workspace.executor_paths import ExecutorPath
+
+
+def _sandbox_tags(scope: EnvironmentPermissionScope, *, windows_selection: str,
+                  enforce_managed_network: bool) -> dict[str, str]:
+    """Codex sandbox_tags.rs. Diagnostic labels never authorize tool execution."""
+    profile = scope.permission_profile
+    if profile.enforcement is SandboxEnforcement.DISABLED:
+        return {"sandbox": "none", "sandbox_mode": "danger-full-access"}
+    if profile.enforcement is SandboxEnforcement.EXTERNAL:
+        return {"sandbox": "external", "sandbox_mode": "external-sandbox"}
+    full_write = scope.has_full_disk_write_access()
+    if full_write:
+        mode = "danger-full-access"
+    else:
+        # Check configured grants and denials in the executor's path domain,
+        # including missing roots. Never stat or canonicalize them on the host.
+        roots, _, _ = scope.instruction_paths()
+        mode = "workspace-write" if any(scope.resolve_access(root).can_write for root in roots) else "read-only"
+    sandbox = "none"
+    if enforce_managed_network or profile.network is NetworkSandboxPolicy.RESTRICTED or not full_write:
+        sandbox = {"restricted-token": "windows_sandbox", "elevated": "windows_elevated",
+                   "mxc": "windows_mxc"}.get(windows_selection,
+                       {"darwin": "seatbelt", "linux": "seccomp"}.get(sys.platform, "none"))
+    return {"sandbox": sandbox, "sandbox_mode": mode}
+
+
+def turn_sandbox_metadata(run, permission, execution, cwd: Path) -> dict[str, str]:
+    """Use the initial admitted environment even if later steps change executors."""
+    environments = run.initial_turn_environments
+    primary = environments.primary() if environments is not None else None
+    if primary is not None:
+        scope = primary.permission_scope
+        windows = scope.windows_sandbox_level
+        if not primary.is_remote and scope.cwd_path.convention == "windows":
+            windows = ("mxc" if primary.config.windows_sandbox_type == "windowsMxc"
+                       else primary.config.windows_sandbox_level)
+        managed = run.network_step is not None and run.network_step.policy_for(primary) is not None
+    else:
+        # Native compaction and turns without an attachment retain the
+        # thread's configured profile. Do not resolve a subprocess launch.
+        stack = execution.config.config_layer_stack
+        policy = sandbox_policy_for_permission_context(cwd, permission, config_stack=stack)
+        profile = permission_profile_from_executor_wire(executor_permission_profile(policy.permission_profile))
+        scope = EnvironmentPermissionScope("local", profile, cwd.as_uri(), (cwd.as_uri(),), sys.platform)
+        windows = "disabled"
+        if scope.cwd_path.convention == "windows" and stack is not None:
+            configured = stack.effective_config().get("windows", {}).get("sandbox")
+            windows = "restricted-token" if configured == "unelevated" else configured
+        managed = policy.enforce_managed_network
+    return _sandbox_tags(scope, windows_selection=windows, enforce_managed_network=managed)
 
 
 def capture_turn_context_item(context, state) -> dict[str, Any] | None:

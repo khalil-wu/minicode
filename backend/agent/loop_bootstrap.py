@@ -761,6 +761,12 @@ async def _bootstrap_agent_loop_impl(
         # Capabilities, network step and companions are ready for this turn;
         # the iteration boundary reuses them instead of rebuilding the surface.
         run_context.environment_prepared_turn_id = str(turn_kernel.metadata["turn_id"])
+    if (resolved_metadata.get("_source_responses_metadata") or {}).get("request_kind") == "turn":
+        from backend.agent.reference_context import turn_sandbox_metadata
+
+        source = {**resolved_metadata["_source_responses_metadata"], **turn_sandbox_metadata(
+            run_context, effective_permission_context, model_snapshot, sandbox_workspace)}
+        resolved_metadata["_source_responses_metadata"] = tool_context.metadata["_source_responses_metadata"] = source
     context.bind_tool_context(tool_context)
     from backend.agent.model_activation import admit_model_activation
 

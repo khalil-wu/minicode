@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
 import json
+import sys
 
 import pytest
 from websockets.asyncio.server import serve
@@ -18,6 +19,25 @@ from backend.tests.test_app_server_message_phase import (
 from backend.tests.test_app_server_prompt_and_shell_lifecycle import _RpcHarness
 from backend.tests.test_app_server_provider_permission_tool_chain import _provider_final
 from backend.tests.test_app_server_websocket_retry import _run_turn, _write_websocket_settings
+
+
+_REVIEW_FIELDS = ("auto_review_enabled", "node_repl_auto_review_required", "node_repl_disabled")
+_PLATFORM_SANDBOX = {"darwin": "seatbelt", "linux": "seccomp"}.get(sys.platform, "none")
+
+
+@pytest.mark.parametrize("guardian,legacy,expected", [
+    (None, True, True), ({}, True, False), ({"computer_use": "disabled"}, True, False),
+    ({"computer_use": "adaptive"}, False, True), ({"computer_use": "unknown"}, False, True),
+    ({"computer_use": None}, True, False), (None, "false", False),
+])
+def test_review_metadata_obeys_model_guardian_scope(guardian, legacy, expected):
+    from backend.llm.provider_contracts import ModelDefinition
+    from backend.llm.responses_metadata import responses_review_metadata
+
+    model = ModelDefinition(provider="fixture", id="local", name="local", api="responses", base_url="",
+        extra={"guardian": guardian, "node_repl_auto_review_required": legacy, "node_repl_disabled": True})
+    assert responses_review_metadata(model, False) == {
+        "auto_review_enabled": False, "node_repl_auto_review_required": expected, "node_repl_disabled": True}
 
 
 @pytest.mark.parametrize("values,reason", [
@@ -153,6 +173,71 @@ async def _responses_socket(settings, workspace):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reviewer,policy,allowed,effective,route", [
+    (None, "on-request", None, "auto_review", True),
+    ("user", "on-request", None, "user", False),
+    ("guardian_subagent", "untrusted", None, "auto_review", False),
+    ("auto_review", "on-request", ["user"], "user", False),
+    ("auto_review", {"granular": {"sandbox_approval": True, "rules": True, "mcp_elicitations": True}},
+     None, "auto_review", True),
+])
+async def test_review_metadata_tracks_configured_reviewer_and_catalog(tmp_path, monkeypatch,
+                                                                    reviewer, policy, allowed, effective, route):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    if allowed is not None:
+        requirements = tmp_path / "requirements.toml"
+        requirements.write_text("allowed_approvals_reviewers = " + json.dumps(allowed))
+        monkeypatch.setenv("MINICODE_REQUIREMENTS_FILE", str(requirements))
+
+    async def respond(request, reader, writer):
+        await send_sse(writer, _responses([("answer", "final_answer", "Done.")]))
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        async with _desktop_socket(workspace, store) as (rpc, receive, _):
+            started = await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture", model="gpt-6-sol",
+                                config={"approvals_reviewer": "auto_review"}, approvalsReviewer=reviewer,
+                                approvalPolicy=policy)
+            assert started["approvalsReviewer"] == effective
+            assert (await _run_turn(rpc, receive, started["thread"]["id"]))["status"] == "completed"
+        request, = endpoint.requests
+        assert request.body["model"] == "gpt-6-sol"
+        meta = json.loads(request.headers["x-codex-turn-metadata"])
+        assert meta["auto_review_enabled"] is route
+        assert meta["node_repl_auto_review_required"] is True
+        assert meta["node_repl_disabled"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sandbox,backend", [
+    ("read-only", _PLATFORM_SANDBOX), ("workspace-write", _PLATFORM_SANDBOX),
+    ("danger-full-access", "none"), ("external-sandbox", "external"),
+])
+async def test_sandbox_metadata_on_thread_prewarm_sampling_and_compaction(tmp_path, monkeypatch, sandbox, backend):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    async with _responses_socket(settings, workspace) as received:
+        async with _desktop_socket(workspace, store) as (rpc, receive, _):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture",
+                             sandbox=sandbox, approvalPolicy="on-request"))["thread"]["id"]
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Begin."}],
+                      responsesapiClientMetadata={"sandbox": "spoof", "sandbox_mode": "spoof"})
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed"
+            await rpc("thread/compact/start", threadId=tid)
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed"
+    for body, kind in zip(received, ("prewarm", "turn", "compaction"), strict=True):
+        meta = json.loads(body["client_metadata"]["x-codex-turn-metadata"])
+        assert (meta["request_kind"], meta["sandbox"], meta["sandbox_mode"]) == (kind, backend, sandbox)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("websocket", [True, False])
 async def test_configured_metadata_overrides_input_except_review_and_execution(tmp_path, monkeypatch, websocket):
     settings = _isolate_settings_env(monkeypatch, tmp_path)
@@ -175,10 +260,11 @@ async def test_configured_metadata_overrides_input_except_review_and_execution(t
         settings.write_text(json.dumps(config))
         review = '{"review_target":"RB._~:-opaque"}'
         async with _desktop_socket(workspace, store) as (rpc, receive, _):
-            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture",
+                             approvalPolicy="on-request", approvalsReviewer="auto_review"))["thread"]["id"]
             await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Begin."}],
                       responsesapiClientMetadata={"origin": "user", "misalignment_override": review, "step": "first"},
-                      responsesapiClientMetadataPatch={"origin": "patch"})
+                      responsesapiClientMetadataPatch={"origin": "patch", **dict.fromkeys(_REVIEW_FIELDS, "spoof")})
             while (end := await receive()).get("method") != "turn/completed":
                 pass
             assert end["params"]["turn"]["status"] == "completed"
@@ -193,6 +279,8 @@ async def test_configured_metadata_overrides_input_except_review_and_execution(t
             client = body["client_metadata"]
             meta = json.loads(client["x-codex-turn-metadata"])
             assert meta["request_kind"] == kind and "metadata" not in body
+            assert [meta[key] for key in _REVIEW_FIELDS] == [True, False, False]
+            assert not client.keys() & set(_REVIEW_FIELDS)
             assert "source" not in client and meta["source"] == " Source " and meta["origin"] == "設定"
             assert not any(meta.get(key) == "ignored" for key in legacy)
             assert meta.get("misalignment_override") == (review if i == int(websocket) else None)
@@ -249,7 +337,7 @@ async def test_accepted_input_replaces_then_patches_only_client_metadata(tmp_pat
         async with _desktop_socket(workspace, store) as (rpc, receive, _):
             source = "feature:parity"
             tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture",
-                             threadSource=source))["thread"]["id"]
+                             threadSource=source, approvalPolicy="on-request"))["thread"]["id"]
             reserved = dict.fromkeys(("thread_source", "thread_id", "session_id", "turn_id", "request_kind",
                 "window_id", "agent_name", "x-codex-installation-id", "model", "analytics_enabled",
                 "sandbox", "turn_trigger", "root_turn_id", "history_initialization", "tool_namespaces_info"),
@@ -260,6 +348,8 @@ async def test_accepted_input_replaces_then_patches_only_client_metadata(tmp_pat
             turn_id = first["turn"]["id"]
             try:
                 await asyncio.wait_for(waiting.wait(), 10)
+                applied = await rpc("turn/settings/update", threadId=tid, turnId=turn_id, approvalsReviewer="auto_review")
+                assert applied["status"] == "applied"
                 extra = {"expectedTurnId": turn_id} if method == "turn/steer" else {}
                 if replacement is not None:
                     extra["responsesapiClientMetadata"] = replacement
@@ -273,6 +363,7 @@ async def test_accepted_input_replaces_then_patches_only_client_metadata(tmp_pat
             assert end["params"]["turn"]["status"] == "completed"
             assert (await _run_turn(rpc, receive, tid, "Next turn."))["status"] == "completed"
         initial, steered, next_turn = [_turn_metadata(r.body, tid, source) for r in endpoint.requests]
+        assert [m["auto_review_enabled"] for m in (initial, steered, next_turn)] == [False, True, False]
         assert initial["origin"] == "東京" and initial["fiber_run_id"] == "b"
         assert initial["turn_id"] == steered["turn_id"] == turn_id
         assert initial["root_turn_id"] == steered["root_turn_id"] == turn_id
@@ -460,7 +551,7 @@ async def test_pre_turn_compaction_reserves_review_target_for_the_user_request(t
         settings.write_text(json.dumps(config))
         async with _desktop_socket(workspace, store) as (rpc, receive, _):
             tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture",
-                             threadSource="feature:parity"))["thread"]["id"]
+                             threadSource="feature:parity", approvalPolicy="never", approvalsReviewer="auto_review"))["thread"]["id"]
             assert (await _run_turn(rpc, receive, tid))["status"] == "completed"
             turn = (await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Proceed."}],
                               responsesapiClientMetadata={"origin": "fixture", "misalignment_override": override}))["turn"]
@@ -471,6 +562,9 @@ async def test_pre_turn_compaction_reserves_review_target_for_the_user_request(t
         canonical = json.loads(compact.body["client_metadata"]["x-codex-turn-metadata"])
         final = _turn_metadata(sampling.body, tid, "feature:parity")
         assert canonical["request_kind"] == "compaction" and canonical["compaction"]["phase"] == "pre_turn"
+        for data in (canonical, final):
+            assert all(data[key] is False for key in _REVIEW_FIELDS)
+            assert (data["sandbox"], data["sandbox_mode"]) == (_PLATFORM_SANDBOX, "workspace-write")
         assert canonical["origin"] == final["origin"] == "fixture"
         assert final["misalignment_override"] == override and "compaction" not in final
         assert json.loads(compact.headers["x-codex-turn-metadata"]) == canonical

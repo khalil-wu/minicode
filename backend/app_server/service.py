@@ -1064,6 +1064,29 @@ def _resolve_resume_model_overrides(
     return {} if rejoining else updates
 
 
+def _configured_thread_reviewer(params: Mapping[str, Any], cfg: Any) -> str | None:
+    """Resolve the same constrained reviewer for the reply, prewarm and admitted turn."""
+    requested = params.get("approvalsReviewer")
+    overrides = params.get("config")
+    layer = cfg.config_layer_stack
+    if requested is None and isinstance(overrides, Mapping):
+        requested = overrides.get("approvals_reviewer")
+    if requested is None and layer is not None:
+        requested = layer.effective_config().get("approvals_reviewer")
+    try:
+        reviewer = validate_turn_settings_fields({"approvalsReviewer": requested}).get("approvals_reviewer")
+    except ValueError as exc:
+        raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+    if reviewer == "guardian_subagent":
+        reviewer = "auto_review"
+    allowed = layer.requirements.value_for("allowed_approvals_reviewers") if layer is not None else None
+    if allowed is not None and (reviewer or "user") not in allowed:
+        if not allowed:
+            raise JsonRpcError(INVALID_PARAMS, "allowed_approvals_reviewers must not be empty")
+        reviewer = allowed[0]
+    return reviewer
+
+
 def _configured_thread_service_tier(params: Mapping[str, Any], cfg: Any) -> str | None:
     """Codex config/mod.rs:4267–4283 applies typed overrides before request and file config."""
     from backend.llm.model_request_policy import enabled_service_tier
@@ -6881,6 +6904,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
         configured_tier = _configured_thread_service_tier(params, cfg)
         if configured_tier is not None:
             initial_snapshot.setdefault("app_server_settings", {})["service_tier"] = configured_tier
+        configured_reviewer = _configured_thread_reviewer(params, cfg)
+        if configured_reviewer is not None:
+            initial_snapshot.setdefault("app_server_settings", {})["approvals_reviewer"] = configured_reviewer
         if dynamic_tools:
             initial_snapshot["app_server_dynamic_tools"] = dynamic_tools
         raw_disabled_plugins = params.get("disabledPluginIds")
@@ -6895,7 +6921,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if supplied_history is not None:
             initial_snapshot["history"] = supplied_history
             initial_snapshot["app_server_meta"] = {"history_mode": "paginated"}
-            for key in ("summary", "approvals_reviewer", "personality"):
+            for key in ("summary", "personality"):
                 if key in overrides:
                     initial_snapshot.setdefault("app_server_settings", {})[key] = overrides[key]
             if permissions is not None:
@@ -9439,12 +9465,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
         from backend.agent.loop_components import capture_mcp_catalog
         from backend.agent.loop_session import active_toolset_policy_for_context
         from backend.agent.prompting import PromptBuilderV2
+        from backend.agent.reference_context import turn_sandbox_metadata
         from backend.agent.run_context import RunContext
         from backend.agent.token_budget_activation import register_context_window_tools
         from backend.agent.turn_iteration_runtime import ModelToolSchemas
         from backend.app_server.turn_bridge import _dynamic_tool_declaration, build_thread_permission_context
         from backend.artifact.store import ArtifactStore
         from backend.llm.base import LLMMessage
+        from backend.llm.responses_metadata import responses_review_metadata, routes_approval_policy_to_guardian
         from backend.permissions.checker import PermissionChecker
         from backend.permissions.context import ToolExecutionContext
         from backend.services.tool_registry_factory import build_tool_registry
@@ -9492,6 +9520,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 "query_source": "user", "_source_hosted_web_search_tool": run.toolset_policy.hosted_web_search_tool}
             source = thread_responses_metadata(record, owner.history_initialization)
             source["agent_name"] = AgentPath.main(tid).logical_name
+            source.update(turn_sandbox_metadata(run, permission, execution, cwd))
+            stored = (record.context_snapshot or {}).get("app_server_settings") or {}
+            source.update(responses_review_metadata(execution.model_info, routes_approval_policy_to_guardian(
+                permission.approval_policy, stored.get("approvals_reviewer"))))
             if execution.thinking_level and execution.thinking_level != "off":
                 source["reasoning_effort"] = execution.thinking_level
             metadata["_source_responses_metadata"] = source
@@ -9673,11 +9705,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
                 from backend.agent.context_compaction_hooks import run_context_compaction_hook
                 from backend.agent.provider_protocol import build_llm_request_metadata
+                from backend.agent.reference_context import turn_sandbox_metadata
                 from backend.agent.run_context import RunContext
                 from backend.app_server.turn_bridge import build_thread_permission_context
                 from backend.artifact.store import ArtifactStore
                 from backend.hooks.manager import HookEvent, load_hook_manager_for_workspace
                 from backend.llm.capabilities import capabilities_for_adapter
+                from backend.llm.responses_metadata import responses_review_metadata, routes_approval_policy_to_guardian
                 from backend.permissions.checker import PermissionChecker
                 from backend.permissions.context import ToolExecutionContext
                 from backend.services.tool_registry_factory import build_tool_registry
@@ -9734,6 +9768,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 # settings, client extras or tool inventory.
                 compact_request_metadata["_source_responses_metadata"] = thread_turn_responses_metadata(
                     record, thread_rt_for_compact.history_initialization, compact_turn_id, started_ms)
+                compact_request_metadata["_source_responses_metadata"].update(responses_review_metadata(
+                    execution.model_info, routes_approval_policy_to_guardian(
+                        perm_ctx.approval_policy, stored.get("approvals_reviewer"))))
                 compact_run = RunContext(context_builder=context_builder, hook_manager=hook_manager,
                     environment_thread_runtime=thread_rt_for_compact, turn_kind="compact")
                 compact_state = None
@@ -9743,6 +9780,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                         record, cwd, perm_ctx, compact_run, compact_turn_id,
                         registry=compact_tool_registry, artifact_store=compact_artifact_store,
                     )
+                compact_request_metadata["_source_responses_metadata"].update(
+                    turn_sandbox_metadata(compact_run, perm_ctx, execution, cwd))
                 compact_tool_schemas = compact_tool_registry.get_schemas(
                     permission_checker=perm_checker,
                     permission_context=perm_ctx,

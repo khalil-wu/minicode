@@ -43,6 +43,9 @@ class ModelExecutionSnapshot:
     # iterations must use this immutable catalog instead of querying a
     # retired or newly-published runtime generation.
     available_model_definitions: tuple[ModelDefinition, ...] | None = None
+    # The app-server publishes the review route and selected model together.
+    # This diagnostic flag never participates in granting tool permissions.
+    responses_auto_review_enabled: bool | None = None
 
     def __post_init__(self) -> None:
         # Capture the mutable host configuration once. Frozen model/budget
