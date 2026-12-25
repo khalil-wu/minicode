@@ -41,6 +41,122 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+const deferred = <T,>() => {
+  let resolve!: (value: T) => void, reject!: (error: Error) => void;
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
+};
+
+const openLinkedHost = (name: string) => act(() => {
+  window.dispatchEvent(new CustomEvent("settings:deep-link", { detail: { section: "connections", subpath: "ssh/add", params: { name } } }));
+});
+
+describe("remote host catalog and overlapping operations", () => {
+  it.each(["success", "error"])("uses a full catalog event even if the initial list later returns %s", async outcome => {
+    const request = deferred<unknown[]>();
+    api.list.mockReturnValueOnce(request.promise);
+    const view = render(<ConnectionsTab active />);
+    const update = api.onChanged.mock.calls[0][0];
+    const host = { id: "live", kind: "ssh", displayName: "Live server", sshHost: "live.invalid", status: "connected" };
+    act(() => update([host]));
+    expect(screen.queryByText("Live server")).toBeTruthy();
+    await act(async () => {
+      if (outcome === "success") request.resolve([]);
+      else request.reject(new Error("Outdated catalog read"));
+    });
+    expect(screen.getByText("Live server")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    act(() => update([{ ...host, displayName: "Renamed" }]));
+    expect(screen.getByText("Renamed")).toBeTruthy();
+    view.rerender(<ConnectionsTab active={false} />);
+    view.rerender(<ConnectionsTab active />);
+    await screen.findByText("Build server");
+    act(() => update([host]));
+    expect(screen.queryByText("Live server")).toBeNull();
+  });
+
+  it.each(["saved", "rejected", "connect failed"])("keeps a newer SSH draft intact after an older request is %s", async outcome => {
+    const old = deferred<unknown>(), current = deferred<unknown>();
+    api.save.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
+    if (outcome === "connect failed") api.connect.mockRejectedValueOnce(new Error("Unreachable"));
+    render(<ConnectionsTab active />);
+    await screen.findByText("Build server");
+    openLinkedHost("first.invalid");
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    openLinkedHost("second.invalid");
+    fireEvent.change(screen.getByLabelText("显示名称"), { target: { value: "Second draft" } });
+    fireEvent.change(screen.getByLabelText("SSH 端口"), { target: { value: "2201" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    expect(api.save).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      if (outcome === "rejected") old.reject(new Error("old disk failure"));
+      else old.resolve({ ...api.save.mock.calls[0][0], id: "actual-first" });
+    });
+    expect(api.connect.mock.calls).toEqual(outcome === "rejected" ? [] : [["actual-first"]]);
+    expect((screen.queryByLabelText("显示名称") as HTMLInputElement | null)?.value).toBe("Second draft");
+    expect((screen.getByLabelText("SSH 端口") as HTMLInputElement).value).toBe("2201");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect((screen.getByLabelText("主机名") as HTMLInputElement).disabled).toBe(true);
+    await act(async () => current.reject(new Error("current disk failure")));
+    expect(screen.getByRole("alert").textContent).toBe("无法保存远程连接");
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(api.save.mock.calls[2][0]).toEqual(api.save.mock.calls[1][0]);
+    expect(api.connect).toHaveBeenLastCalledWith(api.save.mock.calls[1][0].id);
+  });
+
+  it.each(["success", "error"])("does not overlay a linked draft with a late SSH discovery %s", async outcome => {
+    const old = deferred<unknown>();
+    api.discover.mockReturnValueOnce(old.promise);
+    render(<ConnectionsTab active />);
+    await screen.findByText("Build server");
+    fireEvent.click(screen.getByRole("button", { name: "添加" }));
+    openLinkedHost("new.invalid");
+    await act(async () => {
+      if (outcome === "success") old.resolve({ sshAliases: ["old-server"], wslDistributions: [] });
+      else old.reject(new Error("Expired discovery"));
+    });
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect((screen.getByLabelText("显示名称") as HTMLInputElement).value).toBe("new.invalid");
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect((screen.getByRole("button", { name: "添加" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("keeps pending actions independent for different host IDs", async () => {
+    const a = deferred<void>(), b = deferred<void>();
+    api.list.mockResolvedValueOnce(["one", "two"].map(id => ({ id, kind: "ssh", displayName: id, sshHost: id + ".invalid", status: "disconnected" })));
+    api.open.mockReturnValueOnce(a.promise).mockReturnValueOnce(b.promise);
+    render(<ConnectionsTab active />);
+    const buttons = await screen.findAllByRole("button", { name: "连接" }) as HTMLButtonElement[];
+    fireEvent.click(buttons[0]); fireEvent.click(buttons[1]);
+    expect(buttons.map(button => button.disabled)).toEqual([true, true]);
+    await act(async () => a.resolve());
+    expect(buttons.map(button => button.disabled)).toEqual([false, true]);
+    await act(async () => b.resolve());
+    expect(buttons.map(button => button.disabled)).toEqual([false, false]);
+  });
+
+  it("attributes a failed post-save connection to the affected alias, independently of completion order", async () => {
+    const first = deferred<void>(), second = deferred<void>();
+    api.discover.mockResolvedValueOnce({ sshAliases: ["beta", "alpha"], wslDistributions: [] });
+    api.connect.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    render(<ConnectionsTab active />);
+    await screen.findByText("Build server");
+    fireEvent.click(screen.getByRole("button", { name: "添加" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.click(dialog.getByRole("checkbox", { name: "选择 alpha" }));
+    fireEvent.click(dialog.getByRole("checkbox", { name: "选择 beta" }));
+    fireEvent.click(dialog.getByRole("button", { name: "添加" }));
+    await waitFor(() => expect(api.connect).toHaveBeenCalledTimes(2));
+    await act(async () => second.reject(new Error("unreachable")));
+    expect(screen.getByRole("alert").textContent).toBe("已保存 beta，但无法通过 SSH 连接");
+    await act(async () => first.resolve());
+    expect(screen.getByRole("alert").textContent).toBe("已保存 beta，但无法通过 SSH 连接");
+  });
+});
+
 describe("desktop remote connection controls", () => {
   it("offers the eight Source colors and keeps palette changes staged until manual Save", async () => {
     render(<ConnectionsTab active />);

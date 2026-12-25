@@ -189,10 +189,18 @@ export const ConnectionsTab = ({
   const [connections, setConnections] = useState<ExtendedRemoteConnection[]>([]);
   const assignedColors = useMemo(() => remoteHostColors(connections.map(host => host.id)), [connections]);
   const [kind, setKind] = useState<"ssh" | "wsl">("ssh");
-  const [discovery, setDiscovery] = useState<{ sshAliases: string[]; wslDistributions: string[] }>();
+  const [sshAliases, setSshAliases] = useState<string[]>([]);
+  const [wslDistributions, setWslDistributions] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState<string | null>(null);
+  const [listError, setListError] = useState("");
+  const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set());
+  const markBusy = (id: string, pending: boolean) => setBusy(current => {
+    const next = new Set(current);
+    if (pending) next.add(id);
+    else next.delete(id);
+    return next;
+  });
   const [loginDialog, setLoginDialog] = useState<{ connectionId: string; error: string } | null>(null);
   const [devicesDeepLink, setDevicesDeepLink] = useState<{
     subpath: string;
@@ -200,7 +208,8 @@ export const ConnectionsTab = ({
     projectPath?: string;
     activate?: string;
   } | null>(null);
-  const [editor, setEditor] = useState<{ draft: RemoteDesktopConnection; mode: "add" | "edit" } | null>(null);
+  const [editor, setEditor] = useState<{ draft: RemoteDesktopConnection; mode: "add" | "edit"; error?: string } | null>(null);
+  const [discoveryError, setDiscoveryError] = useState("");
   const [discoveryOpen, setDiscoveryOpen] = useState(false);
   const [selectedAliases, setSelectedAliases] = useState<string[]>([]);
   const [discovering, setDiscovering] = useState(false);
@@ -210,6 +219,12 @@ export const ConnectionsTab = ({
   const activeRef = useRef(active);
   const activeEpochRef = useRef(0);
   const sshDiscoverySeqRef = useRef(0);
+  const closeDiscovery = () => {
+    sshDiscoverySeqRef.current += 1;
+    setDiscovering(false);
+    setDiscoveryOpen(false);
+    setDiscoveryError("");
+  };
   activeRef.current = active;
   useEffect(() => {
     activeRef.current = active;
@@ -222,16 +237,31 @@ export const ConnectionsTab = ({
   useEffect(() => {
     if (!active || !api) return;
     let cancelled = false;
+    // RemoteDesktop.list also broadcasts. The full live catalog can reach
+    // this window before the reply to its original IPC invocation.
+    let receivedCatalog = false;
+    const publish = (items: RemoteDesktopConnection[]) => {
+      if (cancelled) return;
+      receivedCatalog = true;
+      setConnections(items);
+      setListError("");
+      setLoading(false);
+    };
     setLoading(true);
-    void api.list().then(items => { if (!cancelled) { setConnections(items); setError(""); } },
-      (reason: Error) => { if (!cancelled) setError(reason.message); }).finally(() => { if (!cancelled) setLoading(false); });
-    const unsubscribe = api.onChanged(setConnections);
+    const unsubscribe = api.onChanged(publish);
+    void api.list().then(items => {
+      if (!receivedCatalog) publish(items);
+    }, (reason: Error) => {
+      if (cancelled || receivedCatalog) return;
+      setListError(reason.message);
+      setLoading(false);
+    });
     return () => { cancelled = true; unsubscribe(); };
   }, [active, api]);
   useEffect(() => {
     if (!active || kind !== "wsl" || !api) return;
     let cancelled = false;
-    void api.discover("wsl").then(items => { if (!cancelled) { setDiscovery(items); setError(""); } },
+    void api.discover("wsl").then(items => { if (!cancelled) { setWslDistributions(items.wslDistributions); setError(""); } },
       (reason: Error) => { if (!cancelled) setError(reason.message); });
     return () => { cancelled = true; };
   }, [active, kind, api]);
@@ -259,7 +289,7 @@ export const ConnectionsTab = ({
       if (subpath.startsWith("ssh")) {
         setKind("ssh");
         if (subpath === "ssh/add" || intent.params?.name) {
-          setDiscoveryOpen(false);
+          closeDiscovery();
           setError("");
           setEditor({
             mode: "add",
@@ -334,14 +364,14 @@ export const ConnectionsTab = ({
     setError(formatError ? formatError(reason) : cleanMessage);
   };
   const operate = async (id: string, operation: () => Promise<unknown>, formatError?: (reason: unknown) => string) => {
-    setBusy(id); setError("");
+    markBusy(id, true); setError("");
     try { await operation(); }
     catch (reason) { handleConnectionFailure(id, reason, formatError); }
-    finally { setBusy(null); }
+    finally { markBusy(id, false); }
   };
   const handleLogout = async (connection: ExtendedRemoteConnection) => {
-    if (!api?.logout || busy === connection.id || connection.busy) return;
-    setBusy(connection.id); setError("");
+    if (!api?.logout || busy.has(connection.id) || connection.busy) return;
+    markBusy(connection.id, true); setError("");
     try {
       await api.logout(connection.id);
       setConnections((current) => current.map((item) => (
@@ -366,12 +396,12 @@ export const ConnectionsTab = ({
     } catch (reason) {
       handleConnectionFailure(connection.id, reason);
     } finally {
-      setBusy(null);
+      markBusy(connection.id, false);
     }
   };
   const handleRetryLogin = async (connection: ExtendedRemoteConnection) => {
-    if (!api || busy === connection.id || connection.busy) return;
-    setBusy(connection.id);
+    if (!api || busy.has(connection.id) || connection.busy) return;
+    markBusy(connection.id, true);
     setLoginDialog((current) => current ? { ...current, error: "" } : current);
     try {
       if (typeof api.authStatus === "function") {
@@ -400,26 +430,27 @@ export const ConnectionsTab = ({
         error: cleanMessage || (locale === "en-US" ? "Authentication failed." : "远程认证检查失败。"),
       });
     } finally {
-      setBusy(null);
+      markBusy(connection.id, false);
     }
   };
   const discoverSsh = async (options?: { openOnSuccess?: boolean }) => {
     const seq = ++sshDiscoverySeqRef.current;
     const epoch = activeEpochRef.current;
-    setDiscovering(true); setError("");
+    setDiscovering(true); setDiscoveryError(""); setError("");
     try {
       const items = await api!.discover("ssh");
-      const sorted = { ...items, sshAliases: [...items.sshAliases].sort((left, right) => left.localeCompare(right)) };
-      if (sshDiscoverySeqRef.current === seq) {
-        setDiscovery(sorted);
-        if (options?.openOnSuccess && activeRef.current && activeEpochRef.current === epoch) {
+      if (activeRef.current && activeEpochRef.current === epoch && sshDiscoverySeqRef.current === seq) {
+        setSshAliases([...items.sshAliases].sort((left, right) => left.localeCompare(right)));
+        if (options?.openOnSuccess) {
           setSelectedAliases([]);
           setDiscoveryOpen(true);
         }
       }
     } catch (reason) {
       if (activeRef.current && activeEpochRef.current === epoch && sshDiscoverySeqRef.current === seq) {
-        setError((reason as Error).message);
+        const message = (reason as Error).message;
+        if (options?.openOnSuccess) setError(message);
+        else setDiscoveryError(message);
       }
     } finally {
       if (sshDiscoverySeqRef.current === seq) setDiscovering(false);
@@ -427,11 +458,11 @@ export const ConnectionsTab = ({
   };
   const add = () => void discoverSsh({ openOnSuccess: true });
   const addManually = () => {
-    setDiscoveryOpen(false); setError("");
+    closeDiscovery(); setError("");
     setEditor({ mode: "add", draft: { id: crypto.randomUUID(), displayName: "", kind: "ssh", source: "manual", sshHost: "", sshPort: null, identity: "" } });
   };
   const remove = async (connection: ExtendedRemoteConnection) => {
-    if (busy === connection.id || !isRemovableConnection(connection)) return;
+    if (busy.has(connection.id) || !isRemovableConnection(connection)) return;
     await operate(connection.id, () => api!.remove(connection.id), (reason) => {
       console.error("[connections] remove_failed", { id: connection.id, reason });
       return formatConnectionSaveError(reason, tr);
@@ -439,58 +470,56 @@ export const ConnectionsTab = ({
   };
   if (!api) return <p className="settings-note">{tr("请在 MiniCode 桌面端管理连接。")}</p>;
   const visible = connections.filter(connection => connection.kind === kind);
-  const availableSsh = discovery?.sshAliases.filter(alias => !connections.some(connection => connection.kind === "ssh" && connection.alias === alias)) || [];
+  const availableSsh = sshAliases.filter(alias => !connections.some(connection => connection.kind === "ssh" && connection.alias === alias));
   const adding = discovering || savingAliases;
   const availableWsl = kind === "wsl"
-    ? discovery?.wslDistributions.filter(name => !connections.some(connection => connection.kind === "wsl" && connection.distribution === name)) || [] : [];
+    ? wslDistributions.filter(name => !connections.some(connection => connection.kind === "wsl" && connection.distribution === name)) : [];
   const details = connections.find(connection => connection.id === detailsId);
   const loginConnection = loginDialog ? connections.find(connection => connection.id === loginDialog.connectionId) ?? null : null;
+  const connectSaved = async (connection: RemoteDesktopConnection) => {
+    try {
+      await api.connect(connection.id);
+    } catch (reason) {
+      console.error("[connections] post_save_connect_failed", { id: connection.id, reason });
+      setError(tr("已保存 {name}，但无法通过 SSH 连接", { name: connection.displayName }));
+    }
+  };
   const saveDiscovered = async () => {
     if (!activeRef.current || savingAliases) return;
-    setSavingAliases(true); setError("");
-    let saved: RemoteDesktopConnection[];
+    const aliases = availableSsh.filter(alias => selectedAliases.includes(alias));
+    if (!aliases.length) return;
+    setSavingAliases(true); setDiscoveryError(""); setError("");
     try {
-      saved = await api.saveMany(availableSsh.filter(alias => selectedAliases.includes(alias)).map(alias => ({
+      const saved = await api.saveMany(aliases.map(alias => ({
         id: crypto.randomUUID(), displayName: alias, kind: "ssh", source: "discovered", alias, sshHost: alias, sshPort: null, identity: null,
       })));
-      setSelectedAliases([]); setDiscoveryOpen(false);
+      setSelectedAliases([]); closeDiscovery();
+      await Promise.all(saved.map(connectSaved));
     } catch (reason) {
       console.error("[connections] save_many_failed", reason);
-      setError(formatConnectionSaveError(reason, tr));
-      setSavingAliases(false);
-      return;
-    }
-    try {
-      await Promise.all(saved.map(connection => api.connect(connection.id)));
-    } catch (reason) {
-      console.error("[connections] post_save_connect_many_failed", reason);
-      const firstName = saved[0]?.displayName || "";
-      setError(firstName ? tr("已保存 {name}，但无法通过 SSH 连接", { name: firstName }) : tr("无法保存远程连接"));
+      setDiscoveryError(formatConnectionSaveError(reason, tr));
     } finally {
       setSavingAliases(false);
     }
   };
-  const saveConnection = async (connection: RemoteDesktopConnection, mode: "add" | "edit") => {
-    setBusy(connection.id); setError("");
-    let saved: RemoteDesktopConnection | null | undefined;
+  const saveConnection = async (connection: RemoteDesktopConnection) => {
+    if (!editor || busy.has(connection.id)) return;
+    const { draft, mode } = editor;
+    markBusy(connection.id, true); setError("");
+    setEditor(current => current?.draft === draft ? { ...current, error: undefined } : current);
     try {
-      saved = await api.save(connection);
-      setEditor(null);
+      const saved = await api.save(connection);
+      // A deep link may have opened another draft during the save. Preserve
+      // that draft while still connecting the host the desktop accepted.
+      setEditor(current => current?.draft === draft ? null : current);
+      if (mode === "add" && saved) await connectSaved(saved);
     } catch (reason) {
       console.error("[connections] save_failed", reason);
-      setError(formatConnectionSaveError(reason, tr));
-      setBusy(null);
-      return;
+      const message = formatConnectionSaveError(reason, tr);
+      setEditor(current => current?.draft === draft ? { ...current, error: message } : current);
+    } finally {
+      markBusy(connection.id, false);
     }
-    if (mode === "add" && saved) {
-      try {
-        await api.connect(saved.id);
-      } catch (reason) {
-        console.error("[connections] post_save_connect_failed", { id: saved.id, reason });
-        setError(tr("已保存 {name}，但无法通过 SSH 连接", { name: saved.displayName || connection.displayName }));
-      }
-    }
-    setBusy(null);
   };
   return <>
     {devicesDeepLink && (
@@ -551,7 +580,7 @@ export const ConnectionsTab = ({
           const updateNeeded = isUpdateRequired(connection);
           const authNeeded = isAuthRequired(connection);
           const failed = isConnectionFailed(connection);
-          const rowBusy = busy === connection.id || Boolean(connection.busy);
+          const rowBusy = busy.has(connection.id) || Boolean(connection.busy);
           const guidance = connection.upgradeGuidance;
           const versionTooltip = guidance?.versionTooltip
             || (guidance?.minRequiredVersion
@@ -646,52 +675,52 @@ export const ConnectionsTab = ({
               return;
             }
             void operate(connection.id, () => api.open(connection.id));
-          }}>{busy === connection.id ? tr("正在连接") : connection.busy ? (locale === "en-US" ? "Busy" : "忙碌中") : connection.status === "connected" ? tr("打开") : tr("connections.action.connect")}</button>
+          }}>{busy.has(connection.id) ? tr("正在连接") : connection.busy ? (locale === "en-US" ? "Busy" : "忙碌中") : connection.status === "connected" ? tr("打开") : tr("connections.action.connect")}</button>
           <button type="button" className="mc-icon-btn" aria-label={tr("{name}的连接操作", { name: connection.displayName })} aria-haspopup="menu" onClick={event => setMenu({ connection, anchor: event.currentTarget })}><MoreHorizontal size={16} /></button></div>
       </div> };
         }),
         ...availableWsl.map(name => ({ displayName: name, row: <div className="settings-row settings-row-compact remote-connection-row" key={`wsl:${name}`}><Monitor size={20} /><div className="settings-row-copy"><div className="settings-row-title">{name}</div></div>
-        <div className="settings-row-control remote-connection-actions"><button type="button" className="settings-action-button" disabled={busy !== null} onClick={() => void operate(name, async () => {
+        <div className="settings-row-control remote-connection-actions"><button type="button" className="settings-action-button" disabled={busy.size > 0} onClick={() => void operate(name, async () => {
           const connection = await api.save({ id: crypto.randomUUID(), displayName: name, kind: "wsl", distribution: name }); if (connection) await api.open(connection.id);
         })}>{tr("connections.action.connect")}</button></div></div> })),
       ].sort((left, right) => left.displayName.localeCompare(right.displayName)).map(item => item.row)}</div>}
-      {error && !editor && !discoveryOpen && <p className="settings-note remote-connection-error" role="alert">{error}</p>}
+      {(error || listError) && !editor && !discoveryOpen && <p className="settings-note remote-connection-error" role="alert">{error || listError}</p>}
     </section>
     {active && menu && <ContextMenu anchor={menu.anchor} position={{ x: menu.anchor.getBoundingClientRect().left, y: menu.anchor.getBoundingClientRect().bottom }} onClose={() => setMenu(null)} items={[
       { label: tr("详情"), icon: <Info size={16} />, onClick: () => setDetailsId(menu.connection.id) },
       ...(isAuthRequired(menu.connection) ? [{
         label: locale === "en-US" ? "Login required" : "登录认证",
         icon: <LogIn size={16} />,
-        disabled: busy === menu.connection.id || Boolean(menu.connection.busy),
+        disabled: busy.has(menu.connection.id) || Boolean(menu.connection.busy),
         onClick: () => setLoginDialog({ connectionId: menu.connection.id, error: "" }),
       }] : []),
-      ...(menu.connection.status === "connected" ? [{ label: tr("断开连接"), disabled: busy === menu.connection.id || Boolean(menu.connection.busy), onClick: () => void operate(menu.connection.id, () => api.disconnect(menu.connection.id)) }] : []),
+      ...(menu.connection.status === "connected" ? [{ label: tr("断开连接"), disabled: busy.has(menu.connection.id) || Boolean(menu.connection.busy), onClick: () => void operate(menu.connection.id, () => api.disconnect(menu.connection.id)) }] : []),
       ...(typeof api.logout === "function" && (menu.connection.status === "connected" || menu.connection.authStatus === "authenticated") ? [{
         label: locale === "en-US" ? "Logout" : "登出",
         icon: <LogOut size={16} />,
-        disabled: busy === menu.connection.id || Boolean(menu.connection.busy),
+        disabled: busy.has(menu.connection.id) || Boolean(menu.connection.busy),
         onClick: () => void handleLogout(menu.connection),
       }] : []),
-      { label: tr("移除连接"), disabled: !isRemovableConnection(menu.connection) || busy === menu.connection.id, onClick: () => void remove(menu.connection) },
+      { label: tr("移除连接"), disabled: !isRemovableConnection(menu.connection) || busy.has(menu.connection.id), onClick: () => void remove(menu.connection) },
     ]} />}
-    {details && <ConnectionDetails active={active} connection={details} defaultColor={assignedColors[details.id]} api={api} editDisabled={busy !== null || discovering || savingAliases} onClose={() => setDetailsId(null)} onEdit={() => {
+    {details && <ConnectionDetails active={active} connection={details} defaultColor={assignedColors[details.id]} api={api} editDisabled={busy.size > 0 || discovering || savingAliases} onClose={() => setDetailsId(null)} onEdit={() => {
       setDetailsId(null); setError(""); setEditor({ mode: "edit", draft: { ...details } });
     }} />}
     {loginConnection && <RemoteLoginDialog
       active={active}
       connection={loginConnection}
-      busy={busy === loginConnection.id || Boolean(loginConnection.busy)}
+      busy={busy.has(loginConnection.id) || Boolean(loginConnection.busy)}
       error={loginDialog?.error || ""}
       onClose={() => setLoginDialog(null)}
       onRetry={() => void handleRetryLogin(loginConnection)}
     />}
-    {discoveryOpen && <SshDiscovery active={active} aliases={availableSsh} selectedAliases={selectedAliases} refreshing={discovering} saving={savingAliases} error={error}
-      onClose={() => { setError(""); setDiscoveryOpen(false); }} onRefresh={() => void discoverSsh()} onAddManually={addManually}
+    {discoveryOpen && <SshDiscovery active={active} aliases={availableSsh} selectedAliases={selectedAliases} refreshing={discovering} saving={savingAliases} error={discoveryError}
+      onClose={closeDiscovery} onRefresh={() => void discoverSsh()} onAddManually={addManually}
       onToggle={alias => setSelectedAliases(selected => selected.includes(alias) ? selected.filter(item => item !== alias) : [...selected, alias])}
       onSave={() => void saveDiscovered()} />}
-    {editor && <ConnectionEditor key={editor.draft.id} connections={connections} active={active} mode={editor.mode} draft={editor.draft} saving={busy === editor.draft.id} error={error}
-      onClearError={() => setError("")} onClose={() => { setError(""); setEditor(null); }}
-      onSave={connection => void saveConnection(connection, editor.mode)} />}
+    {editor && <ConnectionEditor key={editor.draft.id} connections={connections} active={active} mode={editor.mode} draft={editor.draft} saving={busy.has(editor.draft.id)} error={editor.error || ""}
+      onClearError={() => setEditor({ ...editor, error: undefined })} onClose={() => setEditor(null)}
+      onSave={connection => void saveConnection(connection)} />}
   </>;
 };
 

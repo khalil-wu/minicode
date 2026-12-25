@@ -51,3 +51,12 @@ chroma and color conversion. m1OG.o includes the new managed SSH ID
 in the editor preview. MiniCode keeps the existing IDs accepted by
 RemoteHosts.saveMany and persists only the selected palette key. The
 assigned default stays derived when the saved catalog changes.
+
+Concurrent catalog and save handling in the same 261525.b29dd1fd23.js
+The SSH settings code (sL, sO, sP) passes each saved host ID and its
+own name to the connection mutation. The settings connection-change
+watcher in eQ prevents an earlier response from rolling back a newer
+live state. MiniCode uses the existing preload connection commands and
+full RemoteDesktop.broadcast snapshots. A pending editor save belongs
+to the originating draft even when a settings deep link opens another
+editor. The returned host remains the target of post-save connect.
