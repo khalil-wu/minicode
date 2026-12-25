@@ -12,7 +12,7 @@ import pytest
 from backend.api import _state
 from backend.api.routes_chat import router
 from backend.conversations.context_delta import context_snapshot_delta
-from backend.conversations.models import ConversationSummary
+from backend.conversations.models import ConversationRecord, ConversationSummary
 from backend.conversations.repository import ConversationRepository
 from backend.conversations import transcript_index
 from backend.services.conversation_search_service import conversation_search_page
@@ -207,7 +207,7 @@ async def test_search_occurrences_unicode_utf16_ranges_query_bound_cursor_and_ma
     from backend.app_server.service import AppServerService
     from backend.services.conversation_search_service import conversation_search_occurrences_page
 
-    record = SimpleNamespace(transcript=[])
+    record = ConversationRecord(id="audit-thread", title="Search occurrences")
     repository = SimpleNamespace(get_conversation=lambda cid: record if cid == "audit-thread" else None)
     owner = SimpleNamespace(conversation_repo=repository)
     rpc_service = SimpleNamespace(repository=repository, _active_turn_ids_for=lambda _: ())

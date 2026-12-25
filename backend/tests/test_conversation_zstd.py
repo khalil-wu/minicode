@@ -15,6 +15,7 @@ import zstandard
 from backend.agent.execution_journal import ExecutionJournal
 from backend.agent.message import AgentEvent
 from backend.agent.query_journal import QueryJournalRecorder
+from backend.agent.state import AgentState
 from backend.conversations import compression
 from backend.conversations.repository import ConversationRepository, ConversationStorageCorruptError
 from backend.services.conversation_projection_service import replay_pending_conversation_projections
@@ -297,7 +298,8 @@ def test_query_journal_recovers_a_committed_terminal_into_compressed_history_wit
     journal = ExecutionJournal("fixture-query-recovery", base_dir=tmp_path / "sidechains")
     recorder = QueryJournalRecorder(journal=journal,
         metadata={"run_id": "fixture-run", "user_message_id": "original-user", "assistant_message_id": "recovered-answer"},
-        state=SimpleNamespace(reply="Recovered original answer"), context_builder=context,
+        state=AgentState(user_message="Original input", conversation_id=record.id, reply="Recovered original answer"),
+        context_builder=context,
         turn_kernel=None, conversation_id=record.id, projection_base_snapshot=deepcopy(before),
         projection_history_revision=history_revision)
     recorder.record_terminal_intent(AgentEvent.done(status="completed"))
