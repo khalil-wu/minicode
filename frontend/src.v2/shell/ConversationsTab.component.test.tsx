@@ -889,6 +889,69 @@ describe('ConversationsTab project navigation', () => {
     expect(awaitResult).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'conversation.archive', conversation_id: 'read' }), 'conversation.archive')
   })
 
+  it('limits priority archives to eight, restores failures in place and undoes only successful chats', async () => {
+    localStorage.removeItem('minicode.sidebar.activityOptions')
+    const history = await import('../composer/queued-message-undo')
+    history.resetQueuedMessageHistoryForTests()
+    const conversations = Array.from({ length: 12 }, (_, i) => ({
+      id: 'priority-' + i, title: 'Thread ' + i, updatedAt: new Date(Date.now() - i * 1000).toISOString(), hasUnreadTurn: i < 11,
+    }))
+    useAppStore.setState({ conversationId: 'priority-9', conversations })
+    const archive = vi.mocked(sendClientCommandAwaitResult)
+    const release = new Map<string, () => void>()
+    const commands: Array<{ id: string, navigation?: string }> = []
+    const undos: string[] = []
+    archive.mockImplementation(async command => {
+      if (command.type === 'conversation.archive') {
+        const id = command.conversation_id
+        commands.push({ id, navigation: command.archive_navigation })
+        await new Promise<void>(resolve => release.set(id, resolve))
+        if (id === 'priority-1') throw new Error('connection closed')
+        if (id === 'priority-3') return { type: 'command.result', command: command.type, level: 'error', message: 'busy', data: {} }
+        useAppStore.setState(s => ({ conversations: s.conversations.map(c => c.id === id ? { ...c, archived: true } : c) }))
+      }
+      if (command.type === 'conversation.unarchive') undos.push(command.conversation_id)
+      return { type: 'command.result', command: command.type, level: 'success', message: '', data: {} }
+    })
+    showConfirmMock.mockResolvedValueOnce(true)
+    render(<ConversationsTab conversationId="priority-9" activityView onSetConfirmDialog={vi.fn()} />)
+    const visible = () => Array.from(screen.getByRole('region', { name: '优先事项' }).querySelectorAll<HTMLElement>('[data-session-thread-id]'), el => el.dataset.sessionThreadId)
+    fireEvent.click(screen.getByRole('button', { name: '活动视图选项' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '归档聊天' }))
+    await waitFor(() => expect(commands.length).toBeGreaterThan(0))
+    expect(commands.map(c => c.id)).toEqual(conversations.slice(0, 8).map(c => c.id))
+    expect(visible()).toEqual(['priority-8', 'priority-9', 'priority-10'])
+    for (const index of [3, 1, 6]) await act(async () => release.get('priority-' + index)!())
+    expect(commands).toHaveLength(11)
+    expect(commands.filter(c => c.navigation)).toEqual([{ id: 'priority-9', navigation: 'home' }])
+    expect(visible()).toEqual(['priority-1', 'priority-3'])
+    await act(async () => { for (const resolve of release.values()) resolve() })
+    expect(visible()).toEqual(['priority-1', 'priority-3'])
+    expect(screen.getByText('Thread 11')).toBeTruthy()
+    expect(pushToast).toHaveBeenCalledWith('已归档 9 个优先聊天；2 个无法归档', 'error', 5000, expect.objectContaining({ label: '撤销' }))
+    expect(history.dispatchQueuedMessageHistory('undo')).toBe(true)
+    await history.waitForQueuedMessageHistory()
+    expect(undos).toEqual(conversations.filter((_, i) => ![1, 3, 11].includes(i)).map(c => c.id))
+    history.resetQueuedMessageHistoryForTests()
+  })
+
+  it('does not send a stale home navigation when another chat is opening during priority confirmation', async () => {
+    localStorage.removeItem('minicode.sidebar.activityOptions')
+    useAppStore.setState({ conversationId: 'a', conversations: [
+      { id: 'a', title: 'Current priority', updatedAt: new Date().toISOString(), hasUnreadTurn: true },
+      { id: 'b', title: 'Next chat', updatedAt: new Date().toISOString() },
+    ] })
+    showConfirmMock.mockImplementationOnce(async () => {
+      useAppStore.setState({ pendingConversationSwitchId: 'b' })
+      return true
+    })
+    render(<ConversationsTab conversationId="a" activityView onSetConfirmDialog={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: '活动视图选项' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '归档聊天' }))
+    await waitFor(() => expect(sendClientCommandAwaitResult).toHaveBeenCalledWith(
+      { type: 'conversation.archive', conversation_id: 'a', archived: true }, 'conversation.archive'))
+  })
+
   it('groups real activity by priority and local calendar dates with only recorded summaries', () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] })
     const now = new Date(2026, 9, 5, 12)

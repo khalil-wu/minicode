@@ -87,6 +87,33 @@ const runMenuCommand = async (command: ClientCommand): Promise<CommandResultEven
   }
 };
 
+// Codex Desktop 26.1218.51550 Pe47.e4/e8/e6: dispatch at most eight at a
+// time, keep each result at its original position and undo only successes.
+async function updatePriorityArchives(ids: readonly string[], archived: boolean, onPending?: (id: string, pending: boolean) => void) {
+  const active = useAppStore.getState().conversationId;
+  const succeeded = new Set<string>();
+  const queue = ids.values();
+  const worker = async () => {
+    for (const id of queue) {
+      onPending?.(id, true);
+      try {
+        // RSO8.l_ goes home only for the archived reader. Use the existing
+        // owner-scoped projection so later navigation can supersede this one.
+        const live = useAppStore.getState();
+        const goHome = archived && id === active && id === live.conversationId && !live.pendingConversationSwitchId;
+        const result = await setConversationArchived(id, archived, goHome ? "home" : undefined);
+        if (wsOutbox.commandResultSucceeded(result)) succeeded.add(id);
+      } catch {
+        // A transport failure belongs to this row. Continue the rest of the batch.
+      } finally {
+        onPending?.(id, false);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(ids.length, 8) }, worker));
+  return ids.filter(id => succeeded.has(id));
+}
+
 const REMOTE_HOST_APPEARANCE_KEY = "minicode:remote-host-appearance:v1";
 const REMOTE_HOST_COLOR_SWATCHES = [
   "var(--accent-primary)",
@@ -941,6 +968,14 @@ export const ConversationsTab = memo(function ConversationsTab({
     .map(item => item.id), [activityView, activityCandidates]);
   // Pe47.eZ keeps held priority chats in place until refresh or leaving activity.
   const [retainedPriority, setRetainedPriority] = useState<ReadonlySet<string>>(() => new Set());
+  const [pendingArchives, setPendingArchives] = useState<ReadonlySet<string>>(() => new Set());
+  // Hide only dispatched rows. Their held positions survive out-of-order failures.
+  const markArchivePending = (id: string, pending: boolean) => setPendingArchives(previous => {
+    const next = new Set(previous);
+    if (pending) next.add(id);
+    else next.delete(id);
+    return next;
+  });
   useEffect(() => {
     if (!activityView) setRetainedPriority(previous => previous.size ? new Set() : previous);
     else setRetainedPriority(previous => livePriorityIds.every(id => previous.has(id)) ? previous : new Set([...previous, ...livePriorityIds]));
@@ -967,7 +1002,7 @@ export const ConversationsTab = memo(function ConversationsTab({
     const fullPriority: EnrichedConversation[] = [];
     const recent: EnrichedConversation[] = [];
     for (const item of activityCandidates) {
-      if (activityOptions.pinned && item.pinned) continue;
+      if (pendingArchives.has(item.id) || activityOptions.pinned && item.pinned) continue;
       if (activityOptions.priority && snapshot.has(item.id)) fullPriority.push(item);
       else if (snapshot.has(item.id) || Date.parse(item.updatedAt) >= activityWeekStart) recent.push(item);
     }
@@ -1002,7 +1037,7 @@ export const ConversationsTab = memo(function ConversationsTab({
       activityPriority: fullPriority,
       activityCount: fullPriority.length + (pinnedCollapsed ? 0 : pins.length) + recent.length,
     };
-  }, [activityWeekStart, activityCandidates, activityLimit, tr, formatMessage, locale, activityOptions, retainedPriority, livePriorityIds,
+  }, [activityWeekStart, activityCandidates, activityLimit, tr, formatMessage, locale, activityOptions, retainedPriority, pendingArchives, livePriorityIds,
     pinnedConversations, pinnedCollapsed, hasPinnedFiles]);
   const activityUnread = activityPriority.filter(conversation => conversation.hasUnreadTurn && canUpdateThreadReadState(conversation));
   const hasReadPriority = activityPriority.some(conversation => attentionRank(conversation) === 3);
@@ -1049,9 +1084,7 @@ export const ConversationsTab = memo(function ConversationsTab({
       }
       break;
     }
-    const results = await Promise.all(targetIds.map(id => setConversationArchived(id, true)
-      .then(result => ({ id, ok: wsOutbox.commandResultSucceeded(result) }), () => ({ id, ok: false }))));
-    const archivedIds = results.filter(item => item.ok).map(item => item.id);
+    const archivedIds = await updatePriorityArchives(targetIds, true, markArchivePending);
     const archived = archivedIds.length;
     const isEn = locale === "en-US";
     if (archivedIds.length > 0) {
@@ -1062,16 +1095,14 @@ export const ConversationsTab = memo(function ConversationsTab({
         undoToast: isEn ? `Restored ${archivedIds.length} archived chats` : `已恢复 ${archivedIds.length} 个已归档聊天`,
         redoToast: isEn ? `Re-archived ${archivedIds.length} chats` : `已重新归档 ${archivedIds.length} 个聊天`,
         undo: async () => {
-          const restored = await Promise.all(archivedIds.map(id => setConversationArchived(id, false)
-            .then(res => wsOutbox.commandResultSucceeded(res), () => false)));
-          if (restored.some(ok => !ok)) {
+          const restored = await updatePriorityArchives(archivedIds, false);
+          if (restored.length !== archivedIds.length) {
             throw new Error(tr("无法取消归档聊天，请重试。"));
           }
         },
         redo: async () => {
-          const rearchived = await Promise.all(archivedIds.map(id => setConversationArchived(id, true)
-            .then(res => wsOutbox.commandResultSucceeded(res), () => false)));
-          if (rearchived.some(ok => !ok)) {
+          const rearchived = await updatePriorityArchives(archivedIds, true, markArchivePending);
+          if (rearchived.length !== archivedIds.length) {
             throw new Error(tr("聊天操作未完成，请重试。"));
           }
         },
@@ -1079,7 +1110,7 @@ export const ConversationsTab = memo(function ConversationsTab({
     }
     const toastAction = archivedIds.length > 0 ? undoActionToast("undo-priority-archive") : undefined;
     if (archived === count) pushToast(tr("已归档 {count} 个优先聊天", { count: archived }), "success", 5000, toastAction);
-    else pushToast(tr("已归档 {successCount} 个优先聊天；{failedCount} 个无法归档", { successCount: archived, failedCount: count - archived }), "warning", 5000, toastAction);
+    else pushToast(tr("已归档 {successCount} 个优先聊天；{failedCount} 个无法归档", { successCount: archived, failedCount: count - archived }), "error", 5000, toastAction);
   };
   const conversationsById = useMemo(
     () => new Map(conversations.map((conversation) => [conversation.id, conversation])),
@@ -2172,7 +2203,7 @@ export const ConversationsTab = memo(function ConversationsTab({
                   ? <SidebarSectionToggle label={group.label} collapsed={pinnedCollapsed} onToggle={() => toggleGroup("builtin:pinned")} />
                   : <span className="mc-sidebar-project-label">{group.label}</span>}
                 {index === 0 && <ActivityViewOptions options={activityOptions} onChange={changeActivityOptions} onRefresh={refreshActivity}
-                  hasReadPriority={hasReadPriority} canMarkAllRead={activityUnread.length > 0} canArchive={activityPriority.length > 0}
+                  hasReadPriority={hasReadPriority} canMarkAllRead={activityUnread.length > 0} canArchive={activityPriority.length > 0 && pendingArchives.size === 0}
                   onMarkAllRead={() => { for (const conversation of activityUnread) setReadState(conversation.id, false, conversation.readState?.revision); }}
                   onArchive={() => { void archivePriorityChats(); }} />}
               </div>
