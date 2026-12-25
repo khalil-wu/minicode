@@ -14,6 +14,7 @@ import { mentionSearchCache, mentionTreeCache, type MentionFileItem } from "./me
 import { workspaceFilePathComparisonKey } from "../lib/workspace-path";
 import { useComposerPlugins } from "./useComposerPlugins";
 import { ComposerReferenceIcon } from "./ComposerReferenceIcon";
+import { ComposerMentionIcon } from "./ComposerMentionIcon";
 import { composerPluginReference, localizeComposerPluginDescription, type InlineComposerReference } from "./composer-references";
 import { workspaceDisplayName } from "../lib/workspace-display";
 import type { ConversationMeta, FileContextRef, McpServerStatus, SlashCommand, SubagentState } from "../stores/types";
@@ -905,7 +906,10 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, onCompleteQuery, pla
             const command = it.type === "command"
               ? storeCommands.find(command => (command.label?.startsWith("/") ? command.label : `/${command.command}`) === it.name)
               : undefined;
-            const icon = renderMenuIcon(it, workingDirectory, command);
+            const mentionFile = kind === "mention" && variant !== "add" && (it.type === "file" || it.type === "folder");
+            const icon = mentionFile
+              ? <ComposerMentionIcon name={it.name} folder={it.type === "folder"} />
+              : renderMenuIcon(it, workingDirectory, command);
             const Row = variant === "add" ? "button" : "div";
             return (
               <div key={it.path ?? it.name}>
@@ -934,7 +938,7 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, onCompleteQuery, pla
                   data-command={command?.command}
                   style={menuItemStyle}
                 >
-                  {icon && <span className="composer-menu-icon" style={menuIconStyle} aria-hidden="true">{icon}</span>}
+                  {icon && <span className="composer-menu-icon" style={mentionFile ? mentionMenuIconStyle : menuIconStyle} aria-hidden="true">{icon}</span>}
                   <span style={menuBodyStyle}>
                     <span className="composer-menu-row-main" style={menuMainRowStyle}>
                       <span style={{ ...menuTitleRowStyle, maxWidth: variant === "add" ? undefined : (it.description ? "60%" : undefined), flex: variant === "add" ? "0 0 auto" : (it.description ? "none" : "1 1 auto") }}>
@@ -1006,6 +1010,8 @@ const menuIconStyle: React.CSSProperties = {
   flexShrink: 0,
 };
 
+const mentionMenuIconStyle: React.CSSProperties = { ...menuIconStyle, color: "inherit" };
+
 const menuBodyStyle: React.CSSProperties = {
   display: "block",
   flex: 1,
@@ -1041,7 +1047,7 @@ const menuDescriptionStyle: React.CSSProperties = {
   overflow: "hidden",
   textOverflow: "ellipsis",
   whiteSpace: "nowrap",
-  color: "var(--text-muted)",
+  color: "var(--mention-description, var(--text-muted))",
   fontSize: "inherit",
   lineHeight: "inherit",
   flex: "1 1 0",
