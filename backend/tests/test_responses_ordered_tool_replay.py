@@ -227,3 +227,38 @@ async def test_search_pairing_across_messages_and_compaction(compacted, typed):
         assert messages == original
     finally:
         await adapter.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("compacted", [False, True])
+async def test_snapshot_repair_preserves_delayed_native_search_result(tmp_path, compacted):
+    adapter = OpenAIAdapter(LLMSettings(api_key="fixture", wire_api="responses"))
+    try:
+        context = ContextBuilder(llm=adapter, workspace_root=tmp_path)
+        call = {"type": "tool_search_call", "call_id": "search", "execution": "client",
+                "arguments": {"query": "inspect"}}
+        if compacted:
+            window = {"type": "responses_compaction", "origin": adapter.native_context_origin,
+                      "output": [{"type": "compaction", "encrypted_content": "fixture"}, call]}
+            context._history_store.append(LLMMessage(role="assistant", content="", provider_items=[window]))
+        else:
+            context.append_assistant_tool_calls([
+                ToolCallEvent("search", "tool_search", call["arguments"], native_type="tool_search_call"),
+            ], provider_items=[call])
+        context._history_store.append(LLMMessage(role="assistant", content="Still looking"))
+        tools = [{"type": "function", "name": "inspect"}]
+        context.append_tool_result("search", "tool_search", ToolResult("", tool_search_output=tools))
+        restored = ContextBuilder(llm=adapter, workspace_root=tmp_path)
+        # Live append groups the result next to its call. Simulate an older
+        # serialized provider sequence in which another message intervenes.
+        snapshot = json.loads(json.dumps(context.export_snapshot()))
+        history = snapshot["history"]
+        if history[-1]["role"] != "tool":
+            history[-1], history[-2] = history[-2], history[-1]
+        restored.load_snapshot(snapshot)
+        assert restored._history_store.repair() == 0
+        replay = adapter._build_responses_input(restored._history)
+        assert replay[-1]["tools"] == tools
+        assert replay[-2]["role"] == "assistant"
+    finally:
+        await adapter.aclose()
