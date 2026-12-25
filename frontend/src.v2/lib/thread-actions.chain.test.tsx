@@ -20,7 +20,7 @@ vi.mock("./clipboard", () => ({ copyText: mocks.copy }));
 import { useAppStore } from "../stores";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
 import { useDesktopEvents } from "../hooks/useDesktopEvents";
-import { watchArchiveSchedules } from "./archive-confirmation";
+import { archiveSchedules, watchArchiveSchedules } from "./archive-confirmation";
 import { publishSchedulerChange } from "./automations-navigation";
 import { DEFAULT_SHORTCUT_BINDINGS } from "./keyboard-shortcuts";
 import { canExecuteThreadAction, captureThreadActionOwner, executeThreadAction, THREAD_ACTION_EVENTS } from "./thread-actions";
@@ -104,7 +104,7 @@ describe("Source chat shortcut execution", () => {
     expect(useAppStore.getState()).toMatchObject({ conversationId: "B", draft: "Retain B draft" });
   });
 
-  it("confirms the captured running owner and archives A after B becomes active", async () => {
+  it("ignores a late header confirmation for A after B becomes active", async () => {
     let finish!: (confirmed: boolean) => void;
     mocks.confirm.mockReturnValueOnce(new Promise<boolean>(resolve => { finish = resolve; }));
     render(<KeyboardHarness />);
@@ -112,8 +112,98 @@ describe("Source chat shortcut execution", () => {
     expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ title: "停止并归档此聊天？", danger: true }));
     act(() => useAppStore.setState({ conversationId: "B", workingDirectory: "C:/project/B", draft: "Retain B draft", isStreaming: false }));
     await act(async () => finish(true));
-    expect(mocks.send).toHaveBeenCalledExactlyOnceWith({ type: "conversation.archive", conversation_id: "A", archived: true, archive_navigation: "home" }, "conversation.archive");
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(dispatchQueuedMessageHistory("undo")).toBe(false);
     expect(useAppStore.getState()).toMatchObject({ conversationId: "B", draft: "Retain B draft" });
+  });
+
+  it.each(["session", "host", "generation", "window"])("rejects an old %s even when the replacement has the same conversation id", async change => {
+    const socket = await import("../hooks/useWebSocket");
+    const current = { sessionId: "one", send: vi.fn(), close: vi.fn(), reconnect: vi.fn(), subscribe: vi.fn() };
+    const connection = vi.spyOn(socket, "getWebSocket").mockReturnValue(current);
+    const host = { id: "alpha", generation: "v1", displayName: "Alpha", kind: "ssh" as const, platform: "linux", home: "/tmp/alpha" };
+    window.__MINICODE_RUNTIME__ = { remoteHost: host, windowInstanceId: "first" };
+    try {
+      const owner = captureThreadActionOwner()!;
+      let answer!: (confirmed: boolean) => void;
+      mocks.confirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { answer = resolve; }));
+      const pending = executeThreadAction("archiveThread", owner);
+      if (change === "session") current.sessionId = "two";
+      if (change === "host") host.id = "beta";
+      if (change === "generation") host.generation = "v2";
+      if (change === "window") window.__MINICODE_RUNTIME__!.windowInstanceId = "second";
+      answer(true);
+      await pending;
+      await executeThreadAction("archiveThread", owner);
+      expect(mocks.confirm).toHaveBeenCalledOnce();
+      expect(mocks.send).not.toHaveBeenCalled();
+      expect(dispatchQueuedMessageHistory("undo")).toBe(false);
+      await executeThreadAction("archiveThread", captureThreadActionOwner()!);
+      expect(mocks.send).toHaveBeenCalledExactlyOnceWith({ type: "conversation.archive", conversation_id: "A", archived: true, archive_navigation: "home" }, "conversation.archive");
+      expect(useAppStore.getState().draft).toBe("Retain main draft");
+    } finally { connection.mockRestore(); }
+  });
+
+  it("closes the old dialog when another window archives the selected chat", async () => {
+    const { showConfirm } = await vi.importActual<typeof import("../overlays/DialogService")>("../overlays/DialogService");
+    mocks.confirm.mockImplementation(showConfirm);
+    render(<KeyboardHarness />);
+    act(() => { key("a", "shift"); });
+    const dialog = await screen.findByRole("dialog");
+    act(() => useAppStore.setState({ conversations: useAppStore.getState().conversations.filter(chat => chat.id !== "A") }));
+    await waitFor(() => expect(dialog.isConnected).toBe(false));
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(dispatchQueuedMessageHistory("undo")).toBe(false);
+  });
+
+  it("discards a late schedule list and invalidates a live warning across host changes", async () => {
+    const { showConfirm } = await vi.importActual<typeof import("../overlays/DialogService")>("../overlays/DialogService");
+    mocks.confirm.mockImplementation(showConfirm);
+    useAppStore.setState({ isConnected: true, isStreaming: false, conversationStreaming: {} });
+    let release!: () => void;
+    mocks.send.mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { release = resolve; });
+      return { level: "success", data: { tasks: [{ name: "local", kind: "heartbeat", conversation_id: "A" }] } };
+    });
+    const stop = watchArchiveSchedules();
+    try {
+      render(<DesktopHarness />);
+      fireEvent(window, new Event("archive-thread"));
+      const dialog = await screen.findByRole("dialog");
+      window.__MINICODE_RUNTIME__ = { remoteHost: { id: "new", generation: "1", displayName: "Remote", kind: "ssh", platform: "linux", home: "/tmp/remote" } };
+      await act(async () => release());
+      expect(archiveSchedules()).toBeNull();
+      fireEvent.click(within(dialog).getByRole("button", { name: "归档" }));
+      expect(dialog.isConnected).toBe(false);
+      expect(mocks.send).toHaveBeenCalledExactlyOnceWith({ type: "scheduler.list", scheduler_scope: "global" }, "scheduler.list", { silent: true });
+      expect(dispatchQueuedMessageHistory("undo")).toBe(false);
+    } finally { stop(); }
+  });
+
+  it.each(["undo", "redo"] as const)("refuses to %s a previous window's archive on another host", async direction => {
+    await executeThreadAction("archiveThread", captureThreadActionOwner()!);
+    if (direction === "redo") {
+      expect(dispatchQueuedMessageHistory("undo")).toBe(true);
+      await waitForQueuedMessageHistory();
+    }
+    const previous = mocks.send.mock.calls.length;
+    window.__MINICODE_RUNTIME__ = { remoteHost: { id: "new", generation: "1", displayName: "Remote", kind: "ssh", platform: "linux", home: "/tmp/remote" } };
+    expect(dispatchQueuedMessageHistory(direction)).toBe(true);
+    await waitForQueuedMessageHistory();
+    expect(mocks.send).toHaveBeenCalledTimes(previous);
+    expect(mocks.toast).toHaveBeenLastCalledWith(direction === "redo" ? "无法重新归档聊天，请重试。" : "无法取消归档聊天，请重试。", "error");
+    expect(dispatchQueuedMessageHistory(direction)).toBe(false);
+  });
+
+  it("redoes the captured archive in the background after the reader moves away", async () => {
+    await executeThreadAction("archiveThread", captureThreadActionOwner()!);
+    expect(dispatchQueuedMessageHistory("undo")).toBe(true);
+    await waitForQueuedMessageHistory();
+    useAppStore.setState({ conversationId: "B", draft: "B is still editing" });
+    expect(dispatchQueuedMessageHistory("redo")).toBe(true);
+    await waitForQueuedMessageHistory();
+    expect(mocks.send).toHaveBeenLastCalledWith({ type: "conversation.archive", conversation_id: "A", archived: true }, "conversation.archive");
+    expect(useAppStore.getState()).toMatchObject({ conversationId: "B", draft: "B is still editing" });
   });
 
   it("guards shortcut and native archive against pending, failed, stale and refreshed global replies", async () => {
@@ -149,10 +239,15 @@ describe("Source chat shortcut execution", () => {
       fireEvent(window, new Event("archive-thread"));
       const second = await screen.findByRole("dialog", { name: "要归档聊天并移除已安排的任务吗？" });
       expect(second.querySelector("strong")?.textContent).toBe(task.name);
-      act(() => useAppStore.setState({ conversationId: "B", draft: "Keep B draft", isStreaming: true }));
-      const confirm = within(second).getByRole("button", { name: "归档并移除" });
+      act(() => useAppStore.setState({ pendingConversationSwitchId: "B" }));
+      await waitFor(() => expect(second.isConnected).toBe(false));
+      expect(mocks.send.mock.calls.filter(([command]) => command.type === "conversation.archive")).toHaveLength(0);
+      act(() => useAppStore.setState({ pendingConversationSwitchId: null }));
+      fireEvent(window, new Event("archive-thread"));
+      const confirm = await screen.findByRole("button", { name: "归档并移除" });
       fireEvent.click(confirm);
       await waitFor(() => expect(mocks.send).toHaveBeenLastCalledWith({ type: "conversation.archive", conversation_id: "A", archived: true, archive_navigation: "home" }, "conversation.archive"));
+      act(() => useAppStore.setState({ conversationId: "B", draft: "Keep B draft", isStreaming: true }));
       expect(mocks.send.mock.calls.filter(([command]) => command.type === "conversation.archive")).toHaveLength(1);
       expect(useAppStore.getState()).toMatchObject({ conversationId: "B", draft: "Keep B draft", isStreaming: true });
     } finally { stop(); }
@@ -570,6 +665,7 @@ describe("new source chat action chains", () => {
       expect(requestSwitch).toHaveBeenCalledWith("B");
       expect(mocks.toast).toHaveBeenCalledWith("已恢复聊天", "success");
 
+      act(() => useAppStore.setState({ conversationId: "B" }));
       fireEvent(window, new Event("redo-app-action"));
       await act(async () => { await waitForQueuedMessageHistory(); });
       expect(mocks.send).toHaveBeenLastCalledWith({

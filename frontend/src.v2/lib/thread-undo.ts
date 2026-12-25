@@ -184,31 +184,34 @@ export async function executePinWithUndo({
 
 export async function executeArchiveWithUndo({
   conversationId,
-  archiveNavigation,
+  isCurrentScope,
   archiveCommand = setConversationArchived,
   isSucceeded,
   onError,
 }: {
   conversationId: string;
-  archiveNavigation?: "home";
+  isCurrentScope: () => boolean;
   archiveCommand?: typeof setConversationArchived;
   isSucceeded: (event: CommandResultEvent) => boolean;
   onError: (message: string) => void;
 }): Promise<CommandResultEvent | undefined> {
   const initial = useAppStore.getState();
   const target = initial.conversations.find((item) => item.id === conversationId);
-  let wasActive = initial.conversationId === conversationId;
+  // 509236.9d5822ab29.js, aR. Only the selected row opens a new chat.
+  // Recheck on redo so a later selection keeps its own reader and draft.
+  const ownsReader = (state: typeof initial) => state.conversationId === conversationId && !state.pendingConversationSwitchId;
+  let wasActive = ownsReader(initial);
   let wasPinned = Boolean(target?.pinned);
   let previousPinnedIds = currentPinnedIdsFromStore();
   let previousPinnedIndex = previousPinnedIds.indexOf(conversationId);
   const eligible = Boolean(target && !target.archived && target.conversationType !== "side_chat");
 
-  const result = await archiveCommand(conversationId, true, archiveNavigation);
+  const result = await archiveCommand(conversationId, true, wasActive ? "home" : undefined);
   if (!isSucceeded(result)) {
     onError(result.message || tr("聊天操作未完成，请重试。"));
     return result;
   }
-  if (!eligible) return result;
+  if (!eligible || !isCurrentScope()) return result;
 
   // Track whether the user actively navigated to a different chat (including Home / New Chat) after archiving.
   let landingConversationId: string | null | undefined;
@@ -262,6 +265,7 @@ export async function executeArchiveWithUndo({
       unsubscribeNavigation = undefined;
     },
     undo: async () => {
+      if (!isCurrentScope()) throw new Error(tr("无法取消归档聊天，请重试。"));
       const beforeId = wasPinned && previousPinnedIndex >= 0
         ? survivingBeforeId(previousPinnedIds, previousPinnedIndex, currentPinnedIdsFromStore())
         : null;
@@ -283,7 +287,7 @@ export async function executeArchiveWithUndo({
     onUndoSuccess: () => {
       unsubscribeNavigation?.();
       unsubscribeNavigation = undefined;
-      if (wasActive && !userNavigatedElsewhere) {
+      if (isCurrentScope() && wasActive && !userNavigatedElsewhere) {
         const current = useAppStore.getState();
         if (!current.pendingConversationSwitchId && current.conversationId !== conversationId) {
           current.requestConversationSwitch(conversationId);
@@ -291,13 +295,14 @@ export async function executeArchiveWithUndo({
       }
     },
     redo: async () => {
+      if (!isCurrentScope()) throw new Error(tr("无法重新归档聊天，请重试。"));
       const current = useAppStore.getState();
       const latest = current.conversations.find((item) => item.id === conversationId);
-      wasActive = current.conversationId === conversationId;
+      wasActive = ownsReader(current);
       wasPinned = Boolean(latest?.pinned);
       previousPinnedIds = currentPinnedIdsFromStore();
       previousPinnedIndex = previousPinnedIds.indexOf(conversationId);
-      const redoResult = await archiveCommand(conversationId, true, archiveNavigation);
+      const redoResult = await archiveCommand(conversationId, true, wasActive ? "home" : undefined);
       if (!isSucceeded(redoResult)) {
         throw new Error(redoResult.message || tr("无法重新归档聊天，请重试。"));
       }

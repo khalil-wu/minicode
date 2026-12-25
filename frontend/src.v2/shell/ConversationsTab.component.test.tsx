@@ -328,6 +328,25 @@ describe('ConversationsTab project navigation', () => {
     }
   })
 
+  it.each(['active', 'switched', 'pending'])('routes a sidebar archive to Home only when its row is still active (%s)', async state => {
+    const { showConfirm } = await vi.importActual<typeof import('../overlays/DialogService')>('../overlays/DialogService')
+    showConfirmMock.mockImplementation(showConfirm)
+    prepareOtherWorktree()
+    useAppStore.setState({ conversationStreaming: { 'conv-represented': true }, draft: 'Keep A draft' })
+    render(<ConversationsTab conversationId="conv-represented" showRecent={false} onSetConfirmDialog={vi.fn()} />)
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Existing workspace task' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '归档' }))
+    const dialog = await screen.findByRole('dialog', { name: '停止并归档此聊天？' })
+    if (state === 'switched') act(() => useAppStore.setState({ conversationId: 'conv-other', draft: 'Keep B draft' }))
+    if (state === 'pending') act(() => useAppStore.setState({ pendingConversationSwitchId: 'conv-other' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '停止并归档' }))
+    await waitFor(() => expect(sendClientCommandAwaitResult).toHaveBeenCalledExactlyOnceWith({
+      type: 'conversation.archive', conversation_id: 'conv-represented', archived: true,
+      ...(state === 'active' ? { archive_navigation: 'home' } : {}),
+    }, 'conversation.archive'))
+    expect(useAppStore.getState().draft).toBe(state === 'switched' ? 'Keep B draft' : 'Keep A draft')
+  })
+
   it('confirms stopping a running background thread before archive and preserves the main reader on cancel', async () => {
     const readerUnchanged = prepareOtherWorktree()
     useAppStore.setState({ conversationStreaming: { 'conv-other': true } })
