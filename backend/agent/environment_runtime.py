@@ -214,6 +214,15 @@ async def refresh_run_environment_capabilities(run_context, *, permission_contex
     snapshot = await prepare_run_environments(run_context, agent_session=agent_session,
         permission_context=permission_context, config_stack=config_stack,
         workspace_root=workspace_root, conversation_id=conversation_id)
+    if (run_context.responses_workspaces is not None and run_context.git_enrichment_task is None
+            and snapshot is run_context.initial_turn_environments
+            and (local := snapshot.single_local_environment()) is not None):
+        from backend.agent.turn_metadata import enrich_turn_workspaces
+        from backend.async_cleanup import retain_cleanup_task
+
+        run_context.git_enrichment_task = asyncio.create_task(
+            enrich_turn_workspaces(run_context, permission_context, local), name="turn-git-enrichment")
+        retain_cleanup_task(run_context.git_enrichment_task, run_context.lifecycle_cleanup_tasks)
     if run_context.session_source == "desktop":
         from backend.agent.visualization_roots import _assert_current_turn
         from backend.conversations.turn_environment_state import TurnEnvironmentState

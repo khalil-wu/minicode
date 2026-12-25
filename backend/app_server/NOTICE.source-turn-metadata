@@ -82,3 +82,10 @@ profile or the configured fallback. See protocol/src/permissions.rs,
 sandboxing/src/policy_transforms.rs, core/src/tools/sandboxing.rs and
 protocol/src/sandbox.rs for configured roots, managed networking and
 platform labels. These fields are for diagnostics only.
+
+core/src/session/turn_context.rs::new_turn_context_from_configuration
+starts optional Git enrichment for a single local execution environment.
+See core/src/turn_metadata.rs::git_workspaces, git-utils/src/info.rs::
+find_ancestor_git_entry and get_head_commit_hash, and git-utils/src/status.rs::
+get_has_changes_in_repo. The turn owns the asynchronous task and its original
+executor. Requests serialize only a snapshot already available at dispatch.

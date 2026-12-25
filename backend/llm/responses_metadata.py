@@ -79,6 +79,8 @@ def extension_turn_metadata(metadata: dict[str, Any] | None, *, configured: tupl
     result = {key: value for key, value in source.items()
               if key not in RESERVED_METADATA_KEYS or key in _EXTENSION_TURN_FIELDS}
     result.update(configured_turn_metadata(configured))
+    if not result.get("workspaces"):
+        result.pop("workspaces", None)
     if result.get("parent_thread_id") is not None:
         result.pop("forked_from_thread_id", None)
     if is_targeted_continuation(result.get("misalignment_override")):
