@@ -791,6 +791,14 @@ async def test_killed_exec_approval_with_queued_call_cold_resume(tmp_path, monke
     else:
         for kind in ("function_call", "function_call_output"):
             assert [i["call_id"] for i in calls if i["type"] == kind] == ["cmd1", "cmd2"]
+        # normalize.rs:61–76, 151–168. Each prompt-only output follows its own call.
+        assert calls[::2] == [i for i in calls if i["type"] == "function_call"]
+        assert calls[1::2] == [
+            {"type": "function_call_output", "call_id": "cmd1", "output": "aborted",
+             "id": "fco_82e88a9a-8fcc-50ba-870b-2a70f4be4571"},
+            {"type": "function_call_output", "call_id": "cmd2", "output": "aborted",
+             "id": "fco_a85e2414-d9dc-5a2e-b933-bbf4e3cb9583"},
+        ]
     inputs = [i["content"][0]["text"] for i in items if i.get("role") == "user"]
     assert [text for text in inputs if text in {"Begin.", "After restart."}] == ["Begin.", "After restart."]
 
