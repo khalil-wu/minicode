@@ -1468,6 +1468,18 @@ def _extract_transcript_turns(
                     or ""
                 ).strip() or None
                 projected_type = map_tool_name_to_v2_item_type(tool_name)
+                # Codex 37103d7f rollout/src/policy.rs:133–215. ItemStarted is
+                # transient. Keep yielded sessions and terminal command items,
+                # but don't revive an unfinished foreground launch on resume.
+                if (
+                    tool_name == "exec_command"
+                    and v2_status == "inProgress"
+                    and not is_active_turn
+                    and turn["status"] == "interrupted"
+                    and process_id is None
+                    and call.get("commandSource") != "userShell"
+                ):
+                    continue
                 timed_item = (
                     projected_type == "dynamicToolCall"
                     or (projected_type == "commandExecution" and call.get("commandSource") == "userShell")

@@ -684,12 +684,12 @@ def _exec_pair_frames(arguments, *, streamed):
     return frames
 
 
-async def _await_exec_approval(root):
-    """Child process intentionally killed while the first request is pending."""
+async def _await_exec_approval(root, stage):
+    """Child server killed before approval or after the approved command starts."""
     with pytest.MonkeyPatch.context() as patch:
         _isolate_settings_env(patch, root)
         workspace = root / "workspace"
-        async with _permission_socket(workspace, root / "store") as (rpc, receive, _, events):
+        async with _permission_socket(workspace, root / "store") as (rpc, receive, reply, events):
             opened = await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture", model="gpt-5.5",
                                approvalPolicy="on-request", sandbox="workspace-write")
             tid = opened["thread"]["id"]
@@ -703,13 +703,22 @@ async def _await_exec_approval(root):
                     or (e.get("method") == "item/started" and e["params"]["item"]["id"] == "cmd1")] == [
                 "item/started", "item/commandExecution/requestApproval",
             ]
-            print("APPROVAL", tid, turn["turn"]["id"], flush=True)
+            if stage == "running":
+                await reply(requests[0], {"decision": "accept"})
+                while not (workspace / "running").exists():
+                    await asyncio.sleep(.01)
+            print("READY", tid, turn["turn"]["id"], flush=True)
             await asyncio.Event().wait()
 
 
 @pytest.mark.asyncio
-async def test_killed_exec_approval_with_queued_call_cold_resume(tmp_path, monkeypatch):
+@pytest.mark.parametrize("stage", ["approval", "running"])
+async def test_killed_exec_approval_with_queued_call_cold_resume(tmp_path, monkeypatch, stage):
+    """Codex 37103d7f thread_lifecycle.rs:1443–1456 and rollout/src/policy.rs:162–196."""
     import sys
+
+    import psutil
+    from backend.tests.test_yielding_commands import python_command
 
     settings = _isolate_settings_env(monkeypatch, tmp_path)
     workspace = tmp_path / "workspace"
@@ -720,7 +729,19 @@ async def test_killed_exec_approval_with_queued_call_cold_resume(tmp_path, monke
         if request.index == 1:
             args = {"cmd": "touch unexpected", "login": False, "sandbox_permissions": "require_escalated",
                     "justification": "Request approval before running the fixture."}
-            frames = _exec_pair_frames([args, args], streamed=True)
+            first = args
+            if stage == "running":
+                # Bound the lifetime even if both the server and the test runner exit.
+                command = python_command(
+                    "import os, time; from pathlib import Path\n"
+                    "Path('pid').write_text(str(os.getpid()))\n"
+                    "Path('pid').replace('running')\n"
+                    "for _ in range(250):\n"
+                    "    if Path('release').exists(): break\n"
+                    "    time.sleep(.02)"
+                )
+                first = dict(args, cmd=command, yield_time_ms=10000)
+            frames = _exec_pair_frames([first, args], streamed=True)
         else:
             frames = _provider_final("resp2", "Done.")
         await send_sse(writer, frames)
@@ -730,21 +751,28 @@ async def test_killed_exec_approval_with_queued_call_cold_resume(tmp_path, monke
         child = await asyncio.create_subprocess_exec(
             sys.executable, "-B", "-c", "import asyncio, sys, pathlib; "
             "from backend.tests.test_source_persistent_mode_chain import _await_exec_approval; "
-            "asyncio.run(_await_exec_approval(pathlib.Path(sys.argv[1])))", str(tmp_path),
+            "asyncio.run(_await_exec_approval(pathlib.Path(sys.argv[1]), sys.argv[2]))", str(tmp_path), stage,
             stdout=asyncio.subprocess.PIPE,
         )
+        command_process = None
         try:
             async with asyncio.timeout(20):
                 while line := await child.stdout.readline():
-                    if line.startswith(b"APPROVAL "):
+                    if line.startswith(b"READY "):
                         _, tid, turn_id = line.decode().split()
                         break
                 else:
-                    pytest.fail("Approval process exited before request")
+                    pytest.fail(f"Server exited before {stage}")
+                if stage == "running":
+                    command_process = psutil.Process(int((workspace / "running").read_text()))
+                    assert command_process.is_running()
         finally:
             if child.returncode is None:
                 child.kill()
             await child.wait()
+            if command_process is not None:
+                (workspace / "release").touch()
+                await asyncio.to_thread(command_process.wait, timeout=7)
         async with _permission_socket(workspace, tmp_path / "store") as (rpc, receive, _, events):
             [turn] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
             assert turn["id"] == turn_id and turn["status"] == "interrupted", turn
@@ -757,7 +785,12 @@ async def test_killed_exec_approval_with_queued_call_cold_resume(tmp_path, monke
     assert not (workspace / "unexpected").exists()
     _, followup = endpoint.requests
     items = followup.body["input"]
-    assert not [i for i in items if i.get("type") in {"function_call", "function_call_output"}]
+    calls = [i for i in items if i.get("type") in {"function_call", "function_call_output"}]
+    if stage == "approval":
+        assert not calls
+    else:
+        for kind in ("function_call", "function_call_output"):
+            assert [i["call_id"] for i in calls if i["type"] == kind] == ["cmd1", "cmd2"]
     inputs = [i["content"][0]["text"] for i in items if i.get("role") == "user"]
     assert [text for text in inputs if text in {"Begin.", "After restart."}] == ["Begin.", "After restart."]
 
