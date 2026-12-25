@@ -562,7 +562,17 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
     const owned = (request: EditorOpenRequest | FileTreeRevealRequest) => {
       const current = useAppStore.getState();
       if (current.appMode !== "code" || !current.composerDraftsReady || current.pendingConversationSwitchId
-        || current.workingDirectory !== workspaceRoot || current.conversationId !== conversationId) return false;
+        || current.workingDirectory !== workspaceRoot || current.conversationId !== conversationId
+        || current.activeConversationDraftId !== activeDraftId || workspaceSessionId() !== requestSessionId) return false;
+      // The original frame may have unmounted before this request was ever
+      // observed. Only an adopted draft can hand it to a new conversation.
+      const task = request.task;
+      if (task && task.conversationId !== null) {
+        if (task.conversationId !== conversationId) return false;
+      } else if (task && conversationId !== null) {
+        const draft = task.draftId && current.conversationDrafts[task.draftId];
+        if (!draft || !draft.adopted || draft.conversationId !== conversationId) return false;
+      } else if (task && task.draftId !== activeDraftId) return false;
       if ("kind" in request) return workspaceRootsEqual(request.workspaceRoot, workspaceRoot) && current.fileTreeRevealRequests.includes(request);
       if (requestRoots.current.get(request) !== workspaceRoot || !current.editorOpenRequests.includes(request)) return false;
       if (!request.workspaceOwner) return true;
@@ -613,7 +623,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
       opening.current.delete(request);
       if (mounted.current) setQueueRevision(value => value + 1);
     });
-  }, [requests, reveals, conversationId, workspaceRoot, visible, occluded, presentation, serverPid, requestSessionId, pendingConversationSwitchId, composerDraftsReady, queueRevision]);
+  }, [requests, reveals, conversationId, activeDraftId, workspaceRoot, visible, occluded, presentation, serverPid, requestSessionId, pendingConversationSwitchId, composerDraftsReady, queueRevision]);
 
   const english = locale === "en-US";
   return <div ref={region} className="mc-native-vscode-workbench" data-source-workbench="vscode"

@@ -9,7 +9,7 @@ import type { DiffReviewState } from "./types";
 
 describe("workbench review and expanded surface ownership", () => {
   beforeEach(() => {
-    useAppStore.setState({ conversationId: "A", workingDirectory: "C:/A", conversationWorkbenchStates: {},
+    useAppStore.setState({ conversationId: "A", activeConversationDraftId: null, workingDirectory: "C:/A", conversationWorkbenchStates: {},
       gitReviewRequest: null, diffReview: null, rightPanelExpanded: false, rightPanelOpen: false,
       editorExplorerOpen: true, workspaceSearchOpen: false, fileTreeRevealRequests: [],
       rightStackTab: "tasks", panelSlots: [{ id: "chat", kind: "chat", focused: true }, { id: "editor", kind: "editor", focused: false }] });
@@ -114,7 +114,7 @@ describe("workbench review and expanded surface ownership", () => {
       settingsOpen: false, skillsMarketplaceOpen: false });
     expect(useAppStore.getState().panelSlots.find((slot) => slot.focused)?.id).toBe("editor");
     expect(useAppStore.getState().fileTreeRevealRequests).toEqual([
-      previous, { id: expect.any(String), path, kind: "folder", workspaceRoot: "C:/A" },
+      previous, { id: expect.any(String), path, kind: "folder", workspaceRoot: "C:/A", task: { conversationId: "A", draftId: null } },
     ]);
   });
 
