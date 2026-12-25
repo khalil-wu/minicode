@@ -3144,7 +3144,7 @@ function registerIpcHandlers() {
     return popupImageContextMenu(Menu, items, position, getWin(event));
   }));
   ipcMain.handle("minicode:menu:showContextMenu", withMainSender("minicode:menu:showContextMenu", (event, items, position) => {
-    return showContextMenu(Menu, items, position, getWin(event));
+    return showContextMenu(Menu, items, position, getWin(event), process.platform === "darwin" ? nativeImage : undefined);
   }));
   ipcMain.handle("minicode:host:tabDragPreview", withMainSender("minicode:host:tabDragPreview", (_event, payload) => {
     return ctx.updateTabDragPreview?.(payload) ?? { visible: false };

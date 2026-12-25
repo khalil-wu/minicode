@@ -192,6 +192,8 @@ export interface DesktopContextMenuItem {
   enabled?: boolean;
   checked?: boolean;
   accelerator?: string;
+  /** Alpha channel of a square macOS template image at display resolution. */
+  iconMask?: Uint8Array;
   submenu?: DesktopContextMenuItem[];
 }
 

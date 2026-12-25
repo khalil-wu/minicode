@@ -1,18 +1,21 @@
-import { useLayoutEffect, useMemo } from "react";
+import { useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
+import localIcon from "../../public/apps/thread-local.svg?raw";
+import worktreeIcon from "../../public/apps/thread-worktree.svg?raw";
 import { RotateCcw } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
-import type { DesktopContextMenuItem } from "../desktop/runtime";
+import { desktop, type DesktopContextMenuItem } from "../desktop/runtime";
 import { canOpenThreadWindow, openThreadWindow } from "./threadWindowActions";
 import { useAppStore } from "../stores";
 import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
 import { usePanelVisible } from "./panelVisibility";
 import { threadMenuIcon } from "./sidebarComponents";
 import { conversationMenuIcons as icons } from "./ConversationMenuIcons";
-import type { ConversationMenuProps } from "./ConversationMenu";
+import { watchMenuPreparation, type ConversationMenuProps } from "./ConversationMenu";
 import "./SidebarSectionMenu.css";
 
 interface ConversationMenuItem extends ContextMenuItem {
+  nativeIcon?: ReactNode;
   menuShortcut?: string;
   submenu?: ConversationMenuItem[];
 }
@@ -28,6 +31,7 @@ const threadMenuShortcut = (binding: string[] | undefined, defaultBinding: strin
 // belongs to this invocation so duplicate project names remain independent.
 function prepareNativeMenu(items: ConversationMenuItem[]) {
   const actions = new Map<string, () => void>();
+  const sources = new Map<ReactNode, DesktopContextMenuItem[]>();
   let count = 0;
   let supported = true;
   const convert = (entries: ConversationMenuItem[]): DesktopContextMenuItem[] => entries.map(item => {
@@ -37,25 +41,73 @@ function prepareNativeMenu(items: ConversationMenuItem[]) {
     if (!label.trim() || label.trim().length > 256) supported = false;
     if (item.onClick && !item.disabled && !item.submenu) actions.set(id, item.onClick);
     // WflE.U and zuK9.n prefer menu-local letters over app-wide bindings.
-    return { id, label, enabled: !item.disabled, accelerator: item.menuShortcut,
+    const entry = { id, label, enabled: !item.disabled, accelerator: item.menuShortcut,
       submenu: item.submenu ? convert(item.submenu) : undefined };
+    const icon = item.nativeIcon ?? item.icon;
+    if (icon) {
+      const group = sources.get(icon);
+      if (group) group.push(entry);
+      else sources.set(icon, [entry]);
+    }
+    return entry;
   });
   const template = convert(items);
   // Preserve all destinations if they exceed desktop/menu-popup.js limits.
-  return supported && count <= 200 ? { template, actions } : null;
+  return supported && count <= 200 ? { template, actions, icons: [...sources] } : null;
+}
+
+type NativeMenu = NonNullable<ReturnType<typeof prepareNativeMenu>>;
+
+// zuK9.t and early-bootstrap.showContextMenu render each distinct source SVG
+// at the display's scale, independent of page zoom. The main process needs
+// only the alpha mask for a macOS template image.
+async function renderMenuIcons(menu: NativeMenu, root: HTMLElement, signal: AbortSignal) {
+  if (!Image.prototype.decode) return;
+  const zoom = desktop()?.vscodeWorkbench?.getParentZoomFactor?.() || 1;
+  const size = Math.max(1, Math.min(64, Math.round(16 * window.devicePixelRatio / zoom)));
+  const color = getComputedStyle(document.documentElement).color;
+  const serializer = new XMLSerializer();
+  await Promise.all(menu.icons.map(async ([source, entries], index) => {
+    try {
+      const svg = typeof source === "string" ? source : serializer.serializeToString(root.children[index].firstElementChild!);
+      const image = new Image();
+      image.src = "data:image/svg+xml;utf8," + encodeURIComponent(svg.replaceAll("currentColor", color));
+      await image.decode();
+      if (signal.aborted) return;
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = size;
+      const context = canvas.getContext("2d");
+      if (!context) return;
+      context.drawImage(image, 0, 0, size, size);
+      const pixels = context.getImageData(0, 0, size, size).data;
+      const mask = new Uint8Array(size * size);
+      for (let i = 0; i < mask.length; i++) mask[i] = pixels[i * 4 + 3];
+      for (const entry of entries) entry.iconMask = mask;
+    } catch {
+      // A missing icon must not make its action unavailable.
+    }
+  }));
 }
 
 function NativeConversationMenu({ anchor, position, show, menu, onClose }: {
   anchor: HTMLElement;
   position: { x: number; y: number };
   show: NonNullable<ConversationMenuProps["nativeMenu"]>;
-  menu: NonNullable<ReturnType<typeof prepareNativeMenu>>;
+  menu: NativeMenu;
   onClose: () => void;
 }) {
   const visible = usePanelVisible();
+  const iconRoot = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
     if (!visible) { onClose(); return; }
     const request = new AbortController();
+    const preparing = new AbortController();
+    watchMenuPreparation(preparing.signal, restoreFocus => {
+      preparing.abort();
+      request.abort();
+      onClose();
+      if (restoreFocus) anchor.focus({ preventScroll: true });
+    }, true);
     // Let StrictMode cleanup and any immediate replacement cancel before IPC.
     queueMicrotask(async () => {
       if (request.signal.aborted) return;
@@ -64,6 +116,10 @@ function NativeConversationMenu({ anchor, position, show, menu, onClose }: {
       const previous = document.activeElement;
       let id: string | null;
       try {
+        if (iconRoot.current) await renderMenuIcons(menu, iconRoot.current, request.signal);
+        preparing.abort();
+        if (request.signal.aborted) return;
+        if (!anchor.isConnected) { onClose(); return; }
         id = await show(menu.template, position);
       } catch (error) {
         if (!request.signal.aborted) {
@@ -80,9 +136,11 @@ function NativeConversationMenu({ anchor, position, show, menu, onClose }: {
     });
     // Each gesture creates a fresh position, even when the coordinates match.
     // Ordinary store updates leave the open menu and its callbacks intact.
-    return () => request.abort();
+    return () => { preparing.abort(); request.abort(); };
   }, [anchor, position, show, menu, visible]);
-  return null;
+  return <span hidden aria-hidden="true" ref={iconRoot}>
+    {menu.icons.map(([icon], i) => <span key={i}>{typeof icon !== "string" && icon}</span>)}
+  </span>;
 }
 
 export const ConversationMenuSurface = ({
@@ -145,6 +203,7 @@ export const ConversationMenuSurface = ({
         submenu: [
           ...sectionOptions.map((section) => ({
             label: section.name,
+            nativeIcon: icons.section,
             leadingCheckIcon: icons.checked,
             checkType: "checkbox" as const,
             checked: section.id === currentSection,
@@ -170,6 +229,7 @@ export const ConversationMenuSurface = ({
             ? (isEn ? "Branch chat in the same worktree" : "在同一工作树中创建聊天分支")
             : (isEn ? "Branch chat" : "创建聊天分支"),
           icon: threadMenuIcon(isIsolated ? "worktree" : "local"),
+          nativeIcon: isIsolated ? worktreeIcon : localIcon,
           onClick: onFork,
         }],
       },
