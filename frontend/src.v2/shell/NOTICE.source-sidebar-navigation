@@ -193,3 +193,11 @@ Priority archive, ChatGPT.app 26.1218.51550
   A successful archive of the active chat opens a new chat. MiniCode
   requests the existing home projection for that reader only. A partial
   failure uses the danger toast with the succeeded and failed counts.
+509236.9d5822ab29.js, m5nC.r and Lw55.T, and 182679.127b0c668f.js,
+R9U2.l and xqfF.c
+  The ordinary priority and stop-and-archive confirmations use the compact
+  dialog. The cancel, destructive submit and close actions appear in that
+  focus order. During the batch the first two are disabled and submission
+  shows sidebarElectron.archiveProjectThreads.archiving. Dismiss requests
+  are ignored until completion. The close glyph is the existing 16px
+  source path in SettingsHotkeySourceIcon.

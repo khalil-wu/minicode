@@ -37,6 +37,11 @@ import { pushToast } from '../overlays/ToastContainer'
 import { handleRuntimeEvent } from '../chat/runtimeEvents'
 import { LanguageProvider } from '../i18n'
 
+async function submitConfirm(options: Parameters<typeof showConfirmMock>[0]) {
+  const outcome = await options.onConfirm?.()
+  return outcome !== false && typeof outcome !== 'string'
+}
+
 function mockActivityIntersections() {
   const observations: Array<(visible: boolean) => void> = []
   vi.stubGlobal('IntersectionObserver', class {
@@ -881,7 +886,7 @@ describe('ConversationsTab project navigation', () => {
     await waitFor(() => expect(awaitResult).toHaveBeenCalledWith(expect.objectContaining({
       type: 'conversation.read_state.set', conversation_id: 'unread', has_unread_turn: false, expected_revision: 'r1',
     }), 'conversation.read_state.set'))
-    showConfirmMock.mockResolvedValueOnce(true)
+    showConfirmMock.mockImplementationOnce(submitConfirm)
     fireEvent.click(screen.getByRole('button', { name: '活动视图选项' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '归档聊天' }))
     await waitFor(() => expect(awaitResult).toHaveBeenCalledWith(expect.objectContaining({ type: 'conversation.archive', conversation_id: 'unread' }), 'conversation.archive'))
@@ -913,7 +918,7 @@ describe('ConversationsTab project navigation', () => {
       if (command.type === 'conversation.unarchive') undos.push(command.conversation_id)
       return { type: 'command.result', command: command.type, level: 'success', message: '', data: {} }
     })
-    showConfirmMock.mockResolvedValueOnce(true)
+    showConfirmMock.mockImplementationOnce(submitConfirm)
     render(<ConversationsTab conversationId="priority-9" activityView onSetConfirmDialog={vi.fn()} />)
     const visible = () => Array.from(screen.getByRole('region', { name: '优先事项' }).querySelectorAll<HTMLElement>('[data-session-thread-id]'), el => el.dataset.sessionThreadId)
     fireEvent.click(screen.getByRole('button', { name: '活动视图选项' }))
@@ -935,15 +940,62 @@ describe('ConversationsTab project navigation', () => {
     history.resetQueuedMessageHistoryForTests()
   })
 
+  it('holds the priority dialog until completion, blocks duplicate submits and can reopen after a failure', async () => {
+    localStorage.removeItem('minicode.sidebar.activityOptions')
+    const { showConfirm } = await vi.importActual<typeof import('../overlays/DialogService')>('../overlays/DialogService')
+    showConfirmMock.mockImplementation(showConfirm)
+    useAppStore.setState({ conversationId: null, conversations: [
+      { id: 'a', title: 'Priority', updatedAt: new Date().toISOString(), hasUnreadTurn: true },
+    ] })
+    const archive = vi.mocked(sendClientCommandAwaitResult)
+    let release!: () => void
+    archive.mockImplementationOnce(async command => {
+      await new Promise<void>(resolve => { release = resolve })
+      return { type: 'command.result', command: command.type, level: 'error', message: 'busy', data: {} }
+    })
+    render(<ConversationsTab conversationId="" activityView onSetConfirmDialog={vi.fn()} />)
+    const open = async () => {
+      fireEvent.click(screen.getByRole('button', { name: '活动视图选项' }))
+      fireEvent.click(screen.getByRole('menuitem', { name: '归档聊天' }))
+      return screen.findByRole('dialog', { name: '要归档 1 个优先聊天吗？' })
+    }
+    const dialog = await open()
+    const cancel = within(dialog).getByRole('button', { name: '取消' })
+    const submit = within(dialog).getByRole('button', { name: '归档' })
+    expect(document.activeElement).toBe(cancel)
+    expect(submit.getAttribute('data-variant')).toBe('danger')
+    fireEvent.click(submit)
+    await waitFor(() => expect(archive).toHaveBeenCalledTimes(1))
+    expect(submit.textContent).toBe('正在归档…')
+    expect(submit.hasAttribute('disabled')).toBe(true)
+    expect(cancel.hasAttribute('disabled')).toBe(true)
+    expect(dialog.querySelector('[data-loading-indicator]')).toBeNull()
+    fireEvent.click(submit)
+    fireEvent.click(cancel)
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    fireEvent.click(within(dialog).getByRole('button', { name: '关闭对话框' }))
+    fireEvent.click(dialog.parentElement!)
+    expect(screen.getByRole('dialog')).toBe(dialog)
+    await act(async () => release())
+    expect(archive).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(pushToast).toHaveBeenCalledWith('已归档 0 个优先聊天；1 个无法归档', 'error', 5000, undefined)
+    const retry = await open()
+    expect(within(retry).getByRole('button', { name: '归档' }).hasAttribute('disabled')).toBe(false)
+    fireEvent.click(within(retry).getByRole('button', { name: '关闭对话框' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(archive).toHaveBeenCalledTimes(1)
+  })
+
   it('does not send a stale home navigation when another chat is opening during priority confirmation', async () => {
     localStorage.removeItem('minicode.sidebar.activityOptions')
     useAppStore.setState({ conversationId: 'a', conversations: [
       { id: 'a', title: 'Current priority', updatedAt: new Date().toISOString(), hasUnreadTurn: true },
       { id: 'b', title: 'Next chat', updatedAt: new Date().toISOString() },
     ] })
-    showConfirmMock.mockImplementationOnce(async () => {
+    showConfirmMock.mockImplementationOnce(async options => {
       useAppStore.setState({ pendingConversationSwitchId: 'b' })
-      return true
+      return submitConfirm(options)
     })
     render(<ConversationsTab conversationId="a" activityView onSetConfirmDialog={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: '活动视图选项' }))
@@ -1210,9 +1262,9 @@ describe('ConversationsTab project navigation', () => {
 
     // First attempt: idle confirm opens, target becomes running before user clicks Confirm -> cancel on second prompt stops zero archives.
     showConfirmMock
-      .mockImplementationOnce(async () => {
+      .mockImplementationOnce(async options => {
         useAppStore.setState({ conversationStreaming: { 'conv-a': true } })
-        return true
+        return submitConfirm(options)
       })
       .mockResolvedValueOnce(false)
     fireEvent.click(screen.getByRole('button', { name: '活动视图选项' }))
@@ -1223,7 +1275,7 @@ describe('ConversationsTab project navigation', () => {
     expect(awaitResult).not.toHaveBeenCalled()
 
     // Second attempt: confirm the danger re-prompt -> archive proceeds.
-    showConfirmMock.mockClear().mockResolvedValueOnce(true)
+    showConfirmMock.mockClear().mockImplementationOnce(submitConfirm)
     fireEvent.click(screen.getByRole('button', { name: '活动视图选项' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '归档聊天' }))
     await waitFor(() => expect(awaitResult).toHaveBeenCalledWith(expect.objectContaining({ type: 'conversation.archive', conversation_id: 'conv-a' }), 'conversation.archive'))
@@ -1395,7 +1447,7 @@ describe('ConversationsTab project navigation', () => {
     const awaitResult = vi.mocked(outbox.sendClientCommandAwaitResult)
     awaitResult.mockClear()
     awaitResult.mockResolvedValue({ type: 'command.result', command: 'conversation.archive', level: 'success', message: '', data: {} } as never)
-    showConfirmMock.mockResolvedValueOnce(true)
+    showConfirmMock.mockImplementationOnce(submitConfirm)
     const today = new Date().toISOString()
     useAppStore.setState({
       conversationId: 'conv-idle',
