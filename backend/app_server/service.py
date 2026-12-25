@@ -10183,24 +10183,20 @@ class AppServerService(AppServerExtendedHandlersMixin):
         steer_additional = decode_additional_context(params.get("additionalContext"))
         validate_additional_context_names(steer_additional)
         tid = str(params.get("threadId") or "").strip()
-        turn_id = str(params.get("expectedTurnId") or params.get("turnId") or "").strip()
-        active = self._active_turns.get((tid, turn_id))
+        # turn_processor.rs:1089,1139–1148,1208. An obsolete expected id
+        # cannot enqueue input on the new turn. Keep the legacy turnId alias.
+        turn_id = str(params.get("expectedTurnId", params.get("turnId")) or "")
+        turns = self._all_active_turns_for(tid)
+        if not turns and tid not in self._loaded_threads and _session in self._sessions:
+            raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
+        if not turn_id:
+            raise JsonRpcError(INVALID_REQUEST, "expectedTurnId must not be empty")
+        active = next((item for item in turns if item.turn_id == turn_id), None)
         if active is None:
-            active = next(
-                (item for item in _THREAD_COORDINATOR.active_turns_for(self._store_id(), tid) if item.turn_id == turn_id),
-                None,
-            )
-        if active is None:
-            # Preserve the existing expected-ID validation while keeping the
-            # native inactive error distinct for a task that has been removed.
-            if any(
-                item.accepting_steer and not item.cancel_event.is_set()
-                and not item.turn_input_queue.sealed
-                for item in self._all_active_turns_for(tid)
-            ):
-                raise JsonRpcError(INVALID_PARAMS, f"Active turn not found: {tid}/{turn_id}")
-            if tid not in self._loaded_threads and _session in self._sessions:
-                raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
+            actual = next((item.turn_id for item in turns
+                if not item.finalizing and not item.cancel_event.is_set() and not item.turn_input_queue.sealed), None)
+            if actual is not None:
+                raise JsonRpcError(INVALID_REQUEST, f"expected active turn id `{turn_id}` but found `{actual}`")
             raise JsonRpcError(INVALID_REQUEST, "no active turn to steer")
         if not active.accepting_steer or active.cancel_event.is_set() or active.turn_input_queue.sealed:
             active_kind = str(getattr(active, "task_kind", "") or "").strip().lower()
@@ -10262,19 +10258,22 @@ class AppServerService(AppServerExtendedHandlersMixin):
         tid = str(params.get("threadId") or "").strip()
         if not tid:
             raise JsonRpcError(INVALID_PARAMS, "threadId is required")
-        turn_id = str(params.get("turnId") or "").strip()
-        is_startup_interrupt = not turn_id
+        turn_id = str(params.get("turnId") or "")
+        turns = self._all_active_turns_for(tid)
+        # turn_processor.rs:1475–1496. Validate the target before cancelling
+        # any pending dispatch. An empty id still requests a startup interrupt.
+        if turn_id:
+            targets = [active for active in turns if active.turn_id == turn_id]
+            if not targets:
+                if turns:
+                    raise JsonRpcError(INVALID_REQUEST,
+                        f"expected active turn id {turn_id} but found {turns[0].turn_id}")
+                if tid not in self._loaded_threads and _session in self._sessions:
+                    raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
+                raise JsonRpcError(INVALID_REQUEST, "no active turn to interrupt")
+            turns = targets
         self._cancel_post_turn_dispatch(tid)
-        by_id: dict[str, ActiveTurn] = {}
-        for (k_tid, k_turn), active in list(self._active_turns.items()):
-            if k_tid == tid and (is_startup_interrupt or k_turn == turn_id):
-                by_id[k_turn] = active
-        for active in _THREAD_COORDINATOR.active_turns_for(self._store_id(), tid):
-            if is_startup_interrupt or active.turn_id == turn_id:
-                by_id.setdefault(active.turn_id, active)
-        if not is_startup_interrupt and not by_id:
-            raise JsonRpcError(INVALID_REQUEST, f"Active turn not found: {tid}/{turn_id}")
-        await self._interrupt_active_turns(list(by_id.values()), reason="user_interrupted")
+        await self._interrupt_active_turns(turns, reason="user_interrupted")
         return {}
 
     @staticmethod
