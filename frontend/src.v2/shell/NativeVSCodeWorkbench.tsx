@@ -609,9 +609,14 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
         if (currentOwner()) useAppStore.getState().consumeFileTreeRevealRequest(request.id);
         return;
       }
+      // Another task can replace and then clear the window's active request
+      // while this one is waiting. Only the last open for this task gets focus.
+      const state = useAppStore.getState();
+      const activeId = request.task || request.workspaceOwner
+        ? state.editorOpenRequests.filter(owned).at(-1)?.id : state.activeEditorOpenRequestId;
       await api.openFile({ workspaceRoot, path: request.path, line: request.line, column: request.column,
         endLine: request.endLine, endColumn: request.endColumn, preview: request.preview,
-        preserveFocus: request.preserveFocus ?? (useAppStore.getState().activeEditorOpenRequestId !== request.id) });
+        preserveFocus: request.preserveFocus ?? (activeId !== request.id) });
       if (currentOwner()) useAppStore.getState().consumeEditorOpenRequest(request.id);
     })().catch(cause => {
       if (currentOwner()) {

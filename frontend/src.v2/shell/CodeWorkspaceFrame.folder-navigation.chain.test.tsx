@@ -112,6 +112,38 @@ async function navigateToTrustDialog(navigation = request) {
 }
 
 describe("source workbench navigation through the production Frame and trust dialog", () => {
+  it.each(["pending", "consumed", "background"])("keeps file focus with its task when another task's request is %s", async peer => {
+    const state = useAppStore.getState;
+    const openFile = vi.fn(async () => ({}));
+    Object.assign(desktopRuntime.desktop()!.vscodeWorkbench!, {
+      openFile, resize: async () => ({ status: "ready", visible: true, workspaceRoot: "/workspace", serverPid: 42 }),
+    });
+    const workspaceOwner = { session_id: "owned-session", conversation_id: "owned-conversation" };
+    state().openEditorFile("first/earlier.ts");
+    state().openEditorFile("first/last.ts", undefined, {
+      workspaceOwner: peer === "pending" ? workspaceOwner : undefined,
+      preserveFocus: peer === "background" ? true : undefined,
+    });
+    const first = state().editorOpenRequests;
+    useAppStore.setState({ conversationId: "other-conversation" });
+    state().openEditorFile("second/file.ts");
+    const second = state().editorOpenRequests.at(-1)!;
+    if (peer !== "pending") {
+      const frame = render(<CodeWorkspaceFrame />);
+      await waitFor(() => expect(state().editorOpenRequests).toEqual(first));
+      expect(openFile).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: second.path, preserveFocus: false }));
+      frame.unmount();
+      openFile.mockClear();
+    }
+    useAppStore.setState({ conversationId: "owned-conversation" });
+    render(<CodeWorkspaceFrame />);
+    await waitFor(() => expect(state().editorOpenRequests).toEqual(peer === "pending" ? [second] : []));
+    expect(openFile.mock.calls).toEqual([
+      [expect.objectContaining({ path: "first/earlier.ts", preserveFocus: true })],
+      [expect.objectContaining({ path: "first/last.ts", preserveFocus: peer === "background" })],
+    ]);
+  });
+
   it.each(["conversation", "draft", "adopted draft"])("resumes pending file and Explorer requests only for the same-root %s that issued them", async owner => {
     const state = useAppStore.getState;
     const openFile = vi.fn(async () => ({}));
