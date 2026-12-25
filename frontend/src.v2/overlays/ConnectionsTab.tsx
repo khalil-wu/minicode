@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, type RefObject, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, Copy, Info, Laptop, LogIn, LogOut, Monitor, MoreHorizontal, Pencil, Plus, Server, X } from "../lib/icons";
 import { desktop, type RemoteDesktopConnection, type RemoteConnectionColor } from "../desktop/runtime";
@@ -220,6 +220,7 @@ export const ConnectionsTab = ({
   const [menu, setMenu] = useState<{ connection: ExtendedRemoteConnection; anchor: HTMLButtonElement } | null>(null);
   const activeRef = useRef(active);
   const activeEpochRef = useRef(0);
+  const addTrigger = useRef<HTMLButtonElement>(null);
   const sshDiscoverySeqRef = useRef(0);
   const closeDiscovery = () => {
     sshDiscoverySeqRef.current += 1;
@@ -574,10 +575,10 @@ export const ConnectionsTab = ({
         : desktop()?.platformInfo.platform === "darwin"
           ? "settings.remoteConnections.ssh.header.title"
           : "settings.remoteConnections.ssh.header.title.windows" })}</h3>
-        {kind === "ssh" && visible.length > 0 && <button type="button" className="settings-action-button" disabled={adding} aria-busy={discovering} onClick={add}><Plus size={14} />{tr("添加")}</button>}</header>
+        {kind === "ssh" && visible.length > 0 && <button ref={addTrigger} type="button" className="settings-action-button" disabled={adding} aria-busy={discovering} onClick={add}><Plus size={14} />{tr("添加")}</button>}</header>
       {loading ? <p className="settings-note">{tr("正在读取连接…")}</p> : visible.length === 0 && availableWsl.length === 0 ? <div className="remote-connections-empty">
         <div className="remote-connections-empty-icon" aria-hidden="true"><Laptop size={24} /><MoreHorizontal size={14} /><Server size={24} /></div><p>{kind === "ssh" ? tr("通过 SSH 连接到远程设备") : tr("未发现 WSL 连接")}</p>
-        {kind === "ssh" && <button type="button" className="settings-action-button" data-primary="true" disabled={adding} aria-busy={discovering} onClick={add}>{tr("添加")}</button>}</div> : <div className="settings-card">{[
+        {kind === "ssh" && <button ref={addTrigger} type="button" className="settings-action-button" data-primary="true" disabled={adding} aria-busy={discovering} onClick={add}>{tr("添加")}</button>}</div> : <div className="settings-card">{[
         ...visible.map(connection => {
           const updateNeeded = isUpdateRequired(connection);
           const authNeeded = isAuthRequired(connection);
@@ -716,11 +717,11 @@ export const ConnectionsTab = ({
       onClose={() => setLoginDialog(null)}
       onRetry={() => void handleRetryLogin(loginConnection)}
     />}
-    {discoveryOpen && <SshDiscovery active={active} aliases={availableSsh} selectedAliases={selectedAliases} refreshing={discovering} saving={savingAliases} error={discoveryError}
+    {discoveryOpen && <SshDiscovery returnFocus={addTrigger} active={active} aliases={availableSsh} selectedAliases={selectedAliases} refreshing={discovering} saving={savingAliases} error={discoveryError}
       onClose={closeDiscovery} onRefresh={() => void discoverSsh()} onAddManually={addManually}
       onToggle={alias => setSelectedAliases(selected => selected.includes(alias) ? selected.filter(item => item !== alias) : [...selected, alias])}
       onSave={() => void saveDiscovered()} />}
-    {editor && <ConnectionEditor key={editor.draft.id} connections={connections} active={active} mode={editor.mode} draft={editor.draft} saving={busy.has(editor.draft.id)} error={editor.error || ""}
+    {editor && <ConnectionEditor key={editor.draft.id} returnFocus={editor.mode === "add" ? addTrigger : undefined} connections={connections} active={active} mode={editor.mode} draft={editor.draft} saving={busy.has(editor.draft.id)} error={editor.error || ""}
       onClearError={() => setEditor({ ...editor, error: undefined })} onClose={() => setEditor(null)}
       onSave={connection => void saveConnection(connection)} />}
   </>;
@@ -913,12 +914,13 @@ function RemoteLoginDialog({ active = true, connection, busy, error, onClose, on
   </div>, document.body);
 }
 
-function SshDiscovery({ active = true, aliases, selectedAliases, refreshing, saving, error, onClose, onRefresh, onAddManually, onToggle, onSave }: {
+function SshDiscovery({ returnFocus, active = true, aliases, selectedAliases, refreshing, saving, error, onClose, onRefresh, onAddManually, onToggle, onSave }: {
+  returnFocus?: RefObject<HTMLButtonElement>;
   active?: boolean; aliases: string[]; selectedAliases: string[]; refreshing: boolean; saving: boolean; error: string;
   onClose(): void; onRefresh(): void; onAddManually(): void; onToggle(alias: string): void; onSave(): void;
 }) {
   const { t: tr } = useI18n();
-  const focus = useFocusTrap(active);
+  const focus = useFocusTrap(active, returnFocus);
   useEscapeKey(() => { if (!saving) onClose(); }, active, focus);
   if (!active) return null;
   return createPortal(<div ref={focus} className="mc-dialog-backdrop remote-connection-backdrop" data-dialog-variant="default" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
@@ -1045,7 +1047,8 @@ function ConnectionColorPicker({ color, defaultColor, disabled, onChange }: { co
   </>;
 }
 
-function ConnectionEditor({ active = true, mode, draft, connections, saving, error, onClearError, onClose, onSave }: {
+function ConnectionEditor({ returnFocus, active = true, mode, draft, connections, saving, error, onClearError, onClose, onSave }: {
+  returnFocus?: RefObject<HTMLButtonElement>;
   connections: RemoteDesktopConnection[];
   active?: boolean; mode: "add" | "edit"; draft: RemoteDesktopConnection; saving: boolean; error: string;
   onClearError(): void; onClose(): void; onSave(value: RemoteDesktopConnection): void;
@@ -1063,7 +1066,7 @@ function ConnectionEditor({ active = true, mode, draft, connections, saving, err
   useLayoutEffect(() => {
     if (active && panel.current && body.current) return observeDialogHeight(panel.current, body.current);
   }, [active]);
-  const focus = useFocusTrap(active);
+  const focus = useFocusTrap(active, returnFocus);
   useEscapeKey(() => { if (!saving) onClose(); }, active, focus);
   if (!active) return null;
 

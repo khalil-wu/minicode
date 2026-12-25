@@ -855,7 +855,10 @@ describe("desktop remote connection controls", () => {
     addButton.focus();
     fireEvent.click(addButton);
     await screen.findByRole("dialog", { name: "添加 SSH 连接" });
-    fireEvent.click(screen.getByRole("button", { name: "手动添加" }));
+    // Move focus into discovery before its controls are replaced by the editor.
+    const manual = screen.getByRole("button", { name: "手动添加" });
+    manual.focus();
+    fireEvent.click(manual);
     const editor = await screen.findByRole("dialog", { name: "添加 SSH 连接" });
 
     fireEvent.change(within(editor).getByLabelText("显示名称"), { target: { value: "中文主机名" } });
