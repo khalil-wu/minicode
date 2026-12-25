@@ -8,19 +8,24 @@ export function attachUnsentReviewComments() {
   if (!send || runtime()?.windowKind === "mini-quick-chat") return;
 
   const localThreads = new Set<string>();
-  const pending = new Map<string, number>();
+  const pending = new Map<string, { count: number; saved: string }>();
   let last: { count: number; conversationId: string } | undefined;
   let retry: number | undefined;
   let disposed = false;
 
   function refresh(scope: string) {
-    const count = readDiffCommentState(scope).comments.filter(comment => comment.localGitReviewDraft === true).length;
-    if (count) pending.set(scope, count);
+    const reviews = readDiffCommentState(scope).comments.filter(comment => comment.localGitReviewDraft === true);
+    // A native close approval belongs to one saved snapshot. Compare locally
+    // so neither review text nor file names travel through the count IPC.
+    const saved = reviews.length ? JSON.stringify(reviews) : undefined;
+    if (pending.get(scope)?.saved === saved) return;
+    if (saved) pending.set(scope, { count: reviews.length, saved });
     else pending.delete(scope);
+    last = undefined;
   }
 
   function publish(allowRetry = true) {
-    const count = [...pending.values()].reduce((sum, value) => sum + value, 0);
+    const count = [...pending.values()].reduce((sum, value) => sum + value.count, 0);
     const conversationId = pending.size === 1 ? pending.keys().next().value! : "";
     if (last?.count === count && last.conversationId === conversationId) return;
     window.clearTimeout(retry);
