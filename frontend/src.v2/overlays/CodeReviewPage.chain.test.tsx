@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+import { createServer } from "node:http";
 import React from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -373,6 +374,55 @@ describe("CodeReviewPage full call-chain parity (FE-018 ~ FE-023)", () => {
 
     await waitFor(() => expect(screen.queryByTestId("pr-submit-review-modal")).toBeNull());
     expect(reviewRequests[1]).toMatchObject({ event: "APPROVE", head_sha: headB, body: "Looks clean on A" });
+  });
+
+  it("keeps a rejected inline draft and retries only the pending review mutation over loopback", async () => {
+    const pr = { number: 42, title: "Review", state: "OPEN", headRefName: "feat", baseRefName: "main",
+      headRefOid: "a".repeat(40), url: "https://github.com/org/repo/pull/42", comments: [],
+      files: [{ path: "src/a.ts", additions: 1, deletions: 0, patch: "@@ -1,1 +1,2 @@\n const x = 1;\n+const y = 2;" }] };
+    const requests: { route: string; body: unknown }[] = [];
+    const server = createServer(async (request, response) => {
+      const route = new URL(request.url!, "http://127.0.0.1").pathname;
+      let raw = "";
+      for await (const chunk of request) raw += chunk;
+      requests.push({ route: request.method + " " + route, body: raw && JSON.parse(raw) });
+      response.writeHead(requests.length === 1 ? 409 : 200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify(requests.length === 1 ? { detail: "Review head conflict" }
+        : { pendingReviewId: "review-id", comment: { id: "pending-id" } }));
+    });
+    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Expected a loopback TCP port");
+      const send = globalThis.fetch;
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (init?.method === "POST") return send("http://127.0.0.1:" + address.port + url.pathname + url.search, init);
+        if (url.pathname.endsWith("/prs")) return Response.json({ available: true, eligible: true, authenticated: true, items: [pr] });
+        if (url.pathname.endsWith("/prs/42")) return Response.json(pr);
+        return Response.json({ comments: [] });
+      });
+      render(<LanguageProvider locale="en-US">
+        <CodeReviewPage route={{ open: true, view: "workspace", prRef: null, initialNumber: 42 }} />
+      </LanguageProvider>);
+      fireEvent.click(await screen.findByTestId("pr-file-toggle-diff:src/a.ts"));
+      fireEvent.click(await screen.findByTestId("pr-diff-line-comment:src/a.ts:RIGHT:2"));
+      const box = screen.getByLabelText<HTMLTextAreaElement>("Add review comment");
+      fireEvent.change(box, { target: { value: "Keep this pending" } });
+      fireEvent.click(screen.getByRole("button", { name: "Add to review" }));
+      await screen.findByText(/Review head conflict/);
+      expect(box.value).toBe("Keep this pending");
+      expect(screen.getByTestId("cr-open-review-modal").textContent).not.toContain("(1)");
+      fireEvent.click(screen.getByRole("button", { name: "Add to review" }));
+      await waitFor(() => expect(screen.getByTestId("cr-open-review-modal").textContent).toContain("(1)"));
+      expect(box.value).toBe("");
+      expect(requests).toHaveLength(2);
+      expect(requests[0]).toMatchObject({ route: "POST /api/workspace/github/prs/42/pending-review/comments",
+        body: { body: "Keep this pending", path: "src/a.ts", line: 2, side: "RIGHT", subjectType: "line", headSha: pr.headRefOid } });
+      expect(requests[1]).toEqual(requests[0]);
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
   });
 
   it("FE-021 + FE-022: creates line & file anchored pending comments, survives PR switching & unmount/remount, and submits exact anchors", async () => {
