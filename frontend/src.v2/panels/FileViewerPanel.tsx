@@ -900,34 +900,48 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   // Only a current local workspace preview can write back to absolutePath.
   const canEditOriginal = previewCurrent && !tab.comparisonTarget && !tab.isDeleted
     && !runtime()?.remoteHost && (!tab.owner.environmentId || tab.owner.environmentId === "local");
+  const editorRead = useRef<AbortController | null>(null);
+  useEffect(() => {
+    setOpeningRichEditor(false);
+    return () => {
+      editorRead.current?.abort();
+      editorRead.current = null;
+    };
+  }, [refreshKey, active, canEditOriginal]);
+  const openFromOriginal = async (format: "xlsx" | "pptx" | "csv" | "tsv") => {
+    if (!active || !canEditOriginal || editorRead.current) return;
+    const operation = new AbortController();
+    editorRead.current = operation;
+    setOpeningRichEditor(true);
+    try {
+      const blob = await readOriginal(operation.signal);
+      const source = format === "csv" || format === "tsv"
+        ? { initialCsvContent: await blob.text(), delimiter: delimitedType || undefined }
+        : { sourceBytesBase64: bytesToBase64(new Uint8Array(await blob.arrayBuffer())) };
+      if (operation.signal.aborted) return;
+      openArtifactEditor({
+        artifactType: format === "pptx" ? "presentation" : "spreadsheet",
+        filePath: absolutePath,
+        workspaceRoot: tab.owner.executionCwd,
+        title: tab.title,
+        sourceFormat: format,
+        ...source,
+      });
+    } catch (reason) {
+      if (!operation.signal.aborted) pushToast(reason instanceof Error ? reason.message : String(reason), "error");
+    } finally {
+      if (editorRead.current === operation) {
+        editorRead.current = null;
+        setOpeningRichEditor(false);
+      }
+    }
+  };
   const richEditorButton = canEditOriginal && artifactKind && (
     <button
       type="button"
       data-testid="file-viewer-open-rich-editor"
       disabled={openingRichEditor}
-      onClick={() => {
-        if (openingRichEditor) return;
-        setOpeningRichEditor(true);
-        void (async () => {
-          try {
-            const blob = await readOriginal();
-            const bytes = new Uint8Array(await blob.arrayBuffer());
-            const sourceBytesBase64 = bytesToBase64(bytes);
-            openArtifactEditor({
-              artifactType: artifactKind,
-              filePath: absolutePath,
-              workspaceRoot: tab.owner.executionCwd,
-              title: tab.title,
-              sourceFormat: artifactKind === "presentation" ? "pptx" : "xlsx",
-              sourceBytesBase64,
-            });
-          } catch (reason) {
-            pushToast(reason instanceof Error ? reason.message : String(reason), "error");
-          } finally {
-            setOpeningRichEditor(false);
-          }
-        })();
-      }}
+      onClick={() => void openFromOriginal(artifactKind === "presentation" ? "pptx" : "xlsx")}
       style={{
         height: 30,
         padding: "0 12px",
@@ -1207,25 +1221,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
                     if (openingRichEditor) return;
                     const format = delimitedType === "\t" ? "tsv" : "csv";
                     if (preview?.truncated) {
-                      setOpeningRichEditor(true);
-                      void (async () => {
-                        try {
-                          const fullText = await (await readOriginal()).text();
-                          openArtifactEditor({
-                            artifactType: "spreadsheet",
-                            filePath: absolutePath,
-                            workspaceRoot: tab.owner.executionCwd,
-                            title: tab.title,
-                            initialCsvContent: fullText,
-                            delimiter: delimitedType,
-                            sourceFormat: format,
-                          });
-                        } catch (reason) {
-                          pushToast(reason instanceof Error ? reason.message : String(reason), "error");
-                        } finally {
-                          setOpeningRichEditor(false);
-                        }
-                      })();
+                      void openFromOriginal(format);
                       return;
                     }
                     openArtifactEditor({
