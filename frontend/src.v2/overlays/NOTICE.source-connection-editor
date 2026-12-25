@@ -26,3 +26,28 @@ and close artwork. The close button follows the form in tab order.
 The panel, controls and alert use the desktop theme roles and geometry
 from webview/assets/c1686baad7bb.css and async/900f986371e1.css.
 The inner form can scroll in short MiniCode windows.
+
+Connection color picker in the same installation
+webview/assets/async/261525.b29dd1fd23.js (Tb83, JeMd and Cm7F)
+SHA-256 ee83c71114dfb76289333a980f5c9100a0f7c17e8ac11ced0a6acf69f10dbf8a
+webview/assets/async/509236.9d5822ab29.js (hvgd)
+SHA-256 415579242dff28b125fdd2a0d8cdff71efb98f25672e9cfc6e53eb98190f424a
+webview/assets/async/210604.3d30f3a878.js (im1y)
+SHA-256 45a10d276d16610413104ef13c9699566fc0d5c1d1ec797316c899b305179ef6
+
+Tb83 opens the embedded modal popover aligned to the start of the trigger.
+JeMd groups eight pressed-state buttons and uses Cm7F for color names.
+hvgd.J applies the light and dark swatch brightness. The reset action
+clears the optional saved color. The original Chinese strings come from
+entries 16770–16778 and 16919–16922 of the same zh-CN resource above.
+MiniCode uses its existing focus trap, tooltip, project colors and SSH
+save path. The formatter uses the captured Chinese translations for
+newer IDs missing from the packaged catalog.
+
+FmcO.W in 509236.9d5822ab29.js assigns the default colors by sorted,
+deduplicated host ID. lib/remote-host-colors.ts specializes the original
+hue allocation to its two fixed exclusions and preserves the original
+chroma and color conversion. m1OG.o includes the new managed SSH ID
+in the editor preview. MiniCode keeps the existing IDs accepted by
+RemoteHosts.saveMany and persists only the selected palette key. The
+assigned default stays derived when the saved catalog changes.
