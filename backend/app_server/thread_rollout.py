@@ -9,6 +9,7 @@ from uuid import UUID
 
 from backend.agent.execution_journal import ExecutionJournal, execution_journal_owner
 from backend.app_server.protocol import INVALID_REQUEST, JsonRpcError
+from backend.app_server.thread_items import history_mode
 from backend.conversations.models import CONVERSATION_ID_PATTERN, ConversationRecord, ConversationSummary
 from backend.conversations.repository import ConversationRepository
 
@@ -67,6 +68,31 @@ def thread_source_label(record: Any) -> str | None:
     meta = (getattr(record, "context_snapshot", None) or {}).get("app_server_meta")
     label = meta.get("thread_source") if isinstance(meta, Mapping) else None
     return label if isinstance(label, str) else None
+
+
+def thread_responses_metadata(record: ConversationRecord, initialization: str | None) -> dict[str, Any]:
+    """Project the loaded session's origin and its own immutable fork boundary."""
+    source: dict[str, Any] = {}
+    if (label := thread_source_label(record)) is not None:
+        source["thread_source"] = label
+    if initialization is not None:
+        source["history_initialization"] = initialization
+    parent = record.parent_conversation_id
+    if record.branch_kind != "fork" or not parent or session_source_kind(record).startswith("subAgent"):
+        return source
+    source["forked_from_thread_id"] = parent
+    if history_mode(record) == "paginated":
+        # The repository pins the last inherited transcript entry even for
+        # materialized or ephemeral forks. A shallow base can point further
+        # back than the logical parent after truncating a nested branch.
+        index = record.parent_message_index
+        if index is not None and index >= 0:
+            source["forked_from_ordinal_exclusive"] = index + 1
+        elif (base := record.history_base) and base.get("thread_id") == parent:
+            cutoff = base.get("end_ordinal_exclusive")
+            if isinstance(cutoff, int) and cutoff > 0:
+                source["forked_from_ordinal_exclusive"] = cutoff
+    return source
 
 
 def _journal_root() -> Path:

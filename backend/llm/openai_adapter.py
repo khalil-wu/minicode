@@ -2869,7 +2869,8 @@ class OpenAIAdapter(LLMAdapter):
             messages = messages[:1] if messages and messages[0].role == "system" else []
             source = {"session_id": metadata.get("session_id"), "thread_id": metadata.get("thread_id"),
                 "turn_id": "", "model": self._settings.model,
-                **({"thread_source": source["thread_source"]} if "thread_source" in source else {})}
+                **{key: source[key] for key in ("thread_source", "agent_name", "reasoning_effort",
+                    "history_initialization", "forked_from_thread_id", "forked_from_ordinal_exclusive") if key in source}}
         metadata["_source_responses_metadata"] = {**source, "request_kind": "prewarm"}
         payload, _, _ = self._responses_request_payload(messages, tools, metadata)
         async def warm_session(owner):

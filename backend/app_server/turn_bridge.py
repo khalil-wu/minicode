@@ -27,7 +27,7 @@ from backend.agent.turn_state import complete_agent_message_block, content_from_
 from backend.async_cleanup import to_thread_cancel_safe
 from backend.ids import new_uuid7
 from .protocol import JsonRpcSession, v2_turn_error
-from .thread_rollout import session_source_kind, thread_source_label
+from .thread_rollout import session_source_kind, thread_responses_metadata
 
 logger = logging.getLogger(__name__)
 
@@ -6895,9 +6895,8 @@ async def run_thread_turn(
             turn_base_metadata["_goal_continuation"] = goal_continuation_id
         if raw_client_msg_id:
             turn_base_metadata["client_user_message_id"] = raw_client_msg_id
-        source_metadata = {"request_kind": "turn", "root_turn_id": turn_id}
-        if (label := thread_source_label(record)) is not None:
-            source_metadata["thread_source"] = label
+        source_metadata = thread_responses_metadata(record, thread_runtime.history_initialization)
+        source_metadata.update(request_kind="turn", root_turn_id=turn_id)
         turn_base_metadata["_source_responses_metadata"] = source_metadata
         update_responses_client_metadata(turn_base_metadata, raw_responses_meta,
                                          params.get("responsesapiClientMetadataPatch"))
