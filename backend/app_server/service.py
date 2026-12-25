@@ -48,6 +48,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 from backend.agent.conversation_query_guard import conversation_query_guards
+from backend.app_server.thread_rollout import record_fork_metadata, rollout_path
 from backend.agent.message import MESSAGE_PHASES, UserCommand
 from backend.async_cleanup import (
     CANCELLATION_DRAIN_TIMEOUT_SECONDS,
@@ -5151,13 +5152,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
         include_turns: bool = False,
         active_turn_ids: tuple[str, ...] | set[str] = (),
         preview_override: str | None = None,
+        store_id: str | None = None,
         section_map: Mapping[str, tuple[dict[str, Any], int | None]] | None = None,
     ) -> dict[str, Any]:
         section, section_entered_at = self._resolve_thread_section(
             summary_or_record,
             section_map=section_map,
         )
-        return _serialize_thread(
+        thread = _serialize_thread(
             summary_or_record,
             include_turns=include_turns,
             active_turn_ids=active_turn_ids,
@@ -5165,6 +5167,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             section=section,
             section_entered_at=section_entered_at,
         )
+        thread["path"] = None if thread["ephemeral"] else str(rollout_path(store_id or self._store_id(), thread["id"]))
+        return thread
 
     async def _run_thread_session_end_hooks(
         self,
@@ -7303,6 +7307,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
         if cloned is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+        if not cloned.ephemeral:
+            await to_thread_cancel_safe(record_fork_metadata, self._store_id(), cloned)
         instruction_sources = await self._start_thread_instructions(cloned, cfg, effective_cwd)
         self._loaded_threads[cloned.id] = cfg.thread_unload_delay_secs
         self._session_end_fired.discard(cloned.id)
@@ -8035,11 +8041,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
             )
             result: list[dict[str, Any]] = []
             read_states: dict[str, dict[str, Any]] = {}
+            store_id = self._store_id()
             for _val, rid, row in page_entries:
                 result.append(
                     self._serialize_thread_for_service(
                         row,
                         preview_override=_preview_for_row(row),
+                        store_id=store_id,
                         section_map=section_map,
                     )
                 )

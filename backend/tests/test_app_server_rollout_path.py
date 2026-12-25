@@ -1,0 +1,95 @@
+"""Real RPC ownership of the local transcript, including cold and ephemeral sessions."""
+
+from pathlib import Path
+import re
+
+import pytest
+
+from backend.tests.test_app_server_fork_lineage import _server, _turn
+from backend.tests.test_app_server_prompt_and_shell_lifecycle import _isolate_settings_env
+
+
+@pytest.mark.asyncio
+async def test_thread_rollout_path_materialization_and_lookup(tmp_path, monkeypatch):
+    _isolate_settings_env(monkeypatch, tmp_path)
+    async with _server(tmp_path) as rpc:
+        started = (await rpc.rpc(2, "thread/start", {"cwd": str(tmp_path)}))["thread"]
+        tid = started["id"]
+        base = {"threadId": tid}
+        path = Path(started["path"])
+        assert path.is_absolute() and not path.exists()
+        event = await rpc.wait_for_notification("thread/started")
+        assert event["params"]["thread"]["path"] == str(path)
+        assert (await rpc.rpc(3, "thread/read", base))["thread"]["path"] == str(path)
+        for i, (params, message) in enumerate([
+            ({"conversationId": tid}, f"no rollout found for conversation id {tid}"),
+            ({"rolloutPath": str(path)}, f"failed to resolve rollout path `{path}`: file does not exist"),
+        ], 4):
+            reply = await rpc.rpc_raw(i, "getConversationSummary", params)
+            assert reply["error"] == {"code": -32600, "message": message}
+        assert not path.exists()
+        await _turn(rpc, 6, tid, "First stored question")
+        await _turn(rpc, 7, tid, "A follow-up")
+        assert path.is_file() and "First stored question" in path.read_text()
+        await rpc.rpc(8, "thread/name/set", {**base, "name": "A different title"})
+        by_id = (await rpc.rpc(9, "getConversationSummary", {"conversationId": tid}))["summary"]
+        assert by_id["path"] == str(path) and by_id["preview"] == "First stored question"
+        for key in ("timestamp", "updatedAt"):
+            assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", by_id[key])
+        by_path = (await rpc.rpc(10, "getConversationSummary", {"rolloutPath": str(path)}))["summary"]
+        assert by_path == by_id
+        assert (await rpc.rpc(11, "thread/resume", base))["thread"]["path"] == str(path)
+        assert (await rpc.rpc(12, "thread/list", {}))["data"][0]["path"] == str(path)
+        fork = (await rpc.rpc(13, "thread/fork", {**base, "excludeTurns": True}))["thread"]
+        fork_path = Path(fork["path"])
+        assert fork_path.is_file() and fork_path != path
+        fork_summary = (await rpc.rpc(14, "getConversationSummary", {"rolloutPath": str(fork_path)}))["summary"]
+        assert fork_summary["conversationId"] == fork["id"]
+        assert fork_summary["preview"] == "First stored question"
+        # The untagged v1 enum attempts RolloutPath before ThreadId.
+        both = (await rpc.rpc(15, "getConversationSummary", {
+            "rolloutPath": str(path), "conversationId": fork["id"],
+        }))["summary"]
+        assert both["conversationId"] == tid
+        await _turn(rpc, 16, fork["id"], "Private follow-up")
+        assert "Private follow-up" in fork_path.read_text() and "Private follow-up" not in path.read_text()
+
+    async with _server(tmp_path) as rpc:
+        for i, (thread_id, file) in enumerate(((tid, path), (fork["id"], fork_path))):
+            by_path = (await rpc.rpc(2 + i * 3, "getConversationSummary", {"rolloutPath": str(file)}))["summary"]
+            assert by_path["conversationId"] == thread_id
+            assert by_path["path"] == str(file)
+            for j, method in enumerate(("thread/read", "thread/resume")):
+                assert (await rpc.rpc(3 + i * 3 + j, method, {"threadId": thread_id}))["thread"]["path"] == str(file)
+
+
+@pytest.mark.asyncio
+async def test_summary_rejects_ephemeral_foreign_and_forged_paths(tmp_path, monkeypatch):
+    _isolate_settings_env(monkeypatch, tmp_path)
+    async with _server(tmp_path) as rpc:
+        live = (await rpc.rpc(2, "thread/start", {"cwd": str(tmp_path), "ephemeral": True}))["thread"]
+        assert live["path"] is None
+        await _turn(rpc, 3, live["id"], "Transient question")
+        reply = await rpc.rpc_raw(4, "getConversationSummary", {"conversationId": live["id"]})
+        assert reply["error"] == {"code": -32600, "message": f"no rollout found for conversation id {live['id']}"}
+        owner = (await rpc.rpc(5, "thread/start", {"cwd": str(tmp_path)}))["thread"]
+        await _turn(rpc, 6, owner["id"], "Persistent question")
+        path = Path(owner["path"])
+        fake = tmp_path / (owner["id"] + ".jsonl")
+        fake.write_text(path.read_text())
+        link = tmp_path / "link.jsonl"
+        link.symlink_to(path)
+        for i, supplied in enumerate((fake, path.parent, link, tmp_path / "missing"), 7):
+            reply = await rpc.rpc_raw(i, "getConversationSummary", {
+                "conversationId": owner["id"], "rolloutPath": str(supplied),
+            })
+            assert reply["error"]["code"] == -32600
+        reply = await rpc.rpc_raw(11, "getConversationSummary", {})
+        assert reply["error"] == {"code": -32600, "message":
+            "Invalid request: data did not match any variant of untagged enum GetConversationSummaryParams"}
+
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    async with _server(foreign) as rpc:
+        reply = await rpc.rpc_raw(2, "getConversationSummary", {"rolloutPath": str(path)})
+        assert reply["error"]["code"] == -32600
