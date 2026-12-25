@@ -185,6 +185,16 @@ export interface DesktopPetState {
 
 export type DesktopMenuKey = "file" | "edit" | "view" | "help";
 
+export interface DesktopContextMenuItem {
+  id?: string;
+  type?: "normal" | "separator" | "checkbox" | "radio" | "submenu";
+  label: string;
+  enabled?: boolean;
+  checked?: boolean;
+  accelerator?: string;
+  submenu?: DesktopContextMenuItem[];
+}
+
 export interface BrowserTargetInfo {
   id: string;
   type: string;
@@ -1967,6 +1977,7 @@ export interface MiniCodeDesktop {
   };
   menu: {
     popup(key: DesktopMenuKey): Promise<void>;
+    showContextMenu?(items: DesktopContextMenuItem[], position: { x: number; y: number }): Promise<string | null>;
     execute(action: string): Promise<boolean>;
     setState(state: { terminalEnabled: boolean; bottomPanelToggleEnabled: boolean; newProjectEnabled: boolean; editorFocused: boolean; imagePreviewOpen: boolean;
       terminalFocused?: boolean; editableFocused?: boolean; textInputFocused?: boolean;

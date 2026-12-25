@@ -1,0 +1,129 @@
+// @vitest-environment jsdom
+import { StrictMode, useState } from "react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { sidebarWidthHost } from "../../test/sidebar-width-host";
+import type { DesktopContextMenuItem } from "../desktop/runtime";
+import { loadConversationMenu } from "./ConversationMenu";
+import { SessionRow } from "./SessionRow";
+import { useAppStore } from "../stores";
+
+const host = vi.hoisted(() => ({ show: vi.fn(), open: vi.fn(), platform: "darwin" }));
+vi.mock("../desktop/runtime", async load => ({ ...await load<typeof import("../desktop/runtime")>(),
+  isDesktop: () => true,
+  desktop: () => ({ preferences: sidebarWidthHost, platformInfo: { platform: host.platform }, menu: { showContextMenu: host.show }, windowControls: { openConversation: host.open } }),
+}));
+const events = { onSwitch: vi.fn(), onStartRename: vi.fn(), onCommitRename: vi.fn(), onCancelRename: vi.fn(),
+  onSetRenameValue: vi.fn(), onArchive: vi.fn(), onCopyLink: vi.fn(), onCopyMarkdown: vi.fn(), onHandoff: vi.fn(),
+  onCopy: vi.fn(), onPin: vi.fn(), onReadState: vi.fn(), onProjectChange: vi.fn(), onSectionChange: vi.fn(), onNewSection: vi.fn(),
+  onFork: vi.fn(), onDelete: vi.fn() };
+const replies: ((id: string | null) => void)[] = [];
+beforeAll(async () => { await loadConversationMenu(); });
+beforeEach(() => {
+  vi.clearAllMocks();
+  host.platform = "darwin";
+  replies.length = 0;
+  host.show.mockImplementation(() => new Promise<string | null>(resolve => replies.push(resolve)));
+  useAppStore.setState({ conversationId: "reader", draft: "Keep this draft" });
+});
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+function Rows({ recent = true, count = 2 }: { recent?: boolean; count?: number }) {
+  const [owner, setOwner] = useState<string | null>(null);
+  return <StrictMode>{["one", "two"].map(id => <SessionRow key={id} {...events}
+    rowId={id} recentRow={recent} conversation={{ id, title: id, updatedAt: "today", readState: { revision: "1", firstUnread: null } }}
+    sessionStatus="idle" active={false} menuOpen={owner === id} onSetMenuFor={setOwner}
+    renaming={false} renameValue="" waitingLabel={null} currentProject=""
+    projectOptions={Array.from({ length: count }, (_, i) => ({ id: "project-" + i, name: "Same name" }))}
+    currentSection="alpha" sectionOptions={[{ id: "alpha", name: "Alpha" }]} />)}</StrictMode>;
+}
+const owner = (name = "one") => screen.getByRole("button", { name });
+const context = async (name = "one") => {
+  await act(async () => { fireEvent.contextMenu(owner(name), { clientX: 70, clientY: 407 }); });
+};
+const items = (index = 0): DesktopContextMenuItem[] => host.show.mock.calls[index][0];
+const entry = (label: string, index = 0) => items(index).find(item => item.label === label)!;
+const finish = async (id: string | null, index = 0) => { await act(async () => replies[index](id)); };
+
+it.each(["F10", "ContextMenu"])("opens one native menu from %s on the recent row and dismisses it without a selection", async key => {
+  render(<Rows />);
+  const title = owner();
+  vi.spyOn(title.closest("[data-session-row]")!, "getBoundingClientRect").mockReturnValue(new DOMRect(50, 391, 174, 30));
+  title.focus();
+  await act(async () => { fireEvent.keyDown(title, { key, shiftKey: key === "F10" }); });
+  expect(host.show).toHaveBeenCalledExactlyOnceWith(expect.any(Array), { x: 50, y: 421 });
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(title.getAttribute("aria-expanded")).toBe("true");
+  expect(title.hasAttribute("aria-controls")).toBe(false);
+  expect(items().flatMap(item => item.accelerator ?? [])).toEqual(["R", "P", "U", "W", "A"]);
+  expect(entry("复制").submenu?.map(item => item.accelerator)).toEqual(["L", "M", "D"]);
+  expect(entry("重命名").enabled).toBe(true);
+  expect(entry("归档").enabled).toBe(true);
+  expect(items().some(item => item.type === "separator")).toBe(true);
+  expect(items().some(item => item.submenu?.some(option => option.label === "✓ Alpha"))).toBe(true);
+  await finish(null);
+  expect(title.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(title);
+  expect(events.onSwitch).not.toHaveBeenCalled();
+  expect(events.onArchive).not.toHaveBeenCalled();
+});
+
+it("keeps duplicate project names distinct and resolves the action for the original owner", async () => {
+  const { rerender } = render(<Rows />);
+  await context();
+  expect(host.show).toHaveBeenCalledExactlyOnceWith(expect.any(Array), { x: 70, y: 407 });
+  const projects = items().find(item => item.submenu?.[0]?.label === "Same name")!.submenu!;
+  expect(projects[0].id).not.toBe(projects[1].id);
+  expect(entry("复制").submenu!.find(item => item.label === "复制工作目录")).toMatchObject({ enabled: false });
+  rerender(<Rows count={3} />);
+  expect(host.show).toHaveBeenCalledOnce();
+  await finish(projects[1].id!);
+  expect(events.onProjectChange).toHaveBeenCalledExactlyOnceWith("one", "project-1");
+  expect(events.onSwitch).not.toHaveBeenCalled();
+  expect(useAppStore.getState()).toMatchObject({ conversationId: "reader", draft: "Keep this draft" });
+});
+
+it("ignores disabled, unknown and expired replies even when the new request uses the same row and point", async () => {
+  const { unmount } = render(<Rows />);
+  await context();
+  expect(host.show).toHaveBeenCalledOnce();
+  await context();
+  await finish(entry("置顶").id!);
+  expect(owner().getAttribute("aria-expanded")).toBe("true");
+  await context("two");
+  await finish(entry("归档", 1).id!, 1);
+  expect(owner("two").getAttribute("aria-expanded")).toBe("true");
+  await finish(entry("复制", 2).submenu!.find(item => item.label === "复制工作目录")!.id!, 2);
+  await context();
+  await finish("missing-action", 3);
+  await context();
+  unmount();
+  await finish(entry("归档", 4).id!, 4);
+  expect(events.onCopy).not.toHaveBeenCalled();
+  expect(events.onPin).not.toHaveBeenCalled();
+  expect(events.onArchive).not.toHaveBeenCalled();
+});
+
+it("closes on bridge failure and retries through the existing window action", async () => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  host.show.mockRejectedValueOnce(new Error("unavailable"));
+  render(<Rows />);
+  await context();
+  expect(owner().getAttribute("aria-expanded")).toBe("false");
+  expect(log).toHaveBeenCalled();
+  await context("two");
+  await finish(entry("在新窗口中打开", 1).id!);
+  expect(host.open).toHaveBeenCalledExactlyOnceWith("two");
+  expect(events.onSwitch).not.toHaveBeenCalled();
+});
+
+it.each([["win32", true, 2], ["linux", true, 2], ["darwin", false, 2], ["darwin", true, 201]] as const)(
+  "retains the web menu on %s for recent=%s with %i projects", async (platform, recent, count) => {
+    host.platform = platform;
+    render(<Rows recent={recent} count={count} />);
+    await context();
+    expect(host.show).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("menuitem", { name: "置顶", exact: true }));
+    expect(events.onPin).toHaveBeenCalledExactlyOnceWith("one", true);
+  },
+);

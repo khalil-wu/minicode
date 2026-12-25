@@ -6,6 +6,7 @@ import type { DraggableAttributes } from "@dnd-kit/core";
 import { CircleAlert, Folder, GitBranch, Globe, Laptop, Mic, RotateCcw } from "../lib/icons";
 import type { ConversationMeta } from "../stores/types";
 import { useAppStore } from "../stores";
+import { desktop } from "../desktop/runtime";
 import { SessionArchiveIcon, SessionPinIcon } from "./SessionRowActionIcons";
 import { LoadingIndicator } from "../lib/codex-source-icons";
 import { ProjectMarkerIcon } from "../components/ProjectMarker";
@@ -219,6 +220,9 @@ const SessionRowComponent = ({
   const presentationId = rowId || c.id;
   const menuId = `conversation-actions-${presentationId}`;
   const showArchiveAction = !deleting && !renaming;
+  // HklR / KHOG keep menu shortcuts in the webview on Windows and Linux.
+  const host = menuOpen && recentRow && contextInvocation ? desktop() : undefined;
+  const nativeMenu = host?.platformInfo?.platform === "darwin" ? host.menu?.showContextMenu : undefined;
   const showPinAction = showArchiveAction && !c.archived && Boolean(onPin || onRemoveFromSection);
   const previewActionCount = Number(showArchiveAction) + Number(showPinAction);
   const archiveActionLabel = formatMessage({ id: "chatgptConversations.sidebar.archive", defaultMessage: "Archive chat" });
@@ -564,7 +568,7 @@ const SessionRowComponent = ({
           {...dragAttributes}
           aria-haspopup={deleting ? undefined : "menu"}
           aria-expanded={deleting ? undefined : menuOpen}
-          aria-controls={menuOpen ? menuId : undefined}
+          aria-controls={menuOpen && !nativeMenu ? menuId : undefined}
           aria-keyshortcuts={deleting ? undefined : "Shift+F10 ContextMenu"}
           disabled={c.archived || deleting}
           onClick={event => {
@@ -718,6 +722,7 @@ const SessionRowComponent = ({
         <ConversationMenu
           anchor={contextInvocation?.target ?? rowRef.current?.querySelector<HTMLButtonElement>(":scope > button") ?? null}
           position={contextInvocation?.position}
+          nativeMenu={nativeMenu}
           focusFirst={!contextInvocation?.pointer}
           menuId={menuId}
           conversationId={c.id}
