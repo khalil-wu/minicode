@@ -1,5 +1,5 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
-import { Plugin } from "../lib/icons";
+import { CustomizePluginsIcon } from "../lib/customize-source-icons";
 import { pluginViewerIcon, type PluginFileViewer } from "../lib/plugin-viewer-preferences";
 import { useAppStore } from "../stores";
 
@@ -72,7 +72,7 @@ export function FileViewerOptionIcon({ viewer }: { viewer: PluginFileViewer }) {
   const theme = useAppStore(state => state.resolvedTheme === "dark" ? "logoDarkUrl" : "logoUrl");
   const icon = pluginViewerIcon(viewer);
   const server = icon && "serverIcon" in icon ? icon.serverIcon[theme] : undefined;
-  const glyph = <Plugin size={16} />;
+  const glyph = <CustomizePluginsIcon size={16} />;
   const fallback = server ? <MaskedLogo key={server} src={server} fallback={glyph} /> : glyph;
   return icon ? <MaskedLogo key={icon[theme]} src={icon[theme]} fallback={fallback} /> : glyph;
 }
