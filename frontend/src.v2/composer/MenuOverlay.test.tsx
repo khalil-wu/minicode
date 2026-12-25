@@ -887,6 +887,11 @@ describe("composer native surfaces after the production stylesheet chain", () =>
       expect(options[1].querySelector('[data-source-icon="folder-light-16"]')).toBeTruthy();
       expect(composerLength(options[0], "border-radius")).toBe(12);
       expect(composerLength(options[1], "border-radius")).toBe(12);
+      for (const option of options) {
+        expect(getComputedStyle(option).contentVisibility).toBe("auto");
+        expect(getComputedStyle(option).containIntrinsicBlockSize).toBe("auto 1lh");
+        expect(getComputedStyle(option).overflow).toBe("hidden");
+      }
       for (const item of [...options, header]) {
         expect(composerLength(item, "font-size")).toBe(13);
         expect(composerLength(item, "line-height")).toBeCloseTo(13 * 1.25 / .875, 4);
