@@ -70,3 +70,13 @@ Event probes, the control run without cSic.J, actual key sequences and
 paired captures are saved in output/ui-1223/ordinary/ under probe-*,
 activated-* and coldrow-*. Unarchive and isolated backend keyboard checks
 are in output/ui-1223/archive-title/activated-* and focus-live-main/.
+
+Code chat boundary adaptation
+
+GPqt / O5ge positioning and gbEN.l collision padding apply to the available
+horizontal viewport. In Code, an adjacent native WebContentsView covers the
+renderer beyond the chat's edge. For anchors inside the Code chat, the
+existing body portal measures and observes that pane and limits its width
+before reading the wrapped height. This boundary follows the desktop split
+geometry in shell/sourceWorkbenchGeometry.ts. It is a MiniCode host
+adaptation. The original archive does not provide this combined split.

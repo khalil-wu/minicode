@@ -164,7 +164,15 @@ function Hint({ content, open: controlledOpen, onOpenChange, side = "top", align
 
   useLayoutEffect(() => {
     if (!visible) return;
+    // The native Code WebContentsView paints above body portals. Its adjacent
+    // chat pane is the horizontal viewport even while the sash is moving.
+    const chat = anchor.current?.closest<HTMLElement>('[data-source-code-chat="true"]');
     const place = () => {
+      const pane = chat?.getBoundingClientRect();
+      const left = Math.max(0, pane?.left ?? 0);
+      const right = Math.min(window.innerWidth, pane?.right ?? window.innerWidth);
+      // Apply the collision padding before measuring the wrapped height.
+      if (pane) bubble.current!.style.maxWidth = `${Math.max(0, Math.min(maxWidth, right - left - 16))}px`;
       const target = anchor.current!.getBoundingClientRect();
       const hint = bubble.current!.getBoundingClientRect();
       const preferredSide = typeof side === "function" ? side(target) : side;
@@ -178,8 +186,8 @@ function Hint({ content, open: controlledOpen, onOpenChange, side = "top", align
       const pixelRatio = bubble.current!.ownerDocument.defaultView?.devicePixelRatio || 1;
       const round = (value: number) => Math.round(value * pixelRatio) / pixelRatio;
       setPosition({
-        left: round(Math.max(8, Math.min(align === "start" ? target.left : target.left + (target.width - hint.width) / 2,
-          window.innerWidth - hint.width - 8))),
+        left: round(Math.max(left + 8, Math.min(align === "start" ? target.left : target.left + (target.width - hint.width) / 2,
+          right - hint.width - 8))),
         top: round(Math.max(8, Math.min(top, window.innerHeight - hint.height - 8))),
         pixelRatio,
       });
@@ -188,6 +196,7 @@ function Hint({ content, open: controlledOpen, onOpenChange, side = "top", align
     const observer = new ResizeObserver(place);
     observer.observe(anchor.current!);
     observer.observe(bubble.current!);
+    if (chat) observer.observe(chat);
     window.addEventListener("resize", place);
     const scroll = (event: Event) => {
       if (event.target instanceof Node && event.target.contains(anchor.current)) close();
@@ -199,7 +208,7 @@ function Hint({ content, open: controlledOpen, onOpenChange, side = "top", align
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", scroll, true);
     };
-  }, [visible, content, side, align, sideOffset, interactive, close]);
+  }, [visible, content, side, align, sideOffset, maxWidth, interactive, close]);
 
   const trigger = isValidElement(children)
     ? cloneElement(children as ReactElement<{ "aria-describedby"?: string }>, {
