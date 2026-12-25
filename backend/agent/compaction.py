@@ -5,12 +5,15 @@ from __future__ import annotations
 import json
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from backend.llm.base import LLMMessage, estimate_text_tokens
 from backend.memory.text_utils import truncate_middle_tokens
 from backend.llm.native_compaction import native_compaction_windows
 from backend.llm.responses_metadata import is_targeted_continuation
+
+if TYPE_CHECKING:
+    from backend.agent.context_window import ContextWindowState
 
 
 @dataclass(frozen=True)
@@ -32,9 +35,13 @@ class CompactionTurnMetadata:
     phase: CompactionPhase
     strategy: Literal["memento", "prefix_compaction"] = "memento"
 
-    def request_metadata(self, metadata: dict[str, Any] | None) -> dict[str, Any]:
+    def request_metadata(self, metadata: dict[str, Any] | None, *, window: ContextWindowState) -> dict[str, Any]:
         request = dict(metadata or {})
         source = dict(request.get("_source_responses_metadata") or {})
+        # A standalone or inline compact request describes its input window.
+        # An explicitly captured window already belongs to the caller.
+        if "window_id" not in source and (thread_id := source.get("thread_id")):
+            source.update(window.responses_metadata(thread_id))
         # Only the pending user request can consume a reviewed block.
         # Preserve legacy timestamps and the original turn's private copy.
         if is_targeted_continuation(source.get("misalignment_override")):

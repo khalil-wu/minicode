@@ -1695,6 +1695,7 @@ def build_restored_context_builder(
     skill_manager: Any | None = None,
     memory_manager: Any | None = None,
     restore_history: bool = True,
+    thread_runtime: Any | None = None,
 ) -> Any:
     """Construct a thread builder, optionally restoring its persisted history."""
     from backend.agent.context import ContextBuilder
@@ -1739,9 +1740,20 @@ def build_restored_context_builder(
         skill_config_stack=layer_stack,
         client_supplies_worktree_preference=True,
     )
+    snapshot = copy.deepcopy(dict(raw_snapshot)) if restore_history and isinstance(raw_snapshot, dict) else {}
+    if thread_runtime is not None:
+        # The prewarm and real turn have independent builders. Share only
+        # the initial ID before the first durable window snapshot exists.
+        window = (raw_snapshot or {}).get("context_window_state")
+        if window is None:
+            if thread_runtime.initial_context_window_id is None:
+                thread_runtime.initial_context_window_id = builder._context_window_state.first_window_id
+            window = {"first_window_id": thread_runtime.initial_context_window_id}
+        snapshot["context_window_state"] = dict(window)
     if not restore_history:
+        if snapshot:
+            builder.load_snapshot(snapshot)
         return builder
-    snapshot = copy.deepcopy(dict(raw_snapshot)) if isinstance(raw_snapshot, dict) else {}
     existing_history = snapshot.get("history")
     if isinstance(existing_history, list) and existing_history:
         if not snapshot.get("compaction_count"):
@@ -5339,6 +5351,7 @@ async def run_thread_turn(
             llm=llm_adapter,
             workspace_root=cwd,
             config=parent_config if is_review_task else config,
+            thread_runtime=thread_runtime,
             skill_manager=turn_skill_manager,
             memory_manager=run_memory_manager,
         )

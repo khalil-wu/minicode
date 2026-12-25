@@ -108,7 +108,7 @@ class AsyncCompaction:
 
         metadata = CompactionTurnMetadata(
             trigger="auto", reason="context_limit", implementation="responses_compaction_v2", phase=phase,
-        ).request_metadata(metadata)
+        ).request_metadata(metadata, window=context._context_window_state)
         request = prepare_request(
             adapter,
             captured["messages"],

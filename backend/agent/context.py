@@ -6343,7 +6343,7 @@ class ContextBuilder:
             reason="user_requested" if manual else reason,
             implementation="responses_compaction_v2" if use_native and isinstance(self._llm, LLMAdapter) and self._llm.remote_compaction_v2 else "responses",
             phase=phase or ("standalone_turn" if manual else "mid_turn"),
-        ).request_metadata(request_metadata)
+        ).request_metadata(request_metadata, window=self._context_window_state)
         if use_native:
             try:
                 return await self._compact_native_context(

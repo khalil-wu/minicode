@@ -227,6 +227,11 @@ class ContextWindowState:
         if not self.window_id:
             self.window_id = self.first_window_id
 
+    def responses_metadata(self, thread_id: str) -> dict[str, str | int]:
+        """Codex Session::current_window_from_state, captured at dispatch."""
+        return {"window_id": f"{thread_id}:{self.window_number}",
+                "window_number": self.window_number, "context_window_id": self.window_id}
+
     def advance(self) -> None:
         self.previous_window_id = self.window_id
         self.window_id = new_window_id()

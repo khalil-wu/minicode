@@ -832,6 +832,10 @@ def build_provider_attempt_metadata(
             "request_kind": "turn",
             "turn_started_at_unix_ms": run_record.started_at,
         }
+        # Only a thread's admitted request has a desktop turn template.
+        # Pre-turn compaction may have advanced its window since admission.
+        if source.get("request_kind") == "turn" and (thread_id := source.get("thread_id")):
+            defaults.update(context_builder._context_window_state.responses_metadata(thread_id))
         # ExecutionMetadata::apply_to runs after flattening the input extras.
         # Capture the issuing step, including any model change during a steer.
         if snapshot is not None and source.get("request_kind") == "turn":
