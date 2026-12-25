@@ -88,6 +88,40 @@ async def test_repaired_outputs_stay_prompt_only_and_stable_across_snapshot_repl
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("has_source", [True, False])
+async def test_legacy_search_without_typed_output_repairs_by_call_type_not_text(tmp_path, has_source):
+    # Codex 37103d7f normalize.rs:78–94, 171–233 pairs outputs by type and call ID.
+    adapter = OpenAIAdapter(LLMSettings(api_key="fixture", wire_api="responses"))
+    try:
+        context = ContextBuilder(llm=adapter, workspace_root=tmp_path)
+        search = {"type": "tool_search_call", "id": "tsc_3", "call_id": "search",
+                  "execution": "client", "arguments": {"query": "inspect"}}
+        context.append_assistant_tool_calls([
+            ToolCallEvent("search", "tool_search", search["arguments"], native_type="tool_search_call"),
+            ToolCallEvent("call-1", "inspect", {}),
+        ], provider_items=[search, function_call()] if has_source else [function_call()])
+        assert context._history_store.repair() == 2
+        snapshot = json.loads(json.dumps(context.export_snapshot()))
+        for entry in snapshot["history"][1:]:
+            del entry["content_kind"]
+        restored = ContextBuilder(llm=adapter, workspace_root=tmp_path)
+        restored.load_snapshot(snapshot)
+        replay = adapter._build_responses_input(restored._history)
+        expected = {"type": "tool_search_output", "call_id": "search", "status": "completed",
+                    "execution": "client", "tools": []}
+        if has_source:
+            expected["id"] = "tso_ee3d0693-5559-52d3-b0a2-e77eac42fe12"
+            assert replay[:3] == [search, expected, function_call()]
+        else:
+            assert replay[:3] == [function_call(), {k: v for k, v in search.items() if k != "id"}, expected]
+        # A legacy function error without provenance is indistinguishable from real tool text.
+        assert len(replay) == 4 and replay[3]["output"] == snapshot["history"][2]["content"]
+        assert all("outcome is unknown" in msg.content for msg in restored._history[1:])
+    finally:
+        await adapter.aclose()
+
+
+@pytest.mark.asyncio
 async def test_tool_then_reasoning_keeps_provider_order_on_next_request_and_snapshot_restore(tmp_path):
     output = [function_call(), {"type": "reasoning", "id": "after-call", "summary": [],
                                 "encrypted_content": "opaque-fixture"}]
