@@ -62,7 +62,9 @@ def test_failure_receipt_keeps_actual_terminal_and_attempts_without_borrowing_an
 
 def test_source_snapshot_includes_actual_runtime_resources_and_excludes_python_cache(tmp_path, monkeypatch):
     import scripts.audit_long_task_session as audit
-    runtime = tmp_path / "backend"
+    # Only test folders inside the repository are excluded from its snapshot.
+    checkout = tmp_path / "tests" / "checkout"
+    runtime = checkout / "backend"
     (runtime / "resources").mkdir(parents=True)
     (runtime / "__pycache__").mkdir()
     (runtime / "tests").mkdir()
@@ -70,7 +72,7 @@ def test_source_snapshot_includes_actual_runtime_resources_and_excludes_python_c
         path.write_bytes(b"frozen runtime input")
     (runtime / "__pycache__" / "runtime.pyc").write_bytes(b"generated cache")
     (runtime / "tests" / "test_fixture.py").write_bytes(b"test only")
-    monkeypatch.setattr(audit, "ROOT", tmp_path)
+    monkeypatch.setattr(audit, "ROOT", checkout)
     before = audit.backend_source_snapshot()
     assert set(before) == {"backend/runtime.py", "backend/vm.js", "backend/resources/models.json", "backend/resources/native.exe"}
     (runtime / "resources" / "models.json").write_bytes(b"changed model capability")

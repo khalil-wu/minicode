@@ -25,10 +25,14 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 def backend_source_snapshot():
-    return {path.relative_to(ROOT).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in sorted((ROOT / "backend").rglob("*"))
-            if path.is_file() and "tests" not in path.parts and "__pycache__" not in path.parts
-                and path.suffix not in {".pyc", ".pyo"}}
+    snapshot = {}
+    for path in sorted((ROOT / "backend").rglob("*")):
+        relative = path.relative_to(ROOT)
+        if "tests" in relative.parts or "__pycache__" in relative.parts:
+            continue
+        if path.is_file() and path.suffix not in {".pyc", ".pyo"}:
+            snapshot[relative.as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return snapshot
 
 VERIFIER = '''import argparse
 import importlib.util
