@@ -108,13 +108,13 @@ def rollout_path(store_id: str, tid: str) -> Path:
     return _journal_root() / execution_journal_owner("conversation", store_id, tid) / "events.jsonl"
 
 
-def record_fork_metadata(store_id: str, record: ConversationRecord) -> None:
-    """A fork has its own session metadata before its first local turn."""
+def record_session_metadata(store_id: str, record: ConversationRecord) -> None:
+    """Forks and supplied histories materialize before their first local turn."""
     path = rollout_path(store_id, record.id)
     journal = ExecutionJournal(path.parent.name, base_dir=path.parent.parent)
     journal.append_lifecycle("session_meta", {
         "conversation_id": record.id,
-        "forked_from_id": record.parent_conversation_id,
+        "forked_from_id": record.parent_conversation_id or None,
         "history_base": record.history_base,
     })
 

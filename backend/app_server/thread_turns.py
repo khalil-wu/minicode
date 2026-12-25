@@ -9,6 +9,7 @@ from typing import Any
 from .protocol import INVALID_REQUEST, JsonRpcError
 from .thread_items import (
     invalid_type, cursor_position, history_cursor, history_mode, page_limit, required_string, validate_page_order,
+    validate_supplied_history,
 )
 
 
@@ -35,16 +36,21 @@ def validate_turn_page(params: Mapping[str, Any]) -> None:
 
 
 def validate_resume_page(params: Mapping[str, Any]) -> str | None:
+    reason = None
+    if params.get("history") is not None:
+        required_string(params, "threadId")
+        validate_supplied_history(params["history"])
+        reason = "thread/resume.history"
     if not isinstance(params.get("excludeTurns", False), bool):
         raise invalid_type(params["excludeTurns"], "a boolean")
     page = params.get("initialTurnsPage")
     if page is None:
-        return None
+        return reason
     if not isinstance(page, Mapping):
         raise invalid_type(page, "struct ThreadResumeInitialTurnsPageParams")
     # v2/thread.rs:500–511 has no cursor field. Resume always starts a new page.
     validate_turn_page(page)
-    return "thread/resume.initialTurnsPage"
+    return reason or "thread/resume.initialTurnsPage"
 
 
 def validate_turn_list(params: Mapping[str, Any]) -> str:

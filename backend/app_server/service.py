@@ -49,7 +49,7 @@ logger = logging.getLogger(__name__)
 
 from backend.agent.conversation_query_guard import conversation_query_guards
 from backend.app_server.thread_rollout import (
-    record_fork_metadata, rollout_path, session_source, session_source_kind, thread_responses_metadata, thread_source_label,
+    record_session_metadata, rollout_path, session_source, session_source_kind, thread_responses_metadata, thread_source_label,
 )
 from backend.agent.message import MESSAGE_PHASES, UserCommand
 from backend.async_cleanup import (
@@ -6782,6 +6782,25 @@ class AppServerService(AppServerExtendedHandlersMixin):
     async def handle_thread_start(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         self._ensure_not_draining()
         validate_start_history_mode(params)
+        record, cfg, instruction_sources = await self._create_thread_session(params)
+        self.thread_runtime(self._store_id(), record.id).history_initialization = "new"
+        self._loaded_threads[record.id] = cfg.thread_unload_delay_secs
+        self._session_end_fired.discard(record.id)
+        self._subscribe_thread(record.id, session)
+        thread = self._serialize_thread_for_service(record, include_turns=True)
+        return await self._thread_lifecycle_response(thread, record, cfg, session,
+            notify_started=True, instruction_sources=instruction_sources)
+
+    async def _create_thread_session(
+        self, params: dict[str, Any], *, supplied_history: list[dict[str, Any]] | None = None,
+    ) -> tuple[Any, Any, list[str]]:
+        """Create a new owner after validating all settings, including history-only resumes."""
+        if supplied_history is not None:
+            # ThreadResumeParams cannot set the origin, history mode or lifetime
+            # of the new session via thread/start-only fields.
+            params = {k: v for k, v in params.items() if k not in (
+                "threadSource", "historyMode", "ephemeral", "name", "title",
+            )}
         thread_source = required_string(params, "threadSource") if params.get("threadSource") is not None else None
         ephemeral = params.get("ephemeral")
         if ephemeral is not None and not isinstance(ephemeral, bool):
@@ -6792,14 +6811,25 @@ class AppServerService(AppServerExtendedHandlersMixin):
         try:
             mode, approval_policy, sandbox_mode = resolve_thread_policy(params)
             sandbox_policy = resolve_thread_sandbox_policy(params)
-            model_selection = resolve_model_override_params(params, cwd=Path(cwd))
+            if supplied_history is None:
+                model_selection = resolve_model_override_params(params, cwd=Path(cwd))
             instruction_overrides = resolve_thread_instruction_overrides(params)
             dynamic_tools = normalize_dynamic_tools(params.get("dynamicTools"))
         except ValueError as exc:
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
         try:
             cfg = await to_thread_cancel_safe(load_config, cwd=Path(cwd))
-        except SettingsError as exc:
+            if supplied_history is not None:
+                model_selection = await to_thread_cancel_safe(_resolve_resume_model_overrides,
+                    params, saved="", config=cfg, cwd=Path(cwd), rejoining=False)
+                overrides = validate_turn_settings_fields(params)
+                permissions = validate_and_normalize_permissions_profile(
+                    params.get("permissions"), has_sandbox_policy=sandbox_policy is not None
+                    or params.get("sandbox") not in (None, ""),
+                )
+        except (SettingsError, ValueError) as exc:
+            if "cannot both be set" in str(exc):
+                raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
         # Persist the resolved route even when both options came from config.
         # With no model selected yet, a host can supply its adapter at turn/start.
@@ -6842,7 +6872,17 @@ class AppServerService(AppServerExtendedHandlersMixin):
             initial_snapshot.setdefault("app_server_settings", {})["disabled_plugin_ids"] = [
                 str(item) for item in raw_disabled_plugins
             ]
-        normalized_environments, roots = self._resolve_environment_overrides(params)
+        if supplied_history is not None:
+            initial_snapshot["history"] = supplied_history
+            initial_snapshot["app_server_meta"] = {"history_mode": "paginated"}
+            for key in ("summary", "approvals_reviewer", "personality"):
+                if key in overrides:
+                    initial_snapshot.setdefault("app_server_settings", {})[key] = overrides[key]
+            if permissions is not None:
+                initial_snapshot.setdefault("app_server_settings", {})["active_permission_profile"] = permissions
+        normalized_environments, roots = self._resolve_environment_overrides(
+            params, allow_file_uris=supplied_history is not None,
+        )
         if normalized_environments is not None:
             initial_snapshot.setdefault("app_server_settings", {})["environments"] = normalized_environments
         if roots is not None:
@@ -6862,6 +6902,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             context_snapshot=initial_snapshot,
             ephemeral=ephemeral is True,
         )
+        if supplied_history is not None:
+            await to_thread_cancel_safe(record_session_metadata, self._store_id(), record)
         if self.cloud_skill_provider is not None:
             from backend.agent.environment_runtime import default_thread_environment_requests
 
@@ -6884,16 +6926,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 has_local_environment=has_local_env,
             )
         instruction_sources = await self._start_thread_instructions(record, cfg, Path(cwd))
-        self.thread_runtime(self._store_id(), record.id).history_initialization = "new"
-        self._loaded_threads[record.id] = cfg.thread_unload_delay_secs
-        self._session_end_fired.discard(record.id)
-        self._subscribe_thread(record.id, session)
-        thread = self._serialize_thread_for_service(record, include_turns=True)
-        return await self._thread_lifecycle_response(thread, record, cfg, session,
-            notify_started=True, instruction_sources=instruction_sources)
+        return record, cfg, instruction_sources
 
     async def _load_thread_for_resume(
-        self, tid: str, params: dict[str, Any], history_override: list[dict[str, Any]] | None,
+        self, tid: str, params: dict[str, Any],
     ) -> tuple[Any, Any, list[str]]:
         """Load the saved session and apply accepted changes under its persistence lock."""
         record = await to_thread_cancel_safe(self.repository.get_conversation_for_resume, tid)
@@ -6902,8 +6938,6 @@ class AppServerService(AppServerExtendedHandlersMixin):
         # Codex 37103d7f thread_processor.rs::resume_running_thread. Only
         # an unobserved idle thread can be rebuilt with new configuration.
         rejoining = bool(self._thread_subscribers.get(tid) or self._active_turn_ids_for(tid))
-        if history_override is not None and (rejoining or tid in self._loaded_threads):
-            raise JsonRpcError(INVALID_REQUEST, f"cannot resume thread {tid} with history while it is already running")
         if not rejoining and tid in self._loaded_threads:
             owner = self._thread_runtimes.get((self._store_id(), tid))
             settings = getattr(owner, "last_thread_settings", None)
@@ -6981,8 +7015,6 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 changes["cwd"] = raw_cwd
             if model_updates:
                 changes["model_selection"] = {**(record.model_selection or {}), **model_updates}
-            if history_override is not None:
-                changes["history_override"] = history_override
 
             # config/mod.rs:4304 and session/mod.rs:912,1019. An explicit
             # empty string wins over config. Only the base falls back to the
@@ -7042,30 +7074,38 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
     async def handle_thread_resume(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         self._ensure_not_draining()
-        tid = str(params.get("threadId") or "").strip()
-        if not tid:
-            raise JsonRpcError(INVALID_PARAMS, "threadId is required")
         validate_resume_page(params)
+        raw_history = params.get("history")
+        tid = params["threadId"] if raw_history is not None else str(params.get("threadId") or "").strip()
+        if not tid and raw_history is None:
+            raise JsonRpcError(INVALID_PARAMS, "threadId is required")
         exclude_turns = params.get("excludeTurns", False)
         raw_initial_page = params.get("initialTurnsPage")
-
-        raw_history = params.get("history")
-        history_override: list[dict[str, Any]] | None = None
-        if raw_history is not None:
-            if not isinstance(raw_history, list) or not all(isinstance(item, Mapping) for item in raw_history):
-                raise JsonRpcError(INVALID_PARAMS, "history must be an array of objects")
-            history_override = _decode_resume_history_items(raw_history)
 
         if params.get("cwd") is not None and not isinstance(params["cwd"], str):
             raise JsonRpcError(INVALID_PARAMS, "cwd must be a string")
         # thread_processor.rs::lock_goal_resume. Serialise admission through
         # the first subscription, so racing clients join the same session.
         async with self._thread_persistence_lock(tid):
-            await self._recover_thread_journal(tid)
-            record, cfg, instruction_sources = await self._load_thread_for_resume(tid, params, history_override)
+            if raw_history is not None:
+                # thread_processor.rs::resume_running_thread and resume_thread_from_history.
+                # A supplied history has no stored source. Do not recover, change
+                # or subscribe to the thread named only for the running check.
+                if tid in self._loaded_threads or self._thread_subscribers.get(tid) or self._active_turn_ids_for(tid):
+                    raise JsonRpcError(INVALID_REQUEST, f"cannot resume thread {tid} with history while it is already running")
+                if not raw_history:
+                    raise JsonRpcError(INVALID_REQUEST, "history must not be empty")
+                record, cfg, instruction_sources = await self._create_thread_session(
+                    params, supplied_history=_decode_resume_history_items(raw_history),
+                )
+            else:
+                await self._recover_thread_journal(tid)
+                record, cfg, instruction_sources = await self._load_thread_for_resume(tid, params)
             cold = record.id not in self._loaded_threads
             if cold:
-                self.thread_runtime(self._store_id(), record.id).history_initialization = "cold_resume"
+                self.thread_runtime(self._store_id(), record.id).history_initialization = (
+                    "supplied_history" if raw_history is not None else "cold_resume"
+                )
             self._loaded_threads.setdefault(record.id, cfg.thread_unload_delay_secs)
             self._session_end_fired.discard(record.id)
             self._subscribe_thread(record.id, session)
@@ -7087,6 +7127,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
         turns_cursor, items_cursor = _thread_pagination_cursors(history, entries, start)
         initial_turns_page = history.page(raw_initial_page) if raw_initial_page is not None else None
         thread = self._serialize_thread_for_service(record)
+        if raw_history is not None:
+            # Only the initial resume reply previews the supplied input. The
+            # public timeline is built from this thread's own committed turns.
+            thread["preview"] = next((_extract_message_text_for_preview(item) for item in raw_history
+                if item.get("type") == "message" and item.get("role") == "user"), "")
         if not exclude_turns:
             thread["turns"] = turns
         replay_usage = None
@@ -7308,7 +7353,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if cloned is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
         if not cloned.ephemeral:
-            await to_thread_cancel_safe(record_fork_metadata, self._store_id(), cloned)
+            await to_thread_cancel_safe(record_session_metadata, self._store_id(), cloned)
         instruction_sources = await self._start_thread_instructions(cloned, cfg, effective_cwd)
         self.thread_runtime(self._store_id(), cloned.id).history_initialization = "warm_fork" if warm else "cold_fork"
         self._loaded_threads[cloned.id] = cfg.thread_unload_delay_secs

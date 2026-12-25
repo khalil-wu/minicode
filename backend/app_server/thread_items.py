@@ -57,6 +57,54 @@ def required_string(params: Mapping[str, Any], field: str) -> str:
     return params[field]
 
 
+def validate_supplied_history(history: Any) -> None:
+    """Decode the required ResponseItem fields before checking the running thread."""
+    if not isinstance(history, list):
+        raise invalid_type(history, "a sequence")
+    for item in history:
+        if not isinstance(item, Mapping):
+            raise invalid_type(item, "internally tagged enum ResponseItem")
+        if "type" not in item:
+            raise JsonRpcError(INVALID_REQUEST, "Invalid request: missing field `type`")
+        kind = item["type"]
+        if kind == "message":
+            required_string(item, "role")
+            if "content" not in item:
+                raise JsonRpcError(INVALID_REQUEST, "Invalid request: missing field `content`")
+            if not isinstance(item["content"], list):
+                raise invalid_type(item["content"], "a sequence")
+            for part in item["content"]:
+                if not isinstance(part, Mapping):
+                    raise invalid_type(part, "internally tagged enum ContentItem")
+                part_type = required_string(part, "type")
+                if part_type in ("input_text", "output_text"):
+                    required_string(part, "text")
+                elif part_type in ("input_image", "input_audio"):
+                    medium = "image" if part_type == "input_image" else "audio"
+                    if not any(isinstance(part.get(k), str) for k in (medium + "_url", "file_id")):
+                        raise JsonRpcError(INVALID_REQUEST,
+                            f"Invalid request: data did not match any variant of untagged enum {medium.title()}Reference")
+                else:
+                    raise JsonRpcError(INVALID_REQUEST, f"Invalid request: unknown variant `{part_type}`, "
+                        "expected one of `input_text`, `input_image`, `input_audio`, `output_text`")
+        elif kind == "function_call":
+            for field in ("name", "arguments", "call_id"):
+                required_string(item, field)
+        elif kind == "custom_tool_call":
+            for field in ("call_id", "name", "input"):
+                required_string(item, field)
+        elif kind in ("function_call_output", "custom_tool_call_output"):
+            if kind == "custom_tool_call_output" or item.get("call_id") is not None:
+                required_string(item, "call_id")
+            if "output" not in item:
+                raise JsonRpcError(INVALID_REQUEST, "Invalid request: missing field `output`")
+        elif kind == "reasoning":
+            if "summary" not in item:
+                raise JsonRpcError(INVALID_REQUEST, "Invalid request: missing field `summary`")
+            if not isinstance(item["summary"], list):
+                raise invalid_type(item["summary"], "a sequence")
+
+
 def validate_params(method: str, params: Mapping[str, Any]) -> str | None:
     """Decode typed fields before the experimental API gate and storage checks."""
     exact = method == "thread/items/read"
