@@ -6857,9 +6857,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if supplied_history is None:
                 model_selection = resolve_model_override_params(params, cwd=Path(cwd))
             instruction_overrides = resolve_thread_instruction_overrides(params)
-            dynamic_tools = normalize_dynamic_tools(params.get("dynamicTools"))
         except ValueError as exc:
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+        try:
+            dynamic_tools = normalize_dynamic_tools(params.get("dynamicTools"))
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
         try:
             cfg = await to_thread_cancel_safe(load_config, cwd=Path(cwd))
             if supplied_history is not None:
@@ -9508,7 +9511,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
         run, registry, cwd = context.run_context, context.tool_registry, context.workspace_root
         execution, config = run.model_execution, run.model_execution.config
         for spec in (record.context_snapshot or {}).get("app_server_dynamic_tools") or ():
-            tool = _dynamic_tool_declaration(spec)()
+            declaration = _dynamic_tool_declaration(spec)
+            if declaration is None:
+                continue
+            tool = declaration()
             if registry.get_tool(tool.name) is None:
                 registry.register(tool, owner="app_server_dynamic")
         state = await self._capture_thread_step(record, cwd, context.permission, run, context.turn_id or "",

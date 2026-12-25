@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 from backend.agent.message import MESSAGE_PHASES
 from backend.agent.provider_protocol import update_responses_client_metadata
 from backend.llm.responses_metadata import responses_review_metadata, routes_approval_policy_to_guardian
+from backend.mcp.codex_json_schema import ToolInputSchemaError, parse_tool_input_schema
 from backend.agent.turn_input import TurnInput, TurnInputQueue
 from backend.agent.turn_state import complete_agent_message_block, content_from_blocks, record_user_input_block
 from backend.async_cleanup import to_thread_cancel_safe
@@ -3211,20 +3212,30 @@ _RESERVED_RESPONSES_NAMESPACES = frozenset({
 })
 
 
+def _escape_dynamic_identifier(value: str) -> str:
+    # Rust str::escape_default in thread_processor.rs::validate_dynamic_tools.
+    escapes = {"\n": r"\n", "\r": r"\r", "\t": r"\t", "\\": "\\\\", '"': '\\"', "'": "\\'"}
+    return "".join(escapes.get(char, char if " " <= char <= "~" else f"\\u{{{ord(char):x}}}") for char in value)
+
+
 def _validate_dynamic_tool_identifier(value: str, label: str, max_len: int) -> None:
-    if not _DYNAMIC_TOOL_IDENTIFIER_RE.match(value):
-        raise ValueError(f"{label} must match ^[a-zA-Z0-9_-]+$ to match Responses API: {value!r}")
+    if not _DYNAMIC_TOOL_IDENTIFIER_RE.fullmatch(value):
+        raise ValueError(f"{label} must match ^[a-zA-Z0-9_-]+$ to match Responses API: {_escape_dynamic_identifier(value)}")
     if len(value) > max_len:
-        raise ValueError(f"{label} must be at most {max_len} characters to match Responses API: {value!r}")
+        raise ValueError(f"{label} must be at most {max_len} characters to match Responses API: {value}")
 
 
-def _validate_dynamic_tool_namespace(raw_ns: str) -> str:
+def _validate_dynamic_tool_namespace(raw_ns: str, description: str = "") -> str:
     ns = raw_ns.strip()
     if not ns:
         raise ValueError("dynamic tool namespace must not be empty")
     if ns != raw_ns:
-        raise ValueError(f"dynamic tool namespace has leading/trailing whitespace: {raw_ns!r}")
+        raise ValueError(f"dynamic tool namespace has leading/trailing whitespace: {_escape_dynamic_identifier(raw_ns)}")
     _validate_dynamic_tool_identifier(ns, "dynamic tool namespace", _DYNAMIC_TOOL_NAMESPACE_MAX_LEN)
+    if len(description) > _DYNAMIC_TOOL_NAMESPACE_DESCRIPTION_MAX_LEN:
+        raise ValueError(
+            f"dynamic tool namespace description must be at most {_DYNAMIC_TOOL_NAMESPACE_DESCRIPTION_MAX_LEN} characters"
+        )
     if ns == "mcp" or ns.startswith("mcp__"):
         raise ValueError(f"dynamic tool namespace is reserved: {ns}")
     if ns in _RESERVED_RESPONSES_NAMESPACES:
@@ -3242,18 +3253,18 @@ def _validate_dynamic_tool_function(
 ) -> dict[str, Any]:
     raw_name = entry.get("name")
     if not isinstance(raw_name, str) or not raw_name.strip():
-        raise ValueError("Each dynamicTools entry must define a non-empty name")
+        raise ValueError("dynamic tool name must not be empty")
     name = raw_name.strip()
     if name != raw_name:
-        raise ValueError(f"dynamic tool name has leading/trailing whitespace: {raw_name!r}")
+        raise ValueError(f"dynamic tool name has leading/trailing whitespace: {_escape_dynamic_identifier(raw_name)}")
     _validate_dynamic_tool_identifier(name, "dynamic tool name", _DYNAMIC_TOOL_NAME_MAX_LEN)
     if name == "mcp" or name.startswith("mcp__"):
         raise ValueError(f"dynamic tool name is reserved: {name}")
     full_key = f"{namespace}__{name}" if namespace else name
     if full_key in seen_names:
         if namespace:
-            raise ValueError(f"Duplicate dynamic tool declaration in namespace {namespace}: {name}")
-        raise ValueError(f"Duplicate dynamic tool declaration: {name}")
+            raise ValueError(f"duplicate dynamic tool name in namespace {namespace}: {name}")
+        raise ValueError(f"duplicate dynamic tool name: {name}")
     seen_names.add(full_key)
     raw_defer = entry.get("deferLoading") if "deferLoading" in entry else entry.get("defer_loading")
     if raw_defer is not None and not isinstance(raw_defer, bool):
@@ -3268,15 +3279,17 @@ def _validate_dynamic_tool_function(
     if defer_loading and namespace is None:
         raise ValueError(f"deferred dynamic tool must include a namespace: {name}")
     description = str(entry.get("description") or "")
-    input_schema = entry.get("inputSchema") if "inputSchema" in entry else entry.get("input_schema")
-    if input_schema is None:
-        input_schema = {"type": "object", "properties": {}}
-    if not isinstance(input_schema, Mapping):
-        raise ValueError(f"dynamicTools[{name}].inputSchema must be a JSON Schema object")
+    input_schema = entry.get("inputSchema", entry.get("input_schema", {"type": "object", "properties": {}}))
+    if isinstance(input_schema, Mapping):
+        input_schema = dict(input_schema)
+    try:
+        parse_tool_input_schema(input_schema, allow_positional=True)
+    except ToolInputSchemaError as exc:
+        raise ValueError(f"dynamic tool input schema is not supported for {name}: {exc.reason}") from exc
     spec_entry: dict[str, Any] = {
         "name": name,
         "description": description,
-        "inputSchema": copy.deepcopy(dict(input_schema)),
+        "inputSchema": copy.deepcopy(input_schema),
     }
     if namespace is not None:
         spec_entry["namespace"] = namespace
@@ -3319,12 +3332,8 @@ def normalize_dynamic_tools(raw_tools: Any) -> list[dict[str, Any]]:
                 raw_ns = entry.get("name")
                 if not isinstance(raw_ns, str):
                     raise ValueError("dynamic tool namespace must be a string")
-                ns = _validate_dynamic_tool_namespace(raw_ns)
                 ns_desc = str(entry.get("description") or "")
-                if len(ns_desc) > _DYNAMIC_TOOL_NAMESPACE_DESCRIPTION_MAX_LEN:
-                    raise ValueError(
-                        f"dynamic tool namespace description must be at most {_DYNAMIC_TOOL_NAMESPACE_DESCRIPTION_MAX_LEN} characters"
-                    )
+                ns = _validate_dynamic_tool_namespace(raw_ns, ns_desc)
                 if ns in seen_namespaces:
                     raise ValueError(f"duplicate dynamic tool namespace: {ns}")
                 seen_namespaces.add(ns)
@@ -3449,11 +3458,13 @@ def _accumulate_token_usage(
     }
 
 
-def _dynamic_tool_declaration(spec: Mapping[str, Any]) -> type:
+def _dynamic_tool_declaration(spec: Mapping[str, Any]) -> type | None:
     """Expose the client declaration before an executing turn or RPC session exists."""
     from backend.tools.base import BaseTool, PermissionLevel, ToolSchema, default_namespace_description
     from backend.tools.contracts import ToolSpec
 
+    if not isinstance(spec, Mapping) or not spec.get("name"):
+        return None
     raw_name = str(spec["name"])
     namespace = str(spec.get("namespace") or "").strip() or None
     reg_name = f"{namespace}__{raw_name}" if namespace else raw_name
@@ -3471,7 +3482,14 @@ def _dynamic_tool_declaration(spec: Mapping[str, Any]) -> type:
         )
     else:
         namespace_description = ""
-    input_schema = copy.deepcopy(dict(spec.get("inputSchema") or {"type": "object", "properties": {}}))
+    supplied = spec.get("inputSchema", {"type": "object", "properties": {}})
+    try:
+        model_parameters = parse_tool_input_schema(supplied, allow_positional=True)
+    except ToolInputSchemaError:
+        # DynamicToolHandler::from_parts skips an unrepresentable saved tool.
+        # Never rewrite a historical catalog or discard the rest of the turn.
+        return None
+    input_schema = copy.deepcopy(dict(supplied)) if isinstance(supplied, Mapping) else {}
     is_deferred = bool(spec.get("deferLoading") or spec.get("defer_loading"))
 
     class _DynamicDeclaration(BaseTool):
@@ -3508,6 +3526,9 @@ def _dynamic_tool_declaration(spec: Mapping[str, Any]) -> type:
                 namespace_tool_name=raw_name if namespace else "",
             )
 
+        def model_schema(self) -> ToolSchema:
+            return replace(self.get_schema(), parameters=copy.deepcopy(model_parameters))
+
         async def execute(self, args, context=None):
             raise RuntimeError("Dynamic tool execution requires an active turn")
 
@@ -3527,6 +3548,8 @@ def _create_app_server_dynamic_tool(
     from backend.tools.base import CodeModeToolResult, CodeModeToolResultFormat, ToolResult
 
     declaration = _dynamic_tool_declaration(spec)
+    if declaration is None:
+        return None
     namespace, raw_name = declaration.dynamic_namespace, declaration.dynamic_tool_name
     identity_payload = {"namespace": namespace, "tool": raw_name}
 
@@ -5333,6 +5356,8 @@ async def run_thread_turn(
                         safe_notify=_safe_notify,
                         supported_result_format=dynamic_result_format,
                     )
+                    if dyn_tool is None:
+                        continue
                     existing_owner = reg_target.get_tool_owner(dyn_tool.name)
                     if reg_target.get_tool(dyn_tool.name) is None or existing_owner == "app_server_dynamic":
                         reg_target.register(dyn_tool, replace=True, owner="app_server_dynamic")
