@@ -3,7 +3,7 @@ import type { ActivityCellState, HistoryCellState } from "./cellTypes";
 import { purifyToolErrorText } from "../errorMessages";
 import { readableToolLabel } from "../toolDisplayName";
 import { safeJsonParse } from "../../lib/safe-parse";
-import { isCommandToolRecord, isImageViewToolRecord, isToolCallExecuting } from "../../lib/tool-call-reducer";
+import { codeModeToolKind, isCommandToolRecord, isImageViewToolRecord, isToolCallExecuting } from "../../lib/tool-call-reducer";
 import { translateApp, type Locale, type Translate } from "../../i18n";
 import { mcpToolSurface } from "../../protocol/mcp-tool-source";
 import { mcpCallLabel } from "./mcp-call-presentation";
@@ -689,8 +689,7 @@ export function describeRecordDetails(
   return [...details.values()];
 }
 
-export const isCodeModeRecord = (record: ActivityToolRecord): boolean =>
-  !record.mcpSource && (record.name === "tool_exec" || record.name === "tool_wait");
+export const isCodeModeRecord = (record: ActivityToolRecord): boolean => Boolean(codeModeToolKind(record));
 
 export const taskResultAgentIds = (record: ActivityToolRecord): string[] => {
   const value = `${record.outputPreview || ""}\n${record.summary || ""}`;

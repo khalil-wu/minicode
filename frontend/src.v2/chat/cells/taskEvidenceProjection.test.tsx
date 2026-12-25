@@ -67,7 +67,7 @@ beforeEach(() => useAppStore.setState({ viewMode: "normal", reducedMotion: true,
 afterEach(cleanup);
 
 describe("activity disclosure content", () => {
-  it.each(["tool_exec", "tool_wait"])("does not render an empty disclosure for %s", (name) => {
+  it.each(["tool_exec", "tool_wait", "exec", "wait"])("does not render an empty disclosure for %s", (name) => {
     const emptyReports: Partial<ToolCallRecord>[] = [
       { status: "pending", outputPreview: undefined },
       { status: "running", outputPreview: undefined },
@@ -77,7 +77,7 @@ describe("activity disclosure content", () => {
       { status: "failed", outputPreview: undefined },
     ];
     const base = record({ name, activityKind: "genericTool", resultKind: "generic", durationMs: undefined,
-      args: name === "tool_exec" ? { code: "await tools.read_file({ file_path: 'src/main.ts' });" } : { cell_id: source.cell_id } });
+      args: (name === "tool_exec" || name === "exec") ? { code: "await tools.read_file({ file_path: 'src/main.ts' });" } : { cell_id: source.cell_id } });
     const ui = render(<ActivityCell cell={{ ...cell({ ...base, ...emptyReports[0] }), collapsed: false }} />);
     for (const report of emptyReports) {
       const tool = { ...base, ...report };
@@ -92,10 +92,10 @@ describe("activity disclosure content", () => {
     }
   });
 
-  it.each(["tool_exec", "tool_wait"])("keeps %s output in raw history through completion without creating an activity owner", (name) => {
+  it.each(["tool_exec", "tool_wait", "exec", "wait"])("keeps %s output in raw history through completion without creating an activity owner", (name) => {
     const emitted = 'result oracle\nconst literal = "cell_private_runtime";';
     const running = record({ name, status: "running", activityKind: "genericTool", resultKind: "generic", durationMs: undefined,
-      args: name === "tool_exec" ? { code: "text('result oracle');" } : { cell_id: source.cell_id }, outputPreview: undefined });
+      args: (name === "tool_exec" || name === "exec") ? { code: "text('result oracle');" } : { cell_id: source.cell_id }, outputPreview: undefined });
     const completed = { ...running, status: "success" as const,
       outputPreview: JSON.stringify({ cell_id: source.cell_id, status: "completed", output: [emitted] }) };
     const ui = render(<ActivityCell cell={{ ...cell(running), collapsed: false }} />);
@@ -115,11 +115,11 @@ describe("activity disclosure content", () => {
     expect(JSON.parse(raw.outputPreview!).output).toEqual([emitted]);
   });
 
-  it.each(["tool_exec", "tool_wait"])("retains %s SyntaxError and its stack in Inspector without projecting a failure row", (name) => {
+  it.each(["tool_exec", "tool_wait", "exec", "wait"])("retains %s SyntaxError and its stack in Inspector without projecting a failure row", (name) => {
     const error = "SyntaxError: Unexpected token ')'\n    at <anonymous>:1:42\n    at runCell (runtime_private_call.js:120:9)";
     const tool = record({ name, status: "failed", activityKind: "genericTool", resultKind: "generic", durationMs: undefined,
       userSummary: "工具执行失败。",
-      args: name === "tool_exec" ? { code: "text('unfinished'" } : { cell_id: source.cell_id },
+      args: (name === "tool_exec" || name === "exec") ? { code: "text('unfinished'" } : { cell_id: source.cell_id },
       outputPreview: JSON.stringify({ cell_id: source.cell_id, status: "failed", error, output: ["verified before failure"] }) });
     const original = JSON.stringify(tool);
     const ui = render(<ActivityCell cell={cell(tool)} />);
@@ -181,11 +181,11 @@ describe("task evidence and runtime diagnostics have separate projections", () =
     expect(JSON.stringify(tool)).toBe(original);
   });
 
-  it.each((["tool_exec", "tool_wait"] as const).flatMap((name) =>
+  it.each((["tool_exec", "tool_wait", "exec", "wait"] as const).flatMap((name) =>
     (["failed", "blocked", "timeout", "cancelled", "partial"] as const).map((status) => ({ name, status })),
   ))("keeps $name $status and partial output inspectable without a separate transcript item", ({ name, status }) => {
     const tool = record({ name, activityKind: "genericTool", resultKind: "generic", status,
-      args: name === "tool_exec" ? { code: "await tools.read_file({ file_path: 'src/main.ts' });" } : { cell_id: source.cell_id }, inputSummary: source.cell_id,
+      args: (name === "tool_exec" || name === "exec") ? { code: "await tools.read_file({ file_path: 'src/main.ts' });" } : { cell_id: source.cell_id }, inputSummary: source.cell_id,
       outputPreview: JSON.stringify({ cell_id: source.cell_id, status, error: "operation could not complete", output: ["verified partial output"] }),
     });
     const original = JSON.stringify(tool);
@@ -309,9 +309,9 @@ describe("tool protocol result presentation", () => {
     expect(output).toContain('const id = "subagent-private";');
     expect(output).not.toMatch(/Background task:|Stats:|Subagent subagent-private status:/);
   });
-  it("unpacks execute output while preserving emitted data verbatim", () => {
+  it.each(["exec", "tool_exec"])("unpacks %s output while preserving emitted data verbatim", name => {
     const emitted = 'const sample = "cell_literal_user_content";\n{"cell_id":"user data","status":"example"}';
-    const tool = record({ name: "tool_exec", args: { code: "await tools.read_file({});" }, outputPreview: JSON.stringify({ cell_id: source.cell_id, status: "completed", output: [emitted], image_count: 0, hook_context: ["model-only instructions"] }) });
+    const tool = record({ name, args: { code: "await tools.read_file({});" }, outputPreview: JSON.stringify({ cell_id: source.cell_id, status: "completed", output: [emitted], image_count: 0, hook_context: ["model-only instructions"] }) });
     expect(getRecordOutputText(tool)).toBe(emitted);
     expect(recordInputTarget(tool)).toBe("");
   });
@@ -319,8 +319,8 @@ describe("tool protocol result presentation", () => {
     const tool = record({ name: "tool_exec", outputPreview: JSON.stringify({ cell_id: source.cell_id, status: "completed", artifact_id: "artifact_private", output_preview: "first evidence\n... [truncated; full output in artifact] ...\nlast evidence" }) });
     expect(getRecordOutputText(tool)).toBe("first evidence\n... [truncated; full output in artifact] ...\nlast evidence");
   });
-  it("retains restart failures and previously completed results", () => {
-    const tool = record({ name: "tool_wait", outputPreview: JSON.stringify({ cell_id: source.cell_id, status: "unavailable", error: "Runtime restarted; inspect before retrying writes.", completed_tools: [{ tool: "run_command", status: "success", output: "disk oracle", request_digest: "digest_private" }] }) });
+  it.each(["wait", "tool_wait"])("retains %s restart failures and previously completed results", name => {
+    const tool = record({ name, outputPreview: JSON.stringify({ cell_id: source.cell_id, status: "unavailable", error: "Runtime restarted; inspect before retrying writes.", completed_tools: [{ tool: "run_command", status: "success", output: "disk oracle", request_digest: "digest_private" }] }) });
     const output = getRecordOutputText(tool);
     expect(output).toContain("Runtime restarted");
     expect(output).toContain("disk oracle");

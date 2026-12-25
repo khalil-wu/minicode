@@ -1,5 +1,5 @@
 import type { ChatMessage, ContentBlock } from "../stores/types";
-import type { ToolCallRecord } from "./tool-call-reducer";
+import { codeModeToolKind, type ToolCallRecord } from "./tool-call-reducer";
 import { safeJsonParse } from "./safe-parse";
 
 type LegacyMessageFields = {
@@ -104,7 +104,7 @@ export function getContentBlocks(message: ChatMessage): ContentBlock[] {
 export function hasRunningCodeCellReceipt(message: ChatMessage, source: ToolCallRecord["callSource"]): boolean {
   if (source?.kind !== "code_mode" || !source.cell_id || !source.parent_call_id) return false;
   return getToolCallsFromMessage(message).some(parent => parent.id === source.parent_call_id
-    && parent.name === "tool_exec" && parent.status === "success"
+    && codeModeToolKind(parent) === "exec" && parent.status === "success"
     && [parent.summary, parent.outputPreview, parent.contentPreview].some(content => {
       const receipt = content ? safeJsonParse<{ cell_id?: string; status?: string } | null>(content, null) : null;
       return receipt?.cell_id === source.cell_id && receipt.status === "running";

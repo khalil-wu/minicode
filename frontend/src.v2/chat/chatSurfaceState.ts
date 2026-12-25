@@ -36,7 +36,7 @@ import type {
   CollaborationCellState,
   TurnWorkItem,
 } from "./cells/cellTypes";
-import { isImageViewToolRecord, isToolCallAwaitingApproval, isToolCallExecuting, type ToolCallRecord } from "../lib/tool-call-reducer";
+import { codeModeToolKind, isImageViewToolRecord, isToolCallAwaitingApproval, isToolCallExecuting, type ToolCallRecord } from "../lib/tool-call-reducer";
 import { shallow } from "zustand/shallow";
 import { getRecordOutputText, knownFilePathsForCell, recordInputTarget, recordOutcomeMeta, taskResultAgentIds } from "./cells/activityCellHelpers";
 import { readableToolLabel } from "./toolDisplayName";
@@ -612,10 +612,11 @@ const processCells = (
     if (projectedImageIds.has(artifact.artifactId)) continue;
     // Tool pages keep their exact owner id even before the owning step loads.
     if (artifact.toolCallId && message.toolPage?.remaining) continue;
+    const codeOutput = codeModeToolKind(artifact.operation);
     cells.push({
       kind: "activity", id: `${message.id}-image-${artifact.artifactId}`,
-      activityKind: artifact.operation?.startsWith("browser") ? "browser" : artifact.operation === "tool_exec" || artifact.operation === "tool_wait" ? "commandExecution" : "mcpToolCall",
-      title: artifact.operation?.startsWith("browser") ? translateApp("浏览器截图") : artifact.operation === "tool_exec" || artifact.operation === "tool_wait" ? translateApp("代码执行输出") : artifact.summary,
+      activityKind: artifact.operation?.startsWith("browser") ? "browser" : codeOutput ? "commandExecution" : "mcpToolCall",
+      title: artifact.operation?.startsWith("browser") ? translateApp("浏览器截图") : codeOutput ? translateApp("代码执行输出") : artifact.summary,
       status: "done", collapsed: true, artifacts: [artifact], startedAt: message.timestamp,
     });
   }
@@ -1461,7 +1462,7 @@ function updateTurnCells(base: ChatTurnState, message: ChatMessage): ChatTurnSta
       if (index === -1) return null;
       if (index !== undefined) replaceCell(index, { ...base.committedCells[index], content: block.content } as ThinkingCellState);
     } else if (kind === "progress" && block.type === "progress") {
-      if (["tool_exec", "tool_wait"].includes(block.toolName || "")) continue;
+      if (codeModeToolKind(block.toolName)) continue;
       // Several retry facts can project into one stable stream-error row.
       if (isProviderStreamError(block) || block.toolName === "wait_agent") return null;
       const index = positions.get(block.id);
@@ -1473,7 +1474,7 @@ function updateTurnCells(base: ChatTurnState, message: ChatMessage): ChatTurnSta
         replaceCell(index, { ...activityCell(projectProgressBlock(block), message), segment: previous.segment, segmentClosed: previous.segmentClosed });
       }
     } else if ((kind === "tool_output" || kind === "tool") && block.type === "tool_call") {
-      if (["tool_exec", "tool_wait", "wait_agent"].includes(block.record.name)) return null;
+      if (codeModeToolKind(block.record) || block.record.name === "wait_agent") return null;
       // The single-index path cannot update one-to-many action cells.
       if ((block.record.commandActions?.length ?? 0) > 1) return null;
       const index = positions.get(block.record.id);

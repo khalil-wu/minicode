@@ -23,6 +23,12 @@ describe("artifact projection contract", () => {
     expect(isExecutionResultArtifact(record)).toBe(true);
     expect(artifactSummaryForRecord(record)).toBe("代码执行输出");
     expect(isExecutionResultArtifact({ ...record, name: "tool_wait", artifactKind: "text" })).toBe(true);
+    for (const name of ["exec", "wait"]) {
+      const native = { ...record, name, artifactKind: "text" };
+      expect(isExecutionResultArtifact(native)).toBe(true);
+      const mcp = { ...native, mcpSource: { server: "example", tool: name, result_meta: {} } };
+      expect(isExecutionResultArtifact(mcp)).toBe(false);
+    }
     expect(isExecutionResultArtifact({ ...record, artifactMediaType: "image/png" })).toBe(false);
     expect(isExecutionResultArtifact({ ...record, artifactMediaType: "application/pdf" })).toBe(false);
     expect(isExecutionResultArtifact({ ...record, artifactKind: "file" })).toBe(false);

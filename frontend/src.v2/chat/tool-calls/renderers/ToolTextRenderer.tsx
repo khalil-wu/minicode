@@ -1,4 +1,4 @@
-import type { ToolCallRecord } from "../../../lib/tool-call-reducer";
+import { codeModeToolKind, type ToolCallRecord } from "../../../lib/tool-call-reducer";
 import { safeJsonParse } from "../../../lib/safe-parse";
 import { useI18n } from "../../../i18n";
 import "./tool-text-renderer.css";
@@ -12,7 +12,7 @@ export const isUserQuestionRecord = (record: ToolCallRecord): boolean =>
 export function usesCodeTypography(record: ToolCallRecord): boolean {
   if (record.activityKind === "commandExecution" || record.activityKind === "fileRead") return true;
   if (["command", "code", "file"].includes(record.resultKind || "")) return true;
-  if (["run_command", "exec_command", "shell_command", "bash", "read_file", "tool_exec", "tool_wait"].includes(record.name)) return true;
+  if (codeModeToolKind(record) || ["run_command", "exec_command", "shell_command", "bash", "read_file"].includes(record.name)) return true;
   const args = asRecord(record.args);
   return ["evaluate", "get_dom", "get_html", "get_console_logs", "get_network_logs"].includes(String(args.action || ""));
 }

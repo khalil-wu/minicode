@@ -1,5 +1,5 @@
 import type { ArtifactContentState, ArtifactPreview } from "../stores/types";
-import type { ToolCallRecord } from "./tool-call-reducer";
+import { codeModeToolKind, type ToolCallRecord } from "./tool-call-reducer";
 
 /**
  * Artifact metadata arrives from both the live tool stream and persisted
@@ -129,11 +129,11 @@ export const isExecutionOutputMediaType = (value?: unknown): boolean => {
 };
 
 export const isExecutionResultArtifact = (
-  record: Pick<ToolCallRecord, "name" | "artifactId" | "artifactKind" | "artifactMediaType" | "args" | "resultKind" | "activityKind" | "displaySummary" | "summary" | "outputFiles">,
+  record: Pick<ToolCallRecord, "name" | "mcpSource" | "artifactId" | "artifactKind" | "artifactMediaType" | "args" | "resultKind" | "activityKind" | "displaySummary" | "summary" | "outputFiles">,
 ): boolean => {
   // These tools store their selected text output when it is too large for the
   // transcript. Workspace deliverables remain separately listed in outputFiles.
-  return ["tool_exec", "tool_wait"].includes(record.name)
+  return Boolean(codeModeToolKind(record))
     && Boolean(record.artifactId)
     && ["", "text", "json"].includes(normalizedValue(record.artifactKind))
     && isExecutionOutputMediaType(record.artifactMediaType)
@@ -141,7 +141,7 @@ export const isExecutionResultArtifact = (
 };
 
 export const artifactSummaryForRecord = (
-  record: Pick<ToolCallRecord, "displaySummary" | "summary" | "name" | "args" | "artifactKind" | "artifactMediaType" | "artifactId" | "resultKind" | "activityKind" | "outputFiles">,
+  record: Pick<ToolCallRecord, "displaySummary" | "summary" | "name" | "mcpSource" | "args" | "artifactKind" | "artifactMediaType" | "artifactId" | "resultKind" | "activityKind" | "outputFiles">,
 ): string => {
   const kind = canonicalArtifactKind(record.artifactKind, record.artifactMediaType, record);
   if (isExecutionResultArtifact(record)) {

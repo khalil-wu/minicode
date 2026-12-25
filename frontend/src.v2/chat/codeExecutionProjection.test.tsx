@@ -98,16 +98,17 @@ it("retains a parse failure after hydration without a disclosure, stack trace, o
     args: { code }, outputPreview: receipt, durationMs: 55 } });
 });
 
-it("keeps streaming execute and wait failures out of cached process cells while preserving real leaf errors", () => {
+it.each([["tool_exec", "tool_wait"], ["exec", "wait"]])(
+  "keeps streaming %s and %s failures out of cached process cells while preserving real leaf errors", (execName, waitName) => {
   const error = "SyntaxError: Invalid or unexpected token\n    at eval (<anonymous>)\n    at <anonymous>:116:34";
   const receipt = JSON.stringify({ cell_id: "failed-parse", status: "failed", error, output: [] });
   let message: ChatMessage = { id: "live", role: "assistant", content: "", timestamp: 1, artifacts: [], isStreaming: true,
     blocks: [
       { type: "tool_call", record: { id: "real-read", name: "read_file", args: { file_path: "denied.txt" },
         status: "failed", summary: "Permission denied by actual read", startedAt: 1, callSource: source } },
-      { type: "progress", id: "exec-progress", stage: "tool", toolName: "tool_exec", status: "running", message: "Running code" },
-      { type: "progress", id: "wait-progress", stage: "tool", toolName: "tool_wait", status: "running", message: "Waiting for code" },
-      { type: "tool_call", record: { id: "parse-call", name: "tool_exec", args: { code: "await (" }, status: "running", startedAt: 2 } },
+      { type: "progress", id: "exec-progress", stage: "tool", toolName: execName, status: "running", message: "Running code" },
+      { type: "progress", id: "wait-progress", stage: "tool", toolName: waitName, status: "running", message: "Waiting for code" },
+      { type: "tool_call", record: { id: "parse-call", name: execName, args: { code: "await (" }, status: "running", startedAt: 2 } },
     ],
   };
   expect(projectMessagesToTurns([message], true)[0].committedCells.map(cell => cell.id)).toEqual(["real-read"]);
@@ -134,7 +135,7 @@ it("keeps streaming execute and wait failures out of cached process cells while 
   expect(screen.queryByText(/SyntaxError/)).toBeNull();
   expect(screen.queryByText("错误详情")).toBeNull();
   // Hydration drops non-persistent stage="tool" progress blocks via shouldProjectProgressBlock
-  // while preserving the canonical failed tool_exec record in blocks.
+  // while preserving the canonical failed code-mode record in blocks.
   const replayedParseCall = replayed[0].blocks?.find(
     block => block.type === "tool_call" && block.record.id === "parse-call",
   );
