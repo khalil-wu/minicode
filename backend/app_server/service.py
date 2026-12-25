@@ -9587,7 +9587,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
     ) -> dict[str, Any]:
         """Execute manual compaction. In-process callers await the committed summary."""
         from backend.agent.context import CompactionNoopError
-        from backend.app_server.turn_bridge import ThreadModelResources, thread_model_config
+        from backend.app_server.turn_bridge import ThreadModelResources, compaction_retry_notification, thread_model_config
         from backend.conversations.public_projection import build_structured_turn_error
 
         tid = str(params.get("threadId") or "").strip()
@@ -9718,7 +9718,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 from backend.permissions.context import ToolExecutionContext
                 from backend.services.tool_registry_factory import build_tool_registry
 
-                async def _emit_compact_hook_event(event_type: str, event_data: dict[str, Any]) -> None:
+                async def _emit_compact_event(event_type: str, event_data: dict[str, Any]) -> None:
+                    if retry := compaction_retry_notification(tid, compact_turn_id, event_type, event_data):
+                        await _notify_compact(*retry)
+                        return
                     if event_type in {"hook.started", "hook.completed"} and isinstance(event_data.get("run"), Mapping):
                         wire_method = "hook/started" if event_type == "hook.started" else "hook/completed"
                         await _notify_compact(wire_method, {
@@ -9833,7 +9836,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     workspace_root=cwd,
                     turn_id=compact_turn_id,
                     llm=llm_adapter,
-                    emit_event=_emit_compact_hook_event,
+                    emit_event=_emit_compact_event,
                     run_context=compact_run,
                     metadata=hook_metadata,
                 )

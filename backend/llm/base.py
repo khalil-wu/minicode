@@ -1375,6 +1375,8 @@ class LLMAdapter(ABC):
         options: SideQueryOptions,
         turn_context: LLMTurnContext | None,
         complete: Callable[..., Awaitable[_SideResult]],
+        switch_transport: Callable[[], bool] | None = None,
+        on_retry: Callable[[Exception, int], Awaitable[None]] | None = None,
     ) -> _SideResult:
         """The shared retry, deadline and accounting owner for auxiliary I/O."""
         operation = str(options.operation or "side_query").strip() or "side_query"
@@ -1401,6 +1403,7 @@ class LLMAdapter(ABC):
         )
         started = time.monotonic()
         attempt = 0
+        transport_retries = 0
         adapter_request_retries = getattr(self, "_request_max_retries", None)
         max_retries = (
             max(0, int(options.max_retries))
@@ -1438,21 +1441,37 @@ class LLMAdapter(ABC):
                     server_delay = retry_after_seconds(exc, default=None)
                     if (
                         not classification.retryable
-                        or (classification.provider_error_type == "busy" and server_delay is None)
-                        or attempt >= max_retries
+                        or (classification.provider_error_type in {"busy", "policy_capacity_unavailable"}
+                            and server_delay is None)
                     ):
                         raise
-                    delay_seconds = _SIDE_QUERY_BASE_DELAY_SECONDS * (2**attempt)
+                    if transport_retries >= max_retries:
+                        # responses_retry.rs resets the per-transport budget
+                        # once. Keep all attempts on this one accounting owner.
+                        if switch_transport is None or not switch_transport():
+                            raise
+                        switch_transport = None
+                        transport_retries = 0
+                        if server_delay is not None:
+                            await asyncio.sleep(server_delay)
+                        if on_retry is not None:
+                            await on_retry(exc, 0)
+                        attempt += 1
+                        continue
+                    delay_seconds = _SIDE_QUERY_BASE_DELAY_SECONDS * (2**transport_retries)
                     delay_seconds *= 0.9 + random.random() * 0.2
                     if server_delay is not None:
                         # Validated server advice owns the retry deadline; a
                         # local backoff cap must not shorten Retry-After.
                         delay_seconds = server_delay
                     attempt += 1
+                    transport_retries += 1
+                    if on_retry is not None:
+                        await on_retry(exc, transport_retries)
                     logger.warning(
                         "Retrying auxiliary model call %s (%d/%d) in %.1fs after %s",
                         operation,
-                        attempt,
+                        transport_retries,
                         max_retries,
                         delay_seconds,
                         classification.provider_error_type,

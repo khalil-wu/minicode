@@ -120,3 +120,10 @@ MiniCode sends the current compatibility window ID in each response.create
 and checks the existing request prefix before continuing a prior response.
 Only validated compaction completions with matching streamed and terminal
 output items publish a replay prefix. Background V2 stays on HTTP.
+
+core/src/responses_retry.rs::handle_response_stream_error gives foreground
+V2 compaction a fresh retry budget after the WebSocket to HTTP switch.
+The one call retains its accounting record, waits out Retry-After before
+the switch warning and hides the first WebSocket retry in release builds.
+See protocol/src/error.rs, codex-api/src/api_bridge_tests.rs and codex-api/
+src/sse/responses_error_tests.rs for capacity errors with server advice.

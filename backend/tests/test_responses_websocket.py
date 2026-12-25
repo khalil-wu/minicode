@@ -395,6 +395,94 @@ async def test_compact_v2_websocket_drops_an_uncertified_replay_baseline(change)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("code,advice,allowed", [
+    ("server_is_overloaded", None, False), ("server_is_overloaded", "0", True),
+    ("policy_capacity_unavailable", "invalid", False), ("policy_capacity_unavailable", "0", True),
+    ("invalid_api_key", "0", False), ("invalid_prompt", "0", False),
+])
+async def test_compact_v2_websocket_capacity_requires_retry_advice(wrapped, code, advice, allowed):
+    from backend.llm.openai_adapter import ResponsesStreamError
+    from backend.tests.test_native_compaction_v2 import events, response
+
+    sent = []
+
+    async def respond(socket, request, index):
+        error = {"code": code, "message": "fixture"}
+        headers = {"Retry-After": advice} if advice is not None else {}
+        if wrapped:
+            event = {"type": "error", "headers": headers, "error": error}
+        else:
+            event = {"type": "response.failed", "response": {"error": {**error, "headers": headers}}}
+        await socket.send(json.dumps(event))
+
+    def fallback(request):
+        sent.append(request)
+        return response(events())
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fallback)) as client:
+        async with endpoint(respond, http_client=client) as (adapter, requests, _):
+            adapter.configure_remote_compaction("v2", stream_max_retries=0)
+            call = adapter.compact_context_v2([LLMMessage("user", "work", is_user_input=True)])
+            if allowed:
+                await call
+            else:
+                with pytest.raises(ResponsesStreamError) as failure:
+                    await call
+                assert failure.value.raw["provider_error_code"] == code
+            assert len(requests) == 1 and len(sent) == int(allowed)
+            assert adapter._responses_websocket.http_only is allowed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,cancel", [(503, False), (503, True), (529, False)])
+async def test_compact_v2_websocket_retry_after_precedes_fallback_and_can_be_cancelled(status, cancel):
+    from backend.llm.base import LLMTurnContext
+    from backend.tests.test_native_compaction_v2 import events, response
+
+    rejected = asyncio.Event()
+    started, sent = [], []
+    clock = asyncio.get_running_loop().time
+
+    def handshake(socket, request):
+        started.append(clock())
+        rejected.set()
+        headers = Headers() if status == 529 else Headers({"Retry-After": "1"})
+        return Response(status, "Unavailable", headers, b"")
+
+    def fallback(request):
+        sent.append(clock())
+        return response(events())
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fallback)) as client:
+        async with endpoint(None, http_client=client, process_request=handshake) as (adapter, requests, _):
+            adapter.configure_remote_compaction("v2", stream_max_retries=0)
+            context = LLMTurnContext()
+            task = asyncio.create_task(adapter.compact_context_v2([LLMMessage("user", "work", is_user_input=True)],
+                                                                  turn_context=context))
+            await asyncio.wait_for(rejected.wait(), 3)
+            if cancel:
+                await asyncio.sleep(.05)
+                assert not task.done() and not sent
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            elif status == 529:
+                with pytest.raises(httpx.HTTPStatusError):
+                    await task
+            else:
+                await task
+                assert sent[0] - started[0] >= .95
+            completed = not cancel and status != 529
+            assert len(started) == 1 and len(sent) == int(completed) and not requests
+            [record] = context.side_call_records
+            assert record["status"] == ("cancelled" if cancel else "completed" if completed else "failed")
+            assert record["attempts"] == 1 + int(completed)
+            assert context.usage.input_tokens == (120 if completed else 0)
+            assert not adapter._responses_websocket.active and not adapter._responses_websocket.idle
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("status", [101, 426, 401])
 async def test_compact_v2_websocket_preserves_scheduled_endpoint_and_credentials(status):
     from backend.llm.compaction_v2 import prepare_request
